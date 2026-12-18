@@ -430,6 +430,17 @@ fn nested_virtual_templates_compile_through_branches_and_eager_rows() {
     }
 }
 #[test]
+fn nested_lists_use_class_bounds_unless_the_element_overrides_them() {
+    let source = nested_source("          column\n            list virtualized=true class=Size\n              for y in rows key=y\n                text `${y}`");
+    for name in ["height", "max-height"] {
+        let styled = format!("{source}\nstyle Size\n  {name}=80\n");
+        nests(&styled);
+        let unbounded = styled.replace("class=Size", &format!("class=Size {name}=0"));
+        let error = contract::compile(&unbounded).unwrap_err();
+        assert_eq!(error.id, "lower-collection-unbounded", "{error}");
+    }
+}
+#[test]
 fn expanded_components_can_hold_a_nested_virtual_collection() {
     let s = format!("{}\ncomponent Inner\n  props\n    items: number[]\n  view\n    column\n      list virtualized=true height=80\n        for y in items key=y\n          text `${{y}}`\n", nested_source("          Inner(items=rows)"));
     nests(&s);

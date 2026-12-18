@@ -16,7 +16,7 @@ import { filesystem, filesystemRead, filesystemTree } from '../../scripts/filesy
 import { withLock } from './build-lock.mjs';
 import { linkedSourcesChanged } from '../../scripts/web-build.mjs';
 import { canonicalBytes, readAssetIndex } from '../../scripts/deploy-signing.mjs';
-import { copyShaders, resolveApp, webDist, webHostFiles } from '../../scripts/app.mjs';
+import { WEB_AUTH_CALLBACK as AUTH_CALLBACK, authCallbackValid, callbackRoute, copyShaders, resolveApp, webDist, webHostFiles } from '../../scripts/app.mjs';
 import { settingChanges } from '../../js/bake/src/__exact_env.mjs';
 import { acceptsHTML, appDocumentPath, hasOriginStreams, prefersMarkdown, reservedPath, webRequestURL, parseWebRoot, sha256, webReleasePath, webRootPath } from '../../scripts/origin.mjs';
 import { canonical, filePathOf, matchPattern, withoutBase, withBase } from '../web-js/route-pattern.js';
@@ -49,9 +49,6 @@ const REQUIRED_BUILD_FILES = ['app.plan', 'app.wasm', 'exact.json', 'glue.js', '
 // one dot path a client fetches. Inside it every other dot name (the
 // stream's `.lock`) stays private.
 const UPDATE_TREE = '/.exact/';
-// The web's auth callback page and its script (LLP 1069.006 D4), under the
-// update tree: never stored, and sent with no referrer.
-export const AUTH_CALLBACK = '/.exact/auth/callback';
 
 function staticRelative(name) {
   if (typeof name !== 'string' || !name || name.startsWith('/') || name.includes('\\') || name.includes('\0')) throw new Error(`not a relative static-file path: ${JSON.stringify(name)}`);
@@ -85,7 +82,7 @@ export function moduleCards(files, appId) {
       || !Number.isSafeInteger(meta.bytecodeVersion) || meta.bytecodeVersion <= 0) throw new Error('incompatible module receipt');
   for (const [key, name] of [['plan', 'app.plan'], ['module', 'app.hbc'], ['web', 'app.js']]) {
     const bytes = files.get(name), card = meta[key];
-    if (!bytes || bytes.length > 32 * 1024 * 1024 || card?.file !== name || card.bytes !== bytes.length || card.sha256 !== sha256(bytes)) throw new Error(`module receipt does not pair ${name}`);
+    if (!bytes || bytes.length > (key === 'plan' ? 64 : 32) * 1024 * 1024 || card?.file !== name || card.bytes !== bytes.length || card.sha256 !== sha256(bytes)) throw new Error(`module receipt does not pair ${name}`);
   }
   const hbc = files.get('app.hbc');
   if (hbc.length < 12 || hbc.readUInt32LE(8) !== meta.bytecodeVersion) throw new Error('incompatible module bytecode header');
@@ -434,7 +431,7 @@ const stillBuild = (dist, was) => { const now = buildRoot(dist); return !!now &&
 /** Resolve and read together, retrying when a build rename moved the path
  * between those operations. The opened response is wholly old or wholly
  * new; a request never observes the rename window as a synthetic 404. */
-function* publishedFile(dist, pathname, unread) {
+function* publishedFile(dist, pathname, unread, head) {
   let route;
   try { route = installRoute(decodeURIComponent(pathname === '/' ? '/index.html' : pathname)); }
   catch { return null; }
@@ -454,9 +451,13 @@ function* publishedFile(dist, pathname, unread) {
     return body === null ? null : { path: resolve(dist, rel), route: '/' + name, body: Buffer.from(body, 'base64'), immutable: true, published: true };
   }
   if (route.startsWith('/.exact/') && !INSTALL_PUBLIC.includes(route)) return undefined; // native heads/blobs and the web pointer
-  const raw = (yield { op: 'get', root: resolve(dist), path: webRootPath });
-  if (raw === null) return undefined; // a local build, not a deployed root
-  const root = parseWebRoot(Buffer.from(raw, 'base64'));
+  let root = head?.root;
+  if (root === undefined) {
+    const raw = (yield { op: 'get', root: resolve(dist), path: webRootPath });
+    root = raw === null ? null : parseWebRoot(Buffer.from(raw, 'base64'));
+    if (head) head.root = root;
+  }
+  if (!root) return undefined; // a local build, not a deployed root
   const card = root.files.find((file) => '/' + file.name === route);
   if (!card || !releaseFile(card.name)) return null;
   const rel = `${webReleasePath(root.id)}/${card.name}`;
@@ -470,9 +471,9 @@ function* publishedFile(dist, pathname, unread) {
 /** The file at a path, or null. `unread` is the answer for a file that is there and was not read (a read that failed,
  * a published file that is not its card's bytes, a pointer that does not parse), for a caller that tells that from
  * a file that is absent. */
-function* staticRead(dist, pathname, unread = null) {
+function* staticRead(dist, pathname, unread = null, head) {
   try {
-    const published = yield* publishedFile(dist, pathname, unread);
+    const published = yield* publishedFile(dist, pathname, unread, head);
     if (published !== undefined) return published;
   } catch { return unread; } // a malformed pointer or a failed read never falls back to stale files
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -523,7 +524,7 @@ export function listPublicFiles(dist) {
     }
     out.push(asset.name);
   }
-  for (const tree of ['rust', 'gpu', 'stages', 'packages']) if (existsSync(resolve(root, tree))) for (const name of listStaticFiles(resolve(root, tree))) out.push(`${tree}/${name}`);
+  for (const tree of ['rust', 'gpu', 'stages', 'packages', 'modules']) if (existsSync(resolve(root, tree))) for (const name of listStaticFiles(resolve(root, tree))) out.push(`${tree}/${name}`);
   return out.sort();
 }
 
@@ -630,6 +631,11 @@ export function planRows(bytes, name, fields) {
   return rows;
 }
 const servedRoutePlans = new Map();
+const rememberRoutePlan = (key, entry) => {
+  if (servedRoutePlans.size >= 32) servedRoutePlans.delete(servedRoutePlans.keys().next().value);
+  servedRoutePlans.set(key, entry);
+  return entry.plan;
+};
 function routeFileIdentity(dist, files) {
   const was = buildRoot(dist);
   if (!was) return null;
@@ -657,52 +663,50 @@ function* servedRouteTable(dist) {
       bytes = yield {op: 'get', root: resolve(dist), path: 'routes.json'};
       if (routeFileIdentity(dist, ['routes.json'])?.key !== identity) continue;
     } catch { continue; }
-    let routes = [], kept = new Set();
+    let routes = [], kept = new Set(), callback = AUTH_CALLBACK;
     try {
       const table = bytes === null ? null : JSON.parse(Buffer.from(bytes, 'base64').toString('utf8'));
       if (Array.isArray(table?.routes) && table.routes.every((r) => typeof r?.pattern === 'string')) routes = table.routes.map((r) => ({pattern: r.pattern, notfound: r.notfound === true, render: r.render}));
       kept = new Set(Object.values(table?.files ?? {}).filter((name) => typeof name === 'string').map((name) => `/${name}`));
+      if (authCallbackValid(table?.authCallback)) callback = table.authCallback;
     } catch { /* not a route table */ }
-    if (servedRoutePlans.size >= 32) servedRoutePlans.delete(servedRoutePlans.keys().next().value);
-    servedRoutePlans.set(key, {identity, plan: routes, kept});
-    return routes;
+    return rememberRoutePlan(key, {identity, plan: routes, kept, callback});
   }
   return null;
 }
 /** The routes of the files the build at `dist` names by content (`routes.json` `files`, LLP 1153.004 D6), read with its
- * route table: a client may keep them for good. */
+ * route table: a client may keep them for good; and the path of its sign-in callback page (`routes.json` `authCallback`). */
 function* servedContentRoutes(dist) {
   yield* servedRouteTable(dist);
-  return servedRoutePlans.get(`routes:${resolve(dist)}`)?.kept ?? new Set();
+  return servedRoutePlans.get(`routes:${resolve(dist)}`) ?? { kept: new Set(), callback: AUTH_CALLBACK };
 }
-/** The route table a static root's plan declares, with where it was read (`path`; for a release's, `published` and
- * the release's `inventory`). `{ routes: [] }` where there is no plan: a directory with neither a plan nor a published pointer, and a published
- * inventory that lists none. Null for a plan that is there and was not read. The build, the plan and the published
- * head are checked before and after the read: a producer may rewrite a local plan without replacing its build
- * directory. */
-function* servedRoutePlan(dist) {
-  const key = `plan:${resolve(dist)}`;
-  const files = ['app.plan', webRootPath];
+export const authCallbackHeaders = { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' }; // the sign-in callback's (LLP 1069.006 D4)
+/** The route table a static root's plan declares, or `{ routes: [] }` where it has none (a local directory with no
+ * plan, or a captured published inventory that lists none). Null for a plan that is there and was not read. A local
+ * root checks the build and plan before and after the read: a producer may rewrite a local plan without replacing
+ * its build directory. */
+function* servedRoutePlan(dist, head) {
+  if (head?.root) {
+    const root = head.root, card = root.files.find((file) => file.name === 'app.plan');
+    if (!card) return { routes: [] };
+    const key = `plan:${resolve(dist)}:${root.id}:${card.sha256}`;
+    const cached = servedRoutePlans.get(key);
+    if (cached) return cached.plan;
+    const plan = yield* staticRead(dist, '/app.plan', UNREAD, head);
+    return !plan || plan === UNREAD ? null : rememberRoutePlan(key, { plan: routePlan(plan.body) });
+  }
+  const key = `plan:${resolve(dist)}`, files = ['app.plan'];
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const snapshot = routeFileIdentity(dist, files);
       // No build root just now (one is being put in place): asked again.
       if (!snapshot) continue;
       if (snapshot.missing) return { routes: [] };
-      const identity = snapshot.key;
-      const cached = servedRoutePlans.get(key);
+      const identity = snapshot.key, cached = servedRoutePlans.get(key);
       if (cached?.identity === identity) return cached.plan;
-      let plan = yield* staticRead(dist, '/app.plan');
+      const plan = yield* staticRead(dist, '/app.plan', null, head);
       if (routeFileIdentity(dist, files)?.key !== identity) continue;
-      if (!plan) {
-        const head = yield {op: 'get', root: resolve(dist), path: webRootPath};
-        const root = head === null ? null : parseWebRoot(Buffer.from(head, 'base64'));
-        return root && !root.files.some((file) => file.name === 'app.plan') ? {routes: [], path: resolve(dist, webReleasePath(root.id), 'app.plan'), published: true, inventory: root.files} : null;
-      }
-      plan = routePlan(plan.body, {path: plan.path, published: plan.published, inventory: plan.inventory});
-      if (servedRoutePlans.size >= 32) servedRoutePlans.delete(servedRoutePlans.keys().next().value);
-      servedRoutePlans.set(key, {identity, plan});
-      return plan;
+      return plan ? rememberRoutePlan(key, { identity, plan: routePlan(plan.body) }) : null;
     } catch { return null; }
   }
   return null;
@@ -871,9 +875,11 @@ function* treeFile(dist, pathname, accept, miss) {
     const was = buildRoot(dist);
     if (!was) continue;
     const { root } = was, prefix = root.endsWith(sep) ? root : root + sep;
+    // A file's route is its path in the tree: `/oauth//callback` and `/oauth/callback/` are typed, cached and
+    // marked as the callback page they resolve to.
     const file = (route) => {
       const at = resolve(root, '.' + route);
-      try { if (at.startsWith(prefix) && realpathSync(at) === at && statSync(at).isFile()) return { path: at, route }; } catch { /* none */ }
+      try { if (at.startsWith(prefix) && realpathSync(at) === at && statSync(at).isFile()) return { path: at, route: '/' + at.slice(prefix.length).split(sep).join('/') }; } catch { /* none */ }
       return null;
     };
     const named = filePathOf(pathname).replace(/\/?$/, '/index.html'), decoded = path.replace(/\/?$/, '/index.html');
@@ -888,9 +894,9 @@ function* treeFile(dist, pathname, accept, miss) {
     }
     const exact = /%2f/i.test(pathname) ? null : file(path);
     if (exact) {
-      const kept = yield* servedContentRoutes(root);
+      const { kept, callback } = yield* servedContentRoutes(root);
       if (!stillBuild(dist, was)) continue;
-      return kept.has(exact.route) ? { ...exact, immutable: true } : exact;
+      return { ...exact, ...(kept.has(exact.route) ? { immutable: true } : {}), ...(callbackRoute(exact.route, callback) ? { callback: true } : {}) };
     }
     const routes = navigation ? yield* servedRouteTable(root) : [];
     if (navigation && !stillBuild(dist, was)) continue;
@@ -977,14 +983,14 @@ export async function serveBuildTree(dist, req, res, { base = buildBase(dist), p
   }
   if (!r.body) return sendNoFile(req, res, target, r,
     async () => (await servedFile(dist, target.pathname, 'text/html', { pinned, base })).status);
-  const type = webContentType(r.route), file = Buffer.isBuffer(r.body) ? r.body : Buffer.from(r.body);
+  const type = webContentType(r.route, r.callback), callback = r.callback ? authCallbackHeaders : {}, file = Buffer.isBuffer(r.body) ? r.body : Buffer.from(r.body);
   const body = withPageReferences(file, r, target);
-  if (!compression || r.status !== 200) { sendStaticBody(req, res, body, { 'content-type': type, 'cache-control': 'no-store', ...(negotiated ? { vary: 'Accept' } : {}) }, r.status); return; }
+  if (!compression || r.status !== 200) { sendStaticBody(req, res, body, { 'content-type': type, 'cache-control': 'no-store', ...(negotiated ? { vary: 'Accept' } : {}), ...callback }, r.status); return; }
   const digest = bodyDigest(body);
   const visit = body !== file;
   const encoding = fileEncoding(req, compressible(type) && compression, digest, body, visit);
   const headers = { 'content-type': type, 'cache-control': r.immutable ? 'public, max-age=31536000, immutable' : 'no-cache', etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
-    ...(compressible(type) || negotiated ? { vary: [negotiated && 'Accept', compressible(type) && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}) };
+    ...(compressible(type) || negotiated ? { vary: [negotiated && 'Accept', compressible(type) && 'Accept-Encoding'].filter(Boolean).join(', ') } : {}), ...(encoding ? { 'content-encoding': encoding } : {}), ...callback };
   if (matchesETag(req.headers['if-none-match'], headers.etag)) {
     const { 'content-type': _, 'content-encoding': __, ...validators } = headers;
     res.writeHead(304, validators); res.end(); return;
@@ -1070,12 +1076,11 @@ export const WEB_CONTENT_TYPES = {
   // takes CPU time at server start, off the request path; a request before its variant exists gets identity bytes.
   '.model': 'application/vnd.exact.model', '.tex': 'application/vnd.exact.texture',
 };
-export function webContentType(route) {
+export function webContentType(route, callback = false) { // the sign-in callback page or its script (LLP 1069.006 D4)
   if (route === '/exact.json') return 'application/vnd.exact.envelope+json';
   if (route === '/manifest.json') return 'application/manifest+json';
   if (route === '/.well-known/apple-app-site-association') return 'application/json';
-  // The auth callback page (LLP 1069.006 D4): one static page at exactly this path.
-  if (route === AUTH_CALLBACK) return 'text/html';
+  if (route === AUTH_CALLBACK || (callback && !route.endsWith('.js'))) return 'text/html';
   return WEB_CONTENT_TYPES[extname(route).toLowerCase()] ?? 'application/octet-stream';
 }
 
@@ -1117,7 +1122,9 @@ const UNREAD = new Error('a file that is there was not read');
  * itself (`liveEnvelope`). Without `pages` the answer is a file at the path or none. */
 export async function readWebRequest(dist, pathname, accept = '', { admittedPlan, liveEnvelope = false, pages = true } = {}) {
   if (!webRequestURL(pathname)) return { found: null, index: false, status: 404 };
-  let found = await runReadsAsync(staticRead(dist, pathname, UNREAD));
+  // Capture the published head once so the file lookup, route plan, documents and envelope all read one release.
+  const head = {};
+  let found = await runReadsAsync(staticRead(dist, pathname, UNREAD, head));
   // A file that is there and was not read is no answer yet (503), and never another page in its place.
   const unread = found === UNREAD;
   if (unread) found = null;
@@ -1126,10 +1133,11 @@ export async function readWebRequest(dist, pathname, accept = '', { admittedPlan
   const navigation = acceptsHTML(accept), wantsEnvelope = accept.includes('application/vnd.exact.envelope+json');
   let index = pathname === '/' || pathname === '/index.html' || found?.route === '/index.html'
     || (!found && !unread && appDocumentPath(pathname, navigation));
+  if (unread) return { found: null, index, status: 503 };
   // Dev generations can carry a plan newer than the build on disk.
-  const routePlanHere = async () => admittedPlan === undefined ? runReadsAsync(servedRoutePlan(dist)) : admittedPlan === null ? { routes: [] } : routePlan(admittedPlan);
+  const routePlanHere = async () => admittedPlan === undefined ? runReadsAsync(servedRoutePlan(dist, head)) : admittedPlan === null ? { routes: [] } : routePlan(admittedPlan);
   let plan = null, page = false;
-  if (!found && !unread && (navigation || wantsEnvelope) && !(index && wantsEnvelope)) {
+  if (!found && (navigation || wantsEnvelope) && !(index && wantsEnvelope)) {
     plan = await routePlanHere();
     // A plan that is there and was not read is no answer yet for a request its routes decide.
     if (!plan) return { found: null, index, status: 503 };
@@ -1141,7 +1149,8 @@ export async function readWebRequest(dist, pathname, accept = '', { admittedPlan
     if (liveEnvelope) return { found: null, index, status: 200, envelope: true };
     const release = found?.immutable && /^\/\.exact\/root\/web\/releases\/[0-9a-f]{64}\//.exec(decodeURIComponent(pathname));
     const route = release ? release[0] + 'exact.json' : '/exact.json';
-    found = await readStaticFileAsync(dist, route);
+    found = await runReadsAsync(staticRead(dist, route, UNREAD, head));
+    if (found === UNREAD) return { found: null, index, status: 503 };
     // An envelope resolves against its response URL, not HTML's <base>.
     // A deep location must still name the root's payloads (1023 D2).
     if (found && !found.published && route === '/exact.json' && pathname !== '/' && pathname !== '/index.html') {
@@ -1154,22 +1163,11 @@ export async function readWebRequest(dist, pathname, accept = '', { admittedPlan
     }
     return { found, index, status: found ? 200 : 404 };
   }
-  if (unread) return { found: null, index, status: 503 };
   if (!found) {
-    // A published route table belongs to that immutable release, even if another publish moves the head before the
-    // document is read: the shell and the 404 page are that release's, each by the release's own inventory.
-    const releaseOf = (file) => '/' + slashRelative(resolve(dist), dirname(file.path));
-    const release = plan?.published ? releaseOf(plan) : '';
     // A document of the root: null where it has none, `UNREAD` where it is there and was not read.
     const document = function* (name) {
-      if (!release) {
-        const held = yield* staticRead(dist, name, UNREAD);
-        return held === null && existsSync(resolve(dist, name.slice(1))) ? UNREAD : held;
-      }
-      const card = plan.inventory.find((file) => '/' + file.name === name);
-      if (!card) return null;
-      const held = yield* staticRead(dist, release + name, UNREAD);
-      return held && held !== UNREAD && held.body.length === card.bytes && sha256(held.body) === card.sha256 ? { ...held, immutable: false } : UNREAD;
+      const held = yield* staticRead(dist, name, UNREAD, head);
+      return held === null && !head.root && existsSync(resolve(dist, name.slice(1))) ? UNREAD : held;
     };
     const rule = (asked) => hostedPage(pathname, { routes: plan?.routes ?? null, single: plan?.single, ...asked });
     let result;
@@ -1182,7 +1180,7 @@ export async function readWebRequest(dist, pathname, accept = '', { admittedPlan
         if (!held) return null;
         // Native HTML discovery scans the alternate link without executing HTML, so at a location the link names
         // the envelope from the root: a published document's in its release, as `webRelease` writes index.html's.
-        const body = held.body.toString().replace('href="./exact.json"', `href="${held.published ? releaseOf(held) : ''}/exact.json"`);
+        const body = held.body.toString().replace('href="./exact.json"', `href="${held.published ? '/' + webReleasePath(head.root.id) : ''}/exact.json"`);
         return { ...held, body: Buffer.from(body) };
       } }));
     } catch (error) { if (error !== UNREAD) throw error; return { found: null, index, status: 503 }; }
@@ -1228,22 +1226,24 @@ export async function serveStatic(dist, req, res, listener, compression = null, 
   if (!target) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end(); return; }
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { 'cache-control': 'no-store' }); res.end(); return; }
   const result = await readWebRequest(dist, target.pathname, req.headers.accept, reading);
-  const { found, index, status } = result;
+  let { found, index, status } = result;
   if (!found) return sendNoFile(req, res, target, result, () => (result.page ? 200 : 404));
+  const tree = found.path.endsWith(found.route.split('/').join(sep)) ? found.path.slice(0, -found.route.length) : null; // a release's or a build's: its routes.json names the callback
+  if (tree && callbackRoute(found.route, (await runReadsAsync(servedContentRoutes(tree))).callback)) found = { ...found, callback: true };
   if (status === 404) return sendStaticBody(req, res, withPageReferences(found.body, found, target),
     { 'content-type': webContentType(found.route), 'cache-control': 'no-store', vary: 'Accept' }, status);
   let body = !found.immutable && INSTALL_FILES.includes(found.route) ? found.body.toString().replace('<!-- exact-serving -->Static hosting<!-- /exact-serving -->', found.published ? 'Hosted release' : 'Development server') : found.body;
   if (!found.immutable && !found.published && INSTALL_FILES.includes(found.route)) body = installNetworkPage(body, listener ?? {host:req.socket.localAddress,port:req.socket.localPort});
   const file = Buffer.isBuffer(body) ? body : Buffer.from(body);
   body = withPageReferences(file, found, target);
-  const type = webContentType(found.route), digest = bodyDigest(body);
+  const type = webContentType(found.route, found.callback), digest = bodyDigest(body);
   const compressed = compressible(type) && compression;
   const visit = body !== file;
   const encoding = fileEncoding(req, compressed, digest, body, visit);
   const vary = [index && 'Accept', compressed && 'Accept-Encoding'].filter(Boolean).join(', ');
   const headers = { 'content-type': type, 'cache-control': webCacheControl(found), etag: `"${digest}${encoding ? `-${encoding}` : ''}"`,
     ...(vary ? { vary } : {}), ...(encoding ? { 'content-encoding': encoding } : {}),
-    ...(found.route.startsWith(AUTH_CALLBACK) ? { 'referrer-policy': 'no-referrer' } : {}) };
+    ...(found.callback ? authCallbackHeaders : {}) };
   if (matchesETag(req.headers['if-none-match'], headers.etag)) {
     const { 'content-type': _, 'content-encoding': __, ...validators } = headers;
     res.writeHead(304, validators); res.end(); return;
@@ -1360,37 +1360,38 @@ function settleBuild(dist) {
  * as resolveApp takes it, dot directories but `.env`s, generated types, test reports). `newest`: the latest modification
  * time among them. `digest`: of their paths, which a build's receipt records as `sources`, so that a file come or gone
  * since the build is a change whatever its time; it names no file. As real paths: the app may be named through a link. */
-export function appSources(app, out) {
+export function appSources(app, out, { stat = true } = {}) {
   const real = (p) => { try { return realpathSync(p); } catch { try { return resolve(realpathSync(dirname(p)), basename(p)); } catch { return resolve(p); } } };
   const SKIP = new Set(['node_modules', 'target', 'test-results', 'playwright-report']), cargo = process.env.CARGO_TARGET_DIR ? real(process.env.CARGO_TARGET_DIR) : null;
-  let paths = [], newest = 0, root = real(app), output = real(out);
+  const paths = [], stamps = new Map(), root = real(app), output = real(out);
+  let newest = 0;
   const walk = (dir) => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
       const path = resolve(dir, e.name);
       if (SKIP.has(e.name) || (cargo && within(cargo, path)) || (e.name.startsWith('.') && !e.name.startsWith('.env')) || e.name.endsWith('.d.ts') || within(output, path) || path.startsWith(`${output}.`)) continue;
-      if (e.isDirectory()) walk(path); else if (e.isFile()) { paths.push(slashRelative(root, path)); newest = Math.max(newest, statSync(path).mtimeMs); }
+      if (e.isDirectory()) walk(path);
+      if (!e.isFile()) continue;
+      paths.push(slashRelative(root, path));
+      if (!stat) continue;
+      const { mtimeMs, ctimeMs, size, ino } = statSync(path);
+      newest = Math.max(newest, mtimeMs);
+      stamps.set(path, `${mtimeMs}:${ctimeMs}:${size}:${ino}`);
     }
   };
-  walk(root); return { newest, digest: sha256(Buffer.from(paths.sort().join('\n'))) };
+  walk(root); return { newest, stamps, digest: sha256(Buffer.from(paths.sort().join('\n'))) };
 }
 
-/** For a build whose app's sources are beside it, as `settleBuild` builds a changed setting again: a function a
- * request for a page awaits (`asksPage`), which builds the site again once a source changed since the build or one
- * came or went (`appSources`), as a framework's dev server does, or once another build with other settings replaced it
- * (a test run's, for its own API), and answers the build's output when it failed (null when it built or nothing
- * changed). Null for a build without its sources (a site copied to a host), which is served as it is. `build` runs one
- * build and answers its exit code and output; a test gives its own.
- *
- * A build this server ran covers the sources as they were when it started, not when it wrote its receipt: a save
- * during the build is newer than the first and older than the second, so the server builds once more before the
- * requests waiting on it are answered. A build it did not run is taken to cover what its receipt's time does. */
+/** Page requests wait here for a rebuild after a source or setting changes.
+ * Return the failure output or null on success. A copied site without sources has no rebuild hook.
+ * Compare files individually across our builds since a newer file can hide an edit to another.
+ * Use an external build's receipt time only until the first scan records its files. */
 export function rebuildOnChange(dist, build = null) {
-  let marker;
-  try { marker = JSON.parse(readFileSync(resolve(dist, '.exact-build.json'), 'utf8')); } catch { return null; }
-  const source = sourcesOf(dist, marker.app?.id), app = source?.dir;
-  if (!app || (!marker.release && resolve(dist) !== webDist())) return null;
+  const out = resolve(dist), file = resolve(out, '.exact-build.json');
+  const readMarker = () => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+  const receipt = () => { try { return statSync(file).mtimeMs; } catch { return 0; } };
+  const marker = readMarker(), source = sourcesOf(dist, marker?.app?.id), app = source?.dir;
+  if (!app || (!marker.release && out !== webDist())) return null;
   const env = rebuildEnvironment(source, dist, marker.release);
-  const out = resolve(dist), receipt = () => { try { return statSync(resolve(dist, '.exact-build.json')).mtimeMs; } catch { return 0; } };
   const target = marker.target === 'js' ? [] : ['--wasm'], release = marker.release ? ['--out', dist] : [];
   build ??= () => new Promise((done) => {
     const child = spawn(process.execPath, [fileURLToPath(new URL('./build.mjs', import.meta.url)), app, ...target, ...release],
@@ -1399,20 +1400,27 @@ export function rebuildOnChange(dist, build = null) {
     for (const stream of [child.stdout, child.stderr]) stream.on('data', (d) => { said += d; });
     child.on('close', (code) => done({ code, said }));
   });
-  // `covered`: the newest source time the served build includes; `ours`: the receipt time this server's last build
-  // wrote, which tells a receipt another build wrote apart.
-  let covered = receipt(), ours = null, checked = 0, running = null;
-  const newer = (sources) => sources.newest > (receipt() === ours ? covered : Math.max(covered, receipt()));
-  const readMarker = () => {
-    try { return JSON.parse(readFileSync(resolve(out, '.exact-build.json'), 'utf8')); } catch { return null; }
+  let covered, checked = 0, running = null;
+  const changed = ({ newest, stamps }, at = receipt()) => {
+    if (at !== covered?.at) {
+      if (newest > at) return true;
+      covered = { stamps, at };
+      return false;
+    }
+    for (const [path, stamp] of stamps) if (covered.stamps.get(path) !== stamp) return true;
+    return stamps.size !== covered.stamps.size;
   };
-  const linkedChanged = card => !card || linkedSourcesChanged(app, out, card.linkedSources);
+  const current = (sources, card) => !changed(sources) && sources.digest === card?.sources && !linkedSourcesChanged(app, out, card.linkedSources);
   const again = async () => {
     for (;;) {
-      const basis = appSources(app, out).newest, { code, said } = await build();
-      if (code !== 0) { console.error(said.trimEnd()); return said; }
-      covered = basis; ours = receipt();
-      if (!newer(appSources(app, out)) && !linkedChanged(readMarker())) return null;
+      const { stamps } = appSources(app, out), { code, said } = await build();
+      if (code !== 0) {
+        checked = 0; // A throttled check would serve the stale page as a success.
+        console.error(said.trimEnd());
+        return said || 'The build exited without diagnostics.';
+      }
+      covered = { stamps, at: receipt() };
+      if (current(appSources(app, out), readMarker())) return null;
       console.log(`${app}: a source changed while it built: building it again`);
     }
   };
@@ -1421,10 +1429,9 @@ export function rebuildOnChange(dist, build = null) {
     if (Date.now() - checked < 300) return null;
     checked = Date.now();
     const card = readMarker(), settings = settingChanges(card?.env ?? {}, env, app);
-    const sources = appSources(app, out);
     // Older local release receipts did not record their package imports.
     const legacy = card?.release && card.target === 'js' && !('linkedSources' in card);
-    if (!legacy && !settings.length && !newer(sources) && sources.digest === card?.sources && !linkedChanged(card)) return null;
+    if (!legacy && !settings.length && current(appSources(app, out), card)) return null;
     console.log(`${app}: ${settings.length ? `the build has other settings than this server (${settings.map((c) => c.name).join(', ')})` : 'a source changed since the build'}: building it again`);
     running = again().finally(() => { running = null; });
     return running;

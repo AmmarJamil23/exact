@@ -1,4 +1,4 @@
-//! CPU-only conservative ink selection. Full shaping and GPU paint stay intact.
+//! Conservative ink selection for painting an already shaped paragraph.
 use super::catalog::{subpixel, Catalog, FaceKey, GlyphKey};
 use super::lines::{LayoutGlyph, Lines};
 use super::{GlyphRun, Paragraph, RunPaint, TextEngine};
@@ -185,6 +185,20 @@ impl TextEngine {
         scale: f32,
         clip: Option<(Transform, [f32; 4])>,
     ) -> Vec<GlyphRun> {
+        self.clipped_glyph_runs(paragraph, palette, origin, scale, clip, |g, baseline| {
+            exact_ink::glyph::position(g.x, g.y, baseline, origin, scale)
+        })
+    }
+
+    pub(crate) fn clipped_glyph_runs(
+        &mut self,
+        paragraph: &Paragraph,
+        palette: &[RunPaint],
+        origin: (f32, f32),
+        scale: f32,
+        clip: Option<(Transform, [f32; 4])>,
+        position: impl Fn(&LayoutGlyph, f32) -> (f32, f32),
+    ) -> Vec<GlyphRun> {
         let mut cache = paragraph.ink.borrow_mut();
         let visible = clip
             .filter(|_| paragraph.layouts().glyphs.len() > GLYPHS_PER_CHUNK)
@@ -196,15 +210,13 @@ impl TextEngine {
                     index.viewport(origin, scale, transform, (x, y, w, h))?,
                 ))
             });
-        Self::glyph_runs_mapped(paragraph, palette, visible, |g, baseline| {
-            exact_ink::glyph::position(g.x, g.y, baseline, origin, scale)
-        })
+        Self::glyph_runs_mapped(paragraph, palette, visible, position)
     }
 }
 
 impl Paragraph {
     /// The previous frame owns the old field while this one paints. A
-    /// deferred or GPU paint need not keep its paragraph or build an index.
+    /// deferred paint need not keep its paragraph or build an index.
     pub(crate) fn reuse_field_ink(&self, old: &Rc<Self>) {
         let spec = &self.source.spec;
         if !std::ptr::eq(self, old.as_ref())
@@ -654,9 +666,10 @@ pub(super) struct Index {
     #[cfg(test)]
     pub(super) lifetime: std::sync::Arc<()>,
     spans: Vec<Bounds>,
-    // Only long lines need a map from leaves to (visual line, first glyph).
+    // Only long lines need a map from chunks to (visual line, first glyph).
     chunks: Vec<(usize, usize)>,
-    leaf_count: usize,
+    chunk_count: usize,
+    per_leaf: usize,
     leaves: usize,
     // Bounds on inputs to the CPU's f32 baseline arithmetic, not CSS line boxes.
     max_input: f64,
@@ -723,29 +736,38 @@ impl Index {
         let chunked = lines
             .lines
             .iter()
-            .any(|line| lines.glyphs_of(line).len() > GLYPHS_PER_CHUNK);
+            .any(|line| line.glyph_count() > GLYPHS_PER_CHUNK);
         let chunk_count = if chunked {
             lines.lines.iter().try_fold(0usize, |n, line| {
-                n.checked_add(lines.glyphs_of(line).len().div_ceil(GLYPHS_PER_CHUNK))
+                n.checked_add(line.glyph_count().div_ceil(GLYPHS_PER_CHUNK))
             })?
         } else {
             0
         };
-        let leaf_count = if chunked {
+        // The tree rounds up to a power of two. Group adjacent chunks when
+        // indexing each one would leave the painter drawing the whole document.
+        let budget = limit.checked_sub(chunk_count.checked_mul(size_of::<(usize, usize)>())?)?;
+        let total_chunks = if chunked {
             chunk_count
         } else {
             lines.lines.len()
         };
-        let metadata = chunk_count
-            .checked_mul(size_of::<(usize, usize)>())?
-            .checked_add(leaf_count.checked_mul(size_of::<f32>())?)?;
-        let (leaves, nodes) = storage(leaf_count, limit.checked_sub(metadata)?)?;
+        let capacity = budget / (2 * size_of::<Bounds>() + size_of::<f32>());
+        let per_leaf = total_chunks.div_ceil(1 << capacity.checked_ilog2()?).max(1);
+        let leaf_count = total_chunks.div_ceil(per_leaf);
+        let (leaves, nodes) = storage(
+            leaf_count,
+            budget.checked_sub(leaf_count.checked_mul(size_of::<f32>())?)?,
+        )?;
+        // One matching line cannot establish that the rest of a group is unchanged.
+        let previous = previous.filter(|(_, old)| per_leaf == 1 && old.per_leaf == 1);
         let mut result = Self {
             #[cfg(test)]
             lifetime: std::sync::Arc::new(()),
             spans: Vec::new(),
             chunks: Vec::new(),
-            leaf_count,
+            chunk_count: total_chunks,
+            per_leaf,
             leaves,
             max_input: 0.0,
             leaf_inputs: Vec::new(),
@@ -769,28 +791,34 @@ impl Index {
                     // For a single styled run, shaping and wrapping start
                     // afresh at each hard break. Compare its source once
                     // for all its visual lines, regardless of glyph count.
+                    let a = &p.source.data.lines[line.hard as usize].shape;
+                    let b = &old.source.data.lines[other.hard as usize].shape;
                     same_hard = ((line_no == 0 || old_lines.lines[line_no - 1].hard != other.hard)
                         && (line.hard == 0) == (other.hard == 0)
                         && !(line.hard == 0
                             && p.source.spec.text_wrap_style
                                 == exact_kernel::TextWrapStyle::Balance)
-                        && p.source.data.lines[line.hard as usize].text
-                            == old.source.data.lines[other.hard as usize].text)
+                        && (Arc::ptr_eq(a, b) || a.text == b.text))
                         .then_some(other.hard);
                 }
                 (same_hard == Some(other.hard)
                     && baseline.to_bits() == old.baselines[line_no].to_bits()
-                    && lines.glyphs_of(line).len() == old_lines.glyphs_of(other).len())
+                    && line.glyph_count() == other.glyph_count())
                 .then_some(index)
             });
+            if let Some(old) = reusable.filter(|old| !chunked && old.chunks.is_empty()) {
+                result.spans[leaves + line_no] = old.spans[old.leaves + line_no];
+                result.leaf_inputs[line_no] = old.leaf_inputs[line_no];
+                continue;
+            }
             for (chunk, glyphs) in lines.glyphs_of(line).chunks(GLYPHS_PER_CHUNK).enumerate() {
                 let first = chunk * GLYPHS_PER_CHUNK;
-                let leaf = if chunked {
+                let leaf = (if chunked {
                     result.chunks.push((line_no, first));
                     result.chunks.len() - 1
                 } else {
                     line_no
-                };
+                }) / per_leaf;
                 if let Some((old, i)) =
                     reusable.and_then(|old| Some((old, old.leaf(line_no, first)?)))
                 {
@@ -832,8 +860,8 @@ impl Index {
                         (f64::from(baseline) + f64::from(y)) * f64::from(scale),
                     ));
                 }
-                result.spans[leaves + leaf] = span;
-                result.leaf_inputs[leaf] = max_input;
+                result.spans[leaves + leaf] = result.spans[leaves + leaf].union(span);
+                result.leaf_inputs[leaf] = result.leaf_inputs[leaf].max(max_input);
             }
         }
         for i in (1..leaves).rev() {
@@ -845,7 +873,7 @@ impl Index {
 
     fn leaf(&self, line: usize, first: usize) -> Option<usize> {
         if self.chunks.is_empty() {
-            return (first == 0 && line < self.leaf_count).then_some(line);
+            return (first == 0 && line < self.chunk_count).then_some(line);
         }
         self.chunks.binary_search(&(line, first)).ok()
     }
@@ -953,8 +981,8 @@ impl Index {
                 return 1;
             }
             if node >= index.leaves {
-                let chunk = node - index.leaves;
-                if chunk < index.leaf_count {
+                let start = (node - index.leaves) * index.per_leaf;
+                for chunk in start..(start + index.per_leaf).min(index.chunk_count) {
                     draw(chunk);
                 }
                 1
@@ -1322,7 +1350,8 @@ mod tests {
             lifetime: std::sync::Arc::new(()),
             spans: vec![Bounds::EMPTY, Bounds::ALL, Bounds::ALL, Bounds::ALL],
             chunks: Vec::new(),
-            leaf_count: 2,
+            chunk_count: 2,
+            per_leaf: 1,
             leaves: 2,
             max_input: 0.0,
             leaf_inputs: vec![0.; 2],

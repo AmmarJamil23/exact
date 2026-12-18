@@ -8,7 +8,8 @@ extension Presenter {
     /// `dialog` by its id, in the session's top layer as its invoker's
     /// `command="show-modal"` puts it (DialogsMac).
     func dialogCommand(_ name: String, _ id: String) {
-        guard let dialog = carrying("tag:dialog").first(where: { $0.props["id"] == id }) else {
+        noteSharedIDs(name, [id])
+        guard let dialog = element(named: id), dialog.props["semanticTag"] == "dialog" else {
             if name == "showModal" { session?.log("showModal \(id) refused: no dialog has that id") }
             return
         }
@@ -17,11 +18,16 @@ extension Presenter {
         } else if name == "showModal" { dialogs.show(dialog) } else { dialogs.close(dialog) }
     }
 
-    /// The action's focus(html-id), delivered only after the batch is mounted.
+    /// The action's focus(html-id[, preventScroll=bool]), delivered only after the batch is mounted.
     func focusElement(_ args: [Any], selectText: Bool = false) {
-        guard args.count == 1, let name = args.first as? String,
-              let target = views.values.sorted(by: { $0.id < $1.id }).first(where: { $0.props["id"] == name }) else { return }
-        if !selectText, menus.focus(target) { return }
+        guard let name = args.first as? String,
+              args.count == 1 || (args.count == 2 && !selectText && args[1] is Bool) else { return }
+        guard let target = views.values.sorted(by: { $0.id < $1.id }).first(where: { $0.props["id"] == name }) else {
+            _ = focusSvgElement(named: name, selectText: selectText)
+            return
+        }
+        let preventScroll = args.count == 2 && (args[1] as? Bool) == true
+        if !selectText, menus.focus(target, preventScroll: preventScroll) { return }
         // A search input the window's toolbar hosts, or a prompt's input lent to its
         // alert, has no box in the page (LLP 1115.002 D2): the caret goes to its field.
         if target.pageField != nil {
@@ -42,7 +48,7 @@ extension Presenter {
             return
         }
         let responder = target.web ?? keyView(of: target)
-        if responder.acceptsFirstResponder { window.makeFirstResponder(responder) }
+        if responder.acceptsFirstResponder { _ = window.makeFirstResponder(responder) }
         if selectText, window.firstResponder === target.textArea || target.field?.currentEditor() != nil { fieldSelections.selectAll(target) }
     }
 
@@ -52,6 +58,7 @@ extension Presenter {
         // In the window the keyboard is in: an open dialog's sheet, else the page's.
         guard var window = frontWindow else { return }
         if let name = args.first as? String {
+            if blurSvgElement(named: name) { return }
             guard let target = views.values.sorted(by: { $0.id < $1.id }).first(where: { $0.props["id"] == name }) else { return }
             window = target.window ?? window
             if target.kind == "native" {

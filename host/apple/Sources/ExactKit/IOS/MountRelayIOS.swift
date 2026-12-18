@@ -20,7 +20,7 @@ package protocol RelayMount: UIView {
 extension PresentationMount: RelayMount {}
 
 package final class MountRelay: NSObject, UIGestureRecognizerDelegate {
-    private weak var presenter: Presenter?
+    weak var presenter: Presenter?
     unowned let mount: UIView
     private let pointer = PointerRecognizer(target: nil, action: nil)
     private let press = UILongPressGestureRecognizer()
@@ -51,10 +51,12 @@ package final class MountRelay: NSObject, UIGestureRecognizerDelegate {
     /// With `holders`, a node that holds the mount counts too, as its own
     /// menu leaves a press on the mount to the mount's (`ContextMenuHost`).
     func listener(_ touched: UIView?, contextMenu: Bool = false, holders: Bool = false, _ listens: (NodeView) -> Bool) -> NodeView? {
+        if NodeView.inGuest(touched, below: mount) { return nil }
+        if let hit = touched.flatMap(NodeView.innermost), hit.authoredInert { return nil }
         var view = touched
-        while let v = view {
+        while let v = view, !(v is ExactView) {
             // One inside the mount, or one that holds it (the root over a layer of lifted nodes), hears the touch itself
-            if let n = v as? NodeView, listens(n), !(contextMenu ? n.formDisabled : n.disabled) {
+            if let n = v as? NodeView, listens(n), !(contextMenu ? n.formDisabled : n.disabled), !n.authoredInert {
                 return n.isDescendant(of: mount) || !holders && mount.isDescendant(of: n) ? nil : n
             }
             // A `portal` mover inside the mount relays its own touches (`syncPortalRelay`).
@@ -96,7 +98,10 @@ package final class MountRelay: NSObject, UIGestureRecognizerDelegate {
     }
     @objc private func longPressed(_ g: UILongPressGestureRecognizer) { pressed?.openContext(g) }
     @objc private func doubleTapped(_ g: UITapGestureRecognizer) { doubled?.doubleClicked(g) }
-    func remove() { for g in [pointer, press, double] as [UIGestureRecognizer] { mount.removeGestureRecognizer(g) } }
+    func remove() {
+        pointer.releaseEarlyPresses()
+        for g in [pointer, press, double] as [UIGestureRecognizer] { mount.removeGestureRecognizer(g) }
+    }
 }
 
 extension NodeView {

@@ -2,15 +2,8 @@
 //! against the viewport, not its narrow positioned ancestor, and read where
 //! its host shows it.
 use super::*;
-use crate::{DataError, DataSource, Runner};
+use crate::Runner;
 use exact_kernel::Offer;
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 #[test]
 fn top_layer_list_markers_follow_the_boxes_the_runner_keeps() {
@@ -63,7 +56,7 @@ fn a_popover_is_read_where_its_host_shows_its_block() {
 "#;
     let mut r = Runner::boot(
         contract::compile(source).unwrap(),
-        NoData,
+        (),
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -111,7 +104,7 @@ fn a_popovers_block_clips_nothing() {
 "#;
     let mut r = Runner::boot(
         contract::compile(source).unwrap(),
-        NoData,
+        (),
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -215,7 +208,7 @@ fn an_unpainted_border_does_not_clip_descendant_hits() {
 "#;
     let mut r = Runner::boot(
         contract::compile(source).unwrap(),
-        NoData,
+        (),
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -259,14 +252,14 @@ fn a_point_in_a_room_finds_no_box_of_it() {
 "#;
     let mut r = Runner::boot(
         contract::compile(source).unwrap(),
-        NoData,
+        (),
         Kernel::with_monospace(),
         Default::default(),
         "/",
     )
     .unwrap();
     let root = r.kernel().roots()[0];
-    let read = |r: &mut Runner<NoData>| {
+    let read = |r: &mut Runner<()>| {
         r.kernel_mut()
             .compute_layout(root, Offer::definite(400.0, 800.0))
             .unwrap();

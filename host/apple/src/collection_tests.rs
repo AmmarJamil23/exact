@@ -38,12 +38,20 @@ impl DataSource for Rows {
 }
 
 fn fixture(source: &str) -> (Bridge<Rows>, String, Rc<Counter<usize>>) {
+    fixture_as(source, |rows| rows)
+}
+
+/// The fixture with its rows as `wrap` gives them: the exports' registry holds `HostedSource<Rows>`
+fn fixture_as<D: DataSource>(
+    source: &str,
+    wrap: impl FnOnce(Rows) -> D,
+) -> (Bridge<D>, String, Rc<Counter<usize>>) {
     let data = Rows::default();
     let queries = data.queries.clone();
     let plan = contract::compile(source).unwrap().encode();
     let (host, batch) = Host::boot(
         &plan,
-        data,
+        wrap(data),
         Box::new(MonospaceMeasurer::default()),
         400.,
         600.,
@@ -56,7 +64,7 @@ fn fixture(source: &str) -> (Bridge<Rows>, String, Rc<Counter<usize>>) {
     (bridge, batch, queries)
 }
 
-fn snapshot(bridge: &Bridge<Rows>) -> CollectionSnapshot {
+fn snapshot<D: DataSource>(bridge: &Bridge<D>) -> CollectionSnapshot {
     bridge
         .host
         .as_ref()
@@ -99,7 +107,7 @@ fn send(bridge: &mut Bridge<Rows>, facts: &CollectionFeedback, now_ms: f64) -> S
     String::from_utf8(bridge.output_bytes(len as usize).to_vec()).unwrap()
 }
 
-fn state(bridge: &Bridge<Rows>) -> (String, String, f64, f64) {
+fn state<D: DataSource>(bridge: &Bridge<D>) -> (String, String, f64, f64) {
     let host = bridge.host.as_ref().unwrap();
     (
         host.runner().collections_json(),
@@ -671,7 +679,7 @@ mod exports {
     #[test]
     fn collection_export_uses_the_runtime_buffer_and_refuses_dead_or_busy_handles() {
         let rt = exact_create();
-        let (bridge, _, _) = fixture(SOURCE);
+        let (bridge, _, _) = fixture_as(SOURCE, exact_runner::HostedSource::App);
         let bytes = facts(&snapshot(&bridge), 16_000.).encode().unwrap();
         with_entry(&EXACT_RUNTIMES, rt, |entry| {
             entry.bridge = bridge;
@@ -720,10 +728,10 @@ component App
               text "Refresh"
             text `${refreshes}` testId="count"
 "#;
-        let mut bridge = Bridge::<Rows>::new();
+        let mut bridge = Bridge::<exact_runner::HostedSource<Rows>>::new();
         bridge.boot(
             &contract::compile(APP).unwrap().encode(),
-            Rows::default(),
+            exact_runner::HostedSource::App(Rows::default()),
             Hooks::none(),
             400.,
             800.,
@@ -1122,7 +1130,7 @@ fn a_build_measures_its_rows_in_its_commit_without_retirement() {
         assert_eq!(state(&bridge), before);
     }
     let mut bytes = measurement.encode().unwrap();
-    let flags = u32::from_le_bytes(bytes[92..96].try_into().unwrap()) | 1024;
+    let flags = u32::from_le_bytes(bytes[92..96].try_into().unwrap()) | 2048;
     bytes[92..96].copy_from_slice(&flags.to_le_bytes());
     bridge.input_write(&bytes);
     let len = bridge.collection_feedback(bytes.len(), 1000.);

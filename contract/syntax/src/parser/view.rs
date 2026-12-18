@@ -2,6 +2,15 @@
 
 use super::*;
 
+pub(super) enum Head {
+    Children,
+    If,
+    For,
+    Match,
+    Use(String),
+    Element(String),
+}
+
 impl Parser {
     pub(super) fn view_range(&mut self, owner: Span, start: Span) {
         if self.view_ranges {
@@ -14,11 +23,10 @@ impl Parser {
     /// `if cond`, with `else if` and `else` as an action's (@ref LLP 1116.015 D1).
     #[inline(never)]
     pub(super) fn node_if(&mut self, span: Span) -> R<Node> {
-        self.next();
         let cond = self.expr()?;
         self.view_range(span, span);
         self.newline()?;
-        let then = self.required_block(span, "if", |p| p.node())?;
+        let then = self.required_block(span, "if", Self::node)?;
         let mut otherwise = Vec::new();
         if self.at_ident("else") {
             self.next();
@@ -32,7 +40,7 @@ impl Parser {
                 }
             } else {
                 self.after_else("if")?;
-                otherwise = self.required_block(span, "else", |p| p.node())?;
+                otherwise = self.required_block(span, "else", Self::node)?;
             }
         }
         Ok(Node::When {
@@ -46,7 +54,6 @@ impl Parser {
     /// `for x in xs key=…`, or `for x, i in xs key=…` (@ref LLP 1116.015 D1).
     #[inline(never)]
     pub(super) fn node_for(&mut self, span: Span) -> R<Node> {
-        self.next();
         let var = self.named_ident(span)?;
         let index = if self.at_punct(",") {
             self.next();
@@ -72,7 +79,7 @@ impl Parser {
         let key = self.expr()?;
         self.view_range(span, span);
         self.newline()?;
-        let body = self.block(|p| p.node())?;
+        let body = self.block(Self::node)?;
         Ok(Node::Each {
             tag: 0,
             var,
@@ -84,9 +91,27 @@ impl Parser {
         })
     }
 
-    /// The word a view line begins with, once the line is a node at all.
+    fn check_view_depth(&self) -> R<()> {
+        if self.view_depth < crate::MAX_SITE_DEPTH {
+            return Ok(());
+        }
+        self.err(
+            "syntax-view-depth",
+            format!(
+                "views nest {} sites deep, over the limit of {}",
+                self.view_depth + 1,
+                crate::MAX_SITE_DEPTH
+            ),
+        )
+    }
+
+    /// Check the token before consuming it. Only tags and component names
+    /// survive in the tree. Keep the token and its checks off recursive frames.
     #[inline(never)]
-    pub(super) fn node_word(&mut self) -> R<(String, Span)> {
+    pub(super) fn view_head(&mut self) -> R<(Head, Span)> {
+        // Refuse before constructing an AST deeper than `MAX_SITE_DEPTH`: later
+        // compiler passes and runtime realization walk this tree recursively.
+        self.check_view_depth()?;
         if self.at_state() {
             return self.err(
                 "syntax-state",
@@ -99,12 +124,12 @@ impl Parser {
                 "`@media` goes inside a `style` or under a view element, before the element's children",
             );
         }
-        let (word, span) = match self.peek_kind().clone() {
+        let (word, span) = match self.peek_kind() {
             TokenKind::Ident(w) => (w, self.peek().span),
             other => {
                 return self.err(
                     "syntax-expected-node",
-                    format!("expected a view node, found {}", describe(&other)),
+                    format!("expected a view node, found {}", describe(other)),
                 )
             }
         };
@@ -116,12 +141,35 @@ impl Parser {
                 ),
             );
         }
-        Ok((word, span))
+        let head = match word.as_str() {
+            "children" => Head::Children,
+            "if" => Head::If,
+            "for" => Head::For,
+            "match" => Head::Match,
+            "when" => {
+                self.retired_view(span, "if");
+                Head::If
+            }
+            "each" => {
+                self.retired_view(span, "for");
+                Head::For
+            }
+            _ => {
+                self.refuse_view_word(word)?;
+                if word.starts_with(char::is_uppercase) {
+                    Head::Use(word.clone())
+                } else {
+                    Head::Element(word.clone())
+                }
+            }
+        };
+        self.pos += 1;
+        Ok((head, span))
     }
 
     /// A word that begins no view node, refused with the edit to make.
     #[inline(never)]
-    pub(super) fn refuse_view_word(&self, word: &str) -> R<()> {
+    fn refuse_view_word(&self, word: &str) -> R<()> {
         match word {
             // @ref LLP 1035.005.000 D9 — `provide` is a component section;
             // the nested view form, whose scope was its subtree, is gone.
@@ -166,7 +214,6 @@ impl Parser {
 
     #[inline(never)]
     pub(super) fn node_match(&mut self, span: Span) -> R<Node> {
-        self.next();
         let subject = self.expr()?;
         self.newline()?;
         let is_platform = matches!(
@@ -175,7 +222,7 @@ impl Parser {
                 if field == "platform" && matches!(&**base, Expr::Ident(..))
         );
         if !is_platform && self.at_value_case_block() {
-            let arms = self.value_match_block(false, |p| p.node())?;
+            let arms = self.value_match_block(false, Self::node)?;
             let some =
                 super::value_match::block_match(span, arms, |cond, then, otherwise, span| {
                     Node::When {
@@ -213,11 +260,11 @@ impl Parser {
                         && self.at_ident("case")
                         && matches!(self.peek2(), TokenKind::Str(_)) =>
                     {
-                        self.platform_match_case(&mut cases, |p| p.node())?;
+                        self.platform_match_case(&mut cases, Self::node)?;
                     }
                     _ => {
                         let var = self.option_match_case(span, some.is_some(), none.is_some())?;
-                        let body = self.block(|p| p.node())?;
+                        let body = self.block(Self::node)?;
                         match var {
                             Some(var) => some = Some((var, body)),
                             None => none = Some(body),
@@ -265,11 +312,13 @@ impl Parser {
             id: "contract-match-arms",
             message: "`match` needs `case some(x)`".into(),
             span,
+            related: vec![],
         })?;
         let none = none.ok_or_else(|| SyntaxError {
             id: "contract-match-arms",
             message: "`match` needs `case none`".into(),
             span,
+            related: vec![],
         })?;
         Ok(Node::Match {
             tag: 0,
@@ -297,6 +346,7 @@ impl Parser {
                 id: "contract-match-platform",
                 message: format!("unknown platform {host:?}"),
                 span: case,
+                related: vec![],
             });
         }
         if let Some((_, first, _)) = cases.iter().find(|(name, _, _)| *name == host) {
@@ -332,6 +382,7 @@ impl Parser {
                 id: "contract-match-platform",
                 message: "a platform match takes only quoted platform cases".into(),
                 span,
+                related: vec![],
             });
         }
         let mut otherwise = vec![];
@@ -392,11 +443,10 @@ impl Parser {
     }
     #[inline(never)]
     pub(super) fn node_use(&mut self, word: String, span: Span) -> R<Node> {
-        self.next();
         self.expect_punct("(")?;
         let args = self.named_args()?;
         self.newline()?;
-        let children = self.block(|p| p.node())?;
+        let children = self.block(Self::node)?;
         Ok(Node::Use {
             name: word,
             args,
@@ -406,7 +456,6 @@ impl Parser {
     }
     #[inline(never)]
     pub(super) fn node_element(&mut self, word: String, span: Span) -> R<Node> {
-        self.next();
         let mut positional = Vec::new();
         let mut attrs = Vec::new();
         self.attr_line(&mut positional, &mut attrs, false)?;
@@ -414,34 +463,13 @@ impl Parser {
         let mut children = Vec::new();
         if matches!(self.peek_kind(), TokenKind::Indent) {
             self.next();
-            // The attribute list may continue on deeper lines that
-            // begin with `name=`; a child never does (LLP 1035.005 D1).
-            // So may a part's block, `::placeholder` (parts.rs).
-            // And a state part's, `:disabled` (states.rs).
-            while self.at_continuation() || self.at_part() || self.at_state() || self.at_media() {
-                if self.at_part() {
-                    self.part(&format!("`{word}`"), false, &mut attrs)?;
-                    continue;
-                }
-                if self.at_state() {
-                    self.state_part(&format!("`{word}`"), false, &mut attrs)?;
-                    continue;
-                }
-                if self.at_media() {
-                    self.media_part(&format!("`{word}`"), &mut attrs)?;
-                    continue;
-                }
-                self.attr_line(&mut positional, &mut attrs, true)?;
-                self.newline()?;
-            }
-            children = self.block_rest(|p| p.node())?;
+            self.continued_attrs(&word, &mut positional, &mut attrs)?;
+            children = self.block_rest(Self::node)?;
         }
         // A label on a container is its first text child on every host
         // (LLP 1017.001 for buttons).
         if matches!(word.as_str(), "button" | "blockquote" | "li") && positional.len() == 1 {
-            if self.view_depth >= 256 {
-                return self.err("syntax-view-depth", "views nest more than 256 sites deep");
-            }
+            self.check_view_depth()?;
             children.insert(
                 0,
                 Node::Element {
@@ -467,6 +495,34 @@ impl Parser {
             place: None,
             panel: None,
         })
+    }
+    fn continued_attrs(
+        &mut self,
+        word: &str,
+        positional: &mut Vec<Expr>,
+        attrs: &mut Vec<Attr>,
+    ) -> R<()> {
+        // The attribute list may continue on deeper lines that
+        // begin with `name=`; a child never does (LLP 1035.005 D1).
+        // So may a part's block, `::placeholder` (parts.rs).
+        // And a state part's, `:disabled` (states.rs).
+        while self.at_continuation() || self.at_part() || self.at_state() || self.at_media() {
+            if self.at_part() {
+                self.part(&format!("`{word}`"), false, attrs)?;
+                continue;
+            }
+            if self.at_state() {
+                self.state_part(&format!("`{word}`"), false, attrs)?;
+                continue;
+            }
+            if self.at_media() {
+                self.media_part(&format!("`{word}`"), attrs)?;
+                continue;
+            }
+            self.attr_line(positional, attrs, true)?;
+            self.newline()?;
+        }
+        Ok(())
     }
 }
 
@@ -494,8 +550,7 @@ fn heading(word: String, span: Span, attrs: &mut Vec<Attr>) -> R<String> {
                 "an `{word}` is a heading of level {level}: drop its `{}`, or write `text … role=\"heading\" aria-level=…` for a level the app computes",
                 a.name
             ),
-            span: a.span,
-        });
+            span: a.span, related: vec![] });
     }
     for (name, value) in [
         ("role", Expr::Str("heading".into(), span)),

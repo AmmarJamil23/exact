@@ -164,3 +164,23 @@ test('a failed read of the index writes nothing over it', async () => {
   await expect(answer('keepTranscript', [{ transcript: 'app:/data/takes/take-2.transcript' }], {}, storage)).rejects.toThrow('Permission denied');
   expect(writes).toEqual([]);
 });
+
+test('malformed JSON in the indexes is not overwritten when saving', async () => {
+  const { answer } = await import('./app.ts');
+  const original = [
+    ['app:/data/takes/index.json', '[{"name":"take-1"}'],
+    ['app:/data/takes/transcripts.json', '{"take-1":true'],
+  ];
+  const files = new Map(original);
+  const storage = { fs: {
+    readFile: async (path) => new TextEncoder().encode(files.get(path)).buffer,
+    mkdir: async () => {},
+    writeFile: async (path, bytes) => { files.set(path, new TextDecoder().decode(bytes)); },
+  } };
+  const edits = await Promise.allSettled([
+    answer('keepTake', ['app:/data/takes/take-2.m4a', 1000, 1, 1], {}, storage),
+    answer('keepTranscript', [{ transcript: 'app:/data/takes/take-2.transcript' }], {}, storage),
+  ]);
+  expect([...files]).toEqual(original);
+  expect(edits).toEqual(Array(2).fill({ status: 'rejected', reason: expect.any(SyntaxError) }));
+});

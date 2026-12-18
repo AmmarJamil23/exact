@@ -115,6 +115,40 @@ impl ControlKind {
         }
     }
 
+    /// [`Self::default_size`] adjusted for an authored `-exact-control-size`
+    /// (`None` when unsaid or `appearance: none`).
+    pub fn default_size_for(self, em: f32, control_size: Option<crate::ControlSize>) -> (f32, f32) {
+        let (w, h) = self.default_size(em);
+        let Some(size) = control_size else {
+            return (w, h);
+        };
+        match crate::style::metrics::column() {
+            crate::style::metrics::Column::Neutral
+                if matches!(
+                    self,
+                    ControlKind::Select
+                        | ControlKind::Date
+                        | ControlKind::Time
+                        | ControlKind::DateTimeLocal
+                ) =>
+            {
+                let factor = em / crate::style::relative::MEDIUM;
+                (w * factor, h * factor)
+            }
+            crate::style::metrics::Column::Material => {
+                let factor = size_scale(size);
+                match self {
+                    ControlKind::Checkbox | ControlKind::Radio | ControlKind::Switch => {
+                        (w * factor, h * factor)
+                    }
+                    ControlKind::Range => (w, h * factor),
+                    _ => (w, h),
+                }
+            }
+            _ => (w, h),
+        }
+    }
+
     /// Whether `value` is one a date control's kind takes, in HTML's value
     /// format (a valid date, time or local date and time string): the
     /// empty string, a cleared control's, included. Other kinds take any.
@@ -147,17 +181,78 @@ impl ControlKind {
     }
 }
 
-/// The kind and font size of a mark its host draws one size for every node
-/// of a font size: a checkbox's, a radio's and a switch's, shown natively.
-pub(crate) fn mark_key(arena: &crate::arena::NodeArena, slot: u32) -> Option<(ControlKind, u32)> {
+/// Painted/Material scale factor for `-exact-control-size` (LLP 1069.011.001 D8).
+pub fn size_scale(size: crate::ControlSize) -> f32 {
+    match size {
+        crate::ControlSize::Mini => 0.75,
+        crate::ControlSize::Small => 0.875,
+        crate::ControlSize::Medium => 1.0,
+        crate::ControlSize::Large => 1.125,
+    }
+}
+
+/// The neutral look's font-size multiplier in `rem` for `-exact-control-size`
+/// (LLP 1069.011.001 D8; LLP 1115.000 D4 part B): subheadline for `mini` and
+/// `small`, body for `medium`, and body × 18/16 for `large`. Independent of
+/// the process's metric column so every neutral caller reads the same ratio.
+pub fn neutral_font_rem(size: crate::ControlSize) -> f32 {
+    let medium = crate::style::relative::MEDIUM;
+    let body_index = crate::TEXT_STYLE_BODIES
+        .iter()
+        .position(|&b| b == medium)
+        .expect("schema textStyleBodies includes 16");
+    let style_rem = |name| {
+        let id = crate::style::relative::text_style(name).expect("schema text style");
+        crate::TEXT_STYLES[usize::from(id)].sizes[body_index] / medium
+    };
+    let rem = match size {
+        crate::ControlSize::Mini | crate::ControlSize::Small => style_rem("-exact-subheadline"),
+        crate::ControlSize::Medium => style_rem("-exact-body"),
+        crate::ControlSize::Large => style_rem("-exact-body") * 18.0 / 16.0,
+    };
+    debug_assert!(rem.is_finite() && rem > 0.0);
+    rem
+}
+
+/// Default content size for `slot`, passing its authored `-exact-control-size`
+/// when native.
+pub(crate) fn default_size(
+    arena: &crate::arena::NodeArena,
+    slot: u32,
+    kind: ControlKind,
+) -> (f32, f32) {
+    let style = arena.style(slot);
+    let em = arena.computed_source(slot, StyleId::FontSize).font_size;
+    let size = (style.appearance != crate::Appearance::None
+        && style.mask.has(StyleId::ControlSize))
+    .then_some(style.control_size);
+    kind.default_size_for(em, size)
+}
+
+/// Cache key for a shared native mark size (`kind`, `font_size.to_bits()`, `control_size`).
+pub(crate) type MarkSizeKey = (ControlKind, u32, crate::ControlSize);
+
+/// The kind, font size and (where the host sizes marks by it) control size of a
+/// mark its host draws one size for every node of that combination: a
+/// checkbox's, a radio's and a switch's, shown natively.
+///
+/// UIKit (`Column::Ios`) has no control-size API on checkboxes, radios or
+/// switches, so all `-exact-control-size` values share one measurement key per
+/// `(kind, font_size)` there (LLP 1069.011.001 D8).
+pub(crate) fn mark_key(arena: &crate::arena::NodeArena, slot: u32) -> Option<MarkSizeKey> {
     let kind = ControlKind::of(arena.node_type(slot), arena.props(slot))?;
     let mark = matches!(
         kind,
         ControlKind::Checkbox | ControlKind::Radio | ControlKind::Switch
     );
     let font = arena.computed_source(slot, StyleId::FontSize).font_size;
-    (mark && arena.style(slot).appearance != crate::Appearance::None)
-        .then(|| (kind, font.to_bits()))
+    let style = arena.style(slot);
+    let size = if crate::style::metrics::column() == crate::style::metrics::Column::Ios {
+        crate::ControlSize::Medium
+    } else {
+        style.control_size
+    };
+    (mark && style.appearance != crate::Appearance::None).then(|| (kind, font.to_bits(), size))
 }
 
 /// The size `slot`'s host last reported for a mark of its kind and font
@@ -441,6 +536,10 @@ pub struct PressFace {
     /// Its first `text` child's text, processed by its effective `white-space`
     /// style; none when empty.
     pub title: Option<String>,
+    /// Spoken title when an `aria-hidden` run makes what is spoken differ from
+    /// `title` (including `Some("")` when every word is `aria-hidden`). `None`
+    /// when identical to `title`.
+    pub spoken_title: Option<String>,
     /// The second text, the platform's semantic subtitle (LLP 1069.011.001 D3).
     pub subtitle: Option<String>,
     /// Axis and child order resolved to the platform's image placement.
@@ -725,6 +824,27 @@ impl Kernel {
             .collect()
     }
 
+    fn display_or_inert_hidden(&self, slot: u32, check_inert: bool, shown: &[ViewId]) -> bool {
+        let arena = self.arena();
+        let mut at = Some(slot);
+        for _ in 0..arena.live_count() {
+            let Some(s) = at else {
+                return false;
+            };
+            if arena.style(s).display == crate::Display::None
+                || (check_inert && arena.props(s).bool(PropId::Inert) == Some(true))
+            {
+                return true;
+            }
+            if shown.contains(&arena.local_id(s)) {
+                return false;
+            }
+            at = arena.parent(s);
+        }
+        debug_assert!(at.is_none(), "parent chain exceeded live node count");
+        at.is_some()
+    }
+
     pub(crate) fn hidden_in(
         &self,
         id: ViewId,
@@ -737,23 +857,34 @@ impl Kernel {
         {
             return Some(true);
         }
-        let mut at = Some(slot);
+        Some(self.display_or_inert_hidden(slot, check_inert, shown))
+    }
+
+    /// Effective `visibility` of `id`, reading active presented `visibility`
+    /// overrides from `presented` before falling back to computed/inherited
+    /// style rows (CSS Transitions 1 §7; CSS 2.2 §11.2).
+    pub fn effective_visibility(
+        &self,
+        id: ViewId,
+        presented: impl Fn(crate::NodeKey) -> Option<crate::Visibility>,
+    ) -> crate::Visibility {
+        let arena = self.arena();
+        let mut at = arena.slot_of(id);
         for _ in 0..arena.live_count() {
-            let Some(s) = at else {
-                return Some(false);
+            let Some(slot) = at else {
+                return crate::Visibility::Visible;
             };
-            if arena.style(s).display == crate::Display::None
-                || (check_inert && arena.props(s).bool(PropId::Inert) == Some(true))
-            {
-                return Some(true);
+            if let Some(v) = presented(arena.key(slot)) {
+                return v;
             }
-            if shown.contains(&arena.local_id(s)) {
-                return Some(false);
+            let style = arena.style(slot);
+            if style.mask.has(StyleId::Visibility) {
+                return style.visibility;
             }
-            at = arena.parent(s);
+            at = arena.parent(slot);
         }
         debug_assert!(at.is_none(), "parent chain exceeded live node count");
-        Some(at.is_some())
+        crate::Visibility::Visible
     }
 
     /// Whether `view` is rendered and reachable: computed `visibility: visible`,
@@ -768,10 +899,37 @@ impl Kernel {
         self.hidden_in(id, false, shown) == Some(true)
     }
 
+    /// [`Self::css_hidden`] reading active presented `visibility` overrides.
+    pub fn css_hidden_with(
+        &self,
+        id: ViewId,
+        shown: &[ViewId],
+        presented: impl Fn(crate::NodeKey) -> Option<crate::Visibility>,
+    ) -> bool {
+        let Some(slot) = self.arena().slot_of(id) else {
+            return false;
+        };
+        if self.effective_visibility(id, presented) != crate::Visibility::Visible {
+            return true;
+        }
+        self.display_or_inert_hidden(slot, false, shown)
+    }
+
     /// Whether `id` loses focus under HTML's focus fixup: CSS-hidden, or a
     /// disabled form control when `keep_disabled` is false (non-TV hosts).
     pub fn focus_lost(&self, id: ViewId, keep_disabled: bool, shown: &[ViewId]) -> bool {
-        if self.css_hidden(id, shown) {
+        self.focus_lost_with(id, keep_disabled, shown, |_| None)
+    }
+
+    /// [`Self::focus_lost`] reading active presented `visibility` overrides.
+    pub fn focus_lost_with(
+        &self,
+        id: ViewId,
+        keep_disabled: bool,
+        shown: &[ViewId],
+        presented: impl Fn(crate::NodeKey) -> Option<crate::Visibility>,
+    ) -> bool {
+        if self.css_hidden_with(id, shown, presented) {
             return true;
         }
         !keep_disabled
@@ -802,6 +960,68 @@ impl Kernel {
 
     fn role_eligible(&self, view: ViewId) -> bool {
         self.role_eligible_in(view, &[])
+    }
+
+    /// The first answer `found` gives at `view` or, walking up, its nearest
+    /// ancestor.
+    fn closest<T>(&self, view: ViewId, found: impl Fn(&NodeRef<'_>) -> Option<T>) -> Option<T> {
+        let mut at = self.node(view);
+        for _ in 0..=self.live_count() {
+            let node = at?;
+            if let Some(answer) = found(&node) {
+                return Some(answer);
+            }
+            at = node.parent.and_then(|id| self.node(id));
+        }
+        debug_assert!(
+            at.is_none(),
+            "a parent chain longer than the live node count"
+        );
+        None
+    }
+
+    /// Whether `aria-disabled` keeps `view` from a menu's keys (LLP 1166.000
+    /// D4): the nearest of `view` and its ancestors that sets it says `true`.
+    /// ARIA gives the state to an element's focusable descendants, and the
+    /// web's menu code reads it so; D1's eligibility reads only the member's
+    /// own. A view the tree does not hold, such as a tray menu's own Exit
+    /// row, has none.
+    pub fn role_menu_disabled(&self, view: ViewId) -> bool {
+        self.closest(view, |node| node.props.bool(PropId::AccessibilityDisabled)) == Some(true)
+    }
+
+    /// The `role="menu"` popover that ArrowDown or ArrowUp at `invoker`, a
+    /// focused button, opens, and whether the menu takes the focus at its
+    /// last eligible member (ArrowUp) rather than its first (LLP 1166.000 D4,
+    /// the WAI-ARIA APG's Menu Button pattern). `None` for any other key, for
+    /// an invoker that is no button element (a `button` with an `href` is the
+    /// web's link), that D1 makes ineligible or [`Self::role_menu_disabled`]
+    /// holds, for one inside a tablist or a menu, whose arrows the web leaves
+    /// to that group, and for a button that shows or toggles no menu by
+    /// HTML's rule (`Invocation::of`). The host knows whether the menu is
+    /// already open and which modifiers are held.
+    pub fn role_menu_button(&self, invoker: ViewId, key: &str) -> Option<(crate::NodeKey, bool)> {
+        let last = match key {
+            "ArrowDown" => false,
+            "ArrowUp" => true,
+            _ => return None,
+        };
+        let button = self.node(invoker).filter(NodeRef::is_button_element)?;
+        let grouped = |node: &NodeRef<'_>| {
+            let role = node.props.str(PropId::AccessibilityRole);
+            matches!(role, Some("tablist" | "menu")).then_some(())
+        };
+        if !self.role_eligible(invoker)
+            || self.role_menu_disabled(invoker)
+            || self.closest(invoker, grouped).is_some()
+        {
+            return None;
+        }
+        let invocation =
+            crate::Invocation::of(self, &button).filter(crate::Invocation::opens_popover)?;
+        let menu = self.node_by_key(invocation.target)?;
+        (menu.props.str(PropId::AccessibilityRole) == Some("menu"))
+            .then_some((invocation.target, last))
     }
 
     /// A painted group's key destination and whether to press it (LLP 1166.000 D2).
@@ -1074,8 +1294,9 @@ impl Kernel {
             .into_iter()
             .filter(|id| allowed(*id) && self.role_eligible(*id))
             .partition(|id| {
-                self.node(*id)
-                    .is_some_and(|n| n.props.bool(entry) == Some(true))
+                self.node(*id).is_some_and(|n| {
+                    n.props.bool(entry) == Some(true) || n.props.str(entry) == Some("true")
+                })
             });
         Some(stop(false, named.into_iter().chain(rest).collect()))
     }
@@ -1121,73 +1342,8 @@ impl Kernel {
     }
 }
 
-/// A textarea's API value has one LF for each CRLF or lone CR in its raw
-/// value. Selection, editing and layout use those same characters.
-pub fn textarea_value(value: &str) -> std::borrow::Cow<'_, str> {
-    if value.contains('\r') {
-        value.replace("\r\n", "\n").replace('\r', "\n").into()
-    } else {
-        value.into()
-    }
-}
-
-/// Whether an input's `type` is one whose value HTML holds as a line of text.
-pub fn is_text_input_type(props: &PropList) -> bool {
-    matches!(
-        props.str(PropId::Type).unwrap_or("text"),
-        "text" | "search" | "url" | "tel" | "email" | "password"
-    )
-}
-
-/// The value a text field shows when its binding supplies its text: its
-/// [`field_value`].
-pub fn bound_field_value(props: &PropList) -> std::borrow::Cow<'_, str> {
-    field_value(props, props.str(PropId::Value).unwrap_or(""))
-}
-
-/// `value` as a field holds it: a textarea's API value, and a text input's
-/// value without U+000A and U+000D, as HTML's [value sanitization algorithm]
-/// strips them. A number field holds its value as written. The result
-/// borrows `value` where the field holds it as written, so an owned one
-/// differs from it.
-///
-/// [value sanitization algorithm]: https://html.spec.whatwg.org/multipage/input.html#value-sanitization-algorithm
-pub fn field_value<'a>(props: &PropList, value: &'a str) -> std::borrow::Cow<'a, str> {
-    if props.str(PropId::SemanticTag) == Some("textarea") {
-        textarea_value(value)
-    } else if is_text_input_type(props) && value.contains(['\n', '\r']) {
-        value.replace(['\n', '\r'], "").into()
-    } else {
-        value.into()
-    }
-}
-
-/// HTML's maxlength applies to text field types and textarea, not number or controls.
-pub fn text_maxlength(props: &crate::PropList) -> Option<usize> {
-    if props.str(PropId::SemanticTag) != Some("textarea") && !is_text_input_type(props) {
-        return None;
-    }
-    props
-        .get(PropId::Maxlength)
-        .and_then(crate::PropValue::as_int)
-        .and_then(|n| usize::try_from(n).ok())
-}
-
-/// A user-entered replacement truncated on a scalar boundary to the HTML UTF-16 limit.
-/// Authored value updates never call this; they may be longer than maxlength.
-pub fn limit_text<'a>(props: &crate::PropList, text: &'a str) -> &'a str {
-    let Some(limit) = text_maxlength(props) else {
-        return text;
-    };
-    let mut length = 0;
-    for (index, scalar) in text.char_indices() {
-        length += scalar.len_utf16();
-        if length > limit {
-            return &text[..index];
-        }
-    }
-    text
-}
+mod fields;
+pub use fields::*;
 
 #[cfg(test)]
 mod tests;

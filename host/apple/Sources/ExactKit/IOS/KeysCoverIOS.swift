@@ -64,7 +64,7 @@ extension MenuHost {
         }
         // Undecided till it has a size: its region is told before it is laid out
         guard !popover.bounds.isEmpty else { return nil }
-        guard !entry.substitutesMenu, entry.ancestor == nil, !popover.isHidden, popover.props["popover"] != "manual",
+        guard !entry.substitutesMenu, entry.ancestor == nil, !popover.isHidden, entry.stack != nil,
               popover.props["accessibilityRole"] != "menu", !Self.edits(popover),
               let presenter, let window = presenter.viewport.window, layer.window === window, KeysCover.shows(layer),
               let opener = entry.source.flatMap({ presenter.views[$0] }), opener.glassBody != nil,
@@ -136,7 +136,7 @@ final class KeysCover {
               editor.isFirstResponder, presenter.keyboardEditor === editor,
               menus?.lifts(entry) == true, entry.popover === popover,
               entry.source.flatMap({ presenter.views[$0] }) === opener, opener.incarnation == openerIncarnation,
-              popover.props["popover"] != "manual", popover.props["accessibilityRole"] != "menu", !MenuHost.edits(popover),
+              entry.stack != nil, popover.props["accessibilityRole"] != "menu", !MenuHost.edits(popover),
               let sample = KeyboardSampleIOS.existing(in: window)?.sample, sample.docked, Self.near(sample.frame, frame),
               KeyboardWindow.showing(sample.frame, over: window) === keys else { return false }
         return keys.alpha == (isLaid ? 0 : 1)
@@ -181,7 +181,7 @@ final class KeysCover {
     /// Whether `view` shows: in a window of an active scene, with no hidden or clear ancestor.
     static func shows(_ view: UIView) -> Bool {
         guard let window = view.window, window.windowScene?.activationState == .foregroundActive else { return false }
-        return sequence(first: view, next: { $0.superview }).allSatisfy { !$0.isHidden && $0.alpha > 0.01 }
+        return view.isHitTestVisibleInAncestry()
     }
 
     /// Whether a touch at `point` (the window's points) that hits `hit` in the

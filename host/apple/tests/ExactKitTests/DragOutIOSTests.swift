@@ -138,6 +138,30 @@ final class DragOutIOSTests: XCTestCase {
         XCTAssertTrue(try sources(p).dragInteraction(second, itemsForAddingTo: session, withTouchAt: CGPoint(x: 300, y: 60)).isEmpty, "off the card")
     }
 
+    /// A `painted` card's own fill (LLP 1094.000 D4) is lent to its lift's copy, held by its item from the lift until
+    /// the drag ends or the lift settles unmoved
+    func testAPaintedLiftHoldsItsFillUntilTheDragOrItsLiftEnds() throws {
+        if ExactEnv.agentPaints { throw XCTSkip("none while the agent paints (D4)") }
+        let p = page(["draggable": "true", "dataTransferText": "Mount Fuji"])
+        p.apply(wireBatch([["op": "style", "id": 10, "style": ["lift_shape": "painted", "background_color": [0, 122, 255, 255]]]]))
+        let card = try XCTUnwrap(p.views[10]), sources = try sources(p), interaction = try XCTUnwrap(drags(card).first)
+        card.layer.displayIfNeeded()
+        func lift() throws -> PointDragSession {
+            let session = PointDragSession(at: CGPoint(x: 120, y: 80), in: window)
+            session.carried = sources.dragInteraction(interaction, itemsForBeginning: session)
+            _ = sources.dragInteraction(interaction, previewForLifting: try XCTUnwrap(session.carried.first), session: session)
+            return session
+        }
+        let dragged = try lift()
+        XCTAssertNotNil(card.extras?.lentFill, "lent for the lift")
+        sources.dragInteraction(interaction, session: dragged, didEndWith: .cancel)
+        XCTAssertNil(card.extras?.lentFill, "back as the drag ends")
+        let settled = try lift()
+        XCTAssertNotNil(card.extras?.lentFill)
+        sources.dragInteraction(interaction, willAnimateLiftWith: SettledLift(), session: settled)
+        XCTAssertNil(card.extras?.lentFill, "back as the lift settles unmoved")
+    }
+
     /// LLP 1094.000 D16: each node that joins a drag hears `dragstart` once
     /// UIKit's callback returns, at the point in its box where it joined and
     /// that point in the viewport (D18), each card its own through its end,
@@ -953,6 +977,12 @@ final class DragOutIOSTests: XCTestCase {
         XCTAssertEqual(draggable.closed, [1, 0], "and once the menu has closed, only to a touch on the card")
         XCTAssertFalse(plain.rows.contains("Ask Siri"), "a plain card's menu")
     }
+}
+
+/// A lift that settles where it began, unmoved, which UIKit ends with no drag session
+final class SettledLift: NSObject, UIDragAnimating {
+    func addAnimations(_ animations: @escaping () -> Void) {}
+    func addCompletion(_ completion: @escaping (UIViewAnimatingPosition) -> Void) { completion(.start) }
 }
 
 /// A drag session at one point of `window`, which a test hands the lift.

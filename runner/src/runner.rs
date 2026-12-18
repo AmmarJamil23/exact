@@ -22,7 +22,9 @@ mod completion;
 mod control;
 mod errors;
 mod reply;
+mod reply_batch;
 pub use completion::{Completion, CompletionCapability, CompletionReply, CompletionSubscription};
+pub use reply_batch::{BatchOutcome, ReadyReply};
 #[cfg(test)]
 mod request_set_tests;
 #[cfg(test)]
@@ -30,6 +32,7 @@ mod shared_plan_tests;
 pub use errors::RunnerError;
 mod event;
 pub mod faults;
+pub use faults::FaultSnapshot;
 mod fetches;
 mod field;
 mod fonts;
@@ -40,7 +43,7 @@ mod module_work;
 mod trace;
 pub use field::{FieldSelection, InputDetails, SelectionDirection};
 mod host_kinds;
-pub use host_kinds::{HistorySwipe, ScrollDrag};
+pub use host_kinds::{HistorySwipe, NaturalSize, ScrollDrag};
 mod pointer;
 pub use pointer::{
     AtomEvent, DragDataItem, DropEffect, DropEvent, MouseEvent, PointerEvent, WheelEvent,
@@ -55,6 +58,8 @@ pub use intersect::Intersection;
 pub use shown::BlockPlacement;
 mod box_resize;
 mod geometry_facts;
+mod measured;
+pub use measured::Measured;
 mod resize;
 pub use resize::{ResizeRect, UNDELIVERED as RESIZE_UNDELIVERED};
 mod held;
@@ -92,9 +97,9 @@ mod source;
 mod tabs;
 pub use source::{
     names_app, Announce, BackgroundState, Changed, DataError, DataSource, DataSourceWrapper,
-    GrantsData, InFlight, Interrupt, Native, NativeCall, NativeHandler, Overlaid, PreloadWake,
-    QueuedSendReplacer, Report, Reporter, ResourceChange, SnapshotModule, Target, Write,
-    BACKGROUND,
+    GrantsData, GuestLogic, HostedSource, InFlight, Interrupt, Native, NativeCall, NativeHandler,
+    Overlaid, PreloadWake, QueuedSendReplacer, RenderWeb, Report, Reporter, ResourceChange,
+    SnapshotModule, Target, Write, BACKGROUND, GUEST_LOGIC, RENDER_CREDENTIALS_REFUSAL,
 };
 mod delivery;
 mod links;
@@ -108,6 +113,7 @@ pub use device_links::{AuthLinks, DeviceLinks, PickerLinks, ShareLinks};
 pub mod picker;
 pub use picker::{Picked, PickerRequest, PICKED};
 mod dated;
+pub use dated::plan_tainted_for_bake;
 mod each;
 mod facts;
 mod fragments;
@@ -132,6 +138,7 @@ mod media_session;
 pub mod outstanding;
 mod overrun;
 mod owned;
+pub use owned::OwnedLaunch;
 mod owned_sends;
 mod owned_tasks;
 mod page;
@@ -192,12 +199,12 @@ mod writes;
 use crate::instance::{Ids, InstanceError, InstanceStep, SurfaceUpdate, Tree, Update};
 use crate::request::{Answer, Dispatch, Outcome, Request, RequestClass, RequestOut};
 use crate::store::{Store, StoreWrite};
-use crate::vm::{self, Env, Frame, RowSlots};
+use crate::vm::{self, Frame, RowSlots};
 pub use carry::Carried;
-pub use checkpoint::Checkpoint;
+pub use checkpoint::{Checkpoint, FaultRow, RenderHttpPolicy};
 use exact_kernel::{CommitReceipt, Kernel, ViewId};
-use exact_plan::{ActionsId, Code, EventKind, MutationMode, MutationsId, NodesId, Plan, Value};
-pub use router::{launch_matches, routing, InputCommit, RouterChange, Routing};
+use exact_plan::{ActionsId, EventKind, MutationMode, MutationsId, NodesId, Plan, Value};
+pub use router::{launch_matches, routing, InputCommit, LaunchedEntry, RouterChange, Routing};
 pub use split::{press_writes_router, RouteInspector, StackSplit};
 pub use uploads::{UploadEnd, UploadMark};
 
@@ -286,6 +293,10 @@ struct PendingReq {
     asked_args: Option<Vec<Value>>, // its source's, once an upload's context moved `args` (D10)
     /// The source's continuation token, when the request is one.
     continuation: Option<u64>,
+    continuation_dispatched: bool,
+    source_turn: bool,
+    /// Store revision supplied to a dispatched worker turn.
+    worker_revision: Option<u64>,
     /// The module's own ticket for the fetch this request is
     /// ([`crate::Request::fetch`]): what an app's abort names it by.
     fetch: Option<u64>,
@@ -312,7 +323,10 @@ struct PendingReq {
     module_again: Option<u64>,
     /// May change its server ([`crate::Request::has_effects`]): kept when let go (LLP 1146 D2).
     effects: bool,
-    /// An earlier round may have changed its server; the answer cannot be replayed.
+    /// A held HTTP write may reach its server after handoff even if let go.
+    held_http_write: bool,
+    /// An earlier round may have changed its server, or left a store write
+    /// standing (`reply.rs`): the answer cannot be replayed.
     replay_unsafe: bool,
     /// The sequence when its answer was first asked; its later rounds keep
     /// it. Only an answer asked after a write landed retires that write.
@@ -333,6 +347,10 @@ struct PendingReq {
     reask_at: Option<f64>,
     /// Never sent: the result kept while its source is held (`advance/kept.rs`).
     kept: Option<advance::kept::Kept>,
+    /// A driver fault failed this request or an earlier turn of its ask
+    /// (`Runner::fault_failed`): a failure the ask ends with under a hold
+    /// is then the test's (LLP 1103 D5a).
+    faulted: bool,
     /// The launch's own ask (its target was in `Runner::launch` when asked),
     /// and what its replies ask for next: a wait for it, at the ask or after
     /// its reply's turn over its budget, asks again as the launch's. A refresh
@@ -340,6 +358,9 @@ struct PendingReq {
     launch: bool,
     /// The re-asks after a turn over its budget this ask's streak has made.
     reasks: usize,
+    /// Synthetic placeholder kept across early superseded POST delivery until
+    /// settlement runs the queued source refresh.
+    stand_in: bool,
 }
 
 /// An open stream's committed messages, and those the host coalesced away
@@ -352,31 +373,6 @@ pub struct StreamCount {
     pub coalesced: u64,
     /// A two-way socket's state (LLP 1016.000 D7); `None` for a listener.
     pub socket: Option<SocketState>,
-}
-
-impl PendingReq {
-    /// In flight: every request, a stream until its first value commits, and an
-    /// upload until its reply. What `pending(…)` reads, held requests included.
-    fn in_flight(&self) -> bool {
-        self.upload || self.stream.is_none_or(|s| s.messages == 0)
-    }
-
-    fn unsent(&self) -> bool {
-        self.reask_at.is_some() || self.kept.is_some()
-    }
-
-    /// Waited on by a clock (a jump, `clock settle`, `clock data`): sent and in
-    /// flight, with a reply the clock still needs (D8, D9).
-    fn waited(&self) -> bool {
-        self.in_flight() && !self.quiet() && !self.replied && !self.fixture_opened && !self.unsent()
-    }
-
-    /// A sent request with effects that may reach its server: one let go is
-    /// offered to its source to keep, and the app stays open while it is out
-    /// (LLP 1146 D2).
-    fn admitted_effects(&self) -> bool {
-        self.effects && self.refusal.is_none() && !self.refused && !self.unsent()
-    }
 }
 
 type FocusPath = Vec<(ViewId, NodesId, Vec<Frame>)>;
@@ -415,8 +411,9 @@ pub struct Runner<D: DataSource> {
     /// What a waiting replacement waits for ([`Runner::set_replacement_pending`]).
     replacement_pending: Option<&'static str>,
     slots: Vec<Value>,
+    render_initializer_facts: std::collections::BTreeMap<usize, u8>,
     derives: Vec<Option<Value>>,
-    resources: Vec<resources::ResourceRow>,
+    resources: resources::ResourceTable,
     tree: Option<Tree>,
     reorder_owner: Option<exact_kernel::NodeKey>,
     reorder_target: Option<exact_kernel::NodeKey>,
@@ -463,8 +460,8 @@ pub struct Runner<D: DataSource> {
     renewed: Vec<ViewId>,
     /// Rows the next batch mounts out of their port, and those that showed (LLP 1055 D13).
     shown: crate::list_api::RowsShown,
-    /// Retiring list rows are rebound to new items ([`Runner::set_row_reuse`]).
-    reuse: bool,
+    /// Which retiring list rows are rebound to new items ([`list_seam::RowReuse`]).
+    reuse: list_seam::RowReuse,
     /// Exact rows built or rebound by the last collection feedback or continuation turn.
     last_collection_built: usize,
     /// The 2D canvases (LLP 1056 D4), when Canvas 2D is linked.
@@ -474,8 +471,10 @@ pub struct Runner<D: DataSource> {
         crate::Request,
         std::sync::Weak<std::sync::Mutex<crate::canvas_capture::CaptureState>>,
     )>,
-    /// Requests in flight (LLP 1016): at most one per resource or mutation.
-    pending: Vec<PendingReq>,
+    /// Requests in flight (LLP 1016): indexed by ticket, target, and open sockets.
+    pending: in_flight::PendingTable,
+    /// Replies deferred when a coalesced batch stopped on a yield or rollback.
+    deferred_replies: std::collections::VecDeque<reply_batch::DeferredReply>,
     /// This commit let a request go: `conclude` tells the source what is still in flight.
     forgot: bool,
     /// The fetches the app aborted ([`DataSource::take_aborted`]) that name no
@@ -505,6 +504,8 @@ pub struct Runner<D: DataSource> {
     /// The kept ask the reply being landed made: its hold counts it, and it
     /// takes the reply's handles, only once the commit stands (`advance/kept.rs`).
     kept_landing: Option<u64>,
+    /// Sources whose kept asks settlement created in this commit (`advance/kept.rs`).
+    kept_settled: Vec<String>,
     /// The handles a reply carried whose result is kept, by kept ticket, until
     /// it is published or let go: at most one per resource row.
     kept_handles: Vec<(u64, (String, Vec<String>))>,
@@ -540,6 +541,9 @@ pub struct Runner<D: DataSource> {
     mapper_turns: mapper_turns::MapperTurns,
     /// Files picked this run, for `app:/tmp/picked/` names (LLP 1069.002 D3).
     picked_count: u64,
+    /// The live device registrations' numbers the session gave
+    /// (`modules/declared/desktop.rs`), carried across reloads.
+    registrations: modules::Numbers,
     /// Second edges waiting for the first action's async targets to settle,
     /// and lists whose edge waits for their covered route to show (`collection.rs`).
     deferred_edges: Vec<(u32, Vec<Target>)>,
@@ -557,11 +561,22 @@ pub struct Runner<D: DataSource> {
     sent_log: queue::SentLog,
     /// Resources an action asked to re-request (LLP 1054.000.000 D2).
     refresh_next: Vec<usize>,
+    /// Async reply deferred by bake or render: reuse `settle_pass`'s placeholder path.
+    deferred_reply: Option<(usize, Vec<Value>, bool)>,
+    /// Runtime member rows (`>= plan.resources.len()`) mutated since the last
+    /// settlement, so sparse settlement activates only affected members.
+    dirty_members: Vec<usize>,
     /// The `late` slots are initialized: a `late` resource settles from now
     /// on (LLP 1035.005.004 D2).
     late_ready: bool,
     /// The boot render's instances are making their requests (D8).
     owned_launch: bool,
+    /// `build_every_tab` is projecting waiting tab panels after boot.
+    projecting_tabs: bool,
+    /// `Ids::Any` projection boot: keep fault-row pending state without dispatching asks.
+    projecting: bool,
+    /// Resource whose current `query` hit a `FaultFamily::Source` rule.
+    source_fault_ask: Option<usize>,
     /// Resources whose ask in the commit being made is the launch's own,
     /// replacing a stand-in: nobody asked for fresh data, so the request is
     /// not sent as a refresh, and a reply fetched for this launch may answer
@@ -636,8 +651,12 @@ pub struct Runner<D: DataSource> {
     copied_at_checkpoint: usize,
     /// The inputs the published derives were computed against.
     settled: Option<settlement::Settled>,
+    /// Transactional checkpoint history for `self.settled`.
+    settled_history: settlement::SettledHistory,
     /// Per derive: its value depends on the durable store (bake provenance).
     derive_store_dependent: Vec<bool>,
+    /// Per-instance cache for top-level cached child derives (`derives.cached`).
+    child_derives: vm::ChildDeriveCache,
     activities: activities::Activities,
     /// What this binary and its update store know about delivery (LLP 1030
     /// D4, D7): the embedded answer until a host says otherwise.
@@ -844,6 +863,7 @@ impl<D: DataSource> Runner<D> {
             Some(_) => Vec::new(),
         };
         let mut store = Store::new_linked(data.grants(), snapshot, links.grants);
+        store.set_web_callback(delivery.web_callback.clone());
         for name in &obsolete_kept {
             store.forget_kept(name);
         }
@@ -916,6 +936,18 @@ impl<D: DataSource> Runner<D> {
             lists: links.lists.filter(|_| seams.lists.linked()),
             ..links
         };
+        let faults = match seed {
+            Seed::Carried(c) => faults::Faults::for_carried(c),
+            // A development checkpoint's source rules, when its logic answers
+            // this boot, as its answers must (`seed_checkpoint`).
+            Seed::Checkpoint(cp, _) if !delivery.production => faults::Faults::for_checkpoint(
+                (cp.faults.as_deref()).filter(|_| cp.logic.as_deref() == data.revision()),
+                cp.page_fault_bytes,
+            ),
+            _ => faults::Faults::for_boot(None),
+        }
+        .map_err(RunnerError::InvalidFaults)?;
+        let auth = crate::auth::Sessions::declared(data.grants());
         let mut runner = Runner {
             sites,
             strings,
@@ -937,17 +969,20 @@ impl<D: DataSource> Runner<D> {
             install_id: None,
             kernel,
             slots: Vec::new(),
+            render_initializer_facts: Default::default(),
             derives: Vec::new(),
-            resources: store_readers
-                .into_iter()
-                .zip(read_contents)
-                .map(|(store_reader, reads)| resources::ResourceRow {
-                    store_reader,
-                    reads_known: reads.is_some(),
-                    secret_reads: reads.unwrap_or_default(),
-                    ..Default::default()
-                })
-                .collect(),
+            resources: resources::ResourceTable::new(
+                store_readers
+                    .into_iter()
+                    .zip(read_contents)
+                    .map(|(store_reader, reads)| resources::ResourceRow {
+                        store_reader,
+                        reads_known: reads.is_some(),
+                        secret_reads: reads.unwrap_or_default(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            ),
             tree: None,
             bake_warnings: Vec::new(),
             reorder_owner: None,
@@ -981,12 +1016,13 @@ impl<D: DataSource> Runner<D> {
             surface_colors: Default::default(),
             renewed: Vec::new(),
             shown: Default::default(),
-            reuse: false,
+            reuse: Default::default(),
             last_collection_built: 0,
             canvases: links.canvas.map(|engine| engine()),
             canvas_owner: std::sync::Arc::new(()),
             canvas_captures: Vec::new(),
-            pending: Vec::new(),
+            pending: in_flight::PendingTable::default(),
+            deferred_replies: std::collections::VecDeque::new(),
             pending_mut: Vec::new(),
             announced: Default::default(),
             native: Native::default(),
@@ -1002,6 +1038,7 @@ impl<D: DataSource> Runner<D> {
             module_work: Default::default(),
             mapper_turns: Default::default(),
             picked_count: carried.map_or(0, |c| c.picked_count),
+            registrations: modules::Numbers::carried(carried),
             forgot: false,
             heard_aborts: Vec::new(),
             module_aborts: Vec::new(),
@@ -1011,6 +1048,7 @@ impl<D: DataSource> Runner<D> {
             uploads: Default::default(),
             overrun: Default::default(),
             kept_landing: None,
+            kept_settled: Vec::new(),
             kept_handles: Vec::new(),
             deferred_edges: Vec::new(),
             held_edges: Vec::new(),
@@ -1021,8 +1059,13 @@ impl<D: DataSource> Runner<D> {
             retry_reader: None,
             sent_log: Default::default(),
             refresh_next: Vec::new(),
+            deferred_reply: None,
+            dirty_members: Vec::new(),
             late_ready: false,
             owned_launch: false,
+            projecting_tabs: false,
+            projecting: matches!(seed, Seed::Checkpoint(cp, _) if cp.projecting),
+            source_fault_ask: None,
             launch: Vec::new(),
             writes: writes::Writes::default(),
             reconciling: Vec::new(),
@@ -1038,8 +1081,8 @@ impl<D: DataSource> Runner<D> {
             activities: activities::Activities::default(),
             extensions: module_seam::ModuleState(seams.modules.state()),
             listed,
-            // Boot is the app's (LLP 1133.023 D7a), until `booted` below.
-            origins: provenance::Origins::booting(),
+            // Boot is the app's, or the cold background entry that started it (LLP 1133.023 D7a).
+            origins: provenance::Origins::booting_for(crate::time::launch_cold_entry()),
             processes: Default::default(),
             wakes: Default::default(),
             calls: Default::default(),
@@ -1075,7 +1118,9 @@ impl<D: DataSource> Runner<D> {
             derives_evaluated: 0,
             copied_at_checkpoint: 0,
             settled: None,
+            settled_history: Default::default(),
             derive_store_dependent: Vec::new(),
+            child_derives: vm::ChildDeriveCache::default(),
             generation: sequence.map_or(1, |c| {
                 c.generation
                     .checked_add(1)
@@ -1085,11 +1130,10 @@ impl<D: DataSource> Runner<D> {
             replacement_pending: None,
             journal: std::collections::VecDeque::new(),
             console: Default::default(),
-            faults: faults::Faults::for_boot(carried.and_then(|c| c.faults.as_deref()))
-                .map_err(RunnerError::InvalidFaults)?,
+            faults,
             device_holds: Vec::new(),
             held_replies: Vec::new(),
-            auth: Default::default(),
+            auth,
             share_ack: Default::default(),
             device_links: DeviceLinks::CORE,
             input_source: None,
@@ -1108,6 +1152,7 @@ impl<D: DataSource> Runner<D> {
         runner.carry_modes(carried.map_or(&[], |c| &c.modes));
         runner.ask_kept_scheme();
         runner.derives = vec![None; runner.plan.derives.len()];
+        runner.child_derives = vm::ChildDeriveCache::new(runner.plan.derives.len());
         runner.sync_store_clock();
         runner.adopt_carried_resources(carried, same_logic);
         // @ref LLP 1016.000 D10 — the uploads asked, carried by resource,
@@ -1181,6 +1226,7 @@ impl<D: DataSource> Runner<D> {
         // The instances the first frame made ask for what they own.
         runner.boot_owned(&mut receipt)?;
         runner.samples_stood();
+        runner.kept_settled_stood();
         runner.publish_surfaces(surfaces);
         runner.pin_canvas_captures();
         let line = lines::boot(carried.is_some(), runner.kernel.live_count(), receipt.epoch);
@@ -1252,6 +1298,7 @@ impl<D: DataSource> Runner<D> {
         result: &Result<CommitReceipt, RunnerError>,
         was_poisoned: bool,
     ) {
+        let mut alert = false;
         let line = match result {
             Ok(r) => lines::committed(
                 what,
@@ -1261,12 +1308,20 @@ impl<D: DataSource> Runner<D> {
                 r.touched.len(),
             ),
             Err(e) if self.poisoned && !was_poisoned => {
+                alert = true;
                 format!("{what} poisoned the runner: {e:?}")
             }
-            Err(e) => format!("{what} refused: {e:?}"),
+            Err(e) => {
+                alert = e.alerts_developer();
+                format!("{what} refused: {e:?}")
+            }
         };
         self.log_router_refusals();
-        self.log(line);
+        if alert {
+            self.alert(line);
+        } else {
+            self.log(line);
+        }
     }
 
     /// The kernel, for layout and export.
@@ -1426,57 +1481,13 @@ impl<D: DataSource> Runner<D> {
     /// building one (LLP 1078; off by default). The receipts name every view of a rebound row `renewed`: a host that
     /// turns this on resets what it keeps by view for each of them, as for a new one.
     pub fn set_row_reuse(&mut self, on: bool) {
-        self.reuse = on;
+        self.reuse.scroll = on;
     }
 
     /// Whether an update failed after the tree began to change (see
     /// [`RunnerError::Poisoned`]).
     pub fn is_poisoned(&self) -> bool {
         self.poisoned
-    }
-    fn env<'a>(&'a self, params: &'a [Value], frames: &'a [Frame]) -> Env<'a> {
-        Env {
-            plan: &self.plan,
-            strings: &self.strings,
-            router: self.router.as_deref(),
-            traversal: None,
-            lists: self.links.lists,
-            format: self.links.format,
-            geometry: None,
-            slots: &self.slots,
-            derives: &self.derives,
-            resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.value,
-            ),
-            params,
-            frames,
-            now_ms: self.now_ms,
-            pending_resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.pending,
-            ),
-            current_resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.current,
-            ),
-            failed_resources: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.failed_args,
-            ),
-            failed_why: crate::vm::Column::rows(
-                &self.resources[..self.plan.resources.len()],
-                |row| &row.failed_why,
-            ),
-            pending_mutations: &self.pending_mut,
-            failed_mutations: &self.failed_mut,
-            store_dependent_derives: &[],
-            store_dependent_resources: (&[]).into(),
-        }
-    }
-    fn eval(&self, code: Code, params: &[Value], frames: &[Frame]) -> Result<Value, RunnerError> {
-        let env = self.env(params, frames);
-        Ok(vm::eval(self.plan.code(code), &env, &[])?.value)
     }
     /// The auth sessions this runner keeps (LLP 1069.006; [`crate::auth`]).
     pub fn auth_mut(&mut self) -> &mut crate::auth::Sessions {

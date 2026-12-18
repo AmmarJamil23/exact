@@ -30,16 +30,25 @@ pub(crate) struct Slots {
     /// Live nodes whose `Translate` or `PressTranslate` px changed outside a
     /// commit, paired with the rows that changed (LLP 1001 §1).
     pub(crate) restated: IdMap<NodeKey, StyleMask>,
+    /// Live nodes whose non-translate style or look rows resolved to new px
+    /// outside a commit (viewport, container, or bar-type change), drained by
+    /// hosts that mirror resolved styles (`Kernel::take_restated_styles`).
+    pub(crate) restated_styles: IdSet<NodeKey>,
 }
 
 /// Whether `relative` retains a viewport-relative `Translate` or `PressTranslate`.
 pub(crate) fn retains_viewport_translate(relative: &Relative) -> bool {
-    (relative.iter_specs()).any(|(_, spec)| matches!(spec, LengthSpec::Translate(_)))
+    relative.iter_specs().any(|(_, spec)| {
+        matches!(
+            spec,
+            LengthSpec::Translate(axes) if axes.iter().any(|a| a.reads_viewport())
+        )
+    })
 }
 
 impl Slots {
-    pub(crate) fn update(&mut self, slot: u32, relative: &Relative) {
-        if relative.is_empty() {
+    pub(crate) fn update(&mut self, slot: u32, relative: &Relative, looks_relative: bool) {
+        if relative.is_empty() && !looks_relative {
             return self.forget(slot, None);
         }
         self.all.insert(slot);
@@ -57,6 +66,7 @@ impl Slots {
         self.pending.remove(&slot);
         if let Some(key) = key {
             self.restated.remove(&key);
+            self.restated_styles.remove(&key);
         }
     }
 
@@ -80,6 +90,14 @@ impl Slots {
         );
     }
 
+    pub(crate) fn record_restated_style(&mut self, key: NodeKey, live_count: usize) {
+        self.restated_styles.insert(key);
+        debug_assert!(
+            self.restated_styles.len() <= live_count,
+            "restated_styles set must stay bounded by live nodes"
+        );
+    }
+
     fn invalidate_all(&mut self) {
         for slot in self.all.iter() {
             if self.pending.insert(slot) {
@@ -92,27 +110,42 @@ impl Slots {
 #[cfg(test)]
 thread_local! {
     pub(crate) static RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FONT_BASIS_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(super) fn before_prop(arena: &NodeArena, slot: u32) -> Option<f32> {
+pub(super) fn before_prop(arena: &NodeArena, slot: u32) -> Option<(f32, f32)> {
     matches!(
         arena.node_type(slot),
         NodeType::Control | NodeType::TextInput
     )
-    .then(|| font_basis(arena, slot))
+    .then(|| {
+        (
+            font_basis(arena, slot),
+            arena.computed_source(slot, StyleId::FontSize).font_size,
+        )
+    })
 }
 
 pub(super) fn after_prop(
     arena: &mut NodeArena,
     layout: &mut dyn LayoutMirror,
     slot: u32,
-    before: Option<f32>,
+    before: Option<(f32, f32)>,
     touched: &mut Vec<NodeKey>,
     receipt: &mut CommitReceipt,
 ) {
-    if before.is_some_and(|font| font != font_basis(arena, slot)) {
+    let Some(prev) = before else {
+        return;
+    };
+    let after = (
+        font_basis(arena, slot),
+        arena.computed_source(slot, StyleId::FontSize).font_size,
+    );
+    if prev != after {
         arena.relative.invalidate(slot);
-        if !arena.style(slot).mask.has(StyleId::FontSize) {
+        if !arena.style(slot).mask.has(StyleId::FontSize)
+            || arena.control_size_overrides_implied_font(slot)
+        {
             propagate_inherited(
                 arena,
                 layout,
@@ -126,11 +159,22 @@ pub(super) fn after_prop(
 }
 
 fn font_basis(arena: &NodeArena, slot: u32) -> f32 {
-    // A control's own type, or the bar's for a readout it hosts, is the
-    // size an `em` written on the node reads, not its parent's.
-    arena
-        .control_text_start(slot)
-        .filter(|s| s.mask.has(StyleId::FontSize))
+    #[cfg(test)]
+    FONT_BASIS_LOOKUPS.with(|count| count.set(count.get() + 1));
+    // A platform control's own type, or the bar's for a readout it hosts, is
+    // the size an `em` font-size written on the node reads, not its parent's.
+    // Neutral `-exact-control-size` sets a `rem` rule like the web's CSS
+    // rather than a platform font boundary, so authored relative `font-size`
+    // resolves against the parent while non-font `em` rows still read the
+    // control's computed font size in `queued`.
+    let platform_control = (!arena.neutral_sized_control(slot))
+        .then(|| {
+            arena
+                .control_text_start(slot)
+                .filter(|s| s.mask.has(StyleId::FontSize))
+        })
+        .flatten();
+    platform_control
         .or_else(|| arena.bar_text_start(slot))
         .map_or_else(
             || {
@@ -181,6 +225,7 @@ fn host_facts(
             arena.relative.invalidate_all();
             arena.document_style.font_size = px;
             arena.ios_text_styles = Default::default();
+            arena.neutral_sized_styles = Default::default();
             if px == MEDIUM {
                 arena.document_style.mask = arena
                     .document_style
@@ -197,6 +242,7 @@ fn host_facts(
                 if arena.neutral_tab_root(slot).is_some()
                     || arena.neutral_alert(slot)
                     || arena.neutral_content_popover(slot)
+                    || arena.neutral_sized_control(slot)
                 {
                     control_env_changed(arena, layout, slot, touched, receipt);
                     receipt.layout_invalidated = true;
@@ -339,7 +385,16 @@ fn queued(
             .collect();
         // A container unit is a share of the box's query containers, the content roots it lies
         // in (LLP 1123 D16), which the arena's environment does not hold
-        let contained = relative.iter().any(|(_, spec)| spec.is_container());
+        let looks_relative = arena
+            .looks(slot)
+            .iter()
+            .any(|(_, p)| !p.relative.is_empty());
+        let contained = relative.iter().any(|(_, spec)| spec.is_container())
+            || (looks_relative
+                && arena
+                    .looks(slot)
+                    .iter()
+                    .any(|(_, p)| p.relative.iter_specs().any(|(_, spec)| spec.is_container())));
         let env = match contained {
             true => {
                 let mut env = arena.env().clone();
@@ -348,18 +403,26 @@ fn queued(
             }
             false => std::borrow::Cow::Borrowed(arena.env()),
         };
+        let pixels = |id, spec: &LengthSpec, reference| {
+            if id == StyleId::FontSize {
+                if let Some(size) = crate::style::metrics::material_font_size(spec, root, &env) {
+                    return size;
+                }
+            }
+            spec.px(id, root, reference, device, &env)
+        };
         // `font-size` first: an `em` elsewhere on the node is its font size.
         let mut font = arena.computed_source(slot, StyleId::FontSize).font_size;
         for (id, spec) in &relative {
             if *id != StyleId::FontSize {
                 continue;
             }
-            let px = spec.px(*id, root, parent, device, &env);
+            let px = pixels(*id, spec, parent);
             if next.set_resolved(*id, px) {
                 changed.set(*id);
             }
         }
-        if next.mask.has(StyleId::FontSize) {
+        if next.mask.has(StyleId::FontSize) && !arena.control_size_overrides_implied_font(slot) {
             font = next.font_size;
         }
         let mut tr_env = None;
@@ -370,16 +433,49 @@ fn queued(
             let row_changed = match spec {
                 LengthSpec::Translate(_) => {
                     let tenv = tr_env.get_or_insert_with(|| arena.translate_env());
+                    debug_assert_eq!(tenv.root_font_size, root);
                     let v = spec.vec2(tenv).expect("Translate resolves to Vec2");
                     next.set_resolved_vec2(id, v)
                 }
+                LengthSpec::TranslateZ(z) => {
+                    let tenv = tr_env.get_or_insert_with(|| arena.translate_env());
+                    debug_assert_eq!(tenv.root_font_size, root);
+                    next.set_resolved_translate_z(z.px(tenv))
+                }
                 _ => {
-                    let px = spec.px(id, root, font, device, &env);
+                    let px = pixels(id, &spec, font);
                     next.set_resolved(id, px)
                 }
             };
             if row_changed {
                 changed.set(id);
+            }
+        }
+        if looks_relative {
+            let mut next_looks = arena.looks(slot).to_vec();
+            let mut looks_changed = false;
+            for (_, look) in next_looks.iter_mut() {
+                let specs: Vec<_> = look
+                    .relative
+                    .iter_specs()
+                    .map(|(id, spec)| (id, spec.clone()))
+                    .collect();
+                for (id, spec) in specs {
+                    let px = pixels(id, &spec, font);
+                    if look.set_resolved(id, px) {
+                        looks_changed = true;
+                    }
+                }
+            }
+            if looks_changed {
+                arena.replace_resolved_looks(slot, next_looks);
+                arena.mark_export_dirty(slot, NodeFlags::PAINT_DIRTY);
+                let key = arena.key(slot);
+                touched.push(key);
+                if record_restated {
+                    let live = arena.live_count();
+                    arena.relative.record_restated_style(key, live);
+                }
             }
         }
         if changed.is_empty() {
@@ -391,18 +487,69 @@ fn queued(
         arena.set_style(slot, next);
         arena.update_exclusion_count(slot, excluded);
         if record_restated {
-            let translate_rows = changed.intersect(
-                StyleMask::of(StyleId::Translate).union(StyleMask::of(StyleId::PressTranslate)),
-            );
+            let translate_mask =
+                StyleMask::of(StyleId::Translate).union(StyleMask::of(StyleId::PressTranslate));
+            let translate_rows = changed.intersect(translate_mask);
+            let (key, live) = (arena.key(slot), arena.live_count());
             if !translate_rows.is_empty() {
-                let (key, live) = (arena.key(slot), arena.live_count());
                 arena.relative.record_restated(key, translate_rows, live);
+            }
+            if !changed.minus(translate_mask).is_empty() {
+                arena.relative.record_restated_style(key, live);
             }
         }
         style_changed(arena, layout, slot, changed, touched, receipt);
         touched.push(arena.key(slot));
+        let before_inherited = touched.len();
         propagate_inherited(arena, layout, slot, changed, touched, receipt);
+        if record_restated && touched.len() > before_inherited {
+            let live = arena.live_count();
+            for &descendant in &touched[before_inherited..] {
+                arena.relative.record_restated_style(descendant, live);
+            }
+        }
         crate::kernel::owner::after_style(arena, layout, slot, before, touched, receipt);
         arena.relative.pending.remove(&slot);
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::FONT_BASIS_LOOKUPS;
+    use crate::{Kernel, NodeType, Op, PropId, PropValue};
+
+    #[test]
+    fn ordinary_view_prop_updates_do_not_look_up_inherited_fonts() {
+        let mut kernel = Kernel::with_monospace();
+        let mut ops = Vec::new();
+        for id in 1..=16u32 {
+            ops.push(Op::CreateView {
+                id,
+                node_type: NodeType::View,
+            });
+            if id > 1 {
+                ops.push(Op::SetChildren {
+                    id: id - 1,
+                    children: vec![id],
+                });
+            }
+        }
+        ops.push(Op::AttachRoot { id: 1 });
+        kernel.apply(0, 1, &ops).unwrap();
+
+        FONT_BASIS_LOOKUPS.with(|count| count.set(0));
+        let prop_ops: Vec<_> = (1..=16u32)
+            .map(|id| Op::SetProp {
+                id,
+                prop: PropId::AccessibilityLabel,
+                value: PropValue::Str(format!("view-{id}").into()),
+            })
+            .collect();
+        kernel.apply(1, 2, &prop_ops).unwrap();
+        assert_eq!(
+            FONT_BASIS_LOOKUPS.with(|count| count.get()),
+            0,
+            "ordinary view prop changes must not resolve inherited fonts"
+        );
     }
 }

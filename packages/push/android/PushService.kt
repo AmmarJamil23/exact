@@ -6,7 +6,8 @@
 //   `navigate`, including Expo's `body.navigate` (`ExactActivity`, `PushLocation`).
 // - In front Firebase hands the message to [onMessageReceived] instead, which shows it the same way: the channel if
 //   the app declares it, the tag (Firebase's key: the tag, id 0, so a local post and `closeNotification` meet it), and
-//   a tap through the app's alias that opens the same location, or the app.
+//   a tap through the app's alias that opens the same location, or the app. With `quiet_push_when_shown` it shows
+//   nothing when that tap would open the visit in use as it is ([PushLocation.quietWhenShown], LLP 1133.004 §9 P5).
 // - A data-only message raises `push` through the headless session (LLP 1133.017 D7–D9). The callback keeps FCM's
 //   process custody until the handler settles or ten seconds pass, including boot and time queued behind a wake.
 package exact.push
@@ -17,6 +18,7 @@ import android.app.PendingIntent
 import android.graphics.drawable.Icon
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
+import dev.exact.canvas.CallsPush
 import dev.exact.canvas.Channels
 import dev.exact.canvas.ExtensionContext
 import dev.exact.canvas.PushLocation
@@ -36,13 +38,24 @@ class PushService : FirebaseMessagingService() {
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onNewToken(token: String) {
         val app = applicationContext
-        android.os.Handler(android.os.Looper.getMainLooper()).post { PushModule.rotated(app, token) }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            PushModule.rotated(app, token)
+            CallsPush.tokenRotated(app, token)
+        }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
         val shown = message.notification ?: run {
+            val app = applicationContext
+            if (CallsPush.isCallPayload(message.data) && CallsPush.isGranted(app)) {
+                val ended = CountDownLatch(1)
+                CallsPush.deliver(app, message.data) { ended.countDown() }
+                try { ended.await(10, TimeUnit.SECONDS) }
+                catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+                return
+            }
             val ended = CountDownLatch(1)
-            val delivery = PushMessage(applicationContext, message.data) { ended.countDown() }
+            val delivery = PushMessage(app, message.data) { ended.countDown() }
             delivery.start()
             try { ended.await(10, TimeUnit.SECONDS) }
             catch (_: InterruptedException) { Thread.currentThread().interrupt() }
@@ -52,6 +65,7 @@ class PushService : FirebaseMessagingService() {
         val app = applicationContext
         val channel = shown.channelId?.takeIf { id -> Channels.declared(app)?.any { it.id == id } == true } ?: Channels.DEFAULT
         val navigate = PushLocation.of(message.data::get)
+        if (navigate != null && PushLocation.quietWhenShown(navigate)) return
         val tap = if (navigate != null) ExtensionContext.activation(app, "push", "navigate", JSONArray(), navigate)
             else app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return
         val tag = shown.tag

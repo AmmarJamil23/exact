@@ -227,12 +227,53 @@ final class MouseChain {
     weak var doubled: NSEvent?
     /// The press an editor's tracking loop reports (`NodeView.tracksPointer`).
     weak var tracked: NSEvent?
+    /// The mouse button that opened the active pointer hold, so detached drag/up
+    /// forwarding ignores unrelated buttons.
+    var pointerDownType: NSEvent.EventType?
+    var pointerDownButton: Int?
+    /// Whether `pointerHeld` was reached across a presentation boundary, so modal
+    /// inertness behind a sheet or popover does not cancel a bubbled hold.
+    var pointerHeldCrossed = false
+    /// Per-node presentation-crossing flag matching `Presenter.pointerPath`.
+    var pointerPathCrossed: [UInt32: Bool] = [:]
+    func clearPointerDown() {
+        pointerDownType = nil
+        pointerDownButton = nil
+        pointerHeldCrossed = false
+        pointerPathCrossed.removeAll()
+    }
+    func matchesHeldDrag(_ event: NSEvent) -> Bool {
+        guard let down = pointerDownType else { return true }
+        switch (down, event.type) {
+        case (.leftMouseDown, .leftMouseDragged): return true
+        case (.rightMouseDown, .rightMouseDragged): return true
+        case (.otherMouseDown, .otherMouseDragged): return event.buttonNumber == pointerDownButton
+        default: return false
+        }
+    }
+    func matchesHeldUp(_ event: NSEvent) -> Bool {
+        guard let down = pointerDownType else { return true }
+        switch (down, event.type) {
+        case (.leftMouseDown, .leftMouseUp): return true
+        case (.rightMouseDown, .rightMouseUp): return true
+        case (.otherMouseDown, .otherMouseUp): return event.buttonNumber == pointerDownButton
+        default: return false
+        }
+    }
     /// A press in an editor whose `pointerdown` the window's monitor sent
     /// before NSWindow focused the editor (`Presenter.pressEditorFirst`):
     /// its tracking reports only the up, and its release, if no tracking
     /// takes it, is the monitor's. Held until one of them takes it, as
     /// AppKit may let the event go first.
     var early: NSEvent?
+    /// The Markdown text area whose reveal `pressEditorFirst` froze ahead of
+    /// `pointerdown`, held until `tracksPointer` hands the press to `mouseDown`
+    /// or `releaseEarlyPress` / cancellation ends it.
+    weak var earlyArea: TextArea?
+    /// Markdown text areas whose blur restyle/reflow is deferred while a click
+    /// or drag in their window is in progress, so collapsing a content-sized
+    /// upper field cannot shift a clicked lower view before AppKit hit-tests it.
+    let deferredBlurs = NSHashTable<TextArea>.weakObjects()
     /// The press whose `pointerdown` an action prevented (`preventDefault()`):
     /// it keeps the focus where it is, places no caret and starts no
     /// selection; its press still fires (LLP 1005 §3, as Chrome).
@@ -392,26 +433,46 @@ extension NodeView {
         // A down a view forwards to its superview's `mouseDown` (an inline atom's) is the same contact, said already.
         if event?.type == .leftMouseDown, presenter?.mouseChain.prevented !== event { presenter?.mouseChain.preventedContact = false }
         guard let presenter, presenter.pointerHeld == nil, presenter.pointerPath.isEmpty else { return }
+        if let stale = presenter.pointerSource {
+            presenter.pointerSource = nil
+            presenter.pointerDrag = nil
+            presenter.mouseChain.clearPointerDown()
+            stale.releaseHold()
+        }
         var path: [NodeView] = []
+        var crossedPath: [UInt32: Bool] = [:]
         var next: NSView? = self
+        var crossed = false
+        let down = event ?? NSApp.currentEvent
         while let view = next {
-            if let node = view as? NodeView, !node.disabled, node.wantsPointer {
+            if let node = view as? NodeView, !node.disabled, !(crossed ? node.authoredInert : node.inert),
+               !node.isHiddenOrHasHiddenAncestor, node.wantsPointer {
                 if presenter.pointerHeld == nil {
                     presenter.pointerHeld = node.id
                     presenter.pointerSource = self
-                    presenter.pointerDrag = event ?? NSApp.currentEvent
+                    presenter.pointerDrag = down
+                    presenter.mouseChain.pointerDownType = down?.type
+                    presenter.mouseChain.pointerDownButton = down.map { Self.subtyped.contains($0.type) ? $0.buttonNumber : 0 }
+                    presenter.mouseChain.pointerHeldCrossed = crossed
                 }
-                if node.handlers.contains("pointerdown") || node.handlers.contains("pointerup") || node.handlers.contains("pointercancel") { path.append(node) }
+                if node.handlers.contains("pointerdown") || node.handlers.contains("pointerup") || node.handlers.contains("pointercancel") {
+                    path.append(node)
+                    crossedPath[node.id] = crossed
+                }
             }
-            next = presenter.pointerParent(of: view)
+            let parent = presenter.pointerParent(of: view)
+            if presenter.crossesPresentation(from: view, to: parent) { crossed = true }
+            next = parent
         }
         presenter.pointerPath = path.map(\.id)
+        presenter.mouseChain.pointerPathCrossed = crossedPath
         if presenter.pointerHolds { _ = presenter.mouseLayoutPan } // Observe Escape and loss of key even when an editor tracks the press.
         // A handler may remove or disable a node further up before its turn,
         // or stop this down there; the up's path and the hold stay.
         presenter.defaultPrevented = false
+        let incarnations = path.map(\.incarnation) // a handler may renew one further up (`still`)
         presenter.propagating {
-            for node in path where node.handlers.contains("pointerdown") && presenter.views[node.id] === node && !node.disabled {
+            for (node, incarnation) in zip(path, incarnations) where node.handlers.contains("pointerdown") && node.still(incarnation) && !node.disabled {
                 presenter.pointer(node.id, .down, node.pointerSample(event))
                 if presenter.propagationStopped { break }
             }
@@ -449,10 +510,14 @@ extension NodeView {
         defer { chain.tracked = outer }
         // Released already, its up gone: AppKit's tracking would wait for another, so none runs.
         if let index = chain.reported.firstIndex(where: { $0 === event }) { chain.reported.remove(at: index); return }
-        if chain.early === event { chain.early = nil } else { pointerPressed(event) }
+        if chain.early === event { chain.early = nil; chain.earlyArea = nil } else { pointerPressed(event) }
         track()
         holdPresenter?.mouseLayoutPan.trackingEnded(event)
         pointerReleased(nil)
+        // A Markdown editor flushes deferred blurs in `pressEnded` after
+        // recording its single-click origin; plain editors flush here.
+        let markdownTracking = (textArea as? TextArea).map { $0.markup != nil && $0.inMouseDown } ?? false
+        if !markdownTracking { holdPresenter?.flushDeferredBlurs() }
     }
     /// A press an editor does not track (disabled, or not selectable) goes
     /// the node's way, as a disabled box's does: its `mouseUp` reaches the
@@ -467,6 +532,8 @@ extension NodeView {
     }
     /// `pointerup` for every node the button's down was held by, innermost first.
     package func pointerReleased(_ event: NSEvent?, cancelled: Bool = false) {
+        if !cancelled, let event, [.leftMouseUp, .rightMouseUp, .otherMouseUp].contains(event.type),
+           let presenter = holdPresenter, !presenter.mouseChain.matchesHeldUp(event) { return }
         holdPresenter?.flushHoverMove()
         // The button is up: what lies under the pointer now is what is
         // hovered, with no further move, as AppKit's tracking areas report an
@@ -479,16 +546,22 @@ extension NodeView {
         // took the held node first (LLP 1005: that clears the hold).
         let source = presenter.pointerSource
         let terminal = cancelled ? presenter.pointerDrag : event
+        let crossedPath = presenter.mouseChain.pointerPathCrossed
         presenter.pointerDrag = nil
         presenter.pointerSource = nil
+        presenter.mouseChain.clearPointerDown()
         defer { source?.releaseHold() }
         let path = presenter.pointerPath
         presenter.pointerHeld = nil
         presenter.pointerPath = []
         presenter.defaultPrevented = false
+        let incarnations = path.map { presenter.views[$0]?.incarnation } // a handler may renew one further up (`still`)
         presenter.propagating {
-            for id in path {
-                guard let node = presenter.views[id], node.handlers.contains(cancelled ? "pointercancel" : "pointerup") else { continue }
+            for (id, incarnation) in zip(path, incarnations) {
+                guard let node = presenter.views[id], node.incarnation == incarnation,
+                      node.handlers.contains(cancelled ? "pointercancel" : "pointerup"),
+                      !node.isHiddenOrHasHiddenAncestor else { continue }
+                if !cancelled, (crossedPath[id] == true ? node.authoredInert : node.inert) { continue }
                 var sample = node.pointerSample(terminal, lifted: true)
                 if cancelled { sample.button = -1 }
                 presenter.pointer(id, cancelled ? .cancel : .up, sample)
@@ -502,9 +575,12 @@ extension NodeView {
     /// coalesces drags to one a frame.
     func pointerDragged(_ event: NSEvent) {
         // A drag a view passes up its superviews is one move.
-        guard let presenter = holdPresenter, presenter.pointerDrag !== event, let held = presenter.pointerHeld else { return }
+        guard let presenter = holdPresenter, presenter.pointerDrag !== event,
+              presenter.mouseChain.matchesHeldDrag(event), let held = presenter.pointerHeld else { return }
         presenter.pointerDrag = event
-        guard let node = presenter.views[held], node.handlers.contains("pointermove") else { return }
+        guard let node = presenter.views[held], node.handlers.contains("pointermove"),
+              !node.isHiddenOrHasHiddenAncestor,
+              !(presenter.mouseChain.pointerHeldCrossed ? node.authoredInert : node.inert) else { return }
         presenter.pointer(held, .move, node.pointerSample(event))
     }
     /// A free pointer moving over this node: its `pointermove`, when no
@@ -513,7 +589,7 @@ extension NodeView {
     /// (`input-glue.js`; LLP 1056 §3). A mouse can report several a frame.
     /// The hit is in the event's window: a popover's or a sheet's own.
     func pointerHovered(_ event: NSEvent) {
-        guard let presenter, presenter.pointerHeld == nil, handlers.contains("pointermove"), !disabled,
+        guard let presenter, presenter.pointerHeld == nil, presenter.pointerSource == nil, handlers.contains("pointermove"), !disabled,
               let content = (event.window ?? window)?.contentView,
               let hit = TableRowCell.whatIsThere({ content.hitTest(content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow) }) else { return }
         var view: NSView? = hit
@@ -615,6 +691,39 @@ extension Presenter {
     func pointerParent(of view: NSView) -> NSView? {
         declaredParent(of: view) ?? eventParent(of: view)
     }
+    func crossesPresentation(from view: NSView, to parent: NSView?) -> Bool {
+        parent != nil && parent !== view.superview
+    }
+    /// A node became authored-inert mid-contact: clear any press inside it, and
+    /// cancel a begun pan or held pointer that became inert once the batch ends.
+    func becameInert(_ node: NodeView) {
+        for view in views.values where view.pressed && view.isDescendant(of: node) { view.pressed = false }
+        let cancelsPan = mouseLayoutPan.active && mouseLayoutPan.candidate.map { !SwipeInput.allows($0) } == true
+        let cancelsPointer = pointerHolds && pointerHeld.flatMap({ views[$0] }).map {
+            mouseChain.pointerHeldCrossed ? $0.authoredInert : $0.inert
+        } == true
+        guard cancelsPan || cancelsPointer else { return }
+        afterBatch { [weak self] in self?.cancelInertContact() }
+    }
+    func cancelInertContact() {
+        let panView = mouseLayoutPan.active ? mouseLayoutPan.candidate : nil
+        let panInert = panView.map { views[$0.id] !== $0 || !SwipeInput.allows($0) } == true
+        let pointerInert = pointerHolds && pointerHeld.flatMap({ views[$0] }).map {
+            mouseChain.pointerHeldCrossed ? $0.authoredInert : $0.inert
+        } == true
+        if panInert { mouseLayoutPan.abandon() }
+        if panInert || pointerInert { cancelPointerForPan() }
+        if panInert, let panView, views[panView.id] === panView { panRelease(panView.id, 0, 0) }
+    }
+    func cancelPointerForPan() {
+        guard pointerHolds, let source = pointerSource else { return }
+        mouseChain.bubbledPress?.cancel()
+        source.pressed = false
+        source.inlinePressed = nil
+        source.svgPressed = nil
+        (controls.controls[source.id] as? NativeButtonMac)?.cancelHeldContact()
+        source.pointerReleased(nil, cancelled: true)
+    }
     /// A press in a text area or an input reports its `pointerdown` here,
     /// from the window's monitor, before NSWindow gives the editor the focus
     /// (the old field's `change` and `blur`, the new one's `focus`), as
@@ -632,7 +741,14 @@ extension Presenter {
         guard event.type == .leftMouseDown else { return false }
         // A new press: an early one whose up nothing saw (a loop took it) is over; one still
         // bubbling is not (this press is a click in its handler's loop, and goes its way).
-        if mouseChain.early != nil, !mouseChain.earlyBubbling { releaseEarlyPress(nil) }
+        if !mouseChain.earlyBubbling {
+            if mouseChain.early != nil { releaseEarlyPress(nil) }
+            else if let area = mouseChain.earlyArea {
+                mouseChain.earlyArea = nil
+                area.earlyPressEnded()
+            }
+            if mouseChain.deferredBlurs.count > 0 { flushDeferredBlurs() }
+        }
         guard !event.modifierFlags.contains(.control), mouseChain.tracked == nil, !pointerHolds,
               let window = event.window, let frame = window.contentView?.superview ?? window.contentView,
               let hit = TableRowCell.whatIsThere({ frame.hitTest(frame.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow) }),
@@ -641,6 +757,10 @@ extension Presenter {
               window.attachedSheet == nil, NSApp.modalWindow.map({ $0 === window }) ?? true,
               (NSApp.isActive && window.isKeyWindow) || hit.acceptsFirstMouse(for: event) else { return false }
         mouseChain.early = event
+        if let area = hit as? TextArea, area.markup != nil {
+            mouseChain.earlyArea = area
+            area.earlyPressBegan()
+        }
         mouseChain.earlyBubbling = true
         node.pointerPressed(event)
         mouseChain.earlyBubbling = false
@@ -676,8 +796,12 @@ extension Presenter {
             return true
         }
         mouseChain.early = nil
+        let area = mouseChain.earlyArea
+        mouseChain.earlyArea = nil
         mouseChain.reported = Array((mouseChain.reported + [early]).suffix(4))
         pointerSource?.pointerReleased(event)
+        area?.earlyPressEnded()
+        flushDeferredBlurs()
         return false
     }
     /// A node still holds the button that went down: the held one, or an
@@ -759,29 +883,56 @@ extension Presenter {
     }
     /// Whether a hit-test waits for the next frame.
     var followPending: Bool { followLink?.isPaused == false }
-    /// The pointer in window points while it rests over this window's
-    /// content with no button down: the agent's under the agent (never the
-    /// system cursor, which the drive does not own), else the cursor, and
-    /// only where no other window covers it when `frontmost` is asked.
-    func restingPointer(frontmost: Bool = false) -> NSPoint? {
-        guard pointerHeld == nil, pointerSource == nil, let window = viewport.window, let content = window.contentView else { return nil }
-        let p: NSPoint
-        if let agentPointer { p = agentPointer } else {
-            // Hover is the key window's (LLP 1115.000 D7.9).
-            guard !ExactEnv.agentMode, window.isVisible, window.isKeyWindow, NSEvent.pressedMouseButtons == 0 else { return nil }
-            p = window.mouseLocationOutsideOfEventStream
-            if frontmost, NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) != window.windowNumber { return nil }
+    var followWakePending: Bool { followWake.isPending }
+    var followWakeTimerIdentity: AnyObject? { followWake.timerIdentity }
+    func cancelFollowWake() { followWake.cancel() }
+    func fireFollowWake() { followWake.fireNow() }
+    /// Record the agent's resting pointer location and the hosted window it lives in.
+    func setAgentPointer(_ point: NSPoint?, in window: NSWindow? = nil) {
+        agentPointer = point
+        agentPointerWindow = point != nil ? (window ?? viewport.window) : nil
+    }
+    /// The pointer and its hosted window while it rests over hosted content
+    /// with no button down: the agent's under the agent (never the system
+    /// cursor, which the drive does not own), else the cursor in whichever
+    /// interactive hosted window (main, sheet, or non-key popover) lies under
+    /// it while this session is key.
+    func restingPointer(frontmost: Bool = false) -> (point: NSPoint, window: NSWindow)? {
+        guard pointerHeld == nil, pointerSource == nil else { return nil }
+        if let agentPointer {
+            guard let window = agentPointerWindow ?? viewport.window,
+                  hosts(window),
+                  let content = window.contentView else { return nil }
+            return content.bounds.contains(content.convert(agentPointer, from: nil))
+                ? (agentPointer, window) : nil
         }
-        return content.bounds.contains(content.convert(p, from: nil)) ? p : nil
+        // Hover belongs to this session while one of its hosted windows is key (LLP 1115.000 D7.9).
+        guard !ExactEnv.agentMode, NSEvent.pressedMouseButtons == 0,
+              let key = NSApp.keyWindow, hosts(key), key.isVisible else { return nil }
+        let topNumber = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        if let top = NSApp.window(withWindowNumber: topNumber),
+           hosts(top), top.isVisible, !top.ignoresMouseEvents, top.attachedSheet == nil,
+           let content = top.contentView {
+            let p = top.mouseLocationOutsideOfEventStream
+            if content.bounds.contains(content.convert(p, from: nil)) { return (p, top) }
+        }
+        if frontmost { return nil }
+        let fallback = [pointerWindow, key].compactMap { $0 }.first {
+            hosts($0) && $0.isVisible && !$0.ignoresMouseEvents && $0.attachedSheet == nil
+        }
+        guard let window = fallback, let content = window.contentView else { return nil }
+        let p = window.mouseLocationOutsideOfEventStream
+        return content.bounds.contains(content.convert(p, from: nil)) ? (p, window) : nil
     }
     /// A move and a resting-pointer layout update share the same hit test.
     /// Ancestor tracking exits cannot evict a child under visible overflow.
-    func hoverAt(_ point: NSPoint) -> NodeView? {
+    func hoverAt(_ point: NSPoint, scheduleWatch: Bool = true) -> NodeView? {
         // The page, or a pane that holds part of it (LLP 1115.002 D4, D7.6).
         let panes = navigation.stackSplit.liftedPanes
         let ports = [viewport] + panes
         guard let content = viewport.window?.contentView,
               ports.contains(where: { $0.bounds.contains($0.convert(point, from: nil)) }) else {
+            cancelFollowWake()
             setHoverPath([]); pointerCursor(over: nil, at: point); return nil
         }
         // What is under the pointer, a table's row included (the table takes its clicks, not its hover).
@@ -799,31 +950,122 @@ extension Presenter {
             view = panes.contains { current.superview === $0 } ? authoredSuperview(of: current) : current.superview
         }
         let run = leaf.flatMap { $0.inlineTarget(at: $0.local(point), handler: "hover") }
-        setHoverPath(path, inline: run?.id)
-        pointerCursor(over: leaf, at: point, region: region)
+        var svgHover: [UInt32] = []
+        var svgOwner: UInt32? = nil
+        var svgCursor: String? = nil
+        if let leaf, leaf.kind == "svg", let svg {
+            let local = leaf.local(point)
+            if svg.hasHover(leaf.id) || leaf.hasSvgShapeCursor || !leaf.bounds.contains(local) {
+                let hit = svg.pointerHit(leaf.id, at: local)
+                svgHover = hit.hover
+                if !svgHover.isEmpty { svgOwner = leaf.id }
+                svgCursor = hit.cursor
+            }
+        }
+        setHoverPath(path, inline: run?.id, svg: svgHover, svgOwner: svgOwner)
+        pointerCursor(over: leaf, at: point, region: region, svgCursor: svgCursor)
+        if scheduleWatch {
+            if let resting = restingPointer(), resting.window === viewport.window {
+                syncHitAnimationFollow(in: viewport.window, at: resting.point, fromTick: false)
+            } else {
+                cancelFollowWake()
+            }
+        }
+        return leaf
+    }
+    /// Hover, SVG shape hover, and cursor resolution inside a hosted sheet or popover window.
+    func hoverApart(at point: NSPoint, in window: NSWindow?, scheduleWatch: Bool = true) -> NodeView? {
+        let inside = window?.contentView.map { $0.bounds.contains($0.convert(point, from: nil)) } == true
+        let leaf = inside ? window.flatMap { Self.node(at: point, in: $0) } : nil
+        let path = authoredPath(from: leaf).filter { !$0.inert }
+        let run = leaf.flatMap { $0.inlineTarget(at: $0.local(point), handler: "hover") }
+        var svgHover: [UInt32] = []
+        var svgOwner: UInt32? = nil
+        var svgCursor: String? = nil
+        if let leaf, leaf.kind == "svg", let svg {
+            let local = leaf.local(point)
+            if svg.hasHover(leaf.id) || leaf.hasSvgShapeCursor || !leaf.bounds.contains(local) {
+                let hit = svg.pointerHit(leaf.id, at: local)
+                svgHover = hit.hover
+                if !svgHover.isEmpty { svgOwner = leaf.id }
+                svgCursor = hit.cursor
+            }
+        }
+        setHoverPath(path, inline: run?.id, svg: svgHover, svgOwner: svgOwner)
+        pointerCursor(over: leaf, at: point, svgCursor: svgCursor, window: window)
+        if scheduleWatch {
+            if let resting = restingPointer(), resting.window === window {
+                syncHitAnimationFollow(in: window, at: resting.point, fromTick: false)
+            } else {
+                cancelFollowWake()
+            }
+        }
         return leaf
     }
     package func trackPointer(_ event: NSEvent) {
         guard trackedPointerEvent !== event else { return }
         // A move in a popover's or a sheet's own window is that window's
-        // (`BlockView.pointerTracking`); the page's hover is left as it is.
+        // (`BlockView.pointerTracking`).
         let apart = event.window.map { $0 !== viewport.window && hosts($0) } ?? false
         // Rows sliding under a still pointer enter and exit their tracking areas: while a scroll
         // runs, its hover waits for the scroll to rest (`followPointerAfterScroll`), as a
         // browser's does, since each was a hit-test the next scrolled frame replaced. A move is
         // the person's and is heard at once, and a pointer leaving the content, or crossing into
         // a window in front of it (a popover), ends hover.
-        if !apart, scrollRestFollow != nil, event.type == .mouseEntered || event.type == .mouseExited && restingPointer(frontmost: true) != nil { return }
+        if !apart, scrollRestFollow != nil,
+           event.type == .mouseEntered
+            || (event.type == .mouseExited && restingPointer(frontmost: true)?.window === viewport.window) { return }
         trackedPointerEvent = event
         trackedCanvas = nil
         // A held contact owns move delivery, but leaving the window still
         // ends hover. Other tracking areas may exit inside the window; hit
-        // testing there keeps the subtree currently under the pointer.
-        if event.type == .mouseExited { if !apart { _ = hoverAt(event.locationInWindow) } else { hoverLooks(from: event.window.flatMap { Self.node(at: event.locationInWindow, in: $0) }) }; return }
+        // testing there keeps the subtree currently under the pointer unless
+        // another hosted window or frontmost window covers that point.
+        if event.type == .mouseExited {
+            if let active = pointerWindow, let win = event.window, active !== win { return }
+            if let win = event.window {
+                let inside = win.contentView.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+                if !inside {
+                    if pointerWindow === win { pointerWindow = nil }
+                } else {
+                    let screenPt = win.convertPoint(toScreen: event.locationInWindow)
+                    if let front = overlappingHostedWindow(inFrontOf: win, atScreenPoint: screenPt) {
+                        if agentPointer == nil { pointerWindow = front }
+                        _ = hoverApart(at: front.convertPoint(fromScreen: screenPt), in: front)
+                        return
+                    }
+                    if !apart, win.attachedSheet != nil {
+                        if pointerWindow === win { pointerWindow = nil }
+                        setHoverPath([]); pointerCursor(over: nil, at: .zero)
+                        return
+                    }
+                    if !apart, !ExactEnv.agentMode, agentPointer == nil, NSApp.isActive, win.windowNumber > 0 {
+                        let topNumber = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+                        if topNumber != 0, topNumber != win.windowNumber {
+                            if pointerWindow === win { pointerWindow = nil }
+                            if let resting = restingPointer(frontmost: true), resting.window !== win {
+                                pointerWindow = resting.window
+                                _ = resting.window !== viewport.window
+                                    ? hoverApart(at: resting.point, in: resting.window)
+                                    : hoverAt(resting.point)
+                            } else {
+                                setHoverPath([]); pointerCursor(over: nil, at: .zero)
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+            if !apart {
+                _ = hoverAt(event.locationInWindow)
+            } else {
+                _ = hoverApart(at: event.locationInWindow, in: event.window)
+            }
+            return
+        }
+        if let win = event.window, hosts(win) { pointerWindow = win }
         guard pointerHeld == nil, pointerSource == nil else { return }
-        let leaf = apart ? event.window.flatMap { Self.node(at: event.locationInWindow, in: $0) } : hoverAt(event.locationInWindow)
-        // Its own window's `:hover` looks: the node and its authored ancestors there (LLP 1121 D8).
-        if apart { hoverLooks(from: leaf) }
+        let leaf = apart ? hoverApart(at: event.locationInWindow, in: event.window) : hoverAt(event.locationInWindow)
         guard let leaf else { return }
         // The `pointermove` nearest it in the authored tree: out of a popover
         // or a dialog to its ancestors, never to a page node under it.
@@ -844,6 +1086,19 @@ extension Presenter {
             view = current.superview
         }
     }
+    /// Another interactive hosted popover or sheet window ordered in front of
+    /// `window` whose content covers `screenPoint`.
+    private func overlappingHostedWindow(inFrontOf window: NSWindow, atScreenPoint screenPoint: NSPoint) -> NSWindow? {
+        let hosted = menus.focusWindows + dialogs.entries.reversed().compactMap { $0.sheet?.window }
+        for candidate in hosted {
+            if candidate === window { break }
+            guard candidate.isVisible, !candidate.ignoresMouseEvents,
+                  candidate.attachedSheet == nil, let content = candidate.contentView else { continue }
+            let local = candidate.convertPoint(fromScreen: screenPoint)
+            if content.bounds.contains(content.convert(local, from: nil)) { return candidate }
+        }
+        return nil
+    }
     /// The innermost node under `point` in `window` that is not inert.
     static func node(at point: NSPoint, in window: NSWindow) -> NodeView? {
         guard let content = window.contentView else { return nil }
@@ -855,10 +1110,68 @@ extension Presenter {
         }
         return nil
     }
+    /// Whether `windowPoint` survives every clipping ancestor above `view`.
+    private static func ancestorsClipIn(_ view: NSView, at windowPoint: NSPoint) -> Bool {
+        var cur = view.superview
+        while let anc = cur {
+            if anc.clipsToBounds, !anc.bounds.contains(anc.convert(windowPoint, from: nil)) {
+                return false
+            }
+            cur = anc.superview
+        }
+        return true
+    }
+    /// Scheduling state for visible SVG Core Animations in `window` that can change
+    /// hover, `:hover` looks, or cursor at `point`.
+    private func hitAnimationWatch(in window: NSWindow?, at point: NSPoint) -> HitAnimationWatch {
+        guard let window, let svg else { return .idle }
+        let activeUnderPointer = !hoveredNodes.isEmpty || !hoveredSvg.isEmpty
+            || hoveredInline != nil || !lookHovered.isEmpty
+            || dynamicCursor != nil || pointerOverText || svgCursorName != nil
+        func localCandidate(_ id: UInt32) -> CGPoint? {
+            guard let view = views[id],
+                  view.window === window, !view.isHiddenOrHasHiddenAncestor, !view.inert else { return nil }
+            guard Self.ancestorsClipIn(view, at: point) else { return nil }
+            let local = view.local(point)
+            if view.clipsToBounds, !view.bounds.contains(local) { return nil }
+            if view.clipsOneAxis, !view.oneAxisClipContains(local) { return nil }
+            if let clip = view.presentedClipPath, !clip.contains(local, using: view.clipRule) { return nil }
+            let affectsSelf = svg.hasHover(id) || view.hasSvgShapeCursor
+                || authoredPath(from: view).contains {
+                    $0.handlers.contains("hover") || NodeView.look("hover", in: $0.style) != nil || $0.boxCursor != nil
+                }
+            guard affectsSelf || activeUnderPointer else { return nil }
+            return local
+        }
+        return svg.hitAnimationWatch(where: localCandidate)
+    }
+    private func syncHitAnimationFollow(in window: NSWindow?, at point: NSPoint, fromTick: Bool) {
+        switch hitAnimationWatch(in: window, at: point) {
+        case .idle:
+            cancelFollowWake()
+            if fromTick { followLink?.isPaused = true }
+        case .active:
+            cancelFollowWake()
+            followPointer()
+        case .wake(let delay):
+            if fromTick { followLink?.isPaused = true }
+            followWake.schedule(after: delay) { [weak self] in
+                self?.followPointer()
+            }
+        }
+    }
     func hoverUnderPointer() {
-        followLink?.isPaused = true
-        guard let point = restingPointer(frontmost: true) else { return }
-        _ = hoverAt(point)
+        guard let resting = restingPointer(frontmost: true) else {
+            cancelFollowWake()
+            followLink?.isPaused = true
+            return
+        }
+        if resting.window !== viewport.window {
+            _ = hoverApart(at: resting.point, in: resting.window, scheduleWatch: false)
+        } else {
+            _ = hoverAt(resting.point, scheduleWatch: false)
+        }
+        syncHitAnimationFollow(in: resting.window, at: resting.point, fromTick: true)
     }
     /// The window stopped being key: nothing in it is hovered, as nothing in
     /// a background AppKit window is (LLP 1115.000 D7.9), and the cursor this
@@ -866,22 +1179,56 @@ extension Presenter {
     /// window is never key, and its hover is where its drive put it.
     func windowLostKey() {
         guard agentPointer == nil, !ExactEnv.agentMode else { return }
+        cancelFollowWake()
+        followLink?.isPaused = true
+        pointerWindow = nil
         setHoverPath([])
         pointerCursor(over: nil, at: .zero)
         // A button held as the window resigns has its up delivered to no
         // view of it: the press and what it shows end here (LLP 1061 D7).
         for view in views.values where view.pressed { view.pressed = false }
+        if !mouseChain.earlyBubbling, let area = mouseChain.earlyArea {
+            mouseChain.earlyArea = nil
+            area.earlyPressEnded()
+        }
+        if !mouseChain.earlyBubbling { flushDeferredBlurs(in: viewport.window) }
     }
 
     /// The presses in `window` end, and the mouse's release fires nothing.
     func endPresses(in window: NSWindow?) {
         if mouseChain.bubbledPress?.source?.window === window { mouseChain.bubbledPress?.cancel() }
+        if !mouseChain.earlyBubbling, let area = mouseChain.earlyArea, area.window === window {
+            mouseChain.earlyArea = nil
+            area.earlyPressEnded()
+        }
+        if !mouseChain.earlyBubbling { flushDeferredBlurs(in: window) }
         selection.endPress(in: window)
         for view in views.values where view.window === window {
             if view.pressed { view.pressed = false }
             view.svgPressed = nil
             view.inlinePressed = nil
         }
+    }
+
+    /// Thaw Markdown editors whose blur restyle waited for a press to end.
+    func flushDeferredBlurs(in window: NSWindow? = nil) {
+        let areas = mouseChain.deferredBlurs.allObjects
+        guard !areas.isEmpty else { return }
+        for area in areas where window == nil || area.window === window {
+            area.flushDeferredBlur()
+        }
+    }
+
+    /// Whether a press in `window` is still active and holding deferred blurs:
+    /// one the chain or an editor tracks, or any other whose button AppKit
+    /// has not yet seen come up (its down or a drag is the current event).
+    func hasActivePress(in window: NSWindow?, excluding area: TextArea? = nil) -> Bool {
+        if mouseChain.early != nil || mouseChain.earlyArea != nil || mouseChain.tracked != nil || pointerHolds { return true }
+        if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .leftMouseDragged,
+           window != nil, event.window === window { return true }
+        if let first = window?.firstResponder as? TextArea, first !== area,
+           first.inMouseDown || first.markup?.pressing == true { return true }
+        return false
     }
 
 }
@@ -914,9 +1261,11 @@ extension NodeView {
         return box
     }
     var removedUnderHold: Bool { (objc_getAssociatedObject(self, &holdKey) as? HoldBox)?.hid == true }
-    /// Leaving the tree while it is the source of a hold (`forget`).
+    /// Leaving the tree while it is the source of a hold (`forget`). Keep the
+    /// presenter link even when the last holder left with this node so the
+    /// eventual mouse-up still clears `pointerSource` and resumes hover.
     func keepHold() {
-        guard let presenter, presenter.pointerHolds, presenter.pointerSource === self else { return }
+        guard let presenter, presenter.pointerSource === self else { return }
         _ = holdBox(presenter)
     }
     /// A batch that removed the held source puts it in a parent again (a
@@ -937,6 +1286,23 @@ extension NodeView {
         guard box.hid else { return }
         alphaValue = box.alpha
         if presenter?.views[id] !== self { super.removeFromSuperview() }
+    }
+    /// Whether `event` is a first click a drag takes alone (LLP 1094.000 D5,
+    /// "From an inactive window"): a left press in a window that is not key,
+    /// or of an app that is not active, which would not reach the node
+    /// already (a control or a list row clicks through), on a node a press
+    /// would arm a drag from. A Control-click is a contextual click.
+    func firstMouseDrags(_ event: NSEvent?) -> Bool {
+        guard let window, !(NSApp.isActive && window.isKeyWindow) else { return false }
+        return firstMouseDragsHere(event)
+    }
+    /// The rest of `firstMouseDrags`, which the down AppKit gives the view
+    /// after it has made the window key reads again: the view's own answer
+    /// and the drag's eligibility, as they are now.
+    func firstMouseDragsHere(_ event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, !event.modifierFlags.contains(.control), let presenter,
+              !Self.countsFirstMouse(event), !clicksThrough else { return false }
+        return DragOutLink.installed?.arms(self, in: presenter) ?? false
     }
 }
 private var holdKey: UInt8 = 0

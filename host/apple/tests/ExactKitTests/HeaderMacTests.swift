@@ -157,6 +157,7 @@ final class HeaderMacTests: XCTestCase {
         XCTAssertEqual(button.contentTintColor?.alphaComponent, 0)
         XCTAssertEqual(button.image?.isTemplate, false, "the symbol carries its own blue")
         face.rows = ButtonFaceRows(["symbol": ["tint_color": [0, 0, 255, 255]]])
+        p.controls.faceChanged(14)
         p.toolbar.sync()
         XCTAssertNil(button.contentTintColor, "unsaid title ink remains AppKit's")
         XCTAssertNil(button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil))
@@ -504,22 +505,6 @@ final class HeaderMacTests: XCTestCase {
         XCTAssertEqual(window.title, "Library")
         XCTAssertEqual(identifiers(), [back, "exact.command.11", "exact.command.13", "exact.command.14"])
         q.toolbar.detach()
-    }
-
-    /// A box a staged batch is preparing under the header is outside the
-    /// committed tree (LLP 1072 T13): the bar reads the header without it.
-    func testABoxHeldByAStagedBatchIsNoPartOfTheBar() throws {
-        let p = fixture(extra: view(16, "image", ["imageSource": "assets/logo.png"]) + [children(10, [11, 12, 13, 14, 16])])
-        let publication = StagePlan.Publication()
-        try node(p, 16).stage = .preparing(publication)
-        XCTAssertTrue(p.toolbar.attach(to: window))
-        XCTAssertEqual(window.title, "Library")
-        XCTAssertEqual(identifiers(), [back, "exact.command.11", "exact.command.13", "exact.command.14"])
-        // Revealed, it is a picture the bar has no place for.
-        publication.committed = true
-        p.toolbar.sync()
-        XCTAssertEqual(identifiers(), [back])
-        p.toolbar.detach()
     }
 
     /// Issue #364: a header of buttons and no heading is the bar with no
@@ -1396,6 +1381,45 @@ final class HeaderMacTests: XCTestCase {
         XCTAssertGreaterThan(header.frame.height, 0)
         XCTAssertEqual(page.frame.minY, header.frame.maxY)
         XCTAssertEqual(window.title, "Shelf")
+    }
+
+    /// LLP 1069.011.001 D8 (#3641): a route header's lent toolbar search field
+    /// honours `-exact-control-size` on lending, on subsequent style updates,
+    /// and restores its pristine size and font when cleared.
+    func testToolbarSearchFieldHonoursControlSizeOnLendUpdateAndClear() throws {
+        // Baseline: an unsized toolbar search field keeps AppKit's toolbar controlSize.
+        let baseline = fixture(extra: view(16, "input", ["type": "search", "placeholder": "Find"]) + [children(10, [11, 12, 16, 13, 14])])
+        XCTAssertTrue(baseline.toolbar.attach(to: window))
+        let stockItem = try XCTUnwrap(window.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first)
+        let stockSize = stockItem.searchField.controlSize
+        let stockFontSize = stockItem.searchField.font?.pointSize
+        baseline.toolbar.detach()
+        window.close()
+
+        var extra = view(16, "input", ["type": "search", "placeholder": "Find", "testId": "search"])
+        extra.append(["op": "style", "id": 16, "style": ["control_size": "mini", "written": ["control_size"]]])
+        extra.append(children(10, [11, 12, 16, 13, 14]))
+        let p = fixture(extra: extra)
+        XCTAssertTrue(p.toolbar.attach(to: window))
+        let item = try XCTUnwrap(window.toolbar?.items.compactMap { $0 as? NSSearchToolbarItem }.first)
+        let barField = item.searchField
+        XCTAssertEqual(barField.controlSize, .mini)
+        XCTAssertEqual(barField.font?.pointSize, NSFont.systemFontSize(for: .mini))
+        XCTAssertEqual(p.views[16]?.fieldControlSizeObservation, "mini")
+
+        // A toolbar update that touches another item leaves the search field's authored controlSize intact.
+        p.apply(wireBatch([["op": "style", "id": 13, "style": ["visibility": "hidden"]], ["op": "style", "id": 130, "style": ["visibility": "hidden"]]]))
+        XCTAssertEqual(barField.controlSize, .mini)
+
+        p.apply(wireBatch([["op": "style", "id": 16, "style": ["control_size": "large", "written": ["control_size"]]]]))
+        XCTAssertEqual(barField.controlSize, .large)
+        XCTAssertEqual(barField.font?.pointSize, NSFont.systemFontSize(for: .large))
+        XCTAssertEqual(p.views[16]?.fieldControlSizeObservation, "large")
+
+        p.apply(wireBatch([["op": "style", "id": 16, "style": [:]]]))
+        XCTAssertEqual(barField.controlSize, stockSize)
+        XCTAssertEqual(barField.font?.pointSize, stockFontSize)
+        XCTAssertEqual(p.views[16]?.fieldControlSizeObservation, stockSize.exactName)
     }
 
     /// Releasing `HeaderSearch` removes its NotificationCenter observers even

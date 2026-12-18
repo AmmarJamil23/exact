@@ -19,6 +19,23 @@ impl<P> Frame<P> {
 }
 
 impl Painter {
+    /// The longest side a picture's pixels may have: the backend's texture side.
+    pub(crate) fn max_image_side(&self) -> u32 {
+        self.backend.max_island_side()
+    }
+
+    /// The nodes above a picture drawn from its part (`Images::part_ancestors`).
+    pub(crate) fn set_part_ancestors(&mut self, ids: Vec<ViewId>) {
+        self.rows.part_ancestors.clear();
+        self.rows.part_ancestors.extend(ids);
+    }
+
+    /// Whether `node`'s poster is no longer painted because its video player
+    /// has shown a frame (LLP 1042.001 D5).
+    pub(crate) fn poster_hidden(&self, node: &NodeRef<'_>) -> bool {
+        node.node_type == NodeType::Video && self.media.framed.contains(&node.key)
+    }
+
     pub(crate) fn recycle_frame(&mut self, pixels: Arc<Pixmap>) {
         if let Ok(pixels) = Arc::try_unwrap(pixels) {
             self.backend.recycle_frame(pixels);
@@ -73,7 +90,10 @@ impl Painter {
         scene: &Scene<'_>,
         viewport: (f32, f32),
     ) -> Result<Frame<Option<Arc<Pixmap>>>, String> {
-        let backend = std::mem::replace(&mut self.backend, Box::new(layer::Unpainted::<false>));
+        let backend = std::mem::replace(
+            &mut self.backend,
+            Box::new(layer::Unpainted::<false, false>),
+        );
         let rows = std::mem::take(&mut self.rows);
         let frame = self.paint_selected_for(scene, viewport, None, None, FrameTarget::Geometry);
         self.rows = rows;
@@ -99,11 +119,10 @@ impl Painter {
         target: FrameTarget,
     ) -> Result<Frame<Option<Arc<Pixmap>>>, String> {
         if target == FrameTarget::Geometry && !self.backend.needs_geometry_paint() {
-            let unpainted: Box<dyn Backend> = if self.backend.independent_section_rows() {
-                Box::new(layer::Unpainted::<true>)
-            } else {
-                Box::new(layer::Unpainted::<false>)
-            };
+            let unpainted = layer::Unpainted::boxed(
+                self.backend.independent_section_rows(),
+                self.backend.supports_layers(),
+            );
             let backend = std::mem::replace(&mut self.backend, unpainted);
             let frame = self.paint_selected_for(scene, viewport, None, None, target);
             self.backend = backend;

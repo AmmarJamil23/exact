@@ -12,6 +12,7 @@
 pub mod attached;
 pub(crate) mod contact;
 mod held;
+mod prefer;
 mod sensors;
 #[cfg(any(target_os = "android", test))]
 pub(crate) use sensors::hold_framed;
@@ -23,6 +24,10 @@ use exact_runner::json::{error, field_bool, field_num, field_str, num};
 use exact_runner::Align;
 use exact_runner::DataSource;
 use std::io::Write;
+
+pub(crate) fn native_module_unavailable(host: &str) -> String {
+    format!("the {host} host loads no native modules")
+}
 
 /// The host this agent runs on, as a refusal names it: the Windows host and
 /// the Android reader run this code too.
@@ -78,7 +83,7 @@ fn post<D: DataSource>(
     }
 }
 
-fn malformed(message: &str) -> String {
+pub(super) fn malformed(message: &str) -> String {
     serde_json::json!({ "error": message, "malformed": true }).to_string()
 }
 
@@ -108,7 +113,7 @@ pub fn serve<D: DataSource + Default>(
         if line.trim().is_empty() {
             return true;
         }
-        if field_str(line, "op").as_deref() == Some("quit") {
+        if stdio::carrier_op(line).as_deref() == Some("quit") {
             return false;
         }
         let _ = writeln!(out, "{}", handle(p, line));
@@ -120,7 +125,7 @@ pub fn serve<D: DataSource + Default>(
     0
 }
 
-pub use stdio::{handle, handle_for_window, handle_for_window_at_native_scale};
+pub use stdio::{carrier_op, handle, handle_for_window, handle_for_window_at_native_scale};
 
 /// Add the session identity after the host's operation (LLP 1029.000.002 D10).
 fn tagged<D: DataSource>(p: &Presenter<D>, _line: &str, reply: String) -> String {
@@ -137,6 +142,9 @@ pub(crate) fn answer<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String 
     reply
 }
 fn answer_line<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
+    if exact_runner::agent::source_hold_refusal(line).is_some() {
+        return held::faults(p, line);
+    }
     let id = || field_num(line, "id").map(|n| n as u32);
     let op = field_str(line, "op");
     let q: serde_json::Value = match serde_json::from_str(line) {
@@ -185,108 +193,24 @@ fn answer_line<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
     }
     match op.as_deref() {
         Some("tree") => tree(p, line),
+        Some("check") => p.agent_check(&q),
         Some("keyboard") => p.agent_keyboard(&q),
-        // The agent's clock presents no frame (LLP 1079 D4); the display
-        // loop's are sampled there (frames.rs). `perf <target>` is the runner's.
-        Some("perf") if field_bool(line, "frames") => r#"{"virtual":true}"#.to_string(),
+        // A display loop's frames where its host records them (LLP 1079.000
+        // §6.4); the agent's clock presents none (LLP 1079 D4). `perf
+        // <target>` is the runner's.
+        Some("perf") if field_bool(line, "frames") => p
+            .display_frames_answer(&q)
+            .unwrap_or_else(|| r#"{"virtual":true}"#.to_string()),
         // `perf hatches` (LLP 1075.003.000.001 §3.3): the hatches' calls,
         // timed, and what their code counted; a hatched site's row in
         // `perf <target>` names its hatch's calls and time.
         Some("perf") if field_bool(line, "hatches") => p.hatch_perf().to_string(),
         Some("perf") => p.hatch_sites(p.host().agent(line)),
-        Some("state") => {
-            p.boxes();
-            p.tell_replacement_pending();
-            // Host-only sections report `unavailable` instead of disappearing
-            // (LLP 1035.002 D2), distinguishing no keyboard from no report.
-            let mut s = state::reply(p, line, p.live_time());
-            if s.ends_with('}') && !s.starts_with("{\"error\"") {
-                s.pop();
-                s.push_str(&p.state_sections());
-                let mut decorations: Vec<_> = p
-                    .brush
-                    .field_text
-                    .iter()
-                    .filter_map(|(id, field)| {
-                        Some(serde_json::json!({"id":id,"applied":field.decoration_state()?}))
-                    })
-                    .collect();
-                decorations.sort_by_key(|value| value["id"].as_u64());
-                s.push_str(&format!(
-                    ",\"decorations\":{}",
-                    serde_json::json!(decorations)
-                ));
-                let presence: Vec<_> = p
-                    .boxes()
-                    .to_vec()
-                    .iter()
-                    .filter_map(|b| {
-                        let node = p.host().kernel().node(b.id)?;
-                        if node.style.rare.layout_transition.0.is_empty()
-                            && node.style.rare.exit_animation.0.is_empty()
-                        {
-                            return None;
-                        }
-                        let shown = p.host().presented(b.id);
-                        let (x, y, w, h) = b.surface(shown)?;
-                        Some(
-                            serde_json::json!({"id": b.id, "x": x, "y": y, "w": w, "h": h,
-                        "opacity": shown.opacity, "exiting": false}),
-                        )
-                    })
-                    .collect();
-                s.push_str(&format!(",\"presence\":{}", serde_json::json!(presence)));
-                s.push_str(&format!(",\"raster\":{}", p.images().diagnostics()));
-                s.push_str(&format!(
-                    ",\"focus\":{{\"logical\":{}}}",
-                    p.focus().map_or("null".into(), |id| id.to_string())
-                ));
-                if let Some((paint, readback)) = p.last_frame_ms() {
-                    s.push_str(&format!(
-                        ",\"paint\":{{\"ms\":{paint},\"readbackMs\":{readback}}}"
-                    ));
-                }
-                // A `video` or `audio` (LLP 1042 §8, LLP 1042.001 D7): as its player reports it.
-                let media = p.media_json();
-                s.push_str(&format!(",\"media\":{}", serde_json::json!(media)));
-                // The media session's record; nothing is published (LLP 1098 D9).
-                let session = crate::media_session::state(p);
-                s.push_str(&format!(",\"mediaSession\":{session}"));
-                // The drive's app storage (trivia F7): none unless it names a scratch store.
-                let storage = match std::env::var("EXACT_AGENT_STORAGE") {
-                    Ok(store) => serde_json::json!({"available": true, "store": store}),
-                    Err(_) => {
-                        serde_json::json!({"available": false, "code": "agent", "message": "storage is unavailable in agent mode unless the drive names a scratch store (--storage <name>)"})
-                    }
-                };
-                s.push_str(&format!(",\"storage\":{storage}"));
-                if let Some(hatches) = p.hatch_state() {
-                    s.push_str(&format!(",\"hatches\":{hatches}"));
-                }
-                // The top layer's open surface (LLP 1115.001 D10): each row's node and its box,
-                // which `tap` takes by that node, whether a shell draws it or the author laid it out.
-                let surface = if p.neutral_alerts() {
-                    p.alert_json()
-                } else if p.has_windows() {
-                    p.surface_json()
-                } else {
-                    serde_json::json!({"unavailable": true})
-                };
-                s.push_str(&format!(",\"surface\":{surface}"));
-                // The shell's bars (LLP 1115.001 D11): each target's authored
-                // node and its box in the window. No shell has bars here.
-                let bars = match p.has_bars() {
-                    true => p.bars_json(),
-                    false => serde_json::json!({"unavailable": true}),
-                };
-                s.push_str(&format!(",\"bars\":{bars}"));
-                s.push_str(&format!(",\"split\":{}", p.split_json()));
-                s.push_str(
-                    ",\"keyboard\":{\"unavailable\":true},\"navigation\":{\"unavailable\":true}}",
-                );
-            }
-            s
-        }
+        Some("state") => handle_state(
+            p,
+            line,
+            std::env::var("EXACT_AGENT_STORAGE").ok().as_deref(),
+        ),
         Some("layout") => p.layout_request(line, &q, id()),
         Some("tap") => {
             // Input variants use the full JSON parser before any delivery.
@@ -438,24 +362,26 @@ fn answer_line<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
                     p.hold_modifier(code, true);
                 }
             }
+            let at = request.get("at").map(|at| {
+                at.as_array()
+                    .filter(|v| v.len() == 2)
+                    .and_then(|v| Some((v[0].as_f64()? as f32, v[1].as_f64()? as f32)))
+                    .filter(|&(x, y)| x.is_finite() && y.is_finite())
+                    .ok_or_else(|| "tap at needs two finite numbers".to_string())
+            });
             let r = match wheel {
                 Some((dx, dy)) if field_bool(line, "gesture") && p.tracks_scroll_end(id) => {
                     p.reader_wheel(id, dx, dy)
                 }
                 Some((dx, dy)) => p.wheel(id, dx, dy),
-                None if field_bool(line, "hover") => p.hover(id),
+                None if field_bool(line, "hover") => {
+                    at.transpose().and_then(|pt| p.hover_target(id, pt))
+                }
                 // `at`: a point in the target, whatever a press there reaches (LLP 1012 §1).
-                None => match request.get("at") {
-                    Some(at) => match at
-                        .as_array()
-                        .filter(|v| v.len() == 2)
-                        .and_then(|v| Some((v[0].as_f64()? as f32, v[1].as_f64()? as f32)))
-                    {
-                        Some(point) => p.tap_at(id, Some(point)),
-                        None => Err("tap at needs two finite numbers".into()),
-                    },
+                None => at.transpose().and_then(|pt| match pt {
+                    Some(point) => p.tap_at(id, Some(point)),
                     None => p.tap(id),
-                },
+                }),
             };
             // The named modifiers come up in reverse, each without its own bit (#140).
             for name in named.split('+').filter(|n| !n.is_empty()).rev() {
@@ -494,8 +420,9 @@ fn answer_line<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
                 // A chord's modifiers (`Shift+Enter`, `Meta+s`) go down before
                 // its key and up after it, each its own key event, as a
                 // keyboard's are (Charlie, 2026-10-07; the web's `modifierEdges`).
-                let (_, key) = exact_runner::KeyModifiers::split(&chord);
-                let modifiers = chord_modifiers(&chord);
+                let Some((key, modifiers)) = driver_chord(&chord) else {
+                    return malformed(&format!("key: invalid Mod chord {chord}"));
+                };
                 let Some((code, logical)) = driver_key(key) else {
                     return malformed(&format!("key: unsupported key {key}"));
                 };
@@ -587,7 +514,7 @@ fn answer_line<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
                 None => malformed("prefer extension or permission"),
             }
         }
-        Some("prefer") => prefer(p, line),
+        Some("prefer") => prefer::prefer(p, line),
         Some("screenshot") => match field_str(line, "path") {
             Some(path) => p.screenshot(&path).unwrap_or_else(|e| error(&e)),
             None => malformed("screenshot needs a path"),
@@ -600,287 +527,6 @@ fn answer_line<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
 /// nested field that happens to spell it).
 fn top_level(line: &str, key: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| v.get(key).is_some())
-}
-
-/// `prefer` (LLP 1061 D5; LLP 1069.000 D6): the device facts by their web
-/// names, grouped as LLP 1069.007 D2 groups them — `media`, the display
-/// preferences `exactViewport()` answers (the scheme is also the system
-/// appearance `setScheme("system")` follows); `page`, what `exactPage()`
-/// answers and the root font size; `fold` (LLP 1078 D7), the posture and
-/// the segment grid this host, having no fold, makes by splitting its
-/// viewport evenly with the gap centred on each divider. A fact not named
-/// stays as it is; nothing applies unless all are known.
-fn prefer<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
-    let request: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
-    let empty = serde_json::Map::new();
-    let group = |name: &str| request.get(name).and_then(|m| m.as_object());
-    let (media, page_facts, fold) = (group("media"), group("page"), group("fold"));
-    let mode = group("mode");
-    if media.is_none() && page_facts.is_none() && fold.is_none() && mode.is_none() {
-        return malformed(
-            "prefer needs media, page, fold or mode: {\"prefers-reduced-motion\": \"reduce\", …}",
-        );
-    }
-    // @ref LLP 1121 D13 — the mode group: checked before any fact is set,
-    // set after every other one in one commit; the scheme stays the system's.
-    let pins: Vec<(&str, &str)> = mode
-        .into_iter()
-        .flatten()
-        .map(|(axis, value)| (axis.as_str(), value.as_str().unwrap_or_default()))
-        .collect();
-    if let Err(e) = mode.map_or(Ok(()), |_| p.host().runner().check_modes(&pins)) {
-        return error(&format!("prefer mode: {e:?}"));
-    }
-    if let Some(fold) = fold {
-        if let Some(e) = prefer_fold(p, fold) {
-            return e;
-        }
-    }
-    let (media, page_facts) = (media.unwrap_or(&empty), page_facts.unwrap_or(&empty));
-    let mut preferences = p.host().runner().viewport().preferences;
-    let mut page = p.host().runner().page();
-    let mut root_font_size = None;
-    let mut display_scale = None;
-    let mut retier = None;
-    let mut presented = None;
-    let mut dark = p.scheme.1;
-    for (name, value) in media {
-        match (name.as_str(), value.as_str().unwrap_or_default()) {
-            ("prefers-reduced-motion", v @ ("reduce" | "no-preference")) => {
-                preferences.reduced_motion = v == "reduce"
-            }
-            ("prefers-reduced-transparency", v @ ("reduce" | "no-preference")) => {
-                preferences.reduced_transparency = v == "reduce"
-            }
-            ("prefers-contrast", v @ ("more" | "less" | "custom" | "no-preference")) => {
-                preferences.contrast = match v {
-                    "more" => exact_runner::Contrast::More,
-                    "less" => exact_runner::Contrast::Less,
-                    "custom" => exact_runner::Contrast::Custom,
-                    _ => exact_runner::Contrast::NoPreference,
-                }
-            }
-            ("prefers-color-scheme", v @ ("light" | "dark")) => dark = v == "dark",
-            // @ref LLP 1132 D10 — the primary input, as a touch screen or a mouse sets them.
-            ("pointer", v @ ("fine" | "coarse" | "none")) => {
-                preferences.pointer = match v {
-                    "coarse" => exact_runner::Pointer::Coarse,
-                    "none" => exact_runner::Pointer::None,
-                    _ => exact_runner::Pointer::Fine,
-                }
-            }
-            ("hover", v @ ("hover" | "none")) => {
-                preferences.hover = match v {
-                    "none" => exact_runner::Hover::None,
-                    _ => exact_runner::Hover::Hover,
-                }
-            }
-            // @ref LLP 1100 D10 — this host draws sRGB and SDR only.
-            ("color-gamut", "srgb") | ("dynamic-range", "standard") => {}
-            ("color-gamut" | "dynamic-range", v) => {
-                return error(&format!(
-                    "prefer: {name}: {v}: this host draws sRGB and standard dynamic range only"
-                ))
-            }
-            _ => {
-                let message = format!("prefer: {name}: {value} is not a preference this host sets");
-                // A real preference this host does not set stays a delivery refusal.
-                return if name == "display-mode" {
-                    error(&message)
-                } else {
-                    malformed(&message)
-                };
-            }
-        }
-    }
-    for (name, value) in page_facts {
-        let text = value
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| value.to_string());
-        match (name.as_str(), text.as_str()) {
-            ("screen-reader", v @ ("on" | "off" | "unknown")) => {
-                preferences.screen_reader = match v {
-                    "on" => exact_runner::ScreenReader::On,
-                    "off" => exact_runner::ScreenReader::Off,
-                    _ => exact_runner::ScreenReader::Unknown,
-                };
-            }
-            ("visibility-state", v @ ("visible" | "hidden")) => page.hidden = v == "hidden",
-            ("online", v @ ("true" | "false")) => page.on_line = v == "true",
-            ("can-share", v @ ("true" | "false")) => page.can_share = v == "true",
-            ("can-share-files", v @ ("true" | "false")) => page.can_share_files = v == "true",
-            ("can-share-pictures", v @ ("true" | "false")) => page.can_share_pictures = v == "true",
-            ("can-open-files", v @ ("true" | "false")) => page.can_open_files = v == "true",
-            // @ref LLP 1020.002 D1 — false here, where no iframe loads.
-            ("iframe-partition", v @ ("true" | "false")) => page.iframe_partition = v == "true",
-            ("frozen", v @ ("true" | "false")) => page.frozen = v == "true",
-            ("has-focus", v @ ("true" | "false")) => page.has_focus = v == "true",
-            // @ref LLP 1069.000 D6 — held at the value named; no animation moves.
-            ("presented", v @ ("true" | "false")) => presented = Some(v == "true"),
-            // @ref LLP 1139.003 D2 — the fact, and the modules' tier: their
-            // renderers are made again at the new rung.
-            ("gpu-tier", v @ ("high" | "mid" | "low")) => {
-                page.gpu_tier = exact_runner::page::GPU_TIERS
-                    .iter()
-                    .position(|t| *t == v)
-                    .unwrap_or(0) as u8;
-                retier = Some(page.gpu_tier);
-            }
-            ("root-font-size", v) if v.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0) => {
-                root_font_size = v.parse::<f64>().ok()
-            }
-            // @ref LLP 1115.000 D10.3 — the pixels a point this host draws at.
-            ("display-scale", v) if v.parse::<f32>().is_ok_and(|n| n.is_finite() && n > 0.0) => {
-                display_scale = v.parse::<f32>().ok()
-            }
-            _ => {
-                let message = format!("prefer: {name}: {value} is not a page fact this host sets");
-                // A real page fact this host does not set stays a delivery refusal.
-                return if ["keyboard-navigation", "bold-text", "ask-siri"].contains(&name.as_str())
-                {
-                    error(&message)
-                } else {
-                    malformed(&message)
-                };
-            }
-        }
-    }
-    preferences.dark = dark;
-    if let Some(e) = p.set_preferences(preferences) {
-        return error(&e);
-    }
-    if let Some(code) = retier {
-        p.retier_surfaces(code);
-    }
-    let partition = page_facts.contains_key("iframe-partition");
-    if let Some(e) = p.prefer_page(page, partition) {
-        return error(&e);
-    }
-    if let Some(e) = presented.and_then(|v| p.prefer_presented(Some(v))) {
-        return error(&e);
-    }
-    if let Some(px) = root_font_size {
-        if let Some(e) = p.set_root_font_size(px) {
-            return error(&e);
-        }
-    }
-    if let Some(scale) = display_scale {
-        let (width, height) = p.viewport();
-        if let Some(e) = p.resize_scaled(width, height, scale) {
-            return error(&e);
-        }
-    }
-    if media.contains_key("prefers-color-scheme") {
-        p.set_system_scheme(dark);
-    }
-    if !pins.is_empty() {
-        if let Some(e) = p.set_modes(&pins) {
-            return error(&format!("prefer mode: {e}"));
-        }
-    }
-    let (preferences, page) = (
-        p.host().runner().viewport().preferences,
-        p.host().runner().page(),
-    );
-    let keyword = |on: bool| if on { "reduce" } else { "no-preference" };
-    let fold = p.host().runner().viewport().fold;
-    serde_json::json!({"media": {
-        "prefers-reduced-motion": keyword(preferences.reduced_motion),
-        "prefers-reduced-transparency": keyword(preferences.reduced_transparency),
-        "prefers-contrast": preferences.contrast.keyword(),
-        "prefers-color-scheme": if p.scheme.1 { "dark" } else { "light" },
-        "color-gamut": "srgb",
-        "dynamic-range": "standard",
-        "pointer": preferences.pointer.keyword(),
-        "hover": preferences.hover.keyword(),
-    }, "page": {
-        "visibility-state": page.visibility_state(),
-        "online": page.on_line,
-        "can-share": page.can_share,
-        "can-share-files": page.can_share_files,
-        "can-share-pictures": page.can_share_pictures,
-        "can-open-files": page.can_open_files,
-        "iframe-partition": page.iframe_partition,
-        "has-focus": page.has_focus,
-        "frozen": page.frozen,
-        "presented": p.host().runner().presented().value(),
-        "root-font-size": p.host().runner().root_font_size(),
-        "screen-reader": preferences.screen_reader.keyword(),
-        "display-scale": p.host().runner().display_scale(),
-        "gpu-tier": page.gpu_tier(),
-    }, "fold": {
-        "device-posture": fold.posture.keyword(),
-        "horizontal-viewport-segments": fold.cols,
-        "vertical-viewport-segments": fold.rows,
-        "viewport-segments": p.host().kernel().env().segments.iter().map(|r| [r.x, r.y, r.width, r.height]).collect::<Vec<_>>(),
-    }, "mode": p.host().runner().modes().into_iter().map(|(a, v)| (a, v.into())).collect::<serde_json::Map<String, serde_json::Value>>()})
-    .to_string()
-}
-
-/// The `fold` group: `posture` (`folded` | `continuous`), `cols` and `rows`
-/// (each at least 1), `gap` (points, 0 by default); the rects are the even
-/// split of the viewport. Each refusal names its fact (LLP 1078 D10).
-fn prefer_fold<D: DataSource>(
-    p: &mut Presenter<D>,
-    fold: &serde_json::Map<String, serde_json::Value>,
-) -> Option<String> {
-    let current = p.host().runner().viewport().fold;
-    let (mut posture, mut cols, mut rows, mut gap) =
-        (current.posture, current.cols, current.rows, 0.0);
-    for (name, value) in fold {
-        let count = || value.as_u64().and_then(|n| u32::try_from(n).ok());
-        match name.as_str() {
-            "posture" => match value.as_str().and_then(exact_runner::Posture::from_keyword) {
-                Some(p) => posture = p,
-                None => {
-                    return Some(malformed(&format!(
-                        "prefer: posture: {value} is folded or continuous"
-                    )))
-                }
-            },
-            "cols" => match count() {
-                Some(n) => cols = n,
-                None => {
-                    return Some(malformed(&format!(
-                        "prefer: segments: {value} columns is not a count"
-                    )))
-                }
-            },
-            "rows" => match count() {
-                Some(n) => rows = n,
-                None => {
-                    return Some(malformed(&format!(
-                        "prefer: segments: {value} rows is not a count"
-                    )))
-                }
-            },
-            "gap" => match value.as_f64() {
-                Some(g) => gap = g,
-                None => {
-                    return Some(malformed(&format!(
-                        "prefer: segments: gap {value} is not a length"
-                    )))
-                }
-            },
-            _ => {
-                return Some(malformed(&format!(
-                    "prefer: {name} is not a fold fact this host sets"
-                )))
-            }
-        }
-    }
-    let (w, h) = p.viewport();
-    let rects =
-        match exact_runner::viewport::even_segments(f64::from(w), f64::from(h), cols, rows, gap) {
-            Ok(rects) => rects
-                .into_iter()
-                .map(|[x, y, w, h]| exact_kernel::Rect::new(x as f32, y as f32, w as f32, h as f32))
-                .collect(),
-            Err(e) => return Some(error(&format!("prefer: {e}"))),
-        };
-    p.set_segments(posture, cols, rows, rects)
-        .map(|e| error(&e))
 }
 
 pub(super) fn parse_resize(request: &serde_json::Value) -> Result<(f64, f64), String> {
@@ -955,6 +601,13 @@ pub(crate) fn tree_value<D: DataSource>(p: &mut Presenter<D>, line: &str) -> ser
                 continue;
             };
             row["focused"] = (p.focus() == Some(id)).into();
+            if let Some(node) = p.host().kernel().node(id) {
+                if node.props.str(exact_kernel::PropId::Popover).is_some()
+                    || node.props.str(exact_kernel::PropId::SemanticTag) == Some("dialog")
+                {
+                    row["open"] = p.is_top_layer_open(id).into();
+                }
+            }
             // What a field shows: typed text its bound value has not
             // replaced (LLP 1069.001 D4); a password's masked (#134).
             if let Some(node) = p.host().kernel().node(id).filter(|n| {
@@ -970,12 +623,12 @@ pub(crate) fn tree_value<D: DataSource>(p: &mut Presenter<D>, line: &str) -> ser
             {
                 row["unavailable"] = true.into();
             }
-            // @ref LLP 1024 D1 — declared, but this host loads no module.
+            // @ref LLP 1024 D1, D5 — declared, but this host loads no module.
             if row["type"] == "NativeView" {
                 row["module"] = serde_json::json!({
                     "name": row["props"]["nativeViewModuleName"],
                     "state": "unavailable",
-                    "error": "the Linux host loads no native modules"
+                    "error": native_module_unavailable(HOST_NAME)
                 });
             }
         }
@@ -1029,10 +682,8 @@ fn clock<D: DataSource>(p: &mut Presenter<D>, line: &str) -> String {
 }
 
 /// `clock data`: the app's data lands — its deferred module activated (the
-/// turn after first pixel) and every request in flight answered, each
-/// answer's `then` landed — at the clock as it stands, no timer fired. A
-/// test's first step waits for it (habits, pomodoro, kanban: storage opened
-/// after the first step, which then read the placeholder).
+/// turn after first pixel), requests answered, and answer timers due at
+/// the current clock released. A test's first step waits for it.
 fn land_data<D: DataSource>(p: &mut Presenter<D>, bound: std::time::Duration) -> String {
     let deadline = std::time::Instant::now() + bound;
     let unsettled = |p: &Presenter<D>, reason: &str| {
@@ -1046,7 +697,7 @@ fn land_data<D: DataSource>(p: &mut Presenter<D>, bound: std::time::Duration) ->
         exact_runner::json::quote(&format!("clock data: {error}"), &mut s);
         format!("{s},\"clock\":{}}}", num(p.host().now()))
     };
-    for _ in 0..16 {
+    for round in 0..=16 {
         while p.data_activating() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
             if p.dirty() {
@@ -1060,10 +711,10 @@ fn land_data<D: DataSource>(p: &mut Presenter<D>, bound: std::time::Duration) ->
         if p.data_activating() {
             return unsettled(p, "data");
         }
-        if !wait_for_replies(p, deadline) {
+        if !wait_for_replies_until(p, deadline, |p| p.host().runner().answer_timer_due_now()) {
             return unsettled(p, "requests");
         }
-        let (landed, e) = p.land_then();
+        let (landed, e, fired) = p.land_clock(round < 16);
         p.sync_surfaces();
         if let Some(e) = e {
             let mut s = String::from("{\"error\":");
@@ -1071,11 +722,16 @@ fn land_data<D: DataSource>(p: &mut Presenter<D>, bound: std::time::Duration) ->
             return format!("{s},\"clock\":{}}}", num(landed));
         }
         // A `then` that sent asks again; what it sends lands in the next round.
-        if !p.pending() {
+        if !fired && !p.pending() && !p.host().runner().answer_timer_due_now() {
             return format!("{{\"clock\":{},\"settled\":true}}", num(landed));
         }
     }
-    unsettled(p, "requests")
+    let reason = if p.host().runner().answer_timer_due_now() {
+        "answer-timers"
+    } else {
+        "requests"
+    };
+    unsettled(p, reason)
 }
 
 /// The zone's offset at the virtual date the clock now reads: a move across
@@ -1129,7 +785,11 @@ fn clock_within<D: DataSource>(
     }
     let (mut rounds, mut hatch_drains) = (0, 0);
     loop {
-        let (landed, e) = sensors::clock_framed(p, to, deadline);
+        let (landed, e) = if settle_to_end {
+            clock_settle_framed(p, &mut to, deadline)
+        } else {
+            sensors::clock_framed(p, to, deadline)
+        };
         if let Some(e) = e {
             let mut s = String::from("{\"error\":");
             exact_runner::json::quote(&format!("clock: {e}"), &mut s);
@@ -1209,7 +869,7 @@ fn clock_within<D: DataSource>(
             .filter(|w| w["quiescent"] == false)
             .filter_map(|w| w["settleAt"].as_f64())
             .fold(landed.max(settle(p).unwrap_or(landed)), f64::max);
-        if next <= landed && p.scroll_end_due().is_none() {
+        if next <= landed && p.scroll_end_due().is_none() && !p.host().timer_due_by(landed) {
             // A held device request never settles on its own and is never
             // waited on: the fixed point is reached, and the agent is told
             // what still waits for it (LLP 1069.007 D3).
@@ -1232,6 +892,54 @@ fn clock_within<D: DataSource>(
         }
         to = next;
     }
+}
+
+/// [`sensors::clock_framed`] during `clock settle`, stopping at each timed commit
+/// before `to` so motion removed or shortened by a timer ends at that commit's
+/// instant instead of seeking past it (#3242), while preserving request and frame order.
+fn clock_settle_framed<D: DataSource>(
+    p: &mut Presenter<D>,
+    to: &mut f64,
+    deadline: std::time::Instant,
+) -> (f64, Option<String>) {
+    for _ in 0..4096 {
+        let now = p.host().now();
+        let Some(due) = p
+            .host()
+            .runner()
+            .timer_due_ms()
+            .into_iter()
+            .chain(p.hatch_instant(*to))
+            .filter(|due| *due < *to)
+            .reduce(f64::min)
+        else {
+            return sensors::clock_framed(p, *to, deadline);
+        };
+        let step = due.max(now);
+        let (landed, e) = sensors::clock_framed(p, step, deadline);
+        if e.is_some() || landed < step {
+            return (landed, e);
+        }
+        if p.pending() && !wait_for_replies(p, deadline) {
+            return (p.host().now(), None);
+        }
+        if p.dirty() {
+            let _ = p.frame();
+        }
+        p.sync_surfaces();
+        let world = p.worlds(serde_json::json!({"op":"clock","settle":true}));
+        p.sync_surfaces();
+        let now = p.host().now();
+        *to = world
+            .iter()
+            .filter(|w| w["quiescent"] == false)
+            .filter_map(|w| w["settleAt"].as_f64())
+            .fold(now.max(settle(p).unwrap_or(now)), f64::max);
+        if now >= *to && !p.host().timer_due_by(*to) {
+            return (now, None);
+        }
+    }
+    sensors::clock_framed(p, *to, deadline)
 }
 
 /// [`clock_stepped`], stopping at each hatch instant on the way (LLP
@@ -1321,9 +1029,17 @@ fn wait_for_polls<D: DataSource>(p: &mut Presenter<D>, deadline: std::time::Inst
 /// Pump the executor, with the packages' turn, until no request is in flight (a pad's effect
 /// answers when the clock reaches its end, not on wall time) or the deadline, false then.
 fn wait_for_replies<D: DataSource>(p: &mut Presenter<D>, deadline: std::time::Instant) -> bool {
+    wait_for_replies_until(p, deadline, |_| false)
+}
+
+fn wait_for_replies_until<D: DataSource>(
+    p: &mut Presenter<D>,
+    deadline: std::time::Instant,
+    ready: impl Fn(&Presenter<D>) -> bool,
+) -> bool {
     loop {
         p.package_turn();
-        let waiting = p.pending() && crate::pads::due().is_none();
+        let waiting = p.pending() && crate::pads::due().is_none() && !ready(p);
         if !waiting || std::time::Instant::now() >= deadline {
             return !waiting;
         }
@@ -1357,15 +1073,26 @@ const FKEYS: [&str; 24] = [
     "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
 ];
 
-/// A chord's modifiers in the order it names them (`Shift+Control+x` is
-/// Shift, then Control), as `(code, key)`; a modifier alone is the key.
-fn chord_modifiers(chord: &str) -> Vec<(&'static str, &'static str)> {
-    const PREFIXES: [(&str, (&str, &str)); 4] = [
+type DriverModifier = (&'static str, &'static str);
+
+/// Return the key and ordered (code, key) modifier edges. Painted hosts use
+/// Control for Mod, just as their aria-keyshortcuts bindings do (#4075).
+fn driver_chord(chord: &str) -> Option<(&str, Vec<DriverModifier>)> {
+    const PREFIXES: [(&str, DriverModifier); 5] = [
+        ("Mod+", ("ControlLeft", "Control")),
         ("Shift+", ("ShiftLeft", "Shift")),
         ("Control+", ("ControlLeft", "Control")),
         ("Alt+", ("AltLeft", "Alt")),
         ("Meta+", ("MetaLeft", "Meta")),
     ];
+    if chord.contains("Mod") {
+        let mut parts = chord.split('+');
+        if parts.clone().filter(|p| *p == "Mod").count() != 1
+            || parts.any(|p| matches!(p, "Control" | "Meta"))
+        {
+            return None;
+        }
+    }
     let (mut held, mut rest) = (Vec::new(), chord);
     while let Some((prefix, modifier)) = PREFIXES
         .iter()
@@ -1374,7 +1101,7 @@ fn chord_modifiers(chord: &str) -> Vec<(&'static str, &'static str)> {
         held.push(*modifier);
         rest = &rest[prefix.len()..];
     }
-    held
+    Some((rest, held))
 }
 
 /// A driver's key as `(KeyboardEvent.code, KeyboardEvent.key)`, the web
@@ -1486,5 +1213,159 @@ fn digit_index(name: &str) -> Option<usize> {
     ch.is_ascii_digit().then(|| (ch as usize) - ('0' as usize))
 }
 
+fn handle_state<D: DataSource>(p: &mut Presenter<D>, line: &str, store: Option<&str>) -> String {
+    p.boxes();
+    p.tell_replacement_pending();
+    // Host-only sections report `unavailable` instead of disappearing
+    // (LLP 1035.002 D2), distinguishing no keyboard from no report.
+    let mut s = state::reply(p, line, p.live_time());
+    if s.ends_with('}') && !s.starts_with("{\"error\"") {
+        let mut tail = String::from("{");
+        let sections = p.state_sections();
+        tail.push_str(sections.strip_prefix(',').unwrap_or(&sections));
+        let mut decorations: Vec<_> = p
+            .brush
+            .field_text
+            .iter()
+            .filter_map(|(id, field)| {
+                Some(serde_json::json!({"id":id,"applied":field.decoration_state()?}))
+            })
+            .collect();
+        decorations.sort_by_key(|value| value["id"].as_u64());
+        tail.push_str(&format!(
+            ",\"decorations\":{}",
+            serde_json::json!(decorations)
+        ));
+        p.boxes();
+        let presence: Vec<_> = p
+            .resolved_boxes()
+            .iter()
+            .filter_map(|b| {
+                let node = p.host().kernel().node(b.id)?;
+                if node.style.rare.layout_transition.0.is_empty()
+                    && node.style.rare.exit_animation.0.is_empty()
+                {
+                    return None;
+                }
+                let shown = p.host().shown(b.id);
+                let (x, y, w, h) = b.surface(shown)?;
+                Some(
+                    serde_json::json!({"id": b.id, "x": x, "y": y, "w": w, "h": h,
+                        "opacity": shown.opacity, "exiting": false}),
+                )
+            })
+            .collect();
+        tail.push_str(&format!(",\"presence\":{}", serde_json::json!(presence)));
+        tail.push_str(&format!(",\"raster\":{}", p.images().diagnostics()));
+        tail.push_str(&format!(
+            ",\"focus\":{{\"logical\":{}}}",
+            p.focus().map_or("null".into(), |id| id.to_string())
+        ));
+        if let Some((paint, readback)) = p.last_frame_ms() {
+            tail.push_str(&format!(
+                ",\"paint\":{{\"ms\":{paint},\"readbackMs\":{readback}}}"
+            ));
+        }
+        // A `video` or `audio` (LLP 1042 §8, LLP 1042.001 D7): as its player reports it.
+        let media = p.media_json();
+        tail.push_str(&format!(",\"media\":{}", serde_json::json!(media)));
+        // The media session's record; nothing is published (LLP 1098 D9).
+        let session = crate::media_session::state(p);
+        tail.push_str(&format!(",\"mediaSession\":{session}"));
+        // The drive's app storage (trivia F7): none unless it names a scratch store.
+        let storage = match store {
+            Some(store) => serde_json::json!({"available": true, "store": store}),
+            None => {
+                serde_json::json!({"available": false, "code": "agent", "message": "storage is unavailable in agent mode unless the drive names a scratch store (--storage <name>)"})
+            }
+        };
+        tail.push_str(&format!(",\"storage\":{storage}"));
+        if let Some(hatches) = p.hatch_state() {
+            tail.push_str(&format!(",\"hatches\":{hatches}"));
+        }
+        // The top layer's open surface (LLP 1115.001 D10): each row's node and its box,
+        // which `tap` takes by that node, whether a shell draws it or the author laid it out.
+        let surface = if p.neutral_alerts() {
+            p.alert_json()
+        } else if p.has_windows() {
+            p.surface_json()
+        } else {
+            serde_json::json!({"unavailable": true})
+        };
+        tail.push_str(&format!(",\"surface\":{surface}"));
+        // The shell's bars (LLP 1115.001 D11): each target's authored
+        // node and its box in the window. No shell has bars here.
+        let bars = match p.has_bars() {
+            true => p.bars_json(),
+            false => serde_json::json!({"unavailable": true}),
+        };
+        tail.push_str(&format!(",\"bars\":{bars}"));
+        tail.push_str(&format!(",\"split\":{}", p.split_json()));
+        let navigation = match p.host().router_op().filter(|op| !op.url.is_empty()) {
+            Some(op) => serde_json::json!({"url": op.location(), "unavailable": true}),
+            None => serde_json::json!({"unavailable": true}),
+        };
+        tail.push_str(&format!(
+            ",\"keyboard\":{{\"unavailable\":true}},\"navigation\":{navigation}}}"
+        ));
+        let tail = state::mask(p, line, tail);
+        s.pop();
+        if s.len() > 1 {
+            s.push(',');
+        }
+        s.push_str(&tail[1..]);
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod native_view_tests {
+    use super::*;
+    use crate::presenter::{PainterChoice, Presenter};
+
+    #[test]
+    fn native_view_without_factory_reports_unavailable_naming_its_host() {
+        assert_eq!(
+            native_module_unavailable("Linux"),
+            "the Linux host loads no native modules"
+        );
+        assert_eq!(
+            native_module_unavailable("Windows"),
+            "the Windows host loads no native modules"
+        );
+        let plan = crate::test_plan(
+            r#"component App
+  view
+    box width=200 height=100
+      demo-widget testId="widget" width=100 height=50
+"#,
+        );
+        let (mut p, error) = Presenter::boot_with(
+            &plan,
+            (),
+            (200., 100.),
+            1.,
+            std::path::PathBuf::new(),
+            PainterChoice::Cpu,
+        )
+        .unwrap();
+        assert!(error.is_none(), "{error:?}");
+        let tree = tree_value(&mut p, r#"{"op":"tree"}"#);
+        let widget = tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["props"]["testId"] == "widget")
+            .expect("NativeView node in tree");
+        assert_eq!(widget["type"], "NativeView");
+        assert_eq!(widget["module"]["name"], "demo-widget");
+        assert_eq!(widget["module"]["state"], "unavailable");
+        assert_eq!(
+            widget["module"]["error"],
+            native_module_unavailable(HOST_NAME)
+        );
+    }
+}

@@ -91,6 +91,9 @@ pub struct Batch {
     /// A timer's continuation an advance released is still out
     /// (`Runner::data_timer_landing`): the agent's jump waits for its reply.
     pub landing: bool,
+    /// The runner yielded this batch so the host applies it before running a
+    /// change action that became due (`Advanced::needs_apply`).
+    pub needs_apply: bool,
     /// A shared write landed. Other sessions refresh (LLP 1030.004 D2).
     pub stored: bool,
     /// The window's restorable slots as JSON, at boot and whenever they change.
@@ -111,6 +114,8 @@ pub struct Batch {
     pub segment_groups: Option<String>,
     /// Each Mac route’s full-height trailing aside, when those panes change.
     pub route_inspectors: Option<String>,
+    /// Geometry `present` ops written to this batch, to replay after a provisional withhold.
+    geometry_presents: Vec<(u32, &'static str)>,
 }
 
 pub use exact_runner::json::quote;
@@ -416,7 +421,9 @@ impl Batch {
         Ok(out)
     }
     pub(crate) fn append_checked(&mut self, other: Self, max: usize) -> Result<(), String> {
-        self.ops.append_checked(other.ops, max)
+        self.ops.append_checked(other.ops, max)?;
+        self.geometry_presents.extend(other.geometry_presents);
+        Ok(())
     }
     pub(crate) fn region(&mut self, json: &str) {
         self.ops.push(json);
@@ -486,8 +493,9 @@ impl Batch {
     }
 
     /// @ref LLP 1038 D7 — one coalesced router change beside commands; its
-    /// `url` carries the visit's fragment, and `scroll` asks for the scroll
-    /// to it (LLP 1153 D5).
+    /// `url` carries the visit's fragment, `scroll` asks for the scroll to it
+    /// (LLP 1153 D5), and `external` says the route table admits an
+    /// external entry there unchanged (LLP 1133.004 §9 P5).
     pub fn router(&mut self, revision: u64, change: Option<&exact_runner::RouterChange>) {
         let mut s = format!("{{\"op\":\"router\",\"revision\":\"{revision}\"");
         let Some(change) = change else {
@@ -497,6 +505,9 @@ impl Batch {
         };
         let _ = write!(s, ",\"top\":{},\"url\":", change.top);
         quote(&change.location(), &mut s);
+        if change.external {
+            s.push_str(",\"external\":true");
+        }
         s.push_str(",\"fragment\":");
         quote(&change.fragment, &mut s);
         s.push_str(if change.scroll {
@@ -651,12 +662,19 @@ impl Batch {
     }
 
     fn note_present(&mut self, id: u32, property: &'static str) {
+        if matches!(property, "translate" | "scale" | "rotate" | "layout") {
+            self.geometry_presents.push((id, property));
+        }
         if self.created.contains(&id) {
             let p = self.presented_new.entry(id).or_default();
             if !p.contains(&property) {
                 p.push(property);
             }
         }
+    }
+
+    pub(crate) fn take_geometry_presents(&mut self) -> Vec<(u32, &'static str)> {
+        std::mem::take(&mut self.geometry_presents)
     }
 
     /// `{"op":"props","id":…,"set":{…},"clear":[…]}`.
@@ -1275,15 +1293,22 @@ impl Batch {
     /// Scrollable extent, with an independent natural height for a fitted
     /// detent. The presenter applies its client-size minimum to the extent.
     pub fn content(&mut self, id: u32, w: f32, h: f32, fit_height: Option<f32>) {
-        self.content_at(id, (0.0, 0.0, w, h), fit_height);
+        self.content_at(id, (0.0, 0.0, w, h), fit_height, None);
     }
-    pub(crate) fn content_at(&mut self, id: u32, e: (f32, f32, f32, f32), fit: Option<f32>) {
+    /// A content op for `e`, `(x, y, w, h)`, with the kernel's decision of whether it fits each axis when there is one.
+    pub(crate) fn content_at(
+        &mut self,
+        id: u32,
+        e: (f32, f32, f32, f32),
+        fit: Option<f32>,
+        fits: Option<[bool; 2]>,
+    ) {
         if let OpsBuf::Binary(b) = &mut self.ops {
-            b.op_content(id, e.0, e.1, e.2, e.3, fit);
+            b.op_content(id, e, fit, fits);
             return;
         }
         self.ops.write_with(|s| {
-            crate::host::layout::scroll_overflow::push_content_op(s, id, e.0, e.1, e.2, e.3, fit);
+            crate::host::layout::scroll_overflow::push_content_op(s, id, e, fit, fits);
         });
     }
 

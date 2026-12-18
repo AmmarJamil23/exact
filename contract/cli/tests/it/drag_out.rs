@@ -334,7 +334,10 @@ fn a_lift_shape_is_refused_by_name_and_where_nothing_lifts_by_it() {
     for (value, says) in [
         ("none", "a lift always has an outline"),
         ("url(#clip)", "names an SVG clip path"),
-        ("square", "expected auto, or one of `clip-path`'s shapes"),
+        (
+            "square",
+            "expected auto, painted, or one of `clip-path`'s shapes",
+        ),
     ] {
         let (got, message) = refused(&within(&format!(
             "column -exact-lift-shape=\"{value}\"\n      text \"a\""

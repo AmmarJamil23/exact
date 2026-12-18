@@ -4,16 +4,6 @@
 use super::*;
 use exact_kernel::style::{roles, Color, ColorValue};
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::DataError;
-
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 /// The table is process-wide: these tests take turns.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -32,7 +22,7 @@ fn ops(batch: &str) -> Vec<serde_json::Value> {
     v["ops"].as_array().cloned().unwrap_or_default()
 }
 
-fn view(host: &Host<NoData>, test_id: &str) -> u32 {
+fn view(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner().kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
@@ -45,11 +35,11 @@ fn brand() -> ColorValue {
         .expect("the plan interned it")
 }
 
-fn boot(app: &str) -> (Host<NoData>, String) {
+fn boot(app: &str) -> (Host<()>, String) {
     let plan = contract::compile(app).unwrap().encode();
     Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -383,7 +373,7 @@ fn a_platform_colour_in_a_branch_not_yet_taken_is_reported_from_boot() {
     assert!(named().is_none(), "nothing has interned it yet");
     let (mut host, _) = Host::boot(
         &plan.encode(),
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -551,7 +541,7 @@ fn a_batch_says_when_the_root_font_size_or_the_modes_moved() {
     let _ = std::fs::remove_dir_all(&dir);
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -559,9 +549,8 @@ fn a_batch_says_when_the_root_font_size_or_the_modes_moved() {
     .unwrap();
     let facts =
         |batch: &str| serde_json::from_str::<serde_json::Value>(batch).unwrap()["facts"] == true;
-    let press = |host: &mut Host<NoData>, id| {
-        facts(&host.dispatch(view(host, id), exact_runner::Event::Press))
-    };
+    let press =
+        |host: &mut Host<()>, id| facts(&host.dispatch(view(host, id), exact_runner::Event::Press));
     assert!(!press(&mut host, "nothing"), "nothing moved");
     assert!(press(&mut host, "compact"), "the app's setMode");
     assert!(!press(&mut host, "compact"), "the same mode moves nothing");

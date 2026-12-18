@@ -169,7 +169,14 @@ impl<D: DataSource> Presenter<D> {
 
     /// `id` activated by a pointer or by a key (Enter, Space, a shortcut):
     /// an invoker's `press` and then what it invokes, else its `press`.
-    pub(in crate::presenter) fn activate_with(&mut self, id: ViewId, now_ms: f64, pointer: bool) {
+    /// A surface that a key opens on a desktop's overlay is entered
+    /// ([`Self::surface_enter`]); whether that was at its first row.
+    pub(in crate::presenter) fn activate_with(
+        &mut self,
+        id: ViewId,
+        now_ms: f64,
+        pointer: bool,
+    ) -> bool {
         self.overlay_input(!pointer);
         let serial = self.top.last;
         if (self.has_windows() || self.neutral_alerts()) && self.top_invoker(id) == Some(id) {
@@ -177,16 +184,66 @@ impl<D: DataSource> Presenter<D> {
         } else {
             self.press_then_follow(id, now_ms, pointer);
         }
-        if !pointer
+        !pointer
             && self.top.overlay.enabled
             && self
                 .top
                 .open
                 .as_ref()
                 .is_some_and(|open| open.serial != serial && open.focused.is_none())
-        {
-            self.surface_edge(false);
+            && self.surface_enter()
+    }
+
+    /// ArrowDown or ArrowUp at `id`, a focused button that opens a closed
+    /// menu (`Kernel::role_menu_button`), where a desktop's overlay paints
+    /// it: the button is pressed as Enter presses it, which opens the menu at
+    /// its `autofocus` row or its first eligible row, and ArrowUp then moves
+    /// on from the first to the last, as End would (LLP 1166.000 D4). Its
+    /// `key` handlers have heard the key and not prevented it. As on the web,
+    /// a modifier or an auto-repeat leaves the key to the page. Whether the
+    /// key was taken.
+    pub(in crate::presenter) fn menu_button_key(
+        &mut self,
+        id: ViewId,
+        name: &str,
+        repeat: bool,
+        now_ms: f64,
+    ) -> bool {
+        let held = self.modifiers();
+        if !self.desktop_overlays() || repeat || held.shift || held.ctrl || held.alt || held.meta {
+            return false;
         }
+        if self.host.kernel().role_menu_button(id, name).is_none() {
+            return false;
+        }
+        // The web runs a handler's commands before the key's default: a
+        // `focus(…)` the handlers asked for moves the focus first, and then
+        // the button no longer has it.
+        if !self.commands.is_empty() {
+            self.run_commands_now();
+            if self.focus != Some(id) {
+                return true;
+            }
+        }
+        let Some((menu, last)) = self.host.kernel().role_menu_button(id, name) else {
+            return false;
+        };
+        if self.open_mode(menu).is_some() {
+            return false;
+        }
+        self.note_press(id);
+        let at_first = self.activate_with(id, now_ms, false);
+        let kernel = self.host.kernel();
+        // Only a menu entered at its first row moves on to its last: an
+        // `autofocus` row keeps the focus, and a popover that the press
+        // opened in the menu's place is entered as Enter enters it.
+        let at_menu = (self.top.open.as_ref())
+            .and_then(|open| kernel.node(open.node))
+            .is_some_and(|node| node.props.str(PropId::AccessibilityRole) == Some("menu"));
+        if last && at_first && at_menu {
+            self.surface_edge(true);
+        }
+        true
     }
 
     /// `id`'s `press`, then what it invokes if it is a button its handler
@@ -215,7 +272,7 @@ impl<D: DataSource> Presenter<D> {
         let Some(name) = args.first().and_then(exact_plan::Value::as_str) else {
             return;
         };
-        let target = self.element(name).filter(|key| {
+        let target = self.commanded(command, name).filter(|key| {
             (self.host.kernel().node_by_key(*key))
                 .is_some_and(|n| n.props.str(PropId::Popover).is_some())
         });
@@ -226,7 +283,16 @@ impl<D: DataSource> Presenter<D> {
         };
         let source_name = args.get(1).and_then(exact_plan::Value::as_str);
         let source = source_name
-            .and_then(|name| self.element(name))
+            .and_then(|name| {
+                if let Some(note) = exact_kernel::invocation::duplicate_note(
+                    self.host.kernel(),
+                    &format!("{command} source"),
+                    name,
+                ) {
+                    self.host.log(note);
+                }
+                exact_kernel::invocation::source(self.host.kernel(), name)
+            })
             .and_then(|key| self.host.kernel().node_by_key(key).map(|n| n.id));
         if source_name.is_some() && source.is_none() {
             self.host
@@ -259,14 +325,22 @@ impl<D: DataSource> Presenter<D> {
         let Some(name) = args.first().and_then(exact_plan::Value::as_str) else {
             return self.host.log("showModal requires an element id");
         };
-        let target = self.element(name);
-        if target.is_some_and(|key| self.open_mode(key).is_some()) {
+        let target = self.commanded("showModal", name).filter(|key| {
+            (self.host.kernel().node_by_key(*key))
+                .is_some_and(|n| exact_kernel::invocation::shows_modally(&n))
+        });
+        let Some(target) = target else {
+            return self.host.log(format!(
+                "showModal \"{name}\" refused: no dialog or alertdialog popover has that id"
+            ));
+        };
+        if self.open_mode(target).is_some() {
             return self
                 .host
                 .log(format!("showModal \"{name}\" ignored: it is open"));
         }
         let now = self.host.now();
-        self.present(target, name, source, None, SurfaceOpen::Modal, now);
+        self.present(Some(target), name, source, None, SurfaceOpen::Modal, now);
     }
 
     /// `close(id)` from an action: the open surface, when it is that node
@@ -274,11 +348,21 @@ impl<D: DataSource> Presenter<D> {
     /// nothing to a dialog shown as a popover).
     pub(in crate::presenter) fn close_modal(&mut self, args: &[exact_plan::Value]) {
         let name = args.first().and_then(exact_plan::Value::as_str);
-        let target = name.and_then(|name| self.element(name));
+        let target = name.and_then(|name| self.commanded("close", name));
         if let Some(key) = target.filter(|key| self.open_mode(*key) == Some(true)) {
             let now = self.host.now();
             self.close_target(key, now);
         }
+    }
+
+    /// The element an action's `command` names by `id` ([`Self::element`]).
+    /// An `id` more than one element carries is said in the journal.
+    fn commanded(&mut self, command: &str, name: &str) -> Option<NodeKey> {
+        let note = exact_kernel::invocation::duplicate_note(self.host.kernel(), command, name);
+        if let Some(note) = note {
+            self.host.log(note);
+        }
+        self.element(name)
     }
 
     /// A finger held still at (`x`, `y`) for the platform's long-press
@@ -441,7 +525,7 @@ impl<D: DataSource> Presenter<D> {
     }
 
     /// A popover's inset anchor point from its authored `left` or `top` (LLP 1021 D2).
-    pub(super) fn popover_inset_point(
+    pub(in crate::presenter) fn popover_inset_point(
         &self,
         target: Option<NodeKey>,
         modal: bool,
@@ -453,11 +537,38 @@ impl<D: DataSource> Presenter<D> {
             .flatten()
     }
 
+    /// Whether `id` is a popover placed by a literal block `anchor()` inset
+    /// (with no `position-area`), which opens through `alert_present` even when
+    /// its children are menu-shaped button rows (LLP 1021 D2, #3150).
+    pub(in crate::presenter) fn anchor_popover(&self, id: ViewId) -> bool {
+        let k = self.host.kernel();
+        k.node(id)
+            .is_some_and(|n| exact_kernel::position_try::anchor::card_form(n.style, &k.env_of(id)))
+    }
+
+    /// Whether authored insets place an in-page popover at its CSS `viewport_origin`.
+    pub(in crate::presenter) fn popover_authored_inset(
+        &self,
+        target: Option<NodeKey>,
+        modal: bool,
+    ) -> bool {
+        let Some(node) = target.and_then(|key| self.host.kernel().node_by_key(key)) else {
+            return false;
+        };
+        if modal || node.props.str(PropId::Popover).is_none() {
+            return false;
+        }
+        let style = node.placed_style(exact_kernel::StyleMask::INHERITED);
+        area::authored_inset_origin(&style, &self.host.kernel().env_of(node.id))
+    }
+
     /// Dispatch `toggle` (`closed` -> `open`, preserving any queued `old_open`)
     /// before reading a popover's shape when it currently has no rows (e.g. rows
     /// guarded by `if open` mounted by its own `toggle` handler), matching HTML
-    /// and iOS pull-down menus (#1877). Closes any other open surface first and
-    /// delivers its close toggle so replacement ordering is preserved.
+    /// and iOS pull-down menus (#1877), or when its author painted it, where
+    /// what the handler leaves decides between a card and a menu. An `auto`
+    /// popover first closes any non-modal popover it would replace and delivers
+    /// that close toggle, keeping open modal dialogs and confirmations open.
     pub(super) fn eager_open_popover_toggle(
         &mut self,
         target: Option<NodeKey>,
@@ -486,9 +597,14 @@ impl<D: DataSource> Presenter<D> {
             exact_kernel::PopoverKind::of(&n) == Some(exact_kernel::PopoverKind::Auto)
                 && !self.opens_in_hint_stack(n.id, key, invoker)
         });
+        let closes_shell = self
+            .top
+            .open
+            .as_ref()
+            .is_some_and(|o| !self.manual_surface() && !o.modal);
         let replaced_restore =
-            if replaces && (self.shape_surface_open() || self.dismissible_alert().is_some()) {
-                let restore = self.replace_surface(invoker, now_ms);
+            if replaces && (closes_shell || self.first_replacing_alert(true).is_some()) {
+                let restore = self.replace_popover_surface(invoker, now_ms);
                 let mark = self.surface_mark();
                 self.dispatch_toggles();
                 if self.surface_mark() != mark {
@@ -594,12 +710,12 @@ impl<D: DataSource> Presenter<D> {
         &mut self,
         target: Option<NodeKey>,
         name: &str,
-        (invoker, point): (Option<ViewId>, Option<(f32, f32)>),
+        (source, point): (Option<NodeKey>, Option<(f32, f32)>),
         modal: bool,
         now_ms: f64,
         (toggled, replaced): (bool, Option<NodeKey>),
     ) -> bool {
-        let opened = self.alert_present(target, name, invoker, point, modal, now_ms);
+        let opened = self.alert_present(target, name, source, point, modal, now_ms);
         if let (true, Some(r)) = (opened, replaced) {
             if let Some(a) = self.alerts.iter_mut().find(|a| Some(a.key) == target) {
                 a.restore = Some(r);
@@ -629,6 +745,28 @@ impl<D: DataSource> Presenter<D> {
             self.queue_toggle(key, true);
         }
         self.surface_changed();
+    }
+
+    /// Whether a pick on `row` leaves the open menu open: `keepsMenuPresented`
+    /// on the row, else on the menu it is a row of, as UIKit's attribute of
+    /// that name. A link row is a row only by its `press`, which takes the
+    /// place of following the link, as it does on iOS. Never for a row that
+    /// invokes something, nor in a status item's menu, nor on Windows, where
+    /// the menu takes WinUI's `MenuFlyout` look and closes at every pick as
+    /// it does.
+    pub(super) fn keeps_open(&self, row: ViewId) -> bool {
+        let Some(open) = self.top.open.as_ref().filter(|open| !open.detached) else {
+            return false;
+        };
+        if cfg!(target_os = "windows") {
+            return false;
+        }
+        let kernel = self.host.kernel();
+        let menu = (kernel.node(open.node)).and_then(|m| m.props.bool(PropId::KeepsMenuPresented));
+        kernel.node(row).is_some_and(|node| {
+            node.props.bool(PropId::KeepsMenuPresented).or(menu) == Some(true)
+                && exact_kernel::Invocation::of(kernel, &node).is_none()
+        })
     }
 
     /// How many long presses a node has taken, wrapping.

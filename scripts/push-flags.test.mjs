@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bakedEntryAssets, nativeManifestMetadata } from './app.mjs';
+import { bakedEntryAssets, classifyArtifacts, nativeManifestMetadata } from './app.mjs';
 import { admitHead, binaryInputFile, originFloor, readCohortReceiptBlob, recoverCohort } from './deploy-heads.mjs';
 import { verifyRetiredHead } from './verify-heads.mjs';
 import { needsMarkAdvance, readMark, resolveKeysDir, verifyMarksWritable } from './deploy-marks.mjs';
@@ -21,6 +21,7 @@ import { streamBundle, unbundledTextures } from './texture-families.mjs';
 function harness({
   streamIds = ['1111aaaa'.padEnd(64, '1'), '2222bbbb'.padEnd(64, '2')],
   classify = () => ({ bundle: true }),
+  planRequires = {},
   computed,
   env = {},
   writable = true,
@@ -52,7 +53,7 @@ function harness({
     const graph = {
       version: 1,
       sources: {},
-      artifacts: [{ name: 'app.plan', requires: { sources: {} }, sha256: sha256(Buffer.from('plan')), bytes: 4, kind: 'bundle' }],
+      artifacts: [{ name: 'app.plan', requires: { sources: {}, ...planRequires }, sha256: sha256(Buffer.from('plan')), bytes: 4, kind: 'bundle' }],
     };
     return { trust: 'production', compat, graph };
   };
@@ -231,12 +232,17 @@ test('--check and EXACT_PUSH_CHECK classify without publishing, handle frozen/un
   {
     const { root, logs, published, pusher } = harness({
       streamIds: [fitId],
-      computed: (compat) => ({ ...compat, inputs: { ...compat.inputs, extraInput: 'v2' } }),
+      classify: classifyArtifacts,
+      planRequires: { openUrlSchemes: ['editor'] },
+      computed: (compat) => ({ ...compat, inputs: { ...compat.inputs, capabilities: { openUrlSchemes: ['editor'] } } }),
     });
     try {
       expect(await pusher({ _: ['fixture'], check: true })).toBe(1);
       expect(published).toEqual([]);
       expect(logs.some((line) => line.includes('ios aaaa1111 — check: cannot take this update (its binary predates these sources'))).toBe(true);
+      expect(logs.some((line) => line.includes('openUrlSchemes.editor'))).toBe(true);
+      await expect(pusher({ _: ['fixture'] })).rejects.toThrow('openUrlSchemes.editor');
+      expect(published).toEqual([]);
       expect(logs).toContain('check only: nothing published (0 of 1 stream(s) can take it)');
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   }

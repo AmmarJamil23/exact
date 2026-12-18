@@ -3,7 +3,7 @@ use super::*;
 use std::collections::BTreeMap;
 use std::sync::Condvar;
 
-/// Fresh store reads by grants: tests run in parallel, each with grants of its own.
+/// Fresh store reads by grants, across all fixtures in this process.
 static READS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
 pub(super) fn count(grants: &str, fresh: bool) {
@@ -29,18 +29,20 @@ fn the_first_boot_takes_the_early_read_unless_a_launch_write_followed_and_later_
             // The preload's request, and each boot's
             let server = Server::new(3);
             let source = server.source(PreloadWhen::Start, false);
+            // A new listener can reuse a closed server's port and thus its grants.
+            let first = reads(&source.grants) + 1;
             let launch = fixture();
             launch.begin(false, factory(&source));
             launch.0.set.get().unwrap().control.wait_definitions();
             launch.read_store(&source.grants, "", seeded);
-            assert_eq!(reads(&source.grants), 1);
+            assert_eq!(reads(&source.grants), first);
             if written {
                 launch.store_written();
             }
             let case = format!("written {written}, prepared {prepared}");
             let (wake, _wakes) = channel();
             let (bridge, _) = boot(source.clone(), &plan(), prepared, wake);
-            let fresh = 1 + usize::from(written);
+            let fresh = first + usize::from(written);
             assert_eq!(reads(&source.grants), fresh, "{case}");
             let host = bridge.host.as_ref().unwrap();
             let early = host.runner().store().get("session") == Some("early");

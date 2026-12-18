@@ -59,6 +59,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.target.outputs.pull
         with:
+          persist-credentials: false
           sparse-checkout: docs/site
 
       # no-cache: a cache is written by workflows that run other code.

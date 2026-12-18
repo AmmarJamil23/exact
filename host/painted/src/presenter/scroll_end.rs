@@ -54,10 +54,6 @@ impl State {
 }
 
 impl<D: DataSource> Presenter<D> {
-    pub(super) fn has_active_scroll_end(&self) -> bool {
-        !self.scroll_end.pending.is_empty() || !self.scroll_end.model.is_empty()
-    }
-
     pub(super) fn scroll_activity(&self) -> bool {
         self.contact.is_some()
             || self.pointer_held.is_some()
@@ -290,8 +286,6 @@ impl<D: DataSource> Presenter<D> {
     /// Keep that stamp without advancing the Host or sampling its clock again.
     #[cfg(any(target_os = "android", test))]
     pub(crate) fn scroll_end_reader_sampled(&mut self, view: ViewId, at: f64) {
-        self.host.reveal_cause = None;
-        self.images.cancel_reveal();
         if let Some(previous) = self.scroll_end.reader_previous.remove(&view) {
             if previous.due <= at {
                 self.scroll_end.completed.push_back((
@@ -561,6 +555,7 @@ impl<D: DataSource> Presenter<D> {
             {
                 continue;
             }
+            self.dirty |= self.scroll_timelines();
             let sent = self.with_lineage(act, |p| {
                 p.host.dispatch_at(view, Event::Scrollend, p.host.now())
             });
@@ -625,16 +620,6 @@ impl<D: DataSource + Default> Presenter<D> {
 #[cfg(test)]
 #[test]
 fn timer_observations_preserve_the_platforms_scroll_completion_support() {
-    struct NoData;
-    impl DataSource for NoData {
-        fn query(
-            &mut self,
-            name: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Err(exact_runner::DataError::UnknownSource(name.into()))
-        }
-    }
     for waiting in [false, true] {
         let source = r#"component App
   state ends = 0
@@ -655,7 +640,7 @@ fn timer_observations_preserve_the_platforms_scroll_completion_support() {
         let plan = contract::compile(&source).unwrap().encode();
         let (mut p, error) = Presenter::boot_with(
             &plan,
-            NoData,
+            (),
             (400., 500.),
             1.,
             PathBuf::new(),

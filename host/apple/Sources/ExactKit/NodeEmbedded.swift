@@ -18,18 +18,28 @@ extension NodeView {
         w.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         #endif
         w.isHidden = cssVisibilityHidden
-        addSubview(w)
+        // Inside the box that clips the node's content, where its style made one first (`syncClipBox`).
+        (clipBox ?? self).addSubview(w)
         web = w
     }
 
     package func updateEmbedded() {
         if kind == "iframe" { presenter?.session?.webviews.update(self) }
-        if kind == "native" { presenter?.session?.natives.update(self) }
+        guard kind == "native", let session = presenter?.session else { return }
+        // An app a page hosts is a guest's, not a module's view: its tag is known once its props are,
+        // after the module host made an empty entry for the node
+        if GuestHost.hosts(self) {
+            if !session.guests.owns(self) { session.natives.destroy(id: id) }
+            session.guests.update(self)
+        } else {
+            session.natives.update(self)
+        }
     }
 
     func destroyEmbedded() {
         presenter?.session?.webviews.destroy(id: id)
         presenter?.session?.natives.destroy(id: id)
+        presenter?.session?.guests.destroy(id: id)
     }
 }
 

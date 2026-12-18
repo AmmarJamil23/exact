@@ -42,10 +42,11 @@ class ExactViewReadinessTest {
             @JvmStatic @Implementation fun animating(vsyncOnly: Boolean) = false
             @JvmStatic @Implementation fun owed() = false
             @JvmStatic @Implementation fun nextDue() = -1.0
-            @JvmStatic @Implementation fun touching(on: Boolean): Boolean {
+            @JvmStatic @Implementation fun touching(on: Boolean, tool: Int): Boolean {
                 holds.add(on)
                 return false
             }
+            @JvmStatic @Implementation fun pointerIcon() = Hover.UNCHANGED
         }
     }
 

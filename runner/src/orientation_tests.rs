@@ -3,17 +3,8 @@
 //! holds none, a hidden or boxed holder counts for nothing.
 
 use super::{Lock, Session, ALL};
-use crate::{DataError, DataSource, Event, Runner};
+use crate::{Event, Runner};
 use exact_kernel::Kernel;
-use exact_plan::Value;
-
-struct NoData;
-
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const SOURCE: &str = r#"routes nav
   home "/"
@@ -94,30 +85,23 @@ component Boxed
     text "boxed" testId="boxed" orientationlock="landscape"
 "#;
 
-fn boot() -> Runner<NoData> {
+fn boot() -> Runner<()> {
     let plan = contract::compile(SOURCE).unwrap();
-    Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap()
+    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
 }
 
-fn view(r: &Runner<NoData>, id: &str) -> u32 {
+fn view(r: &Runner<()>, id: &str) -> u32 {
     let k = r.kernel();
     k.node_by_key(k.find_by_test_id(id)[0]).unwrap().id
 }
 
-fn press(r: &mut Runner<NoData>, id: &str) {
+fn press(r: &mut Runner<()>, id: &str) {
     let v = view(r, id);
     r.dispatch(v, Event::Press).unwrap();
 }
 
 /// The counted holders by testId, and the lock's types.
-fn held(r: &mut Runner<NoData>) -> (Vec<(u32, String)>, u8) {
+fn held(r: &mut Runner<()>) -> (Vec<(u32, String)>, u8) {
     match r.orientation_session() {
         Session::Held(Lock { by, types, .. }) => (by, types),
         other => panic!("{other:?}"),
@@ -231,14 +215,7 @@ fn a_hidden_screen_or_a_boxed_lock_holds_nothing() {
 fn a_computed_word_outside_the_table_is_journaled_and_holds_nothing() {
     let src = "component App\n  state w = \"sideways\"\n  view\n    column testId=\"x\" orientationlock=w\n";
     let plan = contract::compile(src).unwrap();
-    let mut r = Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let mut r = Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
     assert_eq!(r.orientation_session(), Session::None);
     let x = view(&r, "x");
     assert!(

@@ -46,16 +46,19 @@ mod authored;
 mod detents;
 mod flights;
 #[cfg(test)]
+mod modal_cancel_tests;
+mod plan;
+#[cfg(test)]
 pub(super) mod tests;
 mod touch;
 mod zoom;
 
 use authored::{keys_above, Authored, Pose, Top};
-pub(crate) use detents::sheet_full_size;
 pub use detents::SHEET_HANDLE;
 use detents::{
     fits, initial_rest, reconcile_index, resolve_sheet_stops, sheet_corners, Fitted, SHEET_CORNER,
 };
+pub(crate) use detents::{sheet_detent, sheet_full_size};
 pub(crate) use detents::{sheet_handle, sheet_span};
 use exact_kernel::StyleId;
 
@@ -278,6 +281,21 @@ impl Shift {
     }
 }
 
+/// The bar pictures a frame's stage draws in the page ([`Presenter::stage_plan`]).
+#[derive(Default)]
+pub(super) struct StageBars {
+    top: Option<super::bars::BarPicture>,
+    bottom: Option<super::bars::BarPicture>,
+    /// Each crossing sheet's bar, by its route.
+    sheets: std::collections::BTreeMap<NodeKey, Rc<Tape>>,
+}
+
+type PopCache = (
+    (u64, u64),
+    Option<(NodeKey, NodeKey)>,
+    Vec<(NodeKey, NodeKey)>,
+);
+
 /// What the presenter keeps of its stage.
 #[derive(Default)]
 pub(super) struct State {
@@ -285,7 +303,7 @@ pub(super) struct State {
     closing: Vec<Closing>,
     shift: Option<Shift>,
     preview: Option<touch::Preview>,
-    gesture: Option<touch::Gesture>,
+    pub(super) gesture: Option<touch::Gesture>,
     /// The first root's stack as last seen, by key.
     seen: Vec<NodeKey>,
     /// Its top route as last seen.
@@ -297,8 +315,10 @@ pub(super) struct State {
     /// The routes given a block of the stage's.
     blocks: Vec<ViewId>,
     zooms: Vec<zoom::Source>,
-    /// The pairs a pop of the top route flies, with the epoch and top route of `remember_pops`.
-    pops: (u64, Option<NodeKey>, Vec<(NodeKey, NodeKey)>),
+    /// The pairs a pop of the top route flies, with the pair-invalidating stamp and route pair of `remember_pops`.
+    pops: PopCache,
+    #[cfg(test)]
+    pub(super) pops_rebuilds: usize,
     /// The kernel's layout pass after the stage's own last layout, and the last pass of a layout something else
     /// caused, which a fit reads as a change of its content (`fit_inputs`).
     passes: (u64, u64),
@@ -306,6 +326,11 @@ pub(super) struct State {
     staged: Vec<detents::StagedSheet>,
     /// Whether the bars owe a layout, which `place_sheets` makes with the sheets' blocks.
     owed: bool,
+    /// Whether the act under way only moved a sheet already under the finger (`stage_move`).
+    pub(super) moved_only: bool,
+    /// Where the kernel, the runner and presses stood when the last commit pass finished
+    /// (`commit_passed`).
+    pub(super) passed: Option<touch::PassStamp>,
     #[cfg(test)]
     pub(super) adopted_rounds: usize,
     #[cfg(test)]
@@ -436,9 +461,22 @@ impl<D: DataSource> Presenter<D> {
             if let Some(route) = self.host.kernel().node_by_key(sheet.modal).map(|n| n.id) {
                 let _ = (self.host.runner_mut().kernel_mut()).set_fit_unsettled(route, false);
             }
-            // The exit its dismissal took where that route's drawing is kept, else its exit now
-            let dismissed = (sheet.dismissed.take()).filter(|exit| self.brush.kept(exit.shown));
-            let mut exit = dismissed.unwrap_or_else(|| self.sheet_exit(&sheet, now));
+            // Keep the dismissal's position and scrim; if its top route was never painted,
+            // change only the route and bar it shows to the kept route it fell back to.
+            let mut exit = match sheet.dismissed.take() {
+                Some(mut exit) => {
+                    if !self.brush.kept(exit.shown) {
+                        exit.shown = sheet.shown;
+                        exit.bar = sheet
+                            .bar
+                            .as_ref()
+                            .filter(|(route, _)| *route == sheet.shown)
+                            .map(|(_, tape)| tape.clone());
+                    }
+                    exit
+                }
+                None => self.sheet_exit(&sheet, now),
+            };
             exit.top.start = now;
             if !still && !sheet.covered && self.brush.kept(exit.shown) {
                 self.stage.closing.push(exit);
@@ -463,7 +501,7 @@ impl<D: DataSource> Presenter<D> {
                 (
                     sheet_handle(&node),
                     sheet_full_size(&node),
-                    node.props.str(PropId::NavigationDetent).map(str::to_owned),
+                    sheet_detent(&node).map(str::to_owned),
                     node.props
                         .str(PropId::NavigationInitialDetent)
                         .map(str::to_owned),
@@ -552,6 +590,16 @@ impl<D: DataSource> Presenter<D> {
                     sheet.handle = handle;
                     sheet.full_size = full_size;
                     sheet.shown = keys[last];
+                    if let Some(exit) = sheet.dismissed.as_mut() {
+                        if !self.brush.kept(exit.shown) && self.brush.kept(sheet.shown) {
+                            exit.shown = sheet.shown;
+                            exit.bar = sheet
+                                .bar
+                                .as_ref()
+                                .filter(|(route, _)| *route == sheet.shown)
+                                .map(|(_, tape)| tape.clone());
+                        }
+                    }
                     sheet.covered = covered;
                     sheet.measured = measured;
                     sheet.basis = basis;
@@ -955,163 +1003,6 @@ impl<D: DataSource> Presenter<D> {
         )
     }
 
-    /// What the painter's stage draws this frame.
-    pub(super) fn stage_paint(&mut self) -> Stage {
-        let mut stage = Stage::default();
-        // Each zoom's route where it lies in the page, through a split's column where it lies in one
-        let frames: Vec<_> = (self.stage.zooms.iter())
-            .map(|z| (self.host.kernel().node_by_key(z.route)).and_then(|n| self.pane_block(n.id)))
-            .collect();
-        for (source, frame) in self.stage.zooms.iter_mut().zip(frames) {
-            if let Some(f) = frame {
-                source.bounds = (f.x - self.page.0, f.y - self.page.1, f.width, f.height);
-                if let Some(shift) = self
-                    .stage
-                    .shift
-                    .as_mut()
-                    .filter(|s| s.forward && s.incoming == source.route)
-                {
-                    if let Some(container) = &mut shift.container {
-                        container.route = source.bounds;
-                    }
-                }
-            }
-        }
-        let kernel = self.host.kernel();
-        let stack: Vec<ViewId> = self
-            .host
-            .shown_stack()
-            .map(<[_]>::to_vec)
-            .unwrap_or_default();
-        let Some(top) = stack.last().copied() else {
-            return stage;
-        };
-        // After the last route of the stack, in the tree's order; in a fade
-        // through, after the destinations crossing.
-        let parent = kernel.node(top).and_then(|n| n.parent);
-        stage.after = (parent.and_then(|p| kernel.node(p)))
-            .map(|p| p.children())
-            .and_then(|children| {
-                (children.into_iter()).rev().find(|c| {
-                    kernel
-                        .node(*c)
-                        .is_some_and(|n| n.props.str(PropId::NavigationKey).is_some())
-                })
-            })
-            .into_iter()
-            .collect();
-        if let Some(shift) = self.stage.shift.as_ref().filter(|s| s.through) {
-            stage.after = [shift.incoming, shift.outgoing]
-                .iter()
-                .filter_map(|key| kernel.node_by_key(*key))
-                .filter_map(|n| shift.destination(kernel, n.id).last().copied())
-                .collect();
-        }
-        // A top route whose exit is declared is kept, so that its exit can
-        // play after the commit that removes it.
-        let exits = !self.motion_off()
-            && (self.stage.top.as_ref()).is_some_and(|t| {
-                t.exit.is_some() && kernel.node(top).is_some_and(|n| n.key == t.key)
-            });
-        if exits {
-            stage.tape.push(top);
-        }
-        if !self.stage_presents() {
-            self.desktop_stage(&mut stage, &stack, exits);
-            return stage;
-        }
-        // A page Back would pop is kept, so that it can slide out after the
-        // commit that removes it; any other page, so that a switch to another
-        // stack can fade it.
-        let kinds: Vec<Presented> = (stack.iter())
-            .map(|id| {
-                kernel
-                    .node(*id)
-                    .map_or(Presented::Pushed, |n| Presented::of(&n))
-            })
-            .collect();
-        let zoomed = kernel
-            .node(top)
-            .is_some_and(|n| self.stage.zooms.iter().any(|z| z.route == n.key));
-        let page = kinds[stack.len() - 1] != Presented::Sheet;
-        if page && !self.motion_off() && sheet_of(&kinds, stack.len() - 1).is_none() {
-            let pops = stack.len() > 1 && (kinds[stack.len() - 1] == Presented::Pushed || zoomed);
-            match pops {
-                true => stage.tape.push(top),
-                false => stage.rest.push(top),
-            }
-        }
-        let now = self.host.now();
-        let (bar_top, bar_bottom) = self.bar_pictures();
-        let bar_route = self.bar_route();
-        let kernel = self.host.kernel();
-        if let Some((tape, frame)) = &bar_top {
-            if let Some(route) = bar_route.and_then(|r| kernel.node(r)).map(|n| n.key) {
-                self.stage.bar = Some((route, tape.clone(), *frame));
-            }
-        }
-        let draws_bars = self.stage_draws_bars();
-        let mut over_sheets = None;
-        if draws_bars {
-            let page_shift = self.stage.shift.as_ref().filter(|s| s.sheet.is_none());
-            // The page's crossing, or its predictive Back, with each route's bar.
-            let page_pair = page_shift
-                .map(|s| (s.outgoing, s.incoming))
-                .or_else(|| (self.stage.preview.as_ref()).and_then(|p| p.page_pair()));
-            if let Some((outgoing, incoming)) = page_pair {
-                let (out_pose, in_pose) = self.shift_poses(now, None);
-                let forward = page_shift.is_some_and(|s| s.forward);
-                // A crossing kept the leaving route's bar; under a preview the bar is still the leaving
-                // route's, and the one beneath shows the bar it kept where the leaving route has none.
-                let kept = (self.stage.bar.clone())
-                    .and_then(|(r, t, f)| (r == incoming).then_some((t, f)));
-                let (out_bar, in_bar) = match page_shift {
-                    Some(s) => (s.bar.clone(), bar_top.clone()),
-                    None => (bar_top.clone(), kept),
-                };
-                let order = match forward {
-                    true => [(outgoing, out_pose, out_bar), (incoming, in_pose, in_bar)],
-                    false => [(incoming, in_pose, in_bar), (outgoing, out_pose, out_bar)],
-                };
-                // Under an owner alone, the other route is its sheet's to draw.
-                let alone_exit = page_shift.is_some_and(|s| s.alone && !s.forward);
-                let skip = page_shift.filter(|s| s.alone).map(|_| order[0].0);
-                for (key, pose, bar) in order {
-                    if Some(key) == skip {
-                        continue;
-                    }
-                    if alone_exit && key == outgoing {
-                        over_sheets = Some((key, pose, bar));
-                    } else {
-                        self.stage_page_route(&mut stage, key, pose, bar, None);
-                    }
-                }
-            } else if let Some((tape, frame)) = &bar_top {
-                stage
-                    .items
-                    .push(Item::Picture(tape.clone(), self.window_to_page(*frame)));
-            }
-            if let Some((tape, frame)) = &bar_bottom {
-                stage
-                    .items
-                    .push(Item::Picture(tape.clone(), self.window_to_page(*frame)));
-            }
-        }
-        if draws_bars || self.has_visible_covered_sheet() {
-            let crossing_bars = self.prepare_sheet_bars();
-            self.stage_sheets(&mut stage, now, &crossing_bars);
-        }
-        if let Some((key, pose, bar)) = over_sheets {
-            let live = self
-                .host
-                .kernel()
-                .node_by_key(key)
-                .map(|n| (n.id, n.frame.x, n.frame.y));
-            self.stage_over_sheets(&mut stage, key, live, pose, bar);
-        }
-        stage
-    }
-
     /// A bar's frame in the window to the transform that draws its picture
     /// in the page.
     pub(super) fn window_to_page(&self, frame: Rect4) -> Transform {
@@ -1428,60 +1319,5 @@ impl<D: DataSource> Presenter<D> {
             }
             stage.sheets.push(Item::PopClip);
         }
-    }
-
-    /// On a shell with no bars, a route pushed inside a sheet draws in its sheet's box, kept for exits.
-    fn desktop_stage(&self, stage: &mut Stage, stack: &[ViewId], exits: bool) {
-        let kernel = self.host.kernel();
-        if let Some(shift) = &self.stage.shift {
-            let (out_pose, in_pose) = self.shift_poses(self.host.now(), shift.sheet);
-            let order = match shift.forward {
-                true => [(shift.outgoing, out_pose), (shift.incoming, in_pose)],
-                false => [(shift.incoming, in_pose), (shift.outgoing, out_pose)],
-            };
-            let place = shift.sheet.and_then(|m| self.sheet_block_origin(m));
-            for (key, pose) in order {
-                self.stage_page_route(
-                    stage,
-                    key,
-                    pose,
-                    None,
-                    place.map(|at| (at, Some(key) != shift.sheet)),
-                );
-            }
-            return;
-        }
-        let kinds: Vec<Presented> = stack
-            .iter()
-            .map(|id| {
-                kernel
-                    .node(*id)
-                    .map_or(Presented::Pushed, |n| Presented::of(&n))
-            })
-            .collect();
-        let Some(sheet) = stack
-            .len()
-            .checked_sub(1)
-            .and_then(|t| sheet_of(&kinds, t).filter(|s| *s != t))
-        else {
-            return;
-        };
-        let (Some(modal), Some(shown)) = (
-            kernel.node(stack[sheet]),
-            kernel.node(*stack.last().unwrap()),
-        ) else {
-            return;
-        };
-        let origin =
-            Transform::from_translate(modal.frame.x - self.page.0, modal.frame.y - self.page.1);
-        stage.skip.push(shown.id);
-        stage.items.push(Item::Route {
-            id: shown.id,
-            place: Place::Block {
-                origin,
-                pose: Transform::identity(),
-            },
-            tape: exits,
-        });
     }
 }

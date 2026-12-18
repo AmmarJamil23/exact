@@ -4,24 +4,14 @@
 //! frame of these.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::DataError;
 
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
-fn boot(app: &str) -> (Host<NoData>, Vec<serde_json::Value>) {
+fn boot(app: &str) -> (Host<()>, Vec<serde_json::Value>) {
     let plan = contract::compile(app)
         .unwrap_or_else(|e| panic!("{e}"))
         .encode();
     let (host, batch) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.0,
         400.0,
@@ -31,13 +21,13 @@ fn boot(app: &str) -> (Host<NoData>, Vec<serde_json::Value>) {
     (host, v["ops"].as_array().cloned().unwrap_or_default())
 }
 
-fn view(host: &Host<NoData>, test_id: &str) -> u32 {
+fn view(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner().kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
 
 /// The frame the batch gives `test_id`, in its parent: x, y, width, height.
-fn frame(host: &Host<NoData>, ops: &[serde_json::Value], test_id: &str) -> [f64; 4] {
+fn frame(host: &Host<()>, ops: &[serde_json::Value], test_id: &str) -> [f64; 4] {
     let id = view(host, test_id);
     let op = ops
         .iter()
@@ -48,7 +38,7 @@ fn frame(host: &Host<NoData>, ops: &[serde_json::Value], test_id: &str) -> [f64;
 }
 
 /// The style rows the batch gives `test_id`, as it is made and restyled.
-fn style(host: &Host<NoData>, ops: &[serde_json::Value], test_id: &str) -> serde_json::Value {
+fn style(host: &Host<()>, ops: &[serde_json::Value], test_id: &str) -> serde_json::Value {
     let id = view(host, test_id);
     let mut rows = serde_json::Map::new();
     for op in ops

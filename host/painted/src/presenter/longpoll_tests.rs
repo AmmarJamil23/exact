@@ -55,7 +55,7 @@ fn a_long_poll_on_other_work_is_refused_before_its_work_runs() {
         )
         .unwrap()
         .encode(),
-        source,
+        crate::test_source(source),
         (200., 200.),
         1.,
         PathBuf::new(),

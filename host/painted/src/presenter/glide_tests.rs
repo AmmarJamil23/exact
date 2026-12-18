@@ -3,18 +3,10 @@
 use super::super::{PainterChoice, Presenter};
 use exact_kernel::ViewId;
 use exact_plan::Value;
-use exact_runner::{DataError, DataSource, Event};
+use exact_runner::Event;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-
-#[derive(Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
 
 /// Rows 50 tall in a port 100 tall: the end is at `50 n - 100`.
 const APP: &str = r#"component App
@@ -47,7 +39,7 @@ const APP: &str = r#"component App
 "#;
 
 struct Drive {
-    p: Presenter<NoData>,
+    p: Presenter<()>,
     wall: Rc<Cell<f64>>,
 }
 
@@ -55,7 +47,7 @@ impl Drive {
     fn boot() -> Self {
         let (mut p, error) = Presenter::boot_with(
             &contract::compile(APP).unwrap().encode(),
-            NoData,
+            (),
             (400., 500.),
             1.,
             PathBuf::new(),
@@ -87,7 +79,7 @@ impl Drive {
         let (id, at) = (self.id(name), self.wall.get());
         assert_eq!(self.p.host.dispatch_at(id, Event::Press, at), None);
         assert_eq!(self.p.after_commit(), None);
-        self.p.run_commands(NoData::default);
+        self.p.run_commands(|| ());
     }
     /// A display frame at `at` ms: the motion tick, then the timers.
     fn frame(&mut self, at: f64) {
@@ -189,7 +181,7 @@ fn reduced_motion_and_a_clock_the_display_does_not_own_land_at_once() {
 
 /// Fifty rows 100 tall in a port 100 tall, and a smooth `scrollIntoView`
 /// of row 30: a virtualized list's smooth correction (LLP 1070.000 §11).
-fn list(live: bool) -> (Presenter<NoData>, Rc<Cell<f64>>, ViewId) {
+fn list(live: bool) -> (Presenter<()>, Rc<Cell<f64>>, ViewId) {
     let ids = (0..50)
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
@@ -209,7 +201,7 @@ fn list(live: bool) -> (Presenter<NoData>, Rc<Cell<f64>>, ViewId) {
     );
     let (mut p, error) = Presenter::boot_with(
         &contract::compile(&source).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -227,7 +219,7 @@ fn list(live: bool) -> (Presenter<NoData>, Rc<Cell<f64>>, ViewId) {
     let feed = k.node_by_key(k.find_by_test_id("feed")[0]).unwrap().id;
     (p, wall, feed)
 }
-fn settle(p: &mut Presenter<NoData>) {
+fn settle(p: &mut Presenter<()>) {
     for _ in 0..16 {
         assert_eq!(p.pump(p.host.now()), None);
         if p.dirty() {
@@ -235,7 +227,7 @@ fn settle(p: &mut Presenter<NoData>) {
         }
     }
 }
-fn request(p: &Presenter<NoData>) -> String {
+fn request(p: &Presenter<()>) -> String {
     p.host.runner().into_view_json()
 }
 
@@ -247,7 +239,7 @@ fn a_lists_smooth_correction_glides_reports_its_destination_and_lands() {
         k.node_by_key(k.find_by_test_id("go")[0]).unwrap().id
     };
     p.tap(go).unwrap();
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
     settle(&mut p);
     assert_eq!(p.scroll_of(feed).1, 0., "it starts from where the port was");
     assert!(p.gliding(feed));
@@ -286,7 +278,7 @@ fn a_lists_smooth_correction_lands_at_once_on_a_clock_the_display_does_not_own()
         k.node_by_key(k.find_by_test_id("go")[0]).unwrap().id
     };
     p.tap(go).unwrap();
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
     settle(&mut p);
     assert_eq!(p.scroll_of(feed).1, 3000.);
     assert!(
@@ -308,7 +300,7 @@ fn a_reader_interrupting_a_lists_glide_reports_where_the_port_is() {
         k.node_by_key(k.find_by_test_id("go")[0]).unwrap().id
     };
     p.tap(go).unwrap();
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
     settle(&mut p);
     wall.set(150.);
     p.tick(150.);
@@ -354,7 +346,7 @@ fn a_reveal_inside_an_open_modal_glides() {
 "#;
     let (mut p, error) = Presenter::boot_with(
         &crate::test_plan(source),
-        NoData,
+        (),
         (480., 400.),
         1.,
         PathBuf::new(),
@@ -367,17 +359,17 @@ fn a_reveal_inside_an_open_modal_glides() {
     p.set_live_clock(Some(Rc::new(move || read.get())));
     p.serve_overlays();
     p.frame();
-    let named = |p: &Presenter<NoData>, name: &str| {
+    let named = |p: &Presenter<()>, name: &str| {
         let k = p.host.kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
     };
     p.tap(named(&p, "open")).unwrap();
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
     p.frame();
     assert!(p.alert_inert(), "the box is open and modal");
     let modal = named(&p, "box");
     p.tap(named(&p, "reveal")).unwrap();
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
     assert_eq!(
         p.scroll_of(modal).1,
         0.,

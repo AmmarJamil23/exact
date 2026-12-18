@@ -147,13 +147,12 @@ public final class ExactApp {
         let s = ExactSession(app: self, label: named)
         s.delegate = delegate; ModuleSeamLink.listenPush?(); ModuleSeamLink.listenHostEvents?() // before its packages can register or drain
         observeSharedStoreOnce()
-        replacements.attach(s)
         sessionRefs.append(WeakSession(s))
         sessionRefs.removeAll { $0.session == nil }
         return s
     }
     func forget(_ session: ExactSession) {
-        replacements.destroyed(session)
+        guard !session.isGuest else { return }; replacements.destroyed(session)
         sessionRefs.removeAll { $0.session == nil || $0.session === session }
         ModuleSeamLink.sessionEnded?(session.label)
     }
@@ -335,19 +334,21 @@ public final class ExactSession {
     /// This session's file roots, captured outside a native module callback.
     package var appFileRoots: [String: String] = [:]
     package let rasters = ImageLink.makeLoader?()
+    package let frameHealth = FrameHealthLink.make?() ?? NoFrameHealth()
     #if os(macOS)
     lazy var regions: any ContentRegionHosting = ContentRegionLink.make?(self) ?? NoContentRegions()
+    package weak var frameHealthContainer: NSView? // the developer menu's place for the card (`DevMenu.install`)
     #endif
     package internal(set) var text: TextEngine { get { core.text } set { core.text = newValue } }
     let fieldChrome = FieldChromeCache()
     let buttonMeasurements = ButtonMeasureCache(), segmentedMeasurements = SegmentedMeasureCache()
     package let presenter: Presenter
     var launchLocation: String? // a pre-boot `openURL`'s location, until the first frame (LaunchURL.swift)
-    /// Whether this launch opened at the manifest's start location, no link having started it (`openStartLocation`).
-    package internal(set) var openedAtStartLocation = false
+    /// Where this launch opened (`openStartLocation`, `openIncoming`, the routes' `launch=`); nil when nothing gave a location.
+    package internal(set) var openedAt: OpenedAt?
     var seenNavigationEntries: Set<UInt64>?
     /// When work last ended (`workEnded`), on the `CACurrentMediaTime` clock: a metric's ledger read is no earlier (`ExactLaunch.readLedger`).
-    var workEndedAt = 0.0
+    var workEndedAt = 0.0, activeApply: UInt64? = nil, nextApply: UInt64 = 0
     var pendingLaunchLocations: [String] = []
     package var openPanel: ((_ location: String, _ window: String) -> Void)?
     /// A link’s target window (LLP 1030.004 D1). Settings uses `resume` to reopen at its last location.
@@ -358,13 +359,15 @@ public final class ExactSession {
     private var textPressure: DispatchSourceMemoryPressure?
     package let canvases: Canvases
     let webviews: any WebHosting
-    package let natives: any NativeModuleHosting = NativeModuleLink.make?() ?? NoNativeModule()
+    package let natives: any NativeModuleHosting
+    package let isGuest: Bool // an app a page hosts, without the app's data, modules, shares or dev loop (`GuestHost`)
+    package private(set) lazy var guests = GuestHost(session: self); package var capabilities: GuestCapabilities? // a guest's, from its page (LLP 1217 D1)
     /// The file and document pickers (LLP 1069.002, LLP 1069.010).
-    lazy var picker: any FilePicking = PickerLink.make?(self) ?? NoPicker(session: self)
+    lazy var picker: any FilePicking = isGuest ? NoPicker(session: self) : (PickerLink.make?(self) ?? NoPicker(session: self))
     var documentScopes: [URL] = [] // the documents this session minted, under their security scope until it ends (SessionDocuments.swift)
     /// The voice table's output (LLP 1096 D8); settable for tests.
-    lazy var sound: any AudioOutputting = MediaLink.makeSound?(self) ?? NoAudioOutput()
-    lazy var midi: any AudioOutputting = MediaLink.makeMIDI?(self) ?? NoAudioOutput()
+    lazy var sound: any AudioOutputting = isGuest ? NoAudioOutput() : (MediaLink.makeSound?(self) ?? NoAudioOutput()) // a guest's would take the app's audio session
+    lazy var midi: any AudioOutputting = isGuest ? NoAudioOutput() : (MediaLink.makeMIDI?(self) ?? NoAudioOutput())
     var activityOutput: (any ActivityOutputting)?
     package let frames: Frames
     /// A session's presented frames (LLP 1079 D3); a session the agent did not launch under its clock has one only
@@ -375,7 +378,6 @@ public final class ExactSession {
     package var samplerHeld = false
     /// Where the last recording's trace was saved (`stopTrace`), for the developer menu's Record Frames.
     package var lastRecordedTrace: URL?
-    package let frameHealth = FrameHealth()
     var clockTimer: Timer?
     /// The runner deadline `clockTimer` fires for.
     var clockDue: Double?
@@ -437,7 +439,7 @@ public final class ExactSession {
     /// Commands from the batch being applied, delivered after it (D2).
     var pendingCommands: [(String, [Any], UInt32?)] = []
     /// The ids the batch being applied asks `scrollIntoView` of (LLP 1070.000 §15: they win over the end-follow).
-    var pendingElementScrolls: [String] { pendingCommands.compactMap { $0.0 == "scrollIntoView" ? $0.1.first as? String : nil } }
+    var pendingElementScrolls: [String] { pendingCommands.compactMap { ($0.0 == "scrollIntoView" || ($0.0 == "scrollBy" && $0.1.count == 3)) ? $0.1.first as? String : nil } }
     private(set) var applying = false { didSet { releaseWaitingFirings() } }
     /// The chain of covers corrections the work running belongs to (`CoversChain`): work asked in one
     /// runs in it, at once or queued; a batch the owner publishes lands in none
@@ -446,7 +448,7 @@ public final class ExactSession {
     // one is in flight, work that would wait behind it on the owner (a
     // frame's tick, a timer, a reply, an intrinsic size, a report) waits on
     // main instead, and runs after the slice lands, in order.
-    private(set) var fillInFlight = false { didSet { releaseWaitingFirings() } }
+    package private(set) var fillInFlight = false { didSet { releaseWaitingFirings() } }
     typealias IdleWork = (views: Int?, work: () -> Void, cancelled: (() -> Void)?, cause: AnyObject?)
     /// Work waiting for a slice or a batch to finish, in request order. A stale slice releases its work next turn.
     var afterFill: [IdleWork] = [], draining = false, idleScheduled = false, outside: [() -> Void] = [], callingOut = false
@@ -456,10 +458,9 @@ public final class ExactSession {
     /// Native work that still prevents this session from settling
     var hostOutstanding: [String] {
         var out: [String] = []
-        if fillInFlight || coversInFlight > 0 || coversLanding > 0 || !afterFill.isEmpty { out.append("fill") }
+        if fillInFlight || coversInFlight > 0 || coversLanding > 0 || !afterFill.isEmpty || presenter.collections.waitingForOwner { out.append("fill") }
         // Count a published batch only if it shows something new: one that shows nothing is not loading, nor is a hold it moves or an error it logs (LLP 1132 D5)
         if hasPublished({ !showsNothing($0) }) { out.append("published") }
-        if stage != nil { out.append("staged") }
         if canvasInFlight || canvasOwed || presenter.canvas2d.loadingCount > 0 { out.append("canvas") }
         #if os(iOS)
         if (SvgLink.drawing?() ?? 0) > 0 { out.append("svgPicture") }
@@ -469,7 +470,7 @@ public final class ExactSession {
     /// What the owner committed without main waiting.
     enum Published { case fill(UInt32), tick, advance, canvas, notice, reply, covers(AnyObject?) }
     let published = PublishedBatches()
-    var tickInFlight = false { didSet { releaseWaitingFirings() } }
+    package var tickInFlight = false { didSet { releaseWaitingFirings() } }
     var advanceInFlight = false { didSet { releaseWaitingFirings() } }
     private(set) var canvasInFlight = false { didSet { releaseWaitingFirings() } }
     var noticesInFlight = 0 { didSet { releaseWaitingFirings() } }
@@ -485,12 +486,12 @@ public final class ExactSession {
     var presentedHeld: Bool?
     var canvasOwed = false
     private var canvasAsked = false
-    var landing = false // also the reveal's order barrier (`finishStage`)
-    /// A large batch being prepared (`StagedApply.swift`), and the batches that wait their turn in the runtime's order (`order`).
-    var stage: StagePlan?, pending: [PendingBatch] = []
-    /// The newest batch applied, and the number of the newest with a commit, whose state a batch applied after it leaves
-    /// (`followRunner`); and whether a batch is applying its own ops, so one made meanwhile (a callback's) waits for them (`order`).
-    var newestApplied: Batch?, newestCommit: UInt64 = 0, insideApply = false
+    var landing = false
+    /// The batches that wait their turn in the runtime's order (`order`).
+    var pending: [PendingBatch] = []
+    /// The newest batch applied (`followRunner`); and whether a batch is applying its own ops, so one made meanwhile
+    /// (a callback's) waits for them (`order`).
+    var newestApplied: Batch?, insideApply = false
     /// Landing slices ahead of a batch already made: their appearance
     /// reports wait for it, so no batch made later applies before it.
     private(set) var holdingReports = false
@@ -506,9 +507,9 @@ public final class ExactSession {
     #endif
     package var isApplyingPresentation: Bool { applying }
     /// Owner work has published a batch the native hierarchy has yet to apply.
-    package var hasStagedBatches: Bool { landing || stage != nil || !pending.isEmpty || hasPublished() }
+    package var hasUnappliedBatches: Bool { landing || !pending.isEmpty || hasPublished() }
     // Weak live gesture ownership only; no historical tokens or row registry.
-    private let inputHolds = NSHashTable<SwipeHold>.weakObjects()
+    private let inputHolds = NSHashTable<SwipeHold>(options: [.weakMemory, .objectPointerPersonality])
     weak package var heightInputHold: DragInput?
     weak package var transformInputHold: DragInput?
     func trackInputHold(_ hold: SwipeHold) { inputHolds.add(hold) }
@@ -528,7 +529,8 @@ public final class ExactSession {
     private var colorObserver: NSObjectProtocol?
     #endif
 
-    init(app: ExactApp, label: String, launchPlace: LaunchPlace = LaunchPlace()) {
+    init(app: ExactApp, label: String, launchPlace: LaunchPlace = LaunchPlace(), isGuest: Bool = false) {
+        self.isGuest = isGuest; natives = isGuest ? NoNativeModule() : (NativeModuleLink.make?() ?? NoNativeModule())
         let owner = UUID().uuidString
         notificationOwnerID = owner; agentPasteboard = AgentPasteboard.name(owner)
         self.launchPlace = launchPlace
@@ -537,14 +539,14 @@ public final class ExactSession {
         let runtime = Runtime()
         runtime.useNativeTimers(true)
         LocalNetworkFact.install() // before the first boot reads the fact (LLP 1133.036 D8)
-        if ModuleSeamLink.activitiesPackaged?() == true { runtime.linkActivities() }
+        if !isGuest, ModuleSeamLink.activitiesPackaged?() == true { runtime.linkActivities() }
         // Motion starts at the first frame that shows it, until an agent owns the clock (LLP 1003.001 D7).
         if !ExactEnv.agentFreezes { _ = runtime.startOnFrame(true, at: 0) }
-        core = SessionCore(runtime: runtime, text: TextEngine.pair(resolve: { [weak app] source in app?.resolveAsset(source) }, read: { [weak app] source in app?.assetBytes(source) },
-                               bundled: { [weak app] source in app?.bundledAsset(source) }))
+        core = SessionCore(runtime: runtime, text: TextEngine.pair(resolve: { [weak app, isGuest] source in isGuest ? nil : app?.resolveAsset(source) }, read: { [weak app, isGuest] source in isGuest ? nil : app?.assetBytes(source) },
+                               bundled: { [weak app, isGuest] source in isGuest ? nil : app?.bundledAsset(source) }))
         presenter = Presenter()
-        canvases = SurfacesLink.installed?.canvases() ?? NoCanvases()
-        webviews = MediaLink.makeWeb?() ?? NoWebViews()
+        canvases = isGuest ? NoCanvases() : (SurfacesLink.installed?.canvases() ?? NoCanvases()) // a guest runs none of the app's GPU code (LLP 1217 D3)
+        webviews = isGuest ? NoWebViews() : (MediaLink.makeWeb?() ?? NoWebViews()) // nor loads pages, whose requests no capability carries
         frames = Frames()
         presenter.session = self; RowReuse.adopt(self)
         runtime.marksAct = { [unowned self] in marksAct }
@@ -558,16 +560,14 @@ public final class ExactSession {
         webviews.session = self
         natives.session = self
         frames.session = self
-        sampler = FrameSampler.fromBoot(self)
-        samplerHeld = sampler != nil
-        frameHealth.attach(self)
+        if !isGuest { sampler = FrameSampler.fromBoot(self); samplerHeld = sampler != nil; frameHealth.attach(self) }
         core.measure(with: text)
         installControlText()
         // LLP 1056 D8, D9: Canvas 2D measures with this engine, draws the
         // handles this session decodes and backs at the display's scale (D4).
         presenter.canvas2d.textEngine = { [weak self] in self?.text }
-        presenter.canvas2d.assetBytes = { [weak app] in app?.assetBytes($0) }
-        presenter.canvas2d.onReplayEnded = { [weak self] in self?.workEnded() }
+        presenter.canvas2d.assetBytes = { [weak app, isGuest] in isGuest ? nil : app?.assetBytes($0) }; presenter.canvas2d.sandboxed = isGuest; text.sandboxed = isGuest
+        presenter.canvas2d.onReplayEnded = { [weak self] showed in self?.workEnded(changedScreen: showed) }
         #if canImport(UIKit)
         let scale = presenter.viewport.traitCollection.displayScale
         #else
@@ -580,7 +580,7 @@ public final class ExactSession {
         let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
         pressure.setEventHandler { [weak self] in
             guard let self else { return }
-            text.dropCold()
+            text.dropCold(); presenter.dropColdTextRasters()
             // The measurer's shaped text is the owner's to drop (LLP 1072 §8.4).
             if let m = text.measurer { Owner.shared.post { m.dropCold() } }
         }
@@ -623,9 +623,8 @@ public final class ExactSession {
     private func sendFill(_ view: UInt32, _ bytes: Data) {
         guard CoreExports.collectionFeedback != nil else { return } // no list family, no list to fill
         fillInFlight = true
-        runtime.collectionFeedbackAsync(bytes, now: now()) { [weak self] batch in
-            self?.publish(.fill(view), batch)
-        }
+        let preraster = fillTextPreraster(for: view)
+        runtime.collectionFeedbackAsync(bytes, now: now()) { [weak self] batch in preraster?.start(batch); self?.publish(.fill(view), batch) }
     }
 
     /// The owed canvas draws, after this main-queue turn's calls and not
@@ -645,14 +644,13 @@ public final class ExactSession {
     }
 
     /// Apply what the owner published and what waited (`pending`), merged
-    /// in the order the runtime made them, per node (T4, T13: `nextLanding`),
-    /// up to `limit`; true when what is left waits for a staged batch, whose
-    /// reveal applies it. A batch made while it applies one waits its turn.
-    @discardableResult func landFill(before limit: UInt64 = .max) -> Bool {
+    /// in the order the runtime made them (T4, T13), up to `limit`. A batch
+    /// made while it applies one waits its turn.
+    func landFill(before limit: UInt64 = .max) {
         // Re-entry: the running loop lands every slice published meanwhile before its limit, and what comes after
         // lands in a turn of its own (`claimDrain`, below)
-        guard !landing else { return false }
-        landing = true
+        guard !landing else { return }
+        cancelDeferredFillLanding(); landing = true
         // A slice, tick or reply the owner published is no part of the covers correction that lands it
         let cause = coversCause; coversCause = nil; defer { coversCause = cause }
         // A reply the slices released (`afterFill`) may have left a deadline
@@ -661,8 +659,8 @@ public final class ExactSession {
         defer { landing = false; runWaitingWork(); if !applying { reportMeasured() }; workEnded(); if !holdingReports { advanceIfDue() } }
         while true {
             let first = min(published.earliest ?? limit, limit)
-            if let index = nextLanding(before: first) {
-                land(pending.remove(at: index))
+            if let next = nextLanding(before: first) {
+                land(next)
             } else if first < limit, let next = published.next() {
                 takePublished(next)
             } else { break }
@@ -671,7 +669,6 @@ public final class ExactSession {
         if published.claimDrain() { DispatchQueue.main.async { [weak self] in self?.landPublished() } }
         // A batch a landing slice made (an autofocus's) waits for the one being applied, made before it.
         else if pending.contains(where: { $0.batch.sequence >= limit }) { DispatchQueue.main.async { [weak self] in self?.landFill() } }
-        return pending.contains { $0.batch.sequence < limit }
     }
 
     /// A publication joins the order (`pending`), or is skipped: stale, held
@@ -700,8 +697,8 @@ public final class ExactSession {
         var batch = completion.batch
         if batch.frameWorkTiming != nil { batch.frameWorkTiming?.landed = began }
         let finished = { [unowned self] in
-            if case .tick = next.kind { frameHealth.landed(FrameHealth.tick) } else if case .advance = next.kind { frameHealth.landed(FrameHealth.advance) }
-            frameHealth.chart?.present(); frameHealth.maintain()
+            if case .tick = next.kind { frameHealth.landed(FrameHealthLink.tick, at: CACurrentMediaTime()) } else if case .advance = next.kind { frameHealth.landed(FrameHealthLink.advance, at: CACurrentMediaTime()) }
+            frameHealth.present()
         }
         let landed = { [unowned self] in
             #if DEBUG
@@ -713,7 +710,7 @@ public final class ExactSession {
                 retryActivation(generation: completion.lease.generation)
             }
             if canvasOwed { askCanvasDraw() }
-            if case .fill(let view) = next.kind { landedFill(view) } else if case .covers = next.kind { landedCovers() }
+            if case .fill(let view) = next.kind { landedFill(view, elapsed: CACurrentMediaTime() - began) } else if case .covers = next.kind { landedCovers() }
         }
         takeEventResults(&batch)
         guard let presentation = presentation(for: batch, published: next.kind) else { logSkipped(batch); return landed() }
@@ -722,9 +719,12 @@ public final class ExactSession {
         wait(entry)
     }
 
-    private func landedFill(_ view: UInt32, stale: Bool = false) {
+    private func landedFill(_ view: UInt32, stale: Bool = false, elapsed: TimeInterval = 0) {
         fillLanding = false
-        if state != .destroyed { presenter.collections.landed(view, at: ProcessInfo.processInfo.systemUptime) }
+        let added = state != .destroyed ? presenter.collections.landed(view, at: ProcessInfo.processInfo.systemUptime) : 0
+        #if os(iOS) || os(tvOS)
+        if !stale, added > 0, elapsed > 0 { presenter.scrollPump.recordFillCost(view, seconds: elapsed, rows: added) }
+        #endif
         guard stale else { return runWaitingWork() }
         scheduleWaitingWork()
     }
@@ -733,13 +733,13 @@ public final class ExactSession {
     static func drainAll() { for weak in live.values { weak.session?.drainForRead() } }
 
     /// Work that every session counts ended: the last SVG picture in flight (`hostOutstanding`).
-    package static func workEndedEverywhere() { for weak in live.values { weak.session?.workEnded() } }
+    package static func workEndedEverywhere(changedScreen: Bool = false) { for weak in live.values { weak.session?.workEnded(changedScreen: changedScreen) } }
 
     private func wire() {
         runtime.topLayer = { [weak self] in self?.presenter.openTopLayer ?? ([], nil, nil) }
         runtime.setInlineGeometry({ [weak self] id in self?.presenter.inlineFrame(id) },
                                   range: { [weak self] id, start, end in self?.presenter.rangeFrame(id, start: start, end: end) },
-                                  metrics: { [weak self] id in self?.presenter.textareaScrollMetrics(id) })
+                                  metrics: { [weak self] id in self?.presenter.scrollMetrics(id) })
         if ExactSession.asyncFills {
             // @ref LLP 1072 §8.5 — main does not wait for a canvas's draw.
             SurfacesLink.installed?.deferDraws(runtime)
@@ -756,31 +756,31 @@ public final class ExactSession {
             if changesNothing(batch) && clockUnchanged(batch) { logSkipped(batch); return workEnded() }
             apply(batch)
         }
-        presenter.onClose = { [unowned self] id in admit(id) { apply(runtime.closeEvent(id, now: now())) } }
+        presenter.onClose = { [unowned self] id in apply(runtime.closeEvent(id, now: now())) }
         presenter.onCancel = { [unowned self] id in applyInput(runtime.cancel(id, now: now()), at: id) }
-        presenter.onPress = { [unowned self] id in withRevealSource(.press) { applyInput(runtime.press(id, held: presenter.pressHeld, at: presenter.pressPoint, input: presenter.pressInput, splitRow: pressSplitRow, now: now()), at: id) } }
+        presenter.onPress = { [unowned self] id in applyInput(runtime.press(id, held: presenter.pressHeld, at: presenter.pressPoint, input: presenter.pressInput, splitRow: pressSplitRow, now: now()), at: id) }
         // A text field's `input` and `change` carry the selection the edit
         // left, its `select` the one the person or a script made (x2apps
         // codeedit #2, `FieldSelections`).
-        presenter.onChange = { [unowned self] id, value in admit(id) {
+        presenter.onChange = { [unowned self] id, value in
             let value = documentValue(id, value)
-            withRevealSource(.textInput) { applyInput(runtime.change(id, value, selection: presenter.fieldSelections.reported(id, value), now: now())) }
-        } }
-        presenter.fieldSelections.onReplacement = { [unowned self] id, value, selection in admit(id) { apply(runtime.fieldEvent(id, 54, (presenter.fieldSelections.input(id) ?? FieldInput(inputType: "insertReplacementText", cancelable: false)).payload(value, selection), now: now())) } }
+            applyInput(runtime.change(id, value, selection: presenter.fieldSelections.reported(id, value), now: now()))
+        }
+        presenter.fieldSelections.onReplacement = { [unowned self] id, value, selection in apply(runtime.fieldEvent(id, 54, (presenter.fieldSelections.input(id) ?? FieldInput(inputType: "insertReplacementText", cancelable: false)).payload(value, selection), now: now())) }
         wireFieldAndKeyEvents()
-        presenter.fieldSelections.onSelect = { [unowned self] id, value, selection in admit(id) { apply(runtime.fieldSelect(id, value, selection, now: now())) } }
+        presenter.fieldSelections.onSelect = { [unowned self] id, value, selection in apply(runtime.fieldSelect(id, value, selection, now: now())) }
         // @ref LLP 1069.001 D4 — a toggle is HTML's `input` then `change`,
         // each where the node hears it.
-        presenter.onChecked = { [unowned self] id, on in admit(id) {
+        presenter.onChecked = { [unowned self] id, on in
             let handlers = presenter.views[id]?.handlers ?? []
-            if handlers.contains("input") { withRevealSource(.textInput) { applyInput(runtime.checked(id, on, commit: false, now: now())) } }
-            if handlers.contains("change") { withRevealSource(.textInput) { applyInput(runtime.checked(id, on, commit: true, now: now())) } }
-        } }
-        presenter.onControlValue = { [unowned self] id, value, input, change in admit(id) {
+            if handlers.contains("input") { applyInput(runtime.checked(id, on, commit: false, now: now())) }
+            if handlers.contains("change") { applyInput(runtime.checked(id, on, commit: true, now: now())) }
+        }
+        presenter.onControlValue = { [unowned self] id, value, input, change in
             let handlers = presenter.views[id]?.handlers ?? []
-            if input, handlers.contains("input") { withRevealSource(.textInput) { applyInput(runtime.input(id, value, now: now())) } }
-            if change, handlers.contains("change") { withRevealSource(.textInput) { applyInput(runtime.change(id, presenter.controls.committedValue(id) ?? value, now: now())) } }
-        } }
+            if input, handlers.contains("input") { applyInput(runtime.input(id, value, now: now())) }
+            if change, handlers.contains("change") { applyInput(runtime.change(id, presenter.controls.committedValue(id) ?? value, now: now())) }
+        }
         presenter.selectOptions = { [unowned self] id in runtime.selectOptions(id) }
         presenter.controls.radioGroup = { [unowned self] id in runtime.radioGroup(id) }
         presenter.controls.roleKeys = { [unowned self] id, key, focused in runtime.roleKeys(id, key: key, focused: focused) }
@@ -790,7 +790,7 @@ public final class ExactSession {
         // size does, on AppKit too (LLP 1115.002 D8.1); the hatches replay once the module connects.
         presenter.onCovers = { [unowned self] covers in tellCovers(covers) }
         presenter.onResizeBox = { [unowned self] id, width, height in
-            whenIdle(bound: true) { [unowned self] in admit(id) { applyUnlessEmpty(runtime.resizeBox(id, width: width, height: height)) } }
+            whenIdle(bound: true) { [unowned self] in applyUnlessEmpty(runtime.resizeBox(id, width: width, height: height)) }
         }
         #if os(iOS) || os(tvOS)
         natives.onHatchesConnected = { [weak self] in
@@ -804,46 +804,45 @@ public final class ExactSession {
         }
         #endif
         presenter.onHover = { [unowned self] id, over in applyInput(runtime.hover(id, over: over, now: now()), at: id) }
-        presenter.onFocus = { [unowned self] id in admit(id) { withRevealSource(.focus) { apply(runtime.focus(id, now: now())) } } }
-        presenter.onBlur = { [unowned self] id in admit(id) { withRevealSource(.focus) { apply(runtime.blur(id, now: now())) } } }
-        presenter.onFocusEvent = { [unowned self] id, kind, target, related in admit(id) {
-            withRevealSource(.focus) { apply(runtime.focusEvent(id, entering: kind == "focusin", target: target, related: related, now: now())) }
-        } }
-        presenter.onContextmenu = { [unowned self] id in applyInput(runtime.contextmenu(id, now: now()), at: id) }
+        presenter.onFocus = { [unowned self] id in apply(runtime.focus(id, now: now())) }
+        presenter.onBlur = { [unowned self] id in apply(runtime.blur(id, now: now())) }
+        presenter.onFocusEvent = { [unowned self] id, kind, target, related, within in
+            apply(runtime.focusEvent(id, entering: kind == "focusin", target: target, related: related, within: within, now: now()))
+        }
         presenter.onSwiperight = { [unowned self] id in applyInput(runtime.swipe(id, .right, now: now()), at: id) }
         presenter.onRefresh = { [unowned self] id in applyInput(runtime.refresh(id, now: now()), at: id) }
         presenter.onPan = { [unowned self] id, dx, dy in applyInput(runtime.pan(id, dx: dx, dy: dy, now: now()), at: id) }
         presenter.onPanRelease = { [unowned self] id, vx, vy in applyInput(runtime.panRelease(id, vx: vx, vy: vy, now: now()), at: id) }
         presenter.onPanSample = { [unowned self] first, x, y, t in runtime.panSample(first: first, x: x, y: y, t: t) }
         presenter.panVelocity = { [unowned self] t in runtime.panVelocity(at: t) }
-        presenter.onScroll = { [unowned self] id, metrics in noteScrollForReveal(active: true); admit(id) { applyUnlessEmpty(runtime.scroll(id, metrics: metrics, now: now()), scrolled: true) } }
-        presenter.onScrollend = { [unowned self] id in noteScrollForReveal(active: false); admit(id) { applyUnlessEmpty(runtime.scrollend(id, now: now())) } }
-        presenter.onScrollDrag = { [unowned self] id, end in noteScrollForReveal(active: end == nil); admit(id) { applyUnlessEmpty(end.map { runtime.scrolldragend(id, velocity: $0.velocity, target: $0.target, now: now()) } ?? runtime.scrolldragstart(id, now: now())) } }
-        presenter.onScrolled = { [unowned self] id, left, top in rasters?.cancelReveal(reason: "scroll"); admit(id) {
+        presenter.onScroll = { [unowned self] id, metrics in applyUnlessEmpty(runtime.scroll(id, metrics: metrics, now: now()), scrolled: true) }
+        presenter.onScrollend = { [unowned self] id in applyUnlessEmpty(runtime.scrollend(id, now: now())) }
+        presenter.onScrollDrag = { [unowned self] id, end in applyUnlessEmpty(end.map { runtime.scrolldragend(id, velocity: $0.velocity, target: $0.target, now: now()) } ?? runtime.scrolldragstart(id, now: now())) }
+        presenter.onScrolled = { [unowned self] id, left, top in
             #if os(iOS) || os(tvOS)
-            runtime.scrolled(id, left: left, top: top, observing: presenter.intersectHandlerCount > 0)
+            runtime.scrolled(id, left: left, top: top, observing: presenter.intersectionsMove(in: id))
             #else
             runtime.scrolled(id, left: left, top: top)
             #endif
             timelineScrolled(id, left: left, top: top)
-        } }
+        }
         #if canImport(AppKit)
         presenter.onListIndex = { [unowned self] id, key in runtime.listIndex(id, key: key) }
         presenter.onListText = { [unowned self] id, first, last in runtime.listText(id, first: first, last: last) }
         #endif
-        presenter.onDblclick = { [unowned self] id in withRevealSource(.press) { applyInput(runtime.dblclick(id, now: now()), at: id) } }
+        presenter.onDblclick = { [unowned self] id in applyInput(runtime.dblclick(id, now: now()), at: id) }
         presenter.onPointer = { [unowned self] id, kind, sample in applyInput(runtime.pointer(id, kind, sample, now: now()), at: id) }
-        presenter.onSubmit = { [unowned self] id in withRevealSource(.press) { applyInput(runtime.submit(id, now: now()), at: id) } }
-        presenter.onLoad = { [unowned self] id in admit(id) { apply(runtime.load(id, now: now())) } }
-        presenter.onMessage = { [unowned self] id, value in admit(id) { apply(runtime.message(id, value, now: now())) } }
-        presenter.onClipboard = { [unowned self] id, kind, text in admit(id) {
+        presenter.onSubmit = { [unowned self] id in applyInput(runtime.submit(id, now: now()), at: id) }
+        presenter.onLoad = { [unowned self] id in apply(runtime.load(id, now: now())) }
+        presenter.onMessage = { [unowned self] id, value in apply(runtime.message(id, value, now: now())) }
+        presenter.onClipboard = { [unowned self] id, kind, text in
             if kind == 50 { apply(runtime.clipboard(id, kind, text, now: now())) }
-            else { applyInput(runtime.clipboard(id, kind, text, now: now())) }
-        } } // 50: a popover's `toggle`, which an app's command fires too
+            else { applyInput(runtime.clipboard(id, kind, text, now: now()), unlessEmpty: kind == 37) }
+        } // 37 is `wheel`. 50 is a popover's `toggle`, which an app's command fires too.
         presenter.onDrop = { [unowned self] id, line in deliverDrop(id, line) }
-        presenter.onSelectionChange = { [unowned self] id, text, start, end, rects in admit(id) {
+        presenter.onSelectionChange = { [unowned self] id, text, start, end, rects in
             apply(runtime.selectionChange(id, text, start: start, end: end, rects: rects, now: now()))
-        } }
+        }
         // Commands are queued here and delivered once the batch is applied
         // (D2): a delegate then runs against a settled tree.
         presenter.onCommand = { [unowned self] name, args, source in pendingCommands.append((name, args, source)) }
@@ -852,7 +851,9 @@ public final class ExactSession {
     @discardableResult
     func boot(size: CGSize?, fallbackSize: (() -> CGSize)?) -> Batch {
         if booted, let plan = app.lastPlan { return reloadSelectedPlan(plan, size: size) }
-        var size = size ?? presenter.viewportSize
+        if let held = restartAfterTransition(size: size) { return held }
+        app.replacements.supersedeSessionBoot(for: self)
+        var size = targetViewportSize(size)
         if !booted, let plan = launchPlan {
             launchPlan = nil
             return boot(plan: plan, size: size)
@@ -882,25 +883,30 @@ public final class ExactSession {
             size = fallbackSize?() ?? size
         }
         let cp = text.checkpoint()
+        if booted { text.clearAllEditorReveals() }
         runtime.setProfileResolver(app.resolver)
         let batch = runtime.boot(width: size.width, height: size.height)
-        if batch.error != nil { text.restore(cp) }
+        if batch.error == nil { committedViewportSize = size } else { text.restore(cp) }
         return finishBoot(batch, started: t)
     }
 
     /// Boot from plan bytes as the first boot (a fixture, `EXACT_PLAN`).
     @discardableResult
     public func boot(plan bytes: Data, size: CGSize) -> Batch {
+        if let held = restartAfterTransition(plan: bytes, size: size) { return held }
+        app.replacements.supersedeSessionBoot(for: self)
+        let size = targetViewportSize(size)
         bootedPlan = bytes
         let t = CACurrentMediaTime()
         ApplyProfile.begin(); ExactLaunch.shared.bootEntered(self)
         openStartLocation()
         primePreferences()
-        primeTime()
+        primeTime(); shareHost.claimCold(self)
         let cp = text.checkpoint()
+        if booted { text.clearAllEditorReveals() }
         runtime.setProfileResolver(app.resolver)
         let batch = runtime.bootPlan(bytes, width: size.width, height: size.height)
-        if batch.error == nil { updateToken = 0; app.invalidateDevGeneration() }
+        if batch.error == nil { committedViewportSize = size; updateToken = 0; app.invalidateDevGeneration() }
         if batch.error != nil { text.restore(cp) }
         return finishBoot(batch, started: t)
     }
@@ -915,20 +921,20 @@ public final class ExactSession {
             routerOp = nil; routerBeneath = nil; routerRevision = 0
             notificationHost.replaceBackgroundActions(self)
             if restart { awaitingTree = true; resetHeld(); viewsEpoch += 1; forgetAppearances(); presenter.launchAutofocusReleased = false; shareHost.reconcileAfterBoot(self) } // a fresh boot's autofocus waits again
-            booted = true; app.buildSessionBooted(self)
+            booted = true; if !isGuest { app.buildSessionBooted(self) }
+            if runtime.launchNamed { openedAt = .named }
             text.commitFonts()
-            appFileRoots = AppFiles.learn(runtime) // before the first frame's `app:/` images load (LLP 1069.002 D7)
+            if !isGuest { appFileRoots = AppFiles.learn(runtime) } // before the first frame's `app:/` images load (LLP 1069.002 D7)
             if restart { resetActivationForReplacement() }
         }
-        if !ApplyProfile.on { ApplyProfile.begin() }; ApplyProfile.add("runner", since: started)
-        apply(batch); applyParts = ApplyProfile.end()
+        if !isGuest { if !ApplyProfile.on { ApplyProfile.begin() }; ApplyProfile.add("runner", since: started) }
+        apply(batch); if !isGuest { applyParts = ApplyProfile.end() }
         if batch.error == nil { finishWindowState(batch) }
         treeIsIn()
         if batch.error == nil { tellTime(); refuseUnheardLaunch(); ExactLaunch.shared.treeApplied(self, path: "baked") }
         // A fresh runner must receive the view's current viewport and insets.
         if batch.error == nil { keyboardGeometryRebooted(); view?.rebooted() }
-        // Pictures decoded while the boot applied paint in its first frame.
-        if batch.error == nil { rasters?.bootPass() }
+        takeBootPictures(applied: batch.error == nil)
         applyMs = (CACurrentMediaTime() - tApply) * 1000
         bootMs = ExactEnv.wall()
         ExactEnv.stamp("first frame applied")
@@ -939,6 +945,12 @@ public final class ExactSession {
         if batch.error == nil { finishReplacementActivation(restart: restart, replacesTree: false) }
         if wasBootInFlight { app.sessionBootSettled() }
         return batch
+    }
+    /// Runs after each boot, applied or failed, and after a session's first selected generation. The first call ends the
+    /// window's first show (LLP 1011 §4); for an applied tree, the boot pass then takes what is ready into its first frame.
+    func takeBootPictures(applied: Bool) {
+        rasters?.endFirstShow(applied: applied)
+        if applied { rasters?.bootPass() }
     }
 
     private(set) var modulePending = false, requestsPending = false
@@ -957,7 +969,7 @@ public final class ExactSession {
         let candidate = TextEngine.pair(resolve: { resolver.url($0) }, read: { resolver.bytes($0) }, bundled: { resolver.bundledURL($0) })
         core.measure(with: candidate)
         installControlText(on: candidate)
-        let viewport = size ?? presenter.viewportSize
+        let viewport = targetViewportSize(size)
         primeTime()
         let batch: Batch
         if let module { batch = runtime.prepareModule(bytes, module: module, token: token, width: viewport.width, height: viewport.height, letGo: letGo) }
@@ -972,7 +984,7 @@ public final class ExactSession {
             return nil
         }
         foundFocus = booted && presenter.focusedNode != nil; keptFocus = foundFocus && !batch.replacesTree ? presenter.focusPlace(tree: runtime.ask(exact_tree, "{}")) : nil
-        return Prepared(text: candidate, resolver: resolver, token: token, assetChanges: assets, displacedCompositions: displacedCompositions(batch))
+        return Prepared(text: candidate, resolver: resolver, token: token, viewportSize: viewport, assetChanges: assets, displacedCompositions: displacedCompositions(batch))
     }
 
     func commit(_ candidate: Prepared) -> Batch? {
@@ -1003,6 +1015,7 @@ public final class ExactSession {
         precondition(batch.error == nil, "an accepted session candidate must remain commit-ready")
         text = candidate.text
         text.commitFonts()
+        committedViewportSize = candidate.viewportSize
         updateToken = candidate.token
         notificationHost.replaceBackgroundActions(self)
         return batch
@@ -1014,7 +1027,7 @@ public final class ExactSession {
         let restart = booted, found = foundFocus, kept = keptFocus
         foundFocus = false; keptFocus = nil
         awaitingTree = true // the tint a reset gives back is reported with the new tree
-        if batch.replacesTree { cancelStage(); runtime.held = false; presenter.segments.forgetReports() } else { resetHeld() }
+        if batch.replacesTree { dropWaiting(); runtime.held = false; presenter.segments.forgetReports() } else { resetHeld() }
         if restart { shareHost.reconcileAfterBoot(self) }
         viewsEpoch += 1
         forgetAppearances()
@@ -1032,28 +1045,16 @@ public final class ExactSession {
         refuseUnheardLaunch()
         ExactLaunch.shared.treeApplied(self, path: label)
         keyboardGeometryRebooted(); view?.rebooted()
+        if !restart { takeBootPictures(applied: true) } // treat a session's first tree as its boot: a launch from a delivered update applies a selected generation here, not in finishBoot
         autofocusHeld = false
         if restart { presenter.restarted(foundFocus: found); if !batch.replacesTree, let kept { presenter.restoreFocus(kept, tree: runtime.ask(exact_tree, "{}")) } }
         let wasBootInFlight = bootInFlight
         bootInFlight = false
         state = .ready
+        syncRetainedEditors()
         finishReplacementActivation(restart: restart, replacesTree: batch.replacesTree)
         if wasBootInFlight { app.sessionBootSettled() }
         if restart { fputs("reloaded \(label)\n", stderr) } // a launch generation's first boot is no reload
-    }
-
-    /// A host may replace one session's plan transactionally; app delivery
-    /// uses prepare/commit across every attached session instead. It refuses
-    /// while an interaction is under way, where `ExactApp.apply` holds.
-    @discardableResult
-    public func apply(_ bytes: Data, label: String = "plan") -> Bool {
-        guard app.replacements.interactionHold(checkMarked: { $0.presenter?.session === self }) == nil,
-              let candidate = prepare(bytes, resolver: app.resolver) else { return false }
-        guard candidate.displacedCompositions.isEmpty else { runtime.discardPlan(); return false }
-        guard let batch = commit(candidate) else { return false }
-        app.invalidateDevGeneration()
-        presentCommitted(batch, label: label)
-        return true
     }
 
     /// A batch into the presenter; frames and the clock follow it; its
@@ -1068,22 +1069,23 @@ public final class ExactSession {
 
     /// Land earlier owner batches first (T4), then skip presentation if nothing changed.
     /// Native controls and the agent's animation clock can require a full `apply`.
-    func applyUnlessEmptyNow(_ batch: Batch, presentation: PendingBatch.Presentation, scrolled: Bool, resized: Bool, beside plan: StagePlan?, barrier: Bool = false, landed: (() -> Void)? = nil, dropped: (() -> Void)? = nil) {
+    func applyUnlessEmptyNow(_ batch: Batch, presentation: PendingBatch.Presentation, scrolled: Bool, resized: Bool, landed: (() -> Void)? = nil, dropped: (() -> Void)? = nil) {
         guard !batch.busy, !batch.held else { dropped?(); return }
-        guard !applying else { applyNow(batch, beside: plan, barrier: barrier, landed: landed, dropped: dropped); return }
+        guard !applying else { applyNow(batch, landed: landed, dropped: dropped); return }
         if !landing, ownerInFlight, hasPublished() {
             // What the slices leave owed is asked after this batch, as in `apply`.
             holdingReports = true; landFill(before: batch.sequence == 0 ? .max : batch.sequence); holdingReports = false
             guard state != .destroyed else { dropped?(); return }
-            guard stage === plan else { return order(PendingBatch(batch: batch, presentation: presentation, scrolled: scrolled, resized: resized, barrier: barrier, landed: landed, dropped: dropped)) }
         }
-        guard !fillInFlight, !tickInFlight, !advanceInFlight, !canvasInFlight, noticesInFlight == 0, coversInFlight == 0, changesNothing(batch) else { applyNow(batch, beside: plan, barrier: barrier, landed: landed, dropped: dropped); return }
-        if presentation == .appKitEvent, !canSkipAppKitPresentation(batch) { return applyNow(batch, beside: plan, barrier: barrier, landed: landed, dropped: dropped) }
+        guard !fillInFlight, !tickInFlight, !advanceInFlight, !canvasInFlight, noticesInFlight == 0, coversInFlight == 0, changesNothing(batch) else { applyNow(batch, landed: landed, dropped: dropped); return }
+        if presentation == .appKitEvent, !canSkipAppKitPresentation(batch) { return applyNow(batch, landed: landed, dropped: dropped) }
         // Its transactions are reported once (LLP 1079 D3): account for them, at no presentation cost.
         sampler?.batch(batch.seq, ms: 0); logSkipped(batch)
-        if presentation == .unlessEmpty { relayStore(batch) }
         defer { if presentation == .appKitEvent { app.replacements.changed() } }
-        followRunner(batch)
+        if !batch.refused {
+            if presentation == .unlessEmpty { relayStore(batch) }
+            followRunner(batch)
+        }
         // Fixed roots can emit no operations while their viewport changes.
         if resized {
             presenter.fitDocument()
@@ -1138,12 +1140,12 @@ public final class ExactSession {
     func oweColorsForTests() { colorsOwed = true }
     #endif
 
-    /// Batches that reached `apply` (`IdleTickTests` read it, and painted popovers keep their measures for one: `PositionArea.MeasureCache`), and the operations they carried: the batch that ends a person's act (`endIfLanded`) carries none, and lands as soon as the act's owner sample is told.
-    private(set) var appliedBatches = 0, appliedOps = 0; package let revealState = SessionRevealState()
+    /// Batches that reached `applyNow` (`IdleTickTests` read it, and painted popovers keep their measures for one: `PositionArea.MeasureCache`), and the operations they carried.
+    private(set) var appliedBatches = 0, appliedOps = 0
     var missingCapabilities: Set<String> = []
 
-    /// `apply`'s work; `plan` is the stage the batch passes, if one is open.
-    func applyNow(_ batch: Batch, beside plan: StagePlan? = nil, barrier: Bool = false, landed: (() -> Void)? = nil, dropped: (() -> Void)? = nil) {
+    /// `apply`'s work.
+    func applyNow(_ batch: Batch, landed: (() -> Void)? = nil, dropped: (() -> Void)? = nil) {
         guard state != .destroyed, !batch.busy, !batch.held else { dropped?(); return }
         // What is made while it applies its own ops (a callback's batch, a report's) waits for them, then applies
         // before its tail in the same turn: a row and the cell it goes in commit together, in the run loop's transaction.
@@ -1162,33 +1164,29 @@ public final class ExactSession {
         defer { MediaLink.audioSession?.endPresentation() }
         #endif
         defer { app.replacements.changed() }
-        appliedBatches += 1; appliedOps += batch.ops.count; revealState.applyEpoch &+= 1
+        appliedBatches += 1; appliedOps += batch.ops.count
         // Land earlier owner slices first; ask what they leave owed after this batch (LLP 1034 T4).
-        // At a reveal they came after it.
-        if !applying, !landing, !presenter.revealsStage, ownerInFlight, hasPublished() {
+        if !applying, !landing, ownerInFlight, hasPublished() {
             holdingReports = true; landFill(before: batch.sequence == 0 ? .max : batch.sequence); holdingReports = false
             guard state != .destroyed else { dropped?(); return }
-            // A slice it landed staged: this batch, made after that slice, passes or waits (LLP 1072 T13).
-            guard stage === plan else { return apply(batch, barrier: barrier, onLanded: landed, onDropped: dropped) }
         }
         let outputs = SessionBatchOps(batch.ops)
         if let revision = outputs.routers.last?.payload["revision"] as? String, let count = UInt64(revision) {
             routerRevision = count
         }
-        if stages(batch, landed: landed, dropped: dropped) { return }
         #if DEBUG
         onApplyForTests?(batch)
         #endif
         let outermost = !applying
         // After the batch's own accounting below, which a later defer runs first
         defer { if outermost { advanceIfDue(); rasters?.readmitPictures() } }
-        applying = true
+        let applyToken = outermost ? beginApply() : nil; defer { if let applyToken { activeApply = applyToken.saved } }; applying = true
         // What applying it cost, with its transactions, for the next sampled frame (LLP 1079 D3), told to the sampler there was when it began while the session keeps it: a recording the batch starts makes a new one, and one it stops lets a production bake's go.
         let timed = sampler, began = CACurrentMediaTime()
         defer { if let timed, timed === sampler { timed.batch(batch.seq, ms: outermost ? (CACurrentMediaTime() - began) * 1000 : 0) }; reportAlerts(batch); logJournal(batch.journal); relayStore(batch) }
-        defer { if outermost { recordFrameHealthApply(batch, began: began) } }
-        if batch.facts { app.buildFactsMoved() } // the app's own `setMode` or `setRootFontSize` (LLP 1122 D4)
-        if let must = batch.mustFinish { finishHold.moved(must) }; if let held = batch.deliveryHold { app.replacements.setSessionHold(self, held) }
+        defer { if outermost { frameHealth.recordApply(batch, began: began, session: self) } }
+        if batch.facts, !isGuest { app.buildFactsMoved() } // the app's own `setMode` or `setRootFontSize` (LLP 1122 D4)
+        if let must = batch.mustFinish { finishHold.moved(must) }; if let held = batch.deliveryHold, !isGuest { app.replacements.setSessionHold(self, held) }
         HostLog.capabilities(self, batch)
         if let beneath = batch.beneath { routerBeneath = beneath }
         for op in outputs.routers where op.payload["top"] != nil { routerOp = op.payload; presenter.armFragment(op.payload["activation"]); NavigationMarks.shared.routerChanged(self, payload: op.payload, input: batch.input) } // a scroll to its fragment, which the runner's `scrollToFragment` makes (LLP 1153 D5)
@@ -1202,14 +1200,14 @@ public final class ExactSession {
         #if os(macOS)
         regions.prepare(batch)
         #endif
-        for op in outputs.activities {
+        for op in outputs.activities where !isGuest {
             if activityOutput == nil { activityOutput = ModuleSeamLink.makeActivities?(self) }
             activityOutput?.enqueue(op.payload)
         }
-        for op in outputs.surfaces where !drainingForQuit { pendingSurfaceWork.append((op.payload, generation)) }
+        for op in outputs.surfaces where !drainingForQuit { pendingSurfaceWork.append((op.payload, generation)) }; for op in outputs.guestCalls where !drainingForQuit { callCapability(op.payload) }
         if !ExactEnv.agentMode, !drainingForQuit { for op in outputs.audio { if op.op == .sound { sound.apply(op.payload) } else { midi.apply(op.payload) } } } // LLP 1096 D8, LLP 1125 D7: the voice table's and the MIDI queue's ops, never under the agent's clock
         // Opened once the batch is applied, off this session's window (LLP 1069.006 D3), unless its generation has ended.
-        for op in outputs.authentication where !drainingForQuit {
+        for op in outputs.authentication where !drainingForQuit && !isGuest {
             let (payload, auth, issued) = (op.payload, op.op == .auth, SessionLease(self))
             DispatchQueue.main.async { if let session = issued.session { if auth { session.authOp(payload) } else { session.presenceOp(payload, issued: issued) } } }
         }
@@ -1256,7 +1254,7 @@ public final class ExactSession {
             if inputHolds.count > 0 { for hold in inputHolds.allObjects { hold.cancelIfInputIneligible() } }
             heightInputHold?.cancelIfInputIneligible()
             transformInputHold?.cancelIfInputIneligible()
-            presenter.transformGeometry.changed(); applying = false; finishOutermostReveal()
+            presenter.transformGeometry.changed(); applying = false; rasters?.finishBatchReveal()
             let nested = pendingApplyCallbacks; pendingApplyCallbacks = []
             if state != .destroyed && viewsEpoch == startEpoch { landed?() } else { dropped?() }
             for cb in nested { if state != .destroyed && viewsEpoch == cb.epoch { cb.landed?() } else { cb.dropped?() } }
@@ -1269,12 +1267,12 @@ public final class ExactSession {
                 }
             }
             ExactLaunch.shared.applied(self, batch, orientationChanged: orientationChanged)
-            workEnded()
+            workEnded(apply: applyToken?.apply)
             if !batch.refused && batch.error == nil { keyboardGeometry.retryPendingCommit(in: self) }
             #if os(macOS)
             regions.flush()
             #endif
-            let queued = drainingForQuit ? [] : pendingCommands
+            let queued = drainingForQuit ? [] : isGuest ? pendingCommands.filter { Self.guestKeeps($0.0, $0.1) } : pendingCommands
             pendingCommands = []
             for (name, args, source) in queued {
                 if name == "copyText" {
@@ -1330,12 +1328,13 @@ public final class ExactSession {
                 if name == "cancelReorder", let id = args.first as? String { deliverCommand { [weak self] in self?.presenter.reorders.cancel(id) }; continue }
                 if ["showPopover", "hidePopover", "togglePopover"].contains(name) { deliverCommand { [weak self] in self?.presenter.menus.action(name, args) }; continue }
                 if name == "showModal" || (name == "close" && args.first is String) { let id = args.first as? String ?? ""; deliverCommand { [weak self] in self?.presenter.dialogCommand(name, id) }; continue } // a dialog's, by id (LLP 1115 D6); bare `close()` is the window's
+                if name == "scrollBy", args.count == 2 || (args.count == 3 && args.first is String) { deliverCommand { [weak self] in self?.presenter.scrollBy(args) }; continue }
                 if name == "scrollIntoView" {
                     deliverCommand { [weak self] in self?.presenter.scrollElementIntoView(args) }
                     continue
                 }
                 if name == "scrollToFragment" { deliverCommand { [weak self] in self?.presenter.scrollToFragment(args) }; continue }
-                if ["fastSeek", "load", "requestFullscreen", "requestPictureInPicture", "exitPictureInPicture"].contains(name) {
+                if ["fastSeek", "load", "requestFullscreen", "requestPictureInPicture", "exitPictureInPicture"].contains(name), name != "requestFullscreen" || !args.isEmpty { // bare `requestFullscreen()` is the window's: the delegate's (LLP 1069.010)
                     deliverCommand { [weak self] in self?.presenter.mediaCommand(name, args) }
                     continue
                 }
@@ -1357,7 +1356,13 @@ public final class ExactSession {
                 }
                 if ["playSound", "playSounds", "stopSounds", "setSounds", "sendMIDI", "requestMIDIAccess", "setRootFontSize", "startViewTransition"].contains(name) { continue } // the runner's own: its voice table's `sound` op plays them (LLP 1096 D8), its MIDI queue's `midi` op sends (LLP 1125 D7); the root font size is laid out already (LLP 1069.000 D3); the view transition played as its batch landed (`crossFade`)
                 if app.handleCommand(name) { continue }
-                deliverCommand { [weak self] in guard let self else { return }; delegate?.exactSession(self, command: name, args: args) }
+                deliverCommand { [weak self] in
+                    guard let self else { return }
+                    if let delegate { delegate.exactSession(self, command: name, args: args); return }
+                    #if !os(macOS)
+                    if name == "requestFullscreen" && args.isEmpty { log("requestFullscreen refused: this host has no window") }
+                    #endif
+                }
             }
             #if canImport(UIKit)
             if AppBackground.now, !drainingForQuit, !flushingBackground, !batch.ops.isEmpty { flushForBackgroundSnapshot(refreshScene: true) }
@@ -1394,8 +1399,7 @@ public final class ExactSession {
         _ = runtime.setPreferences(preferenceBits())
     }
     var displayModeOverride: UInt32?
-    public func resize(_ size: CGSize) { guard booted, state != .destroyed else { return }; apply(runtime.resize(width: size.width, height: size.height)) }
-    public func insets(top: CGFloat, right: CGFloat, bottom: CGFloat, left: CGFloat) { guard booted, state != .destroyed else { return }; apply(runtime.insets(top: top, right: right, bottom: bottom, left: left)) }
+    public func insets(top: CGFloat, right: CGFloat, bottom: CGFloat, left: CGFloat) { _ = reportInsets(top: top, right: right, bottom: bottom, left: left) }
     func primeView(_ geometry: Runtime.ViewChange, fold: ViewportFold, displayScale: Double) -> Bool {
         guard !booted, state != .destroyed else { return false }
         let view = runtime.view(geometry)
@@ -1405,12 +1409,14 @@ public final class ExactSession {
         if view.error == nil, let screen = geometry.screen { screenSize = screen }
         return view.error == nil && segments.error == nil
     }
-    var screenSize: CGSize? // the screen last told, for the agent's synthetic segments
+    /// The screen and the viewport the runtime last accepted: the agent's synthetic segments divide the screen,
+    /// and a Mac view tells a size again until the runtime accepts it.
+    var screenSize: CGSize?, committedViewportSize: CGSize?
     /// The appearance last reported for the session, and each node view found painting motion in another (a sheet's override, say), by id.
     var schemeDark: Bool?
     var viewDark: [UInt32: Bool] = [:]
     var pendingViewDark: [(UInt32, Bool)] = []
-    var colorsOwed = false, preferencesOwed = false // preferences: told on the main queue's next turn (`tellPreferences`)
+    var colorsOwed = false, preferencesOwed = false, controlTextOwed = false // told on the main queue's next turn (`tellPreferences`, `controlTextChanged`)
     fileprivate(set) var awaitingTree = false // committed to a new runner whose tree is not in: a report would reach the old views
     private func treeIsIn() { awaitingTree = false; replayHeld(); reportNativeTargets(); if colorsOwed { colorsOwed = false; reportColors() } } // only the replacement batch, not a reset's cleanup
     /// A boot's or a restart's new kernel holds no registered target: tell it every live one (LLP 1123 D9).
@@ -1471,14 +1477,9 @@ public final class ExactSession {
         agentPasteboard.map(AgentPasteboard.remove)
         let waiting = afterFill; afterFill.removeAll(); outside.removeAll()
         waiting.forEach { $0.cancelled?() }
-        cancelAuthSessions()
-        taskTimers.cancel(); clockTimer?.invalidate(); timerAdmissions.takeover()
-        clockTimer = nil
+        cancelAuthSessions(); taskTimers.cancel(); clockTimer?.invalidate(); timerAdmissions.takeover(); clockTimer = nil
         // A live hatch frame ticket would keep the link on through `run(false)`.
-        natives.resetHatchClock()
-        frames.run(false)
-        sampler?.stop(); releaseSampler()
-        frameHealth.destroy()
+        natives.resetHatchClock(); frames.run(false); sampler?.stop(); releaseSampler(); frameHealth.destroy()
         finishHold.moved(false) // its work ends with the runtime
         DisplayPreferences.forget(preferenceObservers)
         PageFacts.forget(pageObservers); for (center, token) in placeObservers { center.removeObserver(token) }
@@ -1491,9 +1492,8 @@ public final class ExactSession {
         colorObserver.map(NotificationCenter.default.removeObserver)
         #endif
         endModuleEvents()
-        cancelStage(); runtime.held = true; presenter.reset(); runtime.held = false; _ = runtime.takeHeldCalls(); viewsEpoch += 1; presenter.showDevStatus(nil); app.refreshDevPills()
-        ExactSession.live.removeValue(forKey: runtime.rt); forgetDocuments()
-        rasters?.shutdown(); sound.shutdown(); midi.shutdown(); webviews.endSession()
+        dropWaiting(); cancelDeferredFillLanding(); runtime.held = true; presenter.reset(); runtime.held = false; _ = runtime.takeHeldCalls(); viewsEpoch += 1; presenter.showDevStatus(nil); if !isGuest { app.refreshDevPills() }
+        ExactSession.live.removeValue(forKey: runtime.rt); forgetDocuments(); rasters?.shutdown(); sound.shutdown(); midi.shutdown(); webviews.endSession()
         textPressure?.cancel(); textPressure = nil; endAgent(); windowStateDidChange = nil; openPanel = nil; openWindow = nil; storeRefresh.activated = nil; runtime.destroy(); natives.destroyModule(); app.forget(self)
         if settleStore { app.sessionBootSettled() }
     }

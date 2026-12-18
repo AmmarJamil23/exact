@@ -3,6 +3,7 @@
 import './installed.mjs';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,9 +35,8 @@ function command(command, args, cwd) {
   });
 }
 
-/** Cargo fmt gives rustfmt every target of an edition in one command, exceeding Windows' 32,767 UTF-16 limit. */
-export async function checkFormat({ root = process.cwd(), platform = process.platform, run = command } = {}) {
-  if (platform !== 'win32') return run('cargo', ['fmt', '--all', '--', '--check'], root);
+/** Check all Cargo targets in parallel, within the Windows command length limit. */
+export async function checkFormat({ root = process.cwd(), run = command } = {}) {
   const canonical = path => { try { return realpathSync(path); } catch { return resolve(path); } };
   const visited = new Set(), targets = new Map();
   // Match cargo fmt --all: workspace targets and recursively discovered local path dependencies, including tests and examples.
@@ -64,23 +64,30 @@ export async function checkFormat({ root = process.cwd(), platform = process.pla
     if (!editions.has(edition)) editions.set(edition, []);
     editions.get(edition).push(path);
   }
-  let status = 0, log = '';
-  const flush = async (edition, files) => {
-    const result = await run(process.env.RUSTFMT || 'rustfmt', [...files, '--edition', edition, '--check'], root);
-    if (result.status !== 0) status ||= result.status;
-    log += result.log || '';
-  };
+  const jobs = Math.min(availableParallelism(), 4), batches = [];
   for (const [edition, files] of editions) {
-    let batch = [], length = 0;
-    for (const file of files) {
-      // Allow twice each path's length for Windows argument quoting, plus room for the executable and flags.
-      const size = file.length * 2 + 3;
-      if (batch.length && length + size > 24000) { await flush(edition, batch); batch = []; length = 0; }
-      batch.push(file); length += size;
+    // Spread neighboring targets across jobs. A long run of generated app shells
+    // should not leave one job with all the compiler and renderer crates.
+    for (let lane = 0; lane < jobs; lane++) {
+      let batch = [], length = 0;
+      for (let i = lane; i < files.length; i += jobs) {
+        const size = files[i].length * 2 + 3; // Windows argument quoting
+        if (!batch.length || length + size > 24000) {
+          batch = [];
+          batches.push({ edition, batch });
+          length = 0;
+        }
+        batch.push(files[i]);
+        length += size;
+      }
     }
-    if (batch.length) await flush(edition, batch);
   }
-  return { status, log };
+  const results = [];
+  for (let i = 0; i < batches.length; i += jobs) {
+    results.push(...await Promise.all(batches.slice(i, i + jobs).map(({ batch, edition }) =>
+      run(process.env.RUSTFMT || 'rustfmt', [...batch, '--edition', edition, '--check'], root))));
+  }
+  return { status: results.find(r => r.status)?.status ?? 0, log: results.map(r => r.log).join('') };
 }
 
 export async function runGate({ root = fileURLToPath(new URL('..', import.meta.url)), parts = gateParts,
@@ -109,7 +116,7 @@ export async function runGate({ root = fileURLToPath(new URL('..', import.meta.u
 }
 
 if (import.meta.main) {
-  if (process.argv.includes('--help')) console.log('Usage: bun scripts/gate.mjs [--fmt]\nThe blocking gate. Prints each part and the total; runs every part after failures.\n  --fmt  Check Rust formatting only, batching targets on Windows.');
+  if (process.argv.includes('--help')) console.log('Usage: bun scripts/gate.mjs [--fmt]\nThe blocking gate. Prints each part and the total; runs every part after failures.\n  --fmt  Check Rust formatting in parallel.');
   else {
     const root = fileURLToPath(new URL('..', import.meta.url));
     const { ensureBun } = await import('./bun.mjs');

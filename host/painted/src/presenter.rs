@@ -40,6 +40,7 @@ mod arrive;
 mod back;
 pub mod bars;
 mod build_channel;
+mod check;
 mod checks;
 pub mod clipboard;
 mod clock;
@@ -51,6 +52,7 @@ mod delivery;
 pub mod desktop_access;
 mod device;
 mod display_frame;
+mod display_frames;
 pub mod drag_out;
 #[cfg(test)]
 mod drag_out_mouse_tests;
@@ -102,6 +104,9 @@ mod replace;
 #[cfg(test)]
 mod save_tests;
 mod select;
+mod svg_focus;
+#[cfg(test)]
+mod svg_focus_tests;
 mod svg_hit;
 mod tabs;
 #[cfg(windows)]
@@ -110,6 +115,7 @@ mod windows_field;
 pub use display_frame::PanelImage;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use display_frame::SubmittedFrame;
+pub use display_frames::{next_vblank, DisplayKind};
 #[path = "content_region/presenter.rs"]
 mod content_region;
 #[cfg(test)]
@@ -182,6 +188,8 @@ mod events_tests;
 #[cfg(test)]
 mod kept_rows_tests;
 #[cfg(test)]
+mod kept_split_rows_tests;
+#[cfg(test)]
 mod longpoll_tests;
 #[cfg(test)]
 mod module_events_tests;
@@ -195,7 +203,7 @@ mod swipe_tests;
 mod visibility_tests;
 
 pub use clock::{wall_since, Wall};
-pub use device::{touch_only, Device, Pointing};
+pub use device::{desktop_pointing_input, pointing_input, touch_only, Device, Pointing};
 pub use exact_runner::{ScreenOrientation, ScreenReader};
 pub use hosted::action as field_action;
 use painter::cpu_info;
@@ -212,13 +220,14 @@ pub use pointer::PointerKind;
 #[cfg(target_os = "android")]
 #[doc(hidden)]
 pub use requests::android::attach as attach_android_module;
+pub use requests::open_url::UrlAnswer;
 pub use requests::{AgentTurn, Handed, Haptic, Pick, Request};
 pub use scrollers::{PanSet, Scroller, Under, PAGE};
 pub use stage::SHEET_HANDLE;
-pub(crate) use stage::{sheet_full_size, sheet_handle, sheet_span};
+pub(crate) use stage::{sheet_detent, sheet_full_size, sheet_handle, sheet_span};
 pub use window::{Chrome, Window};
 
-use addressed_tap::PaintHit;
+pub(crate) use addressed_tap::PaintHit;
 
 /// The presenter: one host, its painter, and the host state.
 pub struct Presenter<D: DataSource> {
@@ -245,6 +254,8 @@ pub struct Presenter<D: DataSource> {
     timer_observations: Option<(bool, bool, bool)>,
     idle_timer_retry: bool,
     pub(crate) surfaces: crate::surfaces::Surfaces,
+    /// The display loop's frames, where a host records them (`display_frames.rs`).
+    display_frames: Option<crate::frame_health::display::Display>,
     module: Option<crate::delivery::Module>,
     painted: bool,
     /// Nothing shows the session, so its data module activates with no
@@ -296,6 +307,9 @@ pub struct Presenter<D: DataSource> {
     pub(crate) focus: Option<ViewId>,
     /// A focus command selected a node before its first presented layout.
     pub(crate) focus_reveal: Option<exact_kernel::NodeKey>,
+    /// `scrollIntoView` requests waiting for their target's first acknowledged frame.
+    pub(crate) pending_scroll_reveals: Vec<reveal::PendingScrollReveal>,
+    pub(crate) focus_prevented_scroll: Option<ViewId>,
     /// What was typed into a menu in its last half second (`tabs.rs`).
     type_ahead: exact_kernel::TypeAhead,
     /// Last connected `focusout` path, group recovery snapshot, and focus move count.
@@ -325,12 +339,16 @@ pub struct Presenter<D: DataSource> {
     field_reveal: bool,
     window_focus: Option<exact_kernel::NodeKey>,
     clipboard: Option<Box<dyn clipboard::Clipboard>>,
-    url_opener: Option<links::UrlOpener>,
+    url_opener: Option<requests::open_url::UrlOpener>,
     file_viewer: Option<links::FileViewer>,
     window_closer: Option<Box<dyn Fn()>>,
     window_focuser: Option<Box<dyn Fn()>>,
     window_hider: Option<Box<dyn Fn()>>,
     window_fullscreen: Option<commands::WindowFullscreen>,
+    window_bounds: Option<commands::WindowBoundsSetter>,
+    window_aspect_ratio: Option<commands::WindowAspectRatioSetter>,
+    pub(crate) headless_keep_running: bool,
+    headless_aspect_ratio: Option<f64>,
     /// The desktop portal's answers to document pickers (`portal.rs`).
     pub(crate) portal: crate::portal::Inbox,
     /// The modifier keys held, each side a bit (Shift, Control, Alt, Meta,
@@ -362,6 +380,9 @@ pub struct Presenter<D: DataSource> {
     /// Where the pointer last moved for hover (`hover_at`): a frame that
     /// moves content under it hovers again there (`follow_pointer`).
     hover_point: Option<(f32, f32)>,
+    /// Engine time (seconds) of the last resting-pointer hover check for
+    /// reader-lowered SVG geometry animations (ensures one final settled check).
+    lowered_svg_hover_at: Option<f64>,
     /// The node holding the pointer's `pointerdown` until it lifts.
     pointer_held: Option<exact_kernel::NodeKey>,
     /// The last pointer press: viewport point, click count and device (LLP 1021 D2).
@@ -381,8 +402,11 @@ pub struct Presenter<D: DataSource> {
     boxes_page: (f32, f32),
     /// Bumped whenever `boxes` is replaced.
     boxes_serial: u64,
+    access_boxes_serial: u64,
     /// The fields `rangeFrame` reads, as painted beside `boxes`.
     ranges: std::rc::Rc<range_frame::Painted>,
+    /// Per-presentation-epoch cache of resolved `svg` hit scenes (`svg_hit.rs`).
+    svg_hit_cache: std::cell::RefCell<svg_hit::HitSceneCache>,
     pub(crate) dirty: bool,
     /// Unpresented picture damage left behind by a geometry-only or non-window
     /// paint; keeps `dirty()` true without forcing repeated `boxes()` walks.
@@ -393,6 +417,8 @@ pub struct Presenter<D: DataSource> {
     pub(crate) scheme: (Option<bool>, bool),
     /// The device's settings as its shell last told them (LLP 1115.001 D3.1).
     device: Option<Device>,
+    /// A refused device report waiting to be retried when sent again or when the window moves.
+    pending_device: Option<Device>,
     #[cfg(any(target_os = "android", test))]
     fine_pointer: device::FinePointer,
     text_scale: f32,
@@ -431,6 +457,7 @@ pub struct Presenter<D: DataSource> {
     /// The executor for a request that leaves the process (LLP 1016 D2).
     executor: crate::executor::Executor,
     start_executor: crate::executor::Start,
+    fold_accents: Option<exact_runner::AccentFold>,
     /// Requests held at dispatch until a commit or source wake releases them (LLP 1027.002 D3).
     parked: BTreeMap<u64, exact_runner::RequestOut>,
     refusal_turn: bool,
@@ -454,6 +481,9 @@ pub struct Presenter<D: DataSource> {
     fragment_seen: u64,
     fragment_anchor: Option<(ViewId, u64)>,
     person_scrolls: u64,
+    /// The commits finished, for a test that counts the work an input costs.
+    #[cfg(test)]
+    finished_commits: usize,
     /// Smooth element reveals under way (`glide.rs`).
     glides: glide::Glides,
     /// Zoomable scroll containers' zooms and the double tap (`zoom.rs`).
@@ -549,7 +579,7 @@ impl<D: DataSource> Presenter<D> {
             Some(delivery),
             launch,
             region,
-            services,
+            services.for_compat(compat),
         )?;
         presenter.compat = compat.to_string();
         presenter.host.incoming_links = crate::app::IncomingLinks::from_compat(compat);
@@ -624,6 +654,7 @@ impl<D: DataSource> Presenter<D> {
             Some(text.clone()),
             (painted_boot && !assets.is_selected()).then_some((&mut images, scale)),
             false,
+            services.fold_accents,
             Some(requests.inbox.clone()),
         )?;
         // Mark before the first delivery, which the presenter makes: the budget runs from the boot
@@ -668,7 +699,6 @@ impl<D: DataSource> Presenter<D> {
             host.log(note.to_string());
         }
         let mut brush = Painter::new(text.clone(), scale, backend);
-        brush.set_box_transform(host.box_transform_enabled());
         brush.canvases.drawings = host.canvas_snapshots().clone();
         let mut p = Presenter {
             last_wheel: None,
@@ -677,6 +707,7 @@ impl<D: DataSource> Presenter<D> {
             host,
             executor,
             start_executor,
+            fold_accents: services.fold_accents,
             parked: BTreeMap::new(),
             refusal_turn: false,
             collection: collection::State::default(),
@@ -699,6 +730,8 @@ impl<D: DataSource> Presenter<D> {
             hosts: 0,
             focus: None,
             focus_reveal: None,
+            pending_scroll_reveals: Vec::new(),
+            focus_prevented_scroll: None,
             type_ahead: Default::default(),
             focus_state: Default::default(),
             autofocus_from: None,
@@ -724,6 +757,10 @@ impl<D: DataSource> Presenter<D> {
             window_focuser: None,
             window_hider: None,
             window_fullscreen: None,
+            window_bounds: None,
+            window_aspect_ratio: None,
+            headless_keep_running: false,
+            headless_aspect_ratio: None,
             portal: Default::default(),
             held: 0,
             shortcut_keys: Default::default(),
@@ -738,6 +775,7 @@ impl<D: DataSource> Presenter<D> {
             pointer: None,
             hovered: Vec::new(),
             hover_point: None,
+            lowered_svg_hover_at: None,
             pointer_held: None,
             press_point: None,
             pointer_path: Vec::new(),
@@ -751,7 +789,9 @@ impl<D: DataSource> Presenter<D> {
             boxes: Vec::new(),
             boxes_page: (0., 0.),
             boxes_serial: 0,
+            access_boxes_serial: 0,
             ranges: Default::default(),
+            svg_hit_cache: Default::default(),
             dirty: true,
             picture_dirty: false,
             image_paint_pending: false,
@@ -766,6 +806,7 @@ impl<D: DataSource> Presenter<D> {
             timer_observations: cfg!(target_os = "android").then_some((false, false, true)),
             scheme: (None, false),
             device: None,
+            pending_device: None,
             #[cfg(any(target_os = "android", test))]
             fine_pointer: Default::default(),
             text_scale: 1.0,
@@ -782,6 +823,7 @@ impl<D: DataSource> Presenter<D> {
             bars: Default::default(),
             access: Default::default(),
             surfaces: Default::default(),
+            display_frames: None,
             module: None,
             painted: false,
             unshown: false,
@@ -810,6 +852,8 @@ impl<D: DataSource> Presenter<D> {
             fragment_seen: 0,
             fragment_anchor: None,
             person_scrolls: 0,
+            #[cfg(test)]
+            finished_commits: 0,
             glides: Default::default(),
             zooms: Default::default(),
             focus_start: None,
@@ -912,6 +956,11 @@ impl<D: DataSource> Presenter<D> {
         self.dirty = true;
     }
 
+    /// Paint again at the next frame without invalidating painted box geometry.
+    pub fn repaint_picture(&mut self) {
+        self.picture_dirty = true;
+    }
+
     /// Whether the picture is stale.
     pub fn dirty(&self) -> bool {
         // A hold no picture has carried owes one (LLP 1003.001 D9).
@@ -934,17 +983,7 @@ impl<D: DataSource> Presenter<D> {
 
     /// The viewport changed.
     pub fn resize_scaled(&mut self, width: f32, height: f32, scale: f32) -> Option<String> {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Some("display scale must be finite and positive".into());
-        }
-        #[cfg(target_os = "android")]
-        if self.text.borrow_mut().set_advance_density(scale) {
-            self.host.runner_mut().kernel_mut().remeasure_text();
-        }
-        self.brush.scale = scale;
-        self.dirty = true;
-        let told = self.host.set_display_scale(f64::from(scale));
-        told.or(self.resize(width, height))
+        self.resize_scaled_at(width, height, Some(scale), None).1
     }
 
     /// A display needs another animation or GPU canvas frame.
@@ -954,11 +993,7 @@ impl<D: DataSource> Presenter<D> {
 
     /// The viewport changed.
     pub fn resize(&mut self, width: f32, height: f32) -> Option<String> {
-        let error = self.host.resize(width, height);
-        if error.is_some() {
-            return error;
-        }
-        self.finish_resize(width, height)
+        self.resize_scaled_at(width, height, None, None).1
     }
 
     /// After anything that may have committed: images follow the tree,
@@ -972,6 +1007,10 @@ impl<D: DataSource> Presenter<D> {
     }
 
     fn finish_commit(&mut self) -> Option<String> {
+        #[cfg(test)]
+        {
+            self.finished_commits += 1;
+        }
         self.host.acts.sync_dispatch += 1;
         let error = self.service_commit();
         self.drag_committed();
@@ -983,6 +1022,7 @@ impl<D: DataSource> Presenter<D> {
         let geometry = self.refresh_transform_geometry();
         self.sync_surface();
         self.host.acts.sync_dispatch -= 1;
+        self.commit_passed();
         error.or(refined).or(geometry)
     }
     // Collection feedback calls this directly: never recurse through refinement.
@@ -1145,7 +1185,8 @@ impl<D: DataSource> Presenter<D> {
             self.retire_pointer();
             self.arrange_settled();
             self.dirty |= error.is_some();
-            // The focus a commit leaves: its `autofocus`, then the route's.
+            // The focus a commit leaves: any landed arrival, its `autofocus`, then the route's.
+            error = error.or(self.focus_landed());
             error = error.or(self.autofocus());
             self.arrive();
         }
@@ -1248,14 +1289,42 @@ impl<D: DataSource> Presenter<D> {
         &self.boxes
     }
 
+    /// Resolve enclosing reader-played `LOWER_TRANSFORM` layers onto `b`.
+    pub(crate) fn resolved_box(&self, b: &PaintedBox) -> PaintedBox {
+        if b.has_played_hit() {
+            let at_s = self.svg_hit_time_s();
+            b.resolve_played_box(|id| self.host.hit_presented(id, at_s))
+        } else {
+            b.clone()
+        }
+    }
+
+    /// Every painted box with any reader-played `LOWER_TRANSFORM` resolved at
+    /// the current observation time.
+    pub(crate) fn resolved_boxes(&self) -> Vec<PaintedBox> {
+        let mut hit_at_s = None;
+        self.boxes
+            .iter()
+            .map(|b| {
+                if b.has_played_hit() {
+                    let at_s = *hit_at_s.get_or_insert_with(|| self.svg_hit_time_s());
+                    b.resolve_played_box(|id| self.host.hit_presented(id, at_s))
+                } else {
+                    b.clone()
+                }
+            })
+            .collect()
+    }
+
     fn box_of(&mut self, id: ViewId) -> Option<PaintedBox> {
         self.boxes();
         self.boxes
             .iter()
             .find(|b| b.id == id && self.display.allows(self.host.kernel(), id))
-            .cloned()
+            .map(|b| self.resolved_box(b))
             .or_else(|| {
                 self.inline_box(id)
+                    .or_else(|| self.svg_box(id))
                     .filter(|_| self.display.allows(self.host.kernel(), id))
             })
     }
@@ -1312,37 +1381,7 @@ impl<D: DataSource> Presenter<D> {
 
     /// Hit-test a slice of the latest paint, in front-to-back order.
     fn painted_hit(&self, boxes: &[PaintedBox], x: f32, y: f32, mode: PaintHit) -> Option<ViewId> {
-        self.box_hit(boxes, x, y, mode).map(|(id, _)| id)
-    }
-
-    fn box_hit(&self, boxes: &[PaintedBox], x: f32, y: f32, mode: PaintHit) -> Option<Hit> {
-        boxes
-            .iter()
-            .rev()
-            .filter(|b| {
-                (mode == PaintHit::PublishedAll || self.alert_allows(b.id))
-                    && !self.host.flying(b.id)
-                    && (b.contains(x, y)
-                        && crate::paint::hits(self.host.kernel(), b, x, y)
-                        && (mode != PaintHit::ScrollbarCover
-                            || b.for_hit().inside_rounded_border(x, y))
-                        || crate::paint::slop_hits(self.host.kernel(), b, x, y))
-                    && !self.host.route_visibility(b.id).1
-                    && self.display.allows(self.host.kernel(), b.id)
-            })
-            .find_map(|b| {
-                if mode == PaintHit::Current && !self.brush.region_blocks_action(b.id) {
-                    let mut hit = b.for_hit();
-                    let node = self.host.kernel().node(b.id)?;
-                    hit.pointer_hit = node
-                        .computed_row(exact_kernel::StyleId::PointerEvents, |s| s.pointer_events)
-                        != exact_kernel::PointerEvents::None
-                        && crate::paint::paints(self.host.kernel(), b.id, None);
-                    self.svg_hit(&hit, x, y)
-                } else {
-                    self.svg_hit(b, x, y)
-                }
-            })
+        self.painted_hit_with_region(boxes, x, y, mode, false)
     }
 
     /// The agent's wheel: over the node's center.
@@ -1443,4 +1482,4 @@ fn attached(kernel: &exact_kernel::Kernel, id: ViewId) -> bool {
 }
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;

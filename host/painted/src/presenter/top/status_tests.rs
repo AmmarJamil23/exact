@@ -211,6 +211,58 @@ fn a_status_menu_ends_with_exit_when_its_host_asks() {
     assert_eq!(titles(&p), ["Open Snap", "Start at Login", "Unavailable"]);
 }
 
+/// Home and End reach the host's own Exit row, which no node of the page
+/// stands for, as they reach the page's rows.
+#[test]
+fn home_and_end_in_a_status_menu_reach_its_exit_row() {
+    let mut p = boot(TRAY);
+    let tray = named(&p, "tray");
+    let now = p.host.now();
+    assert!(p.open_status_menu(tray, (1920., 1040.), true, true, now));
+    p.status_menu_key("End", now);
+    assert_eq!(p.top.open.as_ref().unwrap().focused, Some(3));
+    p.status_menu_key("Home", now);
+    assert_eq!(p.top.open.as_ref().unwrap().focused, Some(0));
+    p.status_menu_key("End", now);
+    p.status_menu_key("Enter", now);
+    assert!(p.status_menu().is_none());
+    assert!(p.take_status_exit());
+}
+
+/// A tray menu declared in a `display: none` box shows all its rows, and
+/// Home reaches the first that no `aria-disabled` holds, not Exit alone.
+#[test]
+fn home_in_a_status_menu_declared_out_of_the_page_reaches_its_rows() {
+    let mut p = boot(
+        r#"component App
+  state log = ""
+  action open
+    log = "open"
+  view
+    column
+      button id="tray" -exact-menu="status" aria-label="Snap" popovertarget="menu"
+        image "symbol:star"
+      column display="none"
+        column id="menu" popover="auto" role="menu" aria-label="Snap"
+          button aria-disabled="true" press=open
+            text "Held"
+          button press=open
+            text "Open Snap"
+"#,
+    );
+    let tray = named(&p, "tray");
+    let now = p.host.now();
+    assert!(p.open_status_menu(tray, (1920., 1040.), true, true, now));
+    p.status_menu_key("End", now);
+    assert_eq!(p.top.open.as_ref().unwrap().focused, Some(2));
+    p.status_menu_key("Home", now);
+    assert_eq!(p.top.open.as_ref().unwrap().focused, Some(1));
+    p.status_menu_key("Enter", now);
+    p.run_commands(|| ());
+    assert!(!p.take_status_exit());
+    assert_eq!(slot(&p, "log"), exact_plan::Value::from("open"));
+}
+
 #[test]
 fn a_status_buttons_press_runs_without_a_menu() {
     let mut p = boot(TRAY);

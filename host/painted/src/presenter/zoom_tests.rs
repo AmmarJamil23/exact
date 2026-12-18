@@ -1,13 +1,5 @@
 use super::*;
-use exact_runner::{DataError, Value};
-
-#[derive(Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
+use exact_runner::Value;
 
 /// A 320 by 220 port (300 by 200 and 10 of padding) zooming a 200 by 150
 /// child with a 5 margin. The `scroll` handler mirrors the zoom back into
@@ -46,14 +38,14 @@ const APP: &str = r#"component App
         box testId="child" width=200 height=150 margin=5 press=pressed
 "#;
 
-fn boot() -> Presenter<NoData> {
+fn boot() -> Presenter<()> {
     boot_source(APP)
 }
 
-fn boot_source(source: &str) -> Presenter<NoData> {
+fn boot_source(source: &str) -> Presenter<()> {
     let (p, error) = Presenter::boot_with(
         &contract::compile(source).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -64,19 +56,19 @@ fn boot_source(source: &str) -> Presenter<NoData> {
     p
 }
 
-fn named(p: &Presenter<NoData>, name: &str) -> ViewId {
+fn named(p: &Presenter<()>, name: &str) -> ViewId {
     let k = p.host.kernel();
     k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
 }
 
-fn number(p: &Presenter<NoData>, name: &str) -> f64 {
+fn number(p: &Presenter<()>, name: &str) -> f64 {
     match p.host.runner().slot(name).unwrap() {
         Value::Number(n) => *n,
         value => panic!("{name}: {value:?}"),
     }
 }
 
-fn press(p: &mut Presenter<NoData>, name: &str) {
+fn press(p: &mut Presenter<()>, name: &str) {
     let id = named(p, name);
     assert_eq!(p.host.dispatch_at(id, Event::Press, p.host.now()), None);
     assert_eq!(p.after_commit(), None);
@@ -85,7 +77,7 @@ fn press(p: &mut Presenter<NoData>, name: &str) {
 
 /// Frames presented and what they owe delivered: a write's `scroll`
 /// reports once its offset is shown.
-fn settle(p: &mut Presenter<NoData>) {
+fn settle(p: &mut Presenter<()>) {
     for _ in 0..8 {
         assert_eq!(p.pump(p.host.now()), None);
         if p.dirty() {
@@ -94,17 +86,17 @@ fn settle(p: &mut Presenter<NoData>) {
     }
 }
 
-fn zoom(p: &Presenter<NoData>) -> f64 {
+fn zoom(p: &Presenter<()>) -> f64 {
     p.reported_zoom(named(p, "port"))
 }
 
 /// The child's drawn box.
-fn child(p: &mut Presenter<NoData>) -> Rect4 {
+fn child(p: &mut Presenter<()>) -> Rect4 {
     let id = named(p, "child");
     p.rect_of(id).unwrap()
 }
 
-fn port(p: &mut Presenter<NoData>) -> Rect4 {
+fn port(p: &mut Presenter<()>) -> Rect4 {
     let id = named(p, "port");
     p.rect_of(id).unwrap()
 }
@@ -244,7 +236,7 @@ fn a_touch_double_tap_zooms_and_a_single_tap_presses_late() {
     p.set_pointer_kind(PointerKind::Touch);
     let c = child(&mut p);
     let at = (c.0 + 120., c.1 + 90.);
-    let tap = |p: &mut Presenter<NoData>, t: f64| {
+    let tap = |p: &mut Presenter<()>, t: f64| {
         assert_eq!(p.clock(t), (t, None));
         p.pointer_down(at.0, at.1, t).unwrap();
         p.pointer_up(at.0, at.1, t + 50.).unwrap();
@@ -302,7 +294,7 @@ fn a_smooth_write_animates_on_the_displays_clock_and_ends_once() {
     );
     let (mut p, error) = Presenter::boot_with(
         &contract::compile(&source).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -313,7 +305,7 @@ fn a_smooth_write_animates_on_the_displays_clock_and_ends_once() {
     let wall = std::rc::Rc::new(std::cell::Cell::new(0.0));
     let read = wall.clone();
     p.set_live_clock(Some(std::rc::Rc::new(move || read.get())));
-    let frame = |p: &mut Presenter<NoData>, at: f64| {
+    let frame = |p: &mut Presenter<()>, at: f64| {
         wall.set(at);
         p.tick(at);
         assert_eq!(p.advance(at), None);
@@ -370,7 +362,7 @@ const PHOTO: &str = r#"component App
         box transformDragFor="image" transformgeometry=geometry transformrelease=release touch-action="none" width=300 height=300 testId="photo"
 "#;
 
-fn paired_photo() -> Presenter<NoData> {
+fn paired_photo() -> Presenter<()> {
     let mut p = boot_source(PHOTO);
     p.set_pointer_kind(PointerKind::Touch);
     p.pointer_down(100., 100., 0.).unwrap();
@@ -497,14 +489,14 @@ fn a_two_finger_pan_y_leaves_the_vertical_scroller_its_axis() {
 const OWN: u64 = u64::MAX;
 
 /// What `note_pair` kept for the reader after a sample, at `scale`.
-fn noted(p: &mut Presenter<NoData>, scale: f32) -> Option<Vec<i32>> {
+fn noted(p: &mut Presenter<()>, scale: f32) -> Option<Vec<i32>> {
     p.note_pair(scale);
     p.take_pair()
 }
 
 /// The pair of fingers down on [`listed_photo`] at (100, 60) and (200, 60),
 /// the second the reader's 4.
-fn listed_pair() -> Presenter<NoData> {
+fn listed_pair() -> Presenter<()> {
     let mut p = boot_source(&listed_photo());
     p.set_shell_taps();
     p.set_pointer_kind(PointerKind::Touch);
@@ -768,12 +760,12 @@ fn holding_the_second_tap_past_the_timeout_delivers_no_double_click() {
 
 /// `source` booted on a display clock the test keeps: `step(p, at)` moves it
 /// to `at` and presents what changed.
-fn on_clock(source: &str) -> (Presenter<NoData>, impl Fn(&mut Presenter<NoData>, f64)) {
+fn on_clock(source: &str) -> (Presenter<()>, impl Fn(&mut Presenter<()>, f64)) {
     let mut p = boot_source(source);
     let wall = std::rc::Rc::new(std::cell::Cell::new(0.0));
     let read = wall.clone();
     p.set_live_clock(Some(std::rc::Rc::new(move || read.get())));
-    let step = move |p: &mut Presenter<NoData>, at: f64| {
+    let step = move |p: &mut Presenter<()>, at: f64| {
         wall.set(at);
         p.tick(at);
         assert_eq!(p.advance(at), None);
@@ -786,7 +778,7 @@ fn on_clock(source: &str) -> (Presenter<NoData>, impl Fn(&mut Presenter<NoData>,
 }
 
 /// The reader's finger drags the port 25 across.
-fn pan(p: &mut Presenter<NoData>, id: ViewId) {
+fn pan(p: &mut Presenter<()>, id: ViewId) {
     p.reader_under(150., 150., 1.);
     assert_eq!(p.reader_drag_began(id), None);
     assert_eq!(p.reader_scrolled(id, (25., 0.), 0), Some((25., 0.)));
@@ -917,4 +909,158 @@ fn a_pinch_whose_scroller_stops_zooming_still_ends_its_scroll() {
     step(&mut p, 1000.);
     step(&mut p, 1500.);
     assert_eq!(number(&p, "ends"), ends_before + ONE_END);
+}
+
+#[test]
+fn frame_tracks_scroll_zoom_for_boxes_and_inline_runs_including_in_scroll_callback() {
+    let source = r#"component App
+  state zoom = 1
+  state cbBox = ""
+  state boxFrame = ""
+  state runFrame = ""
+  action onScroll(x: number, y: number, e: ScrollEvent)
+    zoom = e.scrollZoom
+    let f = frame("card")
+    cbBox = f.unavailable ? "unavailable" : `${f.x} ${f.y} ${f.width} ${f.height}`
+  action readFrames
+    let fb = frame("card")
+    let fr = frame("word")
+    boxFrame = fb.unavailable ? "unavailable" : `${fb.x} ${fb.y} ${fb.width} ${fb.height}`
+    runFrame = fr.unavailable ? "unavailable" : `${fr.x} ${fr.y} ${fr.width} ${fr.height}`
+  action two
+    zoom = 2
+  view
+    column
+      button "Read" press=readFrames testId="read"
+      button "Two" press=two testId="two"
+      scroll testId="port" width=300 height=200 padding=10 -exact-max-zoom=4 scrollZoom=zoom scroll=onScroll
+        box id="card" testId="card" width=200 height=150 margin=5
+          text width=120 height=20 font-size=16 line-height="20px"
+            text "hello" id="word"
+"#;
+    let parse = |p: &Presenter<()>, name: &str| -> [f64; 4] {
+        let s = p.host.runner().slot(name).unwrap().as_str().unwrap();
+        let v: Vec<f64> = s.split(' ').map(|t| t.parse().unwrap()).collect();
+        [v[0], v[1], v[2], v[3]]
+    };
+    let (mut p, error) = Presenter::boot_with_fixture_fonts(
+        &contract::compile(source).unwrap().encode(),
+        (),
+        (400., 500.),
+        1.,
+        PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    assert_eq!(error, None);
+    settle(&mut p);
+
+    // At 1x rest, `frame("card")` matches the centred painted box, and `frame("word")` is inside it.
+    press(&mut p, "read");
+    let painted_card = p.rect_of(named(&p, "card")).unwrap();
+    let f1 = parse(&p, "boxFrame");
+    let r1 = parse(&p, "runFrame");
+    assert!(
+        close(
+            (f1[0] as f32, f1[1] as f32),
+            (painted_card.0, painted_card.1)
+        ) && close(
+            (f1[2] as f32, f1[3] as f32),
+            (painted_card.2, painted_card.3)
+        ),
+        "1x frame={f1:?} painted={painted_card:?}"
+    );
+    assert!(
+        (r1[0] - f1[0]).abs() < 1.0 && r1[2] > 10.0,
+        "1x run={r1:?} card={f1:?}"
+    );
+
+    // Pinch to 2x: the `scroll=` callback itself must see updated scroll & zoom in `frame("card")`.
+    let id = named(&p, "port");
+    let port_rect = p.rect_of(id).unwrap();
+    let centre = (port_rect.0 + 160., port_rect.1 + 110.);
+    p.zoom_pinch_began(id);
+    p.zoom_pinched(id, 2.0, centre, centre);
+    let cb = parse(&p, "cbBox");
+    assert!(
+        (cb[2] - 400.0).abs() < 1.0 && (cb[3] - 300.0).abs() < 1.0,
+        "callback frame during pinch must reflect 2x zoom: {cb:?}"
+    );
+    p.zoom_pinch_ended(id);
+    assert_eq!(p.after_commit(), None);
+    settle(&mut p);
+
+    press(&mut p, "read");
+    let painted_card2 = p.rect_of(named(&p, "card")).unwrap();
+    let f2 = parse(&p, "boxFrame");
+    let r2 = parse(&p, "runFrame");
+    assert!(
+        close(
+            (f2[0] as f32, f2[1] as f32),
+            (painted_card2.0, painted_card2.1)
+        ) && close(
+            (f2[2] as f32, f2[3] as f32),
+            (painted_card2.2, painted_card2.3)
+        ),
+        "2x frame={f2:?} painted={painted_card2:?}"
+    );
+    assert!(
+        (r2[2] - r1[2] * 2.0).abs() < 0.5 && (r2[3] - r1[3] * 2.0).abs() < 0.5,
+        "2x run={r2:?} vs 1x={r1:?}"
+    );
+}
+
+#[test]
+fn frame_of_position_fixed_box_and_inline_run_ignores_intermediate_scroll() {
+    let source = r#"component App
+  state boxFrame = ""
+  state runFrame = ""
+  action readFrames
+    let fb = frame("pinned")
+    let fr = frame("pinned-run")
+    boxFrame = fb.unavailable ? "unavailable" : `${fb.x} ${fb.y} ${fb.width} ${fb.height}`
+    runFrame = fr.unavailable ? "unavailable" : `${fr.x} ${fr.y} ${fr.width} ${fr.height}`
+  view
+    column width=400 height=400
+      button "Read" press=readFrames testId="read"
+      scroll testId="mid" width=300 height=120 overflow-y="auto"
+        box width=300 height=600
+          box id="pinned" position="fixed" left=20 top=220 width=100 height=40
+            text width=100 height=20 font-size=16 line-height="20px"
+              text "fixed" id="pinned-run"
+"#;
+    let parse = |p: &Presenter<()>, name: &str| -> [f64; 4] {
+        let s = p.host.runner().slot(name).unwrap().as_str().unwrap();
+        let v: Vec<f64> = s.split(' ').map(|t| t.parse().unwrap()).collect();
+        [v[0], v[1], v[2], v[3]]
+    };
+    let (mut p, error) = Presenter::boot_with_fixture_fonts(
+        &contract::compile(source).unwrap().encode(),
+        (),
+        (400., 400.),
+        1.,
+        PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    assert_eq!(error, None);
+    settle(&mut p);
+
+    press(&mut p, "read");
+    let before_box = parse(&p, "boxFrame");
+    let before_run = parse(&p, "runFrame");
+    assert!(
+        close((before_box[0] as f32, before_box[1] as f32), (20.0, 220.0)),
+        "{before_box:?}"
+    );
+
+    let mid = named(&p, "mid");
+    p.scroll_to(mid, (0., 180.));
+    settle(&mut p);
+
+    press(&mut p, "read");
+    let after_box = parse(&p, "boxFrame");
+    let after_run = parse(&p, "runFrame");
+    assert_eq!(after_box, before_box);
+    assert_eq!(after_run, before_run);
 }

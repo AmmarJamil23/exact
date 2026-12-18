@@ -96,6 +96,7 @@ impl<D: DataSource> Bridge<D> {
         h: &mut Host<D>,
         wake: Option<(crate::executor::WakeFn, *mut c_void)>,
         s: &mut String,
+        guest: bool,
     ) {
         let mut presenter = crate::batch::Batch::new();
         for ticket in exact_runner::share_ack::forgotten(h.runner_mut()) {
@@ -111,6 +112,12 @@ impl<D: DataSource> Bridge<D> {
                 .or(r.request.long_poll_refusal());
             if let Some(why) = unkept {
                 h.refuse_request(r.ticket, why, r.request.is_ordered());
+            } else if guest {
+                // A guest's request is a call of the capability its page passed it, or nothing
+                match super::guest::capability_call(&r.request) {
+                    Ok(call) => presenter.guest_call(r.ticket, &call),
+                    Err(why) => h.refuse_request(r.ticket, why, r.request.is_ordered()),
+                }
             } else if r.request.is_share_ack() {
                 if let exact_runner::share_ack::Arm::Dispatch(req) =
                     exact_runner::share_ack::arm(h.runner_mut(), &r, true)
@@ -132,7 +139,9 @@ impl<D: DataSource> Bridge<D> {
         h: &Host<D>,
         wake: Option<(crate::executor::WakeFn, *mut c_void)>,
     ) {
-        if let Some((wake, ctx)) = wake.filter(|_| h.has_request_refusals(true)) {
+        if let Some((wake, ctx)) =
+            wake.filter(|_| h.has_request_refusals(true) || h.runner().has_deferred_replies())
+        {
             wake(ctx);
         }
     }

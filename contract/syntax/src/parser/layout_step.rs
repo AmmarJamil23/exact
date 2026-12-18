@@ -127,7 +127,12 @@ impl Parser {
         })
     }
     pub(super) fn expect_sample(&mut self, span: Span) -> R<Step> {
-        let target = self.str_lit("a testId")?;
+        let target = if self.at_ident("screen") {
+            self.next();
+            None
+        } else {
+            Some(self.str_lit("a testId or the keyword `screen`")?)
+        };
         self.expect_word("at")?;
         let x = self.step_number("an offset from the left in points")?;
         let y = self.step_number("an offset from the top in points")?;

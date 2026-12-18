@@ -29,8 +29,10 @@ use exact_plan::{ModulesRow, Value};
 use serde_json::{json, Value as Json};
 use std::any::Any;
 
-/// A verification host's typed answer for a source it supplies.
-type SourceAnswer<D> = fn(&mut D, &str, &[Value]) -> Option<Result<Value, super::DataError>>;
+/// A verification host's typed answer for a source it supplies, decoded for the
+/// calling reader's type (`TypesId`, LLP 1126.005 D4).
+type SourceAnswer<D> =
+    fn(&mut D, &str, &[Value], exact_plan::TypesId) -> Option<Result<Value, super::DataError>>;
 /// Verification hooks for calls the runner leaves unanswered: `(web_query, record)`.
 type UnansweredSource<D> = (
     fn(&mut D, Option<(&str, &str)>) -> Result<Option<String>, String>,
@@ -110,8 +112,10 @@ impl<D: DataSource> ModuleLinks<D> {
         presence: bool,
         lists: bool,
     ) -> Self {
-        let modules =
-            plan.modules.is_empty() && plan.views.is_empty() && plan.module_events.is_empty();
+        let modules = plan.modules.is_empty()
+            && plan.views.is_empty()
+            && plan.module_events.is_empty()
+            && !crate::uses::hosts_guests(plan);
         ModuleLinks {
             source_answer: self.source_answer,
             unanswered_source: self.unanswered_source,
@@ -262,6 +266,15 @@ pub trait TextAxes<D: DataSource> {
     /// Each moving font row at the clock, one commit for all of them.
     fn tick(&self, _: &mut Runner<D>) -> Result<Option<CommitReceipt>, RunnerError> {
         Ok(None)
+    }
+    /// Claim or release `view` as a navigation bar item (`Runner::set_bar_item`).
+    fn set_bar_item(
+        &self,
+        r: &mut Runner<D>,
+        view: exact_kernel::ViewId,
+        item: bool,
+    ) -> Result<bool, RunnerError> {
+        Ok(r.kernel.set_bar_item(view, item)?)
     }
 }
 
@@ -506,14 +519,16 @@ impl<D: DataSource> Runner<D> {
     /// leaves out, and every control of a host that never calls this, is
     /// `absent`.
     pub fn place_controls(&mut self, compat: &str) {
-        let Ok(compat) = serde_json::from_str::<Json>(compat) else {
+        let Some(controls) = crate::delivery::member(compat, "inputs")
+            .and_then(|inputs| crate::delivery::member(inputs, "controls"))
+        else {
             return;
         };
-        let rows = compat["inputs"]["controls"]
-            .as_array()
-            .into_iter()
-            .flatten();
+        let Ok(Json::Array(rows)) = serde_json::from_str::<Json>(controls) else {
+            return;
+        };
         let placed: serde_json::Map<String, Json> = rows
+            .iter()
             .filter_map(|c| {
                 Some((
                     c["control"]["kind"].as_str()?.to_owned(),
@@ -765,29 +780,15 @@ impl<D: DataSource> Runner<D> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{CallHow, DataError, DataSource, Runner, Value};
+    use crate::{CallHow, Runner, Value};
     use exact_kernel::Kernel;
-
-    struct Empty;
-
-    impl DataSource for Empty {
-        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-            Err(DataError::UnknownSource(source.into()))
-        }
-    }
 
     #[test]
     fn a_plan_with_no_tools_answers_a_door_and_the_agent_without_the_tool_seam() {
         let source = "component App\n  view\n    text \"hello\"\n";
         let plan = contract::compile(source).unwrap();
-        let mut r = Runner::boot(
-            plan,
-            Empty,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
         assert_eq!(
             r.call_tool("save", "{}", CallHow::default()),
             Err("no tool `save`: this app declares none".into())
@@ -828,14 +829,8 @@ mod tests {
         );
         let plan = b.finish().unwrap();
         assert!(plan.modules.is_empty() && plan.views.is_empty());
-        let mut r = Runner::boot(
-            plan,
-            Empty,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
         r.raise_module_event("bell", "chime", "[]", crate::CallOrigin::Device)
             .unwrap();
         let (_, error) = r.apply_announced();
@@ -849,14 +844,7 @@ mod tests {
     fn a_view_only_package_links_the_module_seam_and_a_plan_without_one_does_not() {
         let source = "component App\n  view\n    text \"hello\"\n";
         let boot = |plan| {
-            Runner::boot(
-                plan,
-                Empty,
-                Kernel::with_monospace(),
-                Default::default(),
-                "/",
-            )
-            .unwrap()
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
         };
         let plain = boot(contract::compile(source).unwrap());
         assert!(plain.extensions_json().is_none());
@@ -874,14 +862,8 @@ mod tests {
         let source = "component App\n  state n = 0\n  tool bump writes \"Count up.\" = bump\n  action bump\n    n = n + 1\n  view\n    text \"x\"\n";
         let plan = contract::compile(source).unwrap();
         assert!(plan.modules.is_empty() && !plan.tools.is_empty());
-        let mut r = Runner::boot(
-            plan,
-            Empty,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
         let state = r.declared_state();
         let intents = (state.iter())
             .find(|(name, _)| name == "intents")
@@ -911,14 +893,8 @@ mod tests {
         )
         .unwrap();
         plan.add_view("words", ("words", "@fixture/words"), false, &[], "{}");
-        let mut r = Runner::boot(
-            plan,
-            Empty,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
         assert!(r.data_source_ready());
         r.hold_modules();
         let agent = CallHow {
@@ -943,14 +919,8 @@ mod tests {
     fn a_plan_with_no_presence_name_refuses_a_store_call_without_the_presence_seam() {
         let source = "component App\n  view\n    text \"hello\"\n";
         let plan = contract::compile(source).unwrap();
-        let mut r = Runner::boot(
-            plan,
-            Empty,
-            Kernel::with_monospace(),
-            Default::default(),
-            "/",
-        )
-        .unwrap();
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
         let body = br#"{"presence":"unlock","name":"token","reason":"Sign in"}"#;
         let Some(crate::request::Dispatch::Run(crate::request::Work::Now(answer))) =
             r.presence_call(body, None)
@@ -969,5 +939,30 @@ mod tests {
         assert!(r.presence_call(br#"{"op":"other"}"#, None).is_none());
         assert!(r.presence_list().is_empty() && r.take_presence_asks().is_empty());
         assert!(!r.presence_secrets() && r.presence_due_ms().is_none());
+    }
+
+    #[test]
+    fn place_controls_ignores_raw_value_sentinel_in_compat_keys() {
+        let source = r#"component App
+  state n = 0
+  action bump
+    n = n + 1
+  tool bump writes "Bump" = bump
+  view
+    text "Count"
+"#;
+        let mut plan = contract::compile(source).unwrap();
+        plan.add_control("quick_bump", Some(exact_plan::ToolsId(0)), "", "", "abc123");
+        let mut r =
+            Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+        let compat = r#"{"inputs":{"keys":{"$serde_json::private::RawValue":{"public":"abc"}},"controls":[{"control":{"kind":"quick_bump"},"placement":{"surface":"tray","state":"placed"}}]}}"#;
+        assert!(serde_json::from_str::<serde_json::Value>(compat).is_err());
+        r.place_controls(compat);
+        let state: serde_json::Value = serde_json::from_str(&crate::agent::state(&r)).unwrap();
+        assert_eq!(state["controls"][0]["kind"], "quick_bump", "{state}");
+        assert_eq!(
+            state["controls"][0]["placement"]["state"], "placed",
+            "{state}"
+        );
     }
 }

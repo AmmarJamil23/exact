@@ -20,6 +20,7 @@ import { runInNewContext } from 'node:vm';
 import { HOST_MACOS, installLock } from '../../scripts/filesystem.mjs';
 import { besidePattern } from '../web/beside.mjs';
 import { findMovedInput } from '../web/dev-watch.mjs';
+import { resolveWatchEvent } from './dev-incremental.mjs';
 import { appSources } from '../web/serve.mjs';
 import { loopWebDist } from '../../scripts/web-build.mjs';
 import { digest, lockClosure, workspaceManifest } from '../../scripts/kept.mjs';
@@ -102,7 +103,7 @@ test('the JS loop carries a checkpoint literally across document probes and retr
 }, 180000);
 
 test('replacement generations never repeat through A, B, A and a carried reboot', async () => {
-  const dir = mkdtempSync(resolve(ROOT, 'target/replacement-js-'));
+  mkdirSync(resolve(ROOT, 'target'), { recursive: true }); const dir = mkdtempSync(resolve(ROOT, 'target/replacement-js-'));
   const source = join(dir, 'app.contract');
   const contract = (label, second = false) => `component App
   state kept = 1
@@ -853,7 +854,7 @@ test('the JS loop: an edit stops a young build, leaving dist as it was; a value 
 
 test.skipIf(process.platform === 'win32')("the design reader builds in the scripts' Cargo environment, observes dev flags and rechecks kept inputs by content", async () => {
   mkdirSync(join(ROOT, 'target'), { recursive: true });
-  const dir = mkdtempSync(join(ROOT, 'target/exact-reader-choice-')), app = join(dir, 'app'), target = join(dir, 'cargo');
+  mkdirSync(join(ROOT, 'target'), { recursive: true }); const dir = mkdtempSync(join(ROOT, 'target/exact-reader-choice-')), app = join(dir, 'app'), target = join(dir, 'cargo');
   const name = 'exact-web-js', debug = join(target, 'debug', name), input = join(dir, 'compiler source.rs');
   const fast = join(target, 'host-dev', name), bin = join(dir, 'bin'), started = join(dir, 'started'), release = join(dir, 'release');
   const invoked = join(dir, 'invoked');
@@ -988,14 +989,14 @@ test.skipIf(process.platform === 'win32')('an inspect request retries when the s
     [ "$1" = inspect-table ] || exit 1
     printf '{"plan":"%s","marker":"${marker}"}' "$(/bin/cat "$2")" > "$3"
   `, { mode: 0o755 });
-  const launched = [], inspections = new Set();
+  const launched = [], readers = new Set();
   try {
     writeReader(kept, 'kept');
     writeReader(debug, 'debug');
     const inspectTable = runInNewContext(current + reader + '\ninspectTable', {
       app: { target: dir }, root: dir, stopping: false, process, resolve, readFileSync, rmSync,
       performance: { now: () => 1 }, ownTool: join(dir, 'host-dev'), tool: { path: kept, ready: true },
-      buildTool() {}, inspections, launch, webCompiler: () => launch(debug),
+      buildTool() {}, readers, launch, webCompiler: () => launch(debug),
       webCompilerFrom: () => ({ path: existsSync(kept) ? kept : debug }),
       spawn(cmd, args, options) { launched.push(cmd); return spawn(cmd, args, options); },
     });
@@ -1013,7 +1014,7 @@ test.skipIf(process.platform === 'win32')('an inspect request retries when the s
     rmSync(debug);
     expect(await inspect('third')).toBeNull();
     expect(launched.slice(3)).toEqual([debug, debug]);
-    expect(inspections.size).toBe(0);
+    expect(readers.size).toBe(0);
     writeReader(debug, 'debug');
     expect(await inspect('third')).toBe('debug');
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1274,7 +1275,7 @@ test("the JS loop: an edit to a copied file: library rebuilds with the library's
 
 
 test('real loops keep their pages while test, verify and agent build the same app privately', async () => {
-  const dir = mkdtempSync(resolve(ROOT, 'target/receipt-entrypoints-')), loops = [];
+  mkdirSync(resolve(ROOT, 'target'), { recursive: true }); const dir = mkdtempSync(resolve(ROOT, 'target/receipt-entrypoints-')), loops = [];
   try {
     const apps = ['one', 'two'].map(name => resolve(dir, name));
     for (const [n, app] of apps.entries()) {
@@ -1325,10 +1326,10 @@ test.each([posix.sep, win32.sep])('the JS watcher skips build outputs and keeps 
     writeFileSync(join(dir, 'local-crate/src/lib.rs'), 'pub const MESSAGE: &str = include_str!("messages.err");\n');
     let pending = null, notify, rebuilds = 0;
     const context = {
-      app, OUTPUT, INPUT_TREE, shaderWatchRoots, within, existsSync, dirname, sep, besidePattern,
+      app, OUTPUT, INPUT_TREE, shaderWatchRoots, within, existsSync, dirname, sep, besidePattern, resolveWatchEvent, findMovedInput,
       fsWatch: (_path, _options, listener) => { notify = listener; },
       stopping: false, skipCargoTarget: () => false, compilerInput: path => ['node_modules/used/source.contract', 'frames/shared.contract'].some(name => path === join(dir, name)),
-      backendOf: () => 'current', backendSeen: 'previous',
+      backendOf: () => 'current', backendSeen: 'previous', presentSources: new Set(), frames: { changed() {} },
       temporaryOfSource: () => false, movedSince: () => true, since: Date.now() + 1000,
       resolve, statSync, timer: null, saved: 0, edited: new Set(), residentChild: null,
       starting: { failure: null }, inputs: 0, movedSinceBuild: new Set(), appeared: new Set(),
@@ -1386,12 +1387,10 @@ test('nameless watch overflow events ignore target/output churn, absent sources,
     seed(join(dir, 'app.forma'), '');
     const absentOptional = join(dir, '.cargo/config.toml');
 
-    // Advance past every seeded file's ctime/mtime so `since` cleanly separates pre-build files from writes after it.
-    const markSince = async () => {
-      const floor = Date.now() + 20;
-      while (Date.now() < floor) await Bun.sleep(5);
-      return Date.now();
-    };
+    // Advance past every seeded file's ctime/mtime so `since` cleanly separates pre-build files from writes after it,
+    // then past `since` itself: Linux stamps a write from a coarse clock that can trail Date.now() by a tick (4 ms).
+    const pause = async () => { const floor = Date.now() + 20; while (Date.now() < floor) await Bun.sleep(5); };
+    const markSince = async () => { await pause(); const since = Date.now(); await pause(); return since; };
     const startSince = await markSince();
 
     let backendValue = 'http://127.0.0.1:4000';
@@ -1401,7 +1400,7 @@ test('nameless watch overflow events ignore target/output churn, absent sources,
     const presentSources = new Set([contract, usedPkg, envLocal]);
     const context = {
       app, OUTPUT, INPUT_TREE, shaderWatchRoots, within, existsSync, dirname, relative, sep: posix.sep, besidePattern,
-      findMovedInput, lstatSync, statSync, resolve, compilerSources, presentSources,
+      findMovedInput, resolveWatchEvent, lstatSync, statSync, resolve, compilerSources, presentSources,
       fsWatch: (path, _options, listener) => { handlers.set(path, listener); },
       stopping: false, skipCargoTarget: () => false,
       compilerInput: path => compilerSources.has(path),

@@ -2,6 +2,9 @@
 //! `--serve`, or `--cargo <platform> <target> <out-dir>` (an Apple build's
 //! bake, made before Cargo runs: `crate::build`). The binary and
 //! `exact-js-bake-tool`'s build script both run it.
+#[path = "web_ts.rs"]
+mod web_ts;
+
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -30,15 +33,40 @@ pub fn main(args: &[String]) -> ExitCode {
             return cargo(Path::new(app), platform, target, out);
         }
     }
-    let [app, flag, output] = args else {
-        eprintln!("usage: exact-js-bake <app-dir> --out <new-generation-dir> | --serve | --cargo <platform> <target> <out-dir>");
+    if let [flag, script, plan] = args {
+        if flag == "--web-ts" {
+            return web_ts::run(Path::new(script), Path::new(plan));
+        }
+    }
+    let [app, flag, output, options @ ..] = args else {
+        eprintln!("usage: exact-js-bake <app-dir> --out <new-generation-dir> [--platform <platform> --target <target>] | --serve | --cargo <platform> <target> <out-dir> | --web-ts <script.js> <app.plan>");
         return ExitCode::from(2);
     };
     if flag != "--out" {
         eprintln!("expected --out <new-generation-dir>");
         return ExitCode::from(2);
     }
-    match crate::bake(Path::new(app), &crate::Tools::default()).and_then(|mut baked| {
+    let reach = match options {
+        [] => None,
+        [p, platform, t, target]
+            if p == "--platform"
+                && t == "--target"
+                && !platform.is_empty()
+                && !target.is_empty() =>
+        {
+            // As in --cargo, tell module bindings which binary will run them.
+            // Cargo settings inherited from the publisher describe its host.
+            std::env::remove_var("CARGO_CFG_TARGET_OS");
+            std::env::set_var("TARGET", target);
+            Some(contract::bake_target(platform, None, Some(target)))
+        }
+        _ => {
+            eprintln!("expected --platform <platform> --target <target>");
+            return ExitCode::from(2);
+        }
+    };
+    let result = crate::bake_for_target(Path::new(app), &crate::Tools::default(), reach);
+    match result.and_then(|mut baked| {
         baked.source_map = baked
             .source_map
             .or_else(|| development_map(Path::new(app), &baked.plan));

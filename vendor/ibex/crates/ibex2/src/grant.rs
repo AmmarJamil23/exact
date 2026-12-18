@@ -18,13 +18,14 @@
 //! @ref LLP 0059.000#4-capability-summary — the six capabilities and their granularity
 
 use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// An origin, for the two network capabilities.
 ///
 /// Compared by exact tuple equality. Patterns are separate grant kinds, so an
 /// exact grant never matches as a pattern: either network family may name every
 /// host under one domain, such as `https://*.host.example` or `wss://*.host.example`,
-/// or every origin of one of its schemes, such as `https:` (LLP 0067 §2).
+/// or a scheme, such as `https:` (LLP 0067 §2).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Origin {
     pub scheme: String,
@@ -184,8 +185,8 @@ pub enum Grant {
     /// the origin's scheme and port (LLP 0067 §2). The suffix is at least
     /// two labels and not an address.
     FetchSubdomains(Origin),
-    /// `net.fetch http:` or `net.fetch https:`: every origin of the scheme,
-    /// with any host and port, as a CSP scheme source admits it.
+    /// `net.fetch http:` or `net.fetch https:` admits any port on the scheme
+    /// except at literal cloud metadata addresses.
     FetchScheme(String),
     WebSocket(Origin),
     /// `net.websocket wss://*.<suffix>` or `ws://*.<suffix>`, with the same
@@ -231,7 +232,9 @@ impl Grant {
                         .strip_suffix(suffix.host.as_str())
                         .is_some_and(|head| head.len() > 1 && head.ends_with('.'))
             }
-            (Grant::FetchScheme(scheme), Operation::Fetch { origin }) => origin.scheme == *scheme,
+            (Grant::FetchScheme(scheme), Operation::Fetch { origin }) => {
+                origin.scheme == *scheme && !literal_ip(&origin.host).is_some_and(is_cloud_metadata)
+            }
             (Grant::WebSocket(granted), Operation::WebSocket { origin }) => granted == origin,
             (Grant::WebSocketScheme(scheme), Operation::WebSocket { origin }) => {
                 origin.scheme == *scheme
@@ -644,24 +647,27 @@ fn presence_words(words: &[&str]) -> Result<(), String> {
 #[path = "grant_quoted_tests.rs"]
 mod quoted_tests;
 
+// URL hosts bracket IPv6. Judge a mapped address by its IPv4 address in every grant.
+fn literal_ip(host: &str) -> Option<IpAddr> {
+    match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(v6) => Some(IpAddr::V6(v6.parse().ok()?).to_canonical()),
+        None => host.parse().ok().map(IpAddr::V4),
+    }
+}
+
+// Mirrors exact_grants::is_cloud_metadata.
+fn is_cloud_metadata(ip: IpAddr) -> bool {
+    ip == Ipv4Addr::new(169, 254, 169, 254)
+        || ip == Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
+}
+
 /// Exact patch (exact2 LLP 1016 D6): whether `host`, as a URL serializes it,
 /// is a loopback host: IPv4 127.0.0.0/8, `[::1]`, an IPv4-mapped IPv6 address
 /// carrying 127.0.0.0/8, or the exact name `localhost` (case-insensitive, at
 /// most one trailing dot). Mirrors `exact_grants::is_loopback`.
 pub fn is_loopback(host: &str) -> bool {
-    use std::net::{Ipv4Addr, Ipv6Addr};
-    let host = host.to_ascii_lowercase();
-    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        return inner.parse::<Ipv6Addr>().is_ok_and(|a| {
-            a.to_ipv4_mapped()
-                .map_or_else(|| a.is_loopback(), |v4| v4.is_loopback())
-        });
-    }
-    if let Ok(address) = host.parse::<Ipv4Addr>() {
-        return address.is_loopback();
-    }
-    let name = host.strip_suffix('.').unwrap_or(&host);
-    name == "localhost"
+    let name = host.strip_suffix('.').unwrap_or(host);
+    name.eq_ignore_ascii_case("localhost") || literal_ip(host).is_some_and(|ip| ip.is_loopback())
 }
 
 /// Exact patch (exact2 LLP 1133.036 D5): whether `host`, as a URL serializes
@@ -672,29 +678,17 @@ pub fn is_loopback(host: &str) -> bool {
 /// 169.254.169.254 or `[fd00:ec2::254]`. Mirrors
 /// `exact_grants::is_local_network`.
 pub fn is_local_network(host: &str, loopback: bool) -> bool {
-    use std::net::{Ipv4Addr, Ipv6Addr};
     if loopback && is_loopback(host) {
         return true;
     }
-    let v4 = |a: Ipv4Addr| {
-        a != Ipv4Addr::new(169, 254, 169, 254) && (a.is_private() || a.is_link_local())
-    };
+    if let Some(ip) = literal_ip(host) {
+        return !is_cloud_metadata(ip)
+            && match ip {
+                IpAddr::V4(a) => a.is_private() || a.is_link_local(),
+                IpAddr::V6(a) => a.is_unique_local() || a.is_unicast_link_local(),
+            };
+    }
     let host = host.to_ascii_lowercase();
-    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        return inner
-            .parse::<Ipv6Addr>()
-            .is_ok_and(|a| match a.to_ipv4_mapped() {
-                Some(mapped) => v4(mapped),
-                None => {
-                    let first = a.segments()[0];
-                    a != Ipv6Addr::new(0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254)
-                        && ((first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80)
-                }
-            });
-    }
-    if let Ok(address) = host.parse::<Ipv4Addr>() {
-        return v4(address);
-    }
     let name = host.strip_suffix('.').unwrap_or(&host);
     name.ends_with(".local") && name.len() > ".local".len()
 }

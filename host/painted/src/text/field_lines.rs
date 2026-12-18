@@ -30,8 +30,32 @@ impl Glyphs {
     }
 
     pub(super) fn line(&self, line: &LayoutLine) -> &[LayoutGlyph] {
+        #[cfg(test)]
+        super::GLYPH_READS.set(super::GLYPH_READS.get() + 1);
         let (a, b) = (line.glyphs.0 as usize, line.glyphs.1 as usize);
         self.slice(line.hard as usize, a, b)
+    }
+
+    pub(in crate::text) fn same_line(
+        &self,
+        line: &LayoutLine,
+        old: &Self,
+        other: &LayoutLine,
+    ) -> bool {
+        if line.glyph_count() != other.glyph_count() {
+            return false;
+        }
+        if line.glyph_count() == 0 {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (&self.field, &old.field) {
+            let (x, block) = a.block(line.hard as usize, line.glyphs.0 as usize);
+            let (y, prior) = b.block(other.hard as usize, other.glyphs.0 as usize);
+            if Arc::ptr_eq(block, prior) {
+                return line.glyphs.0 as usize - x == other.glyphs.0 as usize - y;
+            }
+        }
+        self.line(line) == old.line(other)
     }
 
     fn slice(&self, hard: usize, a: usize, b: usize) -> &[LayoutGlyph] {
@@ -50,6 +74,7 @@ impl Glyphs {
         self.flat.capacity() * size_of::<LayoutGlyph>()
             + self.field.as_ref().map_or(0, |f| {
                 f.bytes
+                    + f.by_hard.capacity() * size_of::<u32>()
                     + f.blocks.capacity() * size_of::<(usize, Arc<Block>)>()
                     + size_of::<FieldLines>()
                     + f.flat
@@ -140,6 +165,8 @@ impl Block {
 #[derive(Clone, Debug, Default)]
 pub(in crate::text) struct FieldLines {
     blocks: Vec<(usize, Arc<Block>)>,
+    // Short lines can share a block and empty lines have no glyphs to look up.
+    by_hard: Vec<u32>,
     short: Vec<LayoutGlyph>,
     len: usize,
     bytes: usize,
@@ -151,14 +178,16 @@ const SHORT_LINE: usize = 8;
 
 impl FieldLines {
     fn block(&self, hard: usize, at: usize) -> &(usize, Arc<Block>) {
-        if let Some(entry) = self
-            .blocks
-            .get(hard)
-            .filter(|(start, block)| *start <= at && at - start < block.glyphs.len())
-        {
-            return entry;
+        let entry = &self.blocks[self.by_hard[hard] as usize];
+        debug_assert!(entry.0 <= at && at - entry.0 < entry.1.glyphs.len());
+        entry
+    }
+
+    fn start_line(&mut self, count: usize) {
+        if count > SHORT_LINE {
+            self.flush_short();
         }
-        &self.blocks[self.blocks.partition_point(|(start, _)| *start <= at) - 1]
+        self.by_hard.push(self.blocks.len() as u32);
     }
 
     fn flush_short(&mut self) {
@@ -180,7 +209,6 @@ impl FieldLines {
     }
 
     fn push(&mut self, block: Arc<Block>) {
-        self.flush_short();
         let start = self.len;
         self.len += block.glyphs.len();
         self.bytes += block.bytes();
@@ -192,6 +220,7 @@ impl FieldLines {
             line.glyphs.0 += self.len as u32;
             line.glyphs.1 += self.len as u32;
         }
+        self.start_line(out.glyphs.flat.len());
         if out.glyphs.flat.len() <= SHORT_LINE {
             self.len += out.glyphs.flat.len();
             self.short.append(&mut out.glyphs.flat);
@@ -246,6 +275,7 @@ impl FieldLines {
             let i = id as usize;
             *faces[i].get_or_insert_with(|| out.face(old.faces[i].clone()))
         };
+        self.start_line(b - a);
         if b - a <= SHORT_LINE {
             self.short
                 .extend(old.glyphs.slice(from, a, b).iter().map(|g| LayoutGlyph {

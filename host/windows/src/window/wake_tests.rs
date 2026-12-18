@@ -11,6 +11,7 @@ use winit::{
 };
 
 pub(super) fn run(events: &ActiveEventLoop, proxy: EventLoopProxy<crate::accessibility::Event>) {
+    an_idle_window_follows_edits(events, proxy.clone());
     a_burst_posts_one_wake_until_a_turn_drains(events, proxy.clone());
     a_refused_wake_leaves_the_gate_open(proxy.clone());
     input_serves_results_once_no_turn_has_ended_for_a_frame(events, proxy.clone());
@@ -18,6 +19,42 @@ pub(super) fn run(events: &ActiveEventLoop, proxy: EventLoopProxy<crate::accessi
     a_wheel_burst_serves_results_and_delivers_its_run_once(events, proxy.clone());
     a_modal_loop_forwards_wakes_unless_winits_handler_runs(proxy.clone());
     a_wake_past_the_modal_deadline_draws_the_frame(events, proxy);
+}
+
+fn an_idle_window_follows_edits(
+    events: &ActiveEventLoop,
+    proxy: EventLoopProxy<crate::accessibility::Event>,
+) {
+    let compile = |n| {
+        contract::compile(&format!(
+            "component App\n  state n = {n}\n  view\n    text \"value {n}\"\n"
+        ))
+        .unwrap()
+        .encode()
+    };
+    let mut app = windowless_app(proxy, &compile(1));
+    app.presenter.as_mut().unwrap().frame();
+    let generation = |app: &App<()>| app.presenter.as_ref().unwrap().host().runner().generation();
+    let initial = generation(&app);
+    let root = std::env::temp_dir().join(format!("exact-dev-plan-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("app.plan");
+    app.local_plan = Some(app::LocalPlan::new(&path));
+    app.about_to_wait::<true>(events);
+    assert!(matches!(events.control_flow(), ControlFlow::WaitUntil(at)
+        if at <= Instant::now() + Duration::from_millis(100)));
+    std::fs::write(&path, compile(2)).unwrap();
+    app.about_to_wait::<true>(events);
+    let replaced = generation(&app);
+    assert_ne!(replaced, initial);
+    assert_eq!(
+        app.presenter.as_ref().unwrap().host().runner().slot("n"),
+        Some(&exact_runner::Value::Number(1.)),
+    );
+    app.about_to_wait::<true>(events);
+    assert_eq!(generation(&app), replaced);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }
 
 fn a_burst_posts_one_wake_until_a_turn_drains(

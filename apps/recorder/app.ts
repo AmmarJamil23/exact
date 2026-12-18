@@ -23,11 +23,7 @@ async function json<T>(storage: Storage, path: string, none: T): Promise<T> {
     if (e.code === 'ENOENT' || e.code === 'bake') return null;
     throw e;
   });
-  try {
-    return bytes ? JSON.parse(new TextDecoder().decode(bytes)) as T : none;
-  } catch {
-    return none;
-  }
+  return bytes ? JSON.parse(new TextDecoder().decode(bytes)) as T : none;
 }
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]*$/, '');

@@ -15,6 +15,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PointerIcon
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -39,6 +40,7 @@ internal class Pane(
     context: Context, private val faces: HashMap<List<Int>, Font>,
     private val touch: (Int, Float, Float, Int) -> Unit, internal var key: ((Int) -> Unit)?,
     private val picture: (Int, Int, Int) -> Bitmap = { id, w, h -> makePicture(id, w, h, false) },
+    private val hover: ((Float, Float, Boolean, Boolean, Long) -> Unit)? = null,
 ) : View(context) {
     private val fonts = HashMap<Int, Font>()
     private val bitmaps = HashMap<Int, Bitmap>()
@@ -64,7 +66,17 @@ internal class Pane(
         if (access?.heard(event) != true) super.sendAccessibilityEventUnchecked(event)
     }
 
-    override fun dispatchHoverEvent(event: MotionEvent): Boolean = access?.hover(event) == true || super.dispatchHoverEvent(event)
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        val finger = Hover.pointer(event) == Hover.NONE
+        if (finger) return access?.hover(event) == true || super.dispatchHoverEvent(event)
+        val handled = super.dispatchHoverEvent(event)
+        return access?.hover(event) == true || handled
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        val tell = hover ?: return super.onHoverEvent(event)
+        return Hover.pane(event, tell) || super.onHoverEvent(event)
+    }
 
     init {
         player.image = { bitmaps[it] }
@@ -153,13 +165,13 @@ internal class Pane(
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val tell = key ?: return super.onKeyDown(keyCode, event)
         val key = when (keyCode) {
-            // A held Select or Enter chooses once (LLP 1115.001.003 D3).
+            // A held Select, Enter or Space chooses once (LLP 1115.001.003 D3).
             KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_SELECT ->
                 if (event.repeatCount > 0) return true else Surfaces.ENTER
             KeyEvent.KEYCODE_TAB -> if (event.isShiftPressed) Surfaces.TAB_BACK else Surfaces.TAB
             KeyEvent.KEYCODE_DPAD_UP -> Surfaces.UP; KeyEvent.KEYCODE_DPAD_DOWN -> Surfaces.DOWN
             KeyEvent.KEYCODE_DPAD_LEFT -> Surfaces.LEFT; KeyEvent.KEYCODE_DPAD_RIGHT -> Surfaces.RIGHT
-            KeyEvent.KEYCODE_SPACE -> Surfaces.SPACE
+            KeyEvent.KEYCODE_SPACE -> if (event.repeatCount > 0) return true else Surfaces.SPACE
             KeyEvent.KEYCODE_ESCAPE -> if (event.repeatCount > 0) return true else Surfaces.ESCAPE
             else -> return super.onKeyDown(keyCode, event)
         }
@@ -189,14 +201,16 @@ private class MenuWindow(activity: ExactActivity, private val pane: Pane) : Popu
  * paints its 32% scrim in a fullscreen backdrop view instead of using `FLAG_DIM_BEHIND`, because Android's
  * `DisplayPolicy` forces light-on-dark system bar icons over dimmed areas outside a floating window's frame; with
  * the window covering both bars, the dialog inherits the page's status and navigation bar appearance (LLP 1105 D7).
+ * A menu whose author wrote a translucent `background-color` and a `backdrop-filter` blur is a [Dialog]'s window
+ * from Android 12, which can blur what is behind it as a popup cannot ([Glass]).
  * What is in the window is exact2's picture of the surface, replayed in a [Pane].
  *
  * exact2 says what the top layer shows as a statement on the one channel out ([Requests], kind 7), told when it
  * changes: a surface's serial, what it is, its flags, its frame in this activity's window and its size in pixels,
- * its container's radius and elevation, and its picture. A serial this holds no window for opens one; the same
- * serial again is that surface painted again (a row lit under a finger, another scheme, another font scale), or
- * moved or sized again; `what` 0 closes it. What happens in the window goes back by one call ([Exact.surface]).
- * `host/painted/src/presenter/top.rs` is exact2's side.
+ * its container's radius and elevation, its picture, and after it a blurred menu's backdrop. A serial this holds no
+ * window for opens one; the same serial again is that surface painted again (a row lit under a finger, another
+ * scheme, another font scale), or moved or sized again; `what` 0 closes it. What happens in the window goes back by
+ * one call ([Exact.surface]). `host/painted/src/presenter/top.rs` is exact2's side.
  *
  * Their motion respects the system's animation scale and "remove animations". An alert uses a fade-only window
  * animation (`res/anim/exact_alert_*`, `res/values/motion.xml`, 180 ms in / 140 ms out) so its fullscreen scrim
@@ -216,6 +230,8 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
     var covering: (Boolean) -> Unit = {}
     /** Whether a surface's window is over the page now. */
     val open: Boolean get() = shown != null
+    /** The window answering accessibility reads, or null when the page is in front. */
+    val frontSerial: Int? get() = shown?.serial
 
     /** One surface as it shows: its window, and whether exact2 already knows it is going. */
     private class Shown(
@@ -226,6 +242,8 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         val cancellable: Boolean,
         val outsideDismisses: Boolean,
     ) {
+        /** A blurred menu's window, in place of [popup] ([Glass]). */
+        var glass: Glass? = null
         var removeBack: (() -> Unit)? = null
         var removeBarAttach: (() -> Unit)? = null
         var barsHidden: Boolean? = null
@@ -234,6 +252,11 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
     }
 
     private var shown: Shown? = null
+    /** Show exact2's resolved [PointerIcon] on the open surface's pane, if any. */
+    fun pointerIcon(icon: PointerIcon?) {
+        shown?.pane?.pointerIcon = icon
+    }
+
     /** exact2's accessibility tree while it is a surface's ([Access.Told], LLP 1115.001 D13): the one that is open,
      * or one whose window is about to be made (the tree comes with the stream, the window's request after it). */
     private var tree: Access.Told? = null
@@ -258,8 +281,10 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
      * drawn, measured from the touch that opened it, to the log. */
     private val log = android.system.Os.getenv("EXACT_LOG_SURFACES") == "1"
 
-    /** exact2's statement of a surface: the words of request kind 7 at [at] ([Requests.perform]). */
-    fun told(w: IntArray, at: Int) {
+    /** exact2's statement of a surface: the words of request kind 7 from [at] to [end] ([Requests.perform]). A
+     * translucent menu whose author wrote a `backdrop-filter` blur says two words more after its picture: the blur's
+     * standard deviation in pixels (float bits) and the opaque ground for a window that cannot blur ([Glass]). */
+    fun told(w: IntArray, at: Int, end: Int = w.size) {
         val serial = w[at]; val what = w[at + 1]; val flags = w[at + 2]
         val frame = intArrayOf(w[at + 3], w[at + 4], w[at + 5], w[at + 6])
         val radius = java.lang.Float.intBitsToFloat(w[at + 7]); val elevation = java.lang.Float.intBitsToFloat(w[at + 8])
@@ -269,10 +294,12 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         // One surface at a time: another one's window goes before this one's comes.
         if (now != null && now.serial != serial) close(now)
         val stream = IntBuffer.wrap(w, at + 10, w[at + 9]).slice()
+        val tail = at + 10 + w[at + 9]
+        val behind = if (what == MENU && end - tail >= 2) Backdrop(java.lang.Float.intBitsToFloat(w[tail]), w[tail + 1]) else null
         val same = shown
         try {
-            if (same != null) update(same, frame, radius, stream)
-            else open(serial, what, flags, frame, radius, elevation, stream)
+            if (same != null) update(same, frame, radius, stream, behind)
+            else open(serial, what, flags, frame, radius, elevation, stream, behind)
         } catch (e: RuntimeException) {
             // The window could not be made (no window to attach to: the activity is going): exact2 closes the
             // surface, so the page is not left inert under nothing.
@@ -282,8 +309,14 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         }
     }
 
-    private fun open(serial: Int, what: Int, flags: Int, frame: IntArray, radius: Float, elevation: Float, stream: IntBuffer) {
-        val pane = Pane(activity, faces, { action, x, y, tool -> Exact.surface(serial, action, x, y, tool) }, { key -> Exact.surface(serial, key, 0f, 0f) }) { id, w, h -> picture(id, w, h) }
+    private fun open(serial: Int, what: Int, flags: Int, frame: IntArray, radius: Float, elevation: Float, stream: IntBuffer, behind: Backdrop?) {
+        val pane = Pane(
+            activity, faces,
+            { action, x, y, tool -> Exact.surface(serial, action, x, y, tool) },
+            { key -> Exact.surface(serial, key, 0f, 0f) },
+            { id, w, h -> picture(id, w, h) },
+            { x, y, pen, left, at -> Hover.surface(serial, x, y, pen, left, at) },
+        )
         pane.radius = radius
         if (log) {
             val asked = SystemClock.uptimeMillis() - Exact.touched
@@ -297,8 +330,8 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         pane.access = Access(pane)
         val known = tree?.takeIf { it.surface == serial }
         known?.let { pane.access?.told(it) }
-        val made = when (what) {
-            ALERT -> {
+        val made = when {
+            what == ALERT -> {
                 // Edge-to-edge non-floating framework dialog window (LLP 1115.001 D10, LLP 1105 D7):
                 // the scrim is painted inside the fullscreen window instead of using FLAG_DIM_BEHIND,
                 // so the window covers both system bars and Android's DisplayPolicy honors the page's
@@ -310,17 +343,19 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
                         if (back != null) back() else @Suppress("DEPRECATION") super.onBackPressed()
                     }
                 }
-                val outsideDismisses = flags and OUTSIDE_DISMISSES != 0
                 val backdrop = object : FrameLayout(activity) {
                     private var outsidePress = false
                     @SuppressLint("ClickableViewAccessibility")
                     override fun onTouchEvent(event: MotionEvent): Boolean {
                         when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> outsidePress = outsideDismisses
+                            MotionEvent.ACTION_DOWN -> outsidePress = true
                             MotionEvent.ACTION_UP -> {
                                 val outside = event.x < pane.left || event.x >= pane.right ||
                                     event.y < pane.top || event.y >= pane.bottom
-                                if (outsidePress && outside) dialog.cancel()
+                                // Every completed press goes to exact2, which takes it as a close request only while
+                                // the dialog's `closedby` is `any` now (it may have changed since the window opened):
+                                // it runs the dialog's `cancel`, which may refuse, and closes the window if not.
+                                if (outsidePress && outside) Exact.surface(serial, OUTSIDE, 0f, 0f)
                                 outsidePress = false
                             }
                             MotionEvent.ACTION_CANCEL -> outsidePress = false
@@ -361,19 +396,38 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
                     prepareDialogBarWindow(window)
                 }
                 // An alert has no outside unless its author wrote one (`closedby="any"`, LLP 1115.000 D13.4): exact2
-                // says which, as it does for a menu. Back and Escape cancel it where exact2 says they may.
+                // says which, as it does for a menu. Back, Escape and the backdrop ask exact2, whose `cancel` may keep
+                // the dialog open (LLP 1021 §4); the framework's own cancel remains for what reaches it otherwise.
                 dialog.setCancelable(flags and BACK_DISMISSES != 0)
-                dialog.setCanceledOnTouchOutside(outsideDismisses)
+                dialog.setCanceledOnTouchOutside(false)
                 dialog.setOnCancelListener { dismissed(serial) }
                 known?.headline?.let { dialog.window?.setTitle(it) }
-                Shown(serial, pane, dialog, null, flags and BACK_DISMISSES != 0, outsideDismisses).also { s ->
+                Shown(serial, pane, dialog, null, flags and BACK_DISMISSES != 0, flags and OUTSIDE_DISMISSES != 0).also { s ->
                     // Queue bar appearance and immersive visibility before show() so registration carries them atomically.
                     activity.bars?.let { applyDialogBars(s, it) }
                     dialog.show()
                     syncDialogBars(s)
                 }
             }
-            MENU -> {
+            what == MENU && behind != null && Build.VERSION.SDK_INT >= 31 -> {
+                val s = Shown(serial, pane, null, null, flags and BACK_DISMISSES != 0, flags and OUTSIDE_DISMISSES != 0)
+                val glass = Glass(activity, pane, frame, radius, elevation, motion(flags), s.cancellable, s.outsideDismisses, behind) {
+                    if (!s.quiet) dismissed(serial)
+                }
+                s.glass = glass
+                if (root.isAttachedToWindow) glass.dialog.show()
+                else root.post {
+                    if (shown !== s) return@post
+                    try { glass.place(s.frame); glass.dialog.show() }
+                    catch (e: RuntimeException) {
+                        Log.w(TAG, "surface $serial: $e")
+                        close(s)
+                        Exact.surface(serial, REFUSED, 0f, 0f)
+                    }
+                }
+                s
+            }
+            what == MENU -> {
                 // The framework's popup window in the theme's own style; its background is not used. The window
                 // casts the shadow, from the pane's outline. Placed where exact2 says, not dropped from an anchor
                 // view.
@@ -384,12 +438,9 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
                 popup.elevation = elevation
                 pane.clipToOutline = true
                 // Its motion: the window manager's, from the corner by its anchor (the class's note on motion).
-                popup.animationStyle = when ((flags shr 2) and 3) {
-                    0 -> R.style.ExactMenu_TopStart
-                    1 -> R.style.ExactMenu_TopEnd
-                    2 -> R.style.ExactMenu_BottomStart
-                    else -> R.style.ExactMenu_BottomEnd
-                }
+                popup.animationStyle = motion(flags)
+                // A blurred menu before Android 12, whose window cannot blur: it stands on its ground ([Glass]).
+                behind?.let { pane.background = ColorDrawable(it.ground) }
                 // Focusable: Back goes to it and the page under it takes no touch; a tap outside dismisses it.
                 val outsideDismisses = flags and OUTSIDE_DISMISSES != 0
                 popup.isFocusable = true
@@ -417,6 +468,14 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         connectBack()
         covering(true)
         pane.requestFocus()
+    }
+
+    /** A menu's window animation: from the corner by its anchor (flags bits 2 and 3; the class's note on motion). */
+    private fun motion(flags: Int) = when ((flags shr 2) and 3) {
+        0 -> R.style.ExactMenu_TopStart
+        1 -> R.style.ExactMenu_TopEnd
+        2 -> R.style.ExactMenu_BottomStart
+        else -> R.style.ExactMenu_BottomEnd
     }
 
     fun connectBack() {
@@ -463,8 +522,10 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         }
     }
 
+    /** Back for a menu's window closes it here at once. An alert's is exact2's to decide ([Native.back]), as its
+     * dialog's `cancel` may refuse it. */
     fun dismissBack(serial: Int): Boolean {
-        val s = shown?.takeIf { it.serial == serial } ?: return false
+        val s = shown?.takeIf { it.serial == serial && it.dialog == null } ?: return false
         if (s.cancellable) {
             close(s)
             dismissed(serial)
@@ -473,8 +534,10 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
     }
 
     /** The same surface again: painted again, and its window moved or sized where its frame is another. */
-    private fun update(s: Shown, frame: IntArray, radius: Float, stream: IntBuffer) {
+    private fun update(s: Shown, frame: IntArray, radius: Float, stream: IntBuffer, behind: Backdrop?) {
         if (s.pane.radius != radius) { s.pane.radius = radius; s.pane.invalidateOutline() }
+        s.glass?.update(radius, behind)
+        if (s.popup != null) s.pane.background = behind?.let { ColorDrawable(it.ground) }
         s.pane.show(stream)
         if (frame.contentEquals(s.frame)) return
         s.frame = frame
@@ -483,6 +546,7 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
             s.pane.requestLayout()
         }
         s.popup?.update(frame[0], frame[1], frame[2], frame[3])
+        s.glass?.place(frame)
     }
 
     /** Keep an open alert dialog's window aligned with the page's resolved bar appearance (LLP 1105 D7). */
@@ -530,7 +594,7 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         s.removeBack?.invoke()
         if (shown === s) { shown = null; covering(false) }
         s.pane.clearBitmaps()
-        try { s.dialog?.dismiss(); s.popup?.close() } catch (e: RuntimeException) { Log.w(TAG, "surface ${s.serial}: $e") }
+        try { s.dialog?.dismiss(); s.popup?.close(); s.glass?.dialog?.dismiss() } catch (e: RuntimeException) { Log.w(TAG, "surface ${s.serial}: $e") }
     }
 
     /** The system dismissed the window by its own rules (Back, Escape, a tap outside a menu): exact2 closes the
@@ -565,6 +629,7 @@ internal class Surfaces(private val activity: ExactActivity, private val root: V
         /** What is told back beside a touch's 0 to 3 (`presenter::top::event`). */
         const val DISMISSED = 8
         const val REFUSED = 9
+        const val OUTSIDE = 10
         const val ENTER = 16
         const val TAB = 17
         const val TAB_BACK = 18

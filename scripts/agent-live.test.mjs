@@ -64,6 +64,9 @@ test('a background interval waits for both scene changes and ends if the origina
     setImmediate(() => input.write(JSON.stringify({ pushed: id === 'test.app' ? 'foreground' : 'background' }) + '\n'));
   };
   assert.deepEqual(await backgroundIOS(lines, 0, 'test.app', activate), { backgroundMs: 0, foreground: true });
+  const home = () => input.write('{"pushed":"background"}\n');
+  assert.deepEqual(await backgroundIOS(lines, 0, 'test.app', activate, home), { backgroundMs: 0, foreground: true });
+  assert.deepEqual(opened, ['com.apple.Preferences', 'test.app', 'test.app']);
   const reply = lines.ask({ op: 'tree' });
   input.write('{"nodes":[]}\n');
   assert.deepEqual(await reply, { nodes: [] });
@@ -72,6 +75,6 @@ test('a background interval waits for both scene changes and ends if the origina
     input.write('{"pushed":"background"}\n');
     setImmediate(() => lines.fail('the original app exited'));
   }), /original app exited/);
-  assert.deepEqual(opened, ['com.apple.Preferences', 'test.app', 'com.apple.Preferences']);
+  assert.deepEqual(opened, ['com.apple.Preferences', 'test.app', 'test.app', 'com.apple.Preferences']);
   input.destroy(); output.destroy();
 });

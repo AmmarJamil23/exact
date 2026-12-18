@@ -60,6 +60,16 @@ test('a failed read is not a first launch, and no command saves over the stored 
   const state = await a.call('snapshot', '', 'ai-9', 1);
   expect([state.threads.map((t: any) => t.id), state.notice]).toEqual([['ai-9'], '']);
 });
+test('malformed JSON in conversations is not overwritten by a command', async () => {
+  const damaged = new TextEncoder().encode('{"version":1,"threads":[');
+  const a = await app(damaged);
+  globalThis.fetch = (async () => Response.json({ connected: true })) as typeof fetch;
+  await a.call('pulse', 100);
+  const [edit] = await Promise.allSettled([a.call('command', 'read', 'demo', '', 200)]);
+  expect(a.saved()).toBe(damaged);
+  expect(edit).toEqual({ status: 'rejected', reason: expect.any(SyntaxError) });
+  expect((await a.call('snapshot', '', 'demo', 1)).notice).toContain('Could not read your conversations');
+});
 test('stream snapshots replace text, preserve context, and keep simultaneous models separate', async () => {
   const requests: any[] = [];
   let chunk = 'Hello';

@@ -2,6 +2,29 @@
 use super::*;
 
 impl<D: DataSource> Presenter<D> {
+    /// An open alert's default button, which Return chooses while no button
+    /// has the focus: its one `buttonStyle="filled"` button that is not
+    /// destructive, as `NSAlert`'s on the Mac; none where there is not exactly one.
+    pub(super) fn alert_default(&self) -> Option<usize> {
+        let open = self
+            .top
+            .open
+            .as_ref()
+            .filter(|open| open.kind == SurfaceKind::Alert)?;
+        let kernel = self.host.kernel();
+        let mut filled = (open.layout.targets.iter().enumerate()).filter(|(_, t)| {
+            t.enabled
+                && kernel.node(t.node).is_some_and(|n| {
+                    n.props.str(PropId::ButtonStyle) == Some("filled")
+                        && n.props.bool(PropId::Destructive) != Some(true)
+                })
+        });
+        match (filled.next(), filled.next()) {
+            (Some((index, _)), None) => Some(index),
+            _ => None,
+        }
+    }
+
     /// Whether a press is down in the window of the surface that is open.
     pub(in crate::presenter) fn surface_pressed(&self) -> bool {
         let open = self.top.open.as_ref().map(|open| open.serial);
@@ -55,7 +78,12 @@ impl<D: DataSource> Presenter<D> {
             self.key_shows_ring(key);
         }
         match what {
-            0 => self.touched(),
+            0 => {
+                self.touched();
+                if pointer::tool_device(tool) != Some(PointerKind::Mouse) {
+                    self.clear_surface_hover(serial);
+                }
+            }
             2 if self.brush.winui_focus => self.brush.pointer_modality = true,
             _ => {}
         }
@@ -74,6 +102,13 @@ impl<D: DataSource> Presenter<D> {
                     if !modal {
                         self.alert_close_hints(Some(node), order, now_ms);
                     }
+                }
+            }
+            event::OUTSIDE => {
+                if self.modal_surface_open() && self.alert_above_surface() {
+                    self.close_popovers_until(None, now_ms);
+                } else if self.surface_outside() {
+                    self.dismiss_shape_surface(now_ms);
                 }
             }
             event::REFUSED => {
@@ -114,23 +149,142 @@ impl<D: DataSource> Presenter<D> {
             _ => {}
         }
     }
-    /// Move focus to the first or last enabled row of an open menu surface.
+    /// A mouse or pen above the screen hovering the window of surface `serial`,
+    /// at (`x`, `y`) points from the surface's top left, or leaving it (`None`).
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn surface_hover(
+        &mut self,
+        serial: u32,
+        kind: PointerKind,
+        at: Option<(f32, f32)>,
+        now_ms: f64,
+    ) -> Result<(), String> {
+        debug_assert_ne!(kind, PointerKind::Touch, "a finger hovers nothing");
+        self.advance_overdue(now_ms);
+        if self.top.open.as_ref().map(|o| o.serial) != Some(serial) {
+            return Ok(());
+        }
+        let held = self.held_down() || self.surface_pressed();
+        if !held {
+            self.pointer_kind = kind;
+            self.pointers.pen_above = kind == PointerKind::Pen && at.is_some();
+        }
+        let Some((x, y)) = at else {
+            self.clear_surface_hover(serial);
+            self.hover_point = None;
+            let error = self.hover_node_within(None, None, now_ms);
+            self.refresh_feedback();
+            return error.map_or(Ok(()), Err);
+        };
+        if held {
+            return Ok(());
+        }
+        self.sync_surface();
+        let Some(open) = self.top.open.as_mut().filter(|o| o.serial == serial) else {
+            return Ok(());
+        };
+        let (w, h) = open.layout.size;
+        let inside = x >= 0.0 && y >= 0.0 && x < w && y < h;
+        let raw = inside.then(|| open.layout.target_at(x, y)).flatten();
+        let enabled = raw.filter(|i| open.layout.targets[*i].enabled);
+        let root = open.node;
+        let hit = inside.then(|| raw.map(|i| open.layout.targets[i].node).unwrap_or(root));
+        if open.hovered != enabled {
+            open.hovered = enabled;
+            open.revision += 1;
+            self.executor.notify();
+        }
+        self.hover_point = None;
+        let error = self.hover_node_within(hit, Some(root), now_ms);
+        self.refresh_feedback();
+        error.map_or(Ok(()), Err)
+    }
+
+    /// Clear the visual hover state on surface `serial` if it is currently open.
+    pub(crate) fn clear_surface_hover(&mut self, serial: u32) {
+        if let Some(open) = self.top.open.as_mut().filter(|o| o.serial == serial) {
+            if open.hovered.take().is_some() {
+                open.revision += 1;
+                self.executor.notify();
+            }
+        }
+    }
+
+    /// CSS `cursor` at (`x`, `y`) points inside surface `serial`, or `Auto` if closed or outside.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn surface_cursor(&self, serial: u32, (x, y): (f32, f32)) -> exact_kernel::Cursor {
+        let Some(open) = self.top.open.as_ref().filter(|o| o.serial == serial) else {
+            return exact_kernel::Cursor::Auto;
+        };
+        let (w, h) = open.layout.size;
+        if x < 0.0 || y < 0.0 || x >= w || y >= h {
+            return exact_kernel::Cursor::Auto;
+        }
+        let node = open
+            .layout
+            .target_at(x, y)
+            .map(|i| open.layout.targets[i].node)
+            .unwrap_or(open.node);
+        self.host
+            .kernel()
+            .node(node)
+            .map_or(exact_kernel::Cursor::Auto, |n| {
+                n.computed_style(exact_kernel::StyleMask::INHERITED).cursor
+            })
+    }
+
+    /// Enter a menu surface that a key opened, as HTML's popover focusing
+    /// steps do: at its `autofocus` row where a key can land on one, else at
+    /// its first row ([`Self::surface_edge`]). A select's list is entered at
+    /// its first enabled option. Whether it went to the first.
+    pub(super) fn surface_enter(&mut self) -> bool {
+        let kernel = self.host.kernel();
+        let autofocus = (self.top.open.as_ref())
+            .filter(|open| open.kind == SurfaceKind::Menu && self.select_surface().is_none())
+            .and_then(|open| {
+                (open.layout.targets.iter()).find(|row| {
+                    key_lands(kernel, row, false)
+                        && kernel
+                            .node(row.node)
+                            .and_then(|n| n.props.bool(PropId::Autofocus))
+                            == Some(true)
+                })
+            })
+            .map(|row| row.node);
+        if let Some(row) = autofocus {
+            self.surface_focus(row, true);
+            return false;
+        }
+        self.surface_edge(false);
+        true
+    }
+
+    /// Move focus to the first or last row of an open menu surface that a
+    /// key can land on ([`key_lands`]).
     pub(super) fn surface_edge(&mut self, last: bool) {
-        let Some(open) = self.top.open.as_mut() else {
+        let kernel = self.host.kernel();
+        let select = self.select_surface().is_some();
+        let Some(open) = self
+            .top
+            .open
+            .as_ref()
+            .filter(|o| o.kind == SurfaceKind::Menu)
+        else {
             return;
         };
-        if open.kind != SurfaceKind::Menu {
+        let targets = &open.layout.targets;
+        let eligible = |row: &Target| key_lands(kernel, row, select);
+        let next = if last {
+            targets.iter().rposition(eligible)
+        } else {
+            targets.iter().position(eligible)
+        };
+        if let Some(row) = next.map(|i| targets[i].node) {
+            self.surface_focus(row, true);
             return;
         }
-        let targets = &open.layout.targets;
-        let next = if last {
-            targets.iter().rposition(|row| row.enabled)
-        } else {
-            targets.iter().position(|row| row.enabled)
-        };
-        let revealed = next.is_some_and(|i| open.layout.reveal_menu_target(i));
-        if next != open.focused || revealed {
-            open.focused = next;
+        if let Some(open) = self.top.open.as_mut().filter(|o| o.focused.is_some()) {
+            open.focused = None;
             open.revision += 1;
             self.executor.notify();
         }
@@ -302,7 +456,7 @@ impl<D: DataSource> Presenter<D> {
             }
         }
         if modal && self.alert_above_surface() {
-            self.alert_close_hints(None, 0, now_ms);
+            self.close_popovers_until(None, now_ms);
         } else if outside {
             self.dismiss_shape_surface(now_ms);
             self.alert_close_hints(None, 0, now_ms);
@@ -381,8 +535,34 @@ impl<D: DataSource> Presenter<D> {
             return self.alert_outside_tap(id);
         }
         let open = self.top.open.as_ref()?;
-        let (serial, order, pop, modal) = (open.serial, open.order, open.node, open.modal);
-        let row = open.layout.targets.iter().position(|t| t.node == id);
+        let (serial, order, pop, modal, detached) = (
+            open.serial,
+            open.order,
+            open.node,
+            open.modal,
+            open.detached,
+        );
+        let mut row = open.layout.targets.iter().position(|t| t.node == id);
+        let mut target_id = id;
+        let mut aim_in_surface = false;
+        let aim_by_point = row.is_none()
+            && self.top.overlay.enabled
+            && !detached
+            && aim.is_some()
+            && (id == pop || self.is_inside(pop, id));
+        if aim_by_point {
+            if let Some(((ax, ay), (left, top))) = aim.zip(self.surface_client((0., 0.))) {
+                let [width, height] = [open.frame[2], open.frame[3]].map(|v| v as f32 / open.scale);
+                let (lx, ly) = (ax - left, ay - top);
+                if lx >= 0. && ly >= 0. && lx < width && ly < height {
+                    aim_in_surface = true;
+                    if let Some(hit) = open.layout.target_at(lx, ly) {
+                        row = Some(hit);
+                        target_id = open.layout.targets[hit].node;
+                    }
+                }
+            }
+        }
         let enabled = row.is_some_and(|index| open.layout.targets[index].enabled);
         // Where the tap lands on a row, in the surface's own space: the
         // point it names, else the row's middle.
@@ -396,9 +576,34 @@ impl<D: DataSource> Presenter<D> {
         let manual = self.manual_surface();
         let outside = self.surface_outside();
         let now = self.host.now();
+        // A modal box that does not hold a manual select makes its rows inert too.
+        if manual && self.manual_surface_inert() {
+            return self.alert_outside_tap(id);
+        }
+        // An explicit point on an ancestor landing on a box above the overlay
+        // surface reaches that box (a hint or alert) instead of the surface.
+        if aim_by_point {
+            if let Some((ax, ay)) = aim {
+                if manual && self.alert_at_above(ax, ay, order) {
+                    return self.alert_outside_tap(id);
+                }
+                if !manual && !modal {
+                    let min_serial = if aim_in_surface { order } else { 0 };
+                    let hit = (!aim_in_surface || self.alert_above_surface())
+                        .then(|| self.hint_hit_at(ax, ay))
+                        .flatten();
+                    if self.press_hint_surface(hit, min_serial, !aim_in_surface, now) {
+                        return None;
+                    }
+                }
+            }
+        }
         // A node a manual select's list covers is reached only in a box
         // opened above the list, as a pointer at the tap's aim point is.
         if manual && row.is_none() {
+            if aim_in_surface {
+                return Some(Ok(format!("{{\"tapped\":{pop},\"surface\":{serial}}}")));
+            }
             let above = |p: &Self| {
                 (p.alerts.iter())
                     .any(|a| p.alert_over_surface(a, order) && p.open_holds_key(a.key, id))
@@ -410,20 +615,26 @@ impl<D: DataSource> Presenter<D> {
             }
             return self.alert_outside_tap(id);
         }
-        // A modal box that does not hold a manual select makes its rows inert too.
-        if manual && self.manual_surface_inert() {
-            return self.alert_outside_tap(id);
-        }
         if let Some(cover) = local.and_then(|at| self.box_over_surface(serial, at)) {
             return Some(Err(format!(
-                "view {id} is covered by view {cover}, opened above the surface (view {pop})"
+                "view {target_id} is covered by view {cover}, opened above the surface (view {pop})"
             )));
+        }
+        if row.is_none() && aim_in_surface {
+            return Some(Ok(format!("{{\"tapped\":{pop},\"surface\":{serial}}}")));
         }
         if row.is_none() && !modal {
             // What the surface covers is reached only in a hint opened above it.
             let covered = self.surface_covers(id, aim);
             let min_serial = if covered { order } else { 0 };
-            if self.press_hint_surface(Some(id), min_serial, !covered, now) {
+            let target = match aim {
+                Some((ax, ay)) if !covered || self.alert_above_surface() => {
+                    self.hint_hit_at(ax, ay)
+                }
+                Some(_) => None,
+                None => Some(id),
+            };
+            if self.press_hint_surface(target, min_serial, !covered, now) {
                 return None;
             }
             if covered {
@@ -434,27 +645,27 @@ impl<D: DataSource> Presenter<D> {
         }
         Some(match row {
             Some(_) if !enabled => Err(format!(
-                "view {id} is disabled in the open surface (view {pop})"
+                "view {target_id} is disabled in the open surface (view {pop})"
             )),
             Some(_) => {
-                let row_key = self.host.kernel().node(id).map(|n| n.key);
+                let row_key = self.host.kernel().node(target_id).map(|n| n.key);
                 if self.surface_press_dismiss(now) {
                     self.sync_surface();
                 }
-                if let Some(index) = self.live_surface_row(serial, id, row_key) {
+                if let Some(index) = self.live_surface_row(serial, target_id, row_key) {
                     let pressed = ptr
                         .then(|| local.and_then(|at| self.surface_client(at)))
                         .flatten()
                         .map(|p| (p, (1, pointer::HOST_POINTER_KIND.label())));
                     self.choose(index, now, pressed);
                 }
-                Ok(format!("{{\"tapped\":{id},\"surface\":{serial}}}"))
+                Ok(format!("{{\"tapped\":{target_id},\"surface\":{serial}}}"))
             }
             None if outside || (modal && self.alert_above_surface()) => {
                 let dismissed = if modal && self.alert_above_surface() {
-                    let hint = self.dismissible_alert().map(|a| a.serial);
-                    self.alert_close_hints(None, 0, now);
-                    hint.filter(|s| !self.alerts.iter().any(|a| a.serial == *s))
+                    let top = self.dismissible_alert().map(|a| a.serial);
+                    self.close_popovers_until(None, now);
+                    top.filter(|s| !self.alerts.iter().any(|a| a.serial == *s))
                 } else {
                     self.dismiss_shape_surface(now);
                     self.alert_close_hints(None, 0, now);
@@ -468,6 +679,17 @@ impl<D: DataSource> Presenter<D> {
             )),
         })
     }
+}
+
+/// Whether a key can land on `row` of a menu surface, on entry or by Home
+/// and End: it takes a press and, outside a select's list, no `aria-disabled`
+/// holds at it (`Kernel::role_menu_disabled`, LLP 1166.000 D4). A select's
+/// list reads only `disabled`, as a native select does. Where the page would
+/// lay the row out is not read, since the surface shows the row itself: a
+/// select's options and a tray menu declared in a `display: none` box are
+/// laid out nowhere in the page.
+fn key_lands(kernel: &exact_kernel::Kernel, row: &Target, select: bool) -> bool {
+    row.enabled && (select || !kernel.role_menu_disabled(row.node))
 }
 
 #[cfg(test)]

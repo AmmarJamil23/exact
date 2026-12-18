@@ -3,25 +3,20 @@ use exact_kernel::{
     Dimension, MonospaceMeasurer, Op, StyleId, StyleProps, TextMeasureRequest, TextMetrics,
 };
 use exact_motion::{HoldEnd, Value};
-use exact_runner::{DataError, Value as DataValue};
 use std::{cell::Cell, rc::Rc};
 
-struct Empty;
-impl DataSource for Empty {
-    fn query(&mut self, name: &str, _: &[DataValue]) -> Result<DataValue, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
+fn boot(measurer: Box<dyn TextMeasurer>) -> Host<()> {
+    let mut h = Host::boot(&contract::compile("component App\n  view\n    box width=400 height=300\n      box testId=\"panel\" width=300 height=180 box-sizing=\"border-box\" transition=\"height -exact-spring(300,30,1), translate -exact-spring(300,30,1)\"\n        text \"words wrapping in the panel\"\n").unwrap().encode(), (), measurer, 400., 300.).unwrap().0;
+    h.pin_lowering(false);
+    h
 }
-fn boot(measurer: Box<dyn TextMeasurer>) -> Host<Empty> {
-    Host::boot(&contract::compile("component App\n  view\n    box width=400 height=300\n      box testId=\"panel\" width=300 height=180 box-sizing=\"border-box\" transition=\"height -exact-spring(300,30,1), translate -exact-spring(300,30,1)\"\n        text \"words wrapping in the panel\"\n").unwrap().encode(), Empty, measurer, 400., 300.).unwrap().0
-}
-fn panel(h: &Host<Empty>) -> ViewId {
+fn panel(h: &Host<()>) -> ViewId {
     h.kernel()
         .node_by_key(h.kernel().find_by_test_id("panel")[0])
         .unwrap()
         .id
 }
-fn style(h: &mut Host<Empty>, patch: StyleProps) -> Option<String> {
+fn style(h: &mut Host<()>, patch: StyleProps) -> Option<String> {
     let id = panel(h);
     let root = h.roots()[0];
     let receipt = h
@@ -276,6 +271,7 @@ fn viewport_translate_receipt_free_resize_set_window_display_and_press_present()
     )
     .unwrap();
     assert!(err.is_none(), "{err:?}");
+    p.host.pin_lowering(false);
     let id_of = |p: &Presenter<()>, name| {
         let k = p.host.kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
@@ -314,7 +310,7 @@ fn viewport_translate_receipt_free_resize_set_window_display_and_press_present()
     assert_eq!(p.host.presented(anim_id).translate, (0., 300.));
 
     assert_eq!(
-        p.set_window_display((400., 800.), 2., DisplayMode::Fullscreen, None),
+        p.set_window_display((400., 800.), 2., DisplayMode::Fullscreen, true, None),
         None
     );
     assert!(p.host.kernel().restated_is_empty());
@@ -351,13 +347,14 @@ fn viewport_translate_basis_before_commit_mounts_at_new_size_coalesces_equal_tar
     let src = "component App\n  view\n    box width=\"100%\" height=\"100%\"\n      box testId=\"panel\" width=40 height=40 transition=\"translate 1s linear\"\n";
     let mut h = Host::boot(
         &crate::test_plan(src),
-        Empty,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         800.,
     )
     .unwrap()
     .0;
+    h.pin_lowering(false);
     let (root, existing, mounted_id) = (h.roots()[0], panel(&h), 999);
     // 1. Mount a `50vh` node during a resize to 1000 px: starts at 500 px with no transition.
     let err = resize_with(&mut h, 400., 1000., |r| {
@@ -422,7 +419,7 @@ fn viewport_translate_basis_before_commit_mounts_at_new_size_coalesces_equal_tar
     let guard_src = "shape Viewport\n  width: number\n  height: number\ncomponent App\n  resource v = exactViewport() as shape Viewport\n  derive guard = 1 / (v.height - 500)\n  view\n    box width=\"100%\" height=\"100%\"\n      box testId=\"panel\" width=40 height=40\n      text `${guard}`\n";
     let mut guarded = Host::boot(
         &crate::test_plan(guard_src),
-        Empty,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         200.,
@@ -444,6 +441,7 @@ fn viewport_translate_basis_before_commit_mounts_at_new_size_coalesces_equal_tar
             500.,
             2.,
             exact_runner::viewport::DisplayMode::Fullscreen,
+            true,
             None,
         )
         .is_some());
@@ -459,16 +457,14 @@ fn viewport_translate_restates_lowered_android_animation_base() {
     let src = "keyframes slide\n  from translate=\"0 0\"\ncomponent App\n  state go = false\n  action start\n    go = true\n  view\n    box width=400 height=200\n      button \"Go\" testId=\"go\" press=start width=20 height=20\n      box testId=\"panel\" width=40 height=40 animation=(go ? \"slide 1s linear both\" : \"none\")\n";
     let mut h = Host::boot(
         &crate::test_plan(src),
-        Empty,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         200.,
     )
     .unwrap()
     .0;
-    h.lowering = true;
-    h.engine
-        .set_lowered_properties(&crate::host::lower::LOWERED);
+    h.pin_lowering(true);
     let id = panel(&h);
     let key = h.kernel().node(id).unwrap().key;
     commit_style(&mut h, id, vp_patch(StyleId::Translate, Vh, 50.));
@@ -482,7 +478,7 @@ fn viewport_translate_restates_lowered_android_animation_base() {
     assert_eq!(h.dispatch_at(go, exact_runner::Event::Press, 0.), None);
     assert_ne!(h.lowered_mask(key), 0);
     let epoch_before = h.lowered_epoch();
-    let tracks_before = h.layer_tracks(key, &h.presented(id), (40., 40.));
+    let tracks_before = h.layer_tracks(key, &h.presented(id), (40., 40.), &[]);
     assert!(tracks_before.contains(&100.0f32.to_bits()));
 
     assert_eq!(h.resize(400., 600.), None);
@@ -490,7 +486,7 @@ fn viewport_translate_restates_lowered_android_animation_base() {
     assert!(h.lowered_epoch() > epoch_before);
     assert!(h.lowered_changed_after(key, epoch_before));
     assert_eq!(h.presented(id).translate, (0., 300.));
-    let tracks_after = h.layer_tracks(key, &h.presented(id), (40., 40.));
+    let tracks_after = h.layer_tracks(key, &h.presented(id), (40., 40.), &[]);
     assert_ne!(tracks_after, tracks_before);
     assert!(tracks_after.contains(&300.0f32.to_bits()));
 }
@@ -545,6 +541,7 @@ fn viewport_translate_press_only_resize_presents_completed_fade() {
     )
     .unwrap();
     assert!(err.is_none(), "{err:?}");
+    p.host.pin_lowering(false);
     let id_of = |p: &Presenter<()>, name| {
         let k = p.host.kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
@@ -646,7 +643,7 @@ component App
             .is_err());
         assert!(p.host.kernel().region_text_request() == Some(&pending));
         assert!(p
-            .set_window_display((400., 600.), 1., DisplayMode::Fullscreen, None)
+            .set_window_display((400., 600.), 1., DisplayMode::Fullscreen, true, None)
             .is_some());
         assert!(p.host.kernel().region_text_request() == Some(&pending));
     }
@@ -761,25 +758,25 @@ component App
 "#;
     let mut h = Host::boot(
         &crate::test_plan(src),
-        Empty,
+        (),
         Box::new(MonospaceMeasurer::default()),
         300.,
         440.,
     )
     .unwrap()
     .0;
-    let id_of = |h: &Host<Empty>, name: &str| {
+    let id_of = |h: &Host<()>, name: &str| {
         let k = h.kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
     };
-    let slack_id = |h: &Host<Empty>, list: ViewId| -> Option<ViewId> {
+    let slack_id = |h: &Host<()>, list: ViewId| -> Option<ViewId> {
         let k = h.kernel();
         k.node(list)?
             .children()
             .into_iter()
             .find(|&v| k.is_collection_slack(v))
     };
-    let frame_of = |h: &Host<Empty>, name: &str| {
+    let frame_of = |h: &Host<()>, name: &str| {
         let k = h.kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().frame
     };
@@ -897,25 +894,25 @@ fn nested_align_content_end_list_settles_inner_spacer_before_measuring_enclosing
 "#;
     let mut h = Host::boot(
         &crate::test_plan(src),
-        Empty,
+        (),
         Box::new(MonospaceMeasurer::default()),
         300.,
         460.,
     )
     .unwrap()
     .0;
-    let id_of = |h: &Host<Empty>, name: &str| {
+    let id_of = |h: &Host<()>, name: &str| {
         let k = h.kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
     };
-    let slack_id = |h: &Host<Empty>, list: ViewId| -> Option<ViewId> {
+    let slack_id = |h: &Host<()>, list: ViewId| -> Option<ViewId> {
         let k = h.kernel();
         k.node(list)?
             .children()
             .into_iter()
             .find(|&v| k.is_collection_slack(v))
     };
-    let send_port = |h: &mut Host<Empty>, view: ViewId, port_main: f64, seq: u64| {
+    let send_port = |h: &mut Host<()>, view: ViewId, port_main: f64, seq: u64| {
         let rev = h
             .collections()
             .into_iter()
@@ -989,7 +986,7 @@ fn receipt_free_resize_creating_slack_spacer_preserves_viewport_translate_restat
 "#;
     let mut h = Host::boot(
         &crate::test_plan(src),
-        Empty,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         400.,
@@ -1002,7 +999,7 @@ fn receipt_free_resize_creating_slack_spacer_preserves_viewport_translate_restat
             .unwrap()
             .id
     };
-    let slack_id = |h: &Host<Empty>| {
+    let slack_id = |h: &Host<()>| {
         let k = h.kernel();
         k.node(list)?
             .children()
@@ -1048,4 +1045,48 @@ fn receipt_free_resize_creating_slack_spacer_preserves_viewport_translate_restat
         h.presented_generation > gen_before,
         "viewport-relative PressTranslate on list must bump presented_generation"
     );
+}
+
+#[test]
+fn only_held_heights_that_move_the_panel_advance_the_presented_generation() {
+    let mut h = boot(Box::new(MonospaceMeasurer::default()));
+    let panel = panel(&h);
+    let mut patch = StyleProps::default();
+    patch.mask.set(StyleId::MaxHeight);
+    patch.max_height = Dimension::Points(240.);
+    assert!(style(&mut h, patch).is_none());
+    h.set_height_owner(Some(panel)).unwrap();
+    let held = h.hold_begin(panel, Property::Height, 0.).unwrap().unwrap();
+    let epoch = h.kernel().epoch();
+    let mut was = h.presented_generation;
+    for (at, px) in [(16., 200.), (33., 220.), (50., 240.)] {
+        assert!(h.hold_update(held.token, Value::scalar(px), at).unwrap());
+        assert_ne!(
+            h.presented_generation, was,
+            "held height {px} left the generation"
+        );
+        was = h.presented_generation;
+    }
+    assert!(h.hold_update(held.token, Value::scalar(260.), 66.).unwrap());
+    assert_eq!(h.kernel().node(panel).unwrap().frame.height, 240.);
+    assert_eq!(h.presented_generation, was, "clamped at max-height");
+    assert_eq!(h.kernel().epoch(), epoch, "a held height commits nothing");
+}
+
+#[test]
+fn a_held_height_that_snaps_back_on_its_end_moves_the_presented_generation() {
+    let mut h = boot(Box::new(MonospaceMeasurer::default()));
+    let panel = panel(&h);
+    let mut patch = StyleProps::default();
+    patch.mask.set(StyleId::Transition);
+    assert!(style(&mut h, patch).is_none());
+    h.set_height_owner(Some(panel)).unwrap();
+    let held = h.hold_begin(panel, Property::Height, 0.).unwrap().unwrap();
+    assert!(h.hold_update(held.token, Value::scalar(240.), 16.).unwrap());
+    assert_eq!(h.kernel().node(panel).unwrap().frame.height, 240.);
+    let (was, epoch) = (h.presented_generation, h.kernel().epoch());
+    assert!(h.hold_end(held.token, HoldEnd::Cancel, 33.).unwrap());
+    assert_eq!(h.kernel().node(panel).unwrap().frame.height, 180.);
+    assert_eq!(h.kernel().epoch(), epoch, "the snap commits nothing");
+    assert_ne!(h.presented_generation, was, "the snap left the generation");
 }

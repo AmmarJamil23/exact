@@ -8,7 +8,7 @@ pub enum NodeRange {
     Value([f32; 3]),
     /// Scrollable content. An axis with no travel has a zero maximum.
     Scroll {
-        /// Current horizontal and vertical offsets.
+        /// Offsets from the leftmost and topmost positions.
         offset: (f32, f32),
         /// Maximum horizontal and vertical offsets.
         max: (f32, f32),
@@ -36,29 +36,27 @@ impl Node {
 impl<D: DataSource> Presenter<D> {
     /// Android's forward and backward actions use the primary scroll axis.
     pub(super) fn access_scroll(s: &Scroller) -> (i32, NodeRange) {
+        // CSS offsets can be negative in RTL rows and reversed columns.
+        // Both readers measure travel from the left and top edges.
+        let offset = (s.offset.0 - s.min.0, s.offset.1 - s.min.1);
+        let max = (
+            if s.axes.0 { s.max.0 - s.min.0 } else { 0. },
+            if s.axes.1 { s.max.1 - s.min.1 } else { 0. },
+        );
         let sideways = s.axes.0 && !s.axes.1;
-        let (at, max) = match sideways {
-            true => (s.offset.0, s.max.0),
-            false => (s.offset.1, s.max.1),
+        let (at, end) = if sideways {
+            (offset.0, max.0)
+        } else {
+            (offset.1, max.1)
         };
         let mut flags = if sideways { flag::SIDEWAYS } else { 0 };
-        if at < max - 0.5 {
+        if at < end - 0.5 {
             flags |= flag::FORWARD;
         }
         if at > 0.5 {
             flags |= flag::BACKWARD;
         }
-        let max = (
-            if s.axes.0 { s.max.0 } else { 0. },
-            if s.axes.1 { s.max.1 } else { 0. },
-        );
-        (
-            flags,
-            NodeRange::Scroll {
-                offset: s.offset,
-                max,
-            },
-        )
+        (flags, NodeRange::Scroll { offset, max })
     }
 
     /// Move the scroll container in the last accessibility tree to an absolute position.
@@ -89,6 +87,11 @@ impl<D: DataSource> Presenter<D> {
             self.dirty |= to.1 != offset.1;
             return to.1 != offset.1;
         }
-        self.scroll_to(view, to).is_some_and(|at| at != offset)
+        let Some(s) = self.scroller(view, &self.collection_scroll_limits()) else {
+            return false;
+        };
+        let target = (to.0 + s.min.0, to.1 + s.min.1);
+        self.scroll_to(view, target)
+            .is_some_and(|at| at != s.offset)
     }
 }

@@ -7,6 +7,19 @@ impl Kernel {
         self.epoch
     }
 
+    /// Bumps on any commit that can change `handoff::pair_routes` (creating,
+    /// destroying, reparenting, reordering, re-displaying, or changing a
+    /// `sharedElement` prop) and on [`Kernel::reset`].
+    pub fn shared_element_epoch(&self) -> u64 {
+        self.shared_element_epoch
+    }
+
+    /// Monotonic count of commits that changed the displayed `value` of `key`
+    /// (`bound_field_value` for text inputs, raw `PropId::Value` otherwise).
+    pub fn value_revision(&self, key: NodeKey) -> u64 {
+        self.value_revisions.get(&key).copied().unwrap_or(0)
+    }
+
     /// What moves whenever a trial measure (`Kernel::measure_block`) could
     /// answer differently: the incarnation, the epoch (a commit that changed
     /// something) and the layout publications. A host that keeps measures
@@ -25,6 +38,7 @@ impl Kernel {
     /// Continue a session's commit sequence in a replacement kernel (LLP 1029.000.002 D10).
     pub fn continue_epoch(&mut self, previous: u64) {
         self.epoch = self.epoch.max(previous);
+        self.shared_element_epoch = self.shared_element_epoch.max(previous);
     }
 
     /// Restore the host's previous scale report after a refused update, including
@@ -156,16 +170,44 @@ impl Kernel {
             .arena
             .env()
             .with_insets(env.top, env.right, env.bottom, env.left);
+        // Keep the live session keyboard rect once a host reports `SessionUpdate::keyboard`,
+        // so safe-area or title-bar `set_env` updates do not clear `env(keyboard-inset-*)`.
+        let keyboard_inset = if self
+            .arena
+            .observations
+            .keyboards
+            .session_keyboard_rect((0.0, 0.0))
+            .is_some()
+        {
+            next.keyboard_inset
+        } else {
+            env.keyboard_inset
+        };
         let next = Env {
             control_text_styles: env.control_text_styles,
+            material_sp: env.material_sp,
             button_fonts: env.button_fonts,
+            field_fonts: env.field_fonts,
             bar_item_font: env.bar_item_font,
             screen: env.screen,
             regions: env.regions,
             default_padding: env.default_padding,
             titlebar_area: env.titlebar_area,
+            keyboard_inset,
             ..next
         };
+        self.replace_env(next)
+    }
+
+    /// Set the document's virtual-keyboard intersection rectangle in the layout
+    /// viewport's points (W3C VirtualKeyboard API §4.3; LLP 1123 Q2, LLP 1008
+    /// §9). Refuses non-finite coordinates or a negative size. Re-derives and
+    /// dirties only the nodes whose style reads `env(keyboard-inset-*)`.
+    pub fn set_keyboard_inset(&mut self, rect: Rect) -> Result<bool, KernelError> {
+        let next = self.arena.env().with_keyboard_inset(rect);
+        if !next.is_finite() {
+            return Err(LayoutError::InvalidEnv.into());
+        }
         self.replace_env(next)
     }
 
@@ -189,6 +231,63 @@ impl Kernel {
         reading.next().is_some()
     }
 
+    /// Whether `env` in place of the environment moves the viewport basis read
+    /// by any live node's non-translate viewport length (dimension, object
+    /// position, grid track, or relative style/look row).
+    pub fn reads_viewport_change(&self, env: &Env) -> bool {
+        let old = self.arena.env();
+        let old_vp = old
+            .screen
+            .unwrap_or((old.viewport_width, old.viewport_height));
+        let new_vp = env
+            .screen
+            .unwrap_or((env.viewport_width, env.viewport_height));
+        if old_vp == new_vp {
+            return false;
+        }
+        let dim = |d: &Dimension| match d {
+            Dimension::Viewport(u, _) => !u.is_container() && u.basis(old) != u.basis(env),
+            Dimension::Compare(c) => c.reads_viewport_change(old, env),
+            _ => false,
+        };
+        let relative = |rel: &crate::style::relative::Relative| {
+            rel.iter_specs().any(|(_, spec)| {
+                !matches!(spec, crate::style::relative::LengthSpec::Translate(_))
+                    && spec.reads_viewport_change(old, env)
+            })
+        };
+        self.arena.iter_live().any(|slot| {
+            let style = self.arena.style(slot);
+            if relative(&style.relative)
+                || self
+                    .arena
+                    .looks(slot)
+                    .iter()
+                    .any(|(_, p)| relative(&p.relative))
+            {
+                return true;
+            }
+            style.mask.iter().any(|id| match style.get(id) {
+                RowValue::Dimension(d) => dim(&d),
+                RowValue::ObjectPosition(p) => {
+                    dim(&p.x)
+                        || dim(&p.y)
+                        || p.calculations()
+                            .into_iter()
+                            .flatten()
+                            .any(|c| c.reads_viewport_change(old, env))
+                }
+                _ => match id {
+                    StyleId::GridTemplateColumns => {
+                        style.rare.grid_template_columns.reads_viewport()
+                    }
+                    StyleId::GridTemplateRows => style.rare.grid_template_rows.reads_viewport(),
+                    _ => false,
+                },
+            })
+        })
+    }
+
     /// The resolved `PressTranslate` of each node whose `:active translate`
     /// is viewport-relative, by view.
     pub fn viewport_press_translates(&self) -> Vec<(ViewId, crate::Vec2)> {
@@ -201,7 +300,13 @@ impl Kernel {
                 style
                     .relative
                     .get_spec(StyleId::PressTranslate)
-                    .is_some()
+                    .is_some_and(|spec| {
+                        matches!(
+                            spec,
+                            crate::style::relative::LengthSpec::Translate(axes)
+                                if axes.iter().any(|a| a.reads_viewport())
+                        )
+                    })
                     .then(|| (self.arena.local_id(slot), style.press_translate))
             })
             .collect()
@@ -295,7 +400,15 @@ impl Kernel {
         {
             return Ok(false);
         }
-        let next = self.arena.env().with_viewport(offer);
+        let mut next = self.arena.env().with_viewport(offer);
+        if let Some(rect) = self
+            .arena
+            .observations
+            .keyboards
+            .session_keyboard_rect((next.viewport_width, next.viewport_height))
+        {
+            next.keyboard_inset = rect;
+        }
         if *self.arena.env() == next {
             if self.arena.translate_viewport.is_some() {
                 let old_tr = self.arena.translate_env().into_owned();
@@ -312,17 +425,40 @@ impl Kernel {
         self.replace_env_inner(env, false)
     }
 
+    /// Live views whose non-translate style or look rows resolved to new px
+    /// outside a commit (for example on a viewport or container resize), in
+    /// deterministic order.
+    pub fn take_restated_styles(&mut self) -> Vec<crate::ViewId> {
+        if self.arena.relative.restated_styles.is_empty() {
+            return Vec::new();
+        }
+        let restated = std::mem::take(&mut self.arena.relative.restated_styles);
+        let mut out: Vec<crate::ViewId> = restated
+            .into_iter()
+            .filter_map(|key| {
+                let slot = self.arena.resolve(key);
+                debug_assert!(slot.is_some(), "dead key leaked in restated_styles");
+                slot.map(|s| self.arena.local_id(s))
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     fn replace_env_inner(&mut self, env: Env, adopt_viewport: bool) -> Result<bool, KernelError> {
         if *self.arena.env() == env {
             return Ok(false);
         }
+        let only_keyboard_inset = self.arena.env().with_keyboard_inset(env.keyboard_inset) == env;
         let control_changed = self.arena.env().control_text_styles != env.control_text_styles
             || self.arena.env().button_fonts != env.button_fonts
+            || self.arena.env().field_fonts != env.field_fonts
             || self.arena.env().bar_item_font != env.bar_item_font;
         let next_tr_basis = (!adopt_viewport)
             .then_some(self.arena.translate_viewport)
             .flatten();
-        let viewport_users: Vec<_> = if self.arena.relative.all.is_empty() {
+        let material_changed = self.arena.env().material_sp != env.material_sp;
+        let relative_users: Vec<_> = if self.arena.relative.all.is_empty() {
             Vec::new()
         } else {
             let old_tr = self.arena.translate_env();
@@ -332,17 +468,32 @@ impl Kernel {
                 .all
                 .iter()
                 .filter(|&slot| {
+                    let reads = |in_style: bool, (_, spec): (StyleId, &crate::style::relative::LengthSpec)| match spec {
+                        crate::style::relative::LengthSpec::Translate(axes) => {
+                            if axes.iter().any(|a| a.reads_viewport()) {
+                                debug_assert!(
+                                    !in_style || self.arena.relative.translates.contains(slot)
+                                );
+                                spec.reads_viewport_change(&old_tr, &new_tr)
+                            } else {
+                                false
+                            }
+                        }
+                        crate::style::relative::LengthSpec::Scaled(
+                            crate::style::relative::Unit::TextStyle(_) | crate::style::relative::Unit::TextStyleAtMost(_), _
+                        ) => material_changed,
+                        _ => spec.reads_viewport_change(self.arena.env(), &env),
+                    };
                     self.arena
                         .style(slot)
                         .relative
                         .iter_specs()
-                        .any(|(_, spec)| match spec {
-                            crate::style::relative::LengthSpec::Translate(_) => {
-                                debug_assert!(self.arena.relative.translates.contains(slot));
-                                spec.reads_viewport_change(&old_tr, &new_tr)
-                            }
-                            _ => spec.reads_viewport_change(self.arena.env(), &env),
-                        })
+                        .any(|pair| reads(true, pair))
+                        || self
+                            .arena
+                            .looks(slot)
+                            .iter()
+                            .any(|(_, p)| p.relative.iter_specs().any(|pair| reads(false, pair)))
                 })
                 .collect()
         };
@@ -358,6 +509,7 @@ impl Kernel {
                 .filter(|&s| {
                     self.arena.is_native_text_control(s)
                         || self.arena.is_native_button(s)
+                        || self.arena.is_native_sized_control(s)
                         || self.arena.hosted_readout(s)
                 })
                 .map(|s| {
@@ -371,23 +523,36 @@ impl Kernel {
         } else {
             Vec::new()
         };
-        self.arena.set_env(env);
-        self.arena.set_translate_viewport(next_tr_basis);
-        if let Some(r) = &mut self.region {
-            r.invalidate();
+        if only_keyboard_inset {
+            self.arena.set_keyboard_inset_env(env);
+        } else {
+            self.arena.set_env(env);
         }
-        let users: Vec<u32> = self
-            .arena
-            .iter_live()
-            // A covered box too: its top cover can hold an inset (cover.rs).
-            .filter(|s| {
-                box_rules_changed
-                    || uses_env(self.arena.style(*s))
-                    || padding_changed && block::reservation::pads_by_default(self.arena.style(*s))
-                    || self.arena.cover(*s).is_some()
-                    || self.arena.neutral_alert(*s)
-            })
-            .collect();
+        self.arena.set_translate_viewport(next_tr_basis);
+        let users: Vec<u32> = if only_keyboard_inset {
+            self.arena
+                .iter_live()
+                .filter(|&s| slot_reads_keyboard_inset(&self.arena, s))
+                .collect()
+        } else {
+            self.arena
+                .iter_live()
+                // A covered box too: its top cover can hold an inset (cover.rs).
+                .filter(|s| {
+                    box_rules_changed
+                        || uses_env(self.arena.style(*s))
+                        || padding_changed
+                            && block::reservation::pads_by_default(self.arena.style(*s))
+                        || self.arena.cover(*s).is_some()
+                        || self.arena.neutral_alert(*s)
+                })
+                .collect()
+        };
+        if !only_keyboard_inset || !users.is_empty() {
+            if let Some(r) = &mut self.region {
+                r.invalidate();
+            }
+        }
         let mut touched = Vec::new();
         let mut receipt = CommitReceipt::default();
         for slot in &users {
@@ -459,10 +624,10 @@ impl Kernel {
                 controls_dirty = true;
             }
         }
-        for &slot in &viewport_users {
+        for &slot in &relative_users {
             self.arena.relative.invalidate(slot);
         }
-        let resolved = (control_changed || !viewport_users.is_empty())
+        let resolved = (control_changed || !relative_users.is_empty())
             && txn::relative::resolve_queued(&mut self.arena, layout, &mut touched);
         self.restyled.extend(touched);
         #[cfg(debug_assertions)]
@@ -518,7 +683,26 @@ impl Kernel {
         #[cfg(debug_assertions)]
         self.assert_viewport_translates_synced(new_env);
     }
+}
 
+/// Whether `slot` reads `env(keyboard-inset-*)` directly or through an inherited custom property.
+fn slot_reads_keyboard_inset(arena: &NodeArena, slot: u32) -> bool {
+    if crate::style::env::reads_keyboard_inset(arena.style(slot)) {
+        return true;
+    }
+    if arena.readers.properties.contains(slot) {
+        if let Some(props) = &arena.env_of(slot).properties {
+            return props
+                .0
+                .iter()
+                .filter_map(|(_, v, _)| v.as_ref())
+                .any(crate::style::calc::Node::reads_keyboard_inset);
+        }
+    }
+    false
+}
+
+impl Kernel {
     #[cfg(debug_assertions)]
     fn assert_viewport_translates_synced(&self, env: &Env) {
         for slot in self.arena.relative.translates.iter() {
@@ -530,6 +714,9 @@ impl Kernel {
             );
             for (id, spec) in s.relative.iter_specs() {
                 if let Some(expected) = spec.vec2(env) {
+                    if !expected.x.is_finite() || !expected.y.is_finite() {
+                        continue;
+                    }
                     let actual = match id {
                         StyleId::Translate => s.translate,
                         StyleId::PressTranslate => s.press_translate,

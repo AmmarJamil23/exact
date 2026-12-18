@@ -1,22 +1,14 @@
-//! Android presentation: vello renders the frame into the window's Vulkan
-//! swapchain instead of a texture read back to the CPU. The host's render
-//! thread names the window (`set_window`) before the painter is created; the
-//! device is then requested compatible with that surface.
+//! Android presents into the window's Vulkan swapchain. The host calls
+//! `set_window` before creating the painter so the device supports the surface.
 //!
-//! Rendering is pipelined, as Android's own UI thread / RenderThread split
-//! and Flutter's UI / raster threads are: the host thread walks the tree into
-//! a vello scene, hands it to a present thread, and walks the next frame
-//! while the present thread encodes (vello's CPU resolve), submits and
-//! presents this one. The handoff is one deep: a frame waits for the
-//! previous one's render before it is handed over, so at most one frame is
-//! in flight and image (un)registration stays ordered against renders. The
-//! scene comes back for reuse.
+//! The host builds the next scene while the present thread renders this one.
+//! It waits for the previous scene to return before handing over the next.
+//! This keeps at most one frame in flight and lets the present thread retire
+//! image overrides after the last render that can use them.
 //!
-//! A swapchain image that takes storage writes in `Rgba8Unorm` is vello's
-//! target directly; otherwise vello's own texture is blitted into it on the
-//! host thread (no pipelining). The presenter still gets a frame, a 1×1
-//! placeholder: nothing reads these pixels back (no VNC, no screenshot, no
-//! CPU damage reuse).
+//! Vello writes directly to swapchain images that support `Rgba8Unorm`
+//! storage writes. Otherwise the present thread blits an intermediate texture.
+//! The presenter gets a 1×1 placeholder because it never reads these pixels.
 //!
 //! @ref LLP 1076 §3.4 (reuse Exact's Rust painter; present without a
 //! per-frame CPU readback)
@@ -298,8 +290,7 @@ impl Gpu {
     /// Present the scene painted this frame: handed to the present thread
     /// (after the previous frame's render), or rendered and blitted here.
     pub(super) fn present_frame(&mut self) -> Result<Pixmap, String> {
-        let width = ((self.width * self.scale).round() as u32).max(1);
-        let height = ((self.height * self.scale).round() as u32).max(1);
+        let (width, height) = self.frame_size();
         let placeholder = || Pixmap::new(1, 1).ok_or_else(|| "placeholder".to_string());
         let p = self.present.as_mut().expect("presents");
         if let Some(worker) = p.worker.as_mut() {
@@ -342,7 +333,7 @@ impl Gpu {
 
     fn render_blit(&mut self, scene: &vello::Scene, size: (u32, u32)) -> Result<(), String> {
         let (device, queue) = (self.device.clone(), self.queue.clone());
-        let view = self.target(size.0, size.1).view.clone();
+        let view = self.target(size.0, size.1);
         self.renderer
             .lock()
             .unwrap()

@@ -83,6 +83,11 @@ final class AgentCanvasCaptureMacTests: XCTestCase {
         defer { Capture.windowImageOverride = nil }
         let path = FileManager.default.temporaryDirectory.appendingPathComponent("glass-canvas-fallback-\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: path) }
+        let full = session.agentInstance.screenshot(["path": path.path, "window": true])
+        let error = try XCTUnwrap(full["error"] as? String)
+        XCTAssertTrue(error.contains("window \(window.windowNumber)"))
+        XCTAssertTrue(error.contains("omit 'window'"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
         let reply = session.agentInstance.screenshot(["path": path.path])
         XCTAssertNil(reply["error"], "\(reply)")
         XCTAssertTrue((reply["note"] as? String)?.contains("glass was not composited") == true, "\(reply)")

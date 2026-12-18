@@ -5,12 +5,11 @@ use std::io::Cursor;
 const MOST_PIXELS: u64 = 64_000_000;
 pub(super) const MOST_FILE: usize = 64 * 1024 * 1024;
 
-/// A sanitized PNG and, when its colours permit it, a Windows bitmap.
+/// A sanitized PNG and, when its colours permit it, the pixels for a Windows bitmap.
 #[derive(Debug)]
 pub struct Image {
     pub(super) png: Vec<u8>,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub(super) dib: Option<Vec<u8>>,
+    pub(super) bitmap_rgba: Option<Vec<u8>>,
     width: u32,
     height: u32,
 }
@@ -144,15 +143,10 @@ impl Image {
             output.source_chromaticities = None;
             output.srgb = Some(source.srgb.unwrap_or(png::SrgbRenderingIntent::Perceptual));
         }
-        let dib = if offer_bitmap
+        let offer_bitmap = offer_bitmap
             && output.icc_profile.is_none()
             && (output.srgb.is_some()
-                || (output.source_gamma.is_none() && output.source_chromaticities.is_none()))
-        {
-            Some(dib_v5(width, height, &rgba)?)
-        } else {
-            None
-        };
+                || (output.source_gamma.is_none() && output.source_chromaticities.is_none()));
         // A grayscale ICC profile must still describe grayscale samples.
         let gray;
         let pixels = if output.color_type == png::ColorType::GrayscaleAlpha {
@@ -169,7 +163,7 @@ impl Image {
         let png = encode(output, pixels)?;
         Ok(Self {
             png,
-            dib,
+            bitmap_rgba: offer_bitmap.then_some(rgba),
             width,
             height,
         })
@@ -223,6 +217,9 @@ pub(super) fn bitmap_png(width: u32, height: u32, mut pixels: Vec<u8>) -> Result
     encode(info, &pixels)
 }
 
+#[cfg(any(windows, test))]
+pub(super) const DIB_HEADER: usize = 124;
+
 /// Packed BITMAPV5HEADER, then bottom-up BGRA rows with premultiplied alpha,
 /// PNG retains straight alpha. Chromium's ClipboardWin::WriteBitmap calls
 /// skia_utils_win.cc's CreateDIBV5ImageDataFromN32SkBitmap: premultiplied
@@ -239,14 +236,15 @@ pub(super) fn bitmap_png(width: u32, height: u32, mut pixels: Vec<u8>) -> Result
 /// https://chromium.googlesource.com/chromium/src/+/main/skia/ext/skia_utils_win.cc
 /// https://github.com/mozilla/gecko-dev/blob/2afd829d0f1aba056c4322c1d3d579ede7d0b287/widget/windows/nsImageClipboard.cpp
 /// https://github.com/mozilla/gecko-dev/blob/master/image/encoders/bmp/nsBMPEncoder.cpp
-fn dib_v5(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+#[cfg(any(windows, test))]
+pub(super) fn dib_v5(width: u32, height: u32, rgba: &[u8], out: &mut [u8]) -> Result<(), String> {
     let size = pixel_bytes(width, height)?;
-    if rgba.len() != size {
-        return Err("invalid RGBA buffer length".into());
+    if rgba.len() != size || out.len() != DIB_HEADER + size {
+        return Err("invalid bitmap buffer length".into());
     }
-    let mut out = vec![0; 124 + size];
+    out[..DIB_HEADER].fill(0);
     for (at, value) in [
-        (0, 124u32),
+        (0, DIB_HEADER as u32),
         (4, width),
         (8, height),
         (16, 3), // BI_BITFIELDS: the four masks below describe the channels.
@@ -266,14 +264,14 @@ fn dib_v5(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
     for (source, dest) in rgba
         .chunks_exact(stride)
         .rev()
-        .zip(out[124..].chunks_exact_mut(stride))
+        .zip(out[DIB_HEADER..].chunks_exact_mut(stride))
     {
         for (s, d) in std::iter::zip(source.as_chunks::<4>().0, dest.as_chunks_mut::<4>().0) {
             let premul = |v: u8| ((u16::from(v) * u16::from(s[3]) + 127) / 255) as u8;
             d.copy_from_slice(&[premul(s[2]), premul(s[1]), premul(s[0]), s[3]]);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

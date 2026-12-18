@@ -36,7 +36,7 @@ enum FocusSearch {
         // controller owns and the navigation's holders of lifted nodes: the
         // first check of a class against a protocol searches every
         // conformance the process has loaded.
-        if view is NodeView || view is PlainView || view is ScrollView || view is ScrollContent
+        if view is NodeView || view is PlainView || view is SvgKeyView || view is ScrollView || view is ScrollContent
             || view is UIImageView || view is UIVisualEffectView || view.next is UINavigationController
             || view.next is UIViewController && view.next is BootHolding
             || view is NativeButtonIOS // a native button's node keeps the focus (LLP 1069.011 D4)
@@ -89,6 +89,10 @@ package final class Viewport: ScrollView {
         super.init(frame: frame)
     }
     package required init?(coder: NSCoder) { nil }
+    package override func didMoveToWindow() {
+        super.didMoveToWindow()
+        ExactApp.shared.replacements.observe(window)
+    }
     // tvOS focuses exact2's own nodes (RemoteTVOS), so its search sees every view.
     #if !os(tvOS)
     package override func focusItems(in rect: CGRect) -> [any UIFocusItem] { FocusSearch.items(self, in: rect) }
@@ -110,7 +114,12 @@ extension NodeView {
 /// Bound focus search to a native route or modal presentation, as the
 /// document viewport does (LLP 1123 D2).
 package final class PresentationMount: UIView {
+    package var willLeaveWindow: (() -> Void)?
     package var didLeaveWindow: (() -> Void)?
+    package override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil, window != nil { willLeaveWindow?() }
+    }
     package override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { didLeaveWindow?() }

@@ -4,21 +4,9 @@
 use super::Host;
 use crate::host::OwnerReports;
 use exact_kernel::MonospaceMeasurer;
-use exact_runner::{DataError, DataSource};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(
-        &mut self,
-        name: &str,
-        _: &[exact_runner::Value],
-    ) -> Result<exact_runner::Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
 
 /// The x of the child inside `test_id`: its parent's left padding.
-fn padding_left(h: &Host<NoData>, test_id: &str) -> f32 {
+fn padding_left(h: &Host<()>, test_id: &str) -> f32 {
     let kernel = h.runner().kernel();
     let child = kernel
         .node_by_key(kernel.find_by_test_id(&format!("{test_id}-child"))[0])
@@ -40,7 +28,7 @@ fn the_host_sets_the_regions_and_the_readers_lay_out_again() {
     let plan = contract::compile(source).unwrap().encode();
     let (mut h, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         800.,
@@ -49,14 +37,14 @@ fn the_host_sets_the_regions_and_the_readers_lay_out_again() {
     // `set_regions` keeps the wire slot on `Env` for agent facts and validates length 20.
     let mut flat = [0f32; 20];
     flat[4 + 3] = 20.;
-    let regions = Host::<NoData>::regions_from(&flat);
+    let regions = Host::<()>::regions_from(&flat);
     assert_eq!(regions.map(|r| r[1][3]), Some(20.));
     let _ = h.set_regions(regions);
     assert_eq!(h.runner().kernel().env().regions, regions);
     let _ = h.set_regions(None);
     assert_eq!(h.runner().kernel().env().regions, None);
     assert_eq!(
-        Host::<NoData>::regions_from(&flat[..19]),
+        Host::<()>::regions_from(&flat[..19]),
         None,
         "only twenty is a report"
     );
@@ -137,12 +125,12 @@ fn the_view_told_at_once_is_laid_out_as_told_one_by_one() {
     let plan = contract::compile(source).unwrap().encode();
     let boot = || {
         let measurer = Box::new(MonospaceMeasurer::default());
-        Host::boot(&plan, NoData, measurer, 400., 700.).unwrap().0
+        Host::boot(&plan, (), measurer, 400., 700.).unwrap().0
     };
     let mut flat = [0f32; 20];
     flat[4 + 3] = 20.;
-    let regions = Host::<NoData>::regions_from(&flat);
-    let frames = |h: &Host<NoData>| {
+    let regions = Host::<()>::regions_from(&flat);
+    let frames = |h: &Host<()>| {
         let kernel = h.runner().kernel();
         ["margins", "margins-child", "rest"].map(|t| {
             let f = kernel
@@ -251,13 +239,13 @@ component App
     let plan = contract::compile(source).unwrap().encode();
     let (mut h, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         800.,
     )
     .unwrap();
-    let width = |h: &Host<NoData>| {
+    let width = |h: &Host<()>| {
         let k = h.runner().kernel();
         k.node_by_key(k.find_by_test_id("numeric")[0])
             .unwrap()
@@ -317,8 +305,8 @@ fn the_keyboard_rides_the_view() {
     let source = "shape V\n  height: number\n  keyboardHeight: number\ncomponent App\n  resource v = exactViewport() as shape V\n  view\n    column width=\"100%\" height=100\n";
     let plan = contract::compile(source).unwrap().encode();
     let measurer = Box::new(MonospaceMeasurer::default());
-    let (mut h, _) = Host::boot(&plan, NoData, measurer, 402., 874.).unwrap();
-    let read = |h: &Host<NoData>| {
+    let (mut h, _) = Host::boot(&plan, (), measurer, 402., 874.).unwrap();
+    let read = |h: &Host<()>| {
         let state: serde_json::Value =
             serde_json::from_str(&exact_runner::agent::state(h.runner())).unwrap();
         state["resources"]["v"].clone()
@@ -370,7 +358,7 @@ fn resize_at_refuses_invalid_size_before_settling_timers() {
     let plan = contract::compile(source).unwrap().encode();
     let (mut h, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         800.,
@@ -384,6 +372,7 @@ fn resize_at_refuses_invalid_size_before_settling_timers() {
                 .is_some_and(|e| e.contains("viewport:")),
             "{refused}"
         );
+        assert_eq!(refused["refused"], true, "{refused}");
         assert_eq!(
             h.runner().slot("switched"),
             Some(&exact_plan::Value::Bool(false)),
@@ -427,7 +416,7 @@ component App
     let boot = || {
         Host::boot(
             &plan,
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             400.,
             800.,
@@ -496,6 +485,7 @@ component App
         None,
         None,
         None,
+        None,
         &[],
         &[],
         Default::default(),
@@ -551,7 +541,7 @@ component App
     let plan = contract::compile(both_error).unwrap().encode();
     let (mut h, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         800.,
@@ -572,8 +562,8 @@ fn the_aspect_fit_guide_rides_the_view() {
     let source = "shape V\n  width: number\ncomponent App\n  resource v = exactViewport() as shape V\n  view\n    column viewport-fit=\"cover\" -exact-safe-area-aspect-fit=\"16 / 9\" width=\"100%\" height=\"100%\" testId=\"root\"\n      column width=\"50%\" height=10 testId=\"half\"\n";
     let plan = contract::compile(source).unwrap().encode();
     let measurer = Box::new(MonospaceMeasurer::default());
-    let (mut h, _) = Host::boot(&plan, NoData, measurer, 402., 874.).unwrap();
-    let frame = |h: &Host<NoData>, id: &str| {
+    let (mut h, _) = Host::boot(&plan, (), measurer, 402., 874.).unwrap();
+    let frame = |h: &Host<()>, id: &str| {
         let kernel = h.runner().kernel();
         let f = kernel
             .node_by_key(kernel.find_by_test_id(id)[0])
@@ -581,12 +571,12 @@ fn the_aspect_fit_guide_rides_the_view() {
             .frame;
         [f.x, f.y, f.width, f.height]
     };
-    let width = |h: &Host<NoData>| {
+    let width = |h: &Host<()>| {
         let state: serde_json::Value =
             serde_json::from_str(&exact_runner::agent::state(h.runner())).unwrap();
         state["resources"]["v"]["width"].clone()
     };
-    let fit = |h: &mut Host<NoData>, fit: Option<[f32; 4]>| {
+    let fit = |h: &mut Host<()>, fit: Option<[f32; 4]>| {
         h.set_view_at(
             None,
             None,
@@ -595,6 +585,7 @@ fn the_aspect_fit_guide_rides_the_view() {
             None,
             None,
             Some(fit),
+            None,
             &[],
             &[],
             Default::default(),
@@ -628,13 +619,13 @@ fn an_owner_band_change_resends_only_the_restyled_readers_style() {
     let plan = contract::compile(source).unwrap().encode();
     let (mut h, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         800.,
     )
     .unwrap();
-    let id = |h: &Host<NoData>, name: &str| {
+    let id = |h: &Host<()>, name: &str| {
         let k = h.runner().kernel();
         k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
     };

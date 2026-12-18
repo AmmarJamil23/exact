@@ -408,8 +408,20 @@ fn inspect_routes_api_levels_validates_dimensions_and_matches_jpeg_planning() {
     #[cfg(target_os = "android")]
     assert_eq!(heif_plan.cost, jpeg_plan.cost);
 
-    // Non-Android hosts leave HEIC/AVIF inspection unchanged (`Refusal::DecodeFailed`).
-    #[cfg(not(target_os = "android"))]
+    #[cfg(windows)]
+    for (data, size) in [(&heic, (64, 256)), (&avif, (256, 64))] {
+        let mut input = CountingReader {
+            inner: Cursor::new(data),
+            read_bytes: 0,
+        };
+        let header = png_decode::inspect(&mut input, data.len() as u64).unwrap();
+        assert!(input.read_bytes < data.len() as u64);
+        let plan = DecodePlan::new(header, (32, 32)).unwrap();
+        assert_eq!(plan.natural(), size);
+        assert!(plan.cost.scratch_bytes >= u64::from(size.0) * u64::from(size.1) * 4);
+    }
+
+    #[cfg(not(any(target_os = "android", windows)))]
     for data in [&heic, &avif] {
         let mut cur = Cursor::new(data.as_slice());
         assert_eq!(

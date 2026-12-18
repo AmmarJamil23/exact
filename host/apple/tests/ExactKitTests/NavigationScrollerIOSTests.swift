@@ -320,6 +320,30 @@ final class NavigationScrollerIOSTests: XCTestCase {
             XCTAssertTrue(barItemLimits(hidden.coverage).isEmpty)
             XCTAssertFalse(hidden.elements.contains { $0["id"] as? UInt32 == reshape.id })
         }
+        do {
+            // A fading bar platter whose ancestor spring overshoots negative or rings below UIKit's 0.01 hit-test
+            // cutoff after UIKit stops exposing the departing control owes no `bar-items` coverage limit; note that
+            // `CALayer.opacity` is 32-bit `Float`, so assigning `0.01` rounds to `0.0099999998 < 0.01` (where UIKit's
+            // own `hitTest(_:with:)` returns nil), while `Float(0.01).nextUp` (`0.0100000007 >= 0.01`) is hit-tested
+            // and still owes coverage.
+            let wasAlpha = parent.alpha
+            let stand = UIAccessibilityElement(accessibilityContainer: parent)
+            stand.accessibilityLabel = "Other"
+            stand.accessibilityTraits = .button
+            stand.accessibilityFrameInContainerSpace = control.frame
+            parent.accessibilityElements = parent.subviews.map { $0 === control ? stand : $0 }
+            defer { parent.accessibilityElements = declared; parent.alpha = wasAlpha }
+            for alpha in [CGFloat(-0.009), CGFloat(0.0005), UIView.hitTestAlphaFloor] {
+                parent.alpha = alpha
+                let faded = try readAX(agent)
+                XCTAssertTrue(barItemLimits(faded.coverage).isEmpty, "alpha \(alpha) (stored \(parent.alpha)) is below UIKit's 0.01 hit-test cutoff")
+                XCTAssertFalse(faded.elements.contains { $0["id"] as? UInt32 == reshape.id }, "alpha \(alpha)")
+            }
+            parent.alpha = CGFloat(Float(UIView.hitTestAlphaFloor).nextUp)
+            let boundary = try readAX(agent)
+            XCTAssertEqual(barItemLimits(boundary.coverage).count, 1, "smallest CALayer opacity >= 0.01 still owes bar-items coverage")
+            XCTAssertFalse(boundary.elements.contains { $0["id"] as? UInt32 == reshape.id })
+        }
         checkBarButton("Reshape", testId: "reshape", id: reshape.id, in: try readAX(agent).elements)
     }
 

@@ -43,6 +43,7 @@ fn observe(plan: &Plan, code: &[u8], frames: &[Frame]) -> (Result<Outcome, Trap>
         traversal: None,
         lists: None,
         format: None,
+        fold_accents: None,
         geometry: None,
         slots: &[],
         derives: &[],
@@ -58,6 +59,7 @@ fn observe(plan: &Plan, code: &[u8], frames: &[Frame]) -> (Result<Outcome, Trap>
         failed_mutations: &[],
         store_dependent_derives: &[],
         store_dependent_resources: (&[]).into(),
+        child_derives: None,
     };
     vm::eval_accounted(code, &env, &[])
 }
@@ -670,6 +672,7 @@ fn failure_read(resource: bool, over: bool, pending: bool) -> Observation {
         traversal: None,
         lists: None,
         format: None,
+        fold_accents: None,
         geometry: None,
         slots: &[],
         derives: &[],
@@ -685,6 +688,7 @@ fn failure_read(resource: bool, over: bool, pending: bool) -> Observation {
         failed_mutations: &failed_mutations,
         store_dependent_derives: &[],
         store_dependent_resources: (&[false][..]).into(),
+        child_derives: None,
     };
     let mut caller = Asm::new();
     caller.load_derive(row);
@@ -764,6 +768,7 @@ fn owned_resource_after_cut(current: bool) -> Observation {
         traversal: None,
         lists: None,
         format: None,
+        fold_accents: None,
         geometry: None,
         slots: &[],
         derives: &[],
@@ -779,6 +784,7 @@ fn owned_resource_after_cut(current: bool) -> Observation {
         failed_mutations: &[],
         store_dependent_derives: &[],
         store_dependent_resources: (&[false][..]).into(),
+        child_derives: None,
     };
     let mut caller = Asm::new();
     caller.load_derive(row);
@@ -829,6 +835,7 @@ fn owned_resource_wrong_arm(read: OwnedRead) -> Observation {
         traversal: None,
         lists: None,
         format: None,
+        fold_accents: None,
         geometry: None,
         slots: &[],
         derives: &[],
@@ -844,6 +851,7 @@ fn owned_resource_wrong_arm(read: OwnedRead) -> Observation {
         failed_mutations: &[],
         store_dependent_derives: &[],
         store_dependent_resources: (&[false][..]).into(),
+        child_derives: None,
     };
     let mut caller = Asm::new();
     caller.load_derive(row);

@@ -114,7 +114,73 @@ impl ScrollDrag {
     }
 }
 
+/// An image's natural size as its `load` hands it, the `ImageLoadEvent`
+/// (LLP 1011 §2), from a host that reports none to the kernel: the
+/// browser's `naturalWidth` and `naturalHeight`, or the terminal's decoded
+/// picture, in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NaturalSize {
+    /// `naturalWidth`.
+    pub width: f64,
+    /// `naturalHeight`.
+    pub height: f64,
+}
+
+impl NaturalSize {
+    /// Whether both axes are finite and not negative, as HTML's are (0 is an
+    /// image with no natural size).
+    pub(super) fn valid(&self) -> bool {
+        [self.width, self.height]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+    }
+
+    /// The `ImageLoadEvent` record, its fields in the compiler's order.
+    pub(super) fn value(&self) -> Value {
+        Value::record(vec![Value::Number(self.width), Value::Number(self.height)])
+    }
+}
+
+impl<D: super::DataSource> super::Runner<D> {
+    /// An `image`'s `ImageLoadEvent` (LLP 1011 §2): the natural size the
+    /// load carries, else the one its host reported to layout (the kernel's
+    /// intrinsic pair), else 0 by 0, as HTML's `naturalWidth` is for an image
+    /// with none. `None` for an iframe's or a module's `load`, which carries
+    /// no size: `dispatch_inner` refuses one that does.
+    pub(super) fn image_load_record(
+        &self,
+        view: exact_kernel::ViewId,
+        carried: Option<NaturalSize>,
+    ) -> Option<Value> {
+        let node = self.kernel.node(view)?;
+        let image = node.node_type == exact_kernel::NodeType::Image;
+        debug_assert!(
+            image || carried.is_none(),
+            "a natural size on a load that is no image's"
+        );
+        image.then(|| {
+            let reported = node
+                .intrinsic()
+                .map_or((0.0, 0.0), |(w, h)| (w.into(), h.into()));
+            let (width, height) = carried.map_or(reported, |s| (s.width, s.height));
+            NaturalSize { width, height }.value()
+        })
+    }
+}
+
 impl Event {
+    /// ABI kind 8's payload: none for an iframe's, a module's, or an image
+    /// whose host reported its natural size to the kernel; `width,height`
+    /// where the host lays the image out itself (the web).
+    fn load_payload(payload: &str) -> Option<Self> {
+        if payload.is_empty() {
+            return Some(Self::Load(None));
+        }
+        let [width, height] = super::event::tuple(payload)?;
+        let size = NaturalSize { width, height };
+        size.valid().then_some(Self::Load(Some(size)))
+    }
+
     /// Decode the scroll event: `left,top,scrollWidth,scrollHeight,
     /// clientWidth,clientHeight`, finite CSS pixels, the extents not negative,
     /// then a zoomable container's zoom, above 0; a scroller that does not
@@ -146,8 +212,8 @@ impl Event {
             }))
     }
 
-    /// Decode ABI kind 6 (`key`), 43 (`keyup`) or 44 (`keycapture`),
-    /// 10 (contextmenu, its point when it has one), 13
+    /// Decode ABI kind 6 (`key`), 43 (`keyup`) or 44 (`keycapture`), 8
+    /// (`load`), 10 (contextmenu, its point when it has one), 13
     /// (scroll), 19 (media), 20 (pan), 21 (select), 28 (panrelease, LLP
     /// 1057 §10.6), 29 to 31 (the pointer's down, up and move), 32 to 34
     /// (the clipboard's copy, cut and paste), 35 (`selectionchange`), 36
@@ -160,8 +226,10 @@ impl Event {
     /// 51 (scrollend, none), 52 (field selectionchange), 53/54
     /// (beforeinput/input metadata), 60 (historyswipe), 61 (swipeleft,
     /// none), 62 and 63 (a scroll drag's start, none, and its release,
-    /// `ScrollDrag`), or 66 (swipe, none; 64 is the Apple host's look
-    /// states, which reach no runner event) from its UTF-8 payload.
+    /// `ScrollDrag`), 66 (swipe, none; 64 is the Apple host's look
+    /// states, which reach no runner event), 73 (keyboardgeometrychange), or
+    /// 74 and 75 (`compositionstart` and `compositionend`, the field's full
+    /// text) from its UTF-8 payload.
     pub fn of_host_kind(kind: u32, payload: &str) -> Result<Event, &'static str> {
         match kind {
             // A key's down (6), up (43) or capture (44, #140): the chord, then its code,
@@ -176,6 +244,7 @@ impl Event {
             43 => super::KeyboardEvent::parse(payload)
                 .map(|k| Event::Keyup(super::KeyboardEvent { repeat: false, ..k }))
                 .ok_or("invalid key event"),
+            8 => Event::load_payload(payload).ok_or("invalid image natural size"),
             13 => Event::scroll_payload(payload).ok_or("invalid scroll coordinates"),
             19 => Event::media_payload(payload).ok_or("invalid media event"),
             // @ref LLP 1043.000 §3 D8 — 18 is reorder, 19 is media.
@@ -247,6 +316,9 @@ impl Event {
                 .filter(|h| h.is_finite() && *h >= 0.0)
                 .map(Event::KeyboardGeometryChange)
                 .ok_or("invalid keyboard geometry event"),
+            // @ref LLP 1005 — plain text field composition session start (74) and end (75).
+            74 => Ok(Event::Compositionstart(payload.into())),
+            75 => Ok(Event::Compositionend(payload.into())),
             57 => Event::paste_files_payload(payload).ok_or("invalid clipboard event"),
             // @ref LLP 1020.002 D2, D5 — an iframe's guest: its event, then the record.
             58 => super::event::frame_navigation::FrameNavigation::parse(payload)
@@ -288,7 +360,8 @@ impl Event {
                 Event::field_payload(kind, payload).ok_or("invalid field selection")
             }
             // DOM's bubbling focusin (46) and focusout (47, #283; 45 is `intersect`):
-            // the target's id and the relatedTarget's, if any.
+            // the target's id, the relatedTarget's, if any, and whether it is
+            // inside the listening node.
             46 | 47 => Event::focus_payload(kind == 46, payload).ok_or("invalid focus event"),
             53 | 54 => Event::edit_payload(kind, payload).ok_or("invalid input event"),
             50 => {
@@ -725,10 +798,11 @@ mod tests {
             );
         }
         assert_eq!(
-            Event::of_host_kind(47, "1:a1b"),
+            Event::of_host_kind(47, "1:a2b"),
             Ok(Event::Focusout {
                 target: "a".into(),
-                related_target: Some("b".into())
+                related_target: Some("b".into()),
+                within: true,
             })
         );
         assert_eq!(
@@ -785,6 +859,18 @@ mod tests {
                 "{bad}"
             );
         }
+        assert_eq!(
+            Event::of_host_kind(74, "seed\nline"),
+            Ok(Event::Compositionstart("seed\nline".into()))
+        );
+        assert_eq!(
+            Event::of_host_kind(75, "日"),
+            Ok(Event::Compositionend("日".into()))
+        );
+        assert_eq!(
+            Event::of_host_kind(75, ""),
+            Ok(Event::Compositionend(String::new()))
+        );
         assert_eq!(
             Event::of_host_kind(99, "").err(),
             Some("unknown event kind")

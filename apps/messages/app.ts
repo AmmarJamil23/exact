@@ -25,14 +25,18 @@ async function load(storage: Storage) {
     // failure leaves the module unloaded, so no command saves the baked conversations over the file.
     if ((e as { code?: string }).code !== 'ENOENT') { notice = `Could not read your conversations: ${errorText(e)}`; throw e; }
   }
-  notice = '';
+  if (loaded) return;
   try {
     const data = bytes && JSON.parse(new TextDecoder().decode(bytes));
-    if (!loaded && data?.version === 1 && Array.isArray(data.threads) && data.threads.every((t: Thread) => typeof t.id === 'string' && Array.isArray(t.messages))) {
+    if (data?.version === 1 && Array.isArray(data.threads) && data.threads.every((t: Thread) => typeof t.id === 'string' && Array.isArray(t.messages))) {
       threads = data.threads; serial = Number(data.serial) || 0;
       for (const t of threads) for (const m of t.messages) m.fresh = false;
     }
-  } catch { /* A damaged file keeps the baked conversations. */ }
+  } catch (e) {
+    notice = `Could not read your conversations: ${errorText(e)}`;
+    throw e;
+  }
+  notice = '';
   loaded = true;
 }
 async function api(route: string, method = 'GET', body?: unknown) {

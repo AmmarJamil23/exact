@@ -250,6 +250,47 @@ impl<D: DataSource> Presenter<D> {
         );
         Ok(true)
     }
+
+    /// An out-of-flow border box with fixed limits can be sampled without
+    /// layout. Flow sizing, relative limits and a height below the padding
+    /// and border need the actual frame from a full move.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn sample_height_drag(&self, held: &mut Hold, travel: f64, at_ms: f64) -> bool {
+        use exact_kernel::{Dimension, PositionType};
+
+        let HeldKind::Height { target, .. } = held.kind else {
+            unreachable!()
+        };
+        let kernel = self.host.kernel();
+        let Some(node) = kernel.node_by_key(target) else {
+            return false;
+        };
+        if !matches!(
+            node.layout_position(),
+            PositionType::Absolute | PositionType::Fixed
+        ) {
+            return false;
+        }
+        let mut px = (held.motion().value.x + travel).clamp(0., f32::MAX as f64) as f32;
+        match node.style.max_height {
+            Dimension::Auto => {}
+            Dimension::Points(max) => px = px.min(max),
+            _ => return false,
+        }
+        match node.style.min_height {
+            Dimension::Auto => {}
+            Dimension::Points(min) => px = px.max(min),
+            _ => return false,
+        }
+        let (_, pt, _, pb) = kernel.layout_padding(target).unwrap_or_default();
+        let (_, bt, _, bb) = kernel.resolved_border(target).unwrap_or_default();
+        if px < pt + pb + bt + bb {
+            return false;
+        }
+        held.sample(at_ms, Value::scalar(travel), Value::scalar(px.into()));
+        true
+    }
+
     pub(super) fn finish_height_drag(&mut self, held: &Hold, now_ms: f64) -> Result<bool, String> {
         let HeldKind::Height {
             handle,
@@ -268,7 +309,7 @@ impl<D: DataSource> Presenter<D> {
         if let Some(list) = list {
             if list.list_started {
                 if let Some(port) = self.host.kernel().node_by_key(handle).map(|n| n.id) {
-                    if list.list_last && self.reader.lifting_touch {
+                    if list.list_last && self.reader.lifting_slop.is_some() {
                         self.reader.height_scroll_release = Some((handle, measured.y as f32));
                         self.reader.pending_height_end = Some(handle);
                     } else {

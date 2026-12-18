@@ -15,6 +15,55 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_TYPE_DEPTH: u32 = 64;
 
 impl Shapes {
+    /// Best-effort declaration table (`enum`, `shape`, `fn`) for passes that
+    /// fold constant templates without running full type checking.
+    pub fn from_decls(file: &contract_syntax::File) -> Self {
+        let mut shapes = Self::default();
+        for e in &file.enums {
+            shapes
+                .enums
+                .entry(e.name.clone())
+                .or_insert_with(|| crate::EnumTy::named(e));
+        }
+        for s in &file.shapes {
+            if !shapes.map.contains_key(&s.name) {
+                shapes.map.insert(s.name.clone(), Vec::new());
+                shapes.declared.insert(s.name.clone());
+            }
+        }
+        for s in &file.shapes {
+            if let Ok(fields) = s
+                .fields
+                .iter()
+                .map(|f| Ok((f.name.clone(), shapes.resolve_unbounded(&f.ty)?)))
+                .collect::<Result<Vec<_>, TypeError>>()
+            {
+                shapes.map.insert(s.name.clone(), fields);
+            }
+        }
+        shapes.measure_shapes();
+        for f in &file.fns {
+            if shapes.fns.contains_key(&f.name)
+                || shapes.declared.contains(&f.name)
+                || shapes.enums.contains_key(&f.name)
+            {
+                continue;
+            }
+            let Some(params) = f
+                .params
+                .iter()
+                .map(|p| shapes.resolve_unbounded(p.ty.as_ref()?).ok())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            if let Ok(ret) = shapes.resolve_unbounded(&f.ret) {
+                shapes.fns.insert(f.name.clone(), (params, ret));
+            }
+        }
+        shapes
+    }
+
     /// Resolve `t` iteratively so deeply nested wrapper chains never exhaust
     /// native stack space before [`Shapes::bounded`] runs.
     pub(crate) fn resolve_unbounded(&self, mut t: &TypeExpr) -> Result<Ty, TypeError> {
@@ -39,10 +88,7 @@ impl Shapes {
                         "bool" => Ty::Bool,
                         "unit" => Ty::Unit,
                         other if self.map.contains_key(other) => Ty::Record(other.to_string()),
-                        other if self.enums.contains_key(other) => Ty::Enum(crate::EnumTy::named(
-                            other.to_string(),
-                            self.enums[other].clone(),
-                        )),
+                        other if let Some(ty) = self.enums.get(other) => Ty::Enum(ty.clone()),
                         // Bare `action` is an action prop of inferred arity (LLP 1006 §2).
                         // Near-prefix names are ordinary unknown types.
                         "action" => Ty::Action(Vec::new()),

@@ -7,6 +7,7 @@
 #[cfg(target_os = "android")]
 use super::{CanvasHost, Section};
 use crate::presenter::{pointer, PointerKind, Presenter};
+use exact_kernel::{Cursor, NodeType};
 use exact_runner::DataSource;
 
 /// High bits on Android's `tool` carry arrival-time `isPrimary` (bit 8 known, bit 9 primary).
@@ -17,16 +18,19 @@ pub(crate) fn decode_tool(tool: i32) -> (i32, Option<bool>) {
     )
 }
 
-#[cfg(target_os = "android")]
+/// What touched, by Android's tool type: a mouse (3) is a mouse, a stylus
+/// or its eraser (2, 4) a pen, and anything else a finger.
 pub(super) fn pointer_kind(tool: i32) -> PointerKind {
     pointer::tool_device(decode_tool(tool).0).unwrap_or(PointerKind::Touch)
 }
 
 /// Translate one Android touch sample (physical pixels and Android's tool type)
 /// into presenter input: 0 down, 1 up, 2 move, 3 cancel, 4 long press,
-/// 6 stylus hover, 7 stylus proximity exit.
+/// 6 stylus hover, 7 stylus proximity exit. The pointer that hovers the view is
+/// told of it next ([`Hovering::touched`]).
 pub(crate) fn deliver_touch<D: DataSource>(
     p: &mut Presenter<D>,
+    hovering: &mut Hovering,
     scale: f32,
     action: i32,
     point: (f32, f32),
@@ -45,7 +49,8 @@ pub(crate) fn deliver_touch<D: DataSource>(
         debug_assert_eq!(kind, Some(PointerKind::Pen));
         return ((x, y), p.pen_hover((action == 6).then_some((x, y)), now));
     }
-    p.set_pointer_kind(kind.unwrap_or(PointerKind::Touch));
+    let resolved = kind.unwrap_or(PointerKind::Touch);
+    p.set_pointer_kind(resolved);
     p.pointers.down_primary = (action == 0).then_some(primary).flatten();
     let r = if matches!(action, 1 | 2) {
         p.transform_finger((u64::MAX, (x, y)), None, action, now, at)
@@ -66,7 +71,443 @@ pub(crate) fn deliver_touch<D: DataSource>(
         }
     });
     p.pointers.down_primary = None;
-    ((x, y), r)
+    let hovered = hovering.touched(p, scale, action, resolved, now);
+    ((x, y), r.and(hovered))
+}
+
+/// Which Android view owns the resting hover pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HoverTarget {
+    Page,
+    Surface(u32),
+    Bar(i32),
+}
+
+/// The mouse, or the pen above the screen, that the reader's views hear
+/// hover apart from their contacts (Android's hover events), and the pointer
+/// icon they show for it.
+#[derive(Default)]
+pub(super) struct Hovering {
+    /// What rests over the page or a pane and where in its pixels; `None`
+    /// once it left, while a press of its own is down, and once a pen
+    /// touched the screen. Keeping the target prevents an out-of-order
+    /// cross-window hover exit from clearing a newer window's hover.
+    resting: Option<(HoverTarget, PointerKind, (f32, f32))>,
+    /// Display scale of the last hover/follow turn, for resolving pane points.
+    scale: f32,
+    /// The `PointerIcon` type the views were last given; `None`: their own.
+    given: Option<i32>,
+    /// A hover, a contact or a paint came since the views were last asked:
+    /// the pointer, or what is under it, may have moved.
+    stale: bool,
+}
+
+impl Hovering {
+    /// The mouse, or a pen above the screen (`pen`), hovers the page at the
+    /// window's pixels, or left it (`None`): the presenter hovers the page's
+    /// point there ([`Presenter::pointer_hover`]).
+    pub(super) fn hover<D: DataSource>(
+        &mut self,
+        p: &mut Presenter<D>,
+        scale: f32,
+        pen: bool,
+        at: Option<(f32, f32)>,
+        now: f64,
+        at_ns: i64,
+    ) -> Result<(), String> {
+        self.hover_in(HoverTarget::Page, p, scale, pen, at, now, at_ns)
+    }
+
+    /// A mouse or pen hovering the window of surface `serial`, in pixels from
+    /// its top left, or leaving it (`None`).
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn surface_hover<D: DataSource>(
+        &mut self,
+        p: &mut Presenter<D>,
+        scale: f32,
+        serial: u32,
+        pen: bool,
+        at: Option<(f32, f32)>,
+        now: f64,
+        at_ns: i64,
+    ) -> Result<(), String> {
+        self.hover_in(HoverTarget::Surface(serial), p, scale, pen, at, now, at_ns)
+    }
+
+    /// A mouse or pen hovering bar `which`, in pixels from its top left, or
+    /// leaving it (`None`).
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn bar_hover<D: DataSource>(
+        &mut self,
+        p: &mut Presenter<D>,
+        scale: f32,
+        which: i32,
+        pen: bool,
+        at: Option<(f32, f32)>,
+        now: f64,
+        at_ns: i64,
+    ) -> Result<(), String> {
+        self.hover_in(HoverTarget::Bar(which), p, scale, pen, at, now, at_ns)
+    }
+
+    fn hover_in<D: DataSource>(
+        &mut self,
+        target: HoverTarget,
+        p: &mut Presenter<D>,
+        scale: f32,
+        pen: bool,
+        at: Option<(f32, f32)>,
+        now: f64,
+        at_ns: i64,
+    ) -> Result<(), String> {
+        debug_assert!(scale.is_finite() && scale > 0.0);
+        debug_assert!(at.is_none_or(|(x, y)| x.is_finite() && y.is_finite()));
+        self.scale = scale;
+        let kind = if pen {
+            PointerKind::Pen
+        } else {
+            PointerKind::Mouse
+        };
+        #[cfg(any(target_os = "android", test))]
+        if pen {
+            p.pointers
+                .android_pen_sample(if at.is_some() { 6 } else { 7 }, at_ns);
+        }
+        #[cfg(not(any(target_os = "android", test)))]
+        let _ = at_ns;
+        if at.is_none() {
+            // A cross-window exit arriving after the new window's enter must not clear the new target.
+            if self.resting.is_some_and(|(cur, _, _)| cur != target) {
+                return Ok(());
+            }
+            self.resting = None;
+            self.stale = true;
+            return match target {
+                HoverTarget::Page => p.pointer_hover(kind, None, now),
+                #[cfg(any(target_os = "android", test))]
+                HoverTarget::Surface(serial) => p.surface_hover(serial, kind, None, now),
+                #[cfg(any(target_os = "android", test))]
+                HoverTarget::Bar(which) => p.bar_hover(which, kind, None, now),
+                #[cfg(not(any(target_os = "android", test)))]
+                HoverTarget::Surface(_) | HoverTarget::Bar(_) => Ok(()),
+            };
+        }
+        let point = at.unwrap();
+        #[cfg(any(target_os = "android", test))]
+        if let HoverTarget::Surface(serial) = target {
+            if p.surface().map(|s| s.serial) != Some(serial) {
+                return Ok(());
+            }
+        }
+        if let Some((prev, _, _)) = self.resting.filter(|(prev, _, _)| *prev != target) {
+            match prev {
+                HoverTarget::Page => {
+                    let _ = p.hover_at(None, now);
+                }
+                #[cfg(any(target_os = "android", test))]
+                HoverTarget::Surface(serial) => p.clear_surface_hover(serial),
+                #[cfg(any(target_os = "android", test))]
+                HoverTarget::Bar(which) => p.clear_bar_hover(which),
+                #[cfg(not(any(target_os = "android", test)))]
+                HoverTarget::Surface(_) | HoverTarget::Bar(_) => {}
+            }
+        }
+        self.resting = Some((target, kind, point));
+        self.stale = true;
+        match target {
+            HoverTarget::Page => p.pointer_hover(kind, Some(page_point(p, scale, point)), now),
+            #[cfg(any(target_os = "android", test))]
+            HoverTarget::Surface(serial) => {
+                p.surface_hover(serial, kind, Some((point.0 / scale, point.1 / scale)), now)
+            }
+            #[cfg(any(target_os = "android", test))]
+            HoverTarget::Bar(which) => {
+                p.bar_hover(which, kind, Some((point.0 / scale, point.1 / scale)), now)
+            }
+            #[cfg(not(any(target_os = "android", test)))]
+            HoverTarget::Surface(_) | HoverTarget::Bar(_) => Ok(()),
+        }
+    }
+
+    /// A surface event ran (`CanvasHost::surface`): clear resting hover on a
+    /// non-mouse press, dismissal or close, and mark the pointer icon stale.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn surface_changed<D: DataSource>(
+        &mut self,
+        p: &mut Presenter<D>,
+        serial: u32,
+        what: i32,
+        tool: i32,
+    ) {
+        self.stale = true;
+        let Some((HoverTarget::Surface(cur), _, _)) = self.resting else {
+            return;
+        };
+        if cur != serial {
+            return;
+        }
+        let clear = (what == 0 && pointer_kind(tool) != PointerKind::Mouse)
+            || what == crate::presenter::top::event::DISMISSED
+            || what == crate::presenter::top::event::REFUSED
+            || p.surface().map(|s| s.serial) != Some(serial);
+        if clear {
+            self.resting = None;
+        }
+    }
+
+    /// A bar touch ran (`CanvasHost::bar`): clear resting hover on a non-mouse
+    /// press and mark the pointer icon stale.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn bar_changed(&mut self, which: i32, what: i32, tool: i32) {
+        self.stale = true;
+        if what == 0
+            && pointer_kind(tool) != PointerKind::Mouse
+            && self
+                .resting
+                .is_some_and(|(target, _, _)| target == HoverTarget::Bar(which))
+        {
+            self.resting = None;
+        }
+    }
+
+    /// A contact by `kind`, `action` as [`deliver_touch`]'s, which the
+    /// presenter heard. It ends only its own pointer's rest: the mouse's
+    /// press is the presenter's own pointer until Android hovers it again
+    /// after the release, and a pen on the screen hovers no more. A cancel
+    /// of the mouse's press is the shell taking it (a scroll, a hosted
+    /// view), so the mouse hovers nothing until then, as a browser's pointer
+    /// leaves after `pointercancel`. A finger or a pen leaves the mouse
+    /// where it rests, which hovers once both its contact ended and the
+    /// shell said the touch let go ([`Self::touching`]), in either order:
+    /// the reader holds a touch's later events behind its down's hit reply,
+    /// but not its word that the touch let go.
+    fn touched<D: DataSource>(
+        &mut self,
+        p: &mut Presenter<D>,
+        scale: f32,
+        action: i32,
+        kind: PointerKind,
+        now: f64,
+    ) -> Result<(), String> {
+        if self
+            .resting
+            .is_some_and(|(target, resting, _)| target == HoverTarget::Page && resting == kind)
+        {
+            self.resting = None;
+        }
+        self.stale = true;
+        match (kind, action) {
+            (PointerKind::Mouse, 3) => p.pointer_hover(kind, None, now),
+            (PointerKind::Touch | PointerKind::Pen, 1 | 3) => {
+                self.follow(p, scale);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The shell says a touch by `kind` came down on the view (`Some`), or
+    /// that the last one let go (`None`), whoever it gives the touch to (a
+    /// scroll, a field, a hosted view; [`Presenter::set_touching`]). A
+    /// finger or a pen ends the hover of the pointer resting there, as one
+    /// the presenter hears does; the mouse's own press keeps it. Once the
+    /// touch let go, what rests there hovers ([`Self::follow`]). Whether a
+    /// turn is wanted: for the hover that ended, a replacement the touch
+    /// held, or a pointer resting there.
+    pub(super) fn touching<D: DataSource>(
+        &mut self,
+        p: &mut Presenter<D>,
+        scale: f32,
+        down: Option<PointerKind>,
+        now: f64,
+    ) -> bool {
+        let waiting = p.set_touching(down.is_some());
+        let Some(kind) = down else {
+            self.follow(p, scale);
+            return waiting || self.resting.is_some();
+        };
+        let Some((HoverTarget::Page, resting, _)) =
+            self.resting.filter(|_| kind != PointerKind::Mouse)
+        else {
+            return waiting;
+        };
+        self.stale = true;
+        if let Err(e) = p.pointer_hover(resting, None, now) {
+            p.host_mut().log(e);
+        }
+        true
+    }
+
+    /// After a paint, or once a touch let go: the presenter hovers what
+    /// rests over the view or pane under it now ([`Presenter::pointer_rest`]),
+    /// else follows its own pointer, an agent's ([`Presenter::follow_pointer`]).
+    pub(super) fn follow<D: DataSource>(&mut self, p: &mut Presenter<D>, scale: f32) {
+        self.scale = scale;
+        match self.resting {
+            Some((HoverTarget::Page, kind, at)) => p.pointer_rest(kind, page_point(p, scale, at)),
+            #[cfg(any(target_os = "android", test))]
+            Some((HoverTarget::Surface(serial), kind, (x, y))) => {
+                let now = p.host().now();
+                if p.surface().map(|s| s.serial) == Some(serial) {
+                    if let Err(e) = p.surface_hover(serial, kind, Some((x / scale, y / scale)), now)
+                    {
+                        p.host_mut().log(e);
+                    }
+                } else {
+                    self.resting = None;
+                    if let Some(e) = p.hover_at(None, now) {
+                        p.host_mut().log(e);
+                    }
+                }
+            }
+            #[cfg(any(target_os = "android", test))]
+            Some((HoverTarget::Bar(which), kind, (x, y))) => {
+                let now = p.host().now();
+                if let Err(e) = p.bar_hover(which, kind, Some((x / scale, y / scale)), now) {
+                    p.host_mut().log(e);
+                }
+            }
+            #[cfg(not(any(target_os = "android", test)))]
+            Some((HoverTarget::Surface(_) | HoverTarget::Bar(_), _, _)) => {}
+            None => p.follow_pointer(),
+        }
+        self.stale = true;
+    }
+
+    /// The icon for the views to show, once it differs from what they were
+    /// last given: `Some(None)` for the platform's own.
+    pub(super) fn icon<D: DataSource>(&mut self, p: &mut Presenter<D>) -> Option<Option<i32>> {
+        if let Some((HoverTarget::Surface(serial), _, _)) = self.resting {
+            if p.surface().map(|s| s.serial) != Some(serial) {
+                self.resting = None;
+                self.stale = true;
+            }
+        }
+        if !std::mem::take(&mut self.stale) {
+            return None;
+        }
+        let scale = if self.scale > 0.0 { self.scale } else { 1.0 };
+        let icon = match self.resting {
+            #[cfg(any(target_os = "android", test))]
+            Some((HoverTarget::Surface(serial), _, (x, y))) => {
+                pointer_icon(p.surface_cursor(serial, (x / scale, y / scale)))
+            }
+            #[cfg(any(target_os = "android", test))]
+            Some((HoverTarget::Bar(which), _, (x, y))) => {
+                pointer_icon(p.bar_cursor(which, (x / scale, y / scale)))
+            }
+            _ => p.hover_point().and_then(|(x, y)| icon_at(p, x, y)),
+        };
+        if icon == self.given {
+            return None;
+        }
+        self.given = icon;
+        Some(icon)
+    }
+}
+
+/// The page's point, in points, under a point of the window in pixels, as
+/// the page is placed in the window now.
+fn page_point<D: DataSource>(p: &Presenter<D>, scale: f32, (x, y): (f32, f32)) -> (f32, f32) {
+    let (left, top) = p.page_origin();
+    (x / scale - left, y / scale - top)
+}
+
+/// The `PointerIcon` type for the CSS `cursor` at a viewport point, or
+/// `None` for the view's own. A view the reader hosts under the page (a
+/// frame's WebView, a module's view) then shows its own there, as an
+/// iframe's document sets the cursor over it.
+fn icon_at<D: DataSource>(p: &mut Presenter<D>, x: f32, y: f32) -> Option<i32> {
+    let hosted = p
+        .hit(x, y)
+        .and_then(|id| p.host().kernel().node(id))
+        .is_some_and(|n| matches!(n.node_type, NodeType::NativeView | NodeType::WebView));
+    if hosted {
+        return None;
+    }
+    pointer_icon(p.cursor_at(x, y))
+}
+
+/// Android's `PointerIcon` system type for a CSS `cursor` keyword (API 24,
+/// <https://developer.android.com/reference/android/view/PointerIcon>), or
+/// `None` for `auto`: the view then names no icon and Android's own shows,
+/// a hosted field's I-beam or else the arrow. Where Android has no icon of
+/// the keyword's own, its nearest: `progress` waits, `not-allowed` is
+/// no-drop, `move` is all-scroll and a one-sided resize is its axis's
+/// double arrow.
+pub(super) fn pointer_icon(cursor: Cursor) -> Option<i32> {
+    const NULL: i32 = 0;
+    const ARROW: i32 = 1000;
+    const CONTEXT_MENU: i32 = 1001;
+    const HAND: i32 = 1002;
+    const HELP: i32 = 1003;
+    const WAIT: i32 = 1004;
+    const CELL: i32 = 1006;
+    const CROSSHAIR: i32 = 1007;
+    const TEXT: i32 = 1008;
+    const VERTICAL_TEXT: i32 = 1009;
+    const ALIAS: i32 = 1010;
+    const COPY: i32 = 1011;
+    const NO_DROP: i32 = 1012;
+    const ALL_SCROLL: i32 = 1013;
+    const HORIZONTAL_DOUBLE_ARROW: i32 = 1014;
+    const VERTICAL_DOUBLE_ARROW: i32 = 1015;
+    const TOP_RIGHT_DIAGONAL_DOUBLE_ARROW: i32 = 1016;
+    const TOP_LEFT_DIAGONAL_DOUBLE_ARROW: i32 = 1017;
+    const ZOOM_IN: i32 = 1018;
+    const ZOOM_OUT: i32 = 1019;
+    const GRAB: i32 = 1020;
+    const GRABBING: i32 = 1021;
+    Some(match cursor {
+        Cursor::Auto => return None,
+        Cursor::None => NULL,
+        Cursor::Default => ARROW,
+        Cursor::ContextMenu => CONTEXT_MENU,
+        Cursor::Pointer => HAND,
+        Cursor::Help => HELP,
+        Cursor::Progress | Cursor::Wait => WAIT,
+        Cursor::Cell => CELL,
+        Cursor::Crosshair => CROSSHAIR,
+        Cursor::Text => TEXT,
+        Cursor::VerticalText => VERTICAL_TEXT,
+        Cursor::Alias => ALIAS,
+        Cursor::Copy => COPY,
+        Cursor::NoDrop | Cursor::NotAllowed => NO_DROP,
+        Cursor::Move | Cursor::AllScroll => ALL_SCROLL,
+        Cursor::EResize | Cursor::WResize | Cursor::EwResize | Cursor::ColResize => {
+            HORIZONTAL_DOUBLE_ARROW
+        }
+        Cursor::NResize | Cursor::SResize | Cursor::NsResize | Cursor::RowResize => {
+            VERTICAL_DOUBLE_ARROW
+        }
+        Cursor::NeResize | Cursor::SwResize | Cursor::NeswResize => TOP_RIGHT_DIAGONAL_DOUBLE_ARROW,
+        Cursor::NwResize | Cursor::SeResize | Cursor::NwseResize => TOP_LEFT_DIAGONAL_DOUBLE_ARROW,
+        Cursor::ZoomIn => ZOOM_IN,
+        Cursor::ZoomOut => ZOOM_OUT,
+        Cursor::Grab => GRAB,
+        Cursor::Grabbing => GRABBING,
+    })
+}
+
+/// [`CanvasHost::pointer_icon`]'s answer while the view shows the icon it
+/// was last given (`0`, also the JVM default for an unshadowed `Int`).
+#[cfg(any(target_os = "android", test))]
+pub const ICON_UNCHANGED: i32 = 0;
+
+/// [`CanvasHost::pointer_icon`]'s answer for `cursor: none` (`PointerIcon.TYPE_NULL`,
+/// whose Android value `0` is reserved for [`ICON_UNCHANGED`]).
+#[cfg(any(target_os = "android", test))]
+pub(super) const ICON_HIDE: i32 = -2;
+
+#[cfg(any(target_os = "android", test))]
+pub(super) fn encode_pointer_icon(icon: Option<Option<i32>>) -> i32 {
+    debug_assert!(icon.is_none_or(|t| t.is_none_or(|t| t >= 0)));
+    match icon {
+        None => ICON_UNCHANGED,
+        Some(None) => -1,
+        Some(Some(0)) => ICON_HIDE,
+        Some(Some(t)) => t,
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -131,6 +572,7 @@ impl<D: DataSource + Default> CanvasHost<D> {
             let now = self.now();
             let (_, result) = deliver_touch(
                 &mut self.p,
+                &mut self.hovering,
                 self.scale,
                 action,
                 (x, y),
@@ -167,9 +609,11 @@ impl<D: DataSource + Default> CanvasHost<D> {
         let now = self.now();
         let at = self.input_clock.android(action == 0, at_ns, now);
         let scale = self.scale;
+        let hovering = &mut self.hovering;
         let ((x, y), r) = self.p.person_if(now, action != 3, |p| {
             deliver_touch(
                 p,
+                hovering,
                 scale,
                 action,
                 (x, y),
@@ -196,10 +640,87 @@ impl<D: DataSource + Default> CanvasHost<D> {
     }
 
     /// Whether a touch is down on the reader's view, said where Android
-    /// delivers it and before the reader routes it
-    /// ([`crate::presenter::Presenter::set_touching`]).
-    pub fn touching(&mut self, on: bool) -> bool {
-        self.p.set_touching(on)
+    /// delivers it and before the reader routes it, and what touched at its
+    /// down (`tool`, as [`CanvasHost::touch`]'s)
+    /// ([`crate::presenter::Presenter::set_touching`]). A finger or a pen
+    /// ends the hover of the mouse resting there until it lets go
+    /// ([`Hovering::touching`]). Whether a turn is wanted.
+    pub fn touching(&mut self, on: bool, tool: i32) -> bool {
+        let now = self.now();
+        let down = on.then(|| pointer_kind(tool));
+        self.hovering.touching(&mut self.p, self.scale, down, now)
+    }
+
+    /// A mouse or touchpad with no button down, or a pen above the screen
+    /// (`pen`), moved over the view to (`x`, `y`), the window's pixels, or
+    /// left it (`left`) ([`Hovering::hover`]).
+    pub fn hover(&mut self, x: f32, y: f32, pen: bool, left: bool, at_ns: i64) {
+        let _s = Section::begin(c"exact hover");
+        let at = (!left).then_some((x, y));
+        let now = self.now();
+        if let Err(e) = self
+            .hovering
+            .hover(&mut self.p, self.scale, pen, at, now, at_ns)
+        {
+            self.p.host_mut().log(e);
+        }
+    }
+
+    /// A mouse or pen hovering the window of surface `serial`, in pixels from
+    /// its top left, or leaving it (`left`) ([`Hovering::surface_hover`]).
+    pub fn surface_hover(
+        &mut self,
+        serial: u32,
+        x: f32,
+        y: f32,
+        pen: bool,
+        left: bool,
+        at_ns: i64,
+    ) {
+        let _s = Section::begin(c"exact surface hover");
+        self.end_scroll();
+        let at = (!left).then_some((x, y));
+        let now = self.now();
+        if let Err(e) =
+            self.hovering
+                .surface_hover(&mut self.p, self.scale, serial, pen, at, now, at_ns)
+        {
+            self.p.host_mut().log(e);
+        }
+    }
+
+    /// A mouse or pen hovering bar `which`, in pixels from its top left, or
+    /// leaving it (`left`) ([`Hovering::bar_hover`]).
+    pub fn bar_hover(&mut self, which: i32, x: f32, y: f32, pen: bool, left: bool, at_ns: i64) {
+        let _s = Section::begin(c"exact bar hover");
+        self.end_scroll();
+        let at = (!left).then_some((x, y));
+        let now = self.now();
+        if let Err(e) = self
+            .hovering
+            .bar_hover(&mut self.p, self.scale, which, pen, at, now, at_ns)
+        {
+            self.p.host_mut().log(e);
+        }
+    }
+
+    /// After a turn that painted: what the layout, a scroll, the tree or
+    /// the page's place in the window moved under a resting mouse or pen
+    /// is hovered ([`Hovering::follow`]), and its icon asked again. Hits
+    /// read the boxes of the last paint, so a frame or a reader's scroll
+    /// step that only moves that paint ([`CanvasHost::moved`]) has nothing
+    /// new under the pointer; the paint that follows it, at most `MOVES`
+    /// moves on and once the moves stop, has.
+    pub(super) fn follow_hover(&mut self) {
+        self.hovering.follow(&mut self.p, self.scale);
+    }
+
+    /// The `PointerIcon` type for the view to show under the mouse or pen
+    /// over it, asked after each turn: -1 for the view's own, [`ICON_HIDE`]
+    /// for `cursor: none` (`TYPE_NULL`), or [`ICON_UNCHANGED`] (0) while it
+    /// shows what it was last given.
+    pub fn pointer_icon(&mut self) -> i32 {
+        encode_pointer_icon(self.hovering.icon(&mut self.p))
     }
 
     /// A finger past the touch's first (0 down, 1 up, 2 move, 3 cancel) at
@@ -301,569 +822,5 @@ impl<D: DataSource + Default> CanvasHost<D> {
 }
 
 #[cfg(test)]
-mod tests {
-    use crate::presenter::top::SurfacePainter;
-    use crate::presenter::{PainterChoice, PointerKind, Presenter};
-    use std::path::PathBuf;
-
-    struct Windows;
-    impl SurfacePainter for Windows {
-        fn record(
-            &mut self,
-            _: (f32, f32),
-            _: f32,
-            _: &mut dyn FnMut(&mut dyn crate::paint::Backend),
-        ) -> Vec<u32> {
-            Vec::new()
-        }
-    }
-
-    fn boot(source: &str, scale: f32, separate_windows: bool) -> Presenter<()> {
-        let (mut p, error) = Presenter::boot_with_fixture_fonts(
-            &crate::test_plan(source),
-            (),
-            (400., 600.),
-            scale,
-            PathBuf::new(),
-            PainterChoice::Cpu,
-        )
-        .unwrap();
-        assert!(error.is_none(), "{error:?}");
-        if separate_windows {
-            p.serve_windows(Box::new(Windows));
-        }
-        p.frame();
-        p
-    }
-
-    fn slot_str(p: &Presenter<()>, name: &str) -> String {
-        p.host()
-            .runner()
-            .slot(name)
-            .and_then(|v| v.as_str())
-            .expect("string slot")
-            .to_string()
-    }
-
-    fn deliver_touch(
-        p: &mut Presenter<()>,
-        scale: f32,
-        action: i32,
-        point: (f32, f32),
-        tool: i32,
-        (now, at): (f64, f64),
-        crossing: Option<i32>,
-    ) -> ((f32, f32), Result<(), String>) {
-        super::deliver_touch(p, scale, action, point, tool, (now, at, -1), crossing)
-    }
-
-    #[test]
-    fn a_stylus_contact_lifts_without_hover_and_proximity_can_enter_and_leave() {
-        let source = r#"component App
-  state log = ""
-  action hover(over: bool)
-    log = `${log}h(${over});`
-  action press(e: MouseEvent)
-    log = `${log}p(${e.pointerType});`
-  view
-    button "Pad" width=100 height=100 hover=hover press=press
-"#;
-        let scale = 2.;
-        let mut p = boot(source, scale, true);
-        let sample = |p: &mut Presenter<()>, action, now| {
-            deliver_touch(p, scale, action, (50., 50.), 2, (now, now), None)
-                .1
-                .unwrap();
-        };
-        sample(&mut p, 0, 1.);
-        sample(&mut p, 2, 2.);
-        sample(&mut p, 1, 3.);
-        assert_eq!(slot_str(&p, "log"), "p(pen);");
-        sample(&mut p, 6, 4.);
-        sample(&mut p, 6, 5.);
-        assert_eq!(slot_str(&p, "log"), "p(pen);h(true);");
-        sample(&mut p, 7, 6.);
-        p.follow_pointer();
-        assert_eq!(slot_str(&p, "log"), "p(pen);h(true);h(false);");
-    }
-
-    #[test]
-    fn android_stylus_proximity_keeps_one_pointer_id_through_contact() {
-        let source = r#"component App
-  state log = ""
-  action down(e: PointerEvent)
-    log = `${log}d(${e.pointerType}#${e.pointerId});`
-  action up(e: PointerEvent)
-    log = `${log}u(${e.pointerType}#${e.pointerId});`
-  action move(e: PointerEvent)
-    log = `${log}m(${e.pointerType}#${e.pointerId});`
-  view
-    box width=100 height=100 pointerdown=down pointerup=up pointermove=move
-"#;
-        let mut p = boot(source, 1., true);
-        // Android gives the hover exit and touchdown one sample time even if
-        // the presenter handles them at different times.
-        for (now, (tool, action, at_ns)) in [
-            (1, 0, 1_000_000),
-            (1, 1, 2_000_000),
-            (2, 6, 3_000_000),
-            (2, 7, 4_000_000),
-            (2, 0, 4_000_000),
-            (2, 1, 5_000_000),
-            (2, 6, 6_000_000),
-            (2, 7, 7_000_000),
-            (2, 6, 8_000_000),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let now = now as f64 + 1.;
-            super::deliver_touch(
-                &mut p,
-                1.,
-                action,
-                (50., 50.),
-                tool,
-                (now, now, at_ns),
-                None,
-            )
-            .1
-            .unwrap();
-        }
-        assert_eq!(
-            slot_str(&p, "log"),
-            "d(touch#2);u(touch#2);m(pen#3);d(pen#3);u(pen#3);m(pen#3);m(pen#4);"
-        );
-    }
-
-    #[test]
-    fn android_stylus_keeps_its_hover_id_when_a_finger_is_held() {
-        use crate::presenter::{pointer, PointerKind};
-
-        let mut p = boot(
-            r#"component App
-  state log = ""
-  action down(e: PointerEvent)
-    log = `${log}d(${e.pointerType}#${e.pointerId});`
-  action up(e: PointerEvent)
-    log = `${log}u(${e.pointerType}#${e.pointerId});`
-  action move(e: PointerEvent)
-    log = `${log}m(${e.pointerType}#${e.pointerId});`
-  view
-    box width=100 height=100 pointerdown=down pointerup=up pointermove=move
-"#,
-            1.,
-            true,
-        );
-        for (now, (tool, action, at_ns)) in
-            [(2, 6, 1_000_000), (1, 0, 2_000_000), (2, 7, 3_000_000)]
-                .into_iter()
-                .enumerate()
-        {
-            let now = now as f64 + 1.;
-            super::deliver_touch(
-                &mut p,
-                1.,
-                action,
-                (50., 50.),
-                tool,
-                (now, now, at_ns),
-                None,
-            )
-            .1
-            .unwrap();
-        }
-        assert!(pointer::android_finger(
-            &mut p,
-            7,
-            0,
-            (25., 25.),
-            (PointerKind::Pen, Some(true)),
-            (4., 3_000_000),
-        ));
-        assert!(pointer::android_finger(
-            &mut p,
-            7,
-            1,
-            (25., 25.),
-            (PointerKind::Pen, None),
-            (5., 4_000_000),
-        ));
-        super::deliver_touch(&mut p, 1., 6, (25., 25.), 2, (6., 6., 4_000_000), None)
-            .1
-            .unwrap();
-        super::deliver_touch(&mut p, 1., 1, (50., 50.), 1, (7., 7., 5_000_000), None)
-            .1
-            .unwrap();
-        assert_eq!(
-            slot_str(&p, "log"),
-            "m(pen#2);d(touch#3);d(pen#2);u(pen#2);m(pen#2);u(touch#3);"
-        );
-    }
-
-    fn view_id(p: &Presenter<()>, test_id: &str) -> u32 {
-        let k = p.host().kernel();
-        k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
-    }
-
-    #[test]
-    fn reader_crossing_survives_density_rounding_and_yields_permitted_moves() {
-        let source = r#"component App
-  state log = ""
-  action moved(e: PointerEvent)
-    log = `${log}m`
-  action ended(e: PointerEvent)
-    log = `${log}u`
-  action swiped
-    log = `${log}s`
-  view
-    scroll width=400 height=300
-      box width=400 height=160 swipe=swiped swipe-follow="right" touch-action="pan-right pan-y" pointermove=moved pointerup=ended
-      box height=600
-"#;
-        let scale = 2.625;
-        for (way, start, samples, expected) in [
-            ("right", 88., &[(67., 0), (140., 1), (420., 0)][..], "mmmus"),
-            ("left", 320., &[(160., 32), (40., 0)][..], "mmu"),
-        ] {
-            let mut p = boot(
-                &source.replace("swipe-follow=\"right\"", &format!("swipe-follow=\"{way}\"")),
-                scale,
-                false,
-            );
-            assert!(p
-                .set_device(&crate::presenter::Device {
-                    touch: true,
-                    touch_slop: 8.,
-                    night: false,
-                    font_scale: 1.,
-                    screen_reader: exact_runner::ScreenReader::Off,
-                    orientation: None,
-                    locale: "en-US".into(),
-                    rtl: false,
-                    hour24: false,
-                    reduced_motion: false,
-                    bold_text: false,
-                    high_contrast: false,
-                    tv: false,
-                    dates: String::new(),
-                    format_locale: String::new(),
-                })
-                .is_none());
-            assert!(67. / scale - 88. / scale < -8.0_f32);
-            deliver_touch(&mut p, scale, 0, (start, 100.), 1, (0., 0.), None)
-                .1
-                .unwrap();
-            for (i, &(x, crossing)) in samples.iter().enumerate() {
-                let at = (i + 1) as f64 * 64.;
-                deliver_touch(&mut p, scale, 2, (x, 100.), 1, (at, at), Some(crossing))
-                    .1
-                    .unwrap();
-            }
-            let end = samples.last().unwrap().0;
-            deliver_touch(&mut p, scale, 1, (end, 100.), 1, (256., 256.), None)
-                .1
-                .unwrap();
-            assert_eq!(slot_str(&p, "log"), expected);
-        }
-
-        let mut p = boot(
-            &source.replace("swipe-follow=\"right\"", "swipe-follow=\"left\""),
-            1.,
-            false,
-        );
-        p.set_pointer_kind(PointerKind::Touch);
-        p.pointer_down(320., 80., 0.).unwrap();
-        p.pointer_move(160., 80., 64.).unwrap();
-        p.pointer_move(40., 80., 128.).unwrap();
-        p.pointer_up(40., 80., 256.).unwrap();
-        assert_eq!(slot_str(&p, "log"), "mmu");
-    }
-
-    #[test]
-    fn an_unowned_reader_crossing_can_pan_and_disarms_a_plain_press() {
-        let source = r#"component App
-  state log = ""
-  action panned(dx: number, dy: number)
-    log = `${log}p`
-  action released(vx: number, vy: number)
-    log = `${log}r`
-  action pressed
-    log = `${log}c`
-  action moved(e: PointerEvent)
-    log = `${log}m`
-  action ended(e: PointerEvent)
-    log = `${log}u`
-  view
-    box width=300 height=160 press=pressed pointermove=moved pointerup=ended
-"#;
-        for (bindings, expected) in [("", "mmu"), (" pan=panned panrelease=released", "pmpmur")] {
-            let mut p = boot(
-                &source.replace(" press=pressed", &format!("{bindings} press=pressed")),
-                1.,
-                false,
-            );
-            for (action, x, at, crossing) in [
-                (0, 40., 0., None),
-                (2, 60., 16., Some(32)),
-                (2, 240., 32., Some(0)),
-                (1, 240., 48., None),
-            ] {
-                deliver_touch(&mut p, 1., action, (x, 50.), 1, (at, at), crossing)
-                    .1
-                    .unwrap();
-            }
-            assert_eq!(slot_str(&p, "log"), expected);
-        }
-    }
-
-    #[test]
-    fn a_reader_lift_past_slop_disarms_a_plain_press_without_a_move() {
-        let source = r#"component App
-  state log = ""
-  action pressed
-    log = `${log}c`
-  action ended(e: PointerEvent)
-    log = `${log}u`
-  view
-    box width=300 height=160 press=pressed pointerup=ended
-"#;
-        for (x, crossing, expected) in [(240., 1, "u"), (43., 0, "uc")] {
-            let mut p = boot(source, 1., false);
-            deliver_touch(&mut p, 1., 0, (40., 50.), 1, (0., 0.), None)
-                .1
-                .unwrap();
-            deliver_touch(&mut p, 1., 1, (x, 50.), 1, (16., 16.), Some(crossing))
-                .1
-                .unwrap();
-            assert_eq!(slot_str(&p, "log"), expected);
-        }
-    }
-
-    #[test]
-    fn a_long_press_through_android_touch_delivers_contextmenu_point_and_contact() {
-        let source = r##"component App
-  state log = ""
-  action pressed(e: MouseEvent)
-    log = `${log}press(${e.clientX},${e.clientY});`
-  action down(e: PointerEvent)
-    log = `${log}down(${e.pointerType}#${e.pointerId});`
-  action cancelled(e: PointerEvent)
-    log = `${log}cancel(${e.pointerType}#${e.pointerId});`
-  action held(e: PointerEvent)
-    let p = frame("pad")
-    log = `${log}held(${round(e.clientX - p.x)},${round(e.clientY - p.y)}@${e.offsetX},${e.offsetY}|${e.button}:${e.buttons}:${e.pressure}|${e.pointerType}#${e.pointerId}|${e.shiftKey},${e.ctrlKey},${e.altKey},${e.metaKey});`
-  action heldPadded(e: PointerEvent)
-    let p = frame("padded")
-    log = `${log}padded(${round(e.clientX - p.x)},${round(e.clientY - p.y)}@${e.offsetX},${e.offsetY}|${e.button}:${e.buttons}:${e.pressure}|${e.pointerType}#${e.pointerId}|${e.shiftKey});`
-  view
-    main viewport-fit="cover" width="100%" height="100%"
-      column padding="80px 24px" gap=20
-        column id="pad" testId="pad" press=pressed contextmenu=held width=200 height=100 background-color="#8899aa"
-        column id="padded" testId="padded" padding="6px 12px" pointerdown=down pointercancel=cancelled contextmenu=heldPadded width=200 height=100 background-color="#8899aa"
-"##;
-        let scale = 2.0_f32;
-        let mut p = boot(source, scale, true);
-        let pad = view_id(&p, "pad");
-        let (ox, oy, ..) = p.rect_of(pad).unwrap();
-        let px = ((ox + 60.) * scale, (oy + 35.) * scale);
-
-        // Finger long press (Android tool 1) with Shift held: delivers client & content-box point,
-        // button -1, buttons 0, pressure 0, pointerType "touch", and does not press on lift.
-        p.hold_modifier("ShiftLeft", true);
-        let (_, r) = deliver_touch(&mut p, scale, 0, px, 1, (0., 0.), None);
-        r.unwrap();
-        let (_, r) = deliver_touch(&mut p, scale, 4, px, 1, (500., 500.), None);
-        r.unwrap();
-        let (_, r) = deliver_touch(&mut p, scale, 1, px, 1, (600., 600.), None);
-        r.unwrap();
-        p.hold_modifier("ShiftLeft", false);
-        assert_eq!(
-            slot_str(&p, "log"),
-            "held(60,35@60,35|-1:0:0|touch#2|true,false,false,false);"
-        );
-
-        // Stylus long press (Android tool 2) on a padded node with pointerdown + pointercancel:
-        // keeps the active contact's pointerId and subtracts content-box padding from offsetX/Y.
-        let padded = view_id(&p, "padded");
-        let (px0, py0, ..) = p.rect_of(padded).unwrap();
-        let pen = ((px0 + 42.) * scale, (py0 + 26.) * scale);
-        let (_, r) = deliver_touch(&mut p, scale, 0, pen, 2, (700., 700.), None);
-        r.unwrap();
-        let (_, r) = deliver_touch(&mut p, scale, 4, pen, 2, (1200., 1200.), None);
-        r.unwrap();
-        let (_, r) = deliver_touch(&mut p, scale, 1, pen, 2, (1300., 1300.), None);
-        r.unwrap();
-        assert_eq!(
-            slot_str(&p, "log"),
-            "held(60,35@60,35|-1:0:0|touch#2|true,false,false,false);down(pen#2);cancel(pen#2);padded(42,26@30,20|-1:0:0|pen#2|false);"
-        );
-    }
-
-    #[test]
-    fn a_long_press_on_visible_word_inside_hidden_inline_ancestor_keeps_client_point() {
-        let source = r##"component App
-  state log = ""
-  action pressed
-    log = `${log}press;`
-  action held(e: PointerEvent)
-    log = `${log}held(${round(e.clientX)},${round(e.clientY)}@${e.offsetX},${e.offsetY}|${e.button}:${e.buttons}:${e.pressure}|${e.pointerType}#${e.pointerId}|${e.shiftKey});`
-  view
-    main viewport-fit="cover" width="100%" height="100%"
-      column padding="20px 20px"
-        text width=200 font-size=20 line-height="40px"
-          text visibility="hidden" contextmenu=held testId="hidden-inline"
-            text visibility="visible" press=pressed testId="word" "Visible word"
-"##;
-        let scale = 2.0_f32;
-        let mut p = boot(source, scale, true);
-        let hidden = view_id(&p, "hidden-inline");
-        let word = view_id(&p, "word");
-        assert!(
-            p.rect_of(hidden).is_none(),
-            "hidden inline ancestor must have no painted box"
-        );
-        let (wx, wy, ww, wh) = p.rect_of(word).expect("visible inline word has a box");
-        let (cx, cy) = ((wx + ww * 0.5).round(), (wy + wh * 0.5).round());
-        let px = (cx * scale, cy * scale);
-        p.hold_modifier("ShiftLeft", true);
-        let (_, r) = deliver_touch(&mut p, scale, 0, px, 1, (0., 0.), None);
-        r.unwrap();
-        let (_, r) = deliver_touch(&mut p, scale, 4, px, 1, (500., 500.), None);
-        r.unwrap();
-        let (_, r) = deliver_touch(&mut p, scale, 1, px, 1, (600., 600.), None);
-        r.unwrap();
-        p.hold_modifier("ShiftLeft", false);
-        assert_eq!(
-            slot_str(&p, "log"),
-            format!("held({cx},{cy}@0,0|-1:0:0|touch#2|true);")
-        );
-    }
-
-    #[test]
-    fn android_agent_contextmenu_delivers_issue_3144_point() {
-        let source = r##"component App
-  state at = "none"
-  action pressed(e: MouseEvent)
-    let p = frame("pad")
-    at = `press ${round(e.clientX - p.x)},${round(e.clientY - p.y)}`
-  action held(e: PointerEvent)
-    let p = frame("pad")
-    at = `held ${round(e.clientX - p.x)},${round(e.clientY - p.y)}`
-  view
-    main viewport-fit="cover" width="100%" height="100%"
-      column padding="80px 24px" gap=20
-        text at testId="at"
-        column id="pad" testId="pad" press=pressed contextmenu=held width=200 height=100 background-color="#8899aa"
-"##;
-        let mut p = boot(source, 1.0, true);
-        let pad = view_id(&p, "pad");
-        let reply: serde_json::Value = serde_json::from_str(&crate::agent::answer(
-            &mut p,
-            &format!(r#"{{"op":"tap","id":{pad},"contextmenu":true}}"#),
-        ))
-        .unwrap();
-        assert_eq!(reply["tapped"], pad, "{reply}");
-        assert_eq!(slot_str(&p, "at"), "held 100,50");
-
-        let reply: serde_json::Value = serde_json::from_str(&crate::agent::answer(
-            &mut p,
-            &format!(r#"{{"op":"tap","id":{pad},"contextmenu":true,"at":[30,20]}}"#),
-        ))
-        .unwrap();
-        assert_eq!(reply["tapped"], pad, "{reply}");
-        assert_eq!(slot_str(&p, "at"), "held 30,20");
-    }
-
-    #[test]
-    fn android_touch_reports_pointer_type_and_detail_one() {
-        let source = r##"component App
-  state log = ""
-  action pressed(e: MouseEvent)
-    log = `${log}${e.detail}:${e.pointerType};`
-  view
-    main width="100%" height="100%"
-      button "Hit" press=pressed testId="btn" width=200 height=80
-"##;
-        let scale = 2.0_f32;
-        let mut p = boot(source, scale, true);
-        let (x, y, w, h) = p.rect_of(view_id(&p, "btn")).unwrap();
-        let px = ((x + w / 2.) * scale, (y + h / 2.) * scale);
-        // Tool 1 = finger (touch), tool 2 = stylus (pen), tool 3 = mouse, tool 0 = unknown ("").
-        for (i, tool) in [1, 2, 3, 0].into_iter().enumerate() {
-            let t = i as f64 * 100.;
-            deliver_touch(&mut p, scale, 0, px, tool, (t, t), None)
-                .1
-                .unwrap();
-            deliver_touch(&mut p, scale, 1, px, tool, (t + 10., t + 10.), None)
-                .1
-                .unwrap();
-        }
-        assert_eq!(slot_str(&p, "log"), "1:touch;1:pen;1:mouse;1:;");
-    }
-
-    #[test]
-    fn android_tool_arrival_primary_bits_override_later_bar_changes() {
-        let source = r#"component App
-  state seen = ""
-  action note(tag: string, e: PointerEvent)
-    seen = `${seen} ${tag}:${e.pointerType}=${e.isPrimary}`
-  view
-    column width=400 height=300
-      box pointerdown=note("d") pointermove=note("m") pointerup=note("u") testId="pad" width=200 height=120
-      box testId="bg" width=200 height=120
-"#;
-        let mut p = boot(source, 1.0, true);
-        let primary_finger = 1 | 0x100 | 0x200;
-        let secondary_finger = 1 | 0x100;
-        // Bar hold arrived after the queued page down: arrival-time primary bit still yields true.
-        p.bar_tool(crate::presenter::bars::TOP, 0, (20., 20.), 1, 1.);
-        deliver_touch(&mut p, 1., 0, (50., 50.), primary_finger, (2., 2.), None)
-            .1
-            .unwrap();
-        deliver_touch(&mut p, 1., 2, (60., 50.), 1, (3., 3.), None)
-            .1
-            .unwrap();
-        deliver_touch(&mut p, 1., 1, (60., 50.), 1, (4., 4.), None)
-            .1
-            .unwrap();
-        // Bar lifted before the queued secondary page down replayed: arrival-time secondary bit yields false.
-        p.bar_tool(crate::presenter::bars::TOP, 1, (20., 20.), 1, 5.);
-        deliver_touch(&mut p, 1., 0, (50., 50.), secondary_finger, (6., 6.), None)
-            .1
-            .unwrap();
-        deliver_touch(&mut p, 1., 1, (50., 50.), 1, (7., 7.), None)
-            .1
-            .unwrap();
-        // Unhandled down on `bg` with primary bit must clear `down_primary` before the next secondary contact.
-        deliver_touch(&mut p, 1., 0, (50., 180.), primary_finger, (8., 8.), None)
-            .1
-            .unwrap();
-        assert!(p.pointers.down_primary.is_none());
-        assert!(crate::presenter::pointer::finger(
-            &mut p,
-            1,
-            0,
-            50.,
-            50.,
-            crate::presenter::PointerKind::Touch,
-            9.
-        ));
-        assert!(crate::presenter::pointer::finger(
-            &mut p,
-            1,
-            1,
-            50.,
-            50.,
-            crate::presenter::PointerKind::Touch,
-            10.
-        ));
-        deliver_touch(&mut p, 1., 1, (50., 180.), 1, (11., 11.), None)
-            .1
-            .unwrap();
-        assert_eq!(
-            slot_str(&p, "seen"),
-            " d:touch=true m:touch=true u:touch=true d:touch=false u:touch=false d:touch=false u:touch=false"
-        );
-    }
-}
+#[path = "input_tests.rs"]
+mod tests;

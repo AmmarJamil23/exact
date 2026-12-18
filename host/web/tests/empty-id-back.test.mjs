@@ -199,6 +199,7 @@ async function backThreeWays(s, zooms) {
   await s.tap('card');
   await s.clock('settle');
   expect(await routeText(s)).toBe(`route next, zooms ${zooms}`);
+  await expect(s.tap('route', { history: -1 })).rejects.toThrow('history target is not the navigation root');
   await s.tap('root', { history: -1 });
   await s.clock('settle');
   expect(await routeText(s)).toBe(`route home, zooms ${zooms}`);

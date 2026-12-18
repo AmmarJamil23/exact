@@ -63,16 +63,12 @@ async function load(storage: Storage): Promise<Saved> {
         if ((error as { code?: string }).code !== 'ENOENT') throw error;
       }
       let saved: Saved = { books: SEED.map((b) => ({ ...b })), goal: 12 };
-      if (text) {
-        try {
-          const parsed = JSON.parse(text) as Partial<Saved>;
-          saved = {
-            books: Array.isArray(parsed.books) ? parsed.books.map(normalize) : saved.books,
-            goal: Number(parsed.goal) || 12,
-          };
-        } catch {
-          // A damaged file: start from the seed, as a first launch does.
-        }
+      if (text !== null) {
+        const parsed = JSON.parse(text) as Partial<Saved>;
+        saved = {
+          books: Array.isArray(parsed.books) ? parsed.books.map(normalize) : saved.books,
+          goal: Number(parsed.goal) || 12,
+        };
       }
       state = saved;
       return saved;

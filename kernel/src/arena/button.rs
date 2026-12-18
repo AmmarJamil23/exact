@@ -225,7 +225,15 @@ impl NodeArena {
     /// A face's text as read ([`Self::read_runs`]), its white space collapsed
     /// as its `white-space` has the web collapse it.
     fn read_words(&self, text: u32) -> String {
-        let words = self.read_runs(text).concat();
+        self.collapse_runs(text, self.read_runs(text).concat())
+    }
+
+    /// A face's spoken text ([`Self::spoken_runs`]), collapsed like [`Self::read_words`].
+    fn read_spoken_words(&self, text: u32) -> String {
+        self.collapse_runs(text, self.spoken_runs(text).concat())
+    }
+
+    fn collapse_runs(&self, text: u32, words: String) -> String {
         let white_space = self
             .computed_source(text, StyleId::WhiteSpace)
             .white_space
@@ -256,6 +264,10 @@ impl NodeArena {
                         let text = self.read_words(child);
                         let text = (!text.is_empty()).then_some(text);
                         if texts == 1 {
+                            face.spoken_title = text.as_ref().and_then(|drawn| {
+                                let spoken = self.read_spoken_words(child);
+                                (spoken != *drawn).then_some(spoken)
+                            });
                             face.title = text;
                         } else {
                             face.subtitle = text;
@@ -413,8 +425,12 @@ impl NodeArena {
                 } else if self.props(*text).bool(PropId::AccessibilityElementsHidden) == Some(true)
                 {
                     None
+                } else if let Some(label) = non_empty_label(*text) {
+                    Some(label)
                 } else {
-                    Some(non_empty_label(*text).unwrap_or_else(|| words.to_owned()))
+                    let spoken = self.read_spoken_words(*text);
+                    let spoken = spoken.trim();
+                    (!spoken.is_empty()).then(|| spoken.to_owned())
                 };
                 Some(crate::ButtonBadge {
                     view: self.local_id(badge),
@@ -449,6 +465,14 @@ impl NodeArena {
         if crate::style::metrics::column() == crate::style::metrics::Column::Neutral {
             title_mask = title_mask.union(mask(&crate::TextStyle::ROWS));
         }
+        let own_mask = if own.mask.has(StyleId::FontSize)
+            && !own.written.has(StyleId::FontSize)
+            && self.control_size_overrides_implied_font(slot)
+        {
+            own.mask.minus(StyleMask::of(StyleId::FontSize))
+        } else {
+            own.mask
+        };
         let text_style = |child: Option<u32>| {
             let at = child.unwrap_or(slot);
             let mut style = self.computed_rows(at, title_mask);
@@ -457,7 +481,7 @@ impl NodeArena {
                 // A text style the title names gives its own (LLP 1115.000
                 // D12.2).
                 if !self.style(at).mask.has(row)
-                    && own.mask.has(row)
+                    && own_mask.has(row)
                     && self.text_style_source(at, row).is_none()
                 {
                     let mut one = StyleMask::EMPTY;
@@ -465,7 +489,7 @@ impl NodeArena {
                     style.copy_rows(own, one);
                 }
             }
-            style.mask = own.mask.union(self.style(at).mask).intersect(title_mask);
+            style.mask = own_mask.union(self.style(at).mask).intersect(title_mask);
             if mac_menu_row {
                 let align = StyleMask::of(StyleId::TextAlign);
                 style.mask = style
@@ -586,6 +610,18 @@ impl NodeArena {
             segment: self.segment_place(slot),
         })
     }
+
+    /// A bar button that draws its face from the box its author gave it: a
+    /// pressable or native button inside a bar with a width and a height
+    /// written. A header the bar replaces is laid out as `display: none`, so
+    /// no frame tells the host the points (LLP 1115: the author's geometry
+    /// wins).
+    pub(crate) fn bar_face_button(&self, slot: u32) -> bool {
+        (self.is_native_button(slot) || self.node_type(slot) == NodeType::Pressable)
+            && self.inside_bar(slot)
+            && self.style(slot).written.has(StyleId::Width)
+            && self.style(slot).written.has(StyleId::Height)
+    }
 }
 
 impl crate::NodeRef<'_> {
@@ -598,6 +634,20 @@ impl crate::NodeRef<'_> {
                 && self.arena.is_badge_box(parent, self.slot)
                 && self.arena.inside_bar(parent)
         })
+    }
+
+    /// [`Self::is_bar_face_button`]'s face: a direct child of one, whose own
+    /// authored size the bar draws inside the button's authored box.
+    pub fn is_bar_face_button_child(&self) -> bool {
+        self.arena
+            .parent(self.slot)
+            .is_some_and(|parent| self.arena.bar_face_button(parent))
+    }
+
+    /// Whether this bar button draws its face from the box its author gave
+    /// it (LLP 1115: the author's geometry wins).
+    pub fn is_bar_face_button(&self) -> bool {
+        self.arena.bar_face_button(self.slot)
     }
 
     /// Whether a reader of what a button shows reads this node, as

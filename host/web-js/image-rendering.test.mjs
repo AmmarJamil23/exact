@@ -75,6 +75,8 @@ test('template icons are in their own ink in ordinary colours, and in their cont
           ${icon('sidebar-selected')}
         button appearance="auto" buttonStyle="plain" role="tab" aria-controls="panel" aria-selected=false aria-label="Sidebar tab"
           ${icon('sidebar-unselected')}
+        button appearance="auto" buttonStyle="plain" role="tab" aria-controls="panel" aria-selected=true disabled=true aria-label="Disabled sidebar tab"
+          ${icon('sidebar-disabled')}
       button appearance="auto" buttonStyle="filled"
         ${icon('labelled')}
         text "Labelled" color="light-dark(#ffffff, #000000)"
@@ -90,7 +92,7 @@ ${presses.map(([id, property]) => `      link href="/unvisited"
     const built = spawnSync(compiler, ['js', resolve(dir, 'app.contract'), '-o', dir], { encoding: 'utf8' });
     expect(built.status, `build the compiler first: cargo build -p exact-web-js\n${built.stderr || built.error || ''}`).toBe(0);
     const rendered = spawnSync(renderBin, ['--plan', resolve(dir, 'app.plan'), '/'], { encoding: 'utf8' });
-    expect(rendered.status, `build the renderer first: cargo build --profile host-dev -p caltrain-linux --bin caltrain-render\n${rendered.stderr || rendered.error || ''}`).toBe(0);
+    expect(rendered.status, `build the renderer first: cargo build --profile host-dev -p caltrain-web --bin caltrain-render\n${rendered.stderr || rendered.error || ''}`).toBe(0);
     const wasm = JSON.parse(rendered.stdout);
     expect(wasm.error).toBeUndefined();
     const wasmGlue = readFileSync(resolve(root, 'host/web/glue.js'), 'utf8');
@@ -118,6 +120,7 @@ ${presses.map(([id, property]) => `      link href="/unvisited"
           <div role="tablist" data-exact-sidebar-tabs>
             <${tab(true, true)}>${svg('sidebar-selected')}</button>
             <${tab(false, true)}>${svg('sidebar-unselected')}</button>
+            <${tab(true, true)} disabled>${svg('sidebar-disabled')}</button>
           </div>
           <button type="button" data-native data-button-style="filled">${svg('labelled')}</button>
           ${linkCases.map(id => `<a data-view href="/unvisited">${svg(id)}</a>`).join('\n')}
@@ -164,7 +167,7 @@ ${presses.map(([id, property]) => `      link href="/unvisited"
     } });
     browser = await suiteBrowser('chromium');
     const cases = ['plain', 'unvisited', 'visited', 'disabled', 'selected', 'disabled-selected', 'authored', 'full-colour',
-      'accent', 'tinted', 'full-raster', 'sidebar-selected', 'sidebar-unselected', 'labelled', ...linkCases];
+      'accent', 'tinted', 'full-raster', 'sidebar-selected', 'sidebar-unselected', 'sidebar-disabled', 'labelled', ...linkCases];
     const mismatches = [];
     // The served page is sampled in forced colours (capture.test.mjs holds what such a page draws in ordinary ones).
     for (const renderer of ['js', 'wasm', 'served']) for (const colorScheme of ['light', 'dark']) {
@@ -328,11 +331,11 @@ test('tinted rasters fit and position like images through static and bound sourc
     const squareSymbol = 'symbol:icon||0 0 24 24|M0 0H24V24H0Z|';
     writeFileSync(resolve(dir, 'app.contract'), `component App
   state changed = false
-  state invalid = "var(--missing) 75%"
-  state invalidFallback = "var(--missing, bogus) 75%"
+  state invalid = "env(missing) 75%"
+  state invalidFallback = "env(missing, bogus) 75%"
   state region = "env(safe-area-inset-left, 90px) top"
   state mixedCaseFit = "CoNtAiN"
-  state fallbackFit = "var(--missing, none)"
+  state fallbackFit = "env(missing, none)"
   action change
     changed = not changed
   view
@@ -398,8 +401,8 @@ test('tinted rasters fit and position like images through static and bound sourc
         ['untinted-default', 'none', '50% 50%'],
         ['untinted-region', 'none', 'env(safe-area-inset-left, 90px) top'],
         ['bound-region', 'none', 'env(safe-area-inset-left, 90px) top'],
-        ['invalid', 'none', 'var(--missing) 75%'],
-        ['invalid-fallback', 'none', changed ? '7px 11px' : 'var(--missing, bogus) 75%'],
+        ['invalid', 'none', 'env(missing) 75%'],
+        ['invalid-fallback', 'none', changed ? '7px 11px' : 'env(missing, bogus) 75%'],
         ['static', 'none', 'env(safe-area-inset-left, 90px) top'],
         ['bound', changed ? 'contain' : 'none', changed ? 'right bottom' : '7px 11px'],
         ['style', changed ? 'none' : 'scale-down', changed ? '1em 0' : '7px 11px'],

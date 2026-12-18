@@ -12,7 +12,12 @@
 // adds its other flags and `bodyAll`'s lines (the ports, the rarer forms).
 //
 //   bun scripts/help.mjs [<verb>] [all]      a verb's help (all: every flag and the ports), or the index
-import { writeSync } from 'node:fs';
+import { writeFdSync } from './paths.mjs';
+
+const RAW_CONSOLE_LOG = console.log;
+const RAW_CONSOLE_ERROR = console.error;
+const writeOut = (text) => (console.log !== RAW_CONSOLE_LOG ? console.log(text) : writeFdSync(1, `${text}\n`));
+const writeErr = (text) => (console.error !== RAW_CONSOLE_ERROR ? console.error(text) : writeFdSync(2, `${text}\n`));
 
 /** A flag's spec is its name, then its argument if it takes one (`--port <n>`); one row may hold
  * several, joined by " · ". */
@@ -87,7 +92,7 @@ export const HELP = {
   status: {line:'the game\'s web and prove runs: phase and elapsed time', usage:'bun exact.mjs status', flags:[], body:'Lists the game\'s web and prove invocations with their phase, elapsed time, previous duration and exit status.', example:'bun exact.mjs status'},
   dev: {
     line: 'dev server with live reload and platform keys',
-    usage: 'bun exact.mjs dev [--ios|--mac|--android|--open] [--sim <udid|name>] [--port <n>] [--lan] [--no-interactive]',
+    usage: 'bun exact.mjs dev [--ios|--mac|--android|--open] [--sim <udid|name>|--phone <udid|name>] [--port <n>] [--lan] [--no-interactive]',
     get flags() { return HELP.web.flags; },
     get more() { return HELP.web.more; },
     get internal() { return HELP.web.internal; },
@@ -109,6 +114,7 @@ Pass --ios, --mac, --android or --open to launch a platform as soon as the serve
     ],
     more: [
       ['--ios · --mac · --android · --open · --sim <udid|name> · --no-interactive', 'launch a platform once listening (iOS, macOS and Android follow it for live reload); --sim picks the simulator; --no-interactive disables TTY keys'],
+      ['--phone <udid|name>', 'i launches on this connected iPhone (or EXACT_PHONE) instead of a simulator, at EXACT_PHONE_URL: this loop\'s address on the phone\'s network'],
       ['--allow-host <name>', 'also answer to this host name (a tunnel\'s); repeatable'],
       ['--remote <host:port>', 'with a design: a TLS-only listener for paired remote clients (a certificate made for this run; its fingerprint printed)'],
       ['--trust-tunnel <port>', 'with a design: a loopback port for a tunnel you run; only paired tokens work through it'],
@@ -171,8 +177,8 @@ Ports    one HTTP port, on 127.0.0.1 (--lan: every interface). Runs in the foreg
     common: ['test [web|ios|rust] [<file>…] [--size <w>x<h>] [--sim <name>]'],
     flags: DRIVE.filter(naming(['--size', '--sim'], true)),
     more: [
-      ['--test <file> · --only <pattern>', 'a test file, as a bare path or glob is · run only tests whose name contains this substring'],
-      ['--storage <name>', 'the base of each test\'s own store name (default test)'],
+      ['--test <file> · --only <pattern> · --jobs <n> · --workers <n>', 'a test file, as a bare path or glob is · run only tests whose name contains this substring · parallel web workers (default min(CPUs, 4); or EXACT_TEST_JOBS)'],
+      ['--storage <name> · --no-cache', 'the base of each test\'s own store name (default test) · rebuild web app and re-run web tests instead of reusing cached results (or EXACT_NO_CACHE=1)'],
       ...DRIVE.filter(naming(['--storage', '--size', '--sim', ...TEST_IGNORES.map(name)], false)),
     ],
     internal: [...TEST_IGNORES, ...DRIVE_INTERNAL],
@@ -201,17 +207,17 @@ Ports    --port <n> or EXACT_PORT chooses the page’s port; otherwise web: head
       '  each op one quoted argument: "tap <target>" "type <target> <text>" "clock data|settle|+<ms>" "state [<name>]" tree "check [both]" "screenshot <png>" "resize <w>x<h>" "prefer <feature> <value>" back'],
     flags: DRIVE.filter(naming(DRIVE_FIRST, true)),
     more: DRIVE.filter(naming(DRIVE_FIRST, false)),
-    internal: ['--test <file>', '--only <pattern>', ...DRIVE_INTERNAL],
+    internal: ['--test <file>', '--only <pattern>', '--jobs <n>', '--workers <n>', '--no-cache', ...DRIVE_INTERNAL],
     body: `Gallery: ios|macos widget|activity <entry> tree|state|screenshot|clock
-  tree [<target>|--ax] · logs · layout|perf [<target>] · resize <w>x<h> · rotate <orientation> (iOS simulator) · close · back
+  tree [<target>|--ax] · logs · layout|perf [<target>] · resize <w>x<h> · rotate <orientation> · background <ms> · close · back
   state [<name>] [--full]  a state, resource or field, dotted: groceries.0.done; >8 KB: sizes
   tap <target> [contextmenu|hover|drag <dx> <dy>|down|…] · tap up (testId, exact text or label)
   type <target> <text>|key <Name>  (a select, date or checkbox: its value)
   clock data|settle|held|+<ms> [real]  replies · transitions · push
   check [dark|both] · screenshot <png> [over <ms> every <ms>] [window]  window: bars · --device captures display
-  Android reader drives refuse film and play layers only under --live. Record a live or normal run with adb shell screenrecord.
+  Android --live refuses film and play layers. Record any run with adb shell screenrecord.
   screenshot <png> compare <ref> · prefer <feature> <value> · fail|pass fetch <prefix>`,
-    bodyAll: `session <label> sends the later ops to the window that label names: main, a link's target or window-<n> (macOS; iOS and the sample hosts route by label too). On an iOS simulator, rotate takes portrait, portraitUpsideDown, landscapeLeft or landscapeRight. Unnamed, the host is one app.json ships, as test's. Builds if stale, launches, runs each quoted op and closes. A game's world: post [<surface>] <text> is a message its next tick reads (type <surface> message <text>). No --storage, no storage; --reset-storage empties a native store, --keep-storage keeps a web or compare's. A deep link is typed on the navigate= root: "type <root> euxy://p/1" (macOS, iOS: through protocol_handlers, no alert). Held contact: "tap <t> down [at <x> <y>]" "tap hold <ms>" "tap move [by] <x> <y> [over <ms>]" "tap up"; a drag from a point is "tap <t> drag <dx> <dy> from <x> <y>". A drag takes [hold ms during "read"] [then dx dy …], one finger throughout, as a test's does; under the agent's clock it moves the clock by its press, over and hold. Dragging into the keyboard needs --touch platform and the keyboard open. clock held [<target>…] [<n>s] waits for a held reply with the clock frozen, then runs clock data (default bound: 20 s). clock until state <path> == <JSON literal> within <ms> waits, the clock frozen, until state reads it (a stream's state after its first message); a miss names the last value. hold fetch <prefix> [method <M>] parks matching fetches off clock settle until release fetch <prefix> [method <M>] or virtual timeout. state media (Apple): each video's player (renderer, paused, currentTime, muted, volume); under the agent a video takes no audio session, and on iOS AVKit's own controls answer only --touch platform. keyboard height <points|clear> sets or clears a synthetic keyboard overlap; await keyboard [no] overlap waits for the resting overlap on iOS simulator and Android API 31+ (5 s bound).
+    bodyAll: `session <label> sends the later ops to the window that label names: main, a link's target or window-<n> (macOS; iOS and the sample hosts route by label too). On the Android APK and iOS simulator, rotate takes portrait, portraitUpsideDown, landscapeLeft or landscapeRight. On Android and iOS, background leaves the app for the given milliseconds, then resumes it. Unnamed, the host is one app.json ships, as test's. Builds if stale, launches, runs each quoted op and closes. A game's world: post [<surface>] <text> is a message its next tick reads (type <surface> message <text>). No --storage, no storage; --reset-storage empties a native store, --keep-storage keeps a web or compare's. A deep link is typed on the navigate= root: "type <root> euxy://p/1" (macOS, iOS: through protocol_handlers, no alert). Held contact: "tap <t> down [at <x> <y>]" "tap hold <ms>" "tap move [by] <x> <y> [over <ms>]" "tap up"; a drag from a point is "tap <t> drag <dx> <dy> from <x> <y>". A drag takes [hold ms during "read"] [then dx dy …], one finger throughout, as a test's does; under the agent's clock it moves the clock by its press, over and hold. Dragging into the keyboard needs --touch platform and the keyboard open. clock held [<target>…] [<n>s] waits for a held reply with the clock frozen, then runs clock data (default bound: 20 s). clock until state <path> == <JSON literal> within <ms> waits, the clock frozen, until state reads it (a stream's state after its first message); a miss names the last value. hold fetch <prefix> [method <M>] parks matching fetches off clock settle until release fetch <prefix> [method <M>] or virtual timeout. hold source <name> keeps what the source's resources would publish, leaving them pending, until release source <name> publishes it in the order it became ready (native hosts). state media (Apple): each video's player (renderer, paused, currentTime, muted, volume); under the agent a video takes no audio session, and on iOS AVKit's own controls answer only --touch platform. keyboard height <points|clear> sets or clears a synthetic keyboard overlap; await keyboard [no] overlap waits for the resting overlap on iOS simulator and Android API 31+ (5 s bound).
 Ports    web: --port/EXACT_PORT, else a named store’s port (20000-47999), else free. ${NATIVE_PORTS}`,
     example: 'bun exact.mjs agent web --storage s1 tree "tap add" "screenshot .exact/a.png"',
   },
@@ -223,7 +229,7 @@ Ports    web: --port/EXACT_PORT, else a named store’s port (20000-47999), else
       DRIVE.find(([flag]) => flag === '--backend <url>'),
       ['--sim <udid|name> · --duo <udid|name>|none · --touch platform|agent · --variant <name>', 'iOS: which simulator (else EXACT_SIM, a booted iPhone, or the newest Pro) · which iPhone Duo (else EXACT_DUO, .exact/duo, the Phone leg\'s Duo, the sole booted Duo or sole booted with the app installed, or the sole available Duo on iOS 27.1+; never guesses among several; none skips) · send every test tap through XCTest (`platform`; native-view taps and drags route through XCTest automatically) · which app.json variant (or EXACT_VARIANT)'],
       ['--shots <dir>', 'also copy every screenshot it captured there, named as in .exact/verify/ (a test\'s own `screenshot` steps too)'],
-      ['--rescroll · --strict · --json', 'ios: measure scrolling again though nothing it depends on changed · exit 1 on any counted problem (for CI) · the report as one JSON object (ios: `scrolling`, each finding\'s metric, value, UIKit\'s and remedy)'],
+      ['--rescroll · --strict · --json', 'ios, android: measure scrolling again though nothing it depends on changed · exit 1 on any counted problem (for CI) · the report as one JSON object (ios, android: `scrolling`, each finding\'s metric, value, reference and remedy)'],
     ],
     internal: ['--app <name>'],
     body: `Host     unnamed: one app.json ships (host, deploy.store, deploy.binaries): web when they name it or nothing, else the
@@ -237,17 +243,14 @@ One report: the build if it built, compiler warnings (as contract build prints t
 once, naming the screens it was on), tree --ax's (each screen's accessibility tree, read once), the relaunch, then
 "verify: clean" or "verify: N problems". A clean verify is done. One screenshot of each screen goes to .exact/verify/ (the first screen's per width and scheme, each
 test's named by the test, the relaunch's): look at them when the features work.
-Large    each of those screens again at the largest text size (ios: the simulator's, put back
-         after; web: a 53 px root, iOS's body there, at 390x844, and the tests run again there
-         to read up to 12 screens they pass through). Reports spills past an edge, squeezing and
-         overlap, with remedies that give text room. The web comparison leaves out content iOS
-         projects into its navigation bar and its tab bar. A smaller or fixed font is the tell, as is a line-clamp
-         in a list's row or hyphens="auto" on several words (a UILabel hyphenates only a word longer
-         than its line; grouped list rows hyphenate as cells do). Counted ("3 at the largest text size"), never failing.
+Large    each of those screens again at the largest text size (ios: simulator setting, restored after; android: in-process 2.0x fontScale, 32 dp body, restored after; web: 53 px root at 390x844, plus up to 12 toured screens). Reports spills, squeezing and overlap, with remedies that give text room. The web omits iOS projected bars. A smaller or fixed font is a tell, as is a list row's line-clamp or hyphens="auto" on several words. Counted ("3 at the largest text size"), never failing.
 Duo      ios: by default runs the tests again on an unambiguous existing iPhone Duo simulator (iOS 27.1+): boots it headless by default if shut down, installs the development build on it and runs with scratch app data, folds and turns it through its poses and keyboard check, restores its keyboard setting and flat pose, shuts it down if this run booted it, and leaves .exact/simulator unchanged. Skips with a note when none or several match; --duo <udid|name> remembers in .exact/duo; --duo none (or EXACT_DUO=none) skips.
-Native   windows: headless at app.json's window size, then the desktop's window (windows-window.png); android: the APK, light and dark, plus each screen's accessibility tree (tree --ax). Neither checks, reads the largest text or scrolls yet, and windows does not read the accessibility tree yet.
-Scroll   ios: ~15 s of real touches on a long first-screen list, once per build (host/apple/feel): "like UIKit", or
-         a counted finding per metric the app can fix; Exact's own one uncounted line; load > cores: physics only.
+Native   verify windows checks light and dark modes headless at app.json's window size, then captures the desktop window (windows-window.png).
+         Windows skips tree --ax, largest text, test-end reload and the scrolling probe.
+         verify android checks the APK in light and dark modes and at the largest text size (fontScale 2.0, 32 dp).
+         It also runs tree --ax, test-end reload and the scrolling probe.
+Scroll   ios, android: real touches on a long first-screen list, once per build (host/apple/feel, host/android/feel): "like UIKit" or "like Android", or
+         a counted finding per metric the app can fix; Exact's own one uncounted line; busy simulator/emulator: physics only.
 Runs     to completion: exit 1 when the build, a test, a launch or the relaunch fails; the findings (check's, tree --ax's, the
          relaunch's, the largest text size's, scrolling's) and the compiler's warnings are counted, never fail it but under --strict. A
          screen no test ends on is not checked: end a test there. Its first line says about how long it takes (its last run's time): wait that once.
@@ -396,7 +399,7 @@ Ports    none. Runs to completion.`,
       ['--bundle', 'build a production .aab with an upload key; implies --release and no install'],
       ['--split-bake', 'package baked data separately on supported hosts for this signed production release; lets Cargo reuse the native host'],
       ['--headless', 'build the Linux host for Android instead (agent android --headless runs it under adb shell)'],
-      ['--abis <abis>', 'APK or bundle ABIs: arm64-v8a (default), x86_64, or both comma-separated; each needs its Rust target and Hermes bundle when used'],
+      ['--abis <abis>', 'APK or bundle ABIs: arm64-v8a (default), x86_64, armeabi-v7a, or a comma-separated list; each needs its Rust target and Hermes bundle when used'],
       ['--write-locks', 'regenerate gradle.lockfile and gradle-verification.xml after graph changes; review and commit both'],
       jsonBuilt(', installed (the device\'s serial, or null with none ready)', '; printed after the install; not with --run'),
     ],
@@ -712,11 +715,11 @@ export function indexText({ verbs = Object.keys(HELP).filter((v) => !['new', 'ad
 /** What the generated exact.mjs prints for `help [verb]`, no verb, or a verb's `--help`; the exit code.
  * `all` among the command's arguments (`agent --help all`, `help agent all`) asks for the whole text. */
 export function printHelp(verb, { verbs, own = {}, all = process.argv.slice(2).includes('all') } = {}) {
-  if (!verb) return console.log(indexText({ verbs, own })), 0;
-  if (own[verb] && !HELP[verb]) return console.log(`${verb}: this app's own command (app.json commands): ${own[verb].join(' ')}\nIts arguments follow as given; run in the app's directory.`), 0;
+  if (!verb) return writeOut(indexText({ verbs, own })), 0;
+  if (own[verb] && !HELP[verb]) return writeOut(`${verb}: this app's own command (app.json commands): ${own[verb].join(' ')}\nIts arguments follow as given; run in the app's directory.`), 0;
   const text = (!verbs || verbs.includes(verb)) && helpText(verb, { all });
-  if (text) return console.log(text), 0;
-  console.error(`no verb ${verb}\n\n${indexText({ verbs, own })}`);
+  if (text) return writeOut(text), 0;
+  writeErr(`no verb ${verb}\n\n${indexText({ verbs, own })}`);
   return 2;
 }
 
@@ -787,7 +790,7 @@ export function appleBuildRefusal(args, env = process.env, platform = process.pl
  * would take the next flag, or nothing and so its default. A value in brackets (`--login [hidden]`)
  * is optional. With `parsed`, `argv` is what the script's own parser left, so every flag still in it
  * is unknown (agent.mjs). */
-export function guardFlags(verb, argv, { parsed = false, say = console.log, fail = console.error, exit = process.exit } = {}) {
+export function guardFlags(verb, argv, { parsed = false, say = writeOut, fail = writeErr, exit = process.exit } = {}) {
   if (argv.includes('--help') || argv.includes('-h')) { say(helpText(verb, { all: argv.includes('all') })); return exit(0); }
   // The selection, for this process and every one it starts, before anything resolves the app (LLP 1030.008 D3).
   if (VARIANT_VERBS.has(verb) && !knownFlags(verb).has('--variant') && (argv.includes('--variant') || process.argv.includes('--variant'))) {
@@ -817,8 +820,7 @@ export function guardFlags(verb, argv, { parsed = false, say = console.log, fail
  * the descriptor EXACT_JSON_FD names (app-cli.mjs `jsonBuild`); a build run alone writes it to stdout. */
 export function reportBuilt(result) {
   const line = `${JSON.stringify(result)}\n`, fd = Number(process.env.EXACT_JSON_FD);
-  if (fd > 2) writeSync(fd, line);
-  else process.stdout.write(line);
+  writeFdSync(fd > 2 ? fd : 1, line);
 }
 
 if (import.meta.main) { const args = process.argv.slice(2); process.exit(printHelp(args.find((a) => a !== 'all') ?? '', { all: args.includes('all') })); }

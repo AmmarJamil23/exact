@@ -244,19 +244,13 @@ fn the_mouses_back_and_forward_buttons_step_history_at_their_release() {
         let pad = format!("box testId=\"pad\" width=400 height=400 {handler}=hold");
         let source = (APP.replace("ROOT", "").replace("BACK", &pad))
             .replace("  action claim\n", &format!("{hold}  action claim\n"));
-        let (mut p, error) = Presenter::boot_with(
-            &crate::test_plan(&source),
-            (),
-            (400., 800.),
-            1.,
-            PathBuf::new(),
-            PainterChoice::Cpu,
-        )
-        .unwrap();
-        assert!(error.is_none(), "{error:?}");
+        let mut p = boot_source(&source);
         open(&mut p);
-        p.pointer_aux(8, true, 20., 20., 1.);
-        p.pointer_aux(8, false, 20., 20., 2.);
+        let pad = id(&p, "pad").unwrap();
+        let (x, y, w, h) = p.rect_of(pad).unwrap();
+        let (x, y) = (x + w / 2., y + h / 2.);
+        p.pointer_aux(8, true, x, y, 1.);
+        p.pointer_aux(8, false, x, y, 2.);
         assert_eq!(on_detail(&p), !back, "{handler}");
         assert_eq!(
             slot(&p, "kept"),
@@ -1036,21 +1030,9 @@ component App
 
 fn configure_device(p: &mut Presenter<()>, tv: bool) {
     let device = Device {
-        night: false,
-        font_scale: 1.0,
-        orientation: None,
-        screen_reader: exact_runner::ScreenReader::Unknown,
-        locale: "en-US".into(),
-        rtl: false,
-        hour24: false,
-        reduced_motion: false,
-        bold_text: false,
-        high_contrast: false,
         touch: !tv,
         tv,
-        touch_slop: 8.0,
-        dates: String::new(),
-        format_locale: String::new(),
+        ..Device::phone()
     };
     assert!(p.set_device(&device).is_none());
     p.advance(16.);
@@ -1329,7 +1311,7 @@ component App
             "history root + inert main",
             false,
             &["go-history", "toggle-busy"],
-            false,
+            true,
         ),
         ("history root TV no search", true, &["go-history"], true),
         (

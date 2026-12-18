@@ -726,6 +726,7 @@ pub fn development_build() -> bool {
 #[doc(hidden)]
 pub mod web_jobs {
     use super::*;
+    use std::cell::{OnceCell, RefCell};
     use web_sys::js_sys::{self, Array, Function, Object, Reflect, Uint8Array, WeakMap};
     use web_sys::wasm_bindgen::{self, JsCast, JsValue};
 
@@ -733,7 +734,7 @@ pub mod web_jobs {
     pub fn install<H: Hooks>() {
         if let Err(error) = install_module_transport::<H>(Browser) {
             if matches!(error, WireError::DuplicateName(_)) {
-                invoke("discard", &[]);
+                discard();
             }
             web_sys::console::error_1(
                 &format!("exact: could not install GPU jobs transport: {error:?}").into(),
@@ -754,21 +755,176 @@ pub mod web_jobs {
 
     struct Browser;
 
+    struct CachedEndpoint {
+        endpoint: JsValue,
+        start: Function,
+        events: Function,
+        can_post: Function,
+        busy_workers: Function,
+        idle_workers: Function,
+        set_asking: Function,
+        post: Function,
+        read_result: Function,
+        accept_answer: Function,
+        reject: Function,
+        forget_attempt: Function,
+        forget: Function,
+        retire: Function,
+        report: Function,
+    }
+
+    struct PostKeys {
+        attempt: JsValue,
+        name: JsValue,
+        input: JsValue,
+    }
+
+    #[derive(Default)]
+    struct BindingCache {
+        jobs: Option<WeakMap>,
+        memory: Option<Object>,
+        endpoint: Option<CachedEndpoint>,
+    }
+
+    thread_local! {
+        static CACHE: RefCell<BindingCache> = RefCell::new(BindingCache::default());
+        static POST_KEYS: OnceCell<PostKeys> = const { OnceCell::new() };
+    }
+
     fn get(value: &JsValue, name: &str) -> Option<JsValue> {
         Reflect::get(value, &JsValue::from_str(name)).ok()
     }
 
-    fn invoke(method: &str, args: &[JsValue]) -> JsValue {
-        let result = (|| {
-            let exact = get(&js_sys::global(), "exact")?;
-            let gpu = get(&exact, "gpu")?;
-            let jobs = get(&gpu, "jobs")?.dyn_into::<WeakMap>().ok()?;
-            let memory = wasm_bindgen::memory().unchecked_into::<Object>();
-            let endpoint = jobs.get(&memory);
-            let function = get(&endpoint, method)?.dyn_into::<Function>().ok()?;
-            function.apply(&endpoint, &args.iter().collect()).ok()
-        })();
-        result.unwrap_or(JsValue::UNDEFINED)
+    fn method(value: &JsValue, name: &str) -> Option<Function> {
+        get(value, name)?.dyn_into::<Function>().ok()
+    }
+
+    fn lookup_jobs_map() -> Option<WeakMap> {
+        let exact = get(&js_sys::global(), "exact")?;
+        let gpu = get(&exact, "gpu")?;
+        get(&gpu, "jobs")?.dyn_into::<WeakMap>().ok()
+    }
+
+    impl CachedEndpoint {
+        fn resolve(endpoint: JsValue) -> Option<Self> {
+            if endpoint.is_undefined() || endpoint.is_null() {
+                return None;
+            }
+            Some(Self {
+                start: method(&endpoint, "start")?,
+                events: method(&endpoint, "events")?,
+                can_post: method(&endpoint, "canPost")?,
+                busy_workers: method(&endpoint, "busyWorkers")?,
+                idle_workers: method(&endpoint, "idleWorkers")?,
+                set_asking: method(&endpoint, "setAsking")?,
+                post: method(&endpoint, "post")?,
+                read_result: method(&endpoint, "readResult")?,
+                accept_answer: method(&endpoint, "acceptAnswer")?,
+                reject: method(&endpoint, "reject")?,
+                forget_attempt: method(&endpoint, "forgetAttempt")?,
+                forget: method(&endpoint, "forget")?,
+                retire: method(&endpoint, "retire")?,
+                report: method(&endpoint, "report")?,
+                endpoint,
+            })
+        }
+    }
+
+    impl BindingCache {
+        fn current_endpoint(&mut self) -> Option<JsValue> {
+            let memory = self
+                .memory
+                .get_or_insert_with(|| wasm_bindgen::memory().unchecked_into::<Object>());
+            if let Some(jobs) = &self.jobs {
+                let endpoint = jobs.get(memory);
+                if !endpoint.is_undefined() && !endpoint.is_null() {
+                    return Some(endpoint);
+                }
+            }
+            let jobs = lookup_jobs_map()?;
+            let endpoint = jobs.get(memory);
+            self.jobs = Some(jobs);
+            (!endpoint.is_undefined() && !endpoint.is_null()).then_some(endpoint)
+        }
+
+        // Re-checks the WeakMap entry so stub -> transport -> deleted transitions are observed.
+        fn take_verified(&mut self) -> Result<CachedEndpoint, Option<JsValue>> {
+            let Some(current) = self.current_endpoint() else {
+                self.endpoint = None;
+                return Err(None);
+            };
+            if self
+                .endpoint
+                .as_ref()
+                .is_some_and(|cached| Object::is(&current, &cached.endpoint))
+            {
+                return Ok(self.endpoint.take().unwrap());
+            }
+            self.endpoint = None;
+            Err(Some(current))
+        }
+
+        fn put_cached(&mut self, ep: CachedEndpoint) {
+            if self.endpoint.is_none() {
+                self.endpoint = Some(ep);
+            }
+        }
+    }
+
+    fn take_verified_endpoint() -> Result<CachedEndpoint, Option<JsValue>> {
+        match CACHE.with(|cache| cache.borrow_mut().take_verified()) {
+            Ok(ep) => Ok(ep),
+            Err(Some(current)) => match CachedEndpoint::resolve(current.clone()) {
+                Some(ep) => Ok(ep),
+                None => Err(Some(current)),
+            },
+            Err(None) => Err(None),
+        }
+    }
+
+    fn discard() {
+        let endpoint = CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.endpoint = None;
+            cache.current_endpoint()
+        });
+        if let Some(endpoint) = endpoint {
+            if let Some(func) = method(&endpoint, "discard") {
+                let _ = func.call0(&endpoint);
+            }
+        }
+    }
+
+    fn with_cached(
+        fallback_method: &str,
+        call_cached: impl FnOnce(&CachedEndpoint) -> Result<JsValue, JsValue>,
+        call_fallback: impl FnOnce(&JsValue, &Function) -> Result<JsValue, JsValue>,
+    ) -> JsValue {
+        let target = match CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if let Some(ep) = cache.endpoint.take() {
+                return Ok(ep);
+            }
+            Err(cache.current_endpoint())
+        }) {
+            Ok(ep) => Ok(ep),
+            Err(Some(endpoint)) => match CachedEndpoint::resolve(endpoint.clone()) {
+                Some(ep) => Ok(ep),
+                None => Err(Some(endpoint)),
+            },
+            Err(None) => Err(None),
+        };
+        match target {
+            Ok(ep) => {
+                let result = call_cached(&ep);
+                CACHE.with(|cache| cache.borrow_mut().put_cached(ep));
+                result.ok().unwrap_or(JsValue::UNDEFINED)
+            }
+            Err(Some(endpoint)) => method(&endpoint, fallback_method)
+                .and_then(|func| call_fallback(&endpoint, &func).ok())
+                .unwrap_or(JsValue::UNDEFINED),
+            Err(None) => JsValue::UNDEFINED,
+        }
     }
 
     fn number(value: JsValue) -> f64 {
@@ -821,13 +977,46 @@ pub mod web_jobs {
     impl Transport for Browser {
         fn start(&self, names: &[&str]) {
             let names: Array = names.iter().map(|name| JsValue::from_str(name)).collect();
-            invoke("start", &[names.into()]);
+            let arg: JsValue = names.into();
+            match take_verified_endpoint() {
+                Ok(ep) => {
+                    let _ = ep.start.call1(&ep.endpoint, &arg);
+                    CACHE.with(|cache| cache.borrow_mut().put_cached(ep));
+                }
+                Err(Some(endpoint)) => {
+                    if let Some(func) = method(&endpoint, "start") {
+                        let _ = func.call1(&endpoint, &arg);
+                    }
+                }
+                Err(None) => {}
+            }
         }
 
         fn events(&self, queue: QueueId) -> (TransportState, Vec<TransportEvent>) {
-            let Ok(snapshot) = invoke("events", &[queue.into()]).dyn_into::<Array>() else {
+            let arg = JsValue::from(queue);
+            let (raw, cached) = match take_verified_endpoint() {
+                Ok(ep) => {
+                    let value = ep
+                        .events
+                        .call1(&ep.endpoint, &arg)
+                        .ok()
+                        .unwrap_or(JsValue::UNDEFINED);
+                    (value, Some(ep))
+                }
+                Err(Some(endpoint)) => {
+                    let value = method(&endpoint, "events")
+                        .and_then(|func| func.call1(&endpoint, &arg).ok())
+                        .unwrap_or(JsValue::UNDEFINED);
+                    (value, None)
+                }
+                Err(None) => (JsValue::UNDEFINED, None),
+            };
+            let Ok(snapshot) = raw.dyn_into::<Array>() else {
                 return (TransportState::Ended, Vec::new());
             };
+            if let Some(ep) = cached {
+                CACHE.with(|cache| cache.borrow_mut().put_cached(ep));
+            }
             let state = match number(snapshot.get(0)) as i32 {
                 -1 => TransportState::Ended,
                 0 => TransportState::Starting,
@@ -843,46 +1032,86 @@ pub mod web_jobs {
         }
 
         fn can_post(&self, queue: QueueId) -> bool {
-            invoke("canPost", &[queue.into()]).as_bool() == Some(true)
+            let arg = JsValue::from(queue);
+            with_cached(
+                "canPost",
+                |ep| ep.can_post.call1(&ep.endpoint, &arg),
+                |this, func| func.call1(this, &arg),
+            )
+            .as_bool()
+                == Some(true)
         }
 
         fn busy_workers(&self, queue: QueueId) -> usize {
-            number(invoke("busyWorkers", &[queue.into()])) as usize
+            let arg = JsValue::from(queue);
+            number(with_cached(
+                "busyWorkers",
+                |ep| ep.busy_workers.call1(&ep.endpoint, &arg),
+                |this, func| func.call1(this, &arg),
+            )) as usize
         }
 
         fn idle_workers(&self) -> usize {
-            number(invoke("idleWorkers", &[])) as usize
+            number(with_cached(
+                "idleWorkers",
+                |ep| ep.idle_workers.call0(&ep.endpoint),
+                |this, func| func.call0(this),
+            )) as usize
         }
 
         fn set_asking(&self, queue: QueueId, asking: bool) {
-            invoke("setAsking", &[queue.into(), asking.into()]);
+            let queue = JsValue::from(queue);
+            let asking = JsValue::from(asking);
+            with_cached(
+                "setAsking",
+                |ep| ep.set_asking.call2(&ep.endpoint, &queue, &asking),
+                |this, func| func.call2(this, &queue, &asking),
+            );
         }
 
         fn post(&self, queue: QueueId, jobs: &[Posting]) -> Option<WorkerId> {
-            let jobs: Array = jobs
-                .iter()
-                .map(|job| {
-                    let [low, high] = words(job.attempt);
-                    let row = Object::new();
-                    for (name, value) in [
-                        ("attempt", Array::of2(&low, &high).into()),
-                        ("name", JsValue::from_str(job.name)),
-                        ("input", Uint8Array::from(job.input.as_slice()).into()),
-                    ] {
-                        let _ = Reflect::set(&row, &JsValue::from_str(name), &value);
-                    }
-                    row
-                })
-                .collect();
-            let worker = number(invoke("post", &[queue.into(), jobs.into()])) as u32;
+            let jobs: Array = POST_KEYS.with(|slot| {
+                let keys = slot.get_or_init(|| PostKeys {
+                    attempt: JsValue::from_str("attempt"),
+                    name: JsValue::from_str("name"),
+                    input: JsValue::from_str("input"),
+                });
+                jobs.iter()
+                    .map(|job| {
+                        let [low, high] = words(job.attempt);
+                        let row = Object::new();
+                        let _ = Reflect::set(&row, &keys.attempt, &Array::of2(&low, &high));
+                        let _ = Reflect::set(&row, &keys.name, &JsValue::from_str(job.name));
+                        let _ = Reflect::set(
+                            &row,
+                            &keys.input,
+                            &Uint8Array::from(job.input.as_slice()),
+                        );
+                        row
+                    })
+                    .collect()
+            });
+            let queue = JsValue::from(queue);
+            let jobs: JsValue = jobs.into();
+            let worker = number(with_cached(
+                "post",
+                |ep| ep.post.call2(&ep.endpoint, &queue, &jobs),
+                |this, func| func.call2(this, &queue, &jobs),
+            )) as u32;
             (worker != 0).then_some(worker)
         }
 
         fn read_result(&self, queue: QueueId, id: Attempt, out: &mut [u8]) -> ResultRead {
+            let queue = JsValue::from(queue);
             let [low, high] = words(id);
-            let result = invoke(
+            let len = JsValue::from(out.len() as u32);
+            let result = with_cached(
                 "readResult",
-                &[queue.into(), low, high, (out.len() as u32).into()],
+                |ep| {
+                    ep.read_result
+                        .call4(&ep.endpoint, &queue, &low, &high, &len)
+                },
+                |this, func| func.call4(this, &queue, &low, &high, &len),
             );
             if result.is_null() || result.is_undefined() {
                 return ResultRead::Gone;
@@ -897,28 +1126,67 @@ pub mod web_jobs {
         }
 
         fn accept_answer(&self) {
-            invoke("acceptAnswer", &[]);
+            with_cached(
+                "acceptAnswer",
+                |ep| ep.accept_answer.call0(&ep.endpoint),
+                |this, func| func.call0(this),
+            );
         }
 
         fn reject(&self, worker: WorkerId) {
-            invoke("reject", &[worker.into()]);
+            let worker = JsValue::from(worker);
+            with_cached(
+                "reject",
+                |ep| ep.reject.call1(&ep.endpoint, &worker),
+                |this, func| func.call1(this, &worker),
+            );
         }
 
         fn forget_attempt(&self, queue: QueueId, id: Attempt) {
+            let queue = JsValue::from(queue);
             let [low, high] = words(id);
-            invoke("forgetAttempt", &[queue.into(), low, high]);
+            with_cached(
+                "forgetAttempt",
+                |ep| ep.forget_attempt.call3(&ep.endpoint, &queue, &low, &high),
+                |this, func| func.call3(this, &queue, &low, &high),
+            );
         }
 
         fn forget(&self, queue: QueueId) {
-            invoke("forget", &[queue.into()]);
+            let queue = JsValue::from(queue);
+            with_cached(
+                "forget",
+                |ep| ep.forget.call1(&ep.endpoint, &queue),
+                |this, func| func.call1(this, &queue),
+            );
         }
 
         fn retire(&self, queue: QueueId) {
-            invoke("retire", &[queue.into()]);
+            let queue = JsValue::from(queue);
+            with_cached(
+                "retire",
+                |ep| ep.retire.call1(&ep.endpoint, &queue),
+                |this, func| func.call1(this, &queue),
+            );
         }
 
         fn report(&self) -> TransportReport {
-            let Ok(row) = invoke("report", &[]).dyn_into::<Array>() else {
+            let raw = match take_verified_endpoint() {
+                Ok(ep) => {
+                    let value = ep
+                        .report
+                        .call0(&ep.endpoint)
+                        .ok()
+                        .unwrap_or(JsValue::UNDEFINED);
+                    CACHE.with(|cache| cache.borrow_mut().put_cached(ep));
+                    value
+                }
+                Err(Some(endpoint)) => method(&endpoint, "report")
+                    .and_then(|func| func.call0(&endpoint).ok())
+                    .unwrap_or(JsValue::UNDEFINED),
+                Err(None) => JsValue::UNDEFINED,
+            };
+            let Ok(row) = raw.dyn_into::<Array>() else {
                 return TransportReport::default();
             };
             TransportReport {

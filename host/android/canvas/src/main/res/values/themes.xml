@@ -35,4 +35,14 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowAnimationStyle">@style/ExactAlert</item>
     </style>
+    <!-- A blurred menu's window (Glass, LLP 1115.001 D10): floating, undimmed, untitled, and translucent, without
+         which DecorView gives the window no background blur; its background, blur, place and motion are set on the
+         window. -->
+    <style name="ExactMenuWindow" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
 </resources>

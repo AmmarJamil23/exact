@@ -2,23 +2,16 @@
 //! point past its edge without moving, the front box still wins where boxes
 //! overlap, and a clip above it or on it cuts the slop.
 use super::*;
-use crate::{DataError, DataSource, Runner};
+use crate::Runner;
 use exact_kernel::Offer;
 
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
-fn boot(body: &str) -> Runner<NoData> {
+fn boot(body: &str) -> Runner<()> {
     let source = format!(
         "component App\n  view\n    column id=\"page\" position=\"relative\" width=200 height=200\n{body}"
     );
     let mut r = Runner::boot(
         contract::compile(&source).unwrap(),
-        NoData,
+        (),
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -31,7 +24,7 @@ fn boot(body: &str) -> Runner<NoData> {
     r
 }
 
-fn hit(r: &Runner<NoData>, x: f64, y: f64) -> Value {
+fn hit(r: &Runner<()>, x: f64, y: f64) -> Value {
     let scrolled = Scrolled::default();
     GeometryEnv::new(r.kernel(), &scrolled, &KERNEL, &[])
         .read(
@@ -55,7 +48,7 @@ fn a_slop_takes_points_past_the_box_and_moves_nothing() {
     };
     let plain = boot(&body(""));
     let r = boot(&body(" -exact-hit-slop=\"10px 4px 0 6px\""));
-    let frame = |r: &Runner<NoData>| {
+    let frame = |r: &Runner<()>| {
         let view = view_of(r.kernel(), "small").unwrap();
         kernel_frame(r.kernel(), &Scrolled::default(), view)
     };

@@ -5,7 +5,9 @@
 // An app outside this checkout is named by EXACT_APP_DIR, as its exact.mjs sets it.
 import { spawnSync } from 'node:child_process';
 import { bakeTarget, bakeWatchEnv, buildBake, cargoEnvironment, carriesWebView, checkUpdateTrustGate, gpuModules, HOST_DEV, linuxBinary, linuxBuild, linuxWebArgs, linuxWebProduct, resolveApp } from './app.mjs';
-import { cargoBakeInputs, cargoLockPaths, lockReadingUnits } from './cargo-dep-info.mjs';
+import { driveBuildEnv } from './agent-build.mjs';
+import { cargoBakeInputs, cargoLockPaths, lockReadingUnits, refreshWorkspaceBindings } from './cargo-dep-info.mjs';
+import { keptForBake } from './kept-crates.mjs';
 import { linuxBin } from './app-shells.mjs';
 import { placeLibrary, prepareLibrary } from './package-libraries.mjs';
 import { guardFlags, reportBuilt } from './help.mjs';
@@ -26,28 +28,44 @@ const app = resolveApp(name);
 let bin;
 try { bin = linuxBin(app); } catch (error) { console.error(error.message); process.exit(1); }
 const binary = linuxBinary(app, bin), [cmd, ...args] = linuxBuild(app, bin);
+const linuxBakeTarget = app.hasGpu || gpuModules(app.manifest, 'linux').length ? bakeTarget('linux') : (process.env.CARGO_BUILD_TARGET?.trim() || bakeTarget('linux'));
 // A package's prebuilt library, fetched and checked before Cargo links it (LLP 1154 D3).
 let library;
-try { library = prepareLibrary(app.dir, bakeTarget('linux')); } catch (error) { console.error(error.message); process.exit(1); }
+try { library = prepareLibrary(app.dir, linuxBakeTarget); } catch (error) { console.error(error.message); process.exit(1); }
 // With what its bake watches named (`bakeWatchEnv`): unset, an absent settings file is a watched input that is gone.
 let built, web = null;
 withSlotSync('native-build', { label: `${app.name} (linux)`, worktree: app.dir }, () => {
-  const { env: buildEnv } = applyScaledBuildJobs({ ...process.env, ...bakeWatchEnv(app), CARGO_TARGET_DIR: app.target });
+  const launch = process.env.EXACT_UPDATE_TRUST === 'production' ? {} : process.env;
+  const { env: buildEnv } = applyScaledBuildJobs({ ...driveBuildEnv(app, process.env, launch), ...bakeWatchEnv(app), CARGO_TARGET_DIR: app.target });
   // What the build's plan can make; a build with no bake can change its plan, as a development build does.
   let bake = { trust: buildEnv.EXACT_UPDATE_TRUST ?? 'development' };
   if (app.hasGpu || gpuModules(app.manifest, 'linux').length) {
-    try { bake = buildBake(app, 'linux', bakeTarget('linux'), { profile: HOST_DEV, env: buildEnv }); built = { status: 0 }; }
+    try { bake = buildBake(app, 'linux', linuxBakeTarget, { profile: HOST_DEV, env: buildEnv }); built = { status: 0 }; }
     catch (error) { console.error(error.message); built = { status: 1 }; }
   } else {
     try {
       delete buildEnv.EXACT_UPDATE_TRUST_GATE;
       checkUpdateTrustGate(app, { kind: 'linux', env: buildEnv });
+      // Without an explicit target Cargo writes straight into host-dev. Seed it before
+      // looking for generated bindings, and leave Cargo to judge every unit's freshness.
+      const kept = buildEnv.CARGO_BUILD_BUILD_DIR ? null : keptForBake(resolve(import.meta.dir, '..'), app, 'linux', 'linux',
+        process.env.CARGO_BUILD_TARGET?.trim() || null, { profile: HOST_DEV }, buildEnv);
       const workspace = app.workspace ?? app.dir;
       delete buildEnv.EXACT_BAKED;
-      const meta = spawnSync('cargo', ['metadata', '--no-deps', '--offline', '--color', 'never', '--format-version', '1'], { cwd: workspace, env: cargoEnvironment(buildEnv), encoding: 'utf8', maxBuffer: 64 << 20 });
-      const parsedMeta = meta.status === 0 ? JSON.parse(meta.stdout) : null;
+      // The binding refresh already asks Cargo for every package. Keep the workspace
+      // members that --no-deps would return, even when a dependency shares a name.
+      let parsedMeta = refreshWorkspaceBindings(workspace, linuxBakeTarget, HOST_DEV, buildEnv);
+      if (parsedMeta?.workspace_members) {
+        const members = new Set(parsedMeta.workspace_members);
+        parsedMeta = { ...parsedMeta, packages: parsedMeta.packages.filter(p => members.has(p.id)) };
+      } else {
+        // An offline query can fail before Cargo downloads dependencies. The app's
+        // own manifest still supplies its bake watches and lock checks.
+        const meta = spawnSync('cargo', ['metadata', '--no-deps', '--offline', '--color', 'never', '--format-version', '1'], { cwd: workspace, env: cargoEnvironment(buildEnv), encoding: 'utf8', maxBuffer: 64 << 20 });
+        parsedMeta = meta.status === 0 ? JSON.parse(meta.stdout) : null;
+      }
       const pkg = parsedMeta?.packages.find(p => p.name === app.crate('linux')) ?? null;
-      const recordInputs = pkg ? cargoBakeInputs(pkg, bakeTarget('linux'), HOST_DEV, buildEnv) : () => {};
+      const recordInputs = pkg ? cargoBakeInputs(pkg, linuxBakeTarget, HOST_DEV, buildEnv) : () => {};
       const run = () => spawnSync(cmd, [...args, '--message-format=json-render-diagnostics'], { cwd: workspace, env: cargoEnvironment(buildEnv), stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 64 << 20 });
       built = run();
       if (built.status === 0) {
@@ -61,7 +79,10 @@ withSlotSync('native-build', { label: `${app.name} (linux)`, worktree: app.dir }
           built = run();
           if (built.status === 0) messages = (built.stdout ?? '').split('\n').filter(line => line.startsWith('{')).map(JSON.parse);
         }
-        if (built.status === 0) recordInputs(messages, { wholeLock: buildEnv.EXACT_BAKE_WHOLE_LOCK === '1', lockReaders: lockRead?.files ?? [], lockReaderPackages: lockRead?.packages ?? [] });
+        if (built.status === 0) {
+          recordInputs(messages, { wholeLock: buildEnv.EXACT_BAKE_WHOLE_LOCK === '1', lockReaders: lockRead?.files ?? [], lockReaderPackages: lockRead?.packages ?? [] });
+          kept?.finish();
+        }
       }
     } catch (error) { console.error(error.message); built = { status: 1 }; }
   }

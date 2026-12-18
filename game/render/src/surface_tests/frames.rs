@@ -294,6 +294,51 @@ fn resting_engine_systems_keep_the_picture_when_sensor_samples_arrive() {
 }
 
 #[test]
+fn empty_slow_emitter_keeps_idle_picture_between_births() {
+    use exact_game::Emitter;
+    struct SlowEmitter;
+    impl Game for SlowEmitter {
+        const ID: &'static str = "slow-emitter";
+        const HZ: u32 = 60;
+        type Args = DiceArgs;
+        fn setup(w: &mut World, a: &DiceArgs) {
+            Dice::setup(w, a);
+            w.spawn((
+                Transform::default(),
+                Emitter::sparks().rate(0.1).lifetime(0.5),
+            ));
+        }
+        fn tick(_: &mut World, _: &Input, _: &DiceArgs) {}
+        fn render_idle(_: &World, _: &DiceArgs) -> bool {
+            true
+        }
+    }
+    let mut sim = exact_game::Sim::<SlowEmitter>::new(DiceArgs::default()).unwrap();
+    let feed = crate::Feed::default();
+    let before = feed.idle_picture(sim.world());
+    let pic_before = sim.world().emitter_picture_revision();
+    // 60 ticks at 60 Hz (1000 ms) advance age and fraction without birthing a particle.
+    sim.run(1000.);
+    let (age, fraction, alive) = {
+        let mut emitters = sim.world().query::<&Emitter>();
+        let (_, e) = emitters.iter().next().unwrap();
+        (e.state.age, e.state.fraction, e.state.alive)
+    };
+    assert_eq!(age, 60);
+    assert!((fraction - f64::from(0.1_f32)).abs() < 1e-12);
+    assert_eq!(alive, 0);
+    assert_eq!(sim.world().emitter_picture_revision(), pic_before);
+    assert!(
+        feed.idle_picture(sim.world()) == before,
+        "idle picture must stay unchanged between particle births"
+    );
+    // Advancing past the first birth at 10 s dirties the idle picture.
+    sim.run(10_000.);
+    assert!(sim.world().emitter_picture_revision() != pic_before);
+    assert!(feed.idle_picture(sim.world()) != before);
+}
+
+#[test]
 fn slow_and_paused_worlds_rest_with_input_already_running() {
     use std::task::Poll;
     struct Slow;
@@ -948,4 +993,175 @@ fn a_refused_device_event_reports_its_error_at_delivery() {
         }
     ));
     assert!(module.take_error().contains("is a pad button"));
+}
+
+#[test]
+fn hook_opaque_output_defaults_false_and_opts_in() {
+    #[derive(Default)]
+    struct ToggleHook {
+        opaque: bool,
+    }
+    impl crate::Hooks for ToggleHook {
+        fn opaque_output(&self) -> bool {
+            self.opaque
+        }
+    }
+    let Some(gpu) = gpu() else { return };
+
+    // Non-hook surface starts non-opaque before first draw, then promises opaque output.
+    let mut plain = live_dice(false);
+    assert!(!plain.opaque());
+    fixture::render(&gpu, &mut plain, &live(0.)).unwrap();
+    assert!(plain.opaque());
+
+    // Hooked surface defaults to non-opaque, respects opt-in dynamically, and resets on loss.
+    let mut hooked = WorldSurface::<Dice, (), false, ToggleHook>::default();
+    hooked.clock(false);
+    hooked.bind(&args(false, 0, 0), None).unwrap();
+    assert!(!hooked.opaque());
+    fixture::render(&gpu, &mut hooked, &live(0.)).unwrap();
+    assert!(!hooked.opaque(), "hooks default to transparent swapchain");
+
+    hooked.hooks.opaque = true;
+    fixture::render(&gpu, &mut hooked, &live(PERIOD)).unwrap();
+    assert!(hooked.opaque(), "hook opt-in enables opaque swapchain");
+
+    hooked.hooks.opaque = false;
+    fixture::render(&gpu, &mut hooked, &live(2. * PERIOD)).unwrap();
+    assert!(
+        !hooked.opaque(),
+        "dynamic opt-out clears Surface::opaque() for the next frame"
+    );
+
+    hooked.hooks.opaque = true;
+    fixture::render(&gpu, &mut hooked, &live(3. * PERIOD)).unwrap();
+    assert!(hooked.opaque());
+    hooked.device_lost();
+    assert!(
+        !hooked.opaque(),
+        "device loss resets opaque swapchain state"
+    );
+
+    // Static opaque hook resets on device loss and restores on the replacement device's draw.
+    #[derive(Default)]
+    struct StaticOpaqueHook;
+    impl crate::Hooks for StaticOpaqueHook {
+        fn opaque_output(&self) -> bool {
+            true
+        }
+    }
+    let mut static_hooked = WorldSurface::<Dice, (), false, StaticOpaqueHook>::default();
+    static_hooked.clock(false);
+    static_hooked.bind(&args(false, 0, 0), None).unwrap();
+    assert!(!static_hooked.opaque());
+    fixture::render(&gpu, &mut static_hooked, &live(0.)).unwrap();
+    assert!(static_hooked.opaque());
+    static_hooked.device_lost();
+    assert!(!static_hooked.opaque());
+    fixture::render(&gpu, &mut static_hooked, &live(PERIOD)).unwrap();
+    assert!(static_hooked.opaque());
+}
+
+#[test]
+fn advance_frame_advances_live_hooked_world_after_first_ready_frame() {
+    #[derive(Default)]
+    struct TrackedHook {
+        needs: crate::Needs,
+        drawable: bool,
+        tracked: Vec<exact_game::Entity>,
+        last_pose_x: Option<f32>,
+        prepares: u32,
+    }
+    impl crate::Hooks for TrackedHook {
+        fn needs(&self) -> crate::Needs {
+            self.needs
+        }
+        fn drawable(&self) -> bool {
+            self.drawable
+        }
+        fn entities(&self) -> &[exact_game::Entity] {
+            &self.tracked
+        }
+        fn prepare(
+            &mut self,
+            _: &crate::HookGpu<'_>,
+            view: &crate::FrameView<'_>,
+            world: &crate::RenderWorld<'_>,
+        ) -> Result<(), crate::RenderError> {
+            self.prepares += 1;
+            if self.tracked.is_empty() {
+                if let Some(e) = world.named("die") {
+                    self.tracked.push(e);
+                }
+            }
+            if let Some(&e) = self.tracked.first() {
+                self.last_pose_x = view.pose(e).map(|m| m.w_axis.x);
+            }
+            Ok(())
+        }
+        fn device_lost(&mut self) {}
+    }
+
+    let Some(gpu) = gpu() else { return };
+    let mut s = WorldSurface::<Dice, (), false, TrackedHook>::default();
+    s.hooks.drawable = true;
+    s.hooks.needs = crate::Needs::PENDING;
+    s.clock(false);
+    s.bind(&args(true, 0, 0), None).unwrap();
+
+    // First frame is still pending initial readiness: advance_frame waits.
+    fixture::render(&gpu, &mut s, &live(0.)).unwrap();
+    assert_eq!(s.render_hooks().prepares, 1);
+    assert!(s.ready_work.is_none());
+    let t0 = s.sim().unwrap().world().tick();
+    s.advance(&live(100.), &gpu.device, &gpu.queue);
+    assert_eq!(s.sim().unwrap().world().tick(), t0);
+
+    // Clear initial PENDING and draw the first ready frame.
+    s.hooks.needs = crate::Needs::NONE;
+    fixture::render(&gpu, &mut s, &live(PERIOD)).unwrap();
+    assert_eq!(s.render_hooks().prepares, 2);
+    assert!(s.ready_work.is_some());
+    let ready_tick = s.sim().unwrap().world().tick();
+
+    // GPU-busy advance_frame now runs due ticks and syncs tracked hook poses.
+    s.advance(&live(PERIOD + 100.), &gpu.device, &gpu.queue);
+    let advanced_tick = s.sim().unwrap().world().tick();
+    assert!(
+        advanced_tick >= ready_tick + 5,
+        "hooked advance_frame ran ticks: {ready_tick} -> {advanced_tick}"
+    );
+    // Subsequent render at the same timestamp runs zero extra ticks and sees synced pose.
+    fixture::render(&gpu, &mut s, &live(PERIOD + 100.)).unwrap();
+    assert_eq!(s.sim().unwrap().world().tick(), advanced_tick);
+    let expected_x = advanced_tick as f32 * 0.01;
+    let pose_x = s.render_hooks().last_pose_x.unwrap();
+    assert!(
+        (pose_x - expected_x).abs() < 0.015,
+        "synced hook pose {pose_x} vs expected {expected_x}"
+    );
+
+    // Streaming PENDING|STARVED after initial readiness still advances cleanly.
+    s.hooks.needs = crate::Needs::PENDING | crate::Needs::STARVED;
+    s.advance(&live(PERIOD + 200.), &gpu.device, &gpu.queue);
+    let streamed_tick = s.sim().unwrap().world().tick();
+    assert!(streamed_tick > advanced_tick);
+
+    // Undrawable hooks do not advance.
+    s.hooks.drawable = false;
+    s.advance(&live(PERIOD + 300.), &gpu.device, &gpu.queue);
+    assert_eq!(s.sim().unwrap().world().tick(), streamed_tick);
+
+    // Resting surface does not advance via advance_frame.
+    let mut resting = WorldSurface::<Dice, (), false, TrackedHook>::default();
+    resting.hooks.drawable = true;
+    resting.clock(false);
+    resting.bind(&args(false, 0, 0), None).unwrap();
+    let rest_t = (0..10)
+        .map(|i| f64::from(i) * PERIOD)
+        .find(|&now| !fixture::render(&gpu, &mut resting, &live(now)).unwrap().1)
+        .expect("hooked surface rests");
+    let rested_tick = resting.sim().unwrap().world().tick();
+    resting.advance(&live(rest_t + 1000.), &gpu.device, &gpu.queue);
+    assert_eq!(resting.sim().unwrap().world().tick(), rested_tick);
 }

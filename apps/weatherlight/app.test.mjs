@@ -236,6 +236,24 @@ test('a failed read writes nothing over the stored counts', async () => {
   expect(writes).toEqual([]);
 });
 
+test('malformed JSON in the counts is not overwritten by visits or purchases', async () => {
+  const { answer } = await import('./app.ts?case=malformed-json');
+  const original = [
+    ['app:/data/tips.json', '{"tips":7'],
+    ['app:/data/visits.json', '{"days":[1,2,3]'],
+  ];
+  const files = new Map(original);
+  const storage = { fs: {
+    readFile: async (path) => new TextEncoder().encode(files.get(path)).buffer,
+    atomicWriteFile: async (path, bytes) => { files.set(path, new TextDecoder().decode(bytes)); },
+  } };
+  for (const [source, args] of [['deliverPurchases', []], ['visits', [864000000]], ['reviewAsked', []]]) {
+    const [edit] = await Promise.allSettled([answer(source, args, {}, storage)]);
+    expect([...files]).toEqual(original);
+    expect(edit).toEqual({ status: 'rejected', reason: expect.any(SyntaxError) });
+  }
+});
+
 test('a read counts on from the file, and the build reads empty', async () => {
   const { answer } = await import('./app.ts?case=read');
   const { storage } = store();

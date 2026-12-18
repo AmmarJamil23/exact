@@ -503,16 +503,7 @@ impl OwnerUpdate {
             floats(&mut w, &c.effect);
         }
         targets_out(&mut w, &self.targets);
-        optional(&mut w, self.margins.as_ref(), |w, m| {
-            floats(w, &m.root);
-            floats(w, &m.plain);
-            optional(w, m.minimum.as_ref(), |w, minimum| floats(w, minimum));
-            optional(w, m.readable_width.as_ref(), |w, width| w.f32(*width));
-            optional(w, m.corners.as_ref(), |w, c| {
-                floats(w, &c.size);
-                floats(w, &c.radii);
-            });
-        });
+        margins_out(&mut w, self.margins.as_ref());
         keyboard_out(&mut w, &self.keyboard);
         optional(&mut w, self.segments.as_ref(), |w, g| {
             w.u8(g.cols);
@@ -603,25 +594,7 @@ fn read(r: &mut Reader<'_>) -> Option<OwnerUpdate> {
         });
     }
     let targets = targets_in(r)?;
-    let margins = match present(r)? {
-        true => Some(OwnerMargins {
-            root: four(r)?,
-            plain: four(r)?,
-            minimum: optional_four(r)?,
-            readable_width: match present(r)? {
-                true => Some(r.f32().ok()?),
-                false => None,
-            },
-            corners: match present(r)? {
-                true => Some(WindowCorners {
-                    size: [r.f32().ok()?, r.f32().ok()?],
-                    radii: four(r)?,
-                }),
-                false => None,
-            },
-        }),
-        false => None,
-    };
+    let margins = margins_in(r)?;
     let keyboard = keyboard_in(r)?;
     let segments = match present(r)? {
         true => {
@@ -763,10 +736,20 @@ pub(super) fn margins_out(w: &mut Writer, margins: Option<&OwnerMargins>) {
         floats(w, &m.plain);
         optional(w, m.minimum.as_ref(), |w, minimum| floats(w, minimum));
         optional(w, m.readable_width.as_ref(), |w, width| w.f32(*width));
-        optional(w, m.corners.as_ref(), |w, c| {
-            floats(w, &c.size);
-            floats(w, &c.radii);
-        });
+        match &m.corners {
+            None => w.u8(0),
+            Some(c) if c.origin == [0.0, 0.0] => {
+                w.u8(1);
+                floats(w, &c.size);
+                floats(w, &c.radii);
+            }
+            Some(c) => {
+                w.u8(2);
+                floats(w, &c.origin);
+                floats(w, &c.size);
+                floats(w, &c.radii);
+            }
+        }
     });
 }
 
@@ -780,12 +763,19 @@ pub(super) fn margins_in(r: &mut Reader<'_>) -> Option<Option<OwnerMargins>> {
                 true => Some(r.f32().ok()?),
                 false => None,
             },
-            corners: match present(r)? {
-                true => Some(WindowCorners {
+            corners: match r.u8().ok()? {
+                0 => None,
+                1 => Some(WindowCorners {
+                    origin: [0.0, 0.0],
                     size: [r.f32().ok()?, r.f32().ok()?],
                     radii: four(r)?,
                 }),
-                false => None,
+                2 => Some(WindowCorners {
+                    origin: [r.f32().ok()?, r.f32().ok()?],
+                    size: [r.f32().ok()?, r.f32().ok()?],
+                    radii: four(r)?,
+                }),
+                _ => return None,
             },
         }),
         false => None,

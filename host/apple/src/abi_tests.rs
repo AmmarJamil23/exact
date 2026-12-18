@@ -481,9 +481,10 @@ impl DataSource for Returning {
 
 #[test]
 fn fresh_preparation_reads_platform_secrets_and_defers_effects_until_commit() {
-    // The platform's secret store as launches share it, stood in for on this
-    // thread (`store::PLATFORM`): hermetic, whatever the environment's
-    // `EXACT_AGENT`/`EXACT_STORE` say and whether its keychain is unlocked.
+    if !crate::own_process() {
+        return;
+    }
+    // Keep the same platform secret store across launches on this thread.
     let platform = Arc::new(ibex2::secrets::MemoryStore::new());
     crate::store::PLATFORM.with(|p| *p.borrow_mut() = Some(platform));
     struct Restore;
@@ -1472,6 +1473,8 @@ fn candidate_profiles_are_isolated_until_commit_and_after_discard() {
 
 #[path = "abi_block_tests.rs"]
 mod blocks;
+#[path = "abi_guest_tests.rs"]
+mod guest;
 
 #[path = "abi_role_keys_tests.rs"]
 mod role_keys;

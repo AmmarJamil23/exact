@@ -21,7 +21,7 @@
 //! - [`transition`] — the declaration, and CSS's rules for starting,
 //!   interrupting, and reversing a transition.
 //! - [`path`] — a path's `d` as a value, and when two interpolate.
-//! - [`length`] — `translate` as px plus a percentage, `calc()` included.
+//! - [`length`] — `translate` as px, `rem`, and percentages, CSS math included.
 //! - [`color`] — CSS colours as premultiplied values (LLP 1055.000 D6).
 //! - [`animation`] — CSS `@keyframes` and `animation`, sampled in closed form
 //!   (LLP 1055 D5).
@@ -54,6 +54,7 @@ pub mod path;
 pub mod property;
 pub mod rotation;
 pub mod spring;
+pub mod transform;
 pub mod transform_drag;
 pub mod transition;
 pub mod uikit;
@@ -77,6 +78,7 @@ pub use parse::{link_transitions, ParseError};
 pub use path::{PathCommand, PathValue, MAX_PATH_COMMANDS};
 pub use property::{Property, Value};
 pub use spring::{Keyframe, SpringConfig, SpringError, SpringSample, LAYOUT_EXTENT};
+pub use transform::{TransformFn, TransformValue, IDENTITY_MATRIX, MAX_TRANSFORM_FUNCTIONS};
 pub use transform_drag::{
     BoundTerm, ReturnClamp, TransformClamp, TransformDragAxis, TransformDragBounds,
 };

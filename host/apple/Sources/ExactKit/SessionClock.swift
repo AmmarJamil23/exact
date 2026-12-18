@@ -9,7 +9,7 @@ import AppKit
 extension ExactSession {
     // Only explicitly requested frame work keeps the display link running.
     func scheduleClock(due: Double?) {
-        if drainingForQuit {
+        if drainingForQuit || pausedAsGuest {
             clockTimer?.invalidate(); clockTimer = nil; clockDue = nil
             frames.timerSoon = false
             frames.run(false)
@@ -38,11 +38,11 @@ extension ExactSession {
     /// later, as a frame's would be on the next: nothing else arms the
     /// clock while timers show nothing.
     private func fireClock() {
-        guard state != .destroyed, !drainingForQuit else { return }
+        guard state != .destroyed, !drainingForQuit, !pausedAsGuest else { return }
         clockTimer = nil
         // Queued behind a slice, the driver may have taken the clock since
         whenIdle { [weak self] in
-            guard let self, state != .destroyed, !drainingForQuit, clock == nil, !ExactEnv.agentFreezes else { return }
+            guard let self, state != .destroyed, !drainingForQuit, !pausedAsGuest, clock == nil, !ExactEnv.agentFreezes else { return }
             timerAdmissions.check()
             followOffset()
             // Posted, not waited for; one in flight re-arms the clock as it lands.
@@ -68,14 +68,14 @@ extension ExactSession {
     /// due; what is due after it is posted.
     func advanceIfDue() {
         if drainingForQuit { drainDueQueues(); return }
-        guard !advancingDue, !applying, !landing, !waits(.advance), !holdingReports, state != .destroyed, clock == nil, !ExactEnv.agentFreezes,
+        guard !advancingDue, !applying, !landing, !waits(.advance), !holdingReports, state != .destroyed, !pausedAsGuest, clock == nil, !ExactEnv.agentFreezes,
               !frames.tasks, !ownerInFlight else { return }
         if let due = timerDue, due <= now() {
             advancingDue = true
             defer { advancingDue = false }
             followOffset()
             guard postsTimerAdvances else { applyUnlessEmpty(runtime.advance(now: now())); return }
-            let then = runtime.landThenFirst()
+            let then = runtime.landDue(.first)
             guard !then.held else { return } // (over a reset: ResetGate replays it)
             applyUnlessEmpty(then)
             if state != .destroyed, !ownerInFlight, let due = timerDue, due <= now() { sendAdvance(now: now()); return }
@@ -88,14 +88,14 @@ extension ExactSession {
     /// timers, so hidden-state covers render before the app-switcher snapshot.
     #if canImport(UIKit)
     func landDueForBackground() {
-        guard booted, state != .destroyed, !drainingForQuit, !advancingDue, !applying, !landing, !holdingReports else { return }
+        guard booted, state != .destroyed, !drainingForQuit, !pausedAsGuest, !advancingDue, !applying, !landing, !holdingReports else { return }
         advancingDue = true
         defer { advancingDue = false }
         if clock == nil { followOffset() }
         for _ in 0..<16 {
             guard state != .destroyed, let due = timerDue, due <= now() else { break }
             let beforeSeq = newestApplied?.seq?.1
-            let batch = runtime.landThen()
+            let batch = runtime.landDue()
             guard !batch.held, !batch.busy else { break }
             let hadWork = !changesNothing(batch) || batch.seq != nil || !batch.journal.isEmpty
             applyUnlessEmpty(batch)

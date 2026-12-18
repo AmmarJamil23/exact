@@ -53,15 +53,13 @@ async function load(storage: Storage) {
   // module unloaded, so no command saves an empty list over the file.
   const bytes = await storage.fs.readFile(FILE).catch((e: { code?: string }) => { if (e.code === 'ENOENT') return null; throw e; });
   if (loaded) return;
-  try {
-    const data = bytes && JSON.parse(new TextDecoder().decode(bytes));
-    if (data?.version === 1 && Array.isArray(data.conversations)) {
-      conversations = data.conversations;
-      serial = Number(data.serial) || 0;
-      // An answer that was streaming when the app quit is kept as far as it got.
-      for (const c of conversations) { if (c.streaming) { c.streaming = false; c.job = ''; } c.session = ''; }
-    }
-  } catch { /* A damaged file starts with no conversations. */ }
+  const data = bytes && JSON.parse(new TextDecoder().decode(bytes));
+  if (data?.version === 1 && Array.isArray(data.conversations)) {
+    conversations = data.conversations;
+    serial = Number(data.serial) || 0;
+    // An answer that was streaming when the app quit is kept as far as it got.
+    for (const c of conversations) { if (c.streaming) { c.streaming = false; c.job = ''; } c.session = ''; }
+  }
   loaded = true;
 }
 async function persist(storage: Storage) {

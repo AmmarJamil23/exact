@@ -21,6 +21,7 @@ pub(super) struct Resolved {
     /// The frame needs no HDR image (`direct_frame`): it draws tonemapped into
     /// the target (resolving into it at 4x), and no tone pass follows.
     pub direct: bool,
+    pub skip_sky: bool,
     pub bilinear: bool,
     pub measure: bool,
     /// CPU stage times: prepare, compute, opaque, background, surface, post.
@@ -99,6 +100,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
 
     /// After the encoded frame's submit: map what it copied for reading.
     pub(crate) fn submitted(&mut self) {
+        self.environment.commit();
         // A look keeps its saved levels until submission; it cannot validate
         // cache writes from an earlier, discarded live encoder.
         if let Some(cache) = self
@@ -141,6 +143,8 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         if H::ENABLED && self.hook_metrics.is_none() {
             self.hook_metrics = Some(Box::default());
         }
+        // Undo IBL work from an earlier encoder discarded without `submitted`.
+        self.environment.rollback();
         let mut ran_hook_stage = false;
         let result = self.encode_frame(
             encoder,
@@ -154,6 +158,9 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             cpu,
             &mut ran_hook_stage,
         );
+        if result.is_err() {
+            self.environment.rollback();
+        }
         if H::ENABLED {
             self.record_hook_pipelines(hooks);
             self.hook_metrics.as_mut().unwrap().record_frame(
@@ -297,6 +304,8 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             shafts,
         );
         let cascades = self.prepare_effects(frame);
+        let (need_radiance, engine_sh) = self.engine_ibl_needs(hooks.materials());
+        let need_sh = engine_sh || (H::ENABLED && hooks.reads_irradiance());
         let map = frame.environment_map.and_then(|m| {
             let texture = self.models.textures.get(m.texture).filter(|t| t.active)?;
             Some(crate::ibl::MapSource {
@@ -307,19 +316,28 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                 rotation: m.rotation,
             })
         });
-        if self
-            .environment
-            .prepare(&self.device, &self.queue, &frame.environment, map)
-        {
-            self.rebind();
-        }
-        if self
-            .lights
-            .prepare(&self.device, &self.queue, frame, size, &self.local_plan)
-        {
+        let env_rebind = self.environment.prepare(
+            &self.device,
+            &self.queue,
+            &frame.environment,
+            map,
+            need_radiance,
+            need_sh,
+        );
+        let lights_rebind =
+            self.lights
+                .prepare(&self.device, &self.queue, frame, size, &self.local_plan);
+        if env_rebind || lights_rebind {
             self.rebind();
         }
         self.prepare_batch_coverage();
+        self.prepare_cull(
+            frame,
+            cascades.as_ref(),
+            hooks.materials(),
+            H::ENABLED,
+            size,
+        );
         // A visible sky map draws once resident; the procedural sky until then.
         self.sky_ready = frame.environment_map.is_some_and(|m| {
             m.visible
@@ -329,17 +347,29 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                     .get(m.texture)
                     .is_some_and(|t| t.active)
         });
+        let skip_sky = H::ENABLED && hooks.skip_sky();
+        let need_inverse =
+            H::ENABLED || frame::has_sky(frame, self.sky_ready) || frame.water.is_some();
+        let irradiance = if need_sh {
+            &self.environment.irradiance
+        } else {
+            &[0.0; 36]
+        };
         let mut uniform = frame::uniform(
             frame,
             self.sky_ready,
+            need_inverse,
             cascades.as_ref(),
             size,
-            &self.environment.irradiance,
+            irradiance,
             self.lights.info,
         );
         // An authored map's intensity scales its filtered light at sample time.
         uniform[31] *= self.environment.ambient_scale();
         crate::water::write(&mut uniform, frame, self.water_effects);
+        if frame.water.is_some() {
+            uniform[crate::water::SPLIT] = self.depth_split();
+        }
         self.queue.write_buffer(&self.uniform, 0, bytes(&uniform));
         self.has_viewmodel_proj = frame.viewmodel_proj.is_some();
         if let Some(proj) = frame.viewmodel_proj {
@@ -358,22 +388,6 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
             viewmodel_uniform[187] = f32::from(proj.w_axis.w == 1.);
             self.queue
                 .write_buffer(&self.viewmodel_uniform, 0, bytes(&viewmodel_uniform));
-        }
-        self.prepare_cull(
-            frame,
-            cascades.as_ref(),
-            hooks.materials(),
-            H::ENABLED,
-            size,
-        );
-        if frame.water.is_some() {
-            let split = [self.depth_split()];
-            let at = (crate::water::SPLIT * 4) as u64;
-            self.queue.write_buffer(&self.uniform, at, bytes(&split));
-            if self.has_viewmodel_proj {
-                self.queue
-                    .write_buffer(&self.viewmodel_uniform, at, bytes(&split));
-            }
         }
         self.probe_size();
         // Soft particles after `prepare_cull`, then the look frame's counting,
@@ -447,6 +461,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
                     0
                 },
             direct,
+            skip_sky,
             times,
             draws: 0,
             hull_instances: 0,
@@ -455,7 +470,7 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         if self.environment.encode(encoder, frame.timestamps) {
             self.mark(timing::ENVIRONMENT);
         }
-        if self.environment.mapped() {
+        if need_sh && self.environment.mapped() {
             // The GPU-projected SH replaces the uniform's CPU irradiance.
             encoder.copy_buffer_to_buffer(&self.environment.sh, 0, &self.uniform, 144 * 4, 144);
             if self.has_viewmodel_proj {
@@ -556,6 +571,49 @@ impl<const ASSETS: bool> RendererWithAssets<ASSETS> {
         }
         self.cull.copy_counts(&self.device, encoder);
         Ok(self.finish_stats(hooks, &state, cpu))
+    }
+
+    /// Whether this frame's engine geometry consumes the prefiltered specular
+    /// radiance cube and/or diffuse SH9 irradiance.
+    fn engine_ibl_needs(&self, custom: &[crate::hooks::CustomMaterial]) -> (bool, bool) {
+        let mut irradiance = false;
+        for (index, batch) in self.batches.iter().enumerate() {
+            if batch.slots.is_empty() {
+                continue;
+            }
+            match self.model_material(index) {
+                None => return (true, true),
+                Some(mat) => {
+                    let material = &self.models.materials[mat.0];
+                    if material.alpha == exact_game::asset::AlphaMode::Blend {
+                        continue;
+                    }
+                    if custom.iter().any(|c| c.material == mat) {
+                        return (true, true);
+                    }
+                    if !material.data.unlit {
+                        irradiance = true;
+                        if !self.pipelines.matte_models {
+                            return (true, true);
+                        }
+                    }
+                }
+            }
+        }
+        if ASSETS {
+            for draw in &self.quads.draws {
+                if let crate::quads::Kind::Model(batch_index, _) = draw.kind {
+                    let mat = self.model_batches[batch_index].unwrap();
+                    if !self.models.materials[mat.0].data.unlit {
+                        irradiance = true;
+                        if !self.pipelines.matte_models {
+                            return (true, true);
+                        }
+                    }
+                }
+            }
+        }
+        (false, irradiance)
     }
 
     /// Whether this frame draws straight into the target, with no HDR image (README

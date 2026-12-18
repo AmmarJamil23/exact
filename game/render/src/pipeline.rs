@@ -234,13 +234,7 @@ pub(crate) struct Pipelines {
     pub shadow: [wgpu::RenderPipeline; 2],
     pub sky: wgpu::RenderPipeline,
     pub tone: [wgpu::RenderPipeline; 2],
-    pub bloom: [wgpu::RenderPipeline; 2],
-    /// The bright pass at an odd size: the reference's (`bright_reference`).
-    pub bright: wgpu::RenderPipeline,
-    /// The bright pass in two at an even size: its taps on two half-size
-    /// grids, then their weighed sum (bloom.wgsl `bright_split`, `bright_join`).
-    pub bright_split: wgpu::RenderPipeline,
-    pub bright_join: wgpu::RenderPipeline,
+    pub bloom: crate::bloom::BloomPipelines,
     pub scene_layout: wgpu::BindGroupLayout,
     pub tone_layout: wgpu::BindGroupLayout,
     pub shadow_layout: wgpu::BindGroupLayout,
@@ -572,100 +566,12 @@ impl Pipelines {
                 true,
             )
         });
-        let additive = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let bloom = std::array::from_fn(|i| {
-            make_pipeline(
-                device,
-                cache.handle.as_ref(),
-                &shaders[4],
-                "game bloom",
-                "vs",
-                Some(["down", "up"][i]),
-                &[Some(&bloom_layout)],
-                &[],
-                None,
-                1,
-                wgpu::TextureFormat::Rgba16Float,
-                (i == 1).then_some(wgpu::BlendState {
-                    color: additive,
-                    alpha: additive,
-                }),
-                &[],
-                false,
-                true,
-            )
-        });
-        let bright = make_pipeline(
+        let bloom = crate::bloom::BloomPipelines::new(
             device,
             cache.handle.as_ref(),
             &shaders[4],
-            "game bloom bright",
-            "vs",
-            Some("bright_reference"),
-            &[Some(&bloom_layout)],
-            &[],
-            None,
-            1,
-            wgpu::TextureFormat::Rgba16Float,
-            None,
-            &[],
-            false,
-            true,
-        );
-        let split_target = Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba16Float,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        });
-        let bright_split = crate::perf::pipeline(|| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("game bloom bright split"),
-                layout: Some(
-                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("game bloom bright split"),
-                        bind_group_layouts: &[Some(&bloom_layout)],
-                        immediate_size: 0,
-                    }),
-                ),
-                vertex: wgpu::VertexState {
-                    module: &shaders[4],
-                    entry_point: Some("vs"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shaders[4],
-                    entry_point: Some("bright_split"),
-                    targets: &[split_target.clone(), split_target],
-                    compilation_options: Default::default(),
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: cache.handle.as_ref(),
-            })
-        });
-        let bright_join = make_pipeline(
-            device,
-            cache.handle.as_ref(),
-            &shaders[4],
-            "game bloom bright join",
-            "vs",
-            Some("bright_join"),
-            &[Some(&bloom_join_layout)],
-            &[],
-            None,
-            1,
-            wgpu::TextureFormat::Rgba16Float,
-            None,
-            &[],
-            false,
-            true,
+            &bloom_layout,
+            &bloom_join_layout,
         );
         let [pbr, _, sky_module, _, _] = shaders;
         Self {
@@ -690,9 +596,6 @@ impl Pipelines {
             sky,
             tone,
             bloom,
-            bright,
-            bright_split,
-            bright_join,
             scene_layout,
             tone_layout,
             shadow_layout,

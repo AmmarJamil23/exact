@@ -25,8 +25,10 @@ impl Walk<'_, '_> {
             scrollbar_cover: self.scrollbar_cover,
             scroll_grids: self.scroll_grids.clone(),
             hit_space: None,
+            played: Default::default(),
             field_clip: None,
             in_drag_transform: false,
+            split: false,
             boxes: Vec::new(),
             text: BTreeMap::new(),
             fields: HashMap::new(),
@@ -62,12 +64,14 @@ impl Painter {
     /// the page's canvases (their bitmaps, the hatches' overlays, where
     /// surfaces place and composite their children) goes with it.
     pub(super) fn apart(&self, kernel: &Kernel, width: f32, height: f32) -> Painter {
-        let mut painter = Painter::new(
-            self.text.clone(),
-            self.scale,
-            Box::new(crate::raster::Raster::transparent()),
-        );
+        let backend: Box<dyn Backend> = if self.unculled_geometry {
+            Box::new(super::layer::Unpainted::<false>)
+        } else {
+            Box::new(crate::raster::Raster::transparent())
+        };
+        let mut painter = Painter::new(self.text.clone(), self.scale, backend);
         painter.dark = self.dark;
+        painter.unculled_geometry = self.unculled_geometry;
         painter.symbols = self.symbols;
         painter.placements = self.placements.clone();
         painter.canvases = self.canvases.clone();
@@ -81,11 +85,11 @@ impl Painter {
                 .node_by_key(ghost.wrapper)
                 .is_some_and(|wrapper| !self.has_separate_pass(wrapper.id))
         });
+        if !self.routing() {
+            painter.stage.skip.clone_from(&self.stage.skip);
+        }
         if self.has_native_output() {
             painter.apart_pass_roots.clone_from(&self.apart_pass_roots);
-            if !self.routing() {
-                painter.apart_pass_roots.extend(&self.stage.skip);
-            }
             painter
                 .apart_pass_roots
                 .extend(self.split.as_ref().and_then(|split| split.placeholder));

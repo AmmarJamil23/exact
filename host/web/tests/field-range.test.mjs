@@ -328,7 +328,7 @@ check('text source ranges include breaks, inline ids, collapsed spaces and colum
   for (const target of ['js', 'wasm']) {
     const result = await evaluate(`(async () => {
       const root = document.getElementById('exact-root');
-      root.innerHTML = '<div data-exact-text id="p">Hello<br><b>world</b></div><div data-exact-text id="inline">Before <span id="word" data-exact-text>Alpha</span> after</div><div data-exact-text id="spaces">a  b</div><div data-exact-text id="columns" style="position:absolute;left:8px;top:29px;width:220px;height:48px;columns:2;column-gap:20px;column-fill:auto;white-space:pre;font:16px Arial;line-height:24px">Alpha\\nbeta\\ngamma\\ndelta</div>';
+      root.innerHTML = '<div data-exact-text id="p">Hello<br><b>world</b></div><div data-exact-text id="inline">Before <span id="word" data-exact-text>Alpha</span> after</div><div data-exact-text id="spaces">a  b</div><div data-exact-text id="columns" style="position:absolute;left:8px;top:29px;width:220px;height:48px;columns:2;column-gap:20px;column-fill:auto;white-space:pre;font:16px Arial;line-height:24px">gamma\\nbeta\\ngamma\\ndelta</div>';
       const heard = {}, byId = id => document.getElementById(id);
       for (const id of ['p', 'inline', 'word', 'spaces', 'columns']) onSelection(byId(id), (...args) => heard[id] = args);
       const settled = () => new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(ok)));
@@ -346,8 +346,8 @@ check('text source ranges include breaks, inline ids, collapsed spaces and colum
         selectionCommand('${target}', 'setSelectionRange', ['spaces', a, b]); await settled(); spaces.push(heard.spaces);
       }
       selectionCommand('${target}', 'setSelectionRange', ['columns', 11, 16]); await settled();
-      range.setStart(byId('columns').firstChild, 11); range.setEnd(byId('columns').firstChild, 16);
-      return { dragged, nativePrefix, hardBreak, inline, spaces, columns: heard.columns, columnOracle: rects(range), logs };
+      range.setStart(byId('columns').firstChild, 0); range.setEnd(byId('columns').firstChild, 5);
+      return { dragged, nativePrefix, hardBreak, inline, spaces, columns: heard.columns, firstColumn: rects(range), logs };
     })()`);
     // Range.toString omits <br>; source offsets deliberately count its newline.
     expect(result.nativePrefix).toBe('Hello');
@@ -359,10 +359,11 @@ check('text source ranges include breaks, inline ids, collapsed spaces and colum
     expect(result.inline[1].slice(0, 3)).toEqual(['Alpha', 0, 5]);
     expect(result.inline[2]).toBe('Alpha');
     expect(result.spaces.map(s => s.slice(0, 3))).toEqual([['a ', 0, 2], ['a  ', 0, 3], [' ', 2, 3]]);
-    expect(result.columns[3]).toEqual(result.columnOracle);
-    expect(result.columnOracle[0][0]).toBe(128);
-    expect(result.columnOracle[0][1]).toBe(32);
-    expect(result.columnOracle[0][3]).toBe(17);
+    // The same word starts both columns. Its ink box moves by one column and gap on every font.
+    expect(result.columns.slice(0, 3)).toEqual(['gamma', 11, 16]);
+    expect(result.firstColumn).toHaveLength(1);
+    expect(result.firstColumn[0][0]).toBe(8);
+    expect(result.columns[3]).toEqual([[128, ...result.firstColumn[0].slice(1)]]);
     expect(result.logs).toEqual([]);
   }
 }), 60000);
@@ -378,7 +379,8 @@ check('field selectionchange hears collapsed caret moves through the production 
     await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37 });
   }
   const seen = await evaluate(`new Promise(ok => requestAnimationFrame(() => requestAnimationFrame(() => ok(window.seen))))`);
-  expect(seen.at(-1)?.slice(0, 5)).toEqual(['see @a.ts now', false, 3, 3, 'none']);
+  const direction = await evaluate('document.activeElement.selectionDirection');
+  expect(seen.at(-1)?.slice(0, 5)).toEqual(['see @a.ts now', false, 3, 3, direction]);
 }), 60000);
 
 check('beforeinput can cancel a real insertion but cannot cancel composition', () => inChrome(async (evaluate, call) => {

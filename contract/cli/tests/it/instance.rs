@@ -302,7 +302,9 @@ fn a_child_owns_its_resource_except_where_data_sizes_its_uses() {
 
 #[test]
 fn a_childs_state_may_not_start_from_its_own_request() {
-    let src = "shape S\n  id: string\ncomponent A\n  view\n    Row()\ncomponent Row\n  resource s = s() as shape S\n  derive id = s.id\n  state first = id\n  view\n    text first\n";
+    // The pattern shadows s. In the next state, id is closer to the resource
+    // than deep and declared before other, even though it is read last.
+    let src = "shape S\n  id: string\ncomponent A\n  view\n    Row()\ncomponent Row\n  resource s = s() as shape S\n  derive deep = id\n  derive id = s.id\n  derive other = s.id\n  state safe = match some(\"safe\") { case some(s) => s, case none => \"none\" }\n  state first = deep + other + id\n  view\n    text first\n";
     let e = contract::compile(src).unwrap_err();
     assert_eq!(e.id, "type-state-reads-request");
     assert!(

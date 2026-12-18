@@ -162,6 +162,7 @@ impl<D: DataSource> Runner<D> {
         if cutoff < nominal {
             return result;
         }
+        self.receive_announced();
         self.now_ms = self.now_ms.max(cutoff);
         match self.fire_timer(i, nominal, self.now_ms, cutoff, false) {
             Ok(receipt) => result.receipts.extend(receipt.map(|receipt| Timed {

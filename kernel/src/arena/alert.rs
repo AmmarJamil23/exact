@@ -147,6 +147,9 @@ static POPOVER: LazyLock<StyleProps> = LazyLock::new(|| {
         (StyleId::MarginBottom, "4"),
     ])
 });
+/// Anchor-inset popovers keep `margin: 0` in the neutral look (`host/web/neutral.css`).
+static POPOVER_ANCHOR: LazyLock<StyleProps> =
+    LazyLock::new(|| rows(&[(StyleId::OverflowX, "auto"), (StyleId::OverflowY, "auto")]));
 static SURFACE: LazyLock<StyleProps> = LazyLock::new(|| {
     rows(&[
         (StyleId::OverflowX, "auto"),
@@ -163,6 +166,16 @@ static RAISED: LazyLock<StyleProps> = LazyLock::new(|| {
     for id in [StyleId::MarginTop, StyleId::MarginBottom] {
         s.set_dynamic(id, &StyleValue::Number(4.)).unwrap();
     }
+    surface(
+        &mut s,
+        metric::RAISED_SHADOW_Y,
+        metric::RAISED_SHADOW_BLUR,
+        metric::RAISED_SHADOW_ALPHA,
+    );
+    s
+});
+static RAISED_ANCHOR: LazyLock<StyleProps> = LazyLock::new(|| {
+    let mut s = SURFACE.clone();
     surface(
         &mut s,
         metric::RAISED_SHADOW_Y,
@@ -205,6 +218,29 @@ static DIALOG: LazyLock<StyleProps> = LazyLock::new(|| {
         metric::MODAL_SHADOW_ALPHA,
     );
     s
+});
+/// Material 3's modal dialog surface on Android (`SurfaceContainerHigh`,
+/// 28 dp corners, 24 dp padding; LLP 1115.001 D10, `top/look.rs`), applied
+/// under authored styles so an unpainted plain `<dialog>` carries the
+/// platform surface while authored styles still win.
+static MATERIAL_DIALOG: LazyLock<StyleProps> = LazyLock::new(|| {
+    rows(&[
+        (StyleId::OverflowX, "auto"),
+        (StyleId::OverflowY, "auto"),
+        (
+            StyleId::BackgroundColor,
+            "-exact-tertiary-grouped-background",
+        ),
+        (StyleId::TextColor, "-exact-label"),
+        (StyleId::PaddingTop, "24"),
+        (StyleId::PaddingRight, "24"),
+        (StyleId::PaddingBottom, "24"),
+        (StyleId::PaddingLeft, "24"),
+        (StyleId::BorderRadiusTopLeft, "28"),
+        (StyleId::BorderRadiusTopRight, "28"),
+        (StyleId::BorderRadiusBottomRight, "28"),
+        (StyleId::BorderRadiusBottomLeft, "28"),
+    ])
 });
 static TEXT: LazyLock<StyleProps> = LazyLock::new(|| {
     rows(&[
@@ -377,6 +413,20 @@ impl NodeArena {
                 }
                 return if self.menu_popover(slot) { 18 } else { 0 };
             }
+            metrics::Column::Material => {
+                if !self.has_prop(PropId::SemanticTag) {
+                    return 0;
+                }
+                let props = self.props(slot);
+                return if props.str(PropId::SemanticTag) == Some("dialog")
+                    && props.str(PropId::AccessibilityRole) != Some("alertdialog")
+                    && props.str(PropId::Popover).is_none()
+                {
+                    23
+                } else {
+                    0
+                };
+            }
             metrics::Column::Neutral => {}
             _ => return 0,
         }
@@ -391,15 +441,21 @@ impl NodeArena {
                 && props.str(PropId::Popover).is_some()
                 && props.str(PropId::AccessibilityRole) != Some("menu")
             {
-                // A retained popover must relayout when its role changes its padding.
+                let anchored = crate::position_try::anchor::uses_anchor(self.style(slot));
+                // A retained popover must relayout when its role or anchor insets change defaults.
                 return match (
                     props.bool(PropId::DefaultSurface) == Some(true),
                     self.neutral_content_popover(slot),
+                    anchored,
                 ) {
-                    (false, false) => 14,
-                    (true, false) => 15,
-                    (false, true) => 16,
-                    (true, true) => 17,
+                    (false, false, false) => 14,
+                    (true, false, false) => 15,
+                    (false, true, false) => 16,
+                    (true, true, false) => 17,
+                    (false, false, true) => 19,
+                    (true, false, true) => 20,
+                    (false, true, true) => 21,
+                    (true, true, true) => 22,
                 };
             }
             if has_semantic && props.str(PropId::SemanticTag) == Some("dialog") {
@@ -457,6 +513,14 @@ impl NodeArena {
         } else {
             3
         }
+    }
+
+    pub(crate) fn is_mac_menu_popover(&self, slot: u32) -> bool {
+        self.menu_popover(slot)
+    }
+
+    pub(crate) fn is_mac_menu_section_in_popover(&self, slot: u32) -> bool {
+        self.menu_section(slot) && self.parent(slot).is_some_and(|p| self.menu_popover(p))
     }
 
     fn menu_popover(&self, slot: u32) -> bool {
@@ -592,6 +656,9 @@ impl NodeArena {
             14 | 16 => Some(&POPOVER),
             15 | 17 => Some(&RAISED),
             18 => Some(&MAC_MENU),
+            19 | 21 => Some(&POPOVER_ANCHOR),
+            20 | 22 => Some(&RAISED_ANCHOR),
+            23 => Some(&MATERIAL_DIALOG),
             _ => None,
         }
     }
@@ -608,6 +675,7 @@ impl NodeArena {
             &ACTIONS,
             &ACTIONS_FIRST,
             &DIALOG,
+            &MATERIAL_DIALOG,
             &POPOVER,
             &RAISED,
             &MAC_MENU,
@@ -620,12 +688,13 @@ impl NodeArena {
         // the box's `display`, which a default row cannot override
         // (`effective_style`), so the layout leaves it out here (the web says
         // it with `!important`).
-        if self.alert_context(slot) == 8 {
+        let context = self.alert_context(slot);
+        if context == 8 {
             s.display = taffy::Display::None;
             return;
         }
         let content_popover = self.neutral_content_popover(slot);
-        if !content_popover && !self.neutral_alert(slot) && self.alert_context(slot) != 13 {
+        if !content_popover && !self.neutral_alert(slot) && !matches!(context, 13 | 23) {
             return;
         }
         let own = self.style(slot).mask.union(self.style(slot).written);

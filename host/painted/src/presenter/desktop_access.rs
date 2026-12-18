@@ -84,7 +84,7 @@ impl<D: DataSource> Presenter<D> {
             return false;
         }
         let view = node.view;
-        if self.surface_focus(view) {
+        if self.surface_focus(view, true) {
             return true;
         }
         if self.access_view(id).is_none() || !self.focusable(view) {

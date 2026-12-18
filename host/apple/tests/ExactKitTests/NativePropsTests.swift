@@ -10,6 +10,50 @@ import XCTest
 @testable import ExactNativeViews
 
 final class NativePropsTests: XCTestCase {
+    func testACoveredRouteKeepsItsNativeRowUntilItScrollsAway() throws {
+        let frame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        #if os(macOS)
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: frame, styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        #else
+        let host = UIWindow(frame: frame)
+        #endif
+        PropsModule.table.withUnsafeBytes { NativeViews.install(table: $0.baseAddress!) }
+        defer { NativeViews.uninstallTable() }
+        let p = Presenter()
+        let natives = NativeViews()
+        natives.install(module: UnsafeMutableRawPointer(bitPattern: 1)!)
+        let route = PropView(frame: frame)
+        let owner = NodeView(id: 1, kind: "native", presenter: p)
+        host.addSubview(route)
+        route.addSubview(owner)
+        natives.create(owner: owner)
+        defer { natives.destroy(id: owner.id) }
+        owner.props = ["nativeViewModuleName": "props-probe", "nativeViewProps": "{}"]
+        natives.update(owner)
+        let view = try XCTUnwrap(natives.entries[owner.id]?.view)
+        XCTAssertNotNil(view.window)
+
+        route.removeFromSuperview()
+        XCTAssertNil(owner.window)
+        for limit in [CGFloat.infinity, 1.25] {
+            XCTAssertTrue(natives.recycleFar(hide: 0.25, release: limit) { _ in .infinity }.isEmpty)
+            XCTAssertFalse(view.isHidden)
+        }
+        host.addSubview(route)
+        XCTAssertTrue(view.window === owner.window)
+        XCTAssertTrue(natives.entries[owner.id]?.view === view)
+
+        XCTAssertTrue(natives.recycleFar(hide: 0.25, release: 1.25) { _ in 0.5 }.isEmpty)
+        XCTAssertTrue(view.isHidden)
+        XCTAssertTrue(natives.recycleFar(hide: 0.25, release: 1.25) { _ in 0 }.isEmpty)
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(natives.recycleFar(hide: 0.25, release: 1.25) { _ in 2 }.count, 1)
+    }
+
     func testLargeAggregatesReachCreationAndUpdatesOnEitherSideOfThePaintGate() {
         #if os(macOS)
         _ = NSApplication.shared

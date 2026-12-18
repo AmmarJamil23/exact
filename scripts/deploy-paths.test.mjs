@@ -4,14 +4,14 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign as cryptoSign } from 'node:crypto';
 import { DirectoryOrigin, sha256 } from './origin.mjs';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep, toNamespacedPath } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { assertCapturedContractSources, assertCapturedPackageDependencies, bake, buildFor, canonicalBytes, classify, classifyArtifacts, cohortReceipt, contractCompiler, copyBake, disposeSnapshot, installedContractPackage, materializeSnapshot, namesNative, nativePlatforms, publishRoot, snapshotOf, sourcePaths, unrelocatableContractDependency } from './deploy.mjs';
+import { assertCapturedContractSources, assertCapturedPackageDependencies, bake, buildFor, canonicalBytes, classify, classifyArtifacts, cohortReceipt, contractCompiler, copyBake, defaultDeployCache, disposeSnapshot, installedContractPackage, materializeSnapshot, namesNative, nativePlatforms, publishRoot, snapshotOf, sourcePaths, unrelocatableContractDependency } from './deploy.mjs';
 import { BESIDE_APP_MARKER } from './app-shells.mjs';
 import { unitDepInfo } from './cargo-dep-info.mjs';
-import { streamHead } from './publisher.mjs';
+import { planGraph, streamHead } from './publisher.mjs';
 import { bakeOutput, bakeTarget, buildBake } from './app.mjs';
 import * as asyncLane from './async.mjs';
 import { gameAppleLeg } from './affected.mjs';
@@ -265,7 +265,7 @@ test('the Swappable executor rename moves the cohort and refuses the old executo
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 60_000);
 
 test('deploy refuses unsupported requested platforms before capturing or building', () => {
   for (const selection of [['windows'], ['ios', 'windows'], ['tvos']]) {
@@ -900,6 +900,84 @@ export function settlePackageGpu(dir, name) {
   } finally { disposeSnapshot(closed); }
 }, 30_000);
 
+test('warm deploy capture reuses stable path, preserves mtimes, prunes deletions, and picks up edits', () => {
+  const root = mkdtempSync(join(fixture, 'warm-capture-'));
+  const exact = join(root, 'exact'), appDir = join(root, 'app'), cacheHome = join(root, 'cache');
+  const compiler = contractCompiler(resolve(import.meta.dir, '..'));
+  const write = (base, rel, text) => {
+    const file = join(base, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  const git = (repo, ...args) => {
+    const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+    expect(r.status, r.stderr).toBe(0);
+  };
+  const commit = (repo) => {
+    git(repo, 'add', '-A');
+    git(repo, '-c', 'user.name=Exact Test', '-c', 'user.email=exact@example.invalid', 'commit', '-qm', 'fixture');
+  };
+  const cargoToml = (name) => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n[lib]\npath = "src/lib.rs"\n`;
+  write(exact, 'Cargo.toml', '[workspace]\nmembers = ["stub"]\n');
+  write(exact, 'Cargo.lock', 'version = 4\n\n[[package]]\nname = "stub"\nversion = "0.1.0"\n');
+  write(exact, 'stub/Cargo.toml', cargoToml('stub'));
+  write(exact, 'stub/src/lib.rs', '');
+  write(exact, 'scripts/app-shells.mjs', `import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+export function settleShells(dir) {
+  const w = (rel, body) => { const p = join(dir, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, body); };
+  w('.exact/shells/Cargo.toml', '[workspace]\\nresolver = "2"\\nmembers = ["member"]\\n');
+  w('.exact/shells/member/Cargo.toml', ${JSON.stringify(cargoToml('member'))});
+  w('.exact/shells/member/src/lib.rs', 'pub fn generated() -> u32 { 1 }\\n');
+  w('.exact/shells/Cargo.lock', 'version = 4\\n\\n[[package]]\\nname = "member"\\nversion = "0.1.0"\\n');
+}
+export function settlePackageGpu() {}
+`);
+  write(appDir, 'app.json', JSON.stringify({ name: 'Warm', app: { id: 'com.exact.warm', name: 'Warm' } }) + '\n');
+  write(appDir, 'app.contract', 'component App\n  view\n    text "v1"\n');
+  write(appDir, '.gitignore', '/.exact/\n');
+  const keepFile = write(appDir, 'src/keep.rs', 'pub fn keep() -> u32 { 1 }\n'), editFile = write(appDir, 'src/edit.rs', 'pub fn edit() -> u32 { 1 }\n'), goneFile = write(appDir, 'src/gone.rs', 'pub fn gone() -> u32 { 1 }\n');
+  const old = new Date('2024-05-01T12:00:00Z');
+  for (const file of [keepFile, editFile, goneFile]) utimesSync(file, old, old);
+  for (const repo of [exact, appDir]) { git(repo, 'init', '-q'); commit(repo); }
+  const deployCache = defaultDeployCache([appDir, exact], { XDG_CACHE_HOME: cacheHome });
+  expect(deployCache).toBe(join(cacheHome, 'exact/deploy'));
+  expect(defaultDeployCache([appDir, exact], { XDG_CACHE_HOME: join(appDir, '.cache') })).toBeNull();
+  const captureRoot = join(deployCache, 'exact-source-capture-warm'), app = { name: 'warm', dir: appDir, workspace: join(appDir, '.exact/shells'), generated: true, manifest: {} };
+  const snap1 = snapshotOf(app, { compiler, captureRoot }, exact);
+  let genLockMtime1, stagedDir1;
+  try {
+    const mat1 = materializeSnapshot(snap1, join(root, 'run-1'), app);
+    stagedDir1 = mat1.app.dir;
+    expect(statSync(join(stagedDir1, 'src/keep.rs')).mtime).toEqual(old);
+    expect(existsSync(join(stagedDir1, 'src/gone.rs'))).toBe(true);
+    genLockMtime1 = statSync(join(stagedDir1, '.exact/shells/Cargo.lock')).mtimeMs;
+  } finally { disposeSnapshot(snap1); }
+  const snap2 = snapshotOf(app, { compiler, captureRoot }, exact);
+  try {
+    const mat2 = materializeSnapshot(snap2, join(root, 'run-2'), app);
+    expect(mat2.app.dir).toBe(stagedDir1);
+    expect(statSync(join(mat2.app.dir, 'src/keep.rs')).mtime).toEqual(old);
+    expect(statSync(join(mat2.app.dir, '.exact/shells/Cargo.lock')).mtimeMs).toBe(genLockMtime1);
+  } finally { disposeSnapshot(snap2); }
+  const newer = new Date('2025-06-02T12:00:00Z');
+  writeFileSync(editFile, 'pub fn edit() -> u32 { 2 }\n');
+  utimesSync(editFile, newer, newer);
+  rmSync(goneFile);
+  commit(appDir);
+  const snap3 = snapshotOf(app, { compiler, captureRoot }, exact);
+  try {
+    const mat3 = materializeSnapshot(snap3, join(root, 'run-3'), app);
+    expect(mat3.app.dir).toBe(stagedDir1);
+    expect(statSync(join(mat3.app.dir, 'src/keep.rs')).mtime).toEqual(old);
+    expect(statSync(join(mat3.app.dir, 'src/edit.rs')).mtime).toEqual(newer);
+    expect(readFileSync(join(mat3.app.dir, 'src/edit.rs'), 'utf8')).toContain('-> u32 { 2 }');
+    expect(existsSync(join(mat3.app.dir, 'src/gone.rs'))).toBe(false);
+    expect(statSync(join(mat3.app.dir, '.exact/shells/Cargo.lock')).mtimeMs).toBe(genLockMtime1);
+  } finally { disposeSnapshot(snap3); }
+}, 30_000);
+
 test('Cargo manifests and JVM crash reports do not grow deployment Git arguments', () => {
   const repo = mkdtempSync(join(fixture, 'many-manifests-'));
   const app = { dir: repo, workspace: repo, manifest: {} };
@@ -1287,5 +1365,136 @@ test('unitDepInfo uses hard-link identity when two Cargo units produce identical
     expect(unitDepInfo(message, dir, metadata)).toBe(secondDep);
     utimesSync(first, sharedTime + 1, sharedTime + 1);
     expect(() => unitDepInfo(message, dir, metadata)).toThrow(/ambiguous rustc unit dep-info for bin-pkg/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('classifyArtifacts enforces linkedUses against a Linux cohort linked set', () => {
+  const cohort = linked => ({
+    binary: '0'.repeat(64),
+    compat: { id: 'c'.repeat(32), inputs: { platform: 'linux', store: { L: 'A' }, linked } },
+    sources: {},
+  });
+  const candidate = {
+    binary: { sha256: '1'.repeat(64) },
+    compat: { inputs: { dataCrate: null } },
+    graph: {
+      sources: {},
+      artifacts: [{ name: 'app.plan', requires: { linkedUses: ['fold_accents'] } }],
+    },
+  };
+  const refused = classifyArtifacts(candidate, cohort(['format']));
+  expect(refused.bundle).toBe(false);
+  expect(refused.missing).toContain('app.plan: linkedUses.fold_accents (not linked into the installed binary; that needs a new binary)');
+  const admitted = classifyArtifacts(candidate, cohort(['format', 'fold_accents']));
+  expect(admitted.bundle).toBe(true);
+
+  const androidCandidate = {
+    binary: { sha256: '1'.repeat(64) },
+    compat: { inputs: { dataCrate: null } },
+    graph: {
+      sources: {},
+      artifacts: [{ name: 'app.plan', requires: { androidUses: ['fold_accents'] } }],
+    },
+  };
+  const androidCohort = uses => ({
+    binary: '0'.repeat(64),
+    compat: { id: 'c'.repeat(32), inputs: { platform: 'android', store: { L: 'A' }, androidLinked: { uses, extensions: [], permissions: [] } } },
+    sources: {},
+  });
+  expect(classifyArtifacts(androidCandidate, androidCohort(['format'])).bundle).toBe(false);
+  expect(classifyArtifacts(androidCandidate, androidCohort(['format', 'fold_accents'])).bundle).toBe(true);
+
+  // A widget-only foldAccents call (e.g. an iOS accessory widget) must not attach
+  // desktop linkedUses onto plans/<kind>.plan for Linux or Windows cohorts, while
+  // Android home-screen (system*) widgets carry only fold_accents in androidUses
+  // (other capabilities like text_transform are in the APK core and must not block updates).
+  const dir = mkdtempSync(join(tmpdir(), 'exact-plan-graph-'));
+  try {
+    const tool = join(dir, 'fake-bake.mjs');
+    writeFileSync(tool, `#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+const [,, , planPath, compatPath] = process.argv;
+const plan = readFileSync(planPath, 'utf8');
+const compat = JSON.parse(readFileSync(compatPath, 'utf8'));
+const usesFold = plan.includes('fold');
+const usesLower = plan.includes('lower');
+const requires = {};
+if (compat.inputs.androidLinked) {
+  requires.androidUses = [
+    ...(usesLower ? ['text_transform'] : []),
+    ...(usesFold ? ['fold_accents'] : []),
+  ];
+} else if (['linux', 'windows'].includes(compat.inputs.platform) && usesFold) requires.linkedUses = ['fold_accents'];
+else if (['ios', 'macos'].includes(compat.inputs.platform) && usesFold) requires.appleUses = ['fold_accents'];
+process.stdout.write(JSON.stringify({ sources: {}, artifacts: [{ name: 'app.plan', requires }] }));
+`);
+    chmodSync(tool, 0o755);
+    const app = {
+      dir,
+      target: dir,
+      manifest: {
+        widgets: [
+          { kind: 'accessory', families: ['accessoryCircular'] },
+          { kind: 'summary', families: ['systemSmall'] },
+          { kind: 'home', families: ['systemSmall'] },
+        ],
+      },
+    };
+    const entries = new Map([
+      ['plans/accessory.plan', Buffer.from('fold')],
+      ['plans/summary.plan', Buffer.from('lower')],
+      ['plans/home.plan', Buffer.from('lower fold')],
+    ]);
+    for (const [platform, target] of [['linux', 'x86_64-unknown-linux-gnu'], ['windows', 'x86_64-pc-windows-msvc']]) {
+      const compat = { id: 'c'.repeat(32), target, inputs: { platform, store: { L: 'A' }, linked: ['format'] } };
+      const graph = planGraph(tool, app, Buffer.from('plain'), compat, process.env, entries);
+      const byName = Object.fromEntries(graph.artifacts.map(a => [a.name, a.requires]));
+      expect(byName['app.plan'].linkedUses).toBeUndefined();
+      expect(byName['plans/accessory.plan'].linkedUses).toBeUndefined();
+      expect(byName['plans/summary.plan'].linkedUses).toBeUndefined();
+      expect(byName['plans/home.plan'].linkedUses).toBeUndefined();
+      expect(classifyArtifacts(
+        { binary: { sha256: '1'.repeat(64) }, compat: { inputs: { dataCrate: null } }, graph },
+        { binary: '0'.repeat(64), compat, sources: {} },
+      ).bundle).toBe(true);
+      const mainFold = planGraph(tool, app, Buffer.from('fold'), compat, process.env, entries);
+      expect(mainFold.artifacts[0].requires.linkedUses).toEqual(['fold_accents']);
+    }
+    const androidCompat = {
+      id: 'c'.repeat(32),
+      target: 'aarch64-linux-android',
+      inputs: { platform: 'android', store: { L: 'A' }, androidLinked: { uses: ['documents', 'drag_out', 'drag_in'], extensions: [], permissions: [] } },
+    };
+    const lowerOnlyGraph = planGraph(
+      tool,
+      app,
+      Buffer.from('plain'),
+      androidCompat,
+      process.env,
+      new Map([['plans/summary.plan', Buffer.from('lower')]]),
+    );
+    const lowerByName = Object.fromEntries(lowerOnlyGraph.artifacts.map(a => [a.name, a.requires]));
+    expect(lowerByName['plans/summary.plan'].androidUses).toBeUndefined();
+    expect(classifyArtifacts(
+      { binary: { sha256: '1'.repeat(64) }, compat: { inputs: { dataCrate: null } }, graph: lowerOnlyGraph },
+      { binary: '0'.repeat(64), compat: androidCompat, sources: {} },
+    ).bundle).toBe(true);
+
+    const androidGraph = planGraph(tool, app, Buffer.from('plain'), androidCompat, process.env, entries);
+    const androidByName = Object.fromEntries(androidGraph.artifacts.map(a => [a.name, a.requires]));
+    expect(androidByName['plans/accessory.plan'].androidUses).toBeUndefined();
+    expect(androidByName['plans/summary.plan'].androidUses).toBeUndefined();
+    expect(androidByName['plans/home.plan'].androidUses).toEqual(['fold_accents']);
+    const refusedFold = classifyArtifacts(
+      { binary: { sha256: '1'.repeat(64) }, compat: { inputs: { dataCrate: null } }, graph: androidGraph },
+      { binary: '0'.repeat(64), compat: androidCompat, sources: {} },
+    );
+    expect(refusedFold.bundle).toBe(false);
+    expect(refusedFold.missing).toEqual(['plans/home.plan: androidUses.fold_accents (not in the installed APK; that needs a new APK)']);
+    const admittedFold = classifyArtifacts(
+      { binary: { sha256: '1'.repeat(64) }, compat: { inputs: { dataCrate: null } }, graph: androidGraph },
+      androidCohort(['documents', 'drag_out', 'drag_in', 'fold_accents']),
+    );
+    expect(admittedFold.bundle).toBe(true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

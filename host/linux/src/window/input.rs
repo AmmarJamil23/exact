@@ -13,6 +13,9 @@ use winit::{
     window::{CursorIcon, Window},
 };
 
+#[path = "touch.rs"]
+mod touch;
+
 pub(super) const SCROLL_LINE: f32 = 48.;
 /// The left button's Linux code (`BTN_LEFT`).
 const LEFT: u32 = 0x110;
@@ -23,6 +26,7 @@ const DOUBLE_CLICK_MS: u32 = 400;
 pub(super) struct Input {
     pointer: Option<(f32, f32)>,
     buttons: u32,
+    touches: touch::Touches,
     /// Whether the drag listener hands the window its whole pointer, each
     /// event with its seat and a button with its serial, which winit's lack,
     /// so winit's pointer is not heard (Wayland drags; LLP 1094.000 D13).
@@ -82,7 +86,7 @@ struct SeatPointer {
     heard: u32,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 enum Preedit {
     #[default]
     Idle,
@@ -113,6 +117,9 @@ impl Input {
         self.seats.clear();
         self.previous_click = None;
         self.release_all();
+        if self.touches.active() {
+            return Ok(());
+        }
         presenter.pointer_lost(now_ms)
     }
 
@@ -176,11 +183,17 @@ impl Input {
                 now_ms,
                 Some(time),
             ),
-            Pointed::Wheel { lines, x, y } => {
+            Pointed::Wheel {
+                lines,
+                touchpad,
+                x,
+                y,
+            } => {
                 let line = if lines { SCROLL_LINE } else { 1. };
-                self.wheel(presenter, window, (x * line, y * line), now_ms);
+                self.wheel(presenter, window, (x * line, y * line), touchpad, now_ms);
                 Ok(())
             }
+            Pointed::Lost if self.touches.active() => Ok(()),
             Pointed::Lost => presenter.pointer_lost(now_ms),
         }
     }
@@ -238,7 +251,7 @@ impl Input {
             } => {
                 let bit = bit_of(button);
                 let heard = &mut self.seats.entry(seat).or_default().heard;
-                if bit == 0 || !pressed && *heard & bit == 0 {
+                if self.touches.active() || bit == 0 || !pressed && *heard & bit == 0 {
                     self.sync_held();
                     return None;
                 }
@@ -325,7 +338,9 @@ impl Input {
         presenter.pointer_released();
         if !self.inside && self.buttons == 0 {
             self.pointer = None;
-            presenter.pointer_lost(now_ms)?;
+            if !self.touches.active() {
+                presenter.pointer_lost(now_ms)?;
+            }
         }
         Ok(())
     }
@@ -338,29 +353,11 @@ impl Input {
         now_ms: f64,
     ) -> Result<(), String> {
         match event {
-            WindowEvent::Focused(focused) => {
-                let activated = !self.focused && focused;
-                self.focused = focused;
-                self.previous_click = None;
-                if !focused {
-                    presenter.ime_end();
-                    presenter.pointer_lost(now_ms)?;
-                    self.release_all();
-                    self.session = None;
-                    self.preedit = Preedit::Idle;
-                    presenter.forget_pads();
-                }
-                if activated {
-                    let occluded = self.occluded;
-                    presenter.person_changed(now_ms, |p| {
-                        p.set_window_active(true);
-                        p.surface_lifecycle(occluded, false);
-                    });
-                } else {
-                    presenter.set_window_active(focused);
-                    presenter.surface_lifecycle(self.occluded, !focused);
-                }
+            WindowEvent::Touch(touch) => {
+                let mapped = pointer_mapped(presenter, window);
+                self.touch(presenter, touch, window.scale_factor(), mapped, now_ms)?;
             }
+            WindowEvent::Focused(focused) => self.window_focused(presenter, focused, now_ms)?,
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
                 presenter.surface_lifecycle(occluded, !self.focused);
@@ -397,14 +394,16 @@ impl Input {
                 )?;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let (dx, dy) = match delta {
-                    MouseScrollDelta::LineDelta(dx, dy) => (-dx * SCROLL_LINE, -dy * SCROLL_LINE),
+                let (delta, touchpad) = match delta {
+                    MouseScrollDelta::LineDelta(dx, dy) => {
+                        ((-dx * SCROLL_LINE, -dy * SCROLL_LINE), false)
+                    }
                     MouseScrollDelta::PixelDelta(position) => {
                         let position = position.to_logical::<f32>(window.scale_factor());
-                        (-position.x, -position.y)
+                        ((-position.x, -position.y), true)
                     }
                 };
-                self.wheel(presenter, window, (dx, dy), now_ms);
+                self.wheel(presenter, window, delta, touchpad, now_ms);
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 sync_modifiers(presenter, modifiers.state())
@@ -451,6 +450,43 @@ impl Input {
             _ => {}
         }
         self.update_ime(presenter, window);
+        Ok(())
+    }
+
+    /// The window took or lost the keyboard focus. A field composing as it
+    /// loses it commits what it composed (`Presenter::ime_leave`), as
+    /// Chromium commits a composition on GTK's focus-out; a preedit already
+    /// cleared in this turn (`Preedit::Clearing`) finishes cancelling first so
+    /// focus loss does not commit it. The input method's own session is
+    /// dropped, so nothing it sends after reaches the field.
+    fn window_focused<D: DataSource>(
+        &mut self,
+        presenter: &mut Presenter<D>,
+        focused: bool,
+        now_ms: f64,
+    ) -> Result<(), String> {
+        let activated = !self.focused && focused;
+        self.focused = focused;
+        self.previous_click = None;
+        if !focused {
+            self.finish_ime_events(presenter);
+            self.touches.clear(presenter);
+            presenter.pointer_lost(now_ms)?;
+            self.release_all();
+            self.session = None;
+            self.preedit = Preedit::Idle;
+            presenter.forget_pads();
+        }
+        if activated {
+            let occluded = self.occluded;
+            presenter.person_changed(now_ms, |p| {
+                p.set_window_active(true);
+                p.surface_lifecycle(occluded, false);
+            });
+        } else {
+            presenter.set_window_active(focused);
+            presenter.surface_lifecycle(self.occluded, !focused);
+        }
         Ok(())
     }
 
@@ -546,7 +582,7 @@ impl Input {
             self.previous_click = None;
         }
         self.pointer = Some(point);
-        if !pointer_mapped(presenter, window) {
+        if self.touches.active() || !pointer_mapped(presenter, window) {
             return Ok(());
         }
         presenter.set_pointer_kind(PointerKind::Mouse);
@@ -577,7 +613,9 @@ impl Input {
         window.set_cursor(CursorIcon::Default);
         if self.buttons == 0 {
             self.pointer = None;
-            presenter.pointer_lost(now_ms)?;
+            if !self.touches.active() {
+                presenter.pointer_lost(now_ms)?;
+            }
         }
         Ok(())
     }
@@ -587,17 +625,32 @@ impl Input {
         &mut self,
         presenter: &mut Presenter<D>,
         window: &Window,
-        (dx, dy): (f32, f32),
+        delta: (f32, f32),
+        touchpad: bool,
         now_ms: f64,
     ) {
         self.previous_click = None;
-        if !pointer_mapped(presenter, window) {
+        if self.touches.active() || !pointer_mapped(presenter, window) {
             return;
         }
+        self.deliver_wheel(presenter, delta, touchpad, now_ms);
+    }
+
+    fn deliver_wheel<D: DataSource>(
+        &mut self,
+        presenter: &mut Presenter<D>,
+        (dx, dy): (f32, f32),
+        touchpad: bool,
+        now_ms: f64,
+    ) {
         if let Some((x, y)) = self.pointer {
             presenter.person(now_ms, |p| {
                 if !p.web_wheel(x, y, dx, dy) {
-                    p.wheel_at(x, y, dx, dy);
+                    if touchpad {
+                        p.touchpad_at(x, y, dx, dy);
+                    } else {
+                        p.wheel_at(x, y, dx, dy);
+                    }
                 }
             });
         }
@@ -628,6 +681,11 @@ impl Input {
         now_ms: f64,
         event_time: Option<u32>,
     ) -> Result<(), String> {
+        // A button pressed during a touch cannot take over its gesture.
+        // Its release may arrive after the last finger has lifted.
+        if self.touches.active() || (!down && self.buttons & bit == 0) {
+            return Ok(());
+        }
         let Some((x, y)) = self.pointer else {
             return Ok(());
         };
@@ -834,6 +892,7 @@ mod tests {
             2,
             Pointed::Wheel {
                 lines: true,
+                touchpad: false,
                 x: 0.,
                 y: 1.
             }
@@ -1252,4 +1311,176 @@ mod tests {
             .iter()
             .any(|node| node.view == submitted && node.name == "你好"));
     }
+
+    #[test]
+    fn wayland_ime_delivers_compositionstart_and_compositionend_for_commit_cancel_and_direct_commit(
+    ) {
+        let plan = contract::compile(
+            r#"component App
+  state text = ""
+  state log = ""
+  action s(v: string)
+    log = `${log}[s:${v}]`
+  action i(v: string, e: InputEvent)
+    text = v
+    log = `${log}[i:${v}:${e.isComposing}]`
+  action e(v: string)
+    log = `${log}[e:${v}]`
+  action c(v: string)
+    log = `${log}[c:${v}]`
+  action b
+    log = `${log}[b]`
+  view
+    column width=320 height=160
+      input testId="editor" value=text input=i change=c blur=b compositionstart=s compositionend=e width=240 height=32
+      input testId="other" value="" width=240 height=32
+      text log testId="log"
+"#,
+        )
+        .unwrap();
+        let (mut presenter, error) = Presenter::boot_with(
+            &plan.encode(),
+            (),
+            (320., 160.),
+            1.,
+            Default::default(),
+            PainterChoice::Cpu,
+        )
+        .unwrap();
+        assert!(error.is_none(), "{error:?}");
+        presenter.frame();
+        let editor = view(&presenter, "editor");
+        let other = view(&presenter, "other");
+        let log_view = view(&presenter, "log");
+        presenter.tap(editor).unwrap();
+        presenter.frame();
+        let mut input = Input {
+            allowed: presenter.ime_target(),
+            ..Default::default()
+        };
+        input.ime(&mut presenter, Ime::Enabled);
+        input.ime(&mut presenter, Ime::Preedit("n".into(), Some((1, 1))));
+        input.ime(&mut presenter, Ime::Preedit("に".into(), Some((3, 3))));
+        input.ime(&mut presenter, Ime::Preedit(String::new(), None));
+        input.ime(&mut presenter, Ime::Commit("日".into()));
+        input.ime(&mut presenter, Ime::Preedit(String::new(), None));
+        input.finish_ime_events(&mut presenter);
+        // Cancel after preedit.
+        input.ime(&mut presenter, Ime::Preedit("か".into(), Some((3, 3))));
+        input.ime(&mut presenter, Ime::Preedit(String::new(), None));
+        input.finish_ime_events(&mut presenter);
+        // Direct commit without preedit.
+        input.ime(&mut presenter, Ime::Commit("!".into()));
+        input.finish_ime_events(&mut presenter);
+        // A click on another field during preedit ends the composition, keeping
+        // the text composed, before the field's change and blur.
+        input.ime(&mut presenter, Ime::Preedit("あ".into(), Some((3, 3))));
+        let (ox, oy, ow, oh) = presenter.rect_of(other).unwrap();
+        input.pointer = Some((ox + ow / 2., oy + oh / 2.));
+        input
+            .button_in_act(&mut presenter, true, 1, true, 10., None)
+            .unwrap();
+        input
+            .button_in_act(&mut presenter, true, 1, false, 11., None)
+            .unwrap();
+        let heard = presenter
+            .access_tree()
+            .0
+            .into_iter()
+            .find(|node| node.view == log_view)
+            .map(|node| node.name)
+            .unwrap_or_default();
+        assert_eq!(
+            heard,
+            "[s:][i:n:true][i:に:true][i:日:false][e:日][s:日][i:日か:true][i:日:true][e:日][s:日][i:日!:false][e:日!][s:日!][i:日!あ:true][e:日!あ][c:日!あ][b]"
+        );
+        // The window losing the focus during preedit commits what is composed
+        // before the field's change and blur.
+        presenter.tap(editor).unwrap();
+        input.allowed = presenter.ime_target();
+        input.ime(&mut presenter, Ime::Enabled);
+        input.ime(&mut presenter, Ime::Preedit("い".into(), Some((3, 3))));
+        input.window_focused(&mut presenter, false, 12.).unwrap();
+        let tree = presenter.access_tree().0;
+        let named = |view| tree.iter().find(|node| node.view == view).unwrap();
+        let heard = &named(log_view).name;
+        assert!(
+            heard.ends_with("[b][s:日!あ][i:日!あい:true][e:日!あい][c:日!あい][b]"),
+            "{heard}"
+        );
+        assert_eq!(named(editor).value, "日!あい");
+        // Focus loss arriving in the same turn as an empty preedit (`Clearing`)
+        // resolves the pending cancellation rather than committing the cleared text.
+        input.window_focused(&mut presenter, true, 12.5).unwrap();
+        presenter.tap(editor).unwrap();
+        input.allowed = presenter.ime_target();
+        input.ime(&mut presenter, Ime::Enabled);
+        input.ime(&mut presenter, Ime::Preedit("う".into(), Some((3, 3))));
+        input.ime(&mut presenter, Ime::Preedit(String::new(), None));
+        assert_eq!(input.preedit, Preedit::Clearing);
+        input.window_focused(&mut presenter, false, 13.).unwrap();
+        let tree = presenter.access_tree().0;
+        let named = |view| tree.iter().find(|node| node.view == view).unwrap();
+        let heard = &named(log_view).name;
+        assert!(
+            heard.ends_with(
+                "[b][s:日!あい][i:日!あいう:true][i:日!あい:true][e:日!あい][c:日!あい][b]"
+            ),
+            "{heard}"
+        );
+        assert_eq!(named(editor).value, "日!あい");
+    }
+
+    #[test]
+    fn wayland_touchpad_frames_rest_at_nearest_while_wheel_frames_flick() {
+        let plan = contract::compile(
+            r#"component App
+  view
+    scroll testId="pager" width=400 height=400 scroll-snap-type="y mandatory"
+      column
+        for i in [0, 1, 2] key=i
+          view width=400 height=400 flex-shrink=0 scroll-snap-align="start"
+"#,
+        )
+        .unwrap();
+        let (mut presenter, error) = Presenter::boot_with(
+            &plan.encode(),
+            (),
+            (400., 400.),
+            1.,
+            Default::default(),
+            PainterChoice::Cpu,
+        )
+        .unwrap();
+        assert!(error.is_none(), "{error:?}");
+        presenter.frame();
+        let pager = view(&presenter, "pager");
+        let mut input = Input {
+            pointer: Some((200., 200.)),
+            ..Default::default()
+        };
+        let mut t = presenter.host().now();
+        // Touchpad nudge (5 x 4 pt = 20 pt) springs back to 0.
+        for _ in 0..5 {
+            t += 8.;
+            presenter.advance(t);
+            input.deliver_wheel(&mut presenter, (0., 4.), true, t);
+        }
+        t += 100.;
+        presenter.advance(t);
+        assert_eq!(presenter.scroll_of(pager).1, 0.);
+        // Mouse wheel fine ticks (5 x 4 pt = 20 pt) advance to page 1 (400).
+        for _ in 0..5 {
+            t += 8.;
+            presenter.advance(t);
+            input.deliver_wheel(&mut presenter, (0., 4.), false, t);
+        }
+        t += 100.;
+        presenter.advance(t);
+        assert_eq!(presenter.scroll_of(pager).1, 400.);
+    }
 }
+
+#[cfg(test)]
+#[path = "touch_tests.rs"]
+mod touch_tests;

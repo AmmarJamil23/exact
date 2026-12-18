@@ -16,6 +16,7 @@ import { buildHasTypescript } from '../../js/bake/src/__exact_env.mjs';
 import { buildCommand } from '../../scripts/cargo-check.mjs';
 import { stringifyExactJson } from '../../scripts/deploy-signing.mjs';
 import { namesPlatform } from '../../scripts/app-shells.mjs';
+import { WINDOWS_RESERVED_NAME } from '../../scripts/paths.mjs';
 import { guardFlags, reportBuilt } from '../../scripts/help.mjs';
 import { unclaimedNote } from '../../scripts/links.mjs';
 import { pickWindowsIcons, windowsIconRes } from '../../scripts/app-icons.mjs';
@@ -89,6 +90,31 @@ export function closeOpened(executable) {
   rmSync(resolve(dirname(executable), 'opened.json'), { force: true });
 }
 
+/** PowerShell for the window a desktop launch presents. */
+export const desktopWindow = `Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class ExactDesktop {
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect rect, int size);
+}
+'@
+function Wait-ExactWindow($app) {
+  $deadline = (Get-Date).AddSeconds(30)
+  # The event loop can show a window with an empty client area before the app opens.
+  $rect = New-Object ExactDesktop+Rect
+  while (-not $app.HasExited -and (Get-Date) -lt $deadline) {
+    $app.Refresh()
+    $w = $app.MainWindowHandle
+    if ($w -ne 0 -and [ExactDesktop]::GetClientRect($w, [ref]$rect) -and $rect.Right -gt 0 -and $rect.Bottom -gt 0) { return $w }
+    Start-Sleep -Milliseconds 100
+  }
+  return [IntPtr]::Zero
+}`;
+
 /** Opens `executable` on the console session's desktop, from its directory, and waits (at most 30 s) for its window.
  * With `shot`, the window's frame as the screen shows it (DWM's extended frame bounds: the title bar, Mica and the
  * content, no shadow) is written there as a PNG after `settle` ms, and the app is closed. Otherwise it keeps running
@@ -99,24 +125,13 @@ export async function openOnDesktop(executable, { shot = null, settle = 1500 } =
   const script = `$ErrorActionPreference = 'Stop'
 try {
   Add-Type -AssemblyName System.Drawing
-  Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices;
-public static class ExactDesktop {
-  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
-  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
-  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out Rect rect, int size);
-}
-'@
+  ${desktopWindow}
   [void][ExactDesktop]::SetProcessDPIAware()
   $p = Start-Process -FilePath ${quote(executable)} -WorkingDirectory ${quote(dir)} -RedirectStandardError ${quote(log)} -PassThru
-  $deadline = (Get-Date).AddSeconds(30)
-  while ($p.MainWindowHandle -eq 0 -and -not $p.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100; $p.Refresh() }
-  if ($p.MainWindowHandle -eq 0) { throw "no window in 30 s$(if ($p.HasExited) { " (it exited: $((Get-Content ${quote(log)} -Tail 2) -join ' '))" })" }
+  $w = Wait-ExactWindow $p
+  if ($w -eq 0) { throw "no window in 30 s$(if ($p.HasExited) { " (it exited: $((Get-Content ${quote(log)} -Tail 2) -join ' '))" })" }
   $out = @{ pid = $p.Id }
-  ${shot ? `$w = $p.MainWindowHandle
-  [void][ExactDesktop]::SetWindowPos($w, [IntPtr](-1), 0, 0, 0, 0, 3)
+  ${shot ? `[void][ExactDesktop]::SetWindowPos($w, [IntPtr](-1), 0, 0, 0, 0, 3)
   $out.foreground = [ExactDesktop]::SetForegroundWindow($w)
   Start-Sleep -Milliseconds ${Number(settle)}
   $r = New-Object ExactDesktop+Rect
@@ -181,7 +196,6 @@ function buildWebView(app, target, profile, staticCrt) {
 }
 
 const VC_RUNTIME_DLL = /^(vcruntime|msvcp|concrt|vccorlib)\d+.*\.dll$/i;
-const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 export function writeAtomic(path, content) {
   const temporary = `${path}.${process.pid}.tmp`;
@@ -300,11 +314,42 @@ export function writePackagedCompat(output, compat) {
   writeAtomic(resolve(output, 'compat.json'), stringifyExactJson(compat, 2) + '\n');
 }
 
+const packagedProducts = (build, extras) => build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(extras);
+
+/** Check every name, digest and static-CRT import before replacing any file. */
+export function captureWindowsProducts(app, build, output, extras, staticCrt) {
+  mkdirSync(output, { recursive: true });
+  const exe = build.products.find(product => product.path.endsWith(`${app.crate('windows')}.exe`));
+  if (!exe) throw new Error('Windows bake produced no executable');
+  const packaged = packagedProducts(build, extras);
+  const names = new Map();
+  for (const product of packaged) {
+    const name = windowsFile(app, product.path), key = name.toLowerCase();
+    if (names.has(key)) throw new Error(`${names.get(key)} and ${product.path} both package ${name} on Windows`);
+    names.set(key, product.path);
+    const sourceBytes = readFileSync(product.path);
+    if (createHash('sha256').update(sourceBytes).digest('hex') !== product.sha256) throw new Error(`Product changed before Windows capture: ${product.path}`);
+    if (staticCrt) assertNoVcRuntimeImports(name, sourceBytes);
+  }
+  const executable = resolve(output, windowsFile(app, exe.path));
+  closeOpened(executable);
+  for (const product of packaged) {
+    const destination = resolve(output, windowsFile(app, product.path));
+    try { copyFileSync(product.path, destination); }
+    catch (error) {
+      if (!['EBUSY', 'EPERM'].includes(error.code)) throw error;
+      throw new Error(`${destination} is in use: quit it, or package into another directory with --out <dir> (drive that copy with EXACT_WINDOWS_BIN)`);
+    }
+    if (createHash('sha256').update(readFileSync(destination)).digest('hex') !== product.sha256) throw new Error(`Product changed before Windows capture: ${product.path}`);
+  }
+  return { executable, packagedNames: [...names.keys()] };
+}
+
 /** Beside a packaged copy in `output`, the backend `build` was baked for and each executable and DLL it copied there,
  * by digest: the driver reads it there (agent-launch.mjs `refuseBinaryBackend`), as the bake cache keeps only the
  * latest build of the target and another package would replace it. */
 export function writePackagedReceipt(app, build, output, runtime = []) {
-  const products = build.products.filter((product) => /\.(exe|dll)$/.test(product.path)).concat(runtime)
+  const products = packagedProducts(build, runtime)
     .map((product) => ({ path: windowsFile(app, product.path), sha256: product.sha256 }));
   const compatFile = resolve(output, 'compat.json');
   const compatSha256 = existsSync(compatFile)
@@ -415,33 +460,9 @@ if (import.meta.main) {
         runtime = profile === 'release' && !staticCrt ? windowsRuntime(target) : [];
       },
       capture(build) {
-        mkdirSync(output, { recursive: true });
-        const exe = build.products.find(product => product.path.endsWith(`${app.crate('windows')}.exe`));
-        if (!exe) throw new Error('Windows bake produced no executable');
         web = carriesWebView(build) ? buildWebView(app, target, profile, useStaticCrt) : [];
-        const packaged = build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(web, runtime);
-        packagedNames = packaged.map(product => windowsFile(app, product.path));
-        // Verify product digests and static-CRT PE imports before replacing live files in `output`.
-        for (const product of packaged) {
-          const sourceBytes = readFileSync(product.path);
-          if (createHash('sha256').update(sourceBytes).digest('hex') !== product.sha256) throw new Error(`Product changed before Windows capture: ${product.path}`);
-          if (useStaticCrt) assertNoVcRuntimeImports(windowsFile(app, product.path), sourceBytes);
-        }
-        closeOpened(resolve(output, windowsFile(app, exe.path)));
-        for (const product of packaged) {
-          const destination = resolve(output, windowsFile(app, product.path));
-          try { copyFileSync(product.path, destination); }
-          catch (error) {
-            if (!['EBUSY', 'EPERM'].includes(error.code)) throw error;
-            throw new Error(`${destination} is in use: quit it, or package into another directory with --out <dir> (drive that copy with EXACT_WINDOWS_BIN)`);
-          }
-          if (createHash('sha256').update(readFileSync(destination)).digest('hex') !== product.sha256) throw new Error(`Product changed before Windows capture: ${product.path}`);
-        }
+        ({ executable, packagedNames } = captureWindowsProducts(app, build, output, web.concat(runtime), useStaticCrt));
       } });
-    mkdirSync(output, {recursive:true});
-    const exe = build.products.find((product) => product.path.endsWith(`${app.crate('windows')}.exe`));
-    if (!exe) throw new Error('Windows bake produced no executable');
-    executable = resolve(output, windowsFile(app, exe.path));
     packageStaticTrees(app.dir, output, ['assets', 'deck']);
     copyShaders(app, resolve(output, 'shaders'), {replace:true});
     writePackagedCompat(output, build.compat);

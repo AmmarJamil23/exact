@@ -26,7 +26,7 @@ pub struct Traversal {
     /// The entry's location, its fragment included.
     pub location: String,
     /// The visits beneath that one in its tab when the entry was written,
-    /// root first, each with its location where the host knows it.
+    /// root first, each with its whole location where the host knows it.
     pub beneath: Vec<(u64, Option<String>)>,
 }
 
@@ -68,8 +68,6 @@ pub fn traverse(
     location: &str,
 ) -> Option<(Router, Traversed)> {
     let visit = t.visit.filter(|_| t.answers(r, location))?;
-    let url = canonical(&t.location);
-    let fragment = fragment_of(&t.location);
     let place = |tab: &str, url: &str| -> Option<Destination> {
         let (index, params) = table.match_index(url)?;
         Some(Destination {
@@ -83,6 +81,7 @@ pub fn traverse(
     let found = (out.tabs.iter().enumerate())
         .find_map(|(i, tab)| Some((i, tab.stack.iter().position(|e| e.id == visit)?)));
     if let Some((i, at)) = found {
+        let url = canonical(&t.location);
         let stack = &mut out.tabs[i].stack;
         stack.truncate(at + 1);
         let entry = &mut stack[at];
@@ -92,7 +91,7 @@ pub fn traverse(
             let d = place(&entry.tab, &url)?;
             (entry.name, entry.url, entry.params) = (d.name, d.url, d.params);
         }
-        entry.fragment = fragment;
+        entry.fragment = fragment_of(&t.location);
         out.tab = out.tabs[i].name.clone();
         let traversed = Traversed {
             delivery: t.delivery,
@@ -102,18 +101,29 @@ pub fn traverse(
         return Some((out, traversed));
     }
     let i = (out.tabs.iter()).position(|tab| tab.name == t.tab && !tab.stack.is_empty())?;
-    let held = (out.tabs[i].stack.iter().zip(&t.beneath))
-        .take_while(|(entry, (id, _))| entry.id == *id)
-        .count();
+    let mut held = 0;
+    for (entry, (id, location)) in out.tabs[i].stack.iter_mut().zip(&t.beneath) {
+        if entry.id != *id {
+            break;
+        }
+        // A jump can skip a fragment change on a visit still held.
+        if let Some(location) = location {
+            if location.split('#').next() == Some(entry.url.as_str()) {
+                entry.fragment = fragment_of(location);
+            }
+        }
+        held += 1;
+    }
     out.tabs[i].stack.truncate(held);
     let mut rebound = Vec::new();
     let made = t.beneath[held..]
         .iter()
-        .map(|(id, location)| (*id, location.as_deref().map(canonical), String::new()))
-        .chain([(visit, Some(url), fragment)]);
-    for (id, url, fragment) in made {
-        let mut entry = mint(&mut out.next, place(&t.tab, &url?)?).ok()?;
-        entry.fragment = fragment;
+        .map(|(id, location)| (*id, location.as_deref()))
+        .chain([(visit, Some(t.location.as_str()))]);
+    for (id, location) in made {
+        let location = location?;
+        let mut entry = mint(&mut out.next, place(&t.tab, &canonical(location))?).ok()?;
+        entry.fragment = fragment_of(location);
         rebound.push((id, entry.id));
         out.tabs[i].stack.push(entry);
     }

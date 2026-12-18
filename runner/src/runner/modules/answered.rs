@@ -1,11 +1,50 @@
-//! The agent's answers to the module tickets it holds (LLP 1133.002 §6).
+//! A held module request's reply, and the agent's answers to the module
+//! tickets it holds (LLP 1133.002 §6).
 
-use super::super::{DataSource, Runner};
-use super::{Decision, Route, Waits};
+use super::super::{DataError, DataSource, Runner, Target};
+use super::{bound, error_code, samples, Decision, Route, Waits};
+use crate::request::{Answer, Outcome, Response};
 use crate::HoldAnswer;
+use exact_plan::TypesId;
 use serde_json::json;
 
 impl<D: DataSource> Runner<D> {
+    /// The reply to a held module request, as `fulfill` parses it.
+    pub(super) fn module_parse_linked(
+        &mut self,
+        target: Target,
+        ty: TypesId,
+        source: &str,
+        outcome: Outcome,
+    ) -> Result<Answer, DataError> {
+        let row = self.module_row(source);
+        let key = self.key(&row);
+        let parsed = match outcome {
+            Outcome::Response(Response { body, .. }) => {
+                bound::parse_json(&body, self.exact_capture_numbers(&row, true))
+            }
+            _ => Err("no answer".into()),
+        };
+        let json = match parsed {
+            Ok(json) => json,
+            Err(why) => {
+                self.registration_answered(&row, target, None);
+                return Err(DataError::Unavailable(format!("{key}: {why}")));
+            }
+        };
+        let json = self.overlaid(&row, json);
+        let json = self.presence_status(&row, json);
+        self.note_poll_answer(&row, target, &json);
+        self.registration_answered(&row, target, Some(&json));
+        if let (Target::Resource(i), None) = (target, error_code(&json)) {
+            let cause = self.cause_for(target);
+            self.extensions.samples.asking = Some((samples::Reader::Resource(i), cause));
+            self.sampled_answered(&row, &json);
+            self.extensions.samples.asking = None;
+        }
+        self.answer_json(ty, &key, &json).map(Answer::Now)
+    }
+
     /// The agent answered hold `hold`, already spent: §6's transitions.
     pub(super) fn module_answered_linked(&mut self, hold: u64, answer: &HoldAnswer) {
         if self.effect_answered(hold, answer)
@@ -24,22 +63,16 @@ impl<D: DataSource> Runner<D> {
         let sub = self.substitute(&row);
         match (waits, answer) {
             (Waits::Permission, HoldAnswer::Choice(c)) => {
-                let chosen = self.permission_named(&row, &name)["choices"][c.as_str()].is_object();
-                // The access the request asked (`asks`, LLP 1133.018 D13 item 3).
-                let asked = self.asked_line(&row);
-                match c.as_str() {
-                    "allow" => {
-                        self.set_permission_asked(&name, "granted", "allow", asked.as_deref())
-                    }
-                    "deny" => self.set_permission(&name, "denied"),
-                    // A grant of less than all (`limited`, LLP 1133.019 D11 item 3).
-                    choice if chosen => {
-                        self.set_permission_asked(&name, "granted", choice, asked.as_deref())
-                    }
-                    // The dialog dismissed: the state stays, this request fails.
-                    _ => {
-                        let code = self.permission_named(&row, &name)["denied"].clone();
-                        self.release(token, json!({ "error": code }))
+                if !self.apply_permission_choice(&row, &name, c) {
+                    // The dialog dismissed: the state stays, every waiter on this ticket fails.
+                    let tokens: Vec<(u64, String, String)> = (self.extensions.held.iter())
+                        .filter(|h| h.hold == hold)
+                        .map(|h| (h.token, h.source.clone(), h.permission.clone()))
+                        .collect();
+                    for (token, source, permission) in tokens {
+                        let row = self.module_row(&source);
+                        let code = self.permission_named(&row, &permission)["denied"].clone();
+                        self.release(token, json!({ "error": code }));
                     }
                 }
             }

@@ -11,6 +11,7 @@
 // - a Linux target: the shared object itself, whose SONAME is `lib<link>.so`, the name it is carried by beside the
 //   executable. Only a 64-bit little-endian ELF file is read, and any other is refused. An Android target is refused:
 //   the APK carries no package library yet.
+// - a Windows MSVC target: a zip with `<link>.lib` for the linker and `<link>.dll` for the executable's directory.
 //
 // Each target's link inputs are laid out under `<sha256>/<target>/<link>/`, which every build checks against the
 // hash-checked download before it links (`layOut`), and lays out again when they differ. A Rust link (the Linux host's
@@ -20,10 +21,11 @@
 import { spawnSync } from '../host/apple/toolchain.mjs';
 import { dylibInstallNames } from '../host/apple/link.mjs';
 import { createHash } from 'node:crypto';
-import { constants, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { constants, copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { pathWithin, within } from './paths.mjs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, toNamespacedPath } from 'node:path';
+import { pathWithin, within, WINDOWS_RESERVED_NAME } from './paths.mjs';
 import { fileDependencies } from './file-dependencies.mjs';
 import { implementationFor, moduleInterfaces } from '../js/bake/src/typescript.mjs';
 import { fileURLToPath } from 'node:url';
@@ -105,17 +107,21 @@ export function libraryFor(appDir, target) {
   if (!pkg?.native.library) return null;
   const { library, link } = pkg.native, at = `${pkg.name}'s exact.json`;
   if (typeof library !== 'object' || Array.isArray(library)) throw new Error(`${at}: native.library is an object of {url, sha256} by Rust target`);
-  if (typeof link !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/.test(link)) throw new Error(`${at}: native.link names the library (\`lib<link>.so\`, \`<link>.framework\`), not ${JSON.stringify(link)}`);
+  if (typeof link !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/.test(link)) throw new Error(`${at}: native.link names the library (\`lib<link>.so\`, \`<link>.framework\`, \`<link>.dll\`), not ${JSON.stringify(link)}`);
   const entry = library[target];
   if (!entry) throw new Error(`${pkg.name} has no native library for ${target}: its exact.json native.library names ${Object.keys(library).join(', ') || 'no target'}. An app that builds for ${target} waits for the package to publish one (LLP 1154 D6)`);
   if (typeof entry.url !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256 ?? '')) throw new Error(`${at}: native.library.${target} is {"url": …, "sha256": <64 lowercase hex digits>}`);
   let url;
   try { url = new URL(entry.url); } catch { throw new Error(`${at}: native.library.${target}.url is not a URL: ${entry.url}`); }
   if (!['file:', 'https:'].includes(url.protocol)) throw new Error(`${at}: native.library.${target}.url is a file: or https: URL, not ${url.protocol}`);
-  const kind = target.includes('-android') ? null : target.includes('-apple-') ? 'apple' : target.includes('-linux-') ? 'linux' : null;
-  if (!kind) throw new Error(`${pkg.name} declares a native library for ${target}, and exact2 links a package's library only for Apple and Linux targets; Android's APK carries none yet (LLP 1154 D6)`);
+  const kind = target.includes('-android') ? null : target.includes('-apple-') ? 'apple' : target.includes('-linux-') ? 'linux' : target.endsWith('-pc-windows-msvc') ? 'windows' : null;
+  if (!kind) throw new Error(`${pkg.name} declares a native library for ${target}, and exact2 links a package's library only for Apple, Linux and Windows MSVC targets; Android's APK carries none yet (LLP 1154 D6)`);
   const file = basename(decodeURIComponent(url.pathname));
   if (kind === 'apple' && !file.endsWith('.zip')) throw new Error(`${at}: native.library.${target} is a zip holding the .xcframework, not ${file}`);
+  if (kind === 'windows') {
+    if (WINDOWS_RESERVED_NAME.test(link) || link.endsWith('.')) throw new Error(`${at}: native.link ${link} is not a Windows file name`);
+    if (!file.endsWith('.zip') || WINDOWS_RESERVED_NAME.test(file) || /[<>:"|?*\\]/.test(file)) throw new Error(`${at}: native.library.${target} is a zip holding ${link}.dll and ${link}.lib, not ${file}`);
+  }
   return { package: pkg.name, root: pkg.root, target, link, url: url.href, sha256: entry.sha256, file, kind };
 }
 
@@ -149,7 +155,8 @@ export function fetchLibrary(lib, { cache = LIBRARY_CACHE, log = (line) => conso
     writeFileSync(temporary, bytes);
     renameSync(temporary, file);
   }
-  const view = join(dir, lib.target, lib.link), placed = join(view, lib.kind === 'apple' ? `${lib.link}.framework` : `lib${lib.link}.so`);
+  const view = join(dir, lib.target, lib.link);
+  const placed = join(view, lib.kind === 'apple' ? `${lib.link}.framework` : lib.kind === 'windows' ? `${lib.link}.dll` : `lib${lib.link}.so`);
   layOut(lib, file, view, placed);
   return { ...lib, view, placed };
 }
@@ -171,13 +178,14 @@ function treeDigest(root) {
 
 /** Check the view at `view` against the hash-checked download, on every build, and lay it out again when it
  * differs. Nothing kept beside the view vouches for it: a Linux view's one file is the download's bytes, so its hash
- * is the declared one; an Apple view is compared, file by file, with a layout made now from the zip, which is then
+ * is the declared one; a zipped library is compared, file by file, with a layout made now from the zip, which is then
  * discarded. Each invocation stages and sets aside under names of its own and removes only those, and publishes
  * with a rename that leaves a view another build published in place when that one checks out. */
 function layOut(lib, file, view, placed) {
-  const parent = dirname(view);
+  const parent = toNamespacedPath(dirname(view));
   mkdirSync(parent, { recursive: true });
-  const fresh = () => { const stage = mkdtempSync(join(parent, `.view-${process.pid}-`)); try { (lib.kind === 'apple' ? appleView : linuxView)(lib, file, stage); return stage; } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; } };
+  const layout = { apple: appleView, linux: linuxView, windows: windowsView }[lib.kind];
+  const fresh = () => { const stage = mkdtempSync(join(parent, `.view-${process.pid}-`)); try { layout(lib, file, stage); return stage; } catch (e) { rmSync(stage, { recursive: true, force: true }); throw e; } };
   let stage = null;
   try {
     const valid = () => {
@@ -201,6 +209,22 @@ function layOut(lib, file, view, placed) {
     }
     throw new Error(`${lib.package}: its ${lib.target} library's link inputs at ${view} keep changing while this build lays them out`);
   } finally { if (stage) rmSync(stage, { recursive: true, force: true }); }
+}
+
+// Write only the two declared names. No archive path becomes a destination.
+function windowsView(lib, file, stage) {
+  const { unzipSync } = createRequire(import.meta.url)('fflate');
+  const names = [`${lib.link}.dll`, `${lib.link}.lib`], seen = new Set();
+  const files = unzipSync(readFileSync(file), { filter({ name }) {
+    if (!names.includes(name)) return false;
+    if (seen.has(name)) throw new Error(`${lib.package}: ${lib.file} repeats ${name}`);
+    seen.add(name);
+    return true;
+  } });
+  for (const name of names) {
+    if (!files[name]?.length) throw new Error(`${lib.package}: ${lib.file} must contain a nonempty ${name} at its top level`);
+    writeFileSync(join(stage, name), files[name]);
+  }
 }
 
 /** A Linux view: the shared object, carried as `lib<link>.so`, which its SONAME must be: the linker records the
@@ -253,7 +277,7 @@ function escapingLink(root, within = realpathSync(root)) {
 function appleView(lib, zip, stage) {
   const unzipped = join(stage, '.unzipped');
   const r = process.platform === 'darwin' ? spawnSync('ditto', ['-x', '-k', zip, unzipped], { encoding: 'utf8' })
-    : spawnSync('python3', ['-c', EXTRACT_FRAMEWORK_ZIP, zip, unzipped], { encoding: 'utf8' });
+    : spawnSync('python3', ['-c', EXTRACT_FRAMEWORK_ZIP, toNamespacedPath(zip), unzipped], { encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`${lib.package}: its ${lib.target} library ${lib.file} is not a zip: ${(r.stderr || '').trim()}`);
   const escaped = escapingLink(unzipped);
   if (escaped) throw new Error(`${lib.package}: ${lib.file} holds a link that leaves it (${escaped})`);
@@ -279,7 +303,9 @@ function appleView(lib, zip, stage) {
   try { ids = dylibInstallNames(binary); } catch { /* the package refusal below names its binary */ }
   const expected = `@rpath/${lib.link}.framework/${inner}`;
   if (!ids.length || ids.some(id => id !== expected)) throw new Error(`${lib.package}: its ${lib.target} framework's install name is ${ids.map(id => id || 'missing (not a dynamic library)').join(', ') || 'missing (not a dynamic library)'}; an embedded framework is named ${expected} (link it with -install_name ${expected})`);
-  symlinkSync(`${lib.link}.framework/${lib.link}`, join(stage, `lib${lib.link}.dylib`));
+  const dylib = join(stage, `lib${lib.link}.dylib`);
+  if (process.platform === 'win32') linkSync(binary, dylib);
+  else symlinkSync(`${lib.link}.framework/${lib.link}`, dylib);
   rmSync(unzipped, { recursive: true, force: true });
 }
 
@@ -303,7 +329,11 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
             with archive.open(info) as source, path.open('wb') as target: shutil.copyfileobj(source, target)
             path.chmod(stat.S_IMODE(mode) or 0o644)
     for info, path, mode in entries:
-        if stat.S_ISLNK(mode): os.symlink(os.fsdecode(archive.read(info)), path)
+        if stat.S_ISLNK(mode):
+            target = os.fsdecode(archive.read(info))
+            if not (path.parent / target).resolve().is_relative_to(root.resolve()):
+                sys.exit("archive holds a link that leaves it: " + info.filename)
+            os.symlink(target, path)
 `;
 
 /** The library for the app's build for `target`, fetched and checked; null when the app's dependencies declare
@@ -313,6 +343,14 @@ export function prepareLibrary(appDir, target, options) {
   if (target.startsWith('wasm32-')) return null;
   const lib = libraryFor(appDir, target);
   return lib && fetchLibrary(lib, options);
+}
+
+// The Windows packager copies and records the DLL as a product in both profiles.
+// Its digest covers the DLL alone, not the zip the declaration pins.
+export function windowsLibraryProducts(lib) {
+  if (lib?.kind !== 'windows') return [];
+  const bytes = readFileSync(lib.placed);
+  return [{ path: lib.placed, bytes: bytes.length, sha256: digest(bytes) }];
 }
 
 /** Refuse framework names that would overwrite another link input or the host runtime in Frameworks. */
@@ -325,7 +363,7 @@ export function assertLibraryNames(libraries) {
   }
 }
 
-/** Put the fetched library into `dir`: the framework on Apple, the shared object on Linux, each as a new file, so a
+/** Put the fetched library into `dir`: the framework on Apple, the shared object on Linux or DLL on Windows, each as a new file, so a
  * running process that has the old one mapped keeps its pages (host/apple/bundle.mjs says why). */
 export function placeLibrary(lib, dir) {
   const to = join(dir, basename(lib.placed));

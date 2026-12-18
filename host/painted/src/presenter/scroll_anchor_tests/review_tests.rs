@@ -1,5 +1,6 @@
 use super::*;
-use exact_runner::{DataError, Value};
+use crate::presenter::fixtures::Rows;
+use exact_runner::Value;
 
 fn offset(p: &Presenter<()>, port: ViewId) -> (f32, f32) {
     if port == PAGE {
@@ -196,15 +197,6 @@ fn a_page_absolute_matches_chromes_document_anchor() {
     assert_eq!(row_y(&mut p), before - 48.);
 }
 
-struct Rows;
-impl DataSource for Rows {
-    fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
-        Ok(Value::list(
-            (0..200).map(|i| Value::Number(i as f64)).collect(),
-        ))
-    }
-}
-
 fn row_name<D: DataSource>(p: &Presenter<D>, name: &str) -> ViewId {
     let k = p.host.kernel();
     k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
@@ -247,7 +239,7 @@ fn acknowledgement_after_scroller_unmount_does_not_restore_its_offset() {
         );
         let (mut p, error) = Presenter::boot_with(
             &crate::test_plan(&source),
-            Rows,
+            Rows::Fixed(200),
             (400., 450.),
             1.,
             PathBuf::new(),
@@ -290,7 +282,7 @@ fn recycled_scrollers_forget_corrections_waiting_for_acknowledgement() {
 "#;
     let (mut p, error) = Presenter::boot_with(
         &crate::test_plan(source),
-        Rows,
+        Rows::Fixed(200),
         (400., 400.),
         1.,
         PathBuf::new(),
@@ -504,7 +496,7 @@ fn bound_scrollers_remount_without_completing_a_scroll() {
 "#;
     let (mut p, error) = Presenter::boot_with(
         &crate::test_plan(source),
-        Rows,
+        Rows::Fixed(200),
         (400., 400.),
         1.,
         PathBuf::new(),

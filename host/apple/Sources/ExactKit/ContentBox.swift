@@ -5,25 +5,6 @@
 // offsets: it is held with the frame beneath a sheet and through a failed
 // layout, where a style row is not. A box sent none has no inset.
 import CoreGraphics
-#if os(iOS) || os(tvOS)
-import UIKit
-#else
-import AppKit
-#endif
-
-package struct FlightImagePlacement {
-    package var image: CGRect
-    package var clip: CGRect
-
-    package init(image: CGRect, clip: CGRect) {
-        self.image = image; self.clip = clip
-    }
-
-    package func fraction(in box: CGRect) -> Self {
-        guard box.width > 0, box.height > 0 else { return Self(image: .zero, clip: .zero) }
-        return Self(image: RasterGeometry.unitRect(image, in: box), clip: RasterGeometry.unitRect(clip, in: box))
-    }
-}
 
 extension NodeView {
     /// Native fields keep their published editor box for field layout (LLP
@@ -59,7 +40,7 @@ extension NodeView {
         return PixelGrid.place(content.offsetBy(dx: -o.x, dy: -o.y), in: place.origin, scale: CGFloat(place.origin.scale)).drawn.offsetBy(dx: o.x, dy: o.y)
     }
 
-    private func contentBox(in layout: CGRect) -> CGRect {
+    func contentBox(in layout: CGRect) -> CGRect {
         if !isNativeTextControl {
             return kernelContentBox?.offsetBy(dx: layout.minX, dy: layout.minY) ?? layout
         }
@@ -71,20 +52,11 @@ extension NodeView {
             bottom: number("border_width_bottom", uniform) + number("padding_bottom"))
     }
 
-    package func flightImagePlacement(natural: CGSize, in box: CGRect) -> FlightImagePlacement {
-        let layout = CGRect(origin: box.origin, size: grid?.layout.size ?? box.size)
-        let content = contentBox(in: layout)
-        let image = natural.width > 0 && natural.height > 0
-            ? RasterGeometry.rect(natural: natural, content: content, fit: style["object_fit"]?.string ?? "fill",
-                                  position: style["object_position"]?.array)
-            : box
-        return FlightImagePlacement(image: image, clip: content).fraction(in: box)
-    }
-
     /// A content-box update can move content without changing the node's frame.
     func applyKernelContentBox(_ box: CGRect?, padding: [CGFloat?]?) {
         let moved = kernelContentBox != box
         kernelContentBox = box; kernelPadding = padding
+        if moved, usesContentTransformBox { applyTransform() }
         // Flow exclusion shapes are translated by `-contentBox().origin`, so a
         // same-width origin shift invalidates the cached flow layout.
         if moved, !flowShapes.isEmpty { cachedTextLayout = nil }
@@ -117,7 +89,18 @@ extension NodeView {
         if props["listMarker"] != nil { layoutProseMarker() }
         guard kind == "svg" || kind == "canvas2d", let presenter else { return }
         let box = contentBox()
-        if kind == "svg" { presenter.svg?.place(id, in: box); return }
+        if kind == "svg" {
+            #if os(macOS)
+            let hadCursor = hasSvgShapeCursor
+            presenter.svg?.place(id, in: box)
+            let hasCursor = hasSvgShapeCursor
+            if hasCursor != hadCursor { presenter.noteCursorRects(self) }
+            if tracking != nil || hasCursor { syncHoverTracking() }
+            #else
+            presenter.svg?.place(id, in: box)
+            #endif
+            return
+        }
         let outer = laidOutBox
         let radii = BorderPaint.contentRadii(cornerSizes(in: outer), outer: outer, inner: box)
         presenter.canvas2d.place(id, in: box, radii: radii) { [weak self] natural in

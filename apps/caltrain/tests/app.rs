@@ -386,7 +386,19 @@ fn hover_focus_and_keys_reach_their_actions() {
         text_of(&r, "search-hint").as_deref(),
         Some("searching · last key Enter")
     );
+    r.dispatch(search, Event::Input("Palo".into())).unwrap();
+    // Pressing Back blurs the field before the pointer comes up.
+    let root = r.roots()[0];
+    let back = r.kernel().find_by_test_id("stations-back")[0];
+    let back_frame = |kernel: &mut Kernel| {
+        kernel
+            .compute_layout(root, exact_kernel::Offer::definite(390.0, 844.0))
+            .unwrap();
+        kernel.node_by_key(back).unwrap().frame
+    };
+    let focused = back_frame(r.kernel_mut());
     r.dispatch(search, Event::Blur).unwrap();
+    assert_eq!(focused, back_frame(r.kernel_mut()));
     assert!(r.kernel().find_by_test_id("search-hint").is_empty());
     // A hover on a node without a hover handler is a typed refusal.
     let err = r.dispatch(view_of(&r, "station-name"), Event::Hover(true));

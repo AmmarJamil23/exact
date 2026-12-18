@@ -151,7 +151,7 @@ fn read(words: &[i32]) -> Vec<Told> {
     let mut at = 1;
     for _ in 0..words[0] {
         let (value, look) = string(words, at + 13);
-        let (placeholder, next) = string(words, look + 18);
+        let (placeholder, next) = string(words, look + LOOK_WORDS);
         let (autocomplete, next) = string(words, next);
         let (family, next) = string(words, next);
         let (axes, next) = string(words, next);
@@ -164,7 +164,7 @@ fn read(words: &[i32]) -> Vec<Told> {
             clip: px(at + 8),
             seq: words[at + 12],
             value,
-            look: words[look..look + 18].to_vec(),
+            look: words[look..look + LOOK_WORDS].to_vec(),
             strings: [placeholder, autocomplete, family, axes, features],
         });
         at = end;
@@ -298,29 +298,22 @@ fn a_hosted_field_is_measured_by_the_shell_during_layout() {
     assert_eq!((w, h), (160.0 + 32.0, 56.0));
     let (_, _, w, h) = p.rect_of(id(&p, "notes")).unwrap();
     assert_eq!((w, h), (160.0 + 32.0, 60.0 + 32.0));
-    // The device's font scale is the field's own font's too: 16 by 1.5.
-    let device = Device {
-        night: false,
-        font_scale: 1.5,
-        orientation: None,
-        screen_reader: exact_runner::ScreenReader::Unknown,
-        locale: "en-US".into(),
-        rtl: false,
-        hour24: false,
-        reduced_motion: false,
-        bold_text: false,
-        high_contrast: false,
-        touch: true,
-        tv: false,
-        touch_slop: 8.0,
-        dates: String::new(),
-        format_locale: String::new(),
-    };
-    assert_eq!(p.set_device(&device), None);
-    settle(&mut p);
-    let (_, _, w, h) = p.rect_of(id(&p, "name")).unwrap();
-    assert_eq!((w, h), (240.0 + 32.0, 30.0 + 32.0));
-    assert_eq!(told(&mut p)[0].look[11], 24f32.to_bits() as i32);
+    // The shell uses the platform's 16 sp size for both measurement and display.
+    for (font_scale, root_font_size) in [(1.5, 24.0), (2.0, 28.0)] {
+        let device = Device {
+            font_scale,
+            root_font_size,
+            ..Device::phone()
+        };
+        assert_eq!(p.set_device(&device), None);
+        settle(&mut p);
+        let (_, _, w, h) = p.rect_of(id(&p, "name")).unwrap();
+        assert_eq!(
+            (w, h),
+            (10.0 * root_font_size + 32.0, 1.25 * root_font_size + 32.0)
+        );
+        assert_eq!(told(&mut p)[0].look[11], root_font_size.to_bits() as i32);
+    }
 }
 
 #[test]
@@ -384,8 +377,8 @@ fn the_reader_is_told_each_field_its_box_and_its_keyboard() {
     assert_eq!(name.rect, [x + 16.0, y + 24.0, 160.0, 24.0]);
     assert!(name.clip[2] < 0.0, "no clip: {:?}", name.clip);
     assert_eq!(name.value, "");
-    // Enter submits and another field follows; the key says Next.
-    assert_eq!(&name.look[..6], &[128 | 256, 0, 0, 4, -1, 0]);
+    // Enter submits, another field follows, and Material owns its floated placeholder label; the key says Next.
+    assert_eq!(&name.look[..6], &[128 | 256 | (1 << 17), 0, 0, 4, -1, 0]);
     assert_eq!(name.look[11], 16f32.to_bits() as i32, "its font, pixels");
     assert_eq!(name.look[12], 400);
     assert_eq!(
@@ -474,7 +467,7 @@ fn a_hosted_fields_text_is_the_shells_to_draw() {
     let mut p = boot(FORM);
     p.reader_fields(1.0);
     let name = id(&p, "name");
-    p.reader_field_edited(name, (0, 1), "hello", (5, 5), 1.0);
+    p.reader_field_edited(name, (0, 1), "hello", (5, 5), false, 1.0);
     assert_eq!(p.field_text(name), "hello");
     // The label floats as the field fills, in 150 ms.
     let _ = p.frame();
@@ -504,7 +497,7 @@ fn an_edit_is_the_fields_text_and_the_app_answers_it_by_its_number() {
     );
     // The person types (the keyboard still composing it): `input` fires as
     // the text composes, with the caret.
-    p.reader_field_edited(name, (0, 1), "ab", (2, 2), 2.0);
+    p.reader_field_edited(name, (0, 1), "ab", (2, 2), false, 2.0);
     assert_eq!(log(&p), "ab|||[ab 2-2]");
     // The app's commit set the value the field holds. The statement
     // answers edit 1 with that same text, which the reader leaves alone:
@@ -512,7 +505,7 @@ fn an_edit_is_the_fields_text_and_the_app_answers_it_by_its_number() {
     let after = told(&mut p);
     assert_eq!((after[0].seq, after[0].value.as_str()), (1, "ab"));
     // The same text with the caret elsewhere is no edit to the app.
-    p.reader_field_edited(name, (0, 2), "ab", (1, 1), 3.0);
+    p.reader_field_edited(name, (0, 2), "ab", (1, 1), false, 3.0);
     assert_eq!(log(&p), "ab|||[ab 2-2]");
     assert_eq!(told(&mut p)[0].seq, 2);
     // A range the person selects fires `select`; a caret does not.
@@ -521,21 +514,21 @@ fn an_edit_is_the_fields_text_and_the_app_answers_it_by_its_number() {
     assert_eq!(log(&p), "ab|||[ab 2-2]<0-2>");
     // A field whose value the app rewrites: the statement answers the
     // edit with another text, which the reader's field takes.
-    p.reader_field_edited(low, (0, 1), "AB", (2, 2), 6.0);
+    p.reader_field_edited(low, (0, 1), "AB", (2, 2), false, 6.0);
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (1, "ab"));
-    p.reader_field_edited(low, (0, 2), "abC", (3, 3), 7.0);
+    p.reader_field_edited(low, (0, 2), "abC", (3, 3), false, 7.0);
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (2, "abc"));
     // A command's selection is told by its revision, once.
-    assert_eq!(&after[0].look[15..], &[0, 0, 0]);
+    assert_eq!(&after[0].look[15..18], &[0, 0, 0]);
     tap(&mut p, "jump");
     p.run_commands(<()>::default);
-    assert_eq!(&told(&mut p)[0].look[15..], &[1, 1, 2]);
+    assert_eq!(&told(&mut p)[0].look[15..18], &[1, 1, 2]);
     // What a reader says of a generation the presenter moved on from is
     // dropped, and the field starts over.
     p.hosted_renewed(&[name]);
-    p.reader_field_edited(name, (0, 3), "stale", (5, 5), 8.0);
+    p.reader_field_edited(name, (0, 3), "stale", (5, 5), false, 8.0);
     let after = told(&mut p);
     assert_eq!((after[0].generation, after[0].seq), (1, 0));
     let heard = "ab|abc||[ab 2-2]<0-2><1-2>";
@@ -556,7 +549,7 @@ fn a_presenter_edit_tells_the_hosted_field_where_to_put_the_caret() {
         let field = packet(&mut p);
         assert_eq!(field.value, value);
         assert_eq!(field.look[15], rev + 2);
-        assert_eq!(&field.look[16..], &[end, end]);
+        assert_eq!(&field.look[16..18], &[end, end]);
     }
 }
 
@@ -570,7 +563,7 @@ fn an_input_handler_can_replace_the_value_before_the_reader_takes_the_caret() {
     p.type_text(name, "Fern").unwrap();
     let field = told(&mut p).into_iter().find(|f| f.id == name).unwrap();
     assert_eq!(field.value, "!Fern");
-    assert_eq!(&field.look[16..], &[5, 5]);
+    assert_eq!(&field.look[16..18], &[5, 5]);
 }
 
 /// LLP 1115.000 §5, ruling 6: the app hears `input` at every change, the
@@ -588,39 +581,39 @@ fn a_value_the_app_writes_while_a_field_composes_is_held_until_it_ends() {
     // the edit. The app hears it and writes "a", which is not told: the
     // statement answers the edit with the field's own text, so the reader
     // replaces nothing and the composition stands.
-    p.reader_field_composing(low, 0, true, "A");
-    p.reader_field_edited(low, (0, 1), "A", (1, 1), 2.0);
+    p.reader_field_composing(low, 0, true, "A", 2.0);
+    p.reader_field_edited(low, (0, 1), "A", (1, 1), true, 2.0);
     assert!(log(&p).starts_with("|a|"), "the app heard it: {}", log(&p));
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (1, "A"));
     // Each change of the marked text is heard, and each value held.
-    p.reader_field_edited(low, (0, 2), "AB", (2, 2), 3.0);
+    p.reader_field_edited(low, (0, 2), "AB", (2, 2), true, 3.0);
     assert!(log(&p).starts_with("|ab|"), "{}", log(&p));
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (2, "AB"));
-    // The keyboard commits the word with a space: the composition ended,
-    // said before the edit that ended it. The app hears that text, and
-    // the statement then says the value the app shows, the last it wrote.
-    p.reader_field_composing(low, 0, false, "AB ");
-    p.reader_field_edited(low, (0, 3), "AB ", (3, 3), 4.0);
+    // The keyboard commits the word with a space: the edit arrives, then
+    // the composition ends. The app hears the text, and the statement then
+    // says the value the app shows, the last it wrote.
+    p.reader_field_edited(low, (0, 3), "AB ", (3, 3), false, 4.0);
+    p.reader_field_composing(low, 0, false, "AB ", 4.0);
     assert!(log(&p).starts_with("|ab |"), "{}", log(&p));
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (3, "ab "));
     // The next word composes, and its composition is cancelled as it
     // stands (the keyboard put away): no edit follows, and the held value
     // is told all the same.
-    p.reader_field_composing(low, 0, true, "ab C");
-    p.reader_field_edited(low, (0, 4), "ab C", (4, 4), 5.0);
+    p.reader_field_composing(low, 0, true, "ab C", 5.0);
+    p.reader_field_edited(low, (0, 4), "ab C", (4, 4), true, 5.0);
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (4, "ab C"));
-    p.reader_field_composing(low, 0, false, "ab C");
+    p.reader_field_composing(low, 0, false, "ab C", 5.0);
     let after = told(&mut p);
     assert_eq!((after[2].seq, after[2].value.as_str()), (4, "ab c"));
     // A field renewed for another item composes nothing, and what the
     // reader says of the generation before is dropped.
-    p.reader_field_composing(low, 0, true, "ab cD");
+    p.reader_field_composing(low, 0, true, "ab cD", 6.0);
     p.hosted_renewed(&[low]);
-    p.reader_field_composing(low, 0, true, "stale");
+    p.reader_field_composing(low, 0, true, "stale", 6.0);
     let after = told(&mut p);
     assert_eq!((after[2].generation, after[2].value.as_str()), (1, "ab c"));
 }
@@ -642,8 +635,8 @@ fn a_password_masks_the_composing_text_and_the_value_the_app_writes() {
     p.reader_fields(1.0);
     let low = id(&p, "low");
     p.reader_field_focused(low, 0, true, 1.0);
-    p.reader_field_composing(low, 0, true, "AB");
-    p.reader_field_edited(low, (0, 2), "AB", (2, 2), 2.0);
+    p.reader_field_composing(low, 0, true, "AB", 2.0);
+    p.reader_field_edited(low, (0, 2), "AB", (2, 2), true, 2.0);
     assert_eq!(p.field_text(low), "ab");
     let state = crate::agent::handle(&mut p, r#"{"op":"state"}"#);
     let state: serde_json::Value = serde_json::from_str(&state).unwrap();
@@ -659,7 +652,7 @@ fn the_action_key_does_what_it_says() {
     p.reader_fields(1.0);
     let (name, email, low) = (id(&p, "name"), id(&p, "email"), id(&p, "low"));
     p.reader_field_focused(name, 0, true, 1.0);
-    p.reader_field_edited(name, (0, 1), "Ann", (3, 3), 2.0);
+    p.reader_field_edited(name, (0, 1), "Ann", (3, 3), false, 2.0);
     // Next: Enter commits and submits, then the next field has the focus
     // and the keyboard.
     p.reader_field_action(name, 0, field_action::NEXT, 3.0);
@@ -707,7 +700,7 @@ fn a_textareas_action_key_is_enter_then_a_new_line() {
     p.reader_fields(1.0);
     let composer = id(&p, "composer");
     p.reader_field_focused(composer, 0, true, 1.0);
-    p.reader_field_edited(composer, (0, 1), "abc", (3, 3), 2.0);
+    p.reader_field_edited(composer, (0, 1), "abc", (3, 3), false, 2.0);
     p.reader_field_selected(composer, 0, (1, 2), 2.5);
     // Not prevented: a new line for the selection, which the reader's
     // field takes with the caret after it, and the keyboard stays.
@@ -715,10 +708,10 @@ fn a_textareas_action_key_is_enter_then_a_new_line() {
     assert_eq!(log(&p), "a\nc|");
     let after = told(&mut p);
     assert_eq!((after[0].seq, after[0].value.as_str()), (1, "a\nc"));
-    assert_eq!(&after[0].look[15..], &[1, 2, 2]);
+    assert_eq!(&after[0].look[15..18], &[1, 2, 2]);
     assert_eq!(p.focus(), Some(composer));
     // Prevented: the handler sends, and nothing is typed.
-    p.reader_field_edited(composer, (0, 2), "send", (4, 4), 4.0);
+    p.reader_field_edited(composer, (0, 2), "send", (4, 4), false, 4.0);
     p.reader_field_action(composer, 0, field_action::SEND, 5.0);
     assert_eq!(log(&p), "send|send");
     assert_eq!(p.focus(), Some(composer));
@@ -756,7 +749,7 @@ fn a_field_keeps_its_identity_while_its_node_lives() {
         "its scroller's port"
     );
     let at = before[0].rect;
-    p.reader_field_edited(first, (0, 1), "kept", (2, 2), 1.0);
+    p.reader_field_edited(first, (0, 1), "kept", (2, 2), false, 1.0);
     // Its row scrolls out of the port: the field is still the reader's,
     // the same one, with the text typed into it.
     assert_eq!(p.scroll_to(list, (0.0, 150.0)), Some((0.0, 150.0)));
@@ -798,7 +791,7 @@ fn desktop_linux_hosts_nothing_and_paints_its_fields() {
     assert_eq!(p.focus(), Some(name));
     assert_eq!(keyboard(&mut p), Some((1, 0)));
     // What a reader would say of a field is nobody's here.
-    p.reader_field_edited(name, (0, 1), "nobody", (6, 6), 1.0);
+    p.reader_field_edited(name, (0, 1), "nobody", (6, 6), false, 1.0);
     assert_eq!(p.field_text(name), "");
     // Keys type into it, one at a time, and its text is painted.
     p.key(Some('h'), false, 2.0);
@@ -1017,11 +1010,11 @@ fn a_hosted_edit_asks_beforeinput_and_a_caret_move_is_a_selectionchange() {
     p.reader_field_focused(field, 0, true, 1.0);
     p.run_commands(<()>::default);
     let heard = log(&p);
-    p.reader_field_edited(field, (0, 1), "abc", (3, 3), 2.0);
+    p.reader_field_edited(field, (0, 1), "abc", (3, 3), false, 2.0);
     p.run_commands(<()>::default);
     assert_eq!(p.field_text(field), "abc");
     assert_eq!(log(&p), format!("{heard}(insertText c true)<3-3>"));
-    p.reader_field_edited(field, (0, 2), "abxc", (3, 3), 3.0);
+    p.reader_field_edited(field, (0, 2), "abxc", (3, 3), false, 3.0);
     p.run_commands(<()>::default);
     assert_eq!(
         p.field_text(field),
@@ -1030,7 +1023,7 @@ fn a_hosted_edit_asks_beforeinput_and_a_caret_move_is_a_selectionchange() {
     );
     let after = told(&mut p);
     assert_eq!((after[0].seq, after[0].value.as_str()), (2, "abc"));
-    p.reader_field_edited(field, (0, 3), "ac", (1, 1), 4.0);
+    p.reader_field_edited(field, (0, 3), "ac", (1, 1), false, 4.0);
     p.run_commands(<()>::default);
     assert_eq!(p.field_text(field), "ac");
     let heard = format!(
@@ -1040,7 +1033,7 @@ fn a_hosted_edit_asks_beforeinput_and_a_caret_move_is_a_selectionchange() {
     // The caret moves with the text unchanged, told either way.
     p.reader_field_selected(field, 0, (0, 0), 5.0);
     p.run_commands(<()>::default);
-    p.reader_field_edited(field, (0, 4), "ac", (2, 2), 6.0);
+    p.reader_field_edited(field, (0, 4), "ac", (2, 2), false, 6.0);
     p.run_commands(<()>::default);
     assert_eq!(log(&p), format!("{heard}<0-0><2-2>"));
 }
@@ -1081,7 +1074,7 @@ fn reloading_a_host_advances_hosted_field_generations_and_clears_composing() {
     p.reader_fields(1.0);
     let name = id(&p, "name");
     p.reader_field_focused(name, 0, true, 1.0);
-    p.reader_field_edited(name, (0, 1), "before", (6, 6), 2.0);
+    p.reader_field_edited(name, (0, 1), "before", (6, 6), false, 2.0);
     tap(&mut p, "jump");
     p.run_commands(<()>::default);
     let before = told(&mut p);
@@ -1089,7 +1082,7 @@ fn reloading_a_host_advances_hosted_field_generations_and_clears_composing() {
         (before[0].id, before[0].generation, before[0].seq),
         (name, 0, 1)
     );
-    assert_eq!(&before[0].look[15..], &[1, 1, 2]);
+    assert_eq!(&before[0].look[15..18], &[1, 1, 2]);
     // Reload the same component so `RetainedViews` keeps `name`'s ViewId.
     let next_plan =
         crate::test_plan(&FORM.replace("placeholder=\"Name\"", "placeholder=\"Updated\""));
@@ -1104,8 +1097,8 @@ fn reloading_a_host_advances_hosted_field_generations_and_clears_composing() {
         "reload retains the hosted field's ViewId"
     );
     // In-flight callbacks from the old tree carry generation 0 and are dropped.
-    p.reader_field_composing(name, 0, true, "stale");
-    p.reader_field_edited(name, (0, 2), "stale", (5, 5), 3.0);
+    p.reader_field_composing(name, 0, true, "stale", 3.0);
+    p.reader_field_edited(name, (0, 2), "stale", (5, 5), true, 3.0);
     p.reader_field_focused(name, 0, true, 3.0);
     p.reader_field_selected(name, 0, (0, 5), 3.0);
     p.reader_field_action(name, 0, field_action::NEXT, 3.0);
@@ -1126,11 +1119,12 @@ fn reloading_a_host_advances_hosted_field_generations_and_clears_composing() {
         ),
         (name, 1, 0, "before")
     );
-    assert_eq!(&after[0].look[15..], &[0, 0, 0]);
-    // Callbacks carrying the new generation are accepted.
-    p.reader_field_composing(name, 1, true, "wip");
+    assert_eq!(&after[0].look[15..18], &[0, 0, 0]);
+    // Callbacks carrying the new generation are accepted; the tap on Jump took the focus.
+    p.reader_field_focused(name, 1, true, 4.0);
+    p.reader_field_composing(name, 1, true, "wip", 4.0);
     assert!(p.hosted_composing());
-    p.reader_field_edited(name, (1, 1), "wip", (3, 3), 4.0);
+    p.reader_field_edited(name, (1, 1), "wip", (3, 3), true, 4.0);
     assert_eq!(p.field_text(name), "wip");
     // Direct `replaced()` clears any active composition and bumps generation again.
     p.replaced();
@@ -1353,7 +1347,7 @@ fn a_hosted_field_inside_an_open_modal_dialog_takes_focus_while_inert_fields_do_
     p.reader_field_focused(field, 0, true, 2.0);
     assert_eq!(p.focus(), Some(field));
     assert_eq!(keyboard(&mut p), Some((1, field as i32)));
-    p.reader_field_edited(field, (0, 1), "Ana", (3, 3), 3.0);
+    p.reader_field_edited(field, (0, 1), "Ana", (3, 3), false, 3.0);
     assert_eq!(log(&p), "Ana");
     // IME Next does not jump to the inert background field `after`.
     p.reader_field_action(field, 0, field_action::NEXT, 4.0);
@@ -1494,3 +1488,6 @@ fn hosted_textarea_measurement_and_placement_share_one_physical_width() {
         failures.join("\n")
     );
 }
+
+#[path = "hosted_composition_tests.rs"]
+mod composition;

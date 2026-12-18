@@ -126,7 +126,8 @@ pub struct LogChild {
 enum ById {
     ShowModal(String),
     Close(String),
-    Focus(String),
+    Focus(String, bool),
+    Blur(Option<String>),
     /// `scrollIntoView("id", block=…)`: the node, and where in each
     /// scroller above it it lands (`start`, `center`, `end`, `nearest`).
     IntoView(String, String),
@@ -144,11 +145,12 @@ impl ById {
         match self {
             ById::ShowModal(id)
             | ById::Close(id)
-            | ById::Focus(id)
+            | ById::Focus(id, _)
             | ById::IntoView(id, _)
             | ById::ScrollBy(id, _)
             | ById::PictureInPictureRefused(id)
             | ById::Opened(id, _) => id,
+            ById::Blur(id) => id.as_deref().unwrap_or(""),
         }
     }
 }
@@ -218,6 +220,9 @@ pub struct Host<D: DataSource> {
     pub(crate) colors: Option<crate::color::ColorDepth>,
     pub(crate) focus: Option<ViewId>,
     pub(crate) caret: usize,
+    /// The column to return to after crossing a short textarea row.
+    pub(crate) goal_column: Option<usize>,
+    pub(crate) drafts: HashMap<ViewId, (NodeKey, String, String)>,
     pub(crate) scroll: HashMap<ViewId, f32>,
     pub(crate) collections: crate::collection::Collections,
     /// The cell a mouse press is at while it is sent, from the painting's
@@ -328,8 +333,8 @@ impl<D: DataSource> Host<D> {
         for note in notes {
             runner.log(note);
         }
-        // The declarations' per-target words are the terminal's: a name a
-        // module marks `unsupported` here is refused (LLP 1133.004 §8).
+        // The declarations' per-target words are the terminal's: a name a module marks
+        // `unsupported` here fails, or does nothing if it answers nothing (LLP 1133.004 D5, §8).
         runner.set_module_target("terminal");
         let mut host = Host {
             runner,
@@ -343,6 +348,8 @@ impl<D: DataSource> Host<D> {
             colors: None,
             focus: None,
             caret: 0,
+            goal_column: None,
+            drafts: HashMap::new(),
             scroll: HashMap::new(),
             collections: crate::collection::Collections::default(),
             press_point: None,
@@ -495,7 +502,15 @@ impl<D: DataSource> Host<D> {
                 ("close", None) => self.quit = true,
                 ("close", Some(id)) => layer_ops.push(ById::Close(id)),
                 ("showModal", Some(id)) => layer_ops.push(ById::ShowModal(id)),
-                ("focus", Some(id)) => layer_ops.push(ById::Focus(id)),
+                ("focus", Some(id)) => {
+                    let prevent = command
+                        .args
+                        .get(1)
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    layer_ops.push(ById::Focus(id, prevent));
+                }
+                ("blur", id) => layer_ops.push(ById::Blur(id)),
                 ("scrollIntoView", Some(id)) => {
                     // The options come as `none` where the author gave none.
                     let block = match command.args.get(1) {
@@ -568,11 +583,14 @@ impl<D: DataSource> Host<D> {
         // or a click away) is spent, never refilling an empty focus later.
         let fresh = self.autofocus();
         if self.focus.is_none() {
+            self.goal_column = None;
             self.focus = fresh;
             if let Some(f) = self.focus {
                 self.caret = self.value(f).graphemes(true).count();
             }
         }
+        self.prune_drafts();
+        self.clamp_caret();
         // A control keeps its birth while it exists, so one a dialog covered
         // is armed again when the dialog closes without a commit.
         let kernel = self.runner.kernel();
@@ -589,24 +607,45 @@ impl<D: DataSource> Host<D> {
         // Dialogs an action opened or closed, and focus it moved (LLP
         // 1101.001 P5), after the commit that asked for them.
         for op in layer_ops {
+            if let ById::Blur(target) = op {
+                let applies = target.as_deref().is_none_or(|id| {
+                    self.focus
+                        .and_then(|f| self.runner.kernel().node(f))
+                        .is_some_and(|n| n.props.str(PropId::Id) == Some(id))
+                });
+                if applies {
+                    self.focus_with(None, false);
+                }
+                continue;
+            }
             // A dialog by the rule a button's `commandfor` names it by.
             let named = match op {
-                ById::ShowModal(_) | ById::Close(_) => self.element(op.id()),
+                // As the web's: `showModal` is a dialog's, or an alertdialog popover's.
+                ById::ShowModal(_) => self.commanded("showModal", op.id()).filter(|&node| {
+                    (self.runner.kernel().node(node))
+                        .is_some_and(|n| exact_kernel::invocation::shows_modally(&n))
+                }),
+                ById::Close(_) => self.commanded("close", op.id()),
                 _ => self.find(|n| n.props.str(PropId::Id) == Some(op.id())),
             };
             let Some(node) = named else {
-                if let ById::PictureInPictureRefused(id) = op {
-                    self.runner.log(format!(
+                let refused = match op {
+                    ById::ShowModal(id) => format!(
+                        "showModal \"{id}\" refused: no dialog or alertdialog popover has that id"
+                    ),
+                    ById::PictureInPictureRefused(id) => format!(
                         "requestPictureInPicture \"{id}\" refused: no live node with that id"
-                    ));
-                }
+                    ),
+                    _ => continue,
+                };
+                self.runner.log(refused);
                 continue;
             };
             match op {
                 ById::ShowModal(_) if self.open_mode(node).is_none() => self.open_layer(node, true),
                 // HTML's `close` does nothing to a dialog shown as a popover.
                 ById::Close(_) if self.open_mode(node) == Some(true) => self.close_layer(node),
-                ById::Focus(_) => self.focus(Some(node)),
+                ById::Focus(_, prevent) => self.focus_with(Some(node), !prevent),
                 ById::IntoView(_, block) => self.reveal_to(node, &block),
                 ById::ScrollBy(_, y) => self.scroll_node_by(node, y),
                 ById::PictureInPictureRefused(id) => {
@@ -653,6 +692,7 @@ impl<D: DataSource> Host<D> {
         if (cols, rows) == (self.cols, self.rows) {
             return;
         }
+        self.goal_column = None;
         (self.cols, self.rows) = (cols, rows);
         let _ = self
             .runner
@@ -666,6 +706,7 @@ impl<D: DataSource> Host<D> {
             focus: self.focus,
             scroll: &self.scroll,
             caret: self.caret,
+            drafts: &self.drafts,
             dark: self.dark,
             colors: self.colors(),
             layers: self.layers.iter().map(|(id, ..)| *id).collect(),
@@ -898,6 +939,27 @@ impl<D: DataSource> Host<D> {
         None
     }
 
+    /// The nearest link (`href`) at or above `view` that has no `press`
+    /// handler at or below it (a link's own `press` or an inner pressable
+    /// takes precedence, matching `run_link` and `host/painted`'s `link_at`).
+    pub(crate) fn link_for(&self, view: ViewId) -> Option<(ViewId, String)> {
+        if !self.input_eligible(view) {
+            return None;
+        }
+        let kernel = self.kernel();
+        let mut at = Some(view);
+        while let Some(node) = at.and_then(|id| kernel.node(id)) {
+            if self.runner.handlers_of(node.id).contains(&EventKind::Press) {
+                return None;
+            }
+            if let Some(href) = node.props.link() {
+                return Some((node.id, href.to_owned()));
+            }
+            at = node.parent;
+        }
+        None
+    }
+
     fn is_control(&self, id: ViewId) -> bool {
         self.kernel().node(id).is_some_and(|n| {
             matches!(
@@ -945,25 +1007,6 @@ impl<D: DataSource> Host<D> {
             at = node.parent;
         }
         in_modal
-    }
-
-    pub(crate) fn is_field(&self, id: ViewId) -> bool {
-        self.kernel()
-            .node(id)
-            .is_some_and(|n| n.node_type == NodeType::TextInput)
-    }
-
-    pub(crate) fn is_textarea(&self, id: ViewId) -> bool {
-        self.kernel()
-            .node(id)
-            .is_some_and(|n| n.props.str(PropId::SemanticTag) == Some("textarea"))
-    }
-
-    pub(crate) fn value(&self, id: ViewId) -> String {
-        self.kernel()
-            .node(id)
-            .map(|n| exact_kernel::control::bound_field_value(n.props).into_owned())
-            .unwrap_or_default()
     }
 
     /// A dialog or popover: painted only while open, above everything.
@@ -1026,63 +1069,8 @@ impl<D: DataSource> Host<D> {
         fresh.first().map(|(id, _)| *id)
     }
 
-    /// Move the focus to a node (or nowhere), telling the app.
-    pub fn focus(&mut self, to: Option<ViewId>) {
-        if to.is_some_and(|id| !self.input_eligible(id)) || to == self.focus {
-            return;
-        }
-        if let Some(old) = self.focus.take() {
-            if self.runner.handlers_of(old).contains(&EventKind::Blur) {
-                self.dispatch(old, Event::Blur);
-            }
-        }
-        // The blur's commit may have focused something (`focus()`, a
-        // dialog's autofocus), or made the target ineligible: that stands.
-        if self.focus.is_some() || to.is_some_and(|id| !self.input_eligible(id)) {
-            self.changed();
-            self.settle_collections();
-            return;
-        }
-        self.focus = to;
-        if let Some(new) = to {
-            self.caret = self.value(new).graphemes(true).count();
-            if self.runner.handlers_of(new).contains(&EventKind::Focus) {
-                self.dispatch(new, Event::Focus);
-            }
-            self.reveal(new);
-        }
-        self.changed();
-        self.settle_collections();
-    }
-
-    pub(crate) fn step_focus(&mut self, back: bool) {
-        if self.step_collection_focus(back) {
-            return;
-        }
-        let all = self.focusables();
-        if all.is_empty() {
-            return;
-        }
-        let at = self.focus.and_then(|f| all.iter().position(|id| *id == f));
-        let next = match (at, back) {
-            (None, false) => 0,
-            (None, true) => all.len() - 1,
-            (Some(i), false) => (i + 1) % all.len(),
-            (Some(i), true) => (i + all.len() - 1) % all.len(),
-        };
-        self.focus(Some(all[next]));
-    }
-
-    pub(crate) fn is_scroller(n: &exact_kernel::NodeRef<'_>) -> bool {
-        matches!(n.node_type, NodeType::ScrollView | NodeType::List)
-            || matches!(
-                n.style.overflow_y,
-                exact_kernel::Overflow::Scroll | exact_kernel::Overflow::Auto
-            )
-    }
-
     /// Scroll every scroller above `id` so its frame is in view.
-    fn reveal(&mut self, id: ViewId) {
+    pub(crate) fn reveal(&mut self, id: ViewId) {
         self.reveal_to(id, "nearest");
     }
 
@@ -1229,6 +1217,17 @@ impl<D: DataSource> Host<D> {
             self.focus(Some(id));
             return;
         }
+        if let Some((link, href)) = self.link_for(id) {
+            let focusables = if take { self.focusables() } else { Vec::new() };
+            if let Some(f) = [id, link].into_iter().find(|f| focusables.contains(f)) {
+                self.focus(Some(f));
+            } else if take && self.layers.is_empty() {
+                self.focus(None);
+            }
+            self.press_point.take();
+            self.follow(&href);
+            return;
+        }
         let key = self.runner.kernel().node(id).map(|node| node.key);
         if let Some(target) = self.handler(id, EventKind::Press) {
             // What can hold the focus takes it (the node pressed, else the
@@ -1295,9 +1294,13 @@ impl<D: DataSource> Host<D> {
             .map(|(.., modal)| *modal)
     }
 
-    /// The element an action's command names by `id`, by a button's rule
-    /// (`exact_kernel::invocation::element`).
-    fn element(&self, name: &str) -> Option<ViewId> {
+    /// The element an action's `command` names by `id`, by a button's rule
+    /// (`invocation::element`), journaling an `id` several elements carry.
+    fn commanded(&mut self, command: &str, name: &str) -> Option<ViewId> {
+        let note = exact_kernel::invocation::duplicate_note(self.runner.kernel(), command, name);
+        if let Some(note) = note {
+            self.runner.log(note);
+        }
         let kernel = self.runner.kernel();
         let key = exact_kernel::invocation::element(kernel, name)?;
         kernel.node_by_key(key).map(|node| node.id)
@@ -1439,10 +1442,10 @@ mod notify_tests {
         }
     }
 
-    /// `@exact/notifications` has no terminal implementation: a post is
-    /// refused, journaled, never substituted (LLP 1133.004 §8).
+    /// `@exact/notifications` has no terminal implementation: a post does
+    /// nothing, noted once in the journal, never substituted (LLP 1133.004 D5, §8).
     #[test]
-    fn a_notification_refused_by_the_terminal_is_journaled() {
+    fn a_notification_absent_on_the_terminal_is_noted_once() {
         let dir =
             std::env::temp_dir().join(format!("exact-terminal-notify-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1460,10 +1463,12 @@ mod notify_tests {
             .unwrap_or_else(|e| panic!("{e:?}"));
         let mut host = Host::boot(plan, Granted, Mode::Inline, 40, 10).unwrap();
         host.act("remind");
+        host.act("remind");
         let logs = exact_runner::agent::logs(&host.runner, 0);
         let _ = std::fs::remove_dir_all(&dir);
+        let note = "showNotification: not supported on terminal, where each call does nothing";
         assert!(
-            logs.contains("showNotification: refused: NotSupportedError"),
+            logs.matches(note).count() == 1 && !logs.contains("refused"),
             "{logs}"
         );
     }

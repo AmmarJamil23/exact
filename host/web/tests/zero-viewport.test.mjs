@@ -139,7 +139,7 @@ check('a served document stays unbooted at zero size and adopts when it gets a v
   try {
     const shell = resolve(dir, 'index.html');
     writeFileSync(shell, withLook(readFileSync(resolve(ROOT, 'host/web/index.html'), 'utf8')));
-    const render = spawnSync('cargo', ['run', '-q', '-p', 'caltrain-linux', '--bin', 'caltrain-render', '--',
+    const render = spawnSync('cargo', ['run', '-q', '-p', 'caltrain-web', '--bin', 'caltrain-render', '--',
       '--plan', resolve(dist, 'app.plan'), '--viewport', '400x300', '--shell', shell, '/'],
     { cwd: ROOT, encoding: 'utf8' });
     expect(render.status, render.stderr + render.stdout).toBe(0);

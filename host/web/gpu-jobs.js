@@ -3,7 +3,14 @@ const version = 1;
 // The numeric snapshot rows cross the module boundary without copying answers.
 const arrived = 0, lost = 1, trapped = -1;
 const startTimeout = 5000, batchTimeout = 10000, askLifetime = 250;
+// Cap browser workers at 8 so total Wasm linear memory across workers stays bounded.
+const maxWorkers = 8;
 const keyOf = (low, high) => `${high}:${low}`;
+
+function resolveWorkerCount(cores) {
+  const count = Number.isFinite(cores) ? Math.floor(cores) : 1;
+  return Math.min(Math.max(1, count - 2), maxWorkers);
+}
 
 export function createTransport({
   module, glue, Worker = globalThis.Worker, cores = globalThis.navigator?.hardwareConcurrency ?? 1,
@@ -11,7 +18,7 @@ export function createTransport({
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
 }) {
   const workers = new Map(), queues = new Map();
-  const workerCount = Math.min(Math.max(1, cores - 2), 4);
+  const workerCount = resolveWorkerCount(cores);
   let names, nextWorker = 1, served = 0, losses = 0, replacements = 0, ended = false;
   let startedAt, readyMs = null;
   let workerBytes = 0, handlerMs = 0, buffered = 0, peakBuffered = 0;

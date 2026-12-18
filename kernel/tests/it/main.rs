@@ -2,6 +2,7 @@
 
 mod animation;
 mod apply;
+mod bar_headers;
 mod bars;
 mod bars_kept;
 mod bars_visibility;
@@ -75,6 +76,7 @@ mod table;
 mod support {
     pub mod reader;
 }
+mod keyboard_inset;
 mod review_fixes;
 mod style_dynamic;
 mod svg;

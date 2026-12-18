@@ -21,7 +21,7 @@
 /// is the namespace's separator, so none is kept.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn key(compat: &str, name: &str) -> String {
-    let id = serde_json::from_str::<serde_json::Value>(compat)
+    let id = exact_painted::compat_json(compat)
         .ok()
         .and_then(|c| c["inputs"]["app"].as_str().map(str::to_owned))
         .filter(|id| !id.is_empty())
@@ -110,7 +110,9 @@ pub(crate) enum Activation {
     Location(String),
 }
 
-fn local_file(path: &std::path::Path) -> bool {
+/// Whether `path` is absolute on a drive, not a share or a device, and
+/// names a file there, or a folder when `folders`.
+fn local_entry(path: &std::path::Path, folders: bool) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -121,14 +123,47 @@ fn local_file(path: &std::path::Path) -> bool {
             return false;
         }
     }
-    path.is_absolute() && path.is_file()
+    path.is_absolute() && (path.is_file() || folders && path.is_dir() && path.file_name().is_some())
+}
+
+/// The document a launch argument names: a file on a drive, or a folder for
+/// an app whose `file_handlers` accept `inode/directory` (`folders`), by its
+/// path or by its local `file:` URL, which is what a link or another app
+/// hands over for a file, as on Linux (`exact_painted::app::LaunchArgument`).
+/// A drive's root is no document. Anything else is a location.
+fn document(arg: &str, folders: bool) -> Option<String> {
+    let path = match url::Url::parse(arg) {
+        Ok(mut url) if url.scheme() == "file" => {
+            if url.host_str() == Some("localhost") {
+                url.set_host(None).ok()?;
+            }
+            url.host_str()
+                .is_none()
+                .then(|| url.to_file_path().ok())??
+        }
+        _ => std::path::PathBuf::from(arg),
+    };
+    local_entry(&path, folders).then(|| path.to_string_lossy().into_owned())
+}
+
+/// Whether the app's `file_handlers` accept folders (`inode/directory`), as
+/// the build records them in `compat.json`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn takes_folders(compat: &str) -> bool {
+    exact_painted::compat_json(compat).is_ok_and(|c| {
+        c["inputs"]["fileHandlers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|handler| handler["accept"].get("inode/directory").is_some())
+    })
 }
 
 /// A relative file belongs to the process that was launched, whose working
 /// directory may differ from the running window's. Rooted app routes and
 /// URLs retain their spelling.
 #[cfg(windows)]
-pub(crate) fn arguments() -> Vec<String> {
+pub(crate) fn arguments(folders: bool) -> Vec<String> {
     let mut args: Vec<_> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
@@ -140,7 +175,7 @@ pub(crate) fn arguments() -> Vec<String> {
         let Ok(absolute) = std::path::absolute(path) else {
             continue;
         };
-        if local_file(&absolute) {
+        if local_entry(&absolute, folders) {
             *arg = absolute.to_string_lossy().into_owned();
         }
     }
@@ -160,9 +195,10 @@ pub(crate) enum Handed {
     Open(Vec<Activation>),
 }
 
-/// What a later launch with `args` (its own path first) asks of the app.
+/// What a later launch with `args` (its own path first) asks of the app,
+/// which takes folders as documents if `folders` ([`takes_folders`]).
 #[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn handed(args: &[String]) -> Handed {
+pub(crate) fn handed(args: &[String], folders: bool) -> Handed {
     let args = args.get(1..).unwrap_or_default();
     if crate::desktop::login_launch(args).is_some() {
         return Handed::Nothing;
@@ -170,8 +206,8 @@ pub(crate) fn handed(args: &[String]) -> Handed {
     let mut opened_location = false;
     let mut activations = Vec::new();
     for arg in args.iter().filter(|arg| !arg.starts_with('-')) {
-        if local_file(std::path::Path::new(arg)) {
-            activations.push(Activation::Document(arg.clone()));
+        if let Some(path) = document(arg, folders) {
+            activations.push(Activation::Document(path));
         } else if !opened_location {
             activations.push(Activation::Location(arg.clone()));
             opened_location = true;
@@ -523,7 +559,7 @@ mod tests {
         let b = root.join("src/instance.rs").to_str().unwrap().to_owned();
         let args = ["app", &a, "--flag", "/add", &b, "/other", &a].map(str::to_owned);
         assert_eq!(
-            handed(&args),
+            handed(&args, false),
             Handed::Open(vec![
                 Activation::Document(a.clone()),
                 Activation::Location("/add".into()),
@@ -534,6 +570,74 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn a_local_file_url_is_a_document_and_a_folder_one_for_an_app_that_takes_folders() {
+        let dir = std::env::temp_dir().join(format!("exact-launch café {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("notes")).unwrap();
+        let file = dir.join("a b.md");
+        std::fs::write(&file, "x").unwrap();
+        let folder = dir.join("notes");
+        let url = |path: &std::path::Path| url::Url::from_file_path(path).unwrap().to_string();
+        let (file_url, folder_url) = (url(&file), url(&folder));
+        assert!(file_url.contains("a%20b.md"), "{file_url}");
+        let localhost = file_url.replacen("file://", "file://localhost", 1);
+        let named = |p: &std::path::Path| Some(p.to_str().unwrap().to_owned());
+        for folders in [false, true] {
+            assert_eq!(document(&file_url, folders), named(&file));
+            assert_eq!(document(&localhost, folders), named(&file));
+            assert_eq!(document(file.to_str().unwrap(), folders), named(&file));
+            let folder_named = folders.then(|| folder.to_str().unwrap().to_owned());
+            assert_eq!(document(&folder_url, folders), folder_named);
+            assert_eq!(document(folder.to_str().unwrap(), folders), folder_named);
+        }
+        // A drive's root, a share, a missing file and a route are no document.
+        let root = format!("{}\\", &dir.to_str().unwrap()[..2]);
+        for arg in [
+            "file:///C:/".to_owned(),
+            root,
+            "file://server/share/a.md".into(),
+            url(&dir.join("missing.md")),
+            "/add".into(),
+            "shelf://book/7".into(),
+        ] {
+            assert_eq!(document(&arg, true), None, "{arg}");
+        }
+        let args = ["app", &folder_url, "/add", &file_url].map(str::to_owned);
+        assert_eq!(
+            handed(&args, true),
+            Handed::Open(vec![
+                Activation::Document(folder.to_str().unwrap().into()),
+                Activation::Location("/add".into()),
+                Activation::Document(file.to_str().unwrap().into()),
+            ])
+        );
+        assert_eq!(
+            handed(&args, false),
+            Handed::Open(vec![
+                Activation::Location(folder_url.clone()),
+                Activation::Document(file.to_str().unwrap().into()),
+            ])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_takes_folders_when_a_handler_accepts_inode_directory() {
+        let compat = |handlers: &str| {
+            format!(r#"{{"inputs":{{"app":"com.exact.notes","fileHandlers":{handlers}}}}}"#)
+        };
+        assert!(takes_folders(&compat(
+            r#"[{"action":"/open","accept":{"text/markdown":[".md"]}},{"action":"/open","accept":{"inode/directory":[]}}]"#
+        )));
+        assert!(!takes_folders(&compat(
+            r#"[{"action":"/open","accept":{"text/markdown":[".md"]}}]"#
+        )));
+        assert!(!takes_folders(r#"{"inputs":{"app":"com.exact.notes"}}"#));
+        assert!(!takes_folders("not json"));
+    }
+
+    #[test]
     fn a_later_launch_shows_the_window_opens_its_location_or_does_nothing_at_login() {
         let args = |rest: &[&str]| {
             std::iter::once(r"C:\Apps\Shelf.exe")
@@ -541,17 +645,20 @@ mod tests {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(handed(&args(&[])), Handed::Show);
+        assert_eq!(handed(&args(&[]), false), Handed::Show);
         assert_eq!(
-            handed(&args(&["/add"])),
+            handed(&args(&["/add"]), false),
             Handed::Open(vec![Activation::Location("/add".into())])
         );
         assert_eq!(
-            handed(&args(&["shelf://book/7"])),
+            handed(&args(&["shelf://book/7"]), false),
             Handed::Open(vec![Activation::Location("shelf://book/7".into())])
         );
-        assert_eq!(handed(&args(&["--login"])), Handed::Nothing);
-        assert_eq!(handed(&args(&["--login", "hidden"])), Handed::Nothing);
-        assert_eq!(handed(&[]), Handed::Show);
+        assert_eq!(handed(&args(&["--login"]), false), Handed::Nothing);
+        assert_eq!(
+            handed(&args(&["--login", "hidden"]), false),
+            Handed::Nothing
+        );
+        assert_eq!(handed(&[], false), Handed::Show);
     }
 }

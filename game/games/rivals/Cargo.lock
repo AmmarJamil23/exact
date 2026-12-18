@@ -760,11 +760,13 @@ dependencies = [
  "exact-color",
  "exact-forma",
  "exact-kernel",
+ "exact-markdown",
  "exact-motion",
  "exact-num",
  "exact-plan",
  "exact-runner",
  "exact-svg-file",
+ "exact-woff2",
  "icu_locale",
  "serde_json",
  "sha2 0.10.9",
@@ -1322,6 +1324,7 @@ dependencies = [
  "exact-runner",
  "exact-svg-file",
  "exact-textflow",
+ "exact-woff2",
  "foldhash 0.2.0",
  "group",
  "ibex2",
@@ -1365,6 +1368,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "url",
 ]
 
 [[package]]
@@ -1673,6 +1677,7 @@ dependencies = [
  "exact-svg-file",
  "exact-svg-raster",
  "exact-textflow",
+ "exact-woff2",
  "fontconfig-parser",
  "fontique",
  "getrandom 0.3.4",
@@ -1747,6 +1752,8 @@ dependencies = [
  "exact-num",
  "exact-plan",
  "exact-route",
+ "icu_normalizer",
+ "icu_properties",
  "serde_json",
  "sha2 0.10.9",
 ]
@@ -1878,6 +1885,13 @@ dependencies = [
  "windows-core",
  "windows-sys 0.61.2",
  "winit",
+]
+
+[[package]]
+name = "exact-woff2"
+version = "0.1.0"
+dependencies = [
+ "brotli-decompressor",
 ]
 
 [[package]]
@@ -2442,7 +2456,7 @@ dependencies = [
  "libc",
  "mio",
  "rustls",
- "rustls-native-certs 0.7.3",
+ "rustls-native-certs",
  "rustls-platform-verifier",
  "serde_json",
  "sha2 0.10.9",
@@ -3495,12 +3509,6 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openssl-probe"
-version = "0.1.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d05e27ee213611ffe7d6348b942e8f942b37114c00cc03cec254295a4a17852e"
-
-[[package]]
-name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
@@ -4261,9 +4269,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.45"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "log",
  "once_cell",
@@ -4276,36 +4284,14 @@ dependencies = [
 
 [[package]]
 name = "rustls-native-certs"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5bfb394eeed242e909609f56089eecfe5fda225042e8b171791b9c95f5931e5"
-dependencies = [
- "openssl-probe 0.1.6",
- "rustls-pemfile",
- "rustls-pki-types",
- "schannel",
- "security-framework 2.11.1",
-]
-
-[[package]]
-name = "rustls-native-certs"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dab5152771c58876a2146916e53e35057e1a4dfa2b9df0f0305b07f611fdea4d"
 dependencies = [
- "openssl-probe 0.2.1",
+ "openssl-probe",
  "rustls-pki-types",
  "schannel",
- "security-framework 3.7.0",
-]
-
-[[package]]
-name = "rustls-pemfile"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dce314e5fee3f39953d46bb63bb8a46d40c2f8fb7cc5a3b6cab2bde9721d6e50"
-dependencies = [
- "rustls-pki-types",
+ "security-framework",
 ]
 
 [[package]]
@@ -4329,10 +4315,10 @@ dependencies = [
  "log",
  "once_cell",
  "rustls",
- "rustls-native-certs 0.8.4",
+ "rustls-native-certs",
  "rustls-platform-verifier-android",
  "rustls-webpki",
- "security-framework 3.7.0",
+ "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
  "windows-sys 0.61.2",
@@ -4431,19 +4417,6 @@ dependencies = [
  "hybrid-array",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "security-framework"
-version = "2.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "897b2245f0b511c87893af39b033e5ca9cce68824c4d7e7630b5a1d339658d02"
-dependencies = [
- "bitflags 2.13.2",
- "core-foundation 0.9.4",
- "core-foundation-sys",
- "libc",
- "security-framework-sys",
 ]
 
 [[package]]

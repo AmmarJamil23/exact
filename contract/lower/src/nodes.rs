@@ -231,8 +231,6 @@ impl Lowerer<'_> {
         let literal_bottom = routes::bottom_toolbar::bottom(attrs);
         let mut authored = std::borrow::Cow::Borrowed(attrs.as_slice());
         values::fold_attr_templates(&mut authored, &constant);
-        let folded_errors =
-            crate::anchor_inset::filter_folded(attrs, &mut authored, &self.non_literal_insets);
         let attrs = authored.as_ref();
         let button_context = grouped::button_context(attrs);
         let row_flags = grouped::row_flags(attrs);
@@ -263,9 +261,8 @@ impl Lowerer<'_> {
         }
         let folded = |e: &Expr| constant(e, false);
         let refused = crate::logical_sides::refuse(attrs, &styles, &folded, &self.errors);
-        self.errors.extend(folded_errors);
         self.errors.extend(refused);
-        let acting = grouped::actions::resolve(self, raw_attrs, attrs, &mut sheet, scope, locals);
+        let acting = grouped::actions::resolve(self, raw_attrs, attrs, &mut sheet, scope);
         if let (Some(rows), Some(card)) = (&mut expanded, shadow_part) {
             grouped::shadow::class_rows(rows, card);
         }
@@ -331,7 +328,7 @@ impl Lowerer<'_> {
         };
         let expanded = &*expanded;
         decorations::check_field(tag, expanded)?;
-        atoms::check_field(tag, expanded)?;
+        atoms::check_field(tag, expanded, self.profile)?;
         values::check_paragraph_dirs(tag, expanded)?;
         menus::check_menu_remove(expanded, parent_tag.is_none())?;
         menus::check_menu_keys(expanded, parent_tag.is_none())?;
@@ -346,7 +343,9 @@ impl Lowerer<'_> {
         // @ref LLP 1121 D3 — a motion token an expansion carried in (a
         // component's prop, a sheet) is written in before the longhands
         // compose with their shorthand.
-        let timed = crate::motion::attrs(expanded, &crate::theme::motion_tokens());
+        let timed = crate::theme::has_motion_tokens()
+            .then(|| crate::motion::attrs(expanded, &crate::theme::motion_tokens()))
+            .flatten();
         let expanded = timed.as_deref().unwrap_or(expanded);
         let (media_composed, class_len) =
             self.compose_media_animations(expanded, class_len, &class_spans)?;
@@ -363,20 +362,21 @@ impl Lowerer<'_> {
         svg::check_svg_content(tag, in_svg, parent_tag, *span)?;
         // Keep a rejected transform out of the remaining attribute checks,
         // including containing-block validation, while preserving its refusal.
-        let (boxed, class_len) = match crate::box_transform::lower(tag, in_svg, expanded) {
-            Ok(rows) => (rows, class_len),
-            Err(error) => {
-                self.errors.push(native::name_the_fix(n, error));
-                let refused = |a: &Attr| a.name == "transform" && !native::leftover(tag, a);
-                let removed = expanded
-                    .iter()
-                    .take(class_len)
-                    .filter(|a| refused(a))
-                    .count();
-                let kept = expanded.iter().filter(|a| !refused(a)).cloned().collect();
-                (Some(kept), class_len - removed)
-            }
-        };
+        let (boxed, class_len) =
+            match crate::box_transform::lower_with_map(&self.keyframes, tag, in_svg, expanded) {
+                Ok(rows) => (rows, class_len),
+                Err(error) => {
+                    self.errors.push(native::name_the_fix(n, error));
+                    let refused = |a: &Attr| a.name == "transform" && !native::leftover(tag, a);
+                    let removed = expanded
+                        .iter()
+                        .take(class_len)
+                        .filter(|a| refused(a))
+                        .count();
+                    let kept = expanded.iter().filter(|a| !refused(a)).cloned().collect();
+                    (Some(kept), class_len - removed)
+                }
+            };
         let expanded = boxed.as_deref().unwrap_or(expanded);
         self.check_svg(tag, parent_tag, expanded, scope)?;
         shorthands::check_text_box(tag, parent_tag, expanded)?;
@@ -673,7 +673,7 @@ impl Lowerer<'_> {
         let target = target.map(|kind| (kind, tag.as_str(), *span, class));
         let (non_media, media_blocks, class_len) =
             crate::media_rules::extract(expanded, class_len, &class_spans)?;
-        let expanded = non_media.as_slice();
+        let expanded = non_media.as_ref();
         let branches = controls::ClassBranches::new(attrs, &class_spans, &self.styles);
         crate::media_rules::check(tag, expanded, &media_blocks, native_button, &branches)?;
         let states = self.fold_states(
@@ -683,7 +683,6 @@ impl Lowerer<'_> {
             class_len,
             &class_spans,
             scope,
-            locals,
         )?;
         let expanded = states.as_ref().map_or(expanded, |s| s.attrs.as_slice());
         let mut bindings: Vec<BindingsRow> = Vec::new();
@@ -700,6 +699,15 @@ impl Lowerer<'_> {
         }
         for (prop, value) in t.fixed_props {
             bindings.push(prop_row(*prop, self.fixed(false, value), IMPLIED));
+        }
+        // Preserve `link` identity when an authored `role` overrides its fixed `"link"` role
+        // so `link role="button"` without `href` does not collapse to a native `<button>` in a menu (#2782).
+        if tag == "link" && expanded.iter().any(|a| a.name == "role") {
+            bindings.push(prop_row(
+                exact_kernel::PropId::SemanticTag,
+                self.fixed(false, "link"),
+                IMPLIED,
+            ));
         }
         if cells {
             let rows = self.b.constant(&Value::Bool(true));
@@ -766,6 +774,10 @@ impl Lowerer<'_> {
             }
         }
         // @ref LLP 1048.003 D4 — the page scrolls where this does.
+        let input_switch = tag == "input"
+            && positional
+                .iter()
+                .any(|w| contract_syntax::is_input_switch(tag, w));
         let positional = match positional.as_slice() {
             [word] if contract_syntax::is_scroll_document(tag, word) => {
                 if let Some(bound) = attrs.iter().find(|a| a.name == "document") {
@@ -821,6 +833,8 @@ impl Lowerer<'_> {
             .as_ref()
             .map(|_| vec![Origin::Tag; bindings.len()]);
         let mut fallbacks = vec![false; bindings.len()];
+        let mut control_sizes: Vec<Option<controls::ControlRowBinding>> =
+            vec![None; bindings.len()];
         let font = self.font_use(expanded)?;
         // @ref LLP 1024 D1 — a module tag's own attribute named like
         // a row its box never uses is refused, not bound to nothing;
@@ -839,7 +853,10 @@ impl Lowerer<'_> {
         }
         let flex = tags::flex_container(tag, expanded);
         self.element_children = !children.is_empty();
-        let (custom, refused_custom) = custom_props::merged(expanded, scope, &self.types.shapes);
+        let (custom, refused_custom) =
+            custom_props::merged(expanded, scope, &self.types.shapes, |a| {
+                self.is_authored_whole(a)
+            });
         self.errors.extend(refused_custom);
         for (index, a) in expanded.iter().enumerate() {
             // LLP 1048.003 D1: literal none leaves optional head text fields unwritten.
@@ -868,6 +885,10 @@ impl Lowerer<'_> {
             }
             if let Some(e) = crate::handlers::unheard_toggle(tag, expanded, a)
                 .or_else(|| crate::handlers::swipe::refusal(tag, expanded, a))
+                .or_else(|| {
+                    crate::roles::number_refusal(self, tag, expanded, (*span, *instance), a)
+                })
+                .or_else(|| crate::roles::aria_state_refusal(tag, input_switch, expanded, a))
             {
                 // Once for a component used more than once, whose uses share the written span
                 if !self.errors.iter().any(|x| x.id == e.id && x.span == e.span) {
@@ -879,20 +900,63 @@ impl Lowerer<'_> {
             if crate::handlers::swipe::skipped(tag, a) {
                 continue;
             }
-            let whole = states.as_ref().is_none_or(|s| index < s.base_len);
-            if let Err(e) = self.attr(
-                tag,
-                contract_syntax::payload_control(tag, attrs),
-                a,
-                scope,
-                locals,
-                &mut bindings,
-                &mut handlers,
-                &mut surface,
-                &font,
-                whole,
-            ) {
-                self.errors.push(native::name_the_fix(n, e));
+            let whole = true;
+            let payload_ctrl = contract_syntax::payload_control(tag, attrs);
+            // A literal substituted for a shared prop or derive lowers to a load of that instance's row,
+            // which an equal literal elsewhere (outside the instance's arm) must not reuse.
+            let cache_key = if self.sharing.shares_span(a.value.span()) {
+                None
+            } else {
+                let authored = self.is_authored_whole(a);
+                let svg = self.svg_depth > 0;
+                lower_cache::attr_key(tag, payload_ctrl, a, &font, whole, authored, svg)
+            };
+            if !cache_key
+                .as_ref()
+                .is_some_and(|k| lower_cache::attr_get(k, &mut bindings))
+            {
+                let before = (
+                    bindings.len(),
+                    self.errors.len(),
+                    handlers.len(),
+                    surface.is_some(),
+                    self.texts_used.len(),
+                    self.used_event_fields,
+                );
+                if let Err(e) = self.attr(
+                    tag,
+                    payload_ctrl,
+                    a,
+                    scope,
+                    locals,
+                    &mut bindings,
+                    &mut handlers,
+                    &mut surface,
+                    &font,
+                    whole,
+                ) {
+                    self.errors.push(e);
+                }
+                if self.errors.len() > before.1 {
+                    let added: Vec<_> = self.errors.drain(before.1..).collect();
+                    for e in added {
+                        let duplicate = self.refused_synthetic.iter().any(|(span, id, subject)| {
+                            *span == e.span && *id == e.id && e.message.contains(subject.as_str())
+                        });
+                        if !duplicate {
+                            self.errors.push(native::name_the_fix(n, e));
+                        }
+                    }
+                } else if let Some(key) = cache_key {
+                    if self.errors.len() == before.1
+                        && handlers.len() == before.2
+                        && surface.is_some() == before.3
+                        && self.texts_used.len() == before.4
+                        && self.used_event_fields == before.5
+                    {
+                        lower_cache::attr_put(key, &bindings[before.0..]);
+                    }
+                }
             }
             let fallback = match &states {
                 Some(s) if index >= s.base_len && index < s.pressed => {
@@ -902,6 +966,9 @@ impl Lowerer<'_> {
                 _ => a.written && class_meta.fallbacks.contains(&(a.name.clone(), a.span)),
             };
             fallbacks.resize(bindings.len(), fallback);
+            let cs = (a.name == "-exact-control-size")
+                .then(|| controls::control_row_binding(&a.value, scope));
+            control_sizes.resize(bindings.len(), cs);
             if let Some(origins) = &mut origins {
                 // A folded state part's (LLP 1121 D8): its class's where
                 // the class wrote every state row in it.
@@ -1051,13 +1118,8 @@ impl Lowerer<'_> {
             if let Some(origins) = &mut origins {
                 origins.resize(bindings.len(), Origin::Tag);
             }
-        } else if let Some(a) = crate::fields::textfield_elsewhere(expanded) {
-            // @ref LLP 1116.007 D4
-            return err(
-                "lower-appearance",
-                "`appearance=\"textfield\"` is for a text field (an `input`, a `textarea`): it drops a number input's stepper and changes nothing else. Write `\"auto\"` or `\"none\"` here",
-                a.span,
-            );
+        } else {
+            controls::validate_non_field_appearance(expanded, &media_blocks)?;
         }
         crate::zoom::check(tag, t.node_type, expanded, children, *span)?;
         // The web draws a hit slop as a pseudo-element, which an element the
@@ -1124,81 +1186,14 @@ impl Lowerer<'_> {
         }
         self.data_row(tag, expanded, scope, locals, &mut bindings, &mut origins);
         fallbacks.resize(bindings.len(), false);
+        control_sizes.resize(bindings.len(), None);
         // Two bindings for one row — a style's and the node's own, a tag's
         // fixed row and an attribute — the last one wins, keeping the first
         // occurrence's slot. A conditional class or state fold with an absent
         // arm keeps the latest earlier implied binding underneath it so
         // per-arm `written` provenance survives.
-        if bindings.len() > 1 {
-            let mut out: Vec<BindingsRow> = Vec::with_capacity(bindings.len());
-            let mut out_origins: Option<Vec<Origin>> =
-                origins.as_ref().map(|o| Vec::with_capacity(o.len()));
-            let mut alive: Vec<bool> = Vec::with_capacity(bindings.len());
-            let mut slots: BTreeMap<(u8, u16), (Option<usize>, Option<usize>)> = BTreeMap::new();
-            let mut orig_iter = origins.take().map(Vec::into_iter);
-            for (index, b) in bindings.into_iter().enumerate() {
-                let origin = orig_iter.as_mut().and_then(Iterator::next);
-                let entry = slots
-                    .entry((b.kind as u8, crate::anchor_inset::cascade_row(&b)))
-                    .or_default();
-                let target = if b.kind == BindingKind::Style && b.written && fallbacks[index] {
-                    match entry.1 {
-                        Some(slot) => Some(slot),
-                        None => {
-                            entry.1 = Some(out.len());
-                            None
-                        }
-                    }
-                } else {
-                    let reuse = match (entry.0.take(), entry.1.take()) {
-                        (Some(a), Some(c)) => {
-                            alive[c] = false;
-                            Some(a)
-                        }
-                        (Some(a), None) | (None, Some(a)) => Some(a),
-                        (None, None) => None,
-                    };
-                    let slot = reuse.unwrap_or(out.len());
-                    if b.kind == BindingKind::Style && !b.written {
-                        entry.0 = Some(slot);
-                    } else {
-                        entry.1 = Some(slot);
-                    }
-                    reuse
-                };
-                match target {
-                    Some(slot) => {
-                        out[slot] = b;
-                        if let (Some(o), Some(orig)) = (&mut out_origins, origin) {
-                            o[slot] = orig;
-                        }
-                    }
-                    None => {
-                        out.push(b);
-                        alive.push(true);
-                        if let (Some(o), Some(orig)) = (&mut out_origins, origin) {
-                            o.push(orig);
-                        }
-                    }
-                }
-            }
-            let mut at = 0;
-            out.retain(|_| {
-                let keep = alive[at];
-                at += 1;
-                keep
-            });
-            if let Some(o) = &mut out_origins {
-                let mut at = 0;
-                o.retain(|_| {
-                    let keep = alive[at];
-                    at += 1;
-                    keep
-                });
-            }
-            bindings = out;
-            origins = out_origins;
-        }
+        lower_cache::dedup_bindings(&mut bindings, &mut origins, &fallbacks, &mut control_sizes);
+        controls::prune_inactive_control_size(&mut bindings, &mut origins, &mut control_sizes);
         let handler_refs: Vec<(EventKind, exact_plan::ActionsId, &[Code])> = handlers
             .iter()
             .map(|(e, a, c)| (*e, *a, c.as_slice()))
@@ -1324,7 +1319,12 @@ impl Lowerer<'_> {
                 "hover" => "hover",
                 _ => "focus-visible",
             };
+            let mut failed_span: Option<Span> = None;
             for a in attrs {
+                if failed_span == Some(a.span) {
+                    continue;
+                }
+                let before = self.errors.len();
                 let (mut handlers, mut surface) = (Vec::new(), None);
                 self.attr(
                     tag,
@@ -1336,8 +1336,20 @@ impl Lowerer<'_> {
                     &mut handlers,
                     &mut surface,
                     &font,
-                    false,
+                    true,
                 )?;
+                if self.errors.len() > before {
+                    let added: Vec<_> = self.errors.drain(before..).collect();
+                    for e in added {
+                        let duplicate = self.refused_synthetic.iter().any(|(span, id, subject)| {
+                            *span == e.span && *id == e.id && e.message.contains(subject.as_str())
+                        });
+                        if !duplicate {
+                            self.errors.push(e);
+                        }
+                    }
+                    failed_span = Some(a.span);
+                }
                 if self.sites.is_none() {
                     continue;
                 }
@@ -1365,8 +1377,17 @@ impl Lowerer<'_> {
             };
             look_rows.push((state, bindings));
         }
-        let media_rows =
-            self.lower_media_blocks(tag, in_svg, &media_blocks, &bindings, scope, locals, &font)?;
+        let media_rows = self.lower_media_blocks(
+            tag,
+            in_svg,
+            &media_blocks,
+            &mut bindings,
+            &mut origins,
+            &control_sizes,
+            scope,
+            locals,
+            &font,
+        )?;
         let id = self.b.node(
             t.node_type as u8,
             parent,

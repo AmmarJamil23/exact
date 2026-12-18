@@ -3,29 +3,7 @@ use super::*;
 #[cfg(unix)]
 #[test]
 fn failed_store_writes_retry_on_commits_without_writes() {
-    const CHILD: &str = "EXACT_LINUX_STORE_RETRY_TEST";
-    if std::env::var_os(CHILD).is_none() {
-        let root = std::env::temp_dir().join(format!("exact-painted-retry-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "host::tests::failed_store_writes_retry_on_commits_without_writes",
-            ])
-            .env(CHILD, "1")
-            .env("HOME", &root)
-            .env("XDG_DATA_HOME", &root)
-            .env_remove("EXACT_AGENT")
-            .env_remove("EXACT_STORE")
-            .output()
-            .unwrap();
-        std::fs::remove_dir_all(root).unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !crate::own_process() {
         return;
     }
     struct Data;
@@ -517,39 +495,99 @@ fn an_app_keeps_a_secret_across_a_relaunch_outside_the_agent() {
         .any(|(name, _)| name == "supabase.session"));
 }
 
+/// Set positions and real-table row numbers boot on painted hosts; box-built
+/// grid row numbers are still refused by name, as the bake refuses them
+/// (LLP 1166.001 D3).
 #[test]
-fn non_button_control_size_is_refused_at_painted_boot_while_buttons_and_segments_boot() {
-    for src in [
-        "component A\n  view\n    select -exact-control-size=\"small\"\n      option \"One\"\n",
-        "component A\n  view\n    input -exact-control-size=\"small\" value=\"\"\n",
-    ] {
-        let bytes = contract::compile(src).unwrap().encode();
-        let refused = crate::Host::boot(
-            &bytes,
-            (),
-            Box::new(exact_kernel::MonospaceMeasurer::default()),
-            300.,
-            200.,
-        )
-        .map(|_| ());
-        assert!(
-            matches!(&refused, Err(crate::HostError::Unsupported(why)) if why.contains("-exact-control-size") && why.contains("painted hosts")),
-            "{src}: {refused:?}"
-        );
-    }
-    let ok = contract::compile(
-        "component A\n  view\n    column\n      button \"Go\" appearance=\"auto\" -exact-control-size=\"small\"\n      row role=\"tablist\" -exact-control-size=\"large\"\n        button role=\"tab\" \"A\"\n      list appearance=\"auto\"\n        section\n          row\n            text \"Wi-Fi\"\n            input type=\"checkbox\" switch checked=false aria-label=\"Wi-Fi\"\n",
+fn a_written_aria_number_is_refused_at_boot() {
+    let native = contract::compile(
+        "component A\n  view\n    column\n      table aria-rowcount=100\n        tr aria-rowindex=40\n          td\n            text \"Row 40\"\n      column role=\"listbox\" aria-label=\"Fruits\"\n        text \"Apple\" role=\"option\" aria-posinset=4 aria-setsize=10\n",
     )
     .unwrap()
     .encode();
-    assert!(crate::Host::boot(
-        &ok,
+    assert!(Host::boot(
+        &native,
         (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         200.,
     )
     .is_ok());
+
+    let grid = contract::compile(
+        "component A\n  view\n    column role=\"grid\" aria-rowcount=100\n      row role=\"row\" aria-rowindex=4\n        text \"Cell\" role=\"gridcell\"\n",
+    )
+    .unwrap()
+    .encode();
+    let refused = Host::boot(
+        &grid,
+        (),
+        Box::new(exact_kernel::MonospaceMeasurer::default()),
+        300.,
+        200.,
+    )
+    .map(|_| ());
+    let host = std::env::consts::OS;
+    let says = format!("`aria-rowcount`, `aria-rowindex` are unavailable on the {host} host: a native host presents only a real `table`");
+    assert!(
+        matches!(&refused, Err(HostError::Unsupported(why)) if why.starts_with(&says)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn select_and_input_control_size_boot_on_painted_hosts_alongside_buttons_and_segments() {
+    let src = r##"component A
+  state n = 1
+  view
+    column
+      select -exact-control-size="small"
+        option "One"
+      input -exact-control-size="mini" value=""
+      input type=(true ? "text" : "color") -exact-control-size="small" value=""
+      input type="color" value="#000000" -exact-control-size=(range(n).length > 0 ? "unset" : "unset")
+      input type="search" -exact-control-size="large" value=""
+      input type="checkbox" -exact-control-size="small" checked=false aria-label="Check"
+      input type="range" -exact-control-size="small" value=50 min=0 max=100 aria-label="Range"
+      button "Go" appearance="auto" -exact-control-size="small"
+      row role="tablist" -exact-control-size="large"
+        button role="tab" "A"
+      list appearance="auto"
+        section
+          row
+            text "Wi-Fi"
+            input type="checkbox" switch checked=false aria-label="Wi-Fi"
+"##;
+    let bytes = contract::compile(src).unwrap().encode();
+    assert!(crate::Host::boot(
+        &bytes,
+        (),
+        Box::new(exact_kernel::MonospaceMeasurer::default()),
+        300.,
+        200.,
+    )
+    .is_ok());
+
+    // Painted hosts present no native color well, so `-exact-control-size` on
+    // `input type="color"` is refused at boot.
+    let color_bytes = contract::compile(
+        "component A\n  view\n    input type=\"color\" value=\"#000000\" -exact-control-size=\"small\"\n",
+    )
+    .unwrap()
+    .encode();
+    let refused = crate::Host::boot(
+        &color_bytes,
+        (),
+        Box::new(exact_kernel::MonospaceMeasurer::default()),
+        300.,
+        200.,
+    )
+    .map(|_| ());
+    assert!(
+        matches!(&refused, Err(crate::HostError::Unsupported(why))
+            if why.contains("-exact-control-size") && why.contains("color") && why.contains("painted hosts")),
+        "{refused:?}"
+    );
 }
 
 #[cfg(unix)]

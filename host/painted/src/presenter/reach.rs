@@ -14,6 +14,10 @@ impl<D: DataSource> Presenter<D> {
     /// the scroller (`Kernel::scroll_band`), and its keyboard term, with no container term on an edge whose container
     /// region it ignores. Whether anything changed.
     pub(crate) fn sync_reach(&mut self) -> bool {
+        #[cfg(test)]
+        {
+            self.window.reach_syncs += 1;
+        }
         // Prune dead keys once before collecting live stale keys and updating maps in O(1) each,
         // so dead-node eviction always bumps generation and repaints consistently.
         let mut area = std::mem::take(&mut self.host.safe_area);
@@ -166,6 +170,8 @@ impl<D: DataSource> Presenter<D> {
         let Some(key) = self.host.kernel().node(view).map(|n| n.key) else {
             return false;
         };
+        // The next `sync_owners` sets what the kernel gives again.
+        self.window.reach_stamp = None;
         // Taken out of the host while the host's kernel says which boxes are live
         let mut area = std::mem::take(&mut self.host.safe_area);
         let changed = area.set_reach(self.host.kernel(), key, reach);
@@ -182,6 +188,7 @@ impl<D: DataSource> Presenter<D> {
         let Some(key) = self.host.kernel().node(view).map(|n| n.key) else {
             return false;
         };
+        self.window.reach_stamp = None;
         let mut area = std::mem::take(&mut self.host.safe_area);
         let changed = area.set_extension(self.host.kernel(), key, extension);
         self.host.safe_area = area;
@@ -208,6 +215,7 @@ impl<D: DataSource> Presenter<D> {
     /// and a pending anchor correction against every scroller's. A follower is the one at its end under its claim as
     /// it was. Whether any changed.
     pub(crate) fn set_scroll_claims(&mut self, claims: Vec<ScrollClaimUpdate>) -> bool {
+        self.window.reach_stamp = None;
         self.set_scroll_claims_pruned(claims, true)
     }
 
@@ -239,6 +247,8 @@ impl<D: DataSource> Presenter<D> {
         if changed.is_empty() {
             return false;
         }
+        // The reader follows no claimed scroller's timelines.
+        self.host.relower(std::iter::empty());
         for &(_, key, _, _) in &changed {
             self.repaint_reach(key, true);
         }

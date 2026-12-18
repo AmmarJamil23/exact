@@ -77,6 +77,9 @@ extension FieldSelections {
     /// dictation, an input method or the edit menu: outside an act it opens one, which the `input` the edit makes
     /// ends, or, for an edit UIKit drops, the next turn (LLP 1123 D6).
     func shouldEdit(_ node: NodeView, range: NSRange, replacement: String, marked: Bool, stands: () -> Bool = { true }) -> Bool {
+        #if os(macOS)
+        if node.writingValue { return true }
+        #endif
         guard Self.tracks(node), !editing.contains(node.id), !replacing.contains(node.id), !Self.applying(node) else { return true }
         guard let session = presenter.session, session.currentAct == nil else {
             return beforeInput(node, range: range, replacement: replacement, marked: marked, stands: stands)
@@ -107,8 +110,12 @@ extension FieldSelections {
     func takeEditAct(_ id: UInt32) -> PersonAct? { editActs.removeValue(forKey: id) }
 
     private func beforeInput(_ node: NodeView, range: NSRange, replacement: String, marked: Bool, stands: () -> Bool) -> Bool {
-        let value = node.fieldText, selection = current(node)
         let ime = marked || composing.contains(node.id)
+        if !ime, flushEndedCompositionIfUnmarked(node) {
+            guard presenter.views[node.id] === node, stands(),
+                  !node.disabled, !node.inert, node.props["editable"] != "false" else { return false }
+        }
+        let value = node.fieldText, selection = current(node)
         let type = ime ? "insertCompositionText" : editIntent[node.id] ??
             (replacement.isEmpty ? "deleteContentBackward" : replacement == "\n" ? "insertLineBreak" : "insertText")
         if type.hasPrefix("history"), inputDetails[node.id]?.inputType == type { return true }
@@ -124,7 +131,7 @@ extension FieldSelections {
         // The handler's batch may have removed the field, written its value or
         // moved it to another editor; the edit then no longer applies. Without
         // a handler nothing ran.
-        if heard, presenter.views[node.id] !== node || !ime && node.fieldText != value || !stands() { return false }
+        if heard, presenter.views[node.id] !== node || !ime && !node.fieldText.utf16.elementsEqual(value.utf16) || !stands() { return false }
         inputDetails[node.id] = edit
         return true
     }
@@ -144,7 +151,11 @@ extension FieldSelections {
             guard shouldEdit(node, range: current(node).range, replacement: replacement, marked: marked, stands: stands) else { return }
             editing.insert(node.id)
             defer { editing.remove(node.id) }
+            let before = node.fieldText
             perform()
+            // An edit that changed nothing (Return once `beforeinput` made the
+            // field read-only) makes no `input`; a later one must not take its type.
+            if node.fieldText.utf16.elementsEqual(before.utf16) { inputDetails[node.id] = nil }
             node.typedText(node.fieldText)
         }
         if let session = presenter.session { session.personAct(edit) } else { edit() }

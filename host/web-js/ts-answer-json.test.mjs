@@ -1,13 +1,11 @@
 import { hostFixtureFile } from '../web/tests/glue-fixture.mjs';
-// A TypeScript answer on the web JS target is what a native host makes of it: the text `JSON.stringify` writes
-// (js/src/binary.js), decoded by the shape (js/value's `decode_tree`). So each answer here must convert, and be
-// refused, exactly as its own JSON round trip does, and what it converts to must pass the runtime's shape check
-// (rt.js `take`), which sees no `Date`, `NaN` or `-0`.
+// Web JS must accept or refuse a TypeScript answer just as it would the native prelude's JSON reply.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { localImports } from './glue.mjs';
 import { runtimeSource, stageHostHelpers } from '../web/tests/stand-ins.mjs';
 
@@ -85,12 +83,14 @@ async function webLater(source, value) {
   try { return { v: await data.answer(`${source}-later`, [], new Map(), `${source} ${++asked}`).promise }; }
   catch (e) { return { refused: e.message.replace(`\`${source}-later\``, `\`${source}\``) }; }
 }
-// The native answer: the same source answering the text JSON writes, read back.
-const native = (source, value) => web(source, JSON.parse(JSON.stringify(value)));
+// Use the shared serializer so the answer's own toJSON sees its key in the reply.
+const binary = readFileSync(resolve(root, 'js/src/binary.js'), 'utf8');
+const reply = readFileSync(resolve(root, 'js/src/reply.js'), 'utf8');
+const ok = runInNewContext(`${binary}\n${reply}\n__exact_reply(__exact_binary).ok`);
 
 // Holds `value` to the native result, now and through a promise, and returns that result.
 async function asNative(source, value) {
-  const now = web(source, value), expected = native(source, value);
+  const now = web(source, value), expected = web(source, JSON.parse(ok(value)).value);
   expect(now).toEqual(expected);
   expect(await webLater(source, value)).toEqual(expected);
   if (now.v !== undefined) expect(conforms(now.v, TYPES[source][1])).toBe(true);
@@ -116,10 +116,17 @@ test('a toJSON hook is called with its key, and its value is what the shape chec
   const keyed = { toJSON: key => `key ${key}` };
   expect(await asNative('row', { at: keyed, n: null })).toEqual({ v: ['key at', null] });
   expect(await asNative('strings', [keyed, keyed])).toEqual({ v: ['key 0', 'key 1'] });
-  // The whole answer's hook, with the key '' JSON gives it.
-  expect(await asNative('row', { toJSON: key => ({ at: `root ${JSON.stringify(key)}`, n: 1 }) })).toEqual({ v: ['root ""', 1] });
+  expect(await asNative('row', { toJSON: key => ({ at: key, n: 1 }) })).toEqual({ v: ['value', 1] });
   // Boxed primitives are their values, as JSON writes them.
   expect(await asNative('row', { at: new String('s'), n: new Number(3) })).toEqual({ v: ['s', 3] });
+});
+
+test('JSON reads the hook once per answer and calls it even on a function', async () => {
+  let reads = 0;
+  const field = { get toJSON() { reads++; return key => key; } };
+  const amount = Object.assign(() => {}, { cents: 125, toJSON() { return this.cents / 100; } });
+  expect(await asNative('row', { at: field, n: amount })).toEqual({ v: ['at', 1.25] });
+  expect(reads).toBe(3); // synchronous, prelude and promised
 });
 
 test('what JSON leaves out is not there, and a value outside the shape is refused as natively', async () => {

@@ -90,11 +90,34 @@ fn mixes() {
     );
 }
 
+// A legacy colour is carried as its bytes when they are its value, else as
+// the function it was read from, each component in the unit it was written
+// in, so a mix made at run time reads what the fold read (LLP 1095 D10).
+#[test]
+fn a_legacy_colour_is_carried_as_its_bytes_only_when_they_are_its_value() {
+    for (value, carried) in [
+        ("rgb(10 20 30)", "#0a141eff"),
+        ("rgba(10, 20, 30, 0.2)", "#0a141e33"),
+        ("rgb(100% 0% 0%)", "#ff0000ff"),
+        ("rgb(0 136 255 / 0.12)", "rgb(0 136 255 / 0.12)"),
+        ("rgb(0.5% 0 0)", "rgb(0.5% 0 0)"),
+        ("hsl(120 0% 100%)", "hsl(120 0% 100%)"),
+        ("hsl(1rad 50% 50%)", "hsl(1rad 50% 50%)"),
+        (
+            "hsla(0.25turn, 50%, 50%, 50%)",
+            "hsl(0.25turn 50% 50% / 50%)",
+        ),
+        ("hwb(calc(60 * 2) 10% 20%)", "hwb(120 10% 20%)"),
+    ] {
+        assert_eq!(fold(value).0, carried, "{value}");
+    }
+}
+
 #[test]
 fn absolute_and_relative() {
     assert_eq!(
         fold("rgb(calc(50%) 0 0)"),
-        ("#800000ff".into(), "#800000ff".into())
+        ("rgb(50% 0 0)".into(), "#800000ff".into())
     );
     assert_eq!(
         fold("color(from #ff0000 srgb r g b)").0,
@@ -105,6 +128,9 @@ fn absolute_and_relative() {
         "color(srgb 0.5 0 0)"
     );
     assert_eq!(refused("oklch(from #ff0000 l c 50%)"), "forma-syntax");
+    // A finite number whose degrees are not.
+    assert_eq!(refused("oklch(0.5 0.1 1e308turn)"), "forma-syntax");
+    assert_eq!(refused("hsl(-1e307rad 50% 50%)"), "forma-syntax");
     // A relative colour into an HDR space, and back: sRGB red's own
     // components through Rec. 2100 linear are the BT.2020 matrix's.
     let (hdr, _) = fold("color(from #ff0000 rec2100-linear r g b)");
@@ -130,6 +156,37 @@ fn platform_colours() {
     ] {
         refused(bad);
     }
+}
+
+/// A role has one value (LLP 1121 D5): an override's mode that gives the
+/// hosts its first tuple's colour, written another way, is that tuple's
+/// value, so a fold naming it is the same in each mode; one whose first
+/// tuple names a token folding at another is no cycle. Another token keeps
+/// what each mode writes, so a written hue reaches a mix.
+#[test]
+fn a_roles_mode_that_gives_its_colour_is_its_value() {
+    let src = "forma t\n\naxes\n  palette = paper | night\n\ntheme
+  CanvasText = hsl(120 0% 100%)
+    when palette=night: #ffffff
+  pale = hsl(120 0% 100%)
+    when palette=night: #ffffff
+  hued = color-mix(in hsl, red, CanvasText)
+  paled = color-mix(in hsl, red, pale)
+  lead = #111111
+    when palette=night: ink
+  ink = #000000
+    when palette=night: Canvas
+  Canvas = ink
+    when palette=night: #000000
+";
+    let f = check(src, &common::vocab()).unwrap_or_else(|e| panic!("{e:?}"));
+    let night = f.tuple(&[("palette", "night")]).unwrap();
+    let css = |name, tuple| f.value(name, tuple).unwrap().css();
+    for name in ["CanvasText", "hued", "Canvas", "ink"] {
+        assert_eq!(css(name, night), css(name, 0), "{name}");
+    }
+    assert_eq!(css("pale", night), "#ffffffff");
+    assert_ne!(css("paled", night), css("paled", 0));
 }
 
 #[test]
@@ -210,4 +267,20 @@ fn hwb_whiteness_and_blackness_are_not_clamped_above_100() {
         fold("color-mix(in srgb, hwb(0 50% 150%), hwb(0 50% 150%))").1,
         "#404040ff"
     );
+}
+
+#[test]
+fn only_unknown_exact_tint_suggests_the_accent_role() {
+    let vocab = common::vocab();
+    for (value, hint) in [("-exact-tint", true), ("-exact-missing", false)] {
+        let src = format!("forma app\n\ntheme\n  accent = {value}\n");
+        let errors = check(&src, &vocab).unwrap_err();
+        assert_eq!(errors[0].id, "forma-unknown-token");
+        assert_eq!(
+            errors[0].message.contains("AccentColor"),
+            hint,
+            "{errors:?}"
+        );
+    }
+    check("forma app\n\ntheme\n  accent = AccentColor\n", &vocab).unwrap();
 }

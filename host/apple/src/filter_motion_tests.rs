@@ -3,16 +3,7 @@
 //! box whose filter runs to `none` stays sampled while the picture shows.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
-
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
+use exact_runner::Event;
 
 const APP: &str = r##"keyframes pulse
   from opacity=1
@@ -29,7 +20,7 @@ component A
         box testId="square" width=40 height=40 background-color="#ff0000" animation=(blurred ? "none" : "pulse 1s linear infinite alternate")
 "##;
 
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner.kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
@@ -46,11 +37,11 @@ fn filter_of(batch: &str, view: u32) -> Option<Option<serde_json::Value>> {
         .map(|op| op["style"].get("filter").cloned())
 }
 
-fn boot() -> Host<NoData> {
+fn boot() -> Host<()> {
     let plan = contract::compile(APP).unwrap().encode();
     Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

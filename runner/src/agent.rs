@@ -22,14 +22,17 @@ use exact_plan::BindingKind;
 use std::fmt::Write as _;
 
 mod faults;
-pub use faults::{drop_stream, release_fetch};
+pub use faults::{drop_stream, hold_conflict, release_fetch, release_source, source_hold_refusal};
 mod lineage;
 mod looks;
 mod owned;
 pub(crate) use owned::declared_name;
 mod password;
 mod pending;
-pub use password::{password_fields, shown_value, MASKED};
+pub use password::{
+    has_mask_payload, mask as mask_passwords, mask_state_request, password_fields, shown_value,
+    MASKED,
+};
 mod place;
 mod row;
 /// A row's value as `node` prints it: the JS target's inspect table (LLP 1122 T2b) writes the same words.
@@ -63,6 +66,12 @@ pub fn carried() -> bool {
 /// a host stamps on its own replies (D3). Anything else is an
 /// `{"error":…}`.
 pub fn handle<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
+    if faults::source_hold_refusal(request).is_some() {
+        return tagged(runner, faults::faults(runner, request));
+    }
+    if field_str(request, "op").as_deref() == Some("state") && has_mask_payload(request) {
+        return mask_state_request(runner, request);
+    }
     let reply = match field_str(request, "op").as_deref() {
         Some("tree") => tree_request(runner, request),
         Some("state") => state_with(runner, request),
@@ -287,11 +296,11 @@ pub fn holds<D: DataSource>(runner: &Runner<D>) -> String {
         tickets.map(|t| t.to_string()).collect::<Vec<_>>().join(",")
     };
     let mut all: Vec<u64> = runner.pending().iter().map(|(_, t)| *t).collect();
-    all.extend(runner.device_holds().iter().map(|h| h.ticket));
+    all.extend(runner.live_device_holds().map(|h| h.ticket));
     all.sort_unstable();
     format!(
         "{{\"holds\":[{}],\"tickets\":[{}]}}",
-        join(&mut runner.device_holds().iter().map(|h| h.ticket)),
+        join(&mut runner.live_device_holds().map(|h| h.ticket)),
         join(&mut all.into_iter())
     )
 }
@@ -416,7 +425,10 @@ fn answer_hold<D: DataSource>(
             None => return (error(&format!("type @{ticket} needs a value")), None),
         }
     };
-    if runner.holds(ticket) && !runner.device_holds().iter().any(|h| h.ticket == ticket) {
+    if !runner.is_superseded(ticket)
+        && runner.holds(ticket)
+        && !runner.live_device_holds().any(|h| h.ticket == ticket)
+    {
         let e = format!("@{ticket} is a network request; only a held device request is answered");
         return (error(&e), None);
     }
@@ -813,6 +825,9 @@ pub fn state_with<D: DataSource>(runner: &Runner<D>, request: &str) -> String {
 /// Read committed state, evaluating the sound journal at the observation time.
 /// The request's `passwords` is the text its host's password editors hold.
 pub fn state_at<D: DataSource>(runner: &Runner<D>, request: &str, observed_ms: f64) -> String {
+    if has_mask_payload(request) {
+        return mask_state_request(runner, request);
+    }
     match password::editor_passwords(request) {
         Some(passwords) => state_masking(runner, request, observed_ms, passwords),
         None => error("state: passwords must be an array of strings"),

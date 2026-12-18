@@ -1142,14 +1142,6 @@ component App
 "#,
         ),
         (
-            "template-folded anchor",
-            r#"component App
-  view
-    column
-      column popover="auto" top=`anchor(bottom)`
-"#,
-        ),
-        (
             "inline run under p",
             "component App\n  view\n    column\n      p\n        text \"Card\" popover=\"auto\" top=\"anchor(bottom)\"\n",
         ),
@@ -1337,39 +1329,18 @@ component App
         "component App\n  view\n    column\n      column popover=\"auto\" left=14 right=14 top=\"anchor(bottom)\"\n",
     )
     .unwrap();
-    // Web-only manifest: no style-undrawn warning.
-    std::fs::write(
-        dir.join("app.json"),
+    // All graphical targets (web, Apple, and painted) place literal block anchor() insets: no style-undrawn warning.
+    for manifest in [
         r#"{"app":{"id":"com.example.anchor","name":"T"},"host":{"web":{}}}"#,
-    )
-    .unwrap();
-    let (res, warnings) = contract::compile_path_all_warned(&app, false);
-    assert!(res.is_ok(), "{:?}", res.err());
-    assert!(
-        !warnings.iter().any(|w| w.id == "style-undrawn"),
-        "{warnings:?}"
-    );
-    // Cross-platform manifest: emits LLP 1159.000 `style-undrawn` from schema `hosts`
-    // for ios, tvos, macos, linux, android, windows (not web).
-    std::fs::write(
-        dir.join("app.json"),
-        r#"{"app":{"id":"com.example.anchor","name":"T"},"host":{"web":{},"ios":{},"tvos":{},"linux":{},"android":{},"macos":{},"windows":{}}}"#,
-    )
-    .unwrap();
-    let (res, warnings) = contract::compile_path_all_warned(&app, false);
-    assert!(res.is_ok(), "{:?}", res.err());
-    let host_warns: Vec<_> = warnings
-        .iter()
-        .filter(|w| w.id == "style-undrawn")
-        .collect();
-    assert_eq!(host_warns.len(), 1, "{warnings:?}");
-    let msg = &host_warns[0].message;
-    for host in ["ios", "tvos", "macos", "linux", "windows", "android"] {
-        assert!(msg.contains(host), "missing {host} in {msg}");
+        r#"{"app":{"id":"com.example.anchor","name":"T"},"host":{"ios":{},"tvos":{},"macos":{},"linux":{},"windows":{},"android":{},"web":{}}}"#,
+    ] {
+        std::fs::write(dir.join("app.json"), manifest).unwrap();
+        let (res, warnings) = contract::compile_path_all_warned(&app, false);
+        assert!(res.is_ok(), "{:?}", res.err());
+        assert!(
+            !warnings.iter().any(|w| w.id == "style-undrawn"),
+            "{manifest}: {warnings:?}"
+        );
     }
-    assert!(
-        msg.contains("contract vocab top") && !msg.contains("host.web"),
-        "unexpected message: {msg}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }

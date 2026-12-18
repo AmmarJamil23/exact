@@ -30,3 +30,74 @@ modifier-flag changes to a global monitor, as measured on macOS 27.2.
 
 Under the agent, `tap @ref` simulates a complete press. On macOS,
 `tap @ref down` and `tap @ref up` let a drive inspect a hold between its edges.
+
+## Hold to dictate on macOS
+
+A menu bar app can keep its document window hidden while another app has
+focus. Exact still treats that session as foreground for the microphone
+and speech packages (LLP 1133.025 D11). A background wake cannot start
+dictation. The agent's `prefer visibility-state hidden` simulates leaving
+the foreground and aborts recognition. Hide the window itself to test this flow.
+
+1. Declare `device.global-shortcuts`, `device.microphone` and
+   `device.speech-recognition`. Supply purpose strings for the last two.
+   Check microphone and speech permissions while the window is visible.
+   Check that `speechRecognitionStatus(processLocally=true)` reports local
+   support and includes `track` in `inputs`, and that
+   `speechRecognitionAvailability(langs=[], processLocally=true)` reports
+   `available` for the default language.
+2. Keep the shortcut registered in the running session. On `globalshortcut`,
+   call `getUserMedia(audio=true)` from `@exact/media-capture`. Pass the
+   audio track's ID to `@exact/speech-recognition`. In the action that
+   receives the stream, use the local ID for both the assignment and the
+   request. Reading `trackId` here would send its previous value.
+
+   ```contract
+   case some(s)
+     let audio = match s.tracks.at(0) { case some(t) => t.id, case none => "" }
+     trackId = audio
+     if audio != ""
+       send started = startSpeechRecognition(track=audio, continuous=true, interimResults=true, processLocally=true)
+   ```
+
+   The Mac recognizer accepts a track or a file. Passing `microphone=true`
+   directly returns `NotSupportedError`.
+3. Keep the recognition ID. Show a recording indicator and a Stop command
+   in the menu bar. Read `speechRecognitionState(recognition=recognitionId)`.
+   Replace the preview with each `interim` and collect final `results` once
+   per result index.
+4. On `globalshortcutup` or Stop, call
+   `stopSpeechRecognition(recognition=recognitionId)`. Wait for the final
+   results before calling `stopTrack(track=trackId)`. To cancel, use
+   `abortSpeechRecognition` instead of finishing. Release the track on
+   failure too.
+
+Remember a release that arrives during startup. If only the track arrives,
+stop it without starting recognition. If recognition is already starting,
+finish it as soon as its ID arrives. Keep the next hold from reusing either
+ID while cleanup is pending.
+
+## Outside pointer buttons (`globalPointer`)
+
+Read `globalPointer()` while a recorder is active to observe listen-only pointer
+button presses and releases delivered to other apps on macOS and Windows
+(LLP 1133.025 D3a). Declare the separate `device.global-pointer` grant.
+
+- **Admission:** `globalPointer` has `"origin": {"input": ["window", "shortcut"]}`
+  judged once when a reader joins. A press in the app's shown window or a press
+  of a registered `globalShortcut` opens it (including while the app's window is
+  hidden). Launch, tools, timers, background wakes, ordinary device events, and
+  data code are refused `NotAllowedError` (`person-required`).
+- **Events:** Bind `globalpointerdown` and `globalpointerup` on the root. Each
+  delivers a `GlobalPointerEvent` with `screenX` and `screenY` in LLP 1178 D2
+  screen coordinates (matching `getPointerPosition()`), UI Events `button`
+  (`0` primary, `1` middle, `2` secondary, `3`/`4` auxiliary), `altKey`,
+  `ctrlKey`, `metaKey`, `shiftKey`, and monotonic `timeStamp` in milliseconds.
+- **Evidence:** Both `globalpointerdown` and `globalpointerup` from a live
+  `listening: true` subscription carry `"pointer"` input evidence for 5,000 ms
+  on the session's clock (including while hidden).
+- **Scope and lifetime:** Moves, wheel events, keys, and the app's own pointer
+  input are excluded, and the observer never modifies or swallows events.
+  Leaving the last reader or resetting the runtime stops the monitor/hook and
+  drops unheard edges. Unsupported hosts fail with `NotSupportedError` (web
+  builds refuse listed input rows with `web-listed-input`).

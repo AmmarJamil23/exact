@@ -5,17 +5,9 @@
 //! when they read no token, are cleared, or their node is unmounted.
 //! Textarea decorations also keep paint in the index while their field lives.
 
-use crate::{DataError, DataSource, Event, Runner};
+use crate::{Event, Runner};
 use exact_kernel::{Kernel, PropId, ViewId};
 use exact_plan::Value;
-
-struct NoData;
-
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 /// A design with a token whose slice the `dark-style` axis picks, and one
 /// that does not vary.
@@ -39,24 +31,17 @@ fn plan_with_design(name: &str, contract: &str, forma: &str) -> exact_plan::Plan
     plan
 }
 
-fn boot(plan: exact_plan::Plan) -> Runner<NoData> {
-    Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap()
+fn boot(plan: exact_plan::Plan) -> Runner<()> {
+    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
 }
 
-fn view(r: &Runner<NoData>, test: &str) -> Option<ViewId> {
+fn view(r: &Runner<()>, test: &str) -> Option<ViewId> {
     let k = r.kernel();
     let key = *k.find_by_test_id(test).first()?;
     Some(k.node_by_key(key).unwrap().id)
 }
 
-fn press(r: &mut Runner<NoData>, test: &str) {
+fn press(r: &mut Runner<()>, test: &str) {
     let id = view(r, test).unwrap();
     r.dispatch(id, Event::Press).unwrap();
 }
@@ -75,7 +60,7 @@ component App
           textarea value="abcd" decorations=marks testId="editor"
 "#;
 
-fn decoration_styles(r: &Runner<NoData>, field: ViewId) -> &str {
+fn decoration_styles(r: &Runner<()>, field: ViewId) -> &str {
     r.kernel
         .node(field)
         .unwrap()
@@ -173,19 +158,19 @@ fn decoration_colours_kept_after_a_refusal_are_in_the_document() {
 }
 
 /// The editor's faces, or `None` when its prop is unset.
-fn faces(r: &Runner<NoData>) -> Option<serde_json::Value> {
+fn faces(r: &Runner<()>) -> Option<serde_json::Value> {
     let k = r.kernel();
     let node = k.node_by_key(k.find_by_test_id("editor")[0]).unwrap();
     let text = node.props.str(PropId::AtomFaces)?;
     Some(serde_json::from_str(text).unwrap())
 }
 
-fn paint(r: &Runner<NoData>, key: &str) -> String {
+fn paint(r: &Runner<()>, key: &str) -> String {
     faces(r).unwrap()[0][key].as_str().unwrap().to_string()
 }
 
 /// The views whose faces the index keeps.
-fn indexed(r: &Runner<NoData>) -> Vec<ViewId> {
+fn indexed(r: &Runner<()>) -> Vec<ViewId> {
     r.ids.theme.faces().map(|(view, _)| view).collect()
 }
 
@@ -209,7 +194,7 @@ fn a_pin_above_reads_a_faces_colour_again() {
 
 /// An app whose editor's faces paint `color` and `backgroundColor`, with a
 /// button that switches the app's mode to the token's dim slice.
-fn painted(name: &str, color: &str, background: &str, head: &str) -> Runner<NoData> {
+fn painted(name: &str, color: &str, background: &str, head: &str) -> Runner<()> {
     boot(plan(
         name,
         &format!("{head}atom mention prefix=\"@\"\ncomponent App\n  derive faces = [{FACE}, color=\"{color}\", backgroundColor=\"{background}\")]\n  action dim\n    setMode(\"dark-style\", \"dim\")\n  view\n    column\n      button press=dim testId=\"dim\"\n        text \"dim\"\n      textarea value=\"@a \" markup=\"markdown\" atoms=\"mention\" atomFaces=faces testId=\"editor\"\n"),
@@ -217,7 +202,7 @@ fn painted(name: &str, color: &str, background: &str, head: &str) -> Runner<NoDa
 }
 
 /// The journal's face lines.
-fn said(r: &Runner<NoData>) -> Vec<String> {
+fn said(r: &Runner<()>) -> Vec<String> {
     let lines = r
         .journal()
         .filter(|l| l.contains("invalid atomFaces colour"));
@@ -225,10 +210,9 @@ fn said(r: &Runner<NoData>) -> Vec<String> {
 }
 
 /// A token edited to a value that is no colour leaves the faces that read
-/// it as they were, as a row its parse refuses keeps its value, and the
-/// journal names the face's colour, on that edit and on each read again
-/// while it is none (a mode switch); a colour again sets them, in the
-/// tuple the node is in now.
+/// it as they were, and the journal names the face's colour, on that edit
+/// and on each read again while it is none (a mode switch); a colour again
+/// sets them, in the tuple the node is in now.
 #[test]
 fn a_token_that_is_no_colour_leaves_the_faces_as_they_were() {
     let mut r = painted("no-colour", "ink", "brand", "");
@@ -295,7 +279,7 @@ fn a_refused_colour_beside_a_token_blocks_no_edit() {
 }
 
 /// `test`'s faces' `key` colour.
-fn paint_of(r: &Runner<NoData>, test: &str, key: &str) -> String {
+fn paint_of(r: &Runner<()>, test: &str, key: &str) -> String {
     let k = r.kernel();
     let node = k.node_by_key(k.find_by_test_id(test)[0]).unwrap();
     let faces: serde_json::Value =
@@ -469,10 +453,10 @@ fn shared(name: &str) -> crate::Program {
     ))
 }
 
-fn boot_shared(program: &crate::Program) -> Runner<NoData> {
+fn boot_shared(program: &crate::Program) -> Runner<()> {
     Runner::boot_at(
         program,
-        NoData,
+        (),
         Kernel::with_monospace(),
         Default::default(),
         "/",
@@ -520,7 +504,7 @@ component Candidate
     assert!(r.transactional_render());
     let id = view(&r, "painted").unwrap();
     let before = r.tuple_at(id);
-    let tuples = |r: &Runner<NoData>| {
+    let tuples = |r: &Runner<()>| {
         (
             r.ids.theme.row(id, StyleId::TextColor).unwrap().tuple,
             r.ids.theme.look(id).unwrap().tuple,
@@ -595,7 +579,7 @@ fn display_mode_and_fullscreen_changes_leave_themed_surface_without_spurious_com
             Some((1280.0, 720.0)),
             None,
             None,
-            Some((crate::viewport::DisplayMode::Fullscreen, 1.0)),
+            Some((crate::viewport::DisplayMode::Fullscreen, Some(1.0))),
             Some(true),
         )
         .unwrap()
@@ -682,7 +666,7 @@ theme
 
     let mut r = boot(plan_with_design("contrast-more", contract, forma));
     let label = view(&r, "label").unwrap();
-    let color_of = |r: &Runner<NoData>| r.kernel().node(label).unwrap().style.text_color;
+    let color_of = |r: &Runner<()>| r.kernel().node(label).unwrap().style.text_color;
 
     // Default: dark-style=black, contrast=no-preference; `modes()` hides host trait `contrast`.
     assert_eq!(r.modes(), vec![("dark-style".into(), "black".into())]);

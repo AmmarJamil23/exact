@@ -9,7 +9,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Weak;
 use winit::event::{MouseScrollDelta, TouchPhase};
 
-pub(super) fn editor_input<D: DataSource + 'static>(
+pub(super) fn editor_input<D: DataSource + Default + 'static>(
     owner: Rc<OnceCell<Weak<RefCell<App<D>>>>>,
     handled: Rc<Cell<bool>>,
 ) -> crate::ime::EditorHook {
@@ -21,7 +21,7 @@ pub(super) fn editor_input<D: DataSource + 'static>(
     )
 }
 
-pub(super) fn editor_input_with<D: DataSource + 'static>(
+pub(super) fn editor_input_with<D: DataSource + Default + 'static>(
     owner: Rc<OnceCell<Weak<RefCell<App<D>>>>>,
     handled: Rc<Cell<bool>>,
     enabled: impl Fn() -> bool + 'static,
@@ -32,11 +32,22 @@ pub(super) fn editor_input_with<D: DataSource + 'static>(
             if let Some(app) = owner.get().and_then(Weak::upgrade) {
                 if let Ok(mut app) = app.try_borrow_mut() {
                     app.flush_wheel_from_callback();
+                    // A field keeps each composition's end until the
+                    // presenter reads it: one that holds many between two
+                    // services is read before this message can end another.
+                    if exact_ink::device::d3d11::fields::backlogged() {
+                        let now = app.now();
+                        app.field_edits(now);
+                    }
                 }
             }
         }
         let consumed = editor(message);
-        handled.set(handled.get() || consumed);
+        // A report the editor made, such as the end of a composition that a
+        // click outside it ended, is read before the window delivers the
+        // event that follows it.
+        let unread = exact_ink::device::d3d11::fields::unread();
+        handled.set(handled.get() || consumed || unread);
         if consumed {
             if let Some(app) = owner.get().and_then(Weak::upgrade) {
                 if let Ok(app) = app.try_borrow() {
@@ -94,6 +105,7 @@ impl<D: DataSource + Default + 'static> App<D> {
                 return self.tray_access::<DEVELOPMENT>(events, request)
             }
             crate::accessibility::Event::DisplayChanged(display_change) => {
+                self.bounds.cancel();
                 let source = if display_change {
                     fullscreen::UpdateSource::DisplayChange
                 } else {
@@ -118,7 +130,14 @@ impl<D: DataSource + Default + 'static> App<D> {
                 self.hide_by_app();
             }
             Event::Fullscreen(enter) => {
+                self.bounds.cancel();
                 self.sync_fullscreen(Some(enter), fullscreen::UpdateSource::Command)
+            }
+            Event::SetBounds(rect, animate) => {
+                self.apply_set_bounds(rect, animate);
+            }
+            Event::SetAspectRatio(ratio) => {
+                self.bounds.set_aspect_ratio(ratio);
             }
             Event::Agent(ref line, ref reply) if DEVELOPMENT => {
                 // The stdio thread closes the loop after it flushes the final reply.
@@ -236,6 +255,42 @@ impl<D: DataSource + Default + 'static> App<D> {
             presenter.repaint();
             window.request_redraw();
         }
+        self.bounds.set_fullscreen(
+            self.fullscreen.confirmed() || self.fullscreen.has_pending_transition(),
+        );
+    }
+
+    pub(super) fn apply_set_bounds(&mut self, rect: [f64; 4], animate: bool) {
+        let Some(window) = self.window.clone() else {
+            if let Some(p) = &mut self.presenter {
+                p.host_mut()
+                    .log("setBounds refused: the window is unavailable");
+            }
+            return;
+        };
+        let fullscreen = self.fullscreen.confirmed() || self.fullscreen.has_pending_transition();
+        let custom_titlebar = self.titlebar.as_ref().is_some_and(|bar| bar.enabled());
+        match self.bounds.apply(
+            &window,
+            rect,
+            animate,
+            self.min_size,
+            custom_titlebar,
+            self.hidden,
+            fullscreen,
+            self.config.agent,
+        ) {
+            Ok(true) => {
+                self.resized();
+                window.request_redraw();
+            }
+            Ok(false) => {}
+            Err(reason) => {
+                if let Some(p) = &mut self.presenter {
+                    p.host_mut().log(format!("setBounds refused: {reason}"));
+                }
+            }
+        }
     }
 
     pub(super) fn fit_viewport(
@@ -282,7 +337,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         let at_ms = self.now();
         self.sync_wheel_input();
         // The windowless editor consumes input before winit can deliver it.
-        if self.field_input.get() {
+        if self.fields_unread() {
             self.flush_wheel_and_sync();
             self.field_edits(at_ms);
         }
@@ -290,11 +345,20 @@ impl<D: DataSource + Default + 'static> App<D> {
             self.flush_wheel_and_sync();
             self.drain_cancels();
         }
-        let Some(p) = &self.presenter else { return };
+        if self.presenter.is_none() {
+            return;
+        }
         let delta = match delta {
-            MouseScrollDelta::LineDelta(x, y) => Delta::lines(x, y, crate::wheel::preferences()),
-            MouseScrollDelta::PixelDelta(at) => Delta::Pixels(at.x, at.y),
+            MouseScrollDelta::LineDelta(x, y) => {
+                self.wheel
+                    .classify_lines(x, y, crate::wheel::preferences(), at_ms)
+            }
+            MouseScrollDelta::PixelDelta(at) => {
+                self.wheel.record_touchpad_at(at_ms);
+                Delta::Pixels(at.x, at.y)
+            }
         };
+        let Some(p) = &self.presenter else { return };
         let report = Report {
             at_ms,
             position: self.pointer,
@@ -427,7 +491,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         if self.ended {
             return false;
         }
-        if self.field_input.get() || self.touches.has_cancel() || self.appearance.pending() {
+        if self.fields_unread() || self.touches.has_cancel() || self.appearance.pending() {
             return true;
         }
         let now = Instant::now();
@@ -452,6 +516,7 @@ impl<D: DataSource + Default + 'static> App<D> {
                 .chain(pads_active.then(|| self.pads.next_poll(now)))
                 .chain(p.collect_painter_retirement(now))
                 .chain(self.presents.next_poll())
+                .chain(self.bounds.next_step())
                 .min();
         if self.service_wake_due() {
             return true;
@@ -597,14 +662,14 @@ impl<D: DataSource + Default + 'static> App<D> {
         }
         self.unshown_first_pixel();
         self.maybe_start_agent::<DEVELOPMENT>(events);
-        self.wait(events, before_sleep, |p| {
+        self.wait::<DEVELOPMENT>(events, before_sleep, |p| {
             (p.painter_retry_deadline(), p.painter_present_deadline())
         });
         self.queue_file_dialogs();
         self.tray_sync();
     }
 
-    pub(super) fn wait(
+    pub(super) fn wait<const DEVELOPMENT: bool>(
         &mut self,
         events: &ActiveEventLoop,
         before_sleep: bool,
@@ -619,8 +684,9 @@ impl<D: DataSource + Default + 'static> App<D> {
         let _span = crate::probe::Span::new("carrier service", causes);
         crate::probe::sample();
         let now = self.now();
+        // What the editors reported came before the timers due now.
+        self.field_edits(now);
         self.deliver_due_timers(now);
-        self.field_edits(self.now());
         if let Some(p) = self.presenter.as_mut() {
             p.timer_visibility(self.minimized || self.occluded || self.hidden);
             if !self.config.agent {
@@ -640,6 +706,13 @@ impl<D: DataSource + Default + 'static> App<D> {
                 eprintln!("exact-windows: {e}");
             }
             p.run_commands(D::default);
+            if DEVELOPMENT {
+                if let Some(plan) = &mut self.local_plan {
+                    plan.poll(p, D::default);
+                } else if self.config.dev_url.is_some() {
+                    p.poll_development(D::default);
+                }
+            }
             if let Some(window) = &self.window {
                 self.tooltip.update(
                     p,
@@ -673,6 +746,12 @@ impl<D: DataSource + Default + 'static> App<D> {
         if let Err(error) = self.blink(Instant::now()) {
             self.fail(events, error);
             return;
+        }
+        if let Some(window) = self.window.clone() {
+            if self.bounds.tick(&window, Instant::now()) {
+                self.resized();
+                window.request_redraw();
+            }
         }
         let visible = !self.unseen();
         let Some(p) = &mut self.presenter else { return };
@@ -739,6 +818,8 @@ impl<D: DataSource + Default + 'static> App<D> {
             .flatten();
         let instant = |ms: f64| self.started + Duration::from_secs_f64((ms / 1000.).max(0.));
         let live_due = (!self.config.agent).then(|| p.wake_due_ms()).flatten();
+        // An idle window can sleep indefinitely between edits.
+        let following = DEVELOPMENT && (self.local_plan.is_some() || self.config.dev_url.is_some());
         self.service_wake = live_due
             .map(instant)
             .into_iter()
@@ -746,6 +827,8 @@ impl<D: DataSource + Default + 'static> App<D> {
             .chain(retirement)
             .chain(pad_poll)
             .chain(caret)
+            .chain(following.then(|| now + Duration::from_millis(100)))
+            .chain(self.bounds.next_step())
             .min();
         if redraw.is_some_and(|due| now >= due) {
             if let Some(window) = &self.window {
@@ -763,7 +846,14 @@ impl<D: DataSource> App<D> {
         }
     }
 
-    fn field_edits(&mut self, now: f64) {
+    /// Whether an editor took input or made a report the presenter has not
+    /// read, such as the end of a composition that retiring it or making its
+    /// field read-only made outside its message hook.
+    pub(super) fn fields_unread(&self) -> bool {
+        self.field_input.get() || exact_ink::device::d3d11::fields::unread()
+    }
+
+    pub(super) fn field_edits(&mut self, now: f64) {
         self.field_input.set(false);
         if let Some(p) = &mut self.presenter {
             p.windows_field_edits(now);

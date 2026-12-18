@@ -2,10 +2,14 @@
 //! @ref LLP 1115.004 D7.1.6.
 use super::*;
 use exact_ink::device::d3d11::fields;
-use exact_runner::{FieldSelection, InputDetails, SelectionDirection};
+use exact_runner::{FieldSelection, SelectionDirection};
 
 impl<D: DataSource> Presenter<D> {
-    /// Apply editor changes after the native message has returned.
+    /// Apply editor changes after the native message has returned. Every
+    /// report of a live field reaches [`Self::native_field_report`], so its
+    /// compositions start and end even where the field takes no edit; the
+    /// repaint tells such an edit back. A field whose editor was retired,
+    /// or which is gone, composes no more ([`Self::hosted_editor_gone`]).
     pub fn windows_field_edits(&mut self, now: f64) {
         if !fields::enabled() {
             return;
@@ -16,54 +20,36 @@ impl<D: DataSource> Presenter<D> {
         }
         self.person(now, |p| {
             for edit in edits {
-                let Some(node) = p.host.kernel().node(edit.id) else {
+                let id = edit.id;
+                let live = p.host.kernel().node(id).filter(|node| {
+                    node.key.generation == edit.generation && node.node_type == NodeType::TextInput
+                });
+                // A disabled field, or one a route covers, takes neither the
+                // focus nor an edit; a read-only one takes no edit. The focus
+                // follows a click on the editor, not an editor that still holds
+                // it after the app moved it.
+                let shut = live.map(|node| {
+                    node.props.bool(PropId::Disabled) == Some(true) || p.host.route_visibility(id).1
+                });
+                let Some(shut) = shut.filter(|_| !edit.retired) else {
+                    if let Some(error) = p.hosted_editor_gone(id, shut.is_some(), now) {
+                        p.host.log(error);
+                    }
                     continue;
                 };
-                if node.key.generation != edit.generation
-                    || node.node_type != NodeType::TextInput
-                    || node.props.bool(PropId::Disabled) == Some(true)
-                    || p.host.route_visibility(edit.id).1
-                {
-                    continue;
-                }
-                let readonly = node.props.bool(PropId::Editable) == Some(false);
-                if edit.focused && p.focusable(edit.id) {
-                    let _ = p.set_focus(Some(edit.id), now);
+                if edit.focus_gained && !shut && p.focusable(id) {
+                    let _ = p.set_focus(Some(id), now);
                 }
                 let selection = FieldSelection {
                     start: edit.selection[0],
                     end: edit.selection[1],
                     direction: SelectionDirection::None,
                 };
-                if p.field_text(edit.id) != edit.value {
-                    if readonly {
-                        p.repaint();
-                        continue;
-                    }
-                    let details = InputDetails {
-                        input_type: if edit.composing {
-                            "insertCompositionText"
-                        } else {
-                            "insertText"
-                        }
-                        .into(),
-                        data: None,
-                        cancelable: false,
-                        is_composing: edit.composing,
-                    };
-                    let bound = p.bound_text(edit.id);
-                    if let Some(error) = p.apply_field_edit(
-                        edit.id,
-                        edit.value,
-                        field::EditSelection::Native(selection),
-                        bound,
-                        now,
-                        details,
-                    ) {
-                        p.host.log(error);
-                    }
-                } else {
-                    p.mark_field(edit.id, &edit.value, selection, false);
+                let state = (edit.began, edit.composing);
+                if let Some(error) =
+                    p.native_field_report(id, &edit.value, selection, state, shut, now)
+                {
+                    p.host.log(error);
                 }
                 p.repaint();
             }

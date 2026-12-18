@@ -30,7 +30,7 @@ pub(super) fn tls_config() -> &'static (ureq::tls::TlsConfig, Roots) {
         tls_config_from(cfg!(target_os = "android"), || {
             #[cfg(test)]
             NATIVE_CERT_LOADS.fetch_add(1, Ordering::SeqCst);
-            rustls_native_certs::load_native_certs().unwrap_or_default()
+            rustls_native_certs::load_native_certs().certs
         })
     })
 }

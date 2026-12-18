@@ -59,5 +59,5 @@ package enum ModuleSeamLink {
 
 extension ExactSession {
     /// The session's notifications, or none.
-    var notificationHost: any NotificationHosting { ModuleSeamLink.notifications ?? NoNotifications() }
+    var notificationHost: any NotificationHosting { isGuest ? NoNotifications() : (ModuleSeamLink.notifications ?? NoNotifications()) }
 }

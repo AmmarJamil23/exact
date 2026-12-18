@@ -2,15 +2,14 @@
 //! and `@exact/window-management`'s, which is its `linux/lib.rs`)
 //! on this loop, over a fake of the host's services: a chord registered,
 //! refused and released by its reader, a check that keeps nothing, the
-//! login item set and read with the launch, attention asked, a press the
-//! host heard raised on the next turn, and the displays' status read from
-//! the display service. Compiled here, on every host, because no app in the
-//! tree composes them all for Windows.
-use crate::desktop::{FullScreen, Login, Refusal, Services};
+//! login item set and read with the launch, attention asked, the app's
+//! shortcuts set, a press the host heard raised on the next turn, and
+//! the displays' status read from the display service. These tests run
+//! on every host because no Windows app uses all the packages.
+use crate::desktop::{FullScreen, HotkeyEvent, Login, Refusal, Services};
 use crate::package::{json, Entry, Json};
 use crate::presenter::PainterChoice;
 use crate::Presenter;
-use exact_runner::DataSource;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -20,6 +19,8 @@ mod dock;
 mod global_shortcuts;
 #[path = "../../../packages/login-item/windows/lib.rs"]
 mod login_item;
+#[path = "../../../packages/quick-actions/windows/lib.rs"]
+mod quick_actions;
 #[path = "../../../packages/window-management/linux/lib.rs"]
 mod window_management;
 
@@ -42,11 +43,15 @@ impl Services for Fake {
         id: &str,
         keys: &str,
         repeat: bool,
-        extension: &'static str,
-        event: &'static str,
+        raises: HotkeyEvent,
     ) -> Result<(), Refusal> {
+        let HotkeyEvent {
+            extension,
+            event,
+            registration,
+        } = raises;
         self.said.borrow_mut().push(format!(
-            "register {session} {id} {keys} repeat={repeat} {extension}.{event}"
+            "register {session} {id} {keys} repeat={repeat} {extension}.{event} {registration:?}"
         ));
         if keys == "Control+Alt+Delete" || (keys == "PrintScreen" && !self.print_screen.get()) {
             Err("reserved")
@@ -92,25 +97,20 @@ impl Services for Fake {
     fn login_launch(&self) -> Option<bool> {
         Some(true)
     }
+    fn set_shortcuts(&self, items: &[Json]) -> Result<(), String> {
+        let urls: Vec<&str> = items.iter().filter_map(|i| i["url"].as_str()).collect();
+        self.said
+            .borrow_mut()
+            .push(format!("shortcuts [{}]", urls.join(", ")));
+        Ok(())
+    }
     fn watch_reserved(&self, session: &str, changed: Box<dyn Fn() + Send>) {
         self.said.borrow_mut().push(format!("watch {session}"));
         self.watchers.borrow_mut().push((session.into(), changed));
     }
 }
 
-#[derive(Default)]
-struct Nothing;
-impl DataSource for Nothing {
-    fn query(
-        &mut self,
-        name: &str,
-        _: &[exact_runner::Value],
-    ) -> Result<exact_runner::Value, exact_runner::DataError> {
-        Err(exact_runner::DataError::UnknownSource(name.into()))
-    }
-}
-
-fn call(p: &mut Presenter<Nothing>, body: Json) -> Json {
+fn call(p: &mut Presenter<()>, body: Json) -> Json {
     let (tx, rx) = std::sync::mpsc::channel();
     let reply = exact_runner::Reply::new(move |outcome| {
         if let exact_runner::Outcome::Response(r) = outcome {
@@ -124,7 +124,7 @@ fn call(p: &mut Presenter<Nothing>, body: Json) -> Json {
         .handler()
         .expect("a handler");
     handler(body.to_string().into_bytes(), reply);
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     rx.try_recv().unwrap_or_default()
 }
 
@@ -139,7 +139,7 @@ fn the_windows_implementations_use_the_hosts_services() {
     let plan = crate::test_plan("component App\n  view\n    text \"Hi\"\n");
     let (mut p, _) = Presenter::boot_with(
         &plan,
-        Nothing,
+        (),
         (400., 800.),
         1.,
         std::path::PathBuf::new(),
@@ -187,6 +187,10 @@ fn the_windows_implementations_use_the_hosts_services() {
             json!({"extension": "global-shortcuts", "source": "globalShortcut", "args": args});
         assert_eq!(call(&mut p, read)["registered"], true);
     }
+    // A numbered read's chord raises its press for that registration.
+    let numbered = json!({"extension": "global-shortcuts", "source": "globalShortcut",
+        "registration": 7, "args": {"id": "num", "keys": "Control+Alt+N"}});
+    assert_eq!(call(&mut p, numbered)["registered"], true);
 
     let status = call(
         &mut p,
@@ -241,12 +245,13 @@ fn the_windows_implementations_use_the_hosts_services() {
     assert_eq!(
         *fake.said.borrow(),
         [
-            "register 1 snap Meta+Shift+2 repeat=false global-shortcuts.globalshortcut",
-            "register 1 snap Control+Alt+Delete repeat=false global-shortcuts.globalshortcut",
+            "register 1 snap Meta+Shift+2 repeat=false global-shortcuts.globalshortcut None",
+            "register 1 snap Control+Alt+Delete repeat=false global-shortcuts.globalshortcut None",
             "check Meta+K",
             "unregister 1 snap Meta+Shift+2",
-            "register 1 volume Control+K repeat=true global-shortcuts.globalshortcut",
-            "register 1 volume Control+K repeat=false global-shortcuts.globalshortcut",
+            "register 1 volume Control+K repeat=true global-shortcuts.globalshortcut None",
+            "register 1 volume Control+K repeat=false global-shortcuts.globalshortcut None",
+            "register 1 num Control+Alt+N repeat=false global-shortcuts.globalshortcut Some(7)",
             "settings",
             "attention true None",
             "attention false Some(1)",
@@ -255,20 +260,78 @@ fn the_windows_implementations_use_the_hosts_services() {
         ]
     );
 
-    // A press the host heard is raised on the next turn, as a person's act.
+    // A press the host heard is raised on the next turn, as a person's act,
+    // and one a registration's callback heard names that registration.
     crate::desktop::activate(
         "global-shortcuts",
         "globalshortcut",
         json!(["snap", {"id": "snap", "keys": "Meta+Shift+2"}]).to_string(),
     );
-    p.run_commands(Nothing::default);
-    let journal = p.host().runner().journal().collect::<Vec<_>>().join("\n");
-    assert!(
-        journal.contains("global-shortcuts.globalshortcut: no handler hears it"),
-        "{journal}"
+    crate::desktop::activate_for(
+        7,
+        "global-shortcuts",
+        "globalshortcut",
+        json!(["num", {"id": "num", "keys": "Control+Alt+N"}]).to_string(),
     );
+    p.run_commands(|| ());
+    let journal = p.host().runner().journal().collect::<Vec<_>>().join("\n");
+    let heard = "global-shortcuts.globalshortcut: no handler hears it";
+    assert_eq!(journal.matches(heard).count(), 2, "{journal}");
     assert!(
         journal.contains("requestAttention: the window is in front"),
+        "{journal}"
+    );
+}
+
+/// The host replaces the entire list on each call. One invalid shortcut
+/// must keep the whole replacement from reaching it (LLP 1133.023 D3).
+#[test]
+fn the_windows_quick_actions_set_the_hosts_shortcuts() {
+    let fake = Rc::new(Fake::default());
+    crate::desktop::install(fake.clone());
+    let plan = crate::test_plan("component App\n  view\n    text \"Hi\"\n");
+    let (mut p, _) = Presenter::boot_with(
+        &plan,
+        (),
+        (400., 800.),
+        1.,
+        std::path::PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    p.serve_packages(vec![Entry::of::<quick_actions::QuickActions>(
+        "quick-actions",
+    )]);
+    let set = |shortcuts: Json| json!({"extension": "quick-actions", "send": "setAppShortcuts", "args": {"shortcuts": shortcuts}});
+    let item = |name: &str, url: &str| json!({"name": name, "url": url, "short_name": null});
+    let two = json!([item("Continue A", "/book/a"), item("Add", "/add?from=jump")]);
+    assert_eq!(call(&mut p, set(two)), json!({}));
+    assert_eq!(call(&mut p, set(Json::Null))["error"], "TypeError");
+    for refused in [
+        item("", "/add"),
+        item("Away", "https://example.com/add"),
+        item("Far", "//example.com/add"),
+        json!({"name": "No location"}),
+    ] {
+        let answer = call(&mut p, set(json!([item("Fine", "/fine"), refused.clone()])));
+        assert_eq!(answer["error"], "TypeError", "{refused}: {answer}");
+    }
+    let cleared = json!({"extension": "quick-actions", "send": "clearAppShortcuts", "args": {}});
+    assert_eq!(call(&mut p, cleared), json!({}));
+    assert_eq!(call(&mut p, set(json!([]))), json!({}));
+    let pin = json!({"extension": "quick-actions", "send": "requestPinShortcut", "args": {"shortcut": item("A", "/a")}});
+    assert_eq!(call(&mut p, pin)["error"], "NotSupportedError");
+    assert_eq!(
+        *fake.said.borrow(),
+        [
+            "shortcuts [/book/a, /add?from=jump]",
+            "shortcuts []",
+            "shortcuts []"
+        ]
+    );
+    let journal = p.host().runner().journal().collect::<Vec<_>>().join("\n");
+    assert!(
+        journal.contains("setAppShortcuts: 2 shortcuts"),
         "{journal}"
     );
 }
@@ -283,7 +346,7 @@ fn a_print_screen_reader_is_asked_again_as_the_system_takes_it() {
     let plan = crate::test_plan("component App\n  view\n    text \"Hi\"\n");
     let (mut p, _) = Presenter::boot_with(
         &plan,
-        Nothing,
+        (),
         (400., 800.),
         1.,
         std::path::PathBuf::new(),
@@ -313,10 +376,10 @@ fn a_print_screen_reader_is_asked_again_as_the_system_takes_it() {
         *fake.said.borrow(),
         [
             "watch 1",
-            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut",
-            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut",
-            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut",
-            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut",
+            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut None",
+            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut None",
+            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut None",
+            "register 1 snap PrintScreen repeat=false global-shortcuts.globalshortcut None",
             "unregister 1 snap PrintScreen",
         ]
     );
@@ -374,4 +437,96 @@ fn numbered_activations_are_bounded_and_purged_by_number() {
         queued.back().unwrap().registration,
         Some(ACTIVATIONS_MAX as u64 + 1)
     );
+}
+
+#[test]
+fn get_window_bounds_reads_display_service_and_reports_invalid_state_or_not_supported() {
+    use crate::desktop::{
+        clear_displays, install_displays, install_headless_displays, Displays, Pointer, Screens,
+        WindowBounds, WindowBoundsError,
+    };
+
+    struct StubDisplays(Result<WindowBounds, WindowBoundsError>);
+    impl Displays for StubDisplays {
+        fn screens(&self) -> Screens {
+            Screens {
+                screens: Vec::new(),
+                current: 0,
+            }
+        }
+        fn pointer(&self) -> Option<Pointer> {
+            None
+        }
+        fn window_bounds(&self) -> Result<WindowBounds, WindowBoundsError> {
+            self.0
+        }
+        fn watch_displays(&self, _: &str, _: Box<dyn Fn() + Send>) {}
+        fn unwatch_displays(&self, _: &str) {}
+    }
+
+    let plan = crate::test_plan("component App\n  view\n    text \"Bounds\"\n");
+    let (mut p, _) = Presenter::boot_with(
+        &plan,
+        (),
+        (400., 300.),
+        1.,
+        std::path::PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    p.serve_packages(vec![Entry::of::<window_management::WindowManagement>(
+        "window-management",
+    )]);
+    let req = json!({"extension": "window-management", "send": "getWindowBounds", "args": {}});
+
+    // Without any display service installed, returns NotSupportedError.
+    clear_displays();
+    let none = call(&mut p, req.clone());
+    assert_eq!(none["error"], "NotSupportedError", "{none}");
+
+    // Active window returns outer frame in CSS pixels.
+    install_displays(Rc::new(StubDisplays(Ok(WindowBounds {
+        screen_x: 12.5,
+        screen_y: 24.0,
+        outer_width: 480.0,
+        outer_height: 302.0,
+    }))));
+    let ok = call(&mut p, req.clone());
+    assert_eq!(
+        ok,
+        json!({
+            "screenX": 12.5,
+            "screenY": 24.0,
+            "outerWidth": 480.0,
+            "outerHeight": 302.0,
+        })
+    );
+
+    // No active window (for example hidden keepRunning session) returns InvalidStateError.
+    install_displays(Rc::new(StubDisplays(Err(WindowBoundsError::InvalidState(
+        "getWindowBounds needs a session window",
+    )))));
+    let hidden = call(&mut p, req.clone());
+    assert_eq!(hidden["error"], "InvalidStateError", "{hidden}");
+
+    // Wayland positioning restriction returns NotSupportedError with reason.
+    install_displays(Rc::new(StubDisplays(Err(WindowBoundsError::NotSupported(
+        "Wayland does not expose global window position",
+    )))));
+    let wayland = call(&mut p, req.clone());
+    assert_eq!(wayland["error"], "NotSupportedError", "{wayland}");
+
+    // Headless display service reflects the presenter's viewport and updates after setBounds.
+    install_headless_displays();
+    let headless = call(&mut p, req);
+    assert_eq!(
+        headless,
+        json!({
+            "screenX": 0.0,
+            "screenY": 0.0,
+            "outerWidth": 400.0,
+            "outerHeight": 300.0,
+        })
+    );
+    clear_displays();
 }

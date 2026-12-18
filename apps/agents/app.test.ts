@@ -52,6 +52,20 @@ test('a failed read is not a first launch, and no command saves over the stored 
   expect(writes).toBe(0);
 });
 
+test('malformed JSON in conversations is not overwritten by a command', async () => {
+  const { answer, FEATURED } = await import('./app.ts?case=malformed-json');
+  const damaged = '{"version":1,"conversations":[';
+  let file = damaged;
+  const storage = { fs: {
+    readFile: async () => new TextEncoder().encode(file).buffer,
+    atomicWriteFile: async (_path: string, bytes: Uint8Array) => { file = new TextDecoder().decode(bytes); },
+  } };
+  await expect(answer('snapshot', ['', '', 0, 100, 0], {}, storage)).rejects.toBeInstanceOf(SyntaxError);
+  const [edit] = await Promise.allSettled([answer('command', ['new', '', FEATURED[0]!.id, 0], {}, storage)]);
+  expect(file).toBe(damaged);
+  expect(edit).toEqual({ status: 'rejected', reason: expect.any(SyntaxError) });
+});
+
 // The module keeps a session alive until the app destroys it, so the app must destroy every one it lets go.
 test('changing the model, retrying and deleting release the on-device sessions', async () => {
   const source = await import('./app.ts?case=sessions');

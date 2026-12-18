@@ -6,9 +6,11 @@
 //! - **`"shortcuts": "set" | "clear"`** on a send replaces the app's list
 //!   (`setAppShortcuts`, D3): each item's `name` is not empty, its `url` an
 //!   absolute app path the navigation root's routes match, and its icons
-//!   local, else the call is refused `TypeError` and the list is kept. The
-//!   agent's state shows the list after the manifest's (`manifest`, which
-//!   the bake writes into the declaration from `app.json`).
+//!   local, else the call is refused `TypeError` and the list is kept. On
+//!   a target the send is `unsupported` on, the call does nothing and never
+//!   reaches here (LLP 1133.004 D5). The agent's state shows the list after
+//!   the manifest's (`manifest`, which the bake writes into the declaration
+//!   from `app.json`).
 //! - **`"shortcuts": "pin"`** answers `{"state": "requested"}` and lists the
 //!   shortcut under `pinRequests`, or `unsupported` while the agent's word
 //!   `quick-actions.pinSupported` is false (D11).
@@ -73,9 +75,6 @@ impl<D: DataSource> Runner<D> {
                 "set" => args["shortcuts"].as_array().cloned().unwrap_or_default(),
                 _ => Vec::new(),
             };
-            if let Some(why) = items.iter().find_map(|i| self.shortcut_refused(i)) {
-                return Some(self.reach_refused(row, "TypeError", &why));
-            }
             self.log(format!("{}: {} shortcuts", self.key(row), items.len()));
             self.extensions.declared.reach.shortcuts = items;
             return Some(Json::Null);
@@ -202,6 +201,16 @@ impl<D: DataSource> Runner<D> {
     fn reach_refused(&mut self, row: &ModulesRow, code: &str, why: &str) -> Json {
         self.log(format!("{}: refused: {code} ({why})", self.key(row)));
         json!({ "error": code, "message": why })
+    }
+
+    /// Only the runner has the route table. Check the whole list before
+    /// either a native package or the substitute can replace the old one.
+    pub(super) fn refuse_shortcuts(&mut self, row: &ModulesRow, shortcuts: &Json) -> Option<Json> {
+        let Some(items) = shortcuts.as_array() else {
+            return Some(self.reach_refused(row, "TypeError", "shortcuts must be a list"));
+        };
+        let why = items.iter().find_map(|item| self.shortcut_refused(item))?;
+        Some(self.reach_refused(row, "TypeError", &why))
     }
 
     /// Why a shortcut is refused (D3), if it is.

@@ -55,6 +55,37 @@ impl<D: DataSource> Host<D> {
         Some(committed)
     }
 
+    pub(crate) fn advance_retained_link_clock(
+        &mut self,
+        key: NodeKey,
+        href: &str,
+        now_ms: f64,
+    ) -> Option<bool> {
+        if !now_ms.is_finite()
+            || now_ms < self.now_ms
+            || !self.retained_action_eligible(key)
+            || !self.kernel().node_by_key(key).is_some_and(|node| {
+                node.props.link() == Some(href)
+                    && !self
+                        .runner
+                        .handlers_of(node.id)
+                        .contains(&exact_plan::EventKind::Press)
+            })
+        {
+            return None;
+        }
+        self.now_ms = now_ms;
+        let advanced = self.runner.advance_timed(now_ms);
+        let committed = !advanced.receipts.is_empty();
+        if let Some(error) = self.commit(
+            &advanced.receipts,
+            advanced.error.map(|error| format!("{error:?}")),
+        ) {
+            self.log(error);
+        }
+        Some(committed)
+    }
+
     /// The presenter revalidates its complete retained target after advancing.
     /// Recheck the binding and hold here; only a dispatched action can return Err.
     pub(crate) fn dispatch_retained(

@@ -57,7 +57,7 @@ final class SwipeOneOpenIOSTests: XCTestCase {
     /// native row (40: content 42, Delete 43), then a painted one (50:
     /// content 52, Delete 53), a button (60), then blank page; below the
     /// page, the screen.
-    private func screen(_ scene: UIWindowScene) throws -> Screen {
+    private func screen(_ scene: UIWindowScene, _ touch: TouchRunner, paging: Bool = false) throws -> Screen {
         ExactGroupedLists.install()
         let p = Presenter()
         let lists = try XCTUnwrap(p.groupedLists as? GroupedListHost)
@@ -82,12 +82,14 @@ final class SwipeOneOpenIOSTests: XCTestCase {
         }
         let swipe = ["swipeContent": "body", "swipeTrailing": "delete"]
         let scrolls: [String: Any] = ["overflow_x": "scroll", "overflow_y": "hidden"]
+        var nativeStyle = scrolls
+        if paging { nativeStyle["touch_action"] = "pan-left pan-y" }
         var ops: [[String: Any]] = [
             create(100, "view", [:], ["overflow_y": "scroll"]),
-            frame(100, 0, 220, w, 360), ["op": "content", "id": 100, "w": w, "h": 1200.0],
+            frame(100, paging ? w : 0, 220, w, 360), ["op": "content", "id": 100, "w": w, "h": 1200.0],
             create(1, "list", ["listStyle": "inset-grouped"], ["overflow_y": "scroll"]),
             create(2, "view", ["semanticTag": "section"]), create(4, "view"),
-            create(21, "view", swipe, scrolls.merging(["padding_right": 16.0]) { a, _ in a }),
+            create(21, "view", swipe, nativeStyle.merging(["padding_right": 16.0]) { a, _ in a }),
             create(22, "view", ["id": "body"]),
             create(23, "button", ["id": "delete", "accessibilityLabel": "Delete Grouped", "destructive": "true"]),
             create(30, "view"),
@@ -96,7 +98,7 @@ final class SwipeOneOpenIOSTests: XCTestCase {
             create(27, "button", ["id": "delete", "accessibilityLabel": "Delete Listed"], ["appearance": "none", "written": ["appearance"]]),
             ["op": "children", "id": 4, "ids": [21, 30, 24]], ["op": "children", "id": 21, "ids": [22, 23]],
             ["op": "children", "id": 24, "ids": [25]], ["op": "children", "id": 25, "ids": [26, 27]],
-            frame(1, 0, 0, w, 220),
+            frame(1, paging ? w : 0, 0, w, 220),
             frame(21, 16, 0, w - 16, 53), frame(22, 0, 9, w - 32, 34), frame(23, w - 32, 9, 60, 34),
             frame(30, 16, 52, w - 32, 52),
             frame(24, 16, 104, w - 32, 53), frame(25, 0, 0, w + 58, 53), frame(26, 0, 0, w - 32, 53), frame(27, w - 32, 0, 90, 53),
@@ -104,7 +106,7 @@ final class SwipeOneOpenIOSTests: XCTestCase {
         ]
         for (owner, top, label, painted) in [(40, 0.0, "Delete Native", false), (50, 90.0, "Delete Painted", true)] {
             ops += [
-                create(owner, "view", swipe, scrolls), create(owner + 1, "view"),
+                create(owner, "view", swipe, painted ? scrolls : nativeStyle), create(owner + 1, "view"),
                 create(owner + 2, "view", ["id": "body"], ["background_color": [255, 255, 255, 255]]),
                 create(owner + 3, "button", ["id": "delete", "accessibilityLabel": label],
                        painted ? ["appearance": "none", "written": ["appearance"]] : [:]),
@@ -114,11 +116,22 @@ final class SwipeOneOpenIOSTests: XCTestCase {
             ]
         }
         ops += [create(60, "button", ["accessibilityLabel": "Elsewhere"]), frame(60, 0, 180, w, 80),
-                ["op": "children", "id": 100, "ids": [40, 50, 60]], ["op": "roots", "ids": [1, 100]]]
+                ["op": "children", "id": 100, "ids": [40, 50, 60]]]
+        if paging {
+            ops += [create(200, "view", [:], scrolls), frame(200, 0, 0, w, 580),
+                    ["op": "content", "id": 200, "w": 2 * w, "h": 580.0],
+                    ["op": "children", "id": 200, "ids": [1, 100]]]
+        }
+        ops.append(["op": "roots", "ids": paging ? [200] : [1, 100]])
         p.apply(wireBatch(ops))
+        if paging {
+            let pager = try XCTUnwrap(p.views[200]?.scrollView)
+            pager.isPagingEnabled = true
+            pager.setContentOffset(CGPoint(x: w, y: 0), animated: false)
+        }
         lists.lists[1]?.collection.layoutIfNeeded()
         // A touch reaches only a window in front, and one Core Animation has shown.
-        waitFor("the screen is in front", cap: 15) { Agent.frontRefusal(window) == nil }
+        touch.waitForWindow(window)
         CATransaction.flush()
         waitForMainQueue()
         for kind in [Kind.grouped, .native] {
@@ -153,6 +166,46 @@ final class SwipeOneOpenIOSTests: XCTestCase {
         XCTAssertEqual(try touch.ask(tap)["done"] as? Bool, true)
     }
 
+    func testDragClosesTheSwipedCellBeforePaging() throws {
+        guard let scene = hostedWindowScene() else { throw missing("scene", "a real cell swipe") }
+        guard ProcessInfo.processInfo.environment["EXACT_TOUCH_PORT"] != nil else {
+            throw missing("touch", "build.mjs --test --ios starts the XCTest touch runner")
+        }
+        let touch = try TouchRunner(self)
+        defer { touch.connection.cancel() }
+        let s = try screen(scene, touch, paging: true)
+        defer { s.p.reset(); s.window.isHidden = true }
+        let pager = try XCTUnwrap(s.p.views[200]?.scrollView as? ScrollView)
+        let width = pager.bounds.width
+        for kind in [Kind.grouped, .native, .painted] {
+            let y = try s.start(kind).y
+            let from = CGPoint(x: 60, y: y)
+            let to = CGPoint(x: width - 60, y: y)
+            for _ in 0..<3 where !s.isOpen(kind) {
+                try swipe(touch, s, kind)
+                waitFor("row opens", cap: 3, onFailure: { _ in }) { s.isOpen(kind) }
+            }
+            XCTAssertTrue(s.isOpen(kind), s.facts(kind))
+            XCTAssertEqual(pager.contentOffset.x, width, accuracy: 1)
+            let right = CGPoint(x: 600, y: 0)
+            let at = pager.convert(from, from: s.window)
+            XCTAssertFalse(pager.admitsPan(velocity: right, translation: .zero, start: at), s.facts(kind))
+            XCTAssertTrue(pager.admitsPan(velocity: right, translation: .zero, start: CGPoint(x: at.x, y: 520)))
+            try drag(touch, s, from: from, to: to)
+            // UIKit clears isSwiped as the close begins. Let it retire the
+            // action before the next drag, and let a painted row stop moving.
+            let row = s.rows[kind]!
+            waitFor("row closes", cap: 5, facts: { s.facts(kind) }) {
+                !s.isOpen(kind) && s.p.swipeHost.actionView(row.action) == nil && s.p.views[row.owner]?.scrollView?.scrollsItself != true
+            }
+            XCTAssertTrue(pager.admitsPan(velocity: right, translation: .zero, start: at), s.facts(kind))
+            XCTAssertEqual(pager.contentOffset.x, width, accuracy: 1, s.facts(kind))
+        }
+        let y = try s.start(.grouped).y
+        try drag(touch, s, from: CGPoint(x: 60, y: y), to: CGPoint(x: width - 60, y: y))
+        waitFor("drag over a closed row pages", cap: 5) { pager.contentOffset.x < 1 && !pager.isDecelerating }
+    }
+
     /// Each row opened after a row of each other kind (the issue's two
     /// orders among them): the row opened last is the one open. Then what a
     /// tap and a scroll do to each kind's open row, as UIKit's table does.
@@ -165,7 +218,7 @@ final class SwipeOneOpenIOSTests: XCTestCase {
         }
         let touch = try TouchRunner(self)
         defer { touch.connection.cancel() }
-        let s = try screen(scene)
+        let s = try screen(scene, touch)
         defer { s.p.reset(); s.window.isHidden = true }
         // After another test's window, the first real swipe on a grouped or
         // projected row can open nothing (QUEUE.md, "The first swipe on a

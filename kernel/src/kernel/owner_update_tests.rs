@@ -44,6 +44,7 @@ fn full() -> OwnerUpdate {
             minimum: Some([0.0, 16.0, 0.0, 16.0]),
             readable_width: Some(672.0),
             corners: Some(crate::kernel::WindowCorners {
+                origin: [0.0, 0.0],
                 size: [390.0, 844.0],
                 radii: [47.0, 47.0, 55.0, 55.0],
             }),
@@ -95,7 +96,12 @@ fn full() -> OwnerUpdate {
 fn an_owner_update_round_trips_and_a_malformed_one_is_refused() {
     let update = full();
     let bytes = update.encode();
-    assert_eq!(OwnerUpdate::decode(&bytes), Ok(update));
+    assert_eq!(OwnerUpdate::decode(&bytes), Ok(update.clone()));
+    let mut shifted = update;
+    if let Some(corners) = shifted.margins.as_mut().and_then(|m| m.corners.as_mut()) {
+        corners.origin = [12.0, 280.0];
+    }
+    assert_eq!(OwnerUpdate::decode(&shifted.encode()), Ok(shifted));
     assert_eq!(
         OwnerUpdate::decode(&OwnerUpdate::default().encode()),
         Ok(OwnerUpdate::default())
@@ -746,6 +752,7 @@ fn window_map_update_skips_corner_invalidation_when_radii_are_zero_and_unocclude
             minimum: None,
             readable_width: None,
             corners: Some(crate::kernel::WindowCorners {
+                origin: [0.0, 0.0],
                 size: [390.0, 844.0],
                 radii: [0.0; 4],
             }),

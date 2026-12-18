@@ -10,7 +10,7 @@ package enum CapturePresentationError: Error, Equatable {
     var message: String {
         switch self {
         case let .windowServerUnavailable(number):
-            return "the window server gave no picture of window \(number); the screen is locked or the display is asleep"
+            return "the window server gave no picture of window \(number). The screen may be locked or the display asleep"
         case .viewportOutsidePicture:
             return "the window server picture does not contain the viewport"
         }
@@ -67,7 +67,7 @@ extension Capture {
 
     nonisolated(unsafe) static var windowImageOverride: ((Int) -> CGImage?)?
 
-    private static func serverImage(_ number: Int) -> CGImage? {
+    static func serverImage(_ number: Int) -> CGImage? {
         if let windowImageOverride { return windowImageOverride(number) }
         return WindowServerPicture.ownWindow(number)
     }

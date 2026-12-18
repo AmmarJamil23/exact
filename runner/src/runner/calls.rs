@@ -6,7 +6,11 @@
 //! - **Waits** while a wake or another call runs, up to [`WAIT`] on the
 //!   session's clock, then is refused `busy`; and while the data source is
 //!   not ready or the host holds its modules, as a cold call is delivered
-//!   after the data module loads.
+//!   after the data module loads. Its arrival, and each step of the calls
+//!   while one waits or runs, read the host's live clock first, since the
+//!   runner's last reading can predate a suspension: a call stamped with it
+//!   would count the suspension against its wait and bound, and a step
+//!   judged by it would miss a wait or a bound that ran out during one.
 //! - **Validate:** the tool exists and is available, the door is one its
 //!   face names (any door is the agent's), the face's digest matches, the
 //!   arguments are its action's (`crate::tools`), and neither `returns` nor
@@ -144,6 +148,8 @@ pub(in crate::runner) struct Calls {
     /// What the host's build offers of each control, by kind; none: it
     /// offers none.
     placements: Option<Json>,
+    /// What [`Runner::tools_withdrawn_changed`] answered last.
+    withdrawn: Option<Vec<String>>,
 }
 
 impl<D: DataSource> Runner<D> {
@@ -153,6 +159,33 @@ impl<D: DataSource> Runner<D> {
     pub fn press_live(&mut self, id: u64) -> bool {
         self.sample();
         self.live_press(id).is_some()
+    }
+
+    /// The faced tools that `door` offers and whose `available when` reads
+    /// false now, by name: a door that withdraws an unavailable tool reads
+    /// this after a turn (AppFunctions' enabled state, LLP 1133.023 D8).
+    pub fn tools_withdrawn(&self, door: &str) -> Vec<String> {
+        (self.plan.tools.iter())
+            .filter(|t| {
+                let off = t.available.and_then(|d| self.derive_at(d.0 as usize));
+                matches!(off, Some(exact_plan::Value::Bool(false)))
+            })
+            .filter(|t| {
+                let face: Json = serde_json::from_str(self.plan.str(t.face)).unwrap_or_default();
+                (face["doors"].as_array()).is_some_and(|d| d.iter().any(|d| d == door))
+            })
+            .map(|t| self.plan.str(t.name).to_owned())
+            .collect()
+    }
+
+    /// [`Runner::tools_withdrawn`] when it differs from what this asked
+    /// last, which a host asks after each turn; the first ask answers.
+    pub fn tools_withdrawn_changed(&mut self, door: &str) -> Option<Vec<String>> {
+        let now = self.tools_withdrawn(door);
+        (self.calls.withdrawn.as_ref() != Some(&now)).then(|| {
+            self.calls.withdrawn = Some(now.clone());
+            now
+        })
     }
 
     /// The call `id` while it runs uncancelled within its bound.
@@ -457,6 +490,7 @@ impl<D: DataSource> Tools<D> for LinkedTools {
             });
         };
         let args = serde_json::from_str(args).unwrap_or(Json::Null);
+        r.sample();
         let id = r.next_invocation();
         r.log(format!("tool:system:{} {tool}: arrived", how.door));
         r.calls.waiting.push_back(Call {
@@ -615,10 +649,16 @@ impl<D: DataSource> Tools<D> for LinkedTools {
         r.calls.current.is_some()
     }
 
-    /// Run what is due of the calls: the next once nothing else runs, the
-    /// data source is ready and the host holds no modules, and the end of
-    /// the one running once it owns nothing or its time is up.
+    /// Run what is due of the calls on the host's clock as it reads now:
+    /// the next once nothing else runs, the data source is ready and the
+    /// host holds no modules, and the end of the one running once it owns
+    /// nothing or its time is up. With no call there is nothing to judge,
+    /// and an advance's clock stays where its cutoff put it.
     fn step_calls(&self, r: &mut Runner<D>) -> (Vec<CommitReceipt>, Option<RunnerError>) {
+        if r.calls.waiting.is_empty() && r.calls.current.is_none() {
+            return (Vec::new(), None);
+        }
+        r.sample();
         let mut receipts = Vec::new();
         loop {
             r.expire_waiting_calls();

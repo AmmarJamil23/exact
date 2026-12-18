@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import { readyPage } from './page.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -235,4 +237,27 @@ export function glueNode(source, select) {
   visit(parseSync('glue.js', source).program);
   if (!found) throw new Error('glue.js fixture: missing selected node');
   return source.slice(found.start, found.end);
+}
+
+export async function serveFixture(page) {
+  const server = createServer((req, res) => {
+    if (req.url === '/') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(page); return; }
+    const module = hostFixtureModule(req.url.slice(1));
+    if (module === null) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(module);
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  return server;
+}
+export async function fixturePage(suite, server) {
+  const { cdp } = suite;
+  const { sessionId } = await suite.page();
+  const call = (method, params) => cdp.send(method, params, sessionId);
+  const evaluate = async (expression) => {
+    const reply = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+    return reply.result.value;
+  };
+  await readyPage(cdp, sessionId, `http://127.0.0.1:${server.address().port}/`);
+  return { evaluate, call };
 }

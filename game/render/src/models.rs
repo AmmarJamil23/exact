@@ -30,7 +30,7 @@ pub(crate) struct Material {
     pub untextured: bool,
     /// Draws in the layered pipelines (`model_pipeline::layered`).
     pub layered: bool,
-    data: MaterialData,
+    pub(crate) data: MaterialData,
     names: [Option<String>; 5],
 }
 /// u32 words per model instance record: header, local, normal, tint, glow.

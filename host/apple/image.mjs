@@ -164,7 +164,9 @@ export function pngPixels(bytes, { reject16Bit = '' } = {}) {
   return { width, height, data: output, depth, profile, cicp, ...(chrm ? { chrm, ...(gamma != null ? { gamma } : {}) } : {}), space: space ?? (!srgb && gamma === 100000 ? 5 : 1) };
 }
 
-export function bitmapPixels(image, { monochrome = false, file = '' } = {}) {
+/** `icon`: report `opaque` (as tinted art always does), so an app icon rendition carries actool's opacity flag:
+ * App Store validation rejects a large app icon without it as "transparent or contains an alpha channel" (90717). */
+export function bitmapPixels(image, { monochrome = false, icon = false, file = '' } = {}) {
   if (monochrome && image.depth === 16) fail16BitTinted(file);
   if (monochrome && (image.space ?? 1) !== 1)
     throw new Error(`host/apple: unsupported tinted icon color space ${{ 2: 'gray gamma 22', 3: 'display-p3', 5: 'extended linear srgb' }[image.space] ?? image.space}${file ? ` in ${file}` : ''}`);
@@ -186,7 +188,7 @@ export function bitmapPixels(image, { monochrome = false, file = '' } = {}) {
     else for (let c = 0; c < 3; c++) pixels[dest + c] = Math.round(image.data[source + 2 - c] * alpha / 255);
     pixels[dest + bpp - 1] = alpha;
   }
-  return { width: image.width, height: image.height, stride, pixels, space: gray ? 2 : image.space ?? 1, ...(gray ? { format: 0x47413820 } : {}), ...(monochrome ? { opaque } : {}) };
+  return { width: image.width, height: image.height, stride, pixels, space: gray ? 2 : image.space ?? 1, ...(gray ? { format: 0x47413820 } : {}), ...(monochrome || icon ? { opaque } : {}) };
 }
 
 const sinc = value => value === 0 ? 1 : Math.sin(Math.PI * value) / (Math.PI * value);
@@ -271,8 +273,8 @@ export async function rasterSvgCommand(args) {
   } finally { await browser.close(); }
 }
 
-export function pngBytes(image) {
-  const png = encodePng(image);
+export function pngBytes(image, { rgb = false } = {}) {
+  const png = encodePng(rgb ? { ...image, rgb } : image);
   const wrap = (name, data) => {
     const chunk = Buffer.alloc(data.length + 12);
     chunk.writeUInt32BE(data.length); chunk.write(name, 4); data.copy(chunk, 8);

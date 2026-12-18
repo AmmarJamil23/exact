@@ -1,20 +1,26 @@
 // The element tree: elements built or adopted from a rendered page, their props and styles, and view ids.
 import { markdownText } from './markdown.js';
 import { oneActivation, suppressedInvocation, releaseAsset as rel, assetUrl } from './elements.js';
-import { listRow, listOwner, fieldText, renderMarkup, adoptVirtualRowPosition, linkHref, htmlAnchor, writeLinkHref, refreshLinkHrefs } from './navigation.js';
+import { listRow, listOwner, fieldText, renderMarkup, adoptVirtualRowPosition, authorRole, projectedRole, linkHref, htmlAnchor, writeLinkHref } from './navigation.js';
 import { Refusal } from './shape.js';
 import { declare } from './declarations.js';
 import { backdropValue as backdropCss } from './backdrop.js';
 import { onEnd, onMount, effect, untracked, say, inflight, After, Paint, Probes, Media, Links, Scrolls, Selects } from './rt.js';
-import { Adopt, adopting, PrepareTasks } from './mount.js';
+import { Adopt, adopting, PrepareTasks, SHARED, TASK_REGIONS } from './mount.js';
 import { autofocusProp } from './focus.js';
-const SVG = 'http://www.w3.org/2000/svg';
-const LINK_HREFS = true;
+const SVG = 'http://www.w3.org/2000/svg', HTML = 'http://www.w3.org/1999/xhtml';
+const LINK_HREFS = true, DOCUMENTS = true, LISTS = true, STATIC_STYLE = true, SCROLL_DOCUMENT = true, MENU_ROLES = true, DYNAMIC_ROLE = true;
 const propURL = LINK_HREFS ? (key, value) => key === 'href' ? linkHref(value) : rel(key, value) : rel;
 /** An element under `p`: its static class, attributes and text. */
 export function h(p, tag, cls, attrs, text, ns) {
-  if (Adopt) {
-    const e = adopt(p, tag, cls, attrs);
+  if (DOCUMENTS && Adopt) {
+    const e = adopt(p, tag, cls, attrs, ns);
+    if (Unmarked) Unmarked.push([e, cls, attrs]);
+    if (text !== 0 && tag !== 'textarea') {
+      const n = e.firstChild;
+      if (n?.nodeType !== 3) text && e.prepend(text);
+      else if (n.data !== text) n.data = text;
+    }
     // Literal `draggable` and drop-policy/springload attributes hook into their runtime owners on adoption too.
     if (attrs?.draggable !== undefined) PropHooks.draggable?.(e, attrs.draggable);
     for (const k of ['data-dropaccept', 'data-dropreject', 'data-springload'])
@@ -25,14 +31,14 @@ export function h(p, tag, cls, attrs, text, ns) {
     return e;
   }
   const e = ns ? document.createElementNS(ns, tag) : document.createElement(tag),
-    owner = listOwner(p);
+    owner = LISTS ? listOwner(p) : null;
   e.$exactTree = true;
   e.authoredInert = attrs?.inert !== undefined;
   if (attrs?.['aria-labelledby'] !== undefined) e.exactAuthoredLabelledBy = attrs['aria-labelledby'];
   // `bits`, below: the paint facts the compiler wrote, kept as paint.js `facts` reads them rather than read back from
   // the attribute names; a bound fact's `Pf` clears them (LLP 1071.001 A6)
   if (cls !== 0) e.setAttribute('class', 'c' + cls);
-  let bits = 0;
+  let bits = 0, hasF = false;
   if (attrs) {
     for (const k in attrs)
       if (NOT_DOM.test(k)) e['$' + k] = attrs[k];
@@ -41,20 +47,27 @@ export function h(p, tag, cls, attrs, text, ns) {
       else if ((k === 'draggable' || k === 'data-dropaccept' || k === 'data-dropreject' || k === 'data-springload') && PropHooks[k]) PropHooks[k](e, attrs[k]);
       else {
         e.setAttribute(k, assetUrl(tag, k, propURL(k, attrs[k]), e));
-        if (k === 'data-exact-f' || k.startsWith('data-exact-f-')) bits |= Number(attrs[k]);
+        if (k === 'data-exact-f' || k.startsWith('data-exact-f-')) {
+          bits |= Number(attrs[k]);
+          if (k === 'data-exact-f') hasF = true;
+        }
       }
     if (tag === 'a') Links?.made(e, attrs);
-    if ('data-scrolldocument' in attrs) Hooks.documentScroll.track(e);
+    if (SCROLL_DOCUMENT && 'data-scrolldocument' in attrs) Hooks.documentScroll.track(e);
     if (tag === 'img') Hooks.image?.(e);
   }
-  if (Paint) e.$paintFacts = bits;
+  if (Paint) {
+    e.$paintFacts = bits;
+    e.$paintHasF = hasF;
+    if (!attrs || (!('style' in attrs) && !('data-exact-policy' in attrs))) e.$paintClean = true;
+  }
   if (text !== 0) e.textContent = text;
   if (tag === 'iframe') Hooks.frame(e, attrs?.['data-app-src']);
   if (tag === 'button') oneActivation(e);
-  p.append(owner ? Hooks.listItem(e, owner) : e);
+  p.append(LISTS && owner ? Hooks.listItem(e, owner) : e);
   // an `audio` is the same media host (LLP 1042 §8)
   if (tag === 'video' || tag === 'audio') Media.media(e, attrs);
-  Paint?.list(e);
+  Paint?.list(p);
   return e;
 }
 /** A block text takes its HTML tag from its initial role and level. Later changes update the ARIA attributes on that element. */
@@ -69,7 +82,7 @@ export const hs = (p, tag, cls, attrs, text) => h(p, tag, cls, attrs, text, SVG)
 /** A canvas: the host's surface element under its children (`glue.js`). Adopted, its inline alignment goes, as a
  * spinner's: its class follows the live parent. */
 export function cv(e) {
-  if (Adopt) {
+  if (DOCUMENTS && Adopt) {
     e.style.removeProperty('justify-self');
     const s = at(e);
     if (s?.dataset?.surface !== undefined) {
@@ -80,23 +93,123 @@ export function cv(e) {
   const s = document.createElement('canvas');
   s.dataset.surface = '';
   s.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block;z-index:-1';
-  if (Adopt) e.insertBefore(s, at(e));
+  if (DOCUMENTS && Adopt) e.insertBefore(s, at(e));
   else e.append(s);
 }
 // Adopt with a cursor per parent: match tags, restore classes and region anchors, and drop renderer view ids.
 // A mismatch abandons adoption and builds afresh (LLP 1048.000 D6).
 export class Mismatch extends Refusal {}
+// Static node-kind markers (host/web/src/element_semantic.rs): disagreement on an unmarked legacy arm proves the
+// served element came from another view kind even when tags match (such as a `scroll` adopted as `text`).
+const KIND_MARKERS = ['data-scroll', 'data-exact-text', 'data-exact-list', 'data-exact-progress', 'data-hatch'];
+// Built-in `data-*` attributes cleared on an unmarked legacy arm when undeclared; custom `dataset` words stay because
+// `ds` runs in an effect after construction.
+const CLEAR_DATA = /^data-(?:scroll|scrolldocument|testid|navigationscroll|dropaccept|dropreject|springload|autofocus|view|button-style|native|datatransfer.*)$/;
+let Unmarked = null;
+/** Run an unmarked legacy `when`/`match` arm's adoption, verifying each adopted element's kind and child count and
+ * clearing stale attributes the live arm cannot write while preserving runtime-owned attributes and zero writes on
+ * matching pages. */
+export function adoptUnmarked(f) {
+  const prev = Unmarked, list = (Unmarked = []);
+  let res;
+  try {
+    res = f();
+  } finally {
+    Unmarked = prev;
+  }
+  for (const [e, cls, attrs] of list) scrubUnmarked(e, cls, attrs);
+  return res;
+}
+function scrubUnmarked(e, cls, attrs) {
+  const bound = e.$adoptProps, keepKids = e.$adoptKids;
+  delete e.$adoptProps;
+  delete e.$adoptKids;
+  for (const k of KIND_MARKERS) {
+    if (e.hasAttribute(k) !== (attrs?.[k] !== undefined))
+      throw new Mismatch(`adoption: served element ${k} does not match`);
+  }
+  if (
+    !keepKids &&
+    !e.$list &&
+    !e.exactNative &&
+    attrs?.markup === undefined &&
+    attrs?.['data-hatch'] === undefined &&
+    !e.hasAttribute('data-exact-unbuilt')
+  ) {
+    for (let n = e.$n === undefined ? e.firstChild : e.$n; n; n = n.nextSibling) {
+      if (n.nodeType === 1 && !passed(n) && n.dataset?.surface === undefined)
+        throw new Mismatch('adoption: served element holds unexpected children');
+    }
+  }
+  const tag = e.localName, html = e.namespaceURI !== SVG;
+  const staticNames = attrs && html ? new Set(Object.keys(attrs).map(k => k.toLowerCase())) : null;
+  for (const attr of [...e.attributes]) {
+    const name = attr.name;
+    if (
+      name === 'style' ||
+      (staticNames ? staticNames.has(name) : attrs && Object.hasOwn(attrs, name)) ||
+      bound?.has(name) ||
+      (name === 'class' && (cls !== 0 || e.$lowered)) ||
+      name.startsWith('data-exact-') ||
+      name.startsWith('data-symbol-') ||
+      name.startsWith('data-x-') ||
+      name === 'data-listitemkey' ||
+      name === 'elementtiming' ||
+      (name.startsWith('data-') && !CLEAR_DATA.test(name)) ||
+      (name === 'role' && (
+        (MENU_ROLES && projectedRole(e)) ||
+        (LISTS && e.hasAttribute('data-exact-list-item')) ||
+        e.hasAttribute('data-exact-dialog') ||
+        (tag === 'a' && !e.hasAttribute('href') && attr.value === 'link')
+      )) ||
+      (LISTS && (name === 'aria-posinset' || name === 'aria-setsize') && e.$listRoleOwner) ||
+      (name === 'aria-labelledby' && e.getAttribute('data-exact-dialog') === 'named') ||
+      (name === 'aria-disabled' && e.exactMarkup) ||
+      (name === 'id' && e.hasAttribute('data-exact-id')) ||
+      ((name === 'rel' || name === 'target') && tag === 'a' && (Links || attrs?.href !== undefined || bound?.has('href'))) ||
+      (name === 'datetime' && tag === 'time') ||
+      (name === 'crossorigin' && tag === 'img' && e.$cors) ||
+      (name === 'data-autofocus' && (attrs?.autofocus !== undefined || bound?.has('autofocus'))) ||
+      (name === 'loading' && tag === 'img' && (attrs?.decoding !== undefined || bound?.has('decoding')))
+    )
+      continue;
+    e.removeAttribute(name);
+  }
+}
 // The next node to adopt under `p`; insertions go before it and never move it.
 export const at = p => (p.$n === undefined ? (p.$n = p.firstChild) : p.$n);
-function adopt(p, tag, cls, attrs) {
-  let e = at(p);
-  while (e && e.nodeType !== 1) e = e.nextSibling;
-  const shell = e;
-  if (e?.hasAttribute('data-exact-list-item')) e = listRow(e);
-  if (!e || e.localName.toLowerCase() !== tag.toLowerCase())
-    throw new Mismatch(`adoption: expected <${tag}>, found ${e ? '<' + e.localName + '>' : 'nothing'}`);
-  adoptVirtualRowPosition(e);
-  p.$n = shell.nextSibling;
+// A page served with `portal` elements (LLP 1013.002 D7): each stands where it is shown, its declaration claims it by
+// its key (portal.js `claim`), and every cursor passes over it. `Claimed`: the one the next `h` adopts.
+let Served = false,
+  Claimed = null;
+export const servedMovers = on => (Served = on);
+export const adoptNext = e => (Claimed = e);
+/** Whether a cursor that looks for a comment passes over `n`: a text's own value, or a served `portal` element. */
+export const passed = n => n.nodeType === 3 || (Served && n.$served);
+// Exact served boundary comments (LLP 1048.000 D6): region arms, keyed lists,
+// bracketed rows, and portal placeholders. Element adoption and unmarked
+// anchor lookups refuse to cross or claim them.
+export const isBoundary = n =>
+  n.nodeType === 8 && /^(?:a[01]|\/a|e(?:! | |$)|\/e|r|\/r|portal(?: |$))/.test(n.data);
+function adopt(p, tag, cls, attrs, ns) {
+  let e = Claimed;
+  if (e) {
+    Claimed = null;
+    if (e.localName !== tag || e.namespaceURI !== (ns ?? HTML))
+      throw new Mismatch(`adoption: a \`portal\` declares <${tag}>, its served element is <${e.localName}> in ${e.namespaceURI}`);
+  } else {
+    e = at(p);
+    while (e && (e.nodeType !== 1 || (Served && e.$served))) {
+      if (isBoundary(e)) throw new Mismatch(`adoption: expected <${tag}>, found <!--${e.data}-->`);
+      e = e.nextSibling;
+    }
+    const shell = e;
+    if (LISTS && e?.hasAttribute('data-exact-list-item')) e = listRow(e);
+    if (!e || e.localName.toLowerCase() !== tag.toLowerCase())
+      throw new Mismatch(`adoption: expected <${tag}>, found ${e ? '<' + e.localName + '>' : 'nothing'}`);
+    p.$n = shell.nextSibling;
+  }
+  if (LISTS) adoptVirtualRowPosition(e);
   e.$exactTree = true;
   e.authoredInert = attrs?.inert !== undefined;
   if (attrs?.['aria-labelledby'] !== undefined) e.exactAuthoredLabelledBy = attrs['aria-labelledby'];
@@ -104,6 +217,8 @@ function adopt(p, tag, cls, attrs) {
   // taking it off every element restyled each one.
   e.$paintWaiting = false;
   e.$paintFacts = null;
+  e.$paintHasF = false;
+  e.$paintClean = false;
   // Inline rows stay, except spinner alignment: its class follows the live parent.
   if (attrs?.['data-exact-progress'] !== undefined) e.style.removeProperty('justify-self');
   // A renderer's view id goes. A link's `data-view` is among its `attrs`, which give it its value below.
@@ -119,6 +234,8 @@ function adopt(p, tag, cls, attrs) {
     e.style.removeProperty('isolation');
   if (cls !== 0 && e.getAttribute('class') !== 'c' + cls) e.setAttribute('class', 'c' + cls);
   if (attrs) {
+    // The served page marks a role the menu projection wrote; this branch's own replaces it.
+    if (MENU_ROLES && 'role' in attrs) authorRole(e);
     // A served link's `rel` and `target` are links.js's to write, once its bound props have their first values: after
     // this construction, which is synchronous.
     const link = Links && tag === 'a';
@@ -130,24 +247,56 @@ function adopt(p, tag, cls, attrs) {
       if (NOT_DOM.test(k)) e['$' + k] = v;
       else if (k === 'autofocus') autofocusProp(e, v !== 'false');
       else if (LINK_HREFS && k === 'href' && htmlAnchor(e)) writeLinkHref(e, attrs[k], v);
-      else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src') && !(k === 'data-exact-said' && Hooks.said?.(e, v))) e.setAttribute(k, v);
+      else if (STATIC_STYLE && k === 'style') {
+        const s = (Scratch ??= document.createElement('i').style);
+        s.cssText = v;
+        for (let i = 0; i < s.length; i++) {
+          const p = s[i], val = s.getPropertyValue(p);
+          if (same(e.style.getPropertyValue(p)) !== same(val)) e.style.setProperty(p, val);
+        }
+        s.cssText = '';
+      } else if (e.getAttribute(k) !== String(v) && !(link && (k === 'rel' || k === 'target')) && !(symbol && k === 'src') && !(k === 'data-exact-said' && Hooks.said?.(e, v))) e.setAttribute(k, v);
     }
     if (link) Links.made(e, attrs, queueMicrotask);
-    if ('data-scrolldocument' in attrs) Hooks.documentScroll.track(e);
+    if (SCROLL_DOCUMENT && 'data-scrolldocument' in attrs) Hooks.documentScroll.track(e);
     if (tag === 'img') Hooks.image?.(e);
   }
   Paint?.list(e);
   return e;
 }
-// A region's anchor or a head's place while adopting: the served comment at the cursor, or one made there for a page
-// served without. The cursor ends after the anchor either way, so a region's two ends are two comments.
-export function mark(p) {
+// A region's anchor or a head's place while adopting: the served comment at the cursor, or one made there for a legacy
+// page served without. Marked regions (`a0`/`a1`/`/a`, `e`/`/e`, `r`/`/r`) are matched strictly and never crossed.
+export function mark(p, expect) {
   let n = at(p);
   // A served text's own value comes before the regions it holds.
-  while (n?.nodeType === 3) n = n.nextSibling;
-  const served = n?.nodeType === 8;
-  p.$n = served ? n.nextSibling : n;
-  return served ? n : p.insertBefore(document.createComment(''), n);
+  while (n && passed(n)) n = n.nextSibling;
+  const comment = n?.nodeType === 8;
+  if (expect === '/a' || expect === '/e' || expect === 'r' || expect === '/r') {
+    if (!comment || n.data !== expect) {
+      const found = comment ? `<!--${n.data}-->` : n ? `<${n.localName}>` : 'nothing';
+      throw new Mismatch(`adoption: expected <!--${expect}-->, found ${found}`);
+    }
+    p.$n = n.nextSibling;
+    return n;
+  }
+  if (comment) {
+    const d = n.data;
+    if (d !== '') {
+      const ok =
+        expect === 'a' ? d === 'a0' || d === 'a1'
+        : expect === 'e' ? d === 'e' || d.startsWith('e ') || d.startsWith('e! ')
+        : false;
+      if (!ok) {
+        if (isBoundary(n)) throw new Mismatch(`adoption: unexpected boundary <!--${d}-->`);
+        p.$n = n;
+        return p.insertBefore(document.createComment(''), n);
+      }
+    }
+    p.$n = n.nextSibling;
+    return n;
+  }
+  p.$n = n;
+  return p.insertBefore(document.createComment(''), n);
 }
 // Present means true: a bound `autofocus` false is no attribute (rows.rs writes the static one so).
 const BOOL =
@@ -158,8 +307,10 @@ const BOOL =
     /^(partition|appleAllowsBackForwardNavigationGestures|appleAllowsMagnification|appleInactiveSchedulingPolicy)$/i;
 /** A loaded piece's own handling of a prop (symbols.js's `src`): true when handled. */
 export const PropHooks = {};
-// Which field composes, for a piece loaded later (LLP 1114.007).
-if (typeof addEventListener === 'function')
+// Which field composes, for a piece loaded later (LLP 1114.007). A `compositionstart` handler that takes the focus
+// hands the composition, and its end, to the field that took it (Chromium), which hears its composing edits and no
+// start: the field it left composes no more.
+if (typeof addEventListener === 'function') {
   for (const [type, on] of [
     ['compositionstart', true],
     ['compositionend', false],
@@ -171,9 +322,39 @@ if (typeof addEventListener === 'function')
       },
       true,
     );
+  addEventListener(
+    'input',
+    ev => {
+      if (ev.isComposing) ev.target.exactComposing = true;
+    },
+    true,
+  );
+  addEventListener(
+    'blur',
+    ev => {
+      if (ev.target.exactComposing) ev.target.exactComposing = false;
+    },
+    true,
+  );
+}
 const Composing = new WeakSet(),
   Held = new WeakMap(),
   HeldTask = new WeakMap();
+// `e`'s composition ended: once its last `input` is heard, the value the app wrote meanwhile is written.
+function heldEnded(e) {
+  clearTimeout(HeldTask.get(e));
+  HeldTask.set(
+    e,
+    setTimeout(() => {
+      Composing.delete(e);
+      if (Held.has(e)) writeValue(e, ...Held.get(e));
+      e.exactDecorations?.sync();
+    }, 0),
+  );
+}
+/** The app ended `e`'s composition, which the browser may compose on (navigation/controls.js `compositionSession`):
+ * the field holds the app's values no more. */
+export const releaseHeld = e => Composing.has(e) && heldEnded(e);
 function writeValue(e, v, replace) {
   // An option's getter may equal its label without carrying an explicit value.
   if (e.localName === 'option') {
@@ -183,22 +364,21 @@ function writeValue(e, v, replace) {
   // the app's `value` never ends a composition (LLP 1115.000 §5, ruling 6; the wasm host's `writeValue`, glue.js):
   // another value written while a field's text composes is held, the last one, and written when the composition has
   // ended and its last `input` was heard.
+  // A `compositionstart` handler that takes the focus hands the composition to the field that took it (Chromium), and
+  // no `compositionend` reaches this one: a field composes only while it holds the focus. One that takes the field's
+  // editing ends the hold (`releaseHeld`); this start listener captures, so it runs before that handler's.
   if (!HeldTask.has(e) && (e.localName === 'input' || e.localName === 'textarea')) {
     HeldTask.set(e, 0);
-    e.addEventListener('compositionstart', () => {
-      clearTimeout(HeldTask.get(e));
-      Composing.add(e);
-    });
-    e.addEventListener('compositionend', () => {
-      HeldTask.set(
-        e,
-        setTimeout(() => {
-          Composing.delete(e);
-          if (Held.has(e)) writeValue(e, ...Held.get(e));
-          e.exactDecorations?.sync();
-        }, 0),
-      );
-    });
+    e.addEventListener(
+      'compositionstart',
+      () => {
+        clearTimeout(HeldTask.get(e));
+        if (e.ownerDocument.activeElement === (e._exactEditor ?? e)) Composing.add(e);
+      },
+      true,
+    );
+    e.addEventListener('compositionend', () => heldEnded(e));
+    e.addEventListener('blur', () => Composing.has(e) && heldEnded(e));
   }
   if (e.value !== v && Composing.has(e)) {
     Held.set(e, [v, replace]);
@@ -217,6 +397,7 @@ function writeValue(e, v, replace) {
 // A field can share a record with another editor. A change to another member
 // only reaches the widget when its own bound text changes.
 export function fieldValue(e, f) {
+  if (DOCUMENTS && Unmarked) (e.$adoptProps ??= new Set()).add('value');
   let accepted;
   const show = () => {
     if (writeValue(e, accepted, e.$field?.replace)) e.exactDecorations?.sync();
@@ -272,24 +453,43 @@ export function Pm(e, rules, baseZi) {
   onEnd(() => { for (const [m] of queries) m.removeEventListener?.('change', onChange); });
 }
 /** Clear stale DOM attributes for literal `""` props stripped by `omits_empty`
- * or omitted set-position props when adoption reuses a served element from
+ * or omitted ARIA positions and counts when adoption reuses a served element from
  * another branch, keeping positions owned by virtualized lists. */
 export function Po(e, names) {
-  if (Adopt) for (const name of names) if (e.hasAttribute(name) && !(e.$listRoleOwner && (name === 'aria-posinset' || name === 'aria-setsize'))) e.removeAttribute(name);
+  if (DOCUMENTS && Adopt) for (const name of names) if (e.hasAttribute(name) && !(LISTS && e.$listRoleOwner && (name === 'aria-posinset' || name === 'aria-setsize'))) e.removeAttribute(name);
+}
+// The role an element has natively, read from its live attributes (host/web/src/roles.rs `implicit_role`).
+const nativeRole = e => {
+  const tag = e.localName, t = tag === 'input' && e.getAttribute('type')?.toLowerCase();
+  return tag === 'button' ? tag : t === 'checkbox' || t === 'radio' ? t : LINK_HREFS && htmlAnchor(e) ? (e.hasAttribute('href') ? 'link' : null) : tag === 'progress' ? 'progressbar' : tag === 'select' && !e.hasAttribute('multiple') ? 'combobox' : null;
+};
+// A bound `role`, kept as `$role`. One that restates the native role is none, as the Rust renderer's `props_of` has
+// it, and none leaves a role the menu projection gave. `P` writes it again when `href` or `multiple` changes the
+// native role.
+function writeRole(e, authored, keep) {
+  const v = authored != null && authored !== keep && authored === nativeRole(e) ? null : authored;
+  if (v == null) {
+    if (e.hasAttribute('role') && !(MENU_ROLES ? projectedRole(e) : e.hasAttribute('data-exact-dialog') || e.$gripRole)) e.removeAttribute('role');
+  } else {
+    if (e.getAttribute('role') !== v) e.setAttribute('role', v);
+    if (MENU_ROLES) authorRole(e); else delete e.$gripRole;
+  }
+  if (LISTS) Hooks.listRoles?.(e);
 }
 /** A dynamic prop, by the DOM name the live host uses (`applyProps`).
  * `fallback` is a fallback string for `tabindex`/`decoding`, or `1` (`element_semantic.rs`
  * `omits_empty`) so `""` removes the DOM attribute. */
 export function P(e, name, f, fallback) {
-  if (PrepareTasks && ['navigationKey', 'navigationBack', 'aria-selected', 'aria-controls', 'id'].includes(name))
+  if (DOCUMENTS && Unmarked) (e.$adoptProps ??= new Set()).add(e.namespaceURI === SVG ? name : name.toLowerCase());
+  if (TASK_REGIONS && PrepareTasks && ['navigationKey', 'navigationBack', 'aria-selected', 'aria-controls', 'id'].includes(name))
     (e.$taskProps ??= {})[name] = f;
-  if (name === 'data-scrolldocument') Hooks.documentScroll.track(e);
-  const fx = effect(() => {
+  if (SCROLL_DOCUMENT && name === 'data-scrolldocument') Hooks.documentScroll.track(e);
+  const tag = e.localName, fx = effect(() => {
     let v = f();
     if (fallback === 1 && v === '') v = null;
     const authored = v == null ? null : String(v);
     const raw = propURL(name, authored);
-    v = assetUrl(e.localName, name, raw, e);
+    v = assetUrl(tag, name, raw, e);
     if (name === 'tabindex') {
       e.exactAuthoredTabIndex = v;
       if (v == null && fallback != null) v = fallback;
@@ -299,7 +499,7 @@ export function P(e, name, f, fallback) {
       prevLabel = e.exactAuthoredLabelledBy;
       e.exactAuthoredLabelledBy = v;
     }
-    if (name === 'decoding' && e.localName === 'img') {
+    if (name === 'decoding' && tag === 'img') {
       v = v === 'sync' || v === 'auto' ? v : 'async';
       if (fallback === 'lazy') {
         if (v === 'sync') e.removeAttribute('loading');
@@ -311,7 +511,7 @@ export function P(e, name, f, fallback) {
     if (name === 'href' && v != null && (!navigable(v) || v === '')) v = null;
     // no material, cleared as the runner clears it (bridge.rs `prop_value`)
     if (name === 'backgroundMaterial' && v === 'none') v = null;
-    if (name === 'src' && e.localName === 'img' && e.$authoredSrc !== raw) {
+    if (name === 'src' && tag === 'img' && e.$authoredSrc !== raw) {
       e.$authoredSrc = raw;
       e.$srcGen = (e.$srcGen ?? 0) + 1;
     }
@@ -319,8 +519,11 @@ export function P(e, name, f, fallback) {
     // links.js writes a link's `href`, and its `rel` and `target` with what the three need. `fallback` is the `role`
     // its author wrote, which links.js writes while the link has no `href`.
     if (LINK_HREFS && name === 'href' && htmlAnchor(e)) {
-      if (Links) return Links.prop(e, name, v, fallback, v == null ? null : authored);
-      return writeLinkHref(e, v == null ? null : authored, v);
+      if (Links) Links.prop(e, name, v, fallback, v == null ? null : authored);
+      else writeLinkHref(e, v == null ? null : authored, v);
+      if (DYNAMIC_ROLE && '$role' in e) writeRole(e, e.$role, e.$keepRole);
+      Hooks.virtualRowChanged?.(e, name);
+      return;
     }
     if (Links && htmlAnchor(e) && /^(rel|target)$/.test(name)) return Links.prop(e, name, v, fallback);
     if (NOT_DOM.test(name)) return void (e['$' + name] = v);
@@ -334,14 +537,14 @@ export function P(e, name, f, fallback) {
       if (n?.nodeType !== 3) t && e.prepend(t);
       else if (n.data !== t) n.data = t;
     } else if (name === 'value') {
-      if (e.localName === 'select') {
+      if (tag === 'select') {
         onMount(() => Selects.add(e), (e.$selectMountKey ??= {}));
         e.$value = v ?? '';
         e.$set = true;
       }
       // an input's bound value, which the browser shows without its line breaks: the agent's `state` masks a password's (agent.js `masked`)
       // a cleared option's value is its label again
-      if (v == null && e.localName === 'option') e.removeAttribute('value');
+      if (v == null && tag === 'option') e.removeAttribute('value');
       else writeValue(e, v ?? '');
       e.exactDecorations?.sync();
     } else if (name === 'scrollTop' || name === 'scrollLeft') {
@@ -353,29 +556,36 @@ export function P(e, name, f, fallback) {
           if (e['$' + name] === at) (Scrolls.get(e) ?? Scrolls.set(e, {}).get(e))[name] = at;
         }, (e['$scrollMountKey' + name] ??= {}));
     } else if (BOOL.test(name)) {
-      if (name === 'inert') e.authoredInert = v === 'true';
-      if (name === 'autofocus') autofocusProp(e, v === 'true');
-      else e.toggleAttribute(name, v === 'true');
+      const on = v === 'true';
+      if (name === 'inert') e.authoredInert = on;
+      if (name === 'autofocus') autofocusProp(e, on);
+      else e.toggleAttribute(name, on);
       // HTML focus fixup, now, for a control only (glue.js)
-      if (name === 'disabled' && v === 'true' && document.activeElement === e && e.matches(':disabled')) e.blur();
-      if (name === 'checked') e.checked = e.$checked = v === 'true';
-      if (name === 'muted') e.muted = v === 'true';
-    } else if (v == null) {
-      if ((e.hasAttribute(name) || suppressedInvocation(e, name)) && !(name === 'aria-labelledby' && prevLabel == null && e.getAttribute('data-exact-dialog') === 'named')) {
-        e.removeAttribute(name);
-        if (name.startsWith('data-exact-')) Paint?.facts(e);
+      if (name === 'disabled' && on && document.activeElement === e && e.matches(':disabled')) e.blur();
+      if (name === 'checked') e.checked = e.$checked = on;
+      if (name === 'muted') e.muted = on;
+      if (DYNAMIC_ROLE && name === 'multiple' && tag === 'select' && ('$role' in e || fallback)) writeRole(e, '$role' in e ? e.$role : fallback);
+    } else if (DYNAMIC_ROLE && name === 'role') {
+      writeRole(e, (e.$role = v), (e.$keepRole = fallback));
+    } else {
+      let wrote = false;
+      if (v == null) {
+        if ((e.hasAttribute(name) || suppressedInvocation(e, name)) && !(name === 'aria-labelledby' && prevLabel == null && e.getAttribute('data-exact-dialog') === 'named')) {
+          e.removeAttribute(name); wrote = true;
+        }
+      } else if (e.getAttribute(name) !== v) {
+        e.setAttribute(name, v); wrote = true;
       }
-    } else if (e.getAttribute(name) !== v) {
-      e.setAttribute(name, v);
-      if (name.startsWith('data-exact-')) Paint?.facts(e);
+      if (wrote && name.startsWith('data-exact-')) Paint?.facts(e);
+      if (DYNAMIC_ROLE && (v == null || wrote) && name === 'type' && tag === 'input' && '$role' in e) writeRole(e, e.$role);
     }
-    if (name === 'role') Hooks.listRoles?.(e);
-    else if (name === 'popover' && e.parentElement?.hasAttribute('data-exact-list-item')) Hooks.listItem(e);
+    if (LISTS && name === 'popover' && e.parentElement?.hasAttribute('data-exact-list-item')) Hooks.listItem(e);
     Hooks.virtualRowChanged?.(e, name);
   });
-  if (name === 'data-shared-element') fx.$sharedProp = [e, f];
-  else if (name === 'scrollTop' || name === 'scrollLeft') fx.$scroll = e;
-  else if (name === 'navigationKey' || name === 'aria-selected' || name === 'aria-controls' || name === 'id')
+  if (!SHARED && globalThis.__exactCommitTraps === false) return;
+  if (SHARED && name === 'data-shared-element') fx.$sharedProp = [e, f];
+  else if (SHARED && (name === 'scrollTop' || name === 'scrollLeft')) fx.$scroll = e;
+  else if (/^(navigation(Key|Presentation|Source|Split)|data-exact-visit|aria-(selected|controls)|id)$/.test(name))
     fx.$tabAttr = [e, name, f];
 }
 // The `value` of a select, a range or a date, time or colour input whose `input` or `change` action writes state: the
@@ -394,8 +604,9 @@ export function controlValue(e, f) {
   P(e, 'value', f);
 }
 /** A reader uses built pieces; new text loads the parser on demand. */
-export function md(e, f, prepared) {
-  markdownText(e, f, prepared, { effect, inflight, adopting, renderMarkup, refreshLinkHrefs });
+export function md(e, f, prepared, plain = false) {
+  if (DOCUMENTS && Unmarked) e.$adoptKids = true;
+  markdownText(e, f, prepared, { effect, inflight, adopting, renderMarkup }, plain);
 }
 /** Views by id, one id space for the agent and the GPU module (the web
  * host's `exact.views`): an element gets an id when either first asks. */
@@ -452,19 +663,251 @@ function splitCssValues(text) {
   }
   return depth === 0 ? parts : null;
 }
+function splitAsciiValues(text) {
+  const parts = [];
+  let depth = 0, start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '(') { if (start < 0) start = i; depth++; }
+    else if (c === ')') { if (start < 0) start = i; if (depth > 0) depth--; }
+    else if (/[\t\n\f\r ]/.test(c) && depth === 0) {
+      if (start >= 0) { parts.push(text.slice(start, i)); start = -1; }
+    } else if (start < 0) start = i;
+  }
+  if (start >= 0) parts.push(text.slice(start));
+  return parts;
+}
 function cssSupports(prop, text) {
   return typeof CSS !== 'undefined' && typeof CSS.supports === 'function' ? CSS.supports(prop, text) : false;
 }
+const CSS_WIDE_OR_NONE = /^(?:none|unset|initial|inherit|revert|revert-layer)$/i;
+const stripCssComments = s => s.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, ' ').trim();
+const TR_PX_SCALE = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16, ch: 8, lh: 16 };
+const TR_VP_UNITS = ['vmin', 'vmax', 'svw', 'svh', 'lvw', 'lvh', 'dvw', 'dvh', 'vw', 'vh'];
+const TR_VP = new Set(TR_VP_UNITS);
+const TR_CONST = { e: Math.E, pi: Math.PI, infinity: Infinity, '-infinity': -Infinity, nan: NaN };
+const TR_NUM = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/i;
+const TR_ZERO = /^[+-]?(?:0+(?:\.0+)?|\.0+)(?:e[+-]?\d+)?$/i;
+const LARGEST_CALC_PX = 33554432;
+const clampCalcNum = v => Math.max(-Number.MAX_VALUE, Math.min(Number.MAX_VALUE, v)) + 0;
+const pickNum = (a, b, max) => Number.isNaN(a) || Number.isNaN(b) ? NaN
+  : a === b ? (Object.is(a, -0) !== max ? a : b) : ((a < b) !== max ? a : b);
+const comparableTerm = x => x.t === 'n' ? ['n', x.v]
+  : x.hp && !x.hr && !x.hc && !x.vu ? ['px', x.px]
+  : x.hr && !x.hp && !x.hc && !x.vu ? ['rem', x.rem]
+  : x.vu && !x.vm && !x.hp && !x.hr && !x.hc ? [x.vu, x.vp] : null;
+const fromComparableTerm = (u, v) => u === 'n' ? { t: 'n', v }
+  : u === 'px' ? { t: 'l', px: v, rem: 0, vp: 0, vu: null, vm: false, pct: 0, hp: true, hr: false, hc: false }
+  : u === 'rem' ? { t: 'l', px: 0, rem: v, vp: 0, vu: null, vm: false, pct: 0, hp: false, hr: true, hc: false }
+  : { t: 'l', px: 0, rem: 0, vp: v, vu: u, vm: false, pct: 0, hp: false, hr: false, hc: false };
+function formatTranslateAxis(px, rem, pct, vu = null, vp = 0) {
+  const parts = [];
+  if (vu && vp) parts.push(`${vp}${vu}`);
+  if (rem) parts.push(`${rem}rem`);
+  if (px) parts.push(`${px}px`);
+  if (pct) parts.push(`${pct}%`);
+  return !parts.length ? '0px' : parts.length === 1 ? parts[0] : `calc(${parts.join(' + ')})`;
+}
+function parseTranslateMath(raw, allowPct, preserveClampNone) {
+  const toks = lhTokens(raw, true);
+  if (!toks || !toks.length || toks[0].k !== 'f' || !LH_FN.test(toks[0].v)) return null;
+  let i = 0, values = 0, rewrite = raw.includes('\\') || Boolean(toks.unclosed);
+  const scaleLen = (x, k, div) => ({
+    t: 'l',
+    px: x.hp ? (div ? x.px / k : x.px * k) : 0,
+    rem: x.hr ? (div ? x.rem / k : x.rem * k) : 0,
+    vp: x.vu ? (div ? x.vp / k : x.vp * k) : 0,
+    vu: x.vu, vm: x.vm,
+    pct: x.hc ? (div ? x.pct / k : x.pct * k) : 0,
+    hp: x.hp, hr: x.hr, hc: x.hc,
+  });
+  const sum = d => {
+    let left = prod(d);
+    if (!left) return null;
+    while (i < toks.length && (toks[i].k === '+' || toks[i].k === '-')) {
+      const op = toks[i];
+      if (!op.ws || i + 1 >= toks.length || !toks[i + 1].ws) return null;
+      i++;
+      const right = prod(d);
+      if (!right || right.t !== left.t) return null;
+      const s = op.k === '-' ? -1 : 1;
+      if (left.t === 'n') left = { t: 'n', v: left.v + s * right.v };
+      else {
+        const vu = left.vu ?? right.vu;
+        const vm = left.vm || right.vm || (left.vu != null && right.vu != null && left.vu !== right.vu);
+        const vp = vm ? NaN : (left.vu ? left.vp : 0) + (right.vu ? s * right.vp : 0);
+        left = { t: 'l', px: left.px + s * right.px, rem: left.rem + s * right.rem, vp, vu, vm, pct: left.pct + s * right.pct, hp: left.hp || right.hp, hr: left.hr || right.hr, hc: left.hc || right.hc };
+      }
+    }
+    return left;
+  };
+  const prod = d => {
+    let left = atom(d);
+    if (!left) return null;
+    while (i < toks.length && (toks[i].k === '*' || toks[i].k === '/')) {
+      const op = toks[i++].k;
+      const right = atom(d);
+      if (!right || (op === '/' ? right.t !== 'n' : left.t === 'l' && right.t === 'l')) return null;
+      if (left.t === 'n' && right.t === 'n') left = { t: 'n', v: op === '/' ? left.v / right.v : left.v * right.v };
+      else if (left.t === 'l') left = scaleLen(left, right.v, op === '/');
+      else left = scaleLen(right, left.v, false);
+    }
+    return left;
+  };
+  const atom = d => {
+    const t = toks[i++];
+    if (!t) return null;
+    if (t.k === 'n') return ++values <= 32 ? { t: 'n', v: clampCalcNum(Number(t.v)) } : null;
+    if (t.k === 'i') return Object.hasOwn(TR_CONST, t.v) && ++values <= 32 ? { t: 'n', v: TR_CONST[t.v] } : null;
+    if (t.k === 'd') {
+      if (++values > 32) return null;
+      const v = clampCalcNum(Number(t.v));
+      if (t.u === '%') return { t: 'l', px: 0, rem: 0, vp: 0, vu: null, vm: false, pct: v, hp: false, hr: false, hc: true };
+      if (t.u === 'rem') return { t: 'l', px: 0, rem: v, vp: 0, vu: null, vm: false, pct: 0, hp: false, hr: true, hc: false };
+      if (TR_VP.has(t.u)) return allowPct ? { t: 'l', px: 0, rem: 0, vp: v, vu: t.u, vm: false, pct: 0, hp: false, hr: false, hc: false } : null;
+      if (!Object.hasOwn(TR_PX_SCALE, t.u)) return null;
+      if (t.u === 'ch' || t.u === 'lh') rewrite = true;
+      return { t: 'l', px: v * TR_PX_SCALE[t.u], rem: 0, vp: 0, vu: null, vm: false, pct: 0, hp: true, hr: false, hc: false };
+    }
+    if (t.k === '(') {
+      if (d >= 32) return null;
+      const v = sum(d + 1);
+      const close = toks[i++];
+      if (!v || (close && close.k !== ')')) return null;
+      if (!close) rewrite = true;
+      return v;
+    }
+    if (t.k === 'f' && LH_FN.test(t.v)) {
+      if (d >= 32) return null;
+      if (t.v === 'calc') {
+        const v = sum(d + 1);
+        const close = toks[i++];
+        if (!v || (close && close.k !== ')')) return null;
+        if (!close) rewrite = true;
+        return v;
+      }
+      const args = [];
+      let ty = null;
+      for (;;) {
+        if (args.length > 32) return null;
+        const none = t.v === 'clamp' && args.length !== 1 && toks[i]?.k === 'i' && toks[i].v === 'none'
+          && (!toks[i + 1] || toks[i + 1].k === ',' || toks[i + 1].k === ')');
+        if (none) { i++; if (!preserveClampNone) rewrite = true; args.push(null); }
+        else {
+          const a = sum(d + 1);
+          if (!a || (ty && ty !== a.t)) return null;
+          ty = a.t;
+          args.push(a);
+        }
+        const sep = toks[i++];
+        if (sep?.k === ',') continue;
+        if (!sep) { rewrite = true; break; }
+        if (sep.k === ')') break;
+        return null;
+      }
+      if (!ty || (t.v === 'clamp' ? args.length !== 3 : args.length === 0)) return null;
+      if (t.v !== 'clamp' && args.length === 1) return args[0];
+      const comps = args.map(a => a ? comparableTerm(a) : null);
+      if (args.some((a, idx) => a && !comps[idx])) return null;
+      const unit = comps.find(Boolean)?.[0];
+      if (!unit || comps.some(c => c && c[0] !== unit)) return null;
+      if (t.v === 'clamp') {
+        let v = comps[1][1];
+        if (comps[2]) v = pickNum(v, comps[2][1], false);
+        if (comps[0]) v = pickNum(comps[0][1], v, true);
+        return fromComparableTerm(unit, v);
+      }
+      const isMax = t.v === 'max';
+      let v = comps[0][1];
+      for (let k = 1; k < comps.length; k++) v = pickNum(v, comps[k][1], isMax);
+      return fromComparableTerm(unit, v);
+    }
+    return null;
+  };
+  const res = atom(0);
+  if (!res || res.t !== 'l' || i < toks.length) return null;
+  if (res.hp && !res.hr && !res.hc && !res.vu) {
+    const px = Number.isNaN(res.px) ? 0 : Math.fround(Math.max(-LARGEST_CALC_PX, Math.min(LARGEST_CALC_PX, res.px))) + 0;
+    if (!Number.isFinite(res.px) || Math.abs(res.px) > LARGEST_CALC_PX) rewrite = true;
+    return !rewrite && (typeof CSS === 'undefined' || !CSS.supports || CSS.supports('translate', raw))
+      ? raw : `${px}px`;
+  }
+  if (res.vu) {
+    if (!allowPct || res.vm || res.hp || res.hr) return null;
+    if (!Number.isFinite(res.vp) || !Number.isFinite(res.pct)) return null;
+    const vp32 = Math.fround(res.vp) + 0, pct32 = Math.fround(res.pct) + 0;
+    if (!Number.isFinite(vp32) || !Number.isFinite(pct32)) return null;
+    return !rewrite && (typeof CSS === 'undefined' || !CSS.supports || CSS.supports('translate', raw))
+      ? raw : formatTranslateAxis(0, 0, res.pct + 0, vp32 ? res.vu : null, vp32);
+  }
+  if (!allowPct && res.hc) return null;
+  if (!Number.isFinite(res.px) || !Number.isFinite(res.rem) || !Number.isFinite(res.pct)) return null;
+  if (!Number.isFinite(Math.fround(res.pct)) || !Number.isFinite(Math.fround(res.px + res.rem * 16))) return null;
+  return !rewrite && (typeof CSS === 'undefined' || !CSS.supports || CSS.supports('translate', raw))
+    ? raw : formatTranslateAxis(res.px + 0, res.rem + 0, res.pct + 0);
+}
+function parseTranslateAxis(tok, allowPct, preserveClampNone) {
+  if (!tok) return null;
+  if (tok.includes('(')) return parseTranslateMath(tok, allowPct, preserveClampNone);
+  if (TR_ZERO.test(tok)) return '0px';
+  const lower = tok.toLowerCase();
+  if (allowPct && lower.endsWith('%')) {
+    const s = tok.slice(0, -1);
+    return TR_NUM.test(s) && Number.isFinite(Math.fround(Number(s))) ? tok : null;
+  }
+  if (lower.endsWith('px')) {
+    const s = tok.slice(0, -2);
+    return TR_NUM.test(s) && Number.isFinite(Math.fround(Number(s))) ? tok : null;
+  }
+  if (lower.endsWith('rem')) {
+    const s = tok.slice(0, -3);
+    return TR_NUM.test(s) && Number.isFinite(Math.fround(Number(s) * 16)) ? tok : null;
+  }
+  if (allowPct) {
+    for (const u of TR_VP_UNITS) {
+      if (lower.endsWith(u)) {
+        const s = tok.slice(0, -u.length);
+        if (TR_NUM.test(s)) return Number.isFinite(Math.fround(Number(s))) ? tok : null;
+      }
+    }
+  }
+  return null;
+}
+function parseTranslateParts(v, allowZ, preserveClampNone) {
+  if (v == null) return null;
+  const text = String(v).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+  if (!text) return null;
+  const parts = splitAsciiValues(text);
+  const max = allowZ ? 3 : 2;
+  if (!parts || parts.length < 1 || parts.length > max) return null;
+  const out = [];
+  for (let k = 0; k < parts.length; k++) {
+    const axis = parseTranslateAxis(parts[k], k < 2, preserveClampNone);
+    if (!axis) return null;
+    out.push(axis);
+  }
+  return out;
+}
+export function translateValue(v) {
+  if (typeof v !== 'string') return v;
+  const parts = parseTranslateParts(v, true, true);
+  return parts ? parts.join(' ') : v;
+}
 export function translateParts(v) {
-  const text = String(v ?? '').trim();
-  if (!text || /^(?:none|unset|initial|revert|revert-layer)$/i.test(text) || !cssSupports('translate', text)) return null;
-  const parts = splitCssValues(text.replace(/\/\*[\s\S]*?\*\//g, ' ').trim());
+  const exact = parseTranslateParts(v, true, true);
+  if (exact) return exact;
+  const text = String(v ?? '').trim(), clean = stripCssComments(text);
+  if (!clean || CSS_WIDE_OR_NONE.test(clean) || !cssSupports('translate', text)) return null;
+  const parts = splitCssValues(clean);
   return parts && parts.length >= 1 && parts.length <= 3 ? parts : null;
 }
+export function pressTranslateParts(v) {
+  return parseTranslateParts(v, false, false);
+}
 export function scaleAxis(v, axis) {
-  const text = String(v ?? '').trim();
-  if (!text || /^(?:none|unset|initial|revert|revert-layer)$/i.test(text) || !cssSupports('scale', text)) return '1';
-  const parts = splitCssValues(text.replace(/\/\*[\s\S]*?\*\//g, ' ').trim());
+  const text = String(v ?? '').trim(), clean = stripCssComments(text);
+  if (!clean || CSS_WIDE_OR_NONE.test(clean) || !cssSupports('scale', text)) return '1';
+  const parts = splitCssValues(clean);
   if (!parts || parts.length < 1 || parts.length > 3) return '1';
   const n = parts[axis] ?? parts[0];
   return n.endsWith('%') ? parseFloat(n) / 100 : n;
@@ -472,7 +915,7 @@ export function scaleAxis(v, axis) {
 const LH_UNIT = /^(?:px|in|cm|mm|q|pt|pc|ch|lh|rem|[sld]?v[wh]|vmin|vmax|cq[whib]|cqmin|cqmax)$/i;
 const LH_CONST = /^(?:e|pi|-?infinity|nan)$/i;
 const LH_FN = /^(?:calc|min|max|clamp)$/i;
-function lhTokens(raw) {
+function lhTokens(raw, allowPct = false) {
   const out = [];
   let i = 0, ws = false, n = raw.length;
   const esc = () => {
@@ -485,7 +928,9 @@ function lhTokens(raw) {
       const cp = parseInt(hex[0], 16);
       return cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff) ? '\uFFFD' : String.fromCodePoint(cp);
     }
-    return raw[i++];
+    const cp = raw.codePointAt(i);
+    i += cp > 0xffff ? 2 : 1;
+    return String.fromCodePoint(cp);
   };
   const ident = () => {
     let s = '';
@@ -499,7 +944,7 @@ function lhTokens(raw) {
   while (i < n) {
     const c = raw[i];
     if (/[\t\n\f\r ]/.test(c)) { ws = true; i++; continue; }
-    if (c === '/' && raw[i + 1] === '*') { const end = raw.indexOf('*/', i + 2); i = end < 0 ? n : end + 2; continue; }
+    if (c === '/' && raw[i + 1] === '*') { const end = raw.indexOf('*/', i + 2); if (end < 0) out.unclosed = true; i = end < 0 ? n : end + 2; continue; }
     if ('(),*/'.includes(c)) { out.push({ k: c, ws }); ws = false; i++; continue; }
     if ((c === '+' || c === '-') && (i + 1 >= n || (!/[\d.]/.test(raw[i + 1]) && !(c === '-' && (raw[i + 1] === '\\' || /[a-z_\u0080-\uffff-]/i.test(raw[i + 1])))))) {
       out.push({ k: c, ws }); ws = false; i++; continue;
@@ -507,7 +952,13 @@ function lhTokens(raw) {
     const num = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?/i.exec(raw.slice(i));
     if (num) {
       i += num[0].length;
-      if (raw[i] === '%') return null;
+      if (raw[i] === '%') {
+        if (!allowPct) return null;
+        i++;
+        out.push({ k: 'd', v: num[0], u: '%', ws });
+        ws = false;
+        continue;
+      }
       const unit = raw[i] === '\\' || /[a-z_\u0080-\uffff-]/i.test(raw[i] ?? '') ? ident() : '';
       if (unit === null) return null;
       out.push({ k: unit ? 'd' : 'n', v: num[0], u: unit.toLowerCase(), ws });
@@ -585,6 +1036,7 @@ function parseLineHeightMath(raw) {
       const args = [];
       let ty = null;
       for (;;) {
+        if (args.length > 32) return null;
         const none = t.v === 'clamp' && args.length !== 1 && toks[i]?.k === 'i' && toks[i].v === 'none'
           && (!toks[i + 1] || toks[i + 1].k === ',' || toks[i + 1].k === ')');
         if (none) { i++; args.push('none'); }
@@ -620,8 +1072,9 @@ export function lineHeight(e, value) {
   }
   const math = typeof value === 'string' ? parseLineHeightMath(value) : null;
   if (math) { delete e.$badLeading; return math; }
-  if (t && ((t.includes('(') && !t.startsWith('var(')) || !Number.isNaN(Number(t)) ||
-    (cssSupports('line-height', t) && !/^(?:normal|unset|inherit)$/i.test(t) && !t.startsWith('var(')))) {
+  const isVar = t && /^var\(/i.test(t);
+  if (t && ((t.includes('(') && !isVar) || !Number.isNaN(Number(t)) ||
+    (cssSupports('line-height', t) && !/^(?:normal|unset|inherit)$/i.test(t) && !isVar))) {
     if (value !== e.$badLeading) invalidStyle(e, 'line-height', value);
     e.$badLeading = value;
     return 'unset';
@@ -634,7 +1087,7 @@ export function invalidStyle(e, prop, v) {
 }
 export function S(e, prop, unit, f) {
   Probes?.bind(e, prop, unit, f);
-  let rendered = Adopt;
+  let rendered = DOCUMENTS && Adopt;
   const fx = effect(() => {
     css(e, prop, unit, f(), rendered);
     rendered = false;
@@ -752,43 +1205,106 @@ function moved(e, prop) {
  * names the node the kernel's `resolve_id` would, the nearest in the tree
  * (the deepest common ancestor's first, LLP 1055.000 D3), by its DOM id; a
  * name not yet in the tree is resolved again after the commit builds it. */
-let Refs = null;
+let Refs = null,
+  SvgId = 0;
+function findRef(e, target) {
+  const esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function';
+  for (let a = e.parentElement; a; a = a.parentElement) {
+    let c = null;
+    if (esc) {
+      c = a.querySelector(`[data-exact-id="${CSS.escape(target)}"]`);
+    } else {
+      for (const el of a.getElementsByTagName('*'))
+        if (el.getAttribute('data-exact-id') === target) {
+          c = el;
+          break;
+        }
+    }
+    if (c) return c.id || null;
+  }
+  return null;
+}
+function retryRef(write) {
+  if (!Refs) {
+    Refs = [];
+    After.push(() => {
+      for (const w of Refs.splice(0)) w();
+    });
+  }
+  Refs.push(write);
+}
+/** Mint a unique DOM `id` for an SVG element repeated under a `for`, keeping a served `id` on adoption. */
+export function Sid(e) {
+  if (DOCUMENTS && Adopt) {
+    const m = /^xr(\d+)$/.exec(e.id);
+    if (m && +m[1] > SvgId) SvgId = +m[1];
+    if (e.id) return;
+  }
+  let id;
+  do id = 'xr' + ++SvgId;
+  while (document.getElementById?.(id));
+  e.setAttribute('id', id);
+}
+/** Resolve a literal SVG `href="#…"` to a repeated SVG element's DOM `id`, keeping a matching served `href`. */
+export function Hr(e, ref) {
+  if (DOCUMENTS && Unmarked) (e.$adoptProps ??= new Set()).add('href');
+  const trimmed = ref.trim(),
+    name = trimmed.slice(1),
+    write = () => {
+      const id = findRef(e, name),
+        next = id ? '#' + id : trimmed;
+      if (e.getAttribute('href') !== next) e.setAttribute('href', next);
+      return !id;
+    };
+  if (write()) retryRef(write);
+}
 export function Sr(e, prop, unit, f) {
   Probes?.bind(e, prop, unit, f);
-  effect(() => {
+  let rendered = DOCUMENTS && Adopt;
+  const fx = effect(() => {
     const v = f(),
+      wasRendered = rendered,
       write = () => {
         let missing = false;
         const r =
           v == null
             ? v
-            : String(v).replace(/url\(\s*["']?#([^"')\s]+)["']?\s*\)/g, (m, name) => {
-                const findId = (root, target) => {
-                  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
-                    return root.querySelector(`[data-exact-id="${CSS.escape(target)}"]`);
-                  for (const el of root.getElementsByTagName('*'))
-                    if (el.getAttribute('data-exact-id') === target) return el;
-                  return null;
-                };
-                for (let a = e.parentElement; a; a = a.parentElement) {
-                  const c = findId(a, name);
-                  if (c) return `url(#${c.id})`;
-                }
+            : String(v).replace(/url\(\s*["']?#([^"')\s]+)["']?\s*\)/gi, (m, name) => {
+                const id = findRef(e, name);
+                if (id) return `url(#${id})`;
                 missing = true;
                 return m;
               });
-        css(e, prop, unit, r);
+        css(e, prop, unit, r, wasRendered);
         return missing;
       };
-    if (write()) {
-      if (!Refs) {
-        Refs = [];
-        After.push(() => {
-          for (const w of Refs.splice(0)) w();
-        });
+    rendered = false;
+    if (write()) retryRef(write);
+  });
+  Probes?.track(e, prop, fx);
+}
+/** `P` for an SVG `href` that can reference a rewritten literal `id` (`#name`). */
+export function Pr(e, name, f) {
+  if (DOCUMENTS && Unmarked) (e.$adoptProps ??= new Set()).add(name);
+  effect(() => {
+    let v = f();
+    const authored = v == null ? null : String(v);
+    v = assetUrl(e.localName, name, propURL(name, authored), e);
+    if (v != null && (!navigable(v) || v === '')) v = null;
+    const write = () => {
+      let r = v,
+        missing = false;
+      if (r != null && r.startsWith('#') && r.length > 1) {
+        const id = findRef(e, r.slice(1));
+        if (id) r = `#${id}`;
+        else missing = true;
       }
-      Refs.push(write);
-    }
+      if (r == null) {
+        if (e.hasAttribute(name)) e.removeAttribute(name);
+      } else if (e.getAttribute(name) !== r) e.setAttribute(name, r);
+      return missing;
+    };
+    if (write()) retryRef(write);
   });
 }
 export const backdropValue = (v, report = true) =>
@@ -797,7 +1313,8 @@ export const backdropValue = (v, report = true) =>
  * (motion.js); `image(e)` an image built or adopted (image-pass.js, symbols.js); `frame(e, v)` an
  * iframe's app file (iframes.js); `listItem(e, owner)` and `listRoles(e)` a List's row and its role (list-items.js);
  * `said(e, words)` whether an adopted element keeps the `data-exact-said` it was served, where its template's is
- * `words` (button-fill.js);
+ * `words` (button-fill.js); `dismissalLeaves(e)` whether a removed popover stays for the exit it began as it closed
+ * (navigation.js, installed with the popovers' glue by build.mjs);
  * `documentScroll.track(e)` an element that may be the page's scroller and `documentScroll.mark()` the page's marks
  * after a tree update (document-scroll.js), installed by a plan that can have one: without `?.` where an element
  * says `data-scrolldocument`, so a plan the compiler's rule missed fails at that element. */

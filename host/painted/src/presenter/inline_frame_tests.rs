@@ -596,6 +596,25 @@ fn inline_frame_gives_a_cross_run_ligature_to_its_first_character() {
         next[1]
     );
     close(rotated, expected, 0.01);
+
+    // Rotating 90° leaves the zero-width ligature tail with zero height, so
+    // `run` keeps only Next's line width across scroll offsets (#3145).
+    let mut r90 = boot(&multiline.replace(
+        "scale=sc transform-origin=\"0 0\"",
+        "rotate=\"90deg\" transform-origin=\"0 0\"",
+    ));
+    let port90 = view(&r90, "port");
+    let before = measure(&mut r90, 1).unwrap();
+    close([before[2], before[3], 0., 0.], [pr[3], pr[2], 0., 0.], 0.01);
+    for dy in [17.0, 43.0, 80.0, -60.0] {
+        r90.scroll_by(port90, dy);
+        let after = measure(&mut r90, 1).unwrap();
+        close(
+            [after[2], after[3], 0., 0.],
+            [before[2], before[3], 0., 0.],
+            0.001,
+        );
+    }
 }
 
 #[test]
@@ -1040,4 +1059,346 @@ fn a_roots_copy_handler_hears_one_chord_over_a_selection_once() {
         Some(&exact_plan::Value::str("cx"))
     );
     assert_eq!(*memory.borrow(), "orl");
+}
+
+#[test]
+fn run_link_is_the_front_runs_among_slopped_neighbours() {
+    let src = r#"component App
+  state picked = "none"
+  state paraTaps = 0
+  action pick(w: string)
+    picked = w
+  action onPara
+    paraTaps = paraTaps + 1
+  view
+    column padding=20 gap=16 width=340
+      text testId="para" width=300 font-size=20 line-height=2 press=onPara -exact-press-opacity=0.5
+        text "Plain" testId="plain"
+        text " "
+        text "Btn" testId="btn" press=pick("btn") -exact-hit-slop="16px"
+        text " "
+        text "Docs" testId="docs" href="https://example.com/doc" -exact-hit-slop="12px"
+      text testId="wrap" width=300 font-size=20 line-height=2
+        text href="https://example.com/wrapped"
+          text "Inner" testId="inner" press=pick("inner") -exact-hit-slop="8px"
+"#;
+    let mut p = boot(src);
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let log = opened.clone();
+    p.set_url_opener(move |u| {
+        log.borrow_mut().push(u.to_owned());
+        Ok(())
+    });
+    p.frame();
+    let (para, plain, btn, docs) = (
+        view(&p, "para"),
+        view(&p, "plain"),
+        view(&p, "btn"),
+        view(&p, "docs"),
+    );
+    let (pr, br, dr) = (
+        p.rect_of(plain).unwrap(),
+        p.rect_of(btn).unwrap(),
+        p.rect_of(docs).unwrap(),
+    );
+    let plain_pt = (pr.0 + pr.2 * 0.5, pr.1 + pr.3 * 0.5);
+    let btn_pt = (br.0 + br.2 * 0.5, br.1 + br.3 * 0.5);
+    let docs_pt = (dr.0 + dr.2 * 0.5, dr.1 + dr.3 * 0.5);
+
+    assert_eq!(p.run_link(para, btn_pt.0, btn_pt.1), None);
+    // Where Btn's and Docs's slop overlap, Docs, the later run, is in front.
+    assert_eq!(
+        p.run_link(para, br.0 + br.2 + 1.0, br.1 + br.3 + 4.0)
+            .as_deref(),
+        Some("https://example.com/doc")
+    );
+    // Plain, beyond Docs's slop, takes no link though its paragraph has a press.
+    assert_eq!(p.run_link(para, plain_pt.0, plain_pt.1), None);
+    // Mouse down on Docs, drag onto Btn, release: common ancestor para runs onPara, NOT Docs.
+    p.pointer_down(docs_pt.0, docs_pt.1, 1.).unwrap();
+    p.pointer_move(btn_pt.0, btn_pt.1, 2.).unwrap();
+    p.pointer_up(btn_pt.0, btn_pt.1, 3.).unwrap();
+    assert!(opened.borrow().is_empty(), "{:?}", opened.borrow());
+    assert_eq!(
+        p.host.runner().slot("paraTaps"),
+        Some(&exact_plan::Value::Number(1.0))
+    );
+    // Touch down on Plain (para press-opacity), lift on Btn: must NOT open Docs or suppress onPara.
+    p.set_pointer_kind(PointerKind::Touch);
+    p.pointer_down(plain_pt.0, plain_pt.1, 10.).unwrap();
+    p.pointer_up(btn_pt.0, btn_pt.1, 20.).unwrap();
+    assert!(opened.borrow().is_empty());
+    assert_eq!(
+        p.host.runner().slot("paraTaps"),
+        Some(&exact_plan::Value::Number(2.0))
+    );
+    // A pressable child nested inside an enclosing inline href still follows the enclosing href.
+    let (wrap, inner) = (view(&p, "wrap"), view(&p, "inner"));
+    let ir = p.rect_of(inner).unwrap();
+    assert_eq!(
+        p.run_link(wrap, ir.0 + ir.2 * 0.5, ir.1 + ir.3 + 4.0)
+            .as_deref(),
+        Some("https://example.com/wrapped")
+    );
+}
+
+#[test]
+fn frame_inside_centered_modal_dialog_uses_viewport_placement() {
+    let src = r##"component App
+  state box_f = ""
+  state run_f = ""
+  action open
+    showModal("dlg")
+  action measure
+    let b = frame("inner")
+    let r = frame("run")
+    box_f = b.unavailable ? "unavailable" : `${b.x} ${b.y} ${b.width} ${b.height}`
+    run_f = r.unavailable ? "unavailable" : `${r.x} ${r.y} ${r.width} ${r.height}`
+  view
+    column width=400 height=400
+      button "Open" testId="open" press=open
+      dialog id="dlg" testId="dlg" width=200 height=100 padding=0 border-width=0 background-color="#ffffff"
+        column id="inner" testId="inner" width=180 height=60
+          text font-size=16 line-height="20px"
+            text "Hello" id="run" testId="run"
+          button "Measure" testId="measure" press=measure
+"##;
+    let mut p = boot(src);
+    p.serve_overlays();
+    p.resize(400., 400.);
+    p.frame();
+    p.tap(view(&p, "open")).unwrap();
+    p.run_commands(|| ());
+    p.frame();
+    let dlg = p.rect_of(view(&p, "dlg")).unwrap();
+    assert!(
+        (dlg.0 - 100.).abs() <= 1.0 && (dlg.1 - 150.).abs() <= 1.0,
+        "modal dialog should center in 400x400 viewport, got {dlg:?}"
+    );
+    p.tap(view(&p, "measure")).unwrap();
+    let parse = |name: &str| -> [f64; 4] {
+        let got = slot(&p, name);
+        let s = got.as_str().unwrap();
+        assert_ne!(s, "unavailable", "{name} should be available");
+        let v: Vec<f64> = s.split(' ').map(|n| n.parse().unwrap()).collect();
+        [v[0], v[1], v[2], v[3]]
+    };
+    let bf = parse("box_f");
+    let rf = parse("run_f");
+    assert!(
+        (bf[0] - f64::from(dlg.0)).abs() <= 1.0 && (bf[1] - f64::from(dlg.1)).abs() <= 1.0,
+        "modal inner box frame {bf:?} must match centered dialog origin {dlg:?}"
+    );
+    assert!(
+        (rf[0] - f64::from(dlg.0)).abs() <= 1.0 && (rf[1] - f64::from(dlg.1)).abs() <= 2.0,
+        "modal inline run frame {rf:?} must match centered dialog origin {dlg:?}"
+    );
+}
+
+#[test]
+fn self_scrolling_paragraph_subtracts_own_scroll_for_paint_and_inline_frame() {
+    let src = app(
+        "text \"Line1\\nLine2\\nLine3\\n\"\ntext \"Target\" id=\"run\" color=\"#000000\"",
+        "height=40 overflow-y=\"auto\" white-space=\"pre\" color=\"#000000\"",
+        "",
+        &["run"],
+    );
+    let mut p = boot(&src);
+    let para = view(&p, "paragraph");
+    let before = measure(&mut p, 0).expect("inline frame before scroll");
+    p.scroll_to(para, (0., 40.)).unwrap();
+    p.frame();
+    let after = measure(&mut p, 0).expect("inline frame after own scroll");
+    close(
+        after,
+        [before[0], before[1] - 40., before[2], before[3]],
+        0.01,
+    );
+    // Scrolled "Target" (line 4, originally y = 60..80) now paints inside the 40px viewport at y = 20..40.
+    let frame = p.frame();
+    let b = p.rect_of(para).unwrap();
+    let has_ink = (20..40u32).any(|dy| {
+        (0..40u32).any(|dx| {
+            let px = frame
+                .pixel(b.0 as u32 + dx, b.1 as u32 + dy)
+                .unwrap()
+                .demultiply();
+            px.red() < 128 || px.green() < 128 || px.blue() < 128
+        })
+    });
+    assert!(
+        has_ink,
+        "self-scrolling paragraph must paint scrolled line inside its box"
+    );
+}
+
+#[test]
+fn retained_content_region_keeps_inline_frames_while_pending_and_clears_on_scale_mismatch() {
+    use crate::content_region::{test_hooks, test_service, ContentRegionRegistration};
+    use std::path::PathBuf;
+    let _service = test_service();
+    let src = r#"component App
+  state rev = 0
+  state got = ""
+  action bump
+    rev = rev + 1
+  action read
+    let f = frame("run")
+    got = f.unavailable ? "unavailable" : `${f.provisional}|${f.x}|${f.y}|${f.width}|${f.height}`
+  view
+    column width=400 height=400
+      button "Bump" testId="bump" press=bump
+      button "Read" testId="read" press=read
+      view id="owner" width=400 height=200 overflow-x="hidden" overflow-y="hidden"
+        scroll id="content" width=400 height=200
+          text font-size=16 line-height="20px" width=260
+            text (rev == 0 ? "Hello" : "Hello longer text") id="run"
+        text "Pending" id="pending" position="absolute"
+"#;
+    let (mut p, err) = Presenter::boot_region_with_fixture_fonts(
+        &crate::test_plan(src),
+        (),
+        (400., 400.),
+        1.,
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/caltrain")),
+        PainterChoice::Cpu,
+        ContentRegionRegistration {
+            activate: None,
+            owner: "owner",
+            content: "content",
+            pending: "pending",
+        },
+    )
+    .unwrap();
+    assert!(err.is_none(), "{err:?}");
+    p.frame();
+    let accepted = |p: &Presenter<()>| {
+        p.host
+            .content_region()
+            .unwrap()
+            .receipt()
+            .is_some_and(|r| matches!(r.selection, exact_kernel::RegionSelection::Accepted(_)))
+    };
+    for _ in 0..400 {
+        if accepted(&p) {
+            break;
+        }
+        assert!(p.poll_content_region().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(accepted(&p));
+    p.frame();
+
+    // Hold replacement text in flight so replay paints A with `live_hit == false`.
+    let gate = test_hooks::next_text();
+    p.tap(view(&p, "bump")).unwrap();
+    gate.entered();
+    p.frame();
+    assert!(p.last_frame_succeeded);
+    p.tap(view(&p, "read")).unwrap();
+    let pending = slot(&p, "got");
+    let pending = pending.as_str().unwrap();
+    assert!(
+        pending.starts_with("true|"),
+        "pending retained replay must still publish inline run frame as provisional, got {pending}"
+    );
+
+    // Changing device scale fails the retained paint and must clear stale inline frames.
+    p.brush.scale = 2.0;
+    p.frame();
+    assert!(!p.last_frame_succeeded);
+    assert!(p
+        .host
+        .dispatch_at(view(&p, "read"), exact_runner::Event::Press, p.host.now())
+        .is_none());
+    assert_eq!(
+        slot(&p, "got").as_str().unwrap(),
+        "unavailable",
+        "scale-mismatched failed paint must drop stale inline run frames"
+    );
+    drop(gate);
+}
+
+#[test]
+fn bare_empty_text_all_empty_paragraph_and_padded_empty_parent_have_frames() {
+    // 1. Bare `text id="empty"` without a text literal matches `text "" id="empty"`.
+    let mut with_literal = boot(&app(
+        "text \"Hi\"\ntext \"\" id=\"empty\"\ntext \" there\"",
+        "",
+        "",
+        &["empty"],
+    ));
+    let mut bare = boot(&app(
+        "text \"Hi\"\ntext id=\"empty\"\ntext \" there\"",
+        "",
+        "",
+        &["empty"],
+    ));
+    close(relative(&mut bare, 0), relative(&mut with_literal, 0), 0.01);
+
+    // 2. All-empty unpadded paragraph (`text "" id="empty"` and bare `text id="bare"`):
+    // both return their aligned insertion rectangle rather than `unavailable`.
+    let mut all_empty = boot(&app(
+        "text \"\" id=\"empty\"\ntext id=\"bare\"",
+        "text-align=\"center\"",
+        "",
+        &["empty", "bare"],
+    ));
+    let empty_rect = relative(&mut all_empty, 0);
+    let bare_rect = relative(&mut all_empty, 1);
+    close(empty_rect, [130., 0., 0., 19.], 1.5);
+    close(bare_rect, empty_rect, 0.01);
+
+    // 3. All-empty padded paragraph: shares cached line layout between
+    // measurement and paint without re-laying out, and returns its border box.
+    let solo_plan = crate::test_plan(
+        r#"component App
+  view
+    column
+      text testId="paragraph" font-size=16 line-height="20px" width=260
+        text "" id="padded" padding="3px 5px"
+"#,
+    );
+    let (mut solo, err) = Presenter::boot_with_fixture_fonts(
+        &solo_plan,
+        (),
+        (400., 600.),
+        1.,
+        PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let layouts_after_measure = solo.text.borrow().layout_calls;
+    assert!(layouts_after_measure > 0);
+    let _ = solo.frame();
+    assert_eq!(
+        solo.text.borrow().layout_calls,
+        layouts_after_measure,
+        "all-empty padded paragraph must share cached layout between measure and paint"
+    );
+    let mut padded = boot(&app(
+        "text \"\" id=\"padded\" padding=\"3px 5px\"",
+        "",
+        "",
+        &["padded"],
+    ));
+    close(relative(&mut padded, 0), [0., -3., 10., 25.], 1.5);
+
+    // 4. Inline parent over multiple padded empty children spans all children in LTR and RTL.
+    for dir in ["ltr", "rtl"] {
+        let mut p = boot(&app(
+            "text id=\"outer\" padding=\"2px 4px\" margin-left=6 margin-right=6\n  text \"\" id=\"a\" padding=\"0 3px\"\n  text \"\" id=\"b\" padding=\"0 5px\"",
+            &format!("direction=\"{dir}\""),
+            "",
+            &["outer", "a", "b"],
+        ));
+        let outer = relative(&mut p, 0);
+        let a = relative(&mut p, 1);
+        let b = relative(&mut p, 2);
+        // Outer width = 4 + (3+3) + (5+5) + 4 = 24; a = 6; b = 10.
+        assert!((outer[2] - 24.).abs() < 0.05, "dir={dir} outer={outer:?}");
+        assert!((a[2] - 6.).abs() < 0.05, "dir={dir} a={a:?}");
+        assert!((b[2] - 10.).abs() < 0.05, "dir={dir} b={b:?}");
+    }
 }

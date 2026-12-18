@@ -5,6 +5,7 @@ extension ExactView {
     /// Keep a responder only for authored keyboard input. A field, controller
     /// or native menu retains ownership of the window's input.
     func syncKeyboardFocus(afterMenu: Bool = false) {
+        guard !embedded else { return } // a guest's page holds the focus
         let p = session.presenter
         guard session.state != .destroyed else { return }
         guard canBecomeFirstResponder else {

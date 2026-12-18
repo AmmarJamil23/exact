@@ -74,8 +74,10 @@ function take(lane, queue, ...jobs) {
   return worker;
 }
 
-test('startup clones the compiled module and uses one to four module workers', () => {
-  for (const [cores, count] of [[1, 1], [3, 1], [4, 2], [64, 4]]) {
+test('startup clones the compiled module and scales from one to eight module workers', () => {
+  for (const [cores, count] of [
+    [0, 1], [1, 1], [3, 1], [4, 2], [6, 4], [8, 6], [10, 8], [16, 8], [64, 8], [NaN, 1],
+  ]) {
     const { lane, workers } = setup(cores);
     expect(workers).toHaveLength(count);
     expect(lane.events(1)).toEqual(starting);
@@ -455,4 +457,23 @@ test('retiring a queue forgets its place in worker assignment', () => {
   expect(lane.events(1)).toEqual([1, []]);
   lane.setAsking(2, true);
   expect(take(lane, 1, job(2))).toBe(1);
+});
+
+test('small batches spread concurrently across scaled workers', () => {
+  const { lane, workers } = setup(10);
+  expect(workers).toHaveLength(8);
+  for (const worker of workers) worker.ready();
+  lane.events(1);
+  lane.setAsking(1, true);
+  for (let i = 0; i < 8; i++) {
+    expect(lane.post(1, [job(2 * i + 1), job(2 * i + 2)])).toBe(i + 1);
+  }
+  expect(lane.busyWorkers(1)).toBe(8);
+  expect(lane.idleWorkers()).toBe(0);
+  expect(lane.post(1, [job(17)])).toBe(0);
+  workers[0].answer([1, 0]);
+  workers[0].answer([2, 0]);
+  expect(lane.idleWorkers()).toBe(1);
+  expect(lane.post(1, [job(17)])).toBe(1);
+  lane.close();
 });

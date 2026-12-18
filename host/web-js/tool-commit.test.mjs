@@ -33,12 +33,16 @@ test('a tool whose commit is refused does not report it applied', async () => {
       rt.clock.agent = true;
       rt.mount(() => {});
       const face = { digest: 'd', doors: ['web'] }, row = action => [() => action, {}, 'writes', [false, false, true], 'A tool.', null,
-        () => n(), null, face, 'n'];
+        () => n(), null, face];
+      const webmcp = (offer, run) => {
+        const m = document.modelContext;
+        for (const name of ['add', 'mistyped', 'throws']) offer(name, signal => m.registerTool({ name, execute: (i, o) => run(name, i, o) }, { signal }));
+      };
       tools({
         add: row(rt.act(() => rt.W(n, n() + 1))),
         mistyped: row(rt.act(() => rt.W(n, 'one'))),
         throws: row(rt.act(() => { rt.W(n, 5); throw new rt.Refusal('a refusal in the body'); })),
-      });
+      }, webmcp);
       for (let i = 0; i < 8; i++) await Promise.resolve();
       const agent = async tool => {
         const { call } = globalThis.exact.calls.call({ tool });
@@ -262,12 +266,16 @@ test('a tool owns sends from its then and queue, and reports a standing resource
       first.then = () => rt.M(second, 'second', []);
       const returned = rt.memo(() => choose() ? resource() : slot());
       const row = (action, returns = () => returned()) => [() => rt.act(action), {}, 'writes', [false, false, true], 'A tool.', null, returns, null,
-        { digest: 'd', doors: ['web'] }, 's'];
+        { digest: 'd', doors: ['web'] }];
+      const webmcp = (offer, run) => {
+        const m = document.modelContext;
+        for (const name of ['chain', 'queue', 'wait']) offer(name, signal => m.registerTool({ name, execute: (i, o) => run(name, i, o) }, { signal }));
+      };
       tools({
         chain: row(() => { rt.W(choose, true); rt.M(first, 'first', []); }),
         queue: row(() => { rt.M(queued, 'queued', [1]); rt.M(queued, 'queued', [2]); }, () => other()),
         wait: row(() => rt.M(queued, 'queued', [3])),
-      });
+      }, webmcp);
       const flush = async () => { for (let i = 0; i < 32; i++) await Promise.resolve(); };
       const state = id => {
         const c = exact.calls.called(id);

@@ -487,21 +487,9 @@ fn non_table_groups_and_disabled_or_hidden_members_stay_main_behavior() {
     let mut p = boot(SOURCE);
     assert!(p
         .set_device(&Device {
-            night: false,
-            font_scale: 1.0,
-            orientation: None,
-            screen_reader: exact_runner::ScreenReader::Unknown,
-            locale: "en-US".into(),
-            rtl: false,
-            hour24: false,
-            reduced_motion: false,
-            bold_text: false,
-            high_contrast: false,
             touch: false,
             tv: true,
-            touch_slop: 8.0,
-            dates: String::new(),
-            format_locale: String::new(),
+            ..Device::phone()
         })
         .is_none());
     let tb = id(&p, "tb");

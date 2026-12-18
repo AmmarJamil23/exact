@@ -24,11 +24,7 @@ impl Lowerer<'_> {
             }
         }
         for decl in &file.enums {
-            let values = decl.values.iter().map(|(v, _)| v.clone()).collect();
-            self.ty_id(&Ty::Enum(contract_types::EnumTy::named(
-                decl.name.clone(),
-                values,
-            )))?;
+            self.ty_id(&Ty::Enum(contract_types::EnumTy::named(decl)))?;
         }
         Ok(())
     }

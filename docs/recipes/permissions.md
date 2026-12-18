@@ -1,18 +1,20 @@
 # Recipe: a capability that asks permission
 
-A native module that needs the person's permission (location here) is asked
-for, read as a fact and recovered from in the app's own UI. Exact never
-answers the platform's prompt (LLP 1133 D7).
+Ask for location in the app. The person answers the platform prompt (LLP 1133 D7).
 
-1. **Declare** one grant line, and its purpose in the strings table. The build
-   derives every platform's manifest from it.
+1. **Declare** one grant and its purpose. The build derives each platform's manifest.
 
    ```ts
-   export const grants = 'device.geolocation-approximate locationPurpose';
+   export const grants = 'device.geolocation-approximate purpose.location';
    ```
 
-   `strings/en.json`: `{ "locationPurpose": "Shows the weather where you are." }`.
-   `device.geolocation` is precise; write one, not both.
+   In `strings/en.json`, the dot is part of the key. Keep the table flat.
+
+   ```json
+   { "purpose.location": "Shows the weather where you are." }
+   ```
+
+   For precise location, use `device.geolocation` instead.
 
 2. **Read** the state, a fact: `unknown`, `granted`, `prompt` or
    `denied`, with `available` and `accuracy`.
@@ -28,6 +30,7 @@ answers the platform's prompt (LLP 1133 D7).
 use getCurrentPosition, geolocationStatus, GeolocationPosition, GeolocationStatus from "@exact/geolocation"
 
 component App
+  state lat = 0
   resource location = geolocationStatus() as shape GeolocationStatus else empty()
   mutation located as shape GeolocationPosition then arrived
   action useLocation

@@ -7,16 +7,6 @@ use exact_kernel::{
 };
 use std::collections::HashSet;
 
-struct NoData;
-impl exact_runner::DataSource for NoData {
-    fn query(
-        &mut self,
-        name: &str,
-        _: &[exact_runner::Value],
-    ) -> Result<exact_runner::Value, exact_runner::DataError> {
-        Err(exact_runner::DataError::UnknownSource(name.into()))
-    }
-}
 fn styles(size: f32) -> ControlTextStyles {
     let font = ControlFont {
         family: "UIKit body".into(),
@@ -77,7 +67,7 @@ const SOURCE: &str = r#"component Fields
       svg testId="mark" width=150 height=40 box-sizing="border-box" padding-left="10%"
         rect width=10 height=10
 "#;
-fn field(host: &Host<NoData>, name: &str) -> u32 {
+fn field(host: &Host<()>, name: &str) -> u32 {
     let kernel = host.runner().kernel();
     kernel
         .node_by_key(kernel.find_by_test_id(name)[0])
@@ -85,17 +75,17 @@ fn field(host: &Host<NoData>, name: &str) -> u32 {
         .id
 }
 
-fn boot(measurer: CachedChrome) -> Result<(Host<NoData>, String), crate::HostError> {
+fn boot(measurer: CachedChrome) -> Result<(Host<()>, String), crate::HostError> {
     boot_source(SOURCE, measurer)
 }
 fn boot_source(
     source: &str,
     measurer: CachedChrome,
-) -> Result<(Host<NoData>, String), crate::HostError> {
+) -> Result<(Host<()>, String), crate::HostError> {
     let plan = contract::compile(source).unwrap().encode();
     Host::boot_stored_after_decode(
         crate::host::PlanBytes::Copied(&plan),
-        NoData,
+        (),
         Box::new(measurer),
         crate::host::LaunchLayout::NONE,
         exact_runner::Viewport::sized(400.0, 800.0),
@@ -278,7 +268,7 @@ fn running_session_chrome_failure_keeps_updates_but_withholds_staged_geometry() 
     }
     // Promotion may already have memoized this guessed editor rect. A
     // settled answer equal to that guess must still reach the presenter.
-    let published = |host: &Host<NoData>, id| {
+    let published = |host: &Host<()>, id| {
         let kernel = host.runner().kernel();
         super::layout::published_content_box(&kernel.node(id).unwrap(), kernel)
     };
@@ -315,6 +305,104 @@ fn running_session_chrome_failure_keeps_updates_but_withholds_staged_geometry() 
             .iter()
             .any(|op| op["op"] == "fieldContent" && op["id"] == padded),
         "withheld content boxes must be republished: {settled}"
+    );
+}
+
+#[test]
+fn provisional_field_layout_retry_reemits_withheld_plain_and_viewport_translates() {
+    let source = r#"component App
+  state moved = false
+  action moveIt
+    moved = true
+  view
+    column width="100%" height="100%"
+      input testId="field" aria-label="field"
+      view testId="px" width=40 height=40 translate=(moved ? "0px 35px" : "0px 0px")
+      view testId="vh" width=40 height=40 translate=(moved ? "0px 50vh" : "0px 0px")
+"#;
+    let plan = contract::compile(source).unwrap().encode();
+    let failure = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (mut host, _) = Host::boot(
+        &plan,
+        (),
+        Box::new(CachedChrome {
+            failure: Some(failure.clone()),
+            ..Default::default()
+        }),
+        400.,
+        200.,
+    )
+    .unwrap();
+    let native = field(&host, "field");
+    let px = field(&host, "px");
+    let vh = field(&host, "vh");
+    // Fail chrome measurement while triggering both a font change (provisional
+    // layout) and moving both plain px and viewport vh translates.
+    failure.set(true);
+    let moved = host.runner_mut().act("moveIt", vec![]).unwrap();
+    let resized_font = host
+        .runner_mut()
+        .kernel_mut()
+        .apply(
+            0,
+            10,
+            &[exact_kernel::Op::SetStyle {
+                id: native,
+                patch: Box::new({
+                    let mut s = exact_kernel::StyleProps::default();
+                    s.set_dynamic(
+                        exact_kernel::StyleId::FontSize,
+                        &exact_kernel::StyleValue::Number(31.),
+                    )
+                    .unwrap();
+                    s
+                }),
+            }],
+        )
+        .unwrap();
+    let provisional: serde_json::Value = serde_json::from_str(&host.commit_into(
+        &[
+            exact_runner::Timed {
+                at_ms: 0.,
+                receipt: moved,
+            },
+            exact_runner::Timed {
+                at_ms: 0.,
+                receipt: resized_font,
+            },
+        ],
+        None,
+        crate::batch::Batch::new(),
+    ))
+    .unwrap();
+    assert_eq!(provisional["layoutProvisional"], true, "{provisional}");
+    let has_present = |v: &serde_json::Value, id: u32, y: f64| {
+        v["ops"].as_array().unwrap().iter().any(|op| {
+            op["op"] == "present"
+                && op["id"] == id
+                && op["property"] == "translate"
+                && op["y"].as_f64().is_some_and(|got| (got - y).abs() < 1e-3)
+        })
+    };
+    assert!(
+        !provisional["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["op"] == "present" && op["property"] == "translate"),
+        "provisional failure must withhold geometry presents: {provisional}"
+    );
+    // Once chrome measurement succeeds, the retry must re-emit both withheld translates.
+    failure.set(false);
+    let settled: serde_json::Value = serde_json::from_str(&host.resize(400., 200.)).unwrap();
+    assert!(settled["error"].is_null(), "{settled}");
+    assert!(
+        has_present(&settled, px, 35.),
+        "plain px translate must be re-emitted on retry: {settled}"
+    );
+    assert!(
+        has_present(&settled, vh, 100.),
+        "viewport vh translate must be re-emitted on retry: {settled}"
     );
 }
 
@@ -359,14 +447,8 @@ fn resolved_button_geometry_has_one_measurement_and_presentation_payload() {
 "#;
     let plan = contract::compile(source).unwrap().encode();
     let captured = Rc::new(RefCell::new(Vec::new()));
-    let (mut host, _) = Host::boot(
-        &plan,
-        NoData,
-        Box::new(Capture(captured.clone())),
-        400.,
-        800.,
-    )
-    .unwrap();
+    let (mut host, _) =
+        Host::boot(&plan, (), Box::new(Capture(captured.clone())), 400., 800.).unwrap();
     host.set_insets(31., 0., 0., 0.);
     let kernel = host.runner().kernel();
     let id = kernel
@@ -417,7 +499,7 @@ fn control_size_fonts_feed_em_resolution_and_the_shared_face_payload() {
     .encode();
     let (host, _) = Host::boot_stored_after_decode(
         crate::host::PlanBytes::Copied(&plan),
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         crate::host::LaunchLayout::NONE,
         exact_runner::Viewport::sized(400., 800.),
@@ -503,7 +585,7 @@ fn control_font_stack_is_not_in_the_runtime_catalog() {
         std::ptr::from_ref(&stacks).cast_mut().cast(),
     );
     bridge.set_control_text(Some(record_asks), None);
-    let len = bridge.boot(&plan.encode(), NoData, Hooks::none(), 400., 800.);
+    let len = bridge.boot(&plan.encode(), (), Hooks::none(), 400., 800.);
     let batch: Value = serde_json::from_slice(bridge.output_bytes(len as usize)).unwrap();
     assert!(batch["error"].is_null(), "{batch}");
     let mut asked = ASKED.take();
@@ -511,7 +593,7 @@ fn control_font_stack_is_not_in_the_runtime_catalog() {
     asked.dedup();
     assert_eq!(
         asked,
-        [0, 1, 2, 3, 4, 5].map(|kind| (kind, HOST_FONT_STACK))
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(|kind| (kind, HOST_FONT_STACK))
     );
     let view = |test_id: &str| {
         batch["ops"]
@@ -581,7 +663,7 @@ fn trait_notification_remeasures_buttons_when_control_fonts_are_unchanged() {
     bridge.set_control_text(Some(platform_font), None);
     bridge.set_button_measure(Some(button));
     SCALE.set(1.0);
-    let n = bridge.boot(&plan, NoData, hooks, 400.0, 800.0);
+    let n = bridge.boot(&plan, (), hooks, 400.0, 800.0);
     assert!(String::from_utf8_lossy(bridge.output_bytes(n as usize)).contains("\"error\":null"));
     assert!(CALLS.get() > 0, "the fixture must boot a native button");
     CALLS.set(0);
@@ -642,7 +724,7 @@ fn a_field_in_a_grouped_row_is_asked_for_and_published_as_the_cells_field() {
     let plan = contract::compile(source).unwrap().encode();
     let kinds = Rc::new(RefCell::new(Vec::new()));
     let (host, batch) =
-        crate::Host::boot(&plan, NoData, Box::new(Kinds(kinds.clone())), 400., 800.).unwrap();
+        crate::Host::boot(&plan, (), Box::new(Kinds(kinds.clone())), 400., 800.).unwrap();
     let asked = kinds.borrow().clone();
     assert!(
         asked.contains(&4) && asked.contains(&(3 | 4)) && asked.contains(&0),
@@ -765,4 +847,266 @@ fn a_boot_whose_resize_round_fails_sends_its_held_geometry_on_recovery() {
         !ops_of(&settled, "fieldContent", padded).is_empty(),
         "{settled}"
     );
+}
+
+/// LLP 1069.011.001 D8 (#3641): `field_fonts` reads kinds 6–9 (returning `None`
+/// when a host like iOS returns size 0), `CFieldChromeRequest.control_size`
+/// forwards the single-line field's size while keeping `textarea` at `2`, and
+/// clearing `-exact-control-size` via `unset` omits `"control_size"` on the wire.
+#[test]
+fn field_fonts_and_chrome_request_carry_control_size_for_single_line_fields() {
+    use std::{cell::RefCell, ffi::c_void, rc::Rc};
+
+    extern "C" fn mac_fonts(
+        _ctx: *mut c_void,
+        kind: u8,
+        _family: u16,
+    ) -> crate::control_text::CControlFont {
+        static NAME: &[u8] = b".AppleSystemUIFont";
+        let size = match kind {
+            6 => 9.0,
+            7 => 11.0,
+            8 => 13.0,
+            9 => 13.0,
+            _ => 13.0,
+        };
+        crate::control_text::CControlFont {
+            family: NAME.as_ptr(),
+            family_len: NAME.len(),
+            size,
+            weight: 400,
+            italic: 0,
+        }
+    }
+    extern "C" fn ios_fonts(
+        _ctx: *mut c_void,
+        kind: u8,
+        _family: u16,
+    ) -> crate::control_text::CControlFont {
+        static NAME: &[u8] = b".AppleSystemUIFont";
+        if kind >= 6 {
+            return crate::control_text::CControlFont {
+                family: std::ptr::null(),
+                family_len: 0,
+                size: 0.0,
+                weight: 0,
+                italic: 0,
+            };
+        }
+        crate::control_text::CControlFont {
+            family: NAME.as_ptr(),
+            family_len: NAME.len(),
+            size: 17.0,
+            weight: 400,
+            italic: 0,
+        }
+    }
+
+    let mac = crate::control_text::field_fonts(mac_fonts, std::ptr::null_mut())
+        .expect("macOS supplies per-size field fonts");
+    assert_eq!(mac.mini.as_ref().map(|f| f.size), Some(9.0));
+    assert_eq!(mac.small.as_ref().map(|f| f.size), Some(11.0));
+    assert_eq!(mac.medium.as_ref().map(|f| f.size), Some(13.0));
+    assert_eq!(mac.large.as_ref().map(|f| f.size), Some(13.0));
+    assert!(
+        crate::control_text::field_fonts(ios_fonts, std::ptr::null_mut()).is_none(),
+        "iOS returns size 0 for kinds 6..=9 so UITextField stays at body"
+    );
+
+    struct Capture(Rc<RefCell<Vec<(u8, u8)>>>);
+    #[allow(unsafe_code)]
+    extern "C" fn record(
+        ctx: *mut c_void,
+        r: *const crate::control_text::CFieldChromeRequest,
+    ) -> crate::control_text::CFieldChrome {
+        let (out, r) = unsafe { (&*(ctx as *const RefCell<Vec<(u8, u8)>>), &*r) };
+        out.borrow_mut().push((r.kind, r.control_size));
+        crate::control_text::CFieldChrome::default()
+    }
+    impl TextMeasurer for Capture {
+        fn measure(&mut self, r: &TextMeasureRequest<'_>) -> TextMetrics {
+            MonospaceMeasurer::default().measure(r)
+        }
+        fn field_chrome(&mut self, r: &FieldChromeRequest) -> FieldChrome {
+            crate::control_text::chrome(record, Rc::as_ptr(&self.0) as *mut _, r)
+        }
+    }
+
+    let src = r#"component App
+  state cleared = false
+  action toggle
+    cleared = !cleared
+  view
+    column
+      input testId="mini" value="" -exact-control-size="mini"
+      input testId="search" type="search" value="" -exact-control-size="large"
+      input testId="toggleable" value="" -exact-control-size=(cleared ? "unset" : "small")
+      textarea testId="area" value=""
+      button "Toggle" press=toggle testId="btn"
+"#;
+    let plan = contract::compile(src).unwrap().encode();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (mut host, first) =
+        crate::Host::boot(&plan, (), Box::new(Capture(seen.clone())), 400., 600.).unwrap();
+    let asked = seen.borrow().clone();
+    assert!(asked.contains(&(0, 0)), "mini text input: {asked:?}");
+    assert!(asked.contains(&(2, 3)), "large search input: {asked:?}");
+    assert!(asked.contains(&(0, 1)), "small text input: {asked:?}");
+    assert!(asked.contains(&(3, 2)), "textarea stays medium: {asked:?}");
+
+    let toggleable = field(&host, "toggleable");
+    let first_ops: serde_json::Value = serde_json::from_str(&first).unwrap();
+    let initial_size = first_ops["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == toggleable && op["style"].is_object())
+        .and_then(|op| op["style"]["control_size"].as_str());
+    assert_eq!(initial_size, Some("small"));
+
+    let btn = field(&host, "btn");
+    let after = host.dispatch(btn, exact_runner::Event::Press);
+    let after_ops: serde_json::Value = serde_json::from_str(&after).unwrap();
+    let cleared_style = after_ops["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|op| op["op"] == "style" && op["id"] == toggleable)
+        .expect("style op after unset");
+    assert!(
+        cleared_style["style"].get("control_size").is_none(),
+        "unset control_size must be omitted on the wire so Swift restores pristine size: {cleared_style}"
+    );
+}
+
+/// Review #3641 round 3 (findings 2 & 3):
+/// - On macOS (`Column::Mac`), `-exact-control-size` on `select` and `input type="date"`
+///   sets the kernel's computed font size from `env.field_fonts` so `1em` lengths match
+///   AppKit's displayed title size (9 pt for `mini`), while authored `font-size` wins and
+///   clearing restores parent inheritance.
+/// - `set_control_text_styles` updates unsized single-line `input` alongside sibling
+///   `textarea` even when `env.field_fonts` carries a different `medium` entry, while
+///   explicitly sized inputs still read `env.field_fonts`.
+#[test]
+fn mac_control_size_em_and_unsized_field_styles_update_consistently() {
+    let src = r#"component App
+  state cleared = false
+  action clear
+    cleared = true
+  view
+    column font-size=32
+      select testId="sel" -exact-control-size=(cleared ? "unset" : "mini") margin-left="1em"
+        option "One"
+      select testId="sel-authored" -exact-control-size="mini" font-size=20 margin-left="1em"
+        option "One"
+      input testId="date" type="date" value="2026-12-07" -exact-control-size=(cleared ? "unset" : "mini") margin-left="1em"
+      input testId="unsized" value=""
+      input testId="medium" value="" -exact-control-size="medium"
+      input testId="mini" value="" -exact-control-size="mini"
+      textarea testId="area" value=""
+      button "Clear" press=clear testId="clear"
+"#;
+    let plan = contract::compile(src).unwrap().encode();
+    let (mut host, _) =
+        crate::Host::boot(&plan, (), Box::new(CachedChrome::default()), 400., 600.).unwrap();
+    let sized = |px| ControlFont {
+        family: "Platform 42".into(),
+        family_id: 42,
+        size: px,
+        weight: 400,
+        style: FontStyle::Normal,
+    };
+    let field_fonts = exact_kernel::ButtonFonts {
+        mini: Some(sized(9.0)),
+        small: Some(sized(11.0)),
+        medium: Some(sized(13.0)),
+        large: Some(sized(13.0)),
+    };
+    let installed = host.measuring_traits_changed(Some(crate::control_text::ControlFonts {
+        styles: styles(13.0),
+        button_fonts: None,
+        field_fonts: Some(field_fonts),
+        bar_item_font: None,
+    }));
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&installed).unwrap()["error"].is_null(),
+        "{installed}"
+    );
+
+    let sel = field(&host, "sel");
+    let sel_authored = field(&host, "sel-authored");
+    let date = field(&host, "date");
+    let plain = field(&host, "unsized");
+    let medium = field(&host, "medium");
+    let mini = field(&host, "mini");
+    let area = field(&host, "area");
+
+    if cfg!(target_os = "macos") {
+        let k = host.runner().kernel();
+        assert_eq!(
+            k.node(sel).unwrap().style.margin_left,
+            exact_kernel::Dimension::Points(9.0),
+            "mini select 1em must follow AppKit's 9 pt mini font, not the 32 pt parent"
+        );
+        assert_eq!(
+            k.node(date).unwrap().style.margin_left,
+            exact_kernel::Dimension::Points(9.0),
+            "mini date input 1em must follow AppKit's 9 pt mini font, not the 32 pt parent"
+        );
+        assert_eq!(
+            k.node(sel_authored).unwrap().style.margin_left,
+            exact_kernel::Dimension::Points(20.0),
+            "authored font-size on mini select must win for 1em"
+        );
+    }
+
+    // Changing default control text styles to 28 pt must update unsized single-line input
+    // alongside sibling textarea, even while field_fonts still holds a 13 pt medium entry.
+    let updated = host.set_control_text_styles(styles(28.0));
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&updated).unwrap()["error"].is_null(),
+        "{updated}"
+    );
+    let k = host.runner().kernel();
+    assert_eq!(
+        k.node(area).unwrap().text_style().font_size,
+        28.0,
+        "textarea updates to 28 pt"
+    );
+    assert_eq!(
+        k.node(plain).unwrap().text_style().font_size,
+        28.0,
+        "unsized single-line input must follow ControlTextStyles::field (28 pt), not field_fonts.medium (13 pt)"
+    );
+    assert_eq!(
+        k.node(medium).unwrap().text_style().font_size,
+        13.0,
+        "explicitly medium-sized input consults field_fonts.medium"
+    );
+    assert_eq!(
+        k.node(mini).unwrap().text_style().font_size,
+        9.0,
+        "explicitly mini-sized input consults field_fonts.mini"
+    );
+
+    if cfg!(target_os = "macos") {
+        let clear = field(&host, "clear");
+        let after = host.dispatch(clear, exact_runner::Event::Press);
+        assert!(
+            serde_json::from_str::<serde_json::Value>(&after).unwrap()["error"].is_null(),
+            "{after}"
+        );
+        let k = host.runner().kernel();
+        assert_eq!(
+            k.node(sel).unwrap().style.margin_left,
+            exact_kernel::Dimension::Points(32.0),
+            "clearing -exact-control-size on select restores parent inheritance"
+        );
+        assert_eq!(
+            k.node(date).unwrap().style.margin_left,
+            exact_kernel::Dimension::Points(32.0),
+            "clearing -exact-control-size on date restores parent inheritance"
+        );
+    }
 }

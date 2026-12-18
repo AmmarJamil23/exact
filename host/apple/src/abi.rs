@@ -42,7 +42,7 @@ pub struct Bridge<D: DataSource> {
     segmented_measure: Option<crate::control_text::SegmentedMeasureFn>,
     measure_revision: Option<Rc<std::cell::Cell<u64>>>,
     fonts_ctx: *mut c_void,
-    inline_geometry: Option<Rc<dyn exact_runner::geometry::InlineGeometry>>,
+    inline_geometry: Option<crate::geometry::InlineCallbacks>,
     /// The archive's `compat.json` (LLP 1030 D3a), from the `host!`
     /// invocation: what the runner's `delivery` resource says about this
     /// binary's cohort, its update store, and its executors.
@@ -57,7 +57,13 @@ pub struct Bridge<D: DataSource> {
     /// The session's wake, which an archive with no executor calls itself.
     wake: Option<(crate::executor::WakeFn, *mut c_void)>,
     no_io_waker: Option<without_io::NoIoWaker>,
+    /// A guest app's runtime, whose requests go to its page as calls of the capabilities it was passed
+    guest: bool,
     launch: Option<String>,
+    /// The manifest's `start_url` (`set_launch_location`): where a boot opens
+    /// when no link or window gave a location and the routes' `launch=`
+    /// names none (LLP 1038 D5).
+    start: Option<String>,
     /// Whether motion an author's commit begins waits for the first presented
     /// frame (LLP 1003.001 D7): every host booted here takes it.
     start_on_frame: bool,
@@ -96,6 +102,7 @@ pub struct Bridge<D: DataSource> {
     /// Decoded static embedded plan cached across `plan_launch_viewport_flags`
     /// and the immediately following `boot_bytes` (consumed once at boot).
     pub(super) decoded_static_plan: Option<(usize, usize, exact_plan::Plan)>,
+    pub(super) asset_root: Option<std::path::PathBuf>,
     input: Vec<u8>,
     output: Vec<u8>,
 }
@@ -134,7 +141,9 @@ impl<D: DataSource> Bridge<D> {
             parked: std::collections::BTreeMap::new(),
             wake: None,
             no_io_waker: None,
+            guest: false,
             launch: None,
+            start: None,
             start_on_frame: false,
             app_module: crate::app_module::Later::new(),
             app_call: None,
@@ -155,6 +164,7 @@ impl<D: DataSource> Bridge<D> {
             row_reuse: false,
             binary_wire: false,
             decoded_static_plan: None,
+            asset_root: None,
             input: Vec::new(),
             output: Vec::new(),
         }
@@ -177,21 +187,6 @@ impl<D: DataSource> Bridge<D> {
         };
         exact_route::protocol_location_of(href, protocol, template)
             .map_or(0, |location| self.emit(location))
-    }
-
-    /// A pre-boot location; a live session receives dispatch kind 14 or 72 instead.
-    /// A leading NUL marks an internal launch (`start_url`, named window); any
-    /// other pre-boot location is an external entry (LLP 1038 D8).
-    pub fn set_launch_location(&mut self, len: usize) {
-        if self.host.is_none() && self.launch.is_none() {
-            let raw = String::from_utf8_lossy(&self.input[..len.min(self.input.len())]);
-            let (loc, external) = match raw.strip_prefix('\0') {
-                Some(s) => (s.to_owned(), false),
-                None => (raw.into_owned(), true),
-            };
-            self.launch = Some(loc);
-            self.launch_facts.external_launch = external;
-        }
     }
 
     /// Explicit authored region, used by every subsequent fresh/candidate boot.
@@ -292,12 +287,13 @@ impl<D: DataSource> Bridge<D> {
             parked,
             wake,
             links,
+            guest,
             ..
         } = self;
         // A widget's entry starts its own executor when the archive links
         // I/O (`entry_timeline`): only an archive without I/O refuses.
         if let (Some(h), None) = (host.as_mut(), links.io) {
-            Self::emit_without_io(h, *wake, s);
+            Self::emit_without_io(h, *wake, s, *guest);
         }
         if let (Some(h), Some(x)) = (host.as_mut(), executor.as_deref()) {
             if !h.runner_mut().intersect_due().is_empty() {
@@ -423,6 +419,7 @@ impl<D: DataSource> Bridge<D> {
                 let captured = host.turn.canvas.expect("linked").captured;
                 captured(host, ticket, &body, self.links.io.map(|io| io.write_file))
             }
+            9 if self.guest => guest::capability_response(&body),
             2..=4 => Outcome::Failed {
                 kind: match kind {
                     2 => FailureKind::Refused,
@@ -464,7 +461,7 @@ impl<D: DataSource> Bridge<D> {
         if let Some(refusal) = self.refuse_analysis() {
             return refusal;
         }
-        match self.boot_fresh(plan, data, hooks, width, height) {
+        match self.boot_fresh(plan, data, hooks, width, height, true) {
             Ok(batch) => self.emit(batch),
             Err(e) => self.refuse(&format!("boot: {e}")),
         }
@@ -507,7 +504,14 @@ impl<D: DataSource> Bridge<D> {
                 None => Ok(admitted),
             });
             match source.and_then(|source| {
-                self.boot_fresh(PlanBytes::Copied(&bytes), source, hooks, width, height)
+                self.boot_fresh(
+                    PlanBytes::Copied(&bytes),
+                    source,
+                    hooks,
+                    width,
+                    height,
+                    false,
+                )
             }) {
                 Ok(batch) => {
                     self.decoded_static_plan = None;
@@ -646,7 +650,7 @@ impl<D: DataSource> Bridge<D> {
             .checked_add(receipt_len)
             .and_then(|n| n.checked_add(module_len));
         if total != Some(self.input.len())
-            || plan_len > 32 * 1024 * 1024
+            || plan_len > 64 * 1024 * 1024
             || receipt_len > 1024 * 1024
             || module_len > 32 * 1024 * 1024
         {
@@ -736,19 +740,6 @@ impl<D: DataSource> Bridge<D> {
         length
     }
 
-    /// Boot from the input buffer's first `len` bytes (a plan the app
-    /// fetched — the dev loop's restart).
-    pub fn prepare_plan(
-        &mut self,
-        len: usize,
-        data: D,
-        hooks: Hooks,
-        width: f32,
-        height: f32,
-    ) -> u32 {
-        self.prepare_plan_with_delivery(len, data, hooks, width, height, None)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_plan_carried(
         &mut self,
@@ -775,6 +766,9 @@ impl<D: DataSource> Bridge<D> {
         // Build the candidate beside the live host. A decode, app-identity,
         // or runner refusal must not turn a reload into an empty window.
         let carried = carried.or_else(|| self.host.as_ref().map(Host::carry));
+        let booted_faults = carried
+            .as_ref()
+            .and_then(exact_runner::Carried::fault_snapshot);
         let (measurer, renewed_measures) = self.measurer(&hooks);
         // A reload carries the running store (`Carried::store`). A fresh
         // session takes the granted platform snapshot before its first query,
@@ -801,19 +795,20 @@ impl<D: DataSource> Bridge<D> {
         if carried.as_ref().is_none_or(|c| c.fresh_state) {
             self.seed_window_state(&mut snapshot);
         }
-        let fonts = self.fonts;
-        let fonts_ctx = self.fonts_ctx;
+        let (fonts, fonts_ctx) = (self.fonts, self.fonts_ctx);
         let control_text = self.control_text;
         let native_timers = self.native_timers;
+        let hold_modules = self.should_hold_modules() || self.bound.is_some();
         let wall = self.live_clock;
         let ctx = hooks.ctx;
         let launch = self.launch();
+        let layout = self.replacement_layout(width, height);
         match exact_runner::time::launching_with(launch, || {
             Host::boot_stored_after_decode_mode(
                 PlanBytes::input(&plan, entry),
                 data,
                 measurer,
-                self.launch_layout.clone(),
+                layout.clone(),
                 self.boot_viewport(width, height),
                 carried.as_ref(),
                 snapshot,
@@ -821,7 +816,7 @@ impl<D: DataSource> Bridge<D> {
                 self.compat,
                 self.delivery,
                 delivery,
-                self.launch.as_deref().unwrap_or("/"),
+                self.launch_location(),
                 self.start_on_frame,
                 self.region,
                 None,
@@ -832,7 +827,11 @@ impl<D: DataSource> Bridge<D> {
                 }),
                 self.links.clone(),
                 fonts.map(|callback| (callback, fonts_ctx)),
+                self.asset_root.as_deref(),
                 move |runner| {
+                    if hold_modules {
+                        runner.hold_modules();
+                    }
                     if native_timers {
                         runner.use_native_timers(true);
                         runner.set_live_clock(wall.map(preferences::sampler));
@@ -856,6 +855,8 @@ impl<D: DataSource> Bridge<D> {
                     .then(crate::batch::take_binary_wire)
                     .flatten();
                 self.output = binary.clone().unwrap_or_else(|| batch.as_bytes().to_vec());
+                debug_assert_eq!(host.viewport(), (width, height));
+                debug_assert_eq!(host.runner().viewport().preferences, self.preferences);
                 self.prepared = Some(PreparedHost {
                     host,
                     batch,
@@ -866,7 +867,10 @@ impl<D: DataSource> Bridge<D> {
                     module: false,
                     let_go: false,
                     carried_from: self.host.as_ref().map(Host::carry),
-                    geometry: self.launch_layout.geometry.clone(),
+                    booted_faults,
+                    geometry: layout.geometry,
+                    preferences: self.preferences,
+                    tree_base: base,
                 });
                 self.output.len() as u32
             }
@@ -948,7 +952,6 @@ impl<D: DataSource> Bridge<D> {
             4 => Event::Focus,
             5 => Event::Blur,
             7 => Event::Submit,
-            8 => Event::Load,
             9 => Event::Message(payload),
             11 => Event::Dblclick,
             12 => Event::Swiperight,
@@ -966,8 +969,20 @@ impl<D: DataSource> Bridge<D> {
             // the history swipe the Mac tracks (60), swipeleft (61), a scroll
             // drag's start (62) and release (63), pointercancel (65), swipe (66),
             // pinch (67) and pinchrelease (68), a drag source's start (69)
-            // and end (70), a drag's `dragover` (71), and `keyboardgeometrychange` (73) (`Event::of_host_kind`).
-            6 | 10 | 13 | 19 | 20 | 21 | 28..=38 | 40..=44 | 46..=48 | 50..=63 | 65..=71 | 73 => {
+            // and end (70), a drag's `dragover` (71), `keyboardgeometrychange` (73),
+            // plain text field `compositionstart` (74) and `compositionend` (75) (`Event::of_host_kind`),
+            // and `load` (8), whose image's natural size the runner reads from `exact_intrinsic`.
+            6
+            | 8
+            | 10
+            | 13
+            | 19..=21
+            | 28..=38
+            | 40..=44
+            | 46..=48
+            | 50..=63
+            | 65..=71
+            | 73..=75 => {
                 match crate::documents::decode_host_event(
                     kind,
                     &payload,
@@ -988,6 +1003,7 @@ impl<D: DataSource> Bridge<D> {
             // @ref LLP 1038 D8 — the next ABI kind after scroll; 72 is external entry.
             14 => Event::Navigate(payload),
             72 => return self.dispatch_external_navigate(view, payload, act, now_ms),
+            76 => return self.dispatch_back_navigate(view, payload, act, now_ms),
             15 => {
                 let Some(event) = Event::height_release_payload(&payload) else {
                     let out = self.host.as_ref().map_or_else(not_booted, |h| {
@@ -1161,17 +1177,18 @@ impl<D: DataSource> Bridge<D> {
 
     /// Move the clock: `mode` 0 fires due timers, 1 stops after a request,
     /// 2 lands armed `then`s, 3 lands them only if earliest due, 4 enters
-    /// close/quit drain and lands due queue turns and required `then`s.
+    /// close/quit drain and lands due queue turns and required `then`s,
+    /// and 5 also releases already due answer timers (`clock data`).
     pub fn advance(&mut self, now_ms: f64, mode: u32) -> u32 {
         let out = self.host.as_mut().map_or_else(not_booted, |h| match mode {
-            2..=4 => h.land_then(mode),
+            2..=5 => h.land_then(mode),
             1 => h.advance_until_request(now_ms),
             _ => h.advance(now_ms),
         });
+        self.sync_window_mode();
         self.emit(out)
     }
 
-    /// Whether the display drives frame tasks (LLP 1073 D4).
     /// A presented display frame (LLP 1073 D5).
     pub fn frame(&mut self, now_ms: f64) -> u32 {
         let out = self
@@ -1384,6 +1401,9 @@ impl<D: DataSource> Bridge<D> {
         // `tap @t` / `type @t` answer a held device request (LLP 1069.007
         // D4) before any view is looked up.
         let out = match self.host.as_mut() {
+            Some(h) if exact_runner::agent::source_hold_refusal(&request).is_some() => {
+                exact_runner::agent::handle(h.runner(), &request)
+            }
             Some(h)
                 if exact_runner::json::field_str(&request, "op").as_deref() == Some("actions")
                     && exact_runner::json::field_bool(&request, "drain") =>
@@ -1420,6 +1440,8 @@ pub type Cell<D> = RefCell<Bridge<D>>;
 
 mod answers;
 mod boot;
+mod guest;
+pub use boot::asset_root_from_bytes;
 mod canvas_performance;
 use boot::PreparedHost;
 pub(crate) use boot::TreeBase;

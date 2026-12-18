@@ -1,4 +1,4 @@
-import { hasPageOrigin, isLocalNetwork, isLoopback, matchesPage, networkGrantTuple, schemeGrants, validNetworkGrant } from "./navigation/network.js";
+import { hasPageOrigin, isCloudMetadata, isLocalNetwork, isLoopback, matchesPage, networkGrantTuple, schemeGrants, validNetworkGrant } from "./navigation/network.js";
 // Admission matches the sealed, typed output of the Rust grant parser (LLP 1047.002 D3).
 // App code is the page, so this is parity admission rather than a sandbox.
 const INVALID_GRANTS = "the grant set was not validated";
@@ -286,8 +286,9 @@ export function admittingGrant(set, value, operation = "fetch", render = globalT
     if (render && grant[0] !== 'fetch' && grant[0] !== 'fetch-subdomains') return false;
     if (grant[0] === kind + "-local-network") return schemeGrants[kind + "-scheme"].includes(scheme) && isLocalNetwork(host, grant[1] === "development");
     if (grant[0] === kind + "-loopback") return schemeGrants[kind + "-scheme"].includes(scheme) && isLoopback(host);
-    return grant[1] === scheme && (grant[0] === kind + "-scheme" || grant[3] === port &&
-      (grant[0] === kind && grant[2] === host || grant[0] === kind + "-subdomains" && host.endsWith("." + grant[2]) && host.length > grant[2].length + 1));
+    if (grant[0] === kind + "-scheme") return grant[1] === scheme && (kind !== "fetch" || !isCloudMetadata(host));
+    return grant[1] === scheme && grant[3] === port &&
+      (grant[0] === kind && grant[2] === host || grant[0] === kind + "-subdomains" && host.endsWith("." + grant[2]) && host.length > grant[2].length + 1);
   });
   if (other) return other[1];
   const page = allowSelf && kind === 'fetch' && selfEntry(set);

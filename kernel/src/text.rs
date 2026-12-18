@@ -223,6 +223,33 @@ impl Markup {
     }
 }
 
+/// Plain or spoken text extraction for a `markup="markdown"` or atom-carrying
+/// text node, linked by hosts that include `exact-markdown` (LLP 1045, LLP 1047 D4).
+/// Arguments: `(source, markdown, atoms, faces, spoken)`.
+pub type MarkupTextReader = fn(&str, bool, &str, &str, bool) -> String;
+
+static MARKUP_READER: std::sync::OnceLock<MarkupTextReader> = std::sync::OnceLock::new();
+
+/// Register the Markdown and inline-atom text reader used by `read_runs`,
+/// `spoken_runs`, and `press_face`.
+pub fn link_markup_reader(reader: MarkupTextReader) {
+    let _ = MARKUP_READER.set(reader);
+}
+
+/// Extract plain or spoken text from a `markup="markdown"` or atom-carrying
+/// node through the linked reader, if registered.
+pub(crate) fn read_markup(
+    source: &str,
+    markdown: bool,
+    kinds: &str,
+    faces: &str,
+    spoken: bool,
+) -> Option<String> {
+    MARKUP_READER
+        .get()
+        .map(|read| read(source, markdown, kinds, faces, spoken))
+}
+
 /// Paragraph-level style: what applies to the whole measured block.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Paragraph {
@@ -648,12 +675,14 @@ pub trait TextMeasurer {
     }
 
     /// A text control's own text, where the host's control sets it with a
-    /// text engine of its own (LLP 1115.001 D8: Android's `EditText`): its
-    /// width, height and first baseline at the offer, asked during layout.
-    /// `None`, the default, measures it as any paragraph.
+    /// text engine of its own (LLP 1115.001 D8: Android's `EditText`; LLP 1045
+    /// D3/D5: Apple's Markdown editor, whose `stamp` identifies the field's
+    /// live reveal range): its width, height and first baseline at the offer,
+    /// asked during layout. `None`, the default, measures it as any paragraph.
     fn field_text(
         &mut self,
         _kind: crate::FieldKind,
+        _stamp: Option<&ParagraphStamp>,
         _request: &TextMeasureRequest<'_>,
     ) -> Option<TextMetrics> {
         None

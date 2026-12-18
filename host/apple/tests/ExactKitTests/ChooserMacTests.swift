@@ -10,6 +10,13 @@ final class ChooserMacTests: XCTestCase {
     private var windows: [NSWindow] = []
     override func tearDown() { windows.forEach { $0.close() }; windows.removeAll() }
 
+    private func attachWindow(to presenter: Presenter) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = presenter.viewport
+        windows.append(window)
+    }
+
     private static let providers = ["Apple Maps", "Google Maps", "Waze"]
     private func text(_ id: Int, _ value: String) -> [[String: Any]] {
         [["op": "create", "id": id, "kind": "text", "props": ["text": value]],
@@ -27,10 +34,7 @@ final class ChooserMacTests: XCTestCase {
                          props: [Int: [String: String]] = [:], cancels: Int = 1) -> Presenter {
         _ = NSApplication.shared
         let p = Presenter()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = p.viewport
-        windows.append(window)
+        attachWindow(to: p)
         var ops: [[String: Any]] = [
             ["op": "create", "id": 1, "kind": "button", "props": ["popovertarget": "c"]],
             ["op": "create", "id": 2, "kind": "view", "props": ["popover": "auto", "id": "c", "accessibilityRole": "alertdialog", "accessibilityLabel": label]],
@@ -464,7 +468,7 @@ final class ChooserMacTests: XCTestCase {
         XCTAssertEqual(image.size, NSSize(width: 16, height: 8), "fitted to a menu image, its ratio kept")
     }
 
-    func testATintedRasterMenuRowUsesTemplateImageAndUpdatesImageKey() throws {
+    private func raster() throws -> any ImageLease {
         final class StubBitmap: ImageBitmap {
             let image: CGImage
             let naturalSize: CGSize
@@ -480,6 +484,52 @@ final class ChooserMacTests: XCTestCase {
             let image: any ImageBitmap
             init(_ bitmap: StubBitmap) { image = bitmap }
         }
+        let ctx = try XCTUnwrap(CGContext(data: nil, width: 72, height: 72, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        return StubLease(StubBitmap(try XCTUnwrap(ctx.makeImage())))
+    }
+
+    func testAStatusItemTakesALateImageAndKeepsTheAuthoredSize() throws {
+        _ = NSApplication.shared
+        let session = ExactApp.shared.makeSession(label: "main")
+        defer { session.destroy() }
+        let p = session.presenter
+        attachWindow(to: p)
+        var face = ButtonFace()
+        face.label = "Recorder"
+        p.buttonFace = { _ in face }
+        p.apply(wireBatch([
+            ["op": "create", "id": 1, "kind": "button", "props": ["menuPlacement": "status"]],
+            ["op": "create", "id": 2, "kind": "image", "props": ["imageSource": "mic.svg"]],
+            ["op": "style", "id": 2, "style": ["width": 18, "height": 18]],
+            ["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]],
+        ]))
+        let button = try XCTUnwrap(p.statusItems.items[1]?.button)
+        let image = try XCTUnwrap(p.views[2])
+        XCTAssertEqual(button.title, "Recorder")
+        _ = image.acceptRaster(try raster(), generation: image.loadGeneration)
+        XCTAssertEqual(button.title, "")
+        XCTAssertEqual(button.image?.size.height, 18)
+        XCTAssertEqual(button.image?.isTemplate, true)
+        XCTAssertEqual(p.menus.image(of: try XCTUnwrap(p.views[1]))?.size.height, 16)
+        image.withdrawRaster()
+        XCTAssertNil(button.image)
+        XCTAssertEqual(button.title, "Recorder")
+
+        let path = "M 9 0 L 18 9 L 9 18 L 0 9 Z"
+        face.symbol = FaceSymbol.token(path: path, viewBox: "0 0 18 18")
+        p.apply(wireBatch([["op": "props", "id": 2, "set": [
+            "imageSource": "symbol:icon||0 0 18 18|\(path)|rec.svg",
+            "symbolName": "", "symbolPath": path, "symbolViewBox": "0 0 18 18",
+        ], "clear": []]]))
+        for size in [12, 18, 24] {
+            p.apply(wireBatch([["op": "style", "id": 2, "style": ["font_size": size]]]))
+            XCTAssertEqual(button.image?.size.height, CGFloat(min(size, 18)))
+            XCTAssertEqual(button.image?.isTemplate, true)
+        }
+    }
+
+    func testATintedRasterMenuRowUsesTemplateImageAndUpdatesImageKey() throws {
         _ = NSApplication.shared
         let p = Presenter()
         p.apply(wireBatch([
@@ -494,9 +544,7 @@ final class ChooserMacTests: XCTestCase {
         let pop = try XCTUnwrap(p.views[2])
         let rowView = try XCTUnwrap(p.views[3])
         let img = try XCTUnwrap(p.views[4])
-        let ctx = try XCTUnwrap(CGContext(data: nil, width: 72, height: 72, bitsPerComponent: 8, bytesPerRow: 0,
-                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        img.raster = StubLease(StubBitmap(try XCTUnwrap(ctx.makeImage())))
+        img.raster = try raster()
         func itemImage() throws -> NSImage { try XCTUnwrap(p.menus.menu(of: pop).items.first?.image) }
 
         XCTAssertFalse(try itemImage().isTemplate, "untinted raster menu row stays original")

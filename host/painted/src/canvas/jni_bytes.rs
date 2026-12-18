@@ -1,7 +1,24 @@
-//! Byte-array conversion at the Android JNI boundary.
+//! Array conversion at the Android JNI boundary.
 #![allow(unsafe_code)]
 
 use jni_sys::JNIEnv;
+
+/// Measured Material sizes in dp. The reader sends no table at linear scales.
+///
+/// # Safety
+/// `env` and `array` are the JNI call's.
+pub unsafe fn material_sp(
+    env: *mut JNIEnv,
+    array: jni_sys::jfloatArray,
+) -> Option<exact_kernel::style::metrics::MaterialSp> {
+    let mut sizes = [0.; 37];
+    let n = sizes.len() as i32;
+    if array.is_null() || ((**env).GetArrayLength.expect("jni"))(env, array) != n {
+        return None;
+    }
+    ((**env).GetFloatArrayRegion.expect("jni"))(env, array, 0, n, sizes.as_mut_ptr());
+    Some(sizes.into())
+}
 
 /// A Java `byte[]` of UTF-8 as a string (what is not UTF-8 is replaced).
 ///

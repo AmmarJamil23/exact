@@ -235,6 +235,26 @@ impl<D: DataSource> Runner<D> {
             );
             return;
         }
+        // A guest app's use of a capability its page passed it, by naming one of the page's
+        // `tools` on the guest's node; the host makes the call, the guest never names one
+        // (LLP 1217 D1)
+        if extension == crate::uses::GUEST_TAG
+            && !handler.is_empty()
+            && crate::uses::hosts_guests(&self.plan)
+        {
+            let at = format!("{extension}: {handler} for {handle}");
+            self.log(format!("{at}: run"));
+            let to = To::Implementation(reply);
+            let args = v["args"].to_string();
+            return self.run_handler(
+                at,
+                format!("tool:{handler}"),
+                args,
+                Cause::model_tool(),
+                to,
+                None,
+            );
+        }
         let at = format!("{extension}: {handler} for {handle}");
         if let Some(n) = handle
             .strip_prefix("request:")

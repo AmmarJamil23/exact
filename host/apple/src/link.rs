@@ -54,6 +54,7 @@ pub struct Grammars {
     gradient_grammar: Option<fn()>,
     filter_grammar: Option<fn()>,
     clip_path_grammar: Option<fn()>,
+    markdown: Option<fn()>,
 }
 
 /// The gradient grammar and the serializer its values cross by.
@@ -132,6 +133,11 @@ impl Grammars {
             },
             // `clip-path` is the core's mask on Apple (`apple_uses`).
             clip_path_grammar: Some(exact_kernel::style::link_clip_path),
+            markdown: if uses.has(Capability::Markdown) {
+                Some(crate::markup::link_reader)
+            } else {
+                None
+            },
         }
     }
 
@@ -150,6 +156,7 @@ impl Grammars {
             self.gradient_grammar,
             self.filter_grammar,
             self.clip_path_grammar,
+            self.markdown,
         ]
         .into_iter()
         .flatten()
@@ -599,6 +606,11 @@ impl<D: DataSource> Links<D> {
                 } else {
                     None
                 },
+                fold_accents: if uses.has(Capability::FoldAccents) {
+                    all.fold_accents
+                } else {
+                    None
+                },
                 geometry: if uses.has(Capability::Geometry) {
                     all.geometry
                 } else {
@@ -712,46 +724,146 @@ impl<D: DataSource> Links<D> {
     }
 }
 
+/// Refuses, each by name, what this Apple host does not run or present: the
+/// document form `scrollBy(x, y)`, `compositionstart`/`compositionend`, plain
+/// atoms (LLP 1045.000), and written ARIA positions, table row numbers, and
+/// SVG shape `focus`/`blur`/`tabindex` on watchOS (LLP 1010 §6.5, #2787,
+/// LLP 1166.001 D3, LLP 1055.000 D17), box-built grid row numbers on every
+/// Apple host, and `-exact-control-size` on `input type="file"` or
+/// `input type="color"` (LLP 1069.011.001 D8), which a development loop's
+/// generation brings without the bake that refuses them.
+pub(crate) fn check_supported(plan: &exact_plan::Plan) -> Result<(), crate::HostError> {
+    let scroll = (cfg!(target_os = "watchos") && exact_runner::uses::runs_document_scroll_by(plan))
+        .then(|| "`scrollBy(x, y)` is unavailable on watchOS".to_string());
+    let composition = cfg!(target_os = "watchos")
+        .then(|| {
+            let mut names: Vec<&str> = plan
+                .handlers
+                .iter()
+                .filter(|h| {
+                    matches!(
+                        h.event,
+                        exact_plan::EventKind::Compositionstart
+                            | exact_plan::EventKind::Compositionend
+                    )
+                })
+                .map(|h| h.event.name())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            (!names.is_empty()).then(|| format!("watchos does not support {}", names.join(", ")))
+        })
+        .flatten();
+    let numbers = exact_runner::uses::refuse_aria_numbers(plan, "Apple hosts").err();
+    let watch_numbers = cfg!(target_os = "watchos")
+        .then(|| exact_runner::uses::native_aria_numbers(plan))
+        .filter(|names| !names.is_empty())
+        .map(|names| {
+            let list: Vec<_> = names.into_iter().map(|n| format!("`{n}`")).collect();
+            let verb = ["are", "is"][usize::from(list.len() == 1)];
+            format!(
+                "{} {verb} unavailable on watchOS: the watch driver does not report written ARIA positions or row counts; put it in the label text",
+                list.join(", ")
+            )
+        });
+    let atoms = (cfg!(target_os = "watchos") && exact_runner::uses::uses_plain_atoms(plan))
+        .then(|| "`atoms` without `markup=\"markdown\"` is unavailable on watchOS".to_string());
+    let file_size = exact_runner::uses::file_input_uses_control_size(plan).then(|| {
+        "`-exact-control-size` is unavailable on `input type=\"file\"` on Apple hosts".to_string()
+    });
+    let color_size = exact_runner::uses::color_input_uses_control_size(plan).then(|| {
+        "`-exact-control-size` is unavailable on `input type=\"color\"` on Apple hosts".to_string()
+    });
+    let svg_focus = (cfg!(target_os = "watchos")
+        && exact_runner::uses::svg_element_uses_focus(plan))
+    .then(|| {
+        "`focus`, `blur` and `tabindex` on SVG elements are unavailable on watchOS (LLP 1055.000 D17)".to_string()
+    });
+    let refused: Vec<String> = scroll
+        .into_iter()
+        .chain(composition)
+        .chain(numbers)
+        .chain(watch_numbers)
+        .chain(atoms)
+        .chain(file_size)
+        .chain(color_size)
+        .chain(svg_focus)
+        .collect();
+    match refused.is_empty() {
+        true => Ok(()),
+        false => Err(crate::HostError::Unsupported(refused.join("; "))),
+    }
+}
+
 /// The capabilities `plan` uses that `linked` lacks, by name; `None` when
-/// it links them all. A `data:` image that is an SVG uses SVG, as the bake
-/// counts it, so a plan applied after the bake is held to the same rule; a
-/// bundled asset's bytes are the bake's alone to read. On the Mac, what its
-/// core presents itself ([`Uses::MAC_CORE`]) is never missing.
+/// it links them all. Calls [`missing_in`] with no asset root.
 pub fn missing(plan: &exact_plan::Plan, linked: Uses) -> Option<String> {
+    missing_in(plan, linked, None)
+}
+
+/// The capabilities `plan` uses that `linked` lacks, by name; `None` when
+/// it links them all. Sniffs every bundled image's bytes as `bake/src/link.rs`
+/// does: `data:` URLs always, and bundled assets under `asset_root` when given.
+/// On the Mac, what its core presents itself ([`Uses::MAC_CORE`]) is never missing.
+pub fn missing_in(
+    plan: &exact_plan::Plan,
+    linked: Uses,
+    asset_root: Option<&std::path::Path>,
+) -> Option<String> {
     let mut uses = exact_runner::uses::apple_uses(plan);
     if cfg!(target_os = "macos") {
         uses = uses.beyond(Uses::MAC_CORE);
     }
-    let data_svg = exact_runner::uses::image_sources(plan)
-        .iter()
-        .any(|source| {
-            source
-                .bundled()
-                .and_then(|name| name.strip_prefix("data:"))
-                .is_some_and(|url| {
-                    exact_runner::uses::data_url(url).is_none_or(|b| exact_svg_file::sniff(&b))
-                })
-        });
-    if data_svg {
+    let svg_caps = Uses::NONE.with(Capability::Svg).with(Capability::Effects);
+    if !svg_caps.beyond(linked).beyond(uses).is_empty() && bundles_svg(plan, asset_root) {
         uses = uses.with(Capability::Svg).with(Capability::Effects);
     }
     let missing = uses.beyond(linked);
     (!missing.is_empty()).then(|| missing.to_string())
 }
 
-/// Refuse plan features Apple hosts do not honour yet (LLP 1010 §6.5, LLP 1069.011.001 D8).
-pub(crate) fn check_supported(plan: &exact_plan::Plan) -> Result<(), crate::HostError> {
-    if exact_runner::uses::runs_document_scroll_by(plan) {
-        return Err(crate::HostError::Unsupported(
-            "`scrollBy(x, y)` is unavailable on Apple hosts",
-        ));
+/// Whether a bundled image source of `plan` is an SVG by bytes (`data:` always,
+/// and bundled files under `asset_root` when given). A source that cannot be
+/// decoded or read under `asset_root` counts as one, matching `bake/src/link.rs`.
+fn bundles_svg(plan: &exact_plan::Plan, asset_root: Option<&std::path::Path>) -> bool {
+    exact_runner::uses::image_sources(plan)
+        .iter()
+        .filter_map(|source| source.bundled())
+        .filter(|name| !name.is_empty())
+        .any(|name| {
+            if let Some(url) = name.strip_prefix("data:") {
+                exact_runner::uses::data_url(url).is_none_or(|b| exact_svg_file::sniff(&b))
+            } else if let Some(root) = asset_root {
+                read_bundled_prefix(root, name).is_none_or(|b| exact_svg_file::sniff(&b))
+            } else {
+                false
+            }
+        })
+}
+
+/// Read up to 4096 bytes of a regular bundled asset strictly inside `root`.
+fn read_bundled_prefix(root: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::path::Component;
+    let rel = std::path::Path::new(name.trim_start_matches('/'));
+    let mut components = rel.components();
+    if !matches!(components.next(), Some(Component::Normal(_)))
+        || !components.all(|c| matches!(c, Component::Normal(_)))
+    {
+        return None;
     }
-    if !exact_runner::uses::non_button_control_size_controls(plan).is_empty() {
-        return Err(crate::HostError::Unsupported(
-            "`-exact-control-size` on `select` and `input` is not yet supported on Apple hosts",
-        ));
+    let base = std::fs::canonicalize(root).ok()?;
+    let path = std::fs::canonicalize(base.join(rel)).ok()?;
+    if path == base || !path.starts_with(&base) {
+        return None;
     }
-    Ok(())
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut prefix = Vec::new();
+    file.take(4096).read_to_end(&mut prefix).ok()?;
+    Some(prefix)
 }
 
 #[cfg(test)]
@@ -846,6 +958,19 @@ mod tests {
         assert_eq!(missing(&grouped, without).as_deref(), Some("grouped_lists"));
         assert_eq!(missing(&grouped, ALL), None);
         assert_eq!(missing(&plain, Uses::NONE), None);
+        // `foldAccents` links by use; a binary without it refuses its plan by name.
+        let folded =
+            contract::compile("component A\n  view\n    text foldAccents(\"é\")\n").unwrap();
+        assert!(Links::<()>::of(Uses::NONE).runner.fold_accents.is_none());
+        assert!(Links::<()>::of(Uses::NONE.with(Capability::FoldAccents))
+            .runner
+            .fold_accents
+            .is_some());
+        assert_eq!(
+            missing(&folded, Uses::NONE).as_deref(),
+            Some("fold_accents")
+        );
+        assert_eq!(missing(&folded, ALL), None);
         // A grid and a table both lay out by the grid algorithm (D10).
         let without = Capability::ALL
             .into_iter()
@@ -1006,6 +1131,8 @@ mod tests {
         assert!(none.transition_grammar.is_none() && none.gradient_grammar.is_none());
         assert!(with(Capability::Transitions).transition_grammar.is_some());
         assert!(with(Capability::Gradients).gradient_grammar.is_some());
+        assert!(none.markdown.is_none());
+        assert!(with(Capability::Markdown).markdown.is_some());
 
         // Reorder synthesizes `transition: translate -exact-spring(300,30,1)` and
         // `transition: none` on list rows at runtime (#1851), so virtualized and
@@ -1031,24 +1158,32 @@ mod tests {
     }
 
     #[test]
-    fn document_scroll_by_is_refused_at_apple_boot_while_element_form_boots() {
+    fn document_scroll_by_and_element_form_boot_on_apple() {
         let doc = contract::compile(
-            "component A\n  action down\n    scrollBy(0, 200)\n  view\n    button \"Down\" press=down\n",
+            "component A\n  state zero = 0\n  action down\n    scrollBy(50, 200)\n    scrollBy(1 / zero, 50)\n  view\n    button \"Down\" testId=\"down\" press=down\n",
         )
         .unwrap()
         .encode();
-        let refused = crate::Host::boot(
+        let (mut host, _boot) = crate::Host::boot(
             &doc,
             (),
             Box::new(exact_kernel::MonospaceMeasurer::default()),
             300.,
             200.,
         )
-        .map(|_| ());
+        .expect("document scrollBy(x, y) must boot on macOS/iOS/tvOS");
+        let k = host.runner().kernel();
+        let button_id = k.node_by_key(k.find_by_test_id("down")[0]).unwrap().id;
+        let batch = host.dispatch_at(button_id, exact_runner::Event::Press, 0.);
         assert!(
-            matches!(&refused, Err(crate::HostError::Unsupported(why)) if why.contains("scrollBy(x, y)") && why.contains("Apple hosts")),
-            "{refused:?}"
+            batch.contains(r#"{"op":"command","name":"scrollBy","args":[50,200]"#),
+            "{batch}"
         );
+        assert!(
+            batch.contains(r#"{"op":"command","name":"scrollBy","args":[null,50]"#),
+            "{batch}"
+        );
+
         let elem = contract::compile(
             "component A\n  action down\n    scrollBy(\"port\", 0, 200)\n  view\n    scroll id=\"port\" height=100\n      button \"Down\" press=down\n",
         )
@@ -1064,15 +1199,111 @@ mod tests {
         .is_ok());
     }
 
+    /// Set positions and real-table row numbers boot on Apple hosts; box-built
+    /// grid row numbers are still refused by name, as the bake refuses them.
     #[test]
-    fn non_button_control_size_is_refused_at_apple_boot_while_buttons_and_segments_boot() {
-        for src in [
-            "component A\n  view\n    select -exact-control-size=\"small\"\n      option \"One\"\n",
-            "component A\n  view\n    input -exact-control-size=\"small\" value=\"\"\n",
+    fn a_written_aria_number_is_refused_at_apple_boot() {
+        let native = contract::compile(
+            "component A\n  view\n    column\n      table aria-rowcount=100\n        tr aria-rowindex=40\n          td\n            text \"Row 40\"\n      column role=\"listbox\" aria-label=\"Fruits\"\n        text \"Apple\" role=\"option\" aria-posinset=5 aria-setsize=100\n",
+        )
+        .unwrap()
+        .encode();
+        assert!(crate::Host::boot(
+            &native,
+            (),
+            Box::new(exact_kernel::MonospaceMeasurer::default()),
+            300.,
+            200.,
+        )
+        .is_ok());
+
+        let grid = contract::compile(
+            "component A\n  action down\n    scrollBy(0, 200)\n  view\n    column role=\"grid\" aria-rowcount=100\n      row role=\"row\" aria-rowindex=12\n        text \"B\" role=\"gridcell\"\n      button \"Down\" press=down\n",
+        )
+        .unwrap()
+        .encode();
+        let refused = crate::Host::boot(
+            &grid,
+            (),
+            Box::new(exact_kernel::MonospaceMeasurer::default()),
+            300.,
+            200.,
+        )
+        .map(|_| ());
+        assert!(
+            matches!(&refused, Err(crate::HostError::Unsupported(why)) if why.starts_with("`aria-rowcount`, `aria-rowindex` are unavailable on Apple hosts: a native host presents only a real `table`") && !why.contains("scrollBy(x, y)")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn plain_atoms_boot_on_apple_and_require_markdown_capability() {
+        let source = "atom mention prefix=\"@\"\ncomponent A\n  view\n    column\n      textarea value=\"@ada \" atoms=\"mention\"\n      text \"*hi* @ada\" atoms=\"mention\"\n";
+        let compiled = contract::compile(source).unwrap();
+        assert!(check_supported(&compiled).is_ok());
+        assert_eq!(missing(&compiled, Uses::NONE).as_deref(), Some("markdown"));
+        assert!(missing(&compiled, Uses::NONE.with(Capability::Markdown)).is_none());
+        let plan = compiled.encode();
+        crate::Host::boot(
+            &plan,
+            (),
+            Box::new(exact_kernel::MonospaceMeasurer::default()),
+            300.,
+            200.,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn select_and_input_control_size_boot_on_apple_alongside_buttons_and_segments() {
+        let src = r##"component A
+  state n = 1
+  view
+    column
+      select -exact-control-size="small"
+        option "One"
+      input -exact-control-size="mini" value=""
+      input type=(true ? "text" : "color") -exact-control-size="small" value=""
+      input type="file" id="unset-file" -exact-control-size="unset"
+      input type="file" id="trap-file" -exact-control-size=(range(n).length > 0 ? "unset" : "unset")
+      input type="color" value="#000000" -exact-control-size=(range(n).length > 0 ? "unset" : "unset")
+      input type="search" -exact-control-size="large" value=""
+      input type="checkbox" -exact-control-size="small" checked=false aria-label="Check"
+      input type="range" -exact-control-size="small" value=50 min=0 max=100 aria-label="Range"
+      button "Go" appearance="auto" -exact-control-size="small"
+      row role="tablist" -exact-control-size="large"
+        button role="tab" "A"
+      list appearance="auto"
+        section
+          row
+            text "Wi-Fi"
+            input type="checkbox" switch checked=false aria-label="Wi-Fi"
+"##;
+        let bytes = contract::compile(src).unwrap().encode();
+        assert!(crate::Host::boot(
+            &bytes,
+            (),
+            Box::new(exact_kernel::MonospaceMeasurer::default()),
+            300.,
+            200.,
+        )
+        .is_ok());
+
+        // Apple presenters create no native control for `input type="file"` or
+        // `input type="color"`, so `-exact-control-size` on either is refused at boot.
+        for (kind, src) in [
+            (
+                "file",
+                "component A\n  view\n    input type=\"file\" id=\"f\" -exact-control-size=\"large\"\n",
+            ),
+            (
+                "color",
+                "component A\n  view\n    input type=\"color\" value=\"#000000\" -exact-control-size=\"small\"\n",
+            ),
         ] {
-            let bytes = contract::compile(src).unwrap().encode();
+            let refused_bytes = contract::compile(src).unwrap().encode();
             let refused = crate::Host::boot(
-                &bytes,
+                &refused_bytes,
                 (),
                 Box::new(exact_kernel::MonospaceMeasurer::default()),
                 300.,
@@ -1080,22 +1311,158 @@ mod tests {
             )
             .map(|_| ());
             assert!(
-                matches!(&refused, Err(crate::HostError::Unsupported(why)) if why.contains("-exact-control-size") && why.contains("Apple hosts")),
-                "{src}: {refused:?}"
+                matches!(&refused, Err(crate::HostError::Unsupported(why))
+                    if why.contains("-exact-control-size") && why.contains(kind) && why.contains("Apple hosts")),
+                "{kind}: {refused:?}"
             );
         }
-        let ok = contract::compile(
-            "component A\n  view\n    column\n      button \"Go\" appearance=\"auto\" -exact-control-size=\"small\"\n      row role=\"tablist\" -exact-control-size=\"large\"\n        button role=\"tab\" \"A\"\n      list appearance=\"auto\"\n        section\n          row\n            text \"Wi-Fi\"\n            input type=\"checkbox\" switch checked=false aria-label=\"Wi-Fi\"\n",
+    }
+
+    #[test]
+    fn composition_events_boot_and_dispatch_through_apple_abi() {
+        let bytes = contract::compile(
+            r#"component A
+  state log = ""
+  action note(tag: string, v: string)
+    log = `${log}[${tag}:${v}]`
+  view
+    column
+      input testId="field" value="" compositionstart=note("s") compositionend=note("e")
+      textarea testId="area" value="" compositionstart=note("ts") compositionend=note("te")
+      text log testId="log"
+"#,
         )
         .unwrap()
         .encode();
-        assert!(crate::Host::boot(
-            &ok,
-            (),
-            Box::new(exact_kernel::MonospaceMeasurer::default()),
-            300.,
-            200.,
+        let mut bridge = crate::abi::Bridge::new();
+        bridge.boot(&bytes, (), crate::abi::Hooks::none(), 300., 200.);
+        let view = |tid: &str| {
+            let k = bridge.host.as_ref().unwrap().runner().kernel();
+            k.node_by_key(k.find_by_test_id(tid)[0]).unwrap().id
+        };
+        let (field, area) = (view("field"), view("area"));
+        for (id, kind, payload) in [
+            (field, 74, "seed"),
+            (field, 75, "seed日"),
+            (area, 74, "a\nb"),
+            (area, 75, "a\nb漢"),
+        ] {
+            let len = bridge.input_write(payload.as_bytes());
+            let n = bridge.dispatch(id, kind, len, 0.);
+            let out = std::str::from_utf8(bridge.output_bytes(n as usize)).unwrap();
+            assert!(out.contains("\"error\":null"), "{kind}: {out}");
+        }
+        let log_key = bridge
+            .host
+            .as_ref()
+            .unwrap()
+            .runner()
+            .kernel()
+            .find_by_test_id("log")[0];
+        let log = bridge
+            .host
+            .as_ref()
+            .unwrap()
+            .runner()
+            .kernel()
+            .node_by_key(log_key)
+            .unwrap()
+            .props
+            .str(exact_kernel::PropId::Text);
+        assert_eq!(log, Some("[s:seed][e:seed日][ts:a\nb][te:a\nb漢]"));
+    }
+
+    #[test]
+    fn svg_shape_focus_boots_on_apple_hosts() {
+        for (kind, attr) in [
+            ("tabindex", "tabindex=0"),
+            ("focus", "focus=go"),
+            ("blur", "blur=go"),
+            ("all", "tabindex=0 focus=go blur=go press=go"),
+        ] {
+            let src = format!(
+                "component A\n  action go\n    let x = 0\n  view\n    svg width=40 height=40\n      path d=\"M0 0 L20 20\" {attr}\n"
+            );
+            let bytes = contract::compile(&src).unwrap().encode();
+            let booted = crate::Host::boot(
+                &bytes,
+                (),
+                Box::new(exact_kernel::MonospaceMeasurer::default()),
+                300.,
+                200.,
+            )
+            .map(|_| ());
+            assert!(booted.is_ok(), "{kind}: {booted:?}");
+        }
+    }
+
+    #[test]
+    fn missing_in_sniffs_bundled_assets_and_blocks_escapes() {
+        let base = std::env::temp_dir().join(format!("exact-link-svg-{}", std::process::id()));
+        let root = base.join("bundle");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(base.join("outside.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(root.join("assets/a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        std::fs::write(
+            root.join("assets/icon.svg"),
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
         )
-        .is_ok());
+        .unwrap();
+        std::fs::write(
+            root.join("assets/disguised.png"),
+            b"<?xml version=\"1.0\"?>\n<svg/>",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(base.join("outside.png"), root.join("assets/escape.png"))
+            .unwrap();
+
+        let images = Uses::NONE.with(Capability::Images);
+        let plan_for = |src: &str| {
+            contract::compile(&format!("component A\n  view\n    image \"{src}\"\n")).unwrap()
+        };
+        for (src, expected) in [
+            ("assets/a.png", None),
+            ("/assets/a.png", None),
+            ("assets/icon.svg", Some("effects, svg")),
+            ("/assets/icon.svg", Some("effects, svg")),
+            ("assets/disguised.png", Some("effects, svg")),
+            ("assets/missing.png", Some("effects, svg")),
+            ("../outside.png", Some("effects, svg")),
+            ("assets/escape.png", Some("effects, svg")),
+            ("data:image/png;base64,iVBORw0KGgo=", None),
+            ("data:image/svg+xml,%3Csvg%2F%3E", Some("effects, svg")),
+        ] {
+            let plan = plan_for(src);
+            assert_eq!(
+                missing_in(&plan, images, Some(&root)).as_deref(),
+                expected,
+                "{src}"
+            );
+            assert_eq!(missing_in(&plan, ALL, Some(&root)), None, "{src}");
+        }
+        assert_eq!(missing_in(&plan_for("assets/icon.svg"), images, None), None);
+        assert_eq!(
+            missing_in(&plan_for("assets/icon.svg"), Uses::NONE, Some(&root)).as_deref(),
+            Some("effects, svg, images")
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn c_header_abi_version_tracks_asset_root_admission() {
+        let header = include_str!("../include/exact.h");
+        let version: u32 = header
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("#define EXACT_ABI_VERSION"))
+            .expect("exact.h declares EXACT_ABI_VERSION")
+            .trim()
+            .parse()
+            .expect("EXACT_ABI_VERSION is a u32");
+        assert!(
+            version >= 28,
+            "EXACT_ABI_VERSION must be at least 28 for boot/prepare asset_root args, got {version}"
+        );
     }
 }

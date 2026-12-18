@@ -153,19 +153,35 @@ impl Target {
             None => WindowLayer::Pixels(pixels),
         })
     }
-
-    /// The replacement has been allocated transparent and has no ink yet.
-    pub(super) fn replace_empty(&mut self, pixels: Pixmap) -> Option<Pixmap> {
-        let old = self.take();
-        self.rows = 0..0;
-        self.pixels = Some(pixels);
-        old
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::*;
+
+    #[test]
+    fn sibling_opacity_groups_reuse_a_clean_overlay() {
+        let mut r = Raster::new();
+        let mut overlay = Pixmap::new(40, 24).unwrap();
+        overlay.fill(Color::BLACK);
+        let storage = overlay.data().as_ptr();
+        r.recycle_window_layers(Pixmap::new(40, 24).unwrap(), Some(overlay), None);
+        r.begin(40., 24., 1.);
+        for y in [1., 17.] {
+            r.push_opacity(0.5);
+            let layer = r.target.pixels.as_ref().unwrap();
+            assert_eq!(layer.data().as_ptr(), storage);
+            assert!(layer.data().iter().all(|&v| v == 0));
+            r.fill(
+                &Shape::rect((2., y, 16., 4.)),
+                [36, 72, 106, 255],
+                Transform::identity(),
+            );
+            r.pop_opacity();
+        }
+        r.finish().unwrap();
+        assert!(r.window_overlay.is_none());
+    }
 
     #[test]
     fn opacity_ink_rows_match_full_compositing_for_bounds_and_fallbacks() {

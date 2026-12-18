@@ -31,6 +31,7 @@ pub(crate) const FLAG_STORED: u32 = 1 << 13;
 pub(crate) const FLAG_STORE_READ_PENDING: u32 = 1 << 15;
 pub(crate) const FLAG_STORE_ACTIVATION_PENDING: u32 = 1 << 16;
 pub(crate) const FLAG_WAIT_CONTINUE: u32 = 1 << 21;
+pub(crate) const FLAG_NEEDS_APPLY: u32 = 1 << 22;
 
 // Optional envelope field bits (`envelope_opt_mask: u32`)
 const OPT_CLOCK: u32 = 1 << 0;
@@ -134,21 +135,27 @@ pub(crate) fn peek_binary_wire() -> Option<Vec<u8>> {
     LAST_BINARY.with(|slot| slot.borrow().clone())
 }
 
-/// Mark `waitContinue` on a finished batch, whether binary or JSON.
-pub(crate) fn mark_wait_continue(reply: &mut String) {
+fn mark_flag(reply: &mut String, flag: u32, key: &str) {
     if reply == BIN_MARKER {
         LAST_BINARY.with(|slot| {
             if let Some(buf) = slot.borrow_mut().as_mut() {
                 if buf.len() >= 10 && buf[0..2] == MAGIC {
                     let flags = u32::from_le_bytes([buf[6], buf[7], buf[8], buf[9]]);
-                    buf[6..10].copy_from_slice(&(flags | FLAG_WAIT_CONTINUE).to_le_bytes());
+                    buf[6..10].copy_from_slice(&(flags | flag).to_le_bytes());
                 }
             }
         });
     } else {
         reply.pop();
-        reply.push_str(",\"waitContinue\":true}");
+        reply.push_str(",\"");
+        reply.push_str(key);
+        reply.push_str("\":true}");
     }
+}
+
+/// Mark `waitContinue` on a finished batch, whether binary or JSON.
+pub(crate) fn mark_wait_continue(reply: &mut String) {
+    mark_flag(reply, FLAG_WAIT_CONTINUE, "waitContinue");
 }
 
 #[inline]
@@ -471,13 +478,23 @@ impl BinOpsBuf {
         self.finish_op();
     }
 
-    pub(crate) fn op_content(&mut self, id: u32, x: f32, y: f32, w: f32, h: f32, fit: Option<f32>) {
+    /// `fits` is the kernel's per-axis decision (`Kernel::content_fits`): flag 4 carries it, 8 and 16 its axes.
+    pub(crate) fn op_content(
+        &mut self,
+        id: u32,
+        (x, y, w, h): (f32, f32, f32, f32),
+        fit: Option<f32>,
+        fits: Option<[bool; 2]>,
+    ) {
         let mut flags = 0u8;
         if fit.is_some() {
             flags |= 1;
         }
         if x != 0.0 || y != 0.0 {
             flags |= 2;
+        }
+        if let Some([fits_x, fits_y]) = fits {
+            flags |= 4 | if fits_x { 8 } else { 0 } | if fits_y { 16 } else { 0 };
         }
         self.buf.reserve(26);
         self.buf.push(OP_CONTENT);
@@ -664,6 +681,9 @@ impl BinOpsBuf {
             if !c.fixed.is_empty() {
                 f2 |= 1 << 3;
             }
+            if c.window.as_ref().is_some_and(|w| w.visible_range.is_some()) {
+                f2 |= 1 << 4;
+            }
             self.buf.push(f1);
             self.buf.push(f2);
             if let Some(parent) = c.parent {
@@ -687,6 +707,11 @@ impl BinOpsBuf {
                 self.buf.push(w.mask);
                 push_f64(&mut self.buf, w.lead_seconds);
                 push_f64(&mut self.buf, w.max_lead);
+                if let Some(vr) = w.visible_range {
+                    push_f64(&mut self.buf, vr[0]);
+                    push_f64(&mut self.buf, vr[1]);
+                    self.buf.push(w.visible_range_mask);
+                }
             }
             if !c.fixed.is_empty() {
                 push_var_u32(&mut self.buf, c.fixed.len() as u32);
@@ -972,6 +997,9 @@ pub(crate) fn finish_binary(
     if batch.landing {
         flags |= FLAG_LANDING;
     }
+    if batch.needs_apply {
+        flags |= FLAG_NEEDS_APPLY;
+    }
     if batch.stored {
         flags |= FLAG_STORED;
     }
@@ -1221,6 +1249,7 @@ pub(crate) fn finish_json(
         ("controls", batch.controls),
         ("facts", batch.facts),
         ("landing", batch.landing),
+        ("needsApply", batch.needs_apply),
         ("stored", batch.stored),
     ] {
         if present {

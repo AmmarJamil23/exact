@@ -241,15 +241,22 @@ impl ClipPath {
     }
 }
 
-/// `-exact-lift-shape` (LLP 1077 D20, LLP 1094.000 D4): `auto`, the node's own
-/// outline, or one of `clip-path`'s shapes on the border box, the outline
-/// UIKit lifts the node in. `none` and `url()` are `clip-path`'s alone: a lift
-/// has an outline, and an SVG clip path has no box to lift.
+/// `-exact-lift-shape` (LLP 1077 D20, LLP 1094.000 D4), the outline UIKit lifts
+/// the node in. `none` and `url()` are `clip-path`'s alone: a lift has an
+/// outline, and an SVG clip path has no box to lift.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct LiftShape(Option<ClipPath>);
+pub enum LiftShape {
+    /// The node's own outline
+    #[default]
+    Auto,
+    /// The outline of what the node and what it holds draw
+    Painted,
+    /// One of `clip-path`'s shapes on the border box, not cut to it
+    Shape(ClipPath),
+}
 
 impl LiftShape {
-    /// `auto`, or a basic shape or `path()` by [`ClipPath::parse`]'s grammar.
+    /// `auto`, `painted`, or a basic shape or `path()` by [`ClipPath::parse`]'s grammar.
     pub fn parse(css: &str) -> Option<Self> {
         Self::check(css).ok()
     }
@@ -259,10 +266,13 @@ impl LiftShape {
     pub fn check(css: &str) -> Result<Self, Option<&'static str>> {
         let css = css.trim();
         if css.eq_ignore_ascii_case("auto") {
-            return Ok(Self(None));
+            return Ok(Self::Auto);
+        }
+        if css.eq_ignore_ascii_case("painted") {
+            return Ok(Self::Painted);
         }
         if css.eq_ignore_ascii_case("none") {
-            return Err(Some("`none` is `clip-path`'s: a lift always has an outline, so write `auto` for the node's own or a shape"));
+            return Err(Some("`none` is `clip-path`'s: a lift always has an outline, so write `auto` for the node's own, `painted` for what it draws, or a shape"));
         }
         let shape = ClipPath::parse(css).ok_or(None)?;
         if shape.url().is_some() {
@@ -271,17 +281,16 @@ impl LiftShape {
         if !shape.has_path() {
             return Err(None);
         }
-        Ok(Self(Some(shape)))
-    }
-
-    /// The shape, or nil for `auto`.
-    pub fn shape(&self) -> Option<&ClipPath> {
-        self.0.as_ref()
+        Ok(Self::Shape(shape))
     }
 
     /// The canonical text, which [`Self::parse`] reads back.
     pub fn css(&self) -> String {
-        self.0.as_ref().map_or_else(|| "auto".into(), ClipPath::css)
+        match self {
+            Self::Auto => "auto".into(),
+            Self::Painted => "painted".into(),
+            Self::Shape(shape) => shape.css(),
+        }
     }
 }
 
@@ -523,6 +532,14 @@ mod basic_tests {
             assert_eq!(LiftShape::parse(auto), Some(LiftShape::default()), "{auto}");
         }
         assert_eq!(LiftShape::default().css(), "auto");
+        for painted in ["painted", "PAINTED", " Painted "] {
+            let shape = LiftShape::parse(painted).unwrap_or_else(|| panic!("{painted}"));
+            assert_eq!(
+                (&shape, shape.css().as_str()),
+                (&LiftShape::Painted, "painted"),
+                "{painted}"
+            );
+        }
         for css in [
             "inset(-12px round 20px)",
             "inset(-5% -12px round 20px 8px)",
@@ -532,7 +549,10 @@ mod basic_tests {
             "path('M0 0 L10 0 L10 10 Z')",
         ] {
             let shape = LiftShape::parse(css).unwrap_or_else(|| panic!("{css}"));
-            assert!(shape.shape().is_some_and(ClipPath::has_path), "{css}");
+            assert!(
+                matches!(&shape, LiftShape::Shape(p) if p.has_path()),
+                "{css}"
+            );
             assert_eq!(
                 LiftShape::parse(&shape.css()),
                 Some(shape),

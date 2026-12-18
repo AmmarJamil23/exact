@@ -58,22 +58,37 @@ export async function readerReply(request, ask, wait = Bun.sleep, sh) {
   return reply;
 }
 
-/** Format an `adb install` failure, adding the MIUI/HyperOS USB-install hint when the device rejects install. */
-export function adbInstallError(output, what = 'adb install') {
+/** What a finished adb command said: both streams, as adb prints a failure on either, and a spawn error. */
+export const adbOutput = r => [r.stderr, r.stdout, r.error?.message].filter(s => s?.trim()).join('\n');
+
+/** Format an `adb install` failure of the app `id`, adding a hint for the rejections that have a known way past. */
+export function adbInstallError(output, what = 'adb install', id = '<package>') {
   const detail = (output || '').trim();
   const hint = /INSTALL_FAILED_USER_RESTRICTED/.test(detail)
     ? '\nHint: enable Developer Options -> "Install via USB" (MIUI/HyperOS) and accept the on-device install prompt.'
-    : '';
+    : /INSTALL_FAILED_VERSION_DOWNGRADE/.test(detail)
+      ? '\nHint: the device holds this app with a higher versionCode than this build\'s EXACT_BUILD_NUMBER (1 by default).'
+        + ` Build again with a higher EXACT_BUILD_NUMBER, or remove the installed app first with adb uninstall ${id}, which deletes its data.`
+      : '';
   return `${what}: ${detail}${hint}`;
 }
 
-/** Build the APK reader's screenshot reply with logical viewport `w`/`h` in dp/points so `sample` and `compareBox` scale accurately. */
+/** Build the APK reader's screenshot reply with logical viewport `w`/`h` and full-window `capture` geometry so `sample` and `compareBox` map viewport coordinates onto the device screencap even when the keyboard shrinks the page or system bars inset it. */
 export async function readerScreenshotReply(path, shot, ask) {
   const tags = JSON.parse(await ask('{"op":"tags"}'));
   if (shot.status !== 0) return { error: `screencap: ${(shot.stderr || shot.stdout || '').trim()}` };
   const layout = JSON.parse(await ask('{"op":"layout"}'));
   const w = layout?.viewport?.w, h = layout?.viewport?.h;
-  return { screenshot: path, device: true, ...(w > 0 && h > 0 ? { w, h } : {}), ...tags };
+  const c = layout?.capture;
+  const capture = c && typeof c === 'object' && Number.isFinite(c.x) && Number.isFinite(c.y) && c.w > 0 && c.h > 0
+    ? { x: c.x, y: c.y, w: c.w, h: c.h } : null;
+  return {
+    screenshot: path,
+    device: true,
+    ...(w > 0 && h > 0 ? { w, h } : {}),
+    ...(capture ? { capture } : {}),
+    ...tags,
+  };
 }
 
 /** Carry the reader protocol over a connected device `socket` until `quit`, stdin EOF, or socket close.
@@ -176,4 +191,73 @@ export async function relaySession({
     if (finished) return;
     say(JSON.stringify(reply));
   }
+}
+
+const orientations = ['portrait', 'landscapeRight', 'portraitUpsideDown', 'landscapeLeft'];
+
+/** Only the APK has an activity. Read it through the drive's socket so a new process cannot
+ * stand in for the app the test sent home. */
+export function androidScreen(id, rotation, shell, sleep = Bun.sleep) {
+  const [mode, setting] = rotation.split(/\r?\n/);
+  const turns = mode === 'free' ? setting : /^lock ([0-3])$/.exec(mode)?.[1];
+  let rotated = false;
+  const lock = turns => shell('wm', 'user-rotation', 'lock', String(turns));
+  const read = async ask => {
+    const state = await ask({ op: 'layout', androidScreen: true });
+    if (state.error) throw new Error(state.error);
+    if (!state.orientation && state.started == null) throw new Error('rebuild the Android APK for rotate and background');
+    return state;
+  };
+  const until = async (ask, ready, failure) => {
+    const deadline = performance.now() + 10000;
+    for (;;) {
+      const state = await read(ask);
+      if (ready(state)) return;
+      if (performance.now() >= deadline) throw new Error(failure(state));
+      await sleep(100);
+    }
+  };
+  return {
+    async rotate(orientation, ask, land) {
+      const current = await read(ask);
+      const from = orientations.indexOf(current.orientation);
+      if (from < 0) throw new Error('rotate: Android has no display orientation');
+      if (!/^[0-3]$/.test(turns)) throw new Error('rotate: cannot read the Android user rotation');
+      rotated = true;
+      // A naturally landscape display starts at landscapeRight instead of portrait.
+      lock((current.turns + orientations.indexOf(orientation) - from + 4) % 4);
+      const confirm = () => until(ask, s => s.orientation === orientation,
+        s => `rotate ${orientation}: scene stayed ${s.orientation} after 10 s`);
+      await confirm();
+      const result = await land({ orientation });
+      await confirm();
+      return result;
+    },
+    restore() {
+      if (!rotated) return;
+      rotated = false;
+      // Home can replace the angle again as the task goes away. Read back both settings.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { lock(turns); }
+        finally { if (mode === 'free') shell('wm', 'user-rotation', 'free'); }
+        if (shell('wm', 'user-rotation') === mode && shell('settings', 'get', 'system', 'user_rotation') === turns) return;
+      }
+      throw new Error(`rotate: Android did not restore ${mode} (user rotation ${turns})`);
+    },
+    async background(ms, ask, lines) {
+      if (!(await read(ask)).resumed) throw new Error('background: the Android app is not in front');
+      try {
+        shell('input', 'keyevent', 'KEYCODE_HOME');
+        await until(ask, s => !s.started, () => 'background: the Android app did not stop');
+        await sleep(ms);
+        if (!lines.failure && (await read(ask)).started) throw new Error('background: the app returned before the requested interval ended');
+      } finally {
+        if (lines.failure) throw lines.failure;
+        shell('am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER',
+          '-n', `${id}/dev.exact.app.MainActivity`);
+        await until(ask, s => s.resumed, () => 'background: the original Android app did not resume');
+      }
+      return { backgroundMs: ms, foreground: true };
+    },
+  };
 }

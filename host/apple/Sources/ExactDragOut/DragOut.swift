@@ -319,6 +319,7 @@ final class DragSources: NSObject, DragOutSources, UIDragInteractionDelegate {
     /// copy, or none for a cancelled or refused drag. The drag's record goes
     /// first, so a `dragend` action that lifts again begins another.
     func dragInteraction(_ interaction: UIDragInteraction, session: UIDragSession, didEndWith operation: UIDropOperation) {
+        returnFills(of: session)
         guard let drag = drags.removeValue(forKey: ObjectIdentifier(session)) else { return }
         DispatchQueue.main.async { [weak self] in
             drag.own?.ended(taken: operation == .copy) { taken in
@@ -384,7 +385,21 @@ final class DragSources: NSObject, DragOutSources, UIDragInteractionDelegate {
 
     func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem, session: UIDragSession) -> UITargetedDragPreview? {
         guard let node = carried(by: item), interaction.view === node else { return nil }
+        // A `painted` lift's copy draws the node's own fill in its shape until the drag ends, or its lift does unmoved
+        if let lifted = item.localObject as? DragItems.Lifted, lifted.fillLoan == nil { lifted.fillLoan = LiftTarget.lendFill(forLifting: node) }
         return Self.preview(of: node)
+    }
+
+    /// A lift let go before it moved ends with no drag session
+    func dragInteraction(_ interaction: UIDragInteraction, willAnimateLiftWith animator: UIDragAnimating, session: UIDragSession) {
+        animator.addCompletion { [weak self] position in
+            if position == .start { self?.returnFills(of: session) }
+        }
+    }
+
+    /// Gives back the fills the session's `painted` lifts hold, which their items would at their own end
+    private func returnFills(of session: UIDragSession) {
+        for item in session.items { (item.localObject as? DragItems.Lifted)?.fillLoan = nil }
     }
 
     /// Back to where the node is now; nil, which fades the item in place,
@@ -438,7 +453,7 @@ final class DragSources: NSObject, DragOutSources, UIDragInteractionDelegate {
     /// lifts the node, as a long press there opens the node's context menu.
     /// The nodes are the presenter's, by identity.
     static func keepsContact(_ node: NodeView, from hit: UIView?, in presenter: Presenter) -> Bool {
-        if node.disabled || (hit === node && node.touchSelectsText) { return true }
+        if node.disabled || (hit === node && node.touchSelectsText) || NodeView.inGuest(hit, below: node) { return true }
         let nodes = Dictionary(presenter.views.values.map { (ObjectIdentifier($0), $0) }, uniquingKeysWith: { first, _ in first })
         var view = hit, control = false
         while let v = view, v !== node {

@@ -55,7 +55,8 @@ const content = `<style>#exact-root#exact-root { & .sized { width: 44px; height:
   ${stack('row', symbol(), 'header', '', '<div role="heading" aria-level="1"><span data-exact-text>Updates</span></div>')}
   ${stack('authored', symbol(), 'header', '', heading('Updates'), 'data-exact-said="appearance"')}${stack('authored-content', symbol(), 'content', '', heading('Updates'), 'data-exact-said="appearance"')}
   ${stack('authored-alone', '', 'content', '', heading('Updates'), 'data-exact-said="appearance"')}${stack('alone', '', 'content')}
-  ${stack('own-back', symbol('data-exact-said="appearance"'))}
+  ${stack('own-back', symbol('data-exact-said="appearance" class="sized"'))}
+  ${stack('own-item', `<div data-exact-said="appearance">${symbol('style="width:44px;height:44px;display:flex"')}</div>`)}
   ${stack('wraps', `<button type="button" id="back" data-exact-on="press" aria-label="Back"><img data-symbol-source="symbol:back" data-symbol-path="M15 5 8 12l7 7" style="width:20px;height:20px">${heading('Inbox')}</button>`, 'header', '', '')}
   ${stack('in-menu', `<div popover="manual" id="back-menu">${symbol()}</div>`)}${stack('in-dialog', `<dialog id="back-dialog">${symbol()}</dialog>`)}
   ${stack('hidden-content', `<div hidden>${symbol()}</div>`, 'content')}${stack('inert-content', `<div inert>${symbol()}</div>`, 'content')}
@@ -163,6 +164,10 @@ for (const engine of ['chromium', 'firefox', 'webkit']) engineTest[engine](`${en
       ['authored', false, null, null, null, true], ['own-back', false, null, null, null, true], ['pressing', true, '', 'Back', null, false], ['commanded', true, '', 'Back', null, false],
       ['popover-first', true, '', 'Back', null, false], ['foreign', false, null, null, null, true], ['sheet', false, null, null, null, true], ['root', false, null, null, null, true],
     ]);
+    expect(await page.evaluate(() => ['own-back', 'own-item'].map(id => {
+      const control = document.querySelector(`#${id} #back`), box = control.getBoundingClientRect();
+      return [box.width, box.height, control.hasAttribute('data-exact-bar-back'), control.closest('header').shadowRoot?.querySelector('button[part="back"]:not([hidden])') != null];
+    }))).toEqual([[44, 44, false, false], [44, 44, false, false]]);
     // A Back that shows words marks its header, a word beside the bar's title (neutral.css); a symbol alone does not.
     expect(await page.evaluate(() => [...document.querySelectorAll('[navigationkey] > header[data-exact-back-word]')].map((header) => header.parentElement.id)).then((ids) => ids.sort()))
       .toEqual(['alone', 'long', 'titled', 'wraps']);
@@ -266,6 +271,17 @@ for (const engine of ['chromium', 'firefox', 'webkit']) {
     await page.evaluate(() => project());
     await page.keyboard.press('Alt+b');
     expect(await state()).toEqual(['', ['back']]);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(() => {
+      document.querySelector('#detail #back').setAttribute('data-exact-said', 'appearance');
+      project();
+    });
+    expect(await state()).toEqual(['suppressed', []]);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.evaluate(() => project());
+    expect(await page.locator('#detail #back').isVisible()).toBe(true);
+    await page.keyboard.press('Alt+b');
+    expect(await state()).toEqual([null, ['back']]);
   }, splitBack, { width: 1280, height: 800 }), 30000);
   engineTest[engine](`${engine}: Back under inert ancestry leaves scrolling unchanged`, () => withBackPage(engine, async page => {
     const results = await page.evaluate(() => {
@@ -342,6 +358,7 @@ const SOURCE = `routes nav
     full "/full"
     row "/row"
     authored "/authored"
+    ownBack "/own-back"
     pressing "/pressing"
     commanded "/commanded"
     popfirst "/popfirst"
@@ -364,6 +381,8 @@ component App
     nav = push(nav, path("row"))
   action openAuthored
     nav = push(nav, path("authored"))
+  action openOwnBack
+    nav = push(nav, path("ownBack"))
   action openPressing
     nav = push(nav, path("pressing"))
   action openCommanded
@@ -402,6 +421,11 @@ component App
                 image "symbol:add" font-size=13
             button id="back" press=back testId="back" aria-label="Back" width=44 height=44
               image "symbol:back" font-size=17 width=20 height=20
+          else if e.name == "ownBack"
+            header display="grid" grid-template-columns="44px minmax(0, 1fr) 44px"
+              button id="back" press=back testId="back" aria-label="Back" appearance="none" width=44 height=44
+                image "symbol:back"
+              text "Updates" role="heading" aria-level=1
           else if e.name == "pressing"
             header display="flex" align-items="center" press=noop
               button id="back" press=back testId="back" aria-label="Back" width=44 height=44
@@ -456,6 +480,8 @@ component App
               text "Row"
             button press=openAuthored testId="open-authored"
               text "Authored"
+            button press=openOwnBack testId="open-own-back"
+              text "Own Back"
             button press=openPressing testId="open-pressing"
               text "Pressing"
             button press=openCommanded testId="open-commanded"
@@ -527,6 +553,18 @@ for (const [runtime, webDist] of Object.entries({ wasm: process.env.EXACT_WEB_DI
             if (count > 1) { await s.back(); await s.clock('settle'); }
           }
           expect([browser, results]).toEqual([browser, hiddenRoutes.flatMap(route => ['tap', 'shortcut'].map(input => [route, input, 1, null]))]);
+          await s.tap('open-own-back');
+          await s.clock('settle');
+          expect([browser, await shown()]).toEqual([browser, [2, null, null, true]]);
+          const centerError = await s.carrier.evaluate(`(() => {
+            const header = document.querySelector('[data-testid=back]').closest('header');
+            const center = ({ left, right }) => (left + right) / 2;
+            return Math.abs(center(header.querySelector('[role=heading]').getBoundingClientRect()) - center(header.getBoundingClientRect()));
+          })()`);
+          expect(centerError).toBeLessThanOrEqual(1);
+          await s.tap('back');
+          await s.clock('settle');
+          expect([browser, (await shown())[0]]).toEqual([browser, 1]);
           // A route with no bar, one whose header's heading is a row and one whose header says `appearance: none`
           // (holding the control or not), which iOS makes no bar of: the control shows, no Back is drawn, and the
           // control goes back. A header that hears `press`, a title in a button that shows a dialog, and a popover

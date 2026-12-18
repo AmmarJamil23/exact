@@ -3,17 +3,8 @@
 //! site index, so a tree's first build costs the same in a large plan as in
 //! a small one.
 
-use crate::{DataError, DataSource, Event, Runner};
+use crate::{Event, Runner};
 use exact_kernel::Kernel;
-use exact_plan::Value;
-
-struct NoData;
-
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 /// `family.alt` varies by the `density` axis; `family.text` does not.
 const DESIGN: &str = "forma t\n\naxes\n  density = regular | compact\n\ntheme\n  type.caption = -exact-caption1 \"Helvetica Neue\"\n    when density=compact: -exact-caption2 \"Helvetica Neue\"\n  family.text = \"Helvetica Neue\", system-ui\n  family.alt = \"Helvetica Neue\", system-ui\n    when density=compact: \"Menlo\", ui-monospace\n";
@@ -29,23 +20,16 @@ fn plan(name: &str, contract: &str) -> exact_plan::Plan {
     contract::compile_path(&dir.join("app.contract")).unwrap()
 }
 
-fn boot(plan: exact_plan::Plan) -> Runner<NoData> {
-    Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap()
+fn boot(plan: exact_plan::Plan) -> Runner<()> {
+    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
 }
 
-fn view(r: &Runner<NoData>, test_id: &str) -> u32 {
+fn view(r: &Runner<()>, test_id: &str) -> u32 {
     let key = r.kernel().find_first_by_test_id(test_id).unwrap();
     r.kernel().node_by_key(key).unwrap().id
 }
 
-fn refused(r: &Runner<NoData>, test_id: &str) -> bool {
+fn refused(r: &Runner<()>, test_id: &str) -> bool {
     let line = format!("view {}: invalid font-family", view(r, test_id));
     r.journal().any(|l| l.contains(&line))
 }

@@ -135,6 +135,27 @@ impl<D: DataSource + Default> CanvasHost<D> {
         self.force = true;
     }
 
+    /// The location a push's tap opens, opening `navigate` as [`Self::open`]
+    /// does, when it opens one as it is; `""` when not
+    /// ([`crate::presenter::Presenter::incoming_visit`], LLP 1133.004 §9 P5).
+    pub fn push_location(&self, navigate: &str) -> String {
+        self.p.incoming_visit(navigate).unwrap_or_default()
+    }
+
+    /// The canonical location of the visit the stream just handed to the
+    /// reader shows (`""` with no router), when it is not what the reader
+    /// was last told: asked with each stream, so the reader knows the visit
+    /// of each frame it puts on screen, which a push's tap is compared with
+    /// (LLP 1133.004 §9 P5).
+    pub fn visit(&mut self) -> Option<String> {
+        let visit = self.delivered.visit.as_ref()?;
+        if self.told_visit.as_ref() == Some(visit) {
+            return None;
+        }
+        self.told_visit = Some(visit.clone());
+        Some(visit.to_string())
+    }
+
     /// A share the activity was given while the app runs (`onNewIntent`,
     /// LLP 1133.024 D5): `{"target", "share"}`, its files descriptors the
     /// reader opened. The one at launch is `EXACT_SHARE`.

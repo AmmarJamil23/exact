@@ -21,7 +21,8 @@ import {buildTreeFile, serveBuildTree, listPublicFiles, publicFileCards, readSta
 import {gameShells} from '../game/app/shells.mjs';
 import {formatProofError, proofFailureRow} from '../game/proof.mjs';
 import {pendingBuildInputs, readManifest} from './app.mjs';
-import {carriesWebView, noWindowsHost, webViewArgs, webViewProduct} from '../host/windows/build.mjs';
+import {carriesWebView, desktopWindow, noWindowsHost, webViewArgs, webViewProduct} from '../host/windows/build.mjs';
+mkdirSync(resolve(import.meta.dir, '../target'), { recursive: true });
 
 test('TypeScript captures accept physical path aliases and reject declarations outside them', async () => {
   const {check, configure} = await import('../js/bake/src/typescript.mjs');
@@ -141,6 +142,25 @@ test('a Windows build refuses an app whose app.json names no windows host', () =
   expect(noWindowsHost(app('shelf',{host:{windows:{}}}))).toBeNull();
   expect(noWindowsHost(app('greybox',{game:{}}))).toBeNull();
 });
+
+test.skipIf(process.platform !== 'win32')('a desktop launch waits past the empty event window for the app client', () => {
+  // Two hidden controls give GetClientRect real handles without opening a window on the desktop.
+  const script = `$ErrorActionPreference = 'Stop'
+${desktopWindow}
+Add-Type -AssemblyName System.Windows.Forms
+$empty = New-Object System.Windows.Forms.Panel
+$empty.ClientSize = [System.Drawing.Size]::Empty
+$client = New-Object System.Windows.Forms.Panel
+$app = [pscustomobject]@{ MainWindowHandle = $empty.Handle; HasExited = $false; Reads = 0 }
+$app | Add-Member ScriptMethod Refresh {
+  $this.Reads++
+  if ($this.Reads -eq 2) { $this.MainWindowHandle = $client.Handle }
+  if ($this.Reads -gt 2) { $this.HasExited = $true }
+}
+if ((Wait-ExactWindow $app) -ne $client.Handle) { throw 'selected the empty event window' }`;
+  const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
+  expect(run.status, run.stderr || run.error?.message).toBe(0);
+}, 30000);
 
 test('a Windows package carries the iframe web view only where its fixed plan can make a frame', () => {
   const build = (trust, level, loads) => ({trust, compat: {inputs: {store: {L: level}}}, graph: {loads}});
@@ -926,11 +946,12 @@ test('rebuilt receipt inputs refresh their digest after an equal-size equal-mtim
     return build;
   };
   try {
-    writeFileSync(source, 'fn main() { println!("one"); }\n'); utimesSync(source, old, old);
+    const prefix = ' '.repeat(1024 * 1024);
+    writeFileSync(source, prefix + 'fn main() { println!("one"); }\n'); utimesSync(source, old, old);
     const original = receipt();
     assert.deepEqual(pendingBuildInputs(original), []);
     assert.deepEqual(receipt(), original, 'an unchanged input retains its identity');
-    writeFileSync(source, 'fn main() { println!("two"); }\n'); utimesSync(source, old, old);
+    writeFileSync(source, prefix + 'fn main() { println!("two"); }\n'); utimesSync(source, old, old);
     assert.deepEqual(pendingBuildInputs(original), ['main.rs']);
     const rebuilt = receipt();
     assert.notEqual(rebuilt.binary.inputs[0].sha256, original.binary.inputs[0].sha256);

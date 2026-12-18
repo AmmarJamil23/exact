@@ -208,6 +208,8 @@ impl<D: DataSource> Presenter<D> {
             debug_assert!(self.is_select(id));
             self.close_unrelated_for_select(id, now_ms);
             Some(key)
+        } else if mode == SurfaceOpen::Popover {
+            self.replace_popover_surface(invoker, now_ms)
         } else {
             self.replace_surface(invoker, now_ms)
         }
@@ -327,7 +329,7 @@ impl<D: DataSource> Presenter<D> {
     pub(in crate::presenter) fn focus_select_row(&mut self, at: usize) {
         let row = (self.top.open.as_ref()).and_then(|o| o.layout.targets.get(at).map(|t| t.node));
         if let Some(row) = row {
-            self.surface_focus(row);
+            self.surface_focus(row, true);
         }
     }
 

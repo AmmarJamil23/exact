@@ -53,7 +53,7 @@ substreams with dedicated `clock_reader` and module-sticky bake/SSR taint (hard-
 `typescriptRuntime` bump (19). Still out on Exact2: actor-owned `WebSocket`/`EventSource`/
 `setInterval` (reserved for Exact3 LLP 1192) and global `Buffer`.
 
-**iPad split views (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0; amended 2026-11-30, `#2375`; amended 2026-12-06, `#3655`).** LLP 1127 D19. An iOS tab splits only when its first route says `navigationSplit="split"` or a literal width in px (`1..=999999`), on an iPhone as on an iPad: UIKit shows the columns by the window's size class. tvOS keeps the stack. The untabbed directory default stays automatic. A fourth column, display mode, split behaviour, compact column, authored split breakpoints and a split event wait for an app that needs them. **Expanded (Charlie, 2026-12-05, "lets just go w all your recs"; expo/exact#3502; LLP 1127 D1, amended):** a third column, written as a second literal `navigationSplit="split"` (or width) on the route an asking root pushes — with the root and middle route each their own element under `if e.name == "<route>"` in the stack's `for`, no `navigationPresentation` on the middle, and the middle declared under the untabbed root in `routes` — drawn as UIKit's `.tripleColumn` on iPad after a plain-UIKit probe, then on the Mac and the web. Consumer: expo/exact#3502's work app, Dashboard > Work List > Work Detail with no tab bar. Unblocks a list that stays beside its detail under a parent. Take: waived by the ruling. A presented route as the root of a split is deferred.
+**iPad split views (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0; amended 2026-11-30, `#2375`; amended 2026-12-06, `#3655`).** LLP 1127 D19. An iOS tab splits only when its first route says `navigationSplit="split"` or a literal width in px (`1..=999999`), on an iPhone as on an iPad: UIKit shows the columns by the window's size class. tvOS keeps the stack. The untabbed directory default stays automatic. A fourth column, compact column, authored split breakpoints and a split event wait for an app that needs them. **Expanded (Charlie, 2026-12-05, "lets just go w all your recs"; expo/exact#3502; LLP 1127 D1, amended):** a third column, written as a second literal `navigationSplit="split"` (or width) on the route an asking root pushes — with the root and middle route each their own element under `if e.name == "<route>"` in the stack's `for`, no `navigationPresentation` on the middle, and the middle declared under the untabbed root in `routes` — drawn as UIKit's `.tripleColumn` on iPad after a plain-UIKit probe, then on the Mac and the web. Consumer: expo/exact#3502's work app, Dashboard > Work List > Work Detail with no tab bar. Unblocks a list that stays beside its detail under a parent. Take: waived by the ruling. A presented route as the root of a split is deferred. **Expanded (James, 2026-12-07, "Work on those items from most to least important"; LLP 1123 D15):** the eleven iOS/iPadOS split controls (`navigationPrimaryColumnWidth`, `navigationSupplementaryColumnWidth`, `navigationInspectorWidth`, their `*MinWidth` / `*MaxWidth` twins, `navigationSplitDisplayMode`, and `navigationSplitBehavior`) on a split route and the three tab sidebar controls (`navigationSidebarHidden`, `navigationSidebarPlacement`, and `navigationSidebarLayout`) on the navigation root's tablist are admitted and wired to `UISplitViewController` and `UITabBarController.sidebar`. Take: waived by James.
 
 **Expanded (James, 2026-11-24: "We can make the ruling"):** `swipe=action`
 with `swipe-flick` (LLP 1057.001 §8), the platform's discrete swipe in one
@@ -169,21 +169,52 @@ keyboard fact or Tab stop is admitted.
 `compositionend=`, each handing its action the field's full value when an
 input method's session opens and when it ends (by commit or cancellation),
 with `compositionend` delivered after any `input` that commit causes. The web
-JS target delivers both; native targets, the terminal and watchOS refuse them
-by name pending their slices, and the web wasm target ignores them until its
-slice. The admission excludes `compositionupdate`, the Markdown editor,
+JS, web wasm, macOS, iOS, tvOS, Linux, Windows and Android targets deliver
+both; the terminal and watchOS refuse them by name. The
+admission excludes `compositionupdate`, the Markdown editor,
 `KeyboardEvent.keyCode` and changes to bound-value write-back.
 
-**Authored set position and size (`aria-posinset`, `aria-setsize`, Charlie,
-2026-12-05; #2779):** an element with a literal `role="option"` outside a
-`list virtualized=true` takes `aria-posinset` (a whole number from 1 through
-2147483647) and `aria-setsize` (a whole number from 0 through 2147483647, or
-`-1` for an unknown size); a computed value outside that range is unset and
-journaled. The web targets write both; native builds, the terminal and watchOS
-refuse them by name pending their slices. Reporting written values on Linux,
-Windows and Android is owed, not ruled out, and the other set-item roles (`tab`,
-`radio`, `menuitem`, `row`, `treeitem`, `listitem`, `article`) follow in later
-slices.
+**Authored set positions and row numbers (`aria-posinset`, `aria-setsize`,
+`aria-rowcount`, `aria-rowindex`, Charlie, 2026-12-05; #2779; LLP 1166.001
+D3):** `aria-posinset` (a whole number from 1 through 2147483647) and
+`aria-setsize` (from 0 through 2147483647, or `-1` for an unknown size) go on an
+element whose role takes them: a literal `role` of `article`, `comment`,
+`listitem`, `menuitem`, `menuitemcheckbox`, `menuitemradio`, `option`, `radio`,
+`row`, `tab` or `treeitem`; an `li`, `article`, `option`, `tr` or
+`input type="radio"` that writes none; or a `button` without an `href` that
+writes none in a literal `role="menu"`. They are refused on a row a
+`list virtualized=true` numbers itself (its root, or the element its
+`swipeContent` may name when the list's role numbers that element's role and
+not the root's).
+`aria-rowcount` (from 0 through 2147483647) goes on a `table` or a literal
+`role` of `table`, `grid` or `treegrid`, and `aria-rowindex` (from 1 through
+2147483647) on a `tr` or a literal `role="row"`. A computed value outside its
+range is unset and journaled. The web targets write all four; Linux, Windows
+and Android report authored `aria-posinset` and `aria-setsize` (AppKit and
+UIKit expose no public counterpart on Apple hosts), and all six graphical
+native hosts report authored `aria-rowcount` on a real `table` and
+`aria-rowindex` on a real `tr`. A row number on a grid built from boxes stays
+web only and is refused by name on native builds and at native boot, since a
+native host presents only a real `table` as a table; terminal, watchOS and snapshot builds refuse all four
+by name. `aria-owns` and `aria-autocomplete`
+(2026-12-03), and the column numbers and index texts (`aria-colcount`,
+`aria-colindex`, `aria-colindextext`, `aria-rowindextext`; LLP 1166.001 D3),
+stay out, each refused with its reason.
+
+**Expanded (Charlie, 2026-12-05, #2782):** `focus(id, preventScroll=bool)`
+admits HTML's `FocusOptions.preventScroll` as a literal or computed boolean on
+element focus. The option requires an `id`. When `true`, it skips the command's
+scroll-into-view in ancestor scrollers and the page; on the web it forwards
+HTML's `focus({ preventScroll: true })`, which also skips the browser's
+focus-time scroll inside the field itself. Subsequent editing and caret
+movement, software keyboard avoidance (which may still move a focused editor
+when the keyboard opens or changes size), `autofocus`, and Tab keep their
+ordinary behaviour. Omitting the option or passing `false` preserves ordinary
+focus. tvOS refuses the option at build time because its focus engine owns
+scrolling, and watchOS refuses it when compiling a watch entry because the
+watch handles no `focus` commands; macOS native `NSMenu` items and unrealized
+offscreen iOS grouped-list rows refuse `preventScroll=true` in the journal
+without scrolling.
 
 **Taken off (Charlie, 2026-09-23: "Take off Messages as the Snapback4
 consumer. We don't need that on the list"):** the trade for web rendering
@@ -281,6 +312,18 @@ takes a string expression for the virtualized list's `id`, evaluated once when
 the command runs. This lets a combobox reveal rows in a list named by its caller.
 A miss is journaled and leaves every scroller in place (LLP 1070.000 §1–3).
 
+**State-part `text-decoration` and `:focus-visible` `outline` (Charlie, 2026-12-06, waiver, #3615):**
+`text-decoration` and its longhands (`-line`, `-color`, `-style`, `-thickness`)
+are admitted in `:checked`, `:disabled`, `:hover` and `:focus-visible` (`:active`
+stays on press paint), and `outline` (`<width> solid <color>`, `none` or `unset`)
+beside optional `outline-offset` is admitted in `:focus-visible` only (amending
+LLP 1121 D8 and LLP 1104 D6; panel 5–0 `text-decoration`, 3–2 `outline` +
+`outline-offset`; take waived). Bare-node `outline` stays `none`-only, `outline`
+and `outline-offset` stay refused in other states, and compound or negated states
+(`:hover:not(:checked)`) remain out (use `if`/`else` when `:hover` or
+`:focus-visible` varies by state, and conditional `class=` for base, `:checked`,
+`:disabled` or `:active` styles).
+
 **Expanded (Charlie, 2026-09-17: one impressive demo on iPhone, macOS and web):**
 Exact Live combines crew chat, photos, a runbook and background jobs in one
 authored workspace, using existing hosts and data seams. Unblocks showing the
@@ -364,7 +407,12 @@ crate's editing rules and pressed as `atompress`; the value stays the
 source. Unblocks T3 Code's composer chips and transcript citations without a
 References row or app editing rules. Take: the Apple hosts' adoption of the
 crate's other hidden syntax (`QUEUE.md`, "Markdown editor") waits behind
-atoms. Still out: a second control inside a pill, atoms in the Linux,
+atoms. **Lifted (Charlie, 2026-12-05, expo/exact#3480):** the Apple hosts hide
+the crate's other hidden syntax outside the blocks the selection touches, as the
+styler marks it; the blocks the selection touches show their marks, dimmed, and
+a field without focus shows none. Still out on Apple: a fenced block's fence
+lines, a bullet drawn as a glyph, a divider's line, a quote's bar and a drawn
+number. Still out: a second control inside a pill, atoms in the Linux,
 Windows and Android editors (they show the source), and inline math (a child
 RFC's). **Expanded (Daehyeon Mun, 2026-11-02, waived; LLP 1045.000 §10
 Q14):** an atom's own style, written as CSS on its declaration: its inline
@@ -387,7 +435,12 @@ out: the Linux, Windows and Android editors (they show the source) and the
 reader. **Refined (Charlie, 2026-09-21:
 "move forward with your plan"):** Native editing stays on TextKit 2;
 dependable source editing precedes further marker hiding, with Interview as
-the first consumer. **Refined again (Charlie, 2026-09-22: "let's remove
+the first consumer. **Clarified (Charlie, 2026-12-05, expo/exact#3480):** On
+Apple, further marker hiding keeps editing on the source: the block that holds
+the caret always shows its marks, so no edit is typed beside a hidden mark other
+than a link's destination. A native range that reaches past the selection's
+blocks keeps the hidden marks it crosses, as the editor crate's `remove` does.
+**Refined again (Charlie, 2026-09-22: "let's remove
 codemirror"):** the web editor is dependency-free `contentEditable`, and the
 editing rules are one crate for every host (`markdown/editor/`), shipped on
 the web as its own wasm fetched only when a Markdown textarea mounts: an app
@@ -565,9 +618,12 @@ before; tvOS presents the route over the full screen as every modal route,
 and a host whose sheets have one size ignores it. The review: the iOS 27.1
 SDK's `modalPresentationStyle`, a hosted XCTest on the iPhone 18 Pro, an iPad
 and the iPhone Duo, and Codex Sol and Astra's rulings (LLP 1123, "D7's
-automatic sizing"). Take: none offered. Still out: D7's `fitted`, which
-would use D7's fitted transaction (LLP 1123, stage 5) and needs a waiver of
-its own.
+automatic sizing"). Take: none offered.
+**Expanded (James, 2026-12-07: "Work on those items from most to least
+important"):** `navigationSizing` also takes `fitted`, sharing D7's fitted
+sheet transaction with `fit-content` detents across iOS, painted hosts, and the
+web while refusing explicit `navigationDetent` stops. Take: none offered;
+waived by James.
 **Expanded (James, 2026-11-21: "We ideally can support any view and any role
 each host platform supports to be uncompromising in UX and aligned with the
 host platforms"), then narrowed (James, 2026-11-22: "on iOS we need to have
@@ -664,6 +720,16 @@ clone's Carbon registration. Still refused: helper daemons, jump lists
 can fade its window on a chord and restore it on `globalshortcutup`.
 The ruling admits release from Carbon and the desktop Linux GlobalShortcuts portal.
 Windows registers presses only.
+**Expanded (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel";
+panel 4–0 on the second pass; LLP 1133.025 D3a; built 2026-12-09, #1583).** The separate
+`device.global-pointer` grant admits listen-only outside pointer button presses and
+releases (`globalPointer`, `globalpointerdown`, `globalpointerup`) on macOS (AppKit
+global mouse monitor) and Windows (`WH_MOUSE_LL` on a dedicated thread, never swallowing).
+A press in the app's shown window or a registered `globalShortcut` press opens the
+registration (`origin: { input: ["window", "shortcut"] }`); each delivered edge carries
+`"pointer"` input evidence for 5,000 ms; leaving the last reader or resetting the runtime
+stops observation and drops unheard edges. Moves, wheel events and system-wide key
+observation remain out.
 **Expanded (Charlie, 2026-12-02, "recs all good"; 5-model panel 5–0; LLP 1133.025 D4, D6, D7, D14; #2660).**
 The *"Linux cells until a desktop host"* condition is met by the Wayland host (`host/linux/src/window.rs`).
 Admits Wayland status items (`-exact-menu="status"` via `org.kde.StatusNotifierItem` + `com.canonical.dbusmenu`
@@ -1041,31 +1107,32 @@ to the ideal end state). Still out: `rotate` and `translate` in a look, and
 **Expanded (Charlie, 2026-12-05, expo/exact#3306; LLP 1061 D7; take waived):**
 `:active` takes `transition`, which times the press going in, as CSS's
 `:active { transition }` does; the node's own times the release. Consumer: a
-press that goes down in 60 ms and springs back in 280. The web and the painted
-hosts show it; the build warns, naming the target, while an Apple host does
-not time an authored press by any `transition`. Still out: a `transition` in
+press that goes down in 60 ms and springs back in 280. Every host shows it.
+Still out: a `transition` in
 `:hover`, `:focus-visible`, `:disabled` or `:checked`, and the transition
 longhands.
 
 **Expanded (Charlie, 2026-12-05, "lets just go w all your recs"; expo/exact#3150; LLP 1021 D2):**
 a popover's literal `anchor()` inset may reach it through a component's
-parameter: a literal after component expansion is a literal. Consumer: the
+parameter or a constant template: a literal after component expansion and
+constant-template folding is a literal. Consumer: the
 reporter's card under a tapped word, wrapped in a component. Take: waived
 (Charlie, 2026-12-05). Still out: `anchor()` in `left` or `right`, inside
-`calc()`, on a box inside the popover, a constant template, an inline `enum<...>`
+`calc()`, on a box inside the popover, an inline `enum<...>`
 parameter, a terminal entry, and any value chosen at run time.
 
 **Admitted (Charlie, 2026-12-05, "lets just go w all your recs"; expo/exact#2788;
 LLP 1001 §1):** CSS's logical inline sides, `margin-inline-start`,
-`margin-inline-end`, `padding-inline-start`, `padding-inline-end` and the
-shorthands `margin-inline` and `padding-inline`, resolved by the node's own
-`direction`. Consumer: the component-library port of expo/exact#2788, whose
-menus and rows start on the wrong side right to left. This amends LLP 1116.017
-§R, which refused logical properties whole, and LLP 1001 §9, which kept
+`margin-inline-end`, `padding-inline-start`, `padding-inline-end`,
+`inset-inline-start` and `inset-inline-end`, and the shorthands `margin-inline`,
+`padding-inline` and `inset-inline`, resolved by the node's own `direction`.
+Consumer: the component-library port of expo/exact#2788, whose menus, rows and
+positioned elements start on the wrong side right to left. This amends LLP
+1116.017 §R, which refused logical properties whole, and LLP 1001 §9, which kept
 right-to-left box layout out of v1. Take: waived (Charlie, 2026-12-05). Still
-out: `inset-inline-*`, the block forms, `writing-mode`, logical borders and
-corner radii, `inline-size` and `block-size`, logical scroll margins and
-padding, and a logical side in a transition or a keyframe.
+out: the block forms, `writing-mode`, logical borders and corner radii,
+`inline-size` and `block-size`, logical scroll margins and padding, and a
+logical side in a transition or a keyframe.
 
 **Runtime**
 
@@ -1143,6 +1210,13 @@ an ancestor without adding a Tab stop. The clipped content and row action
 wrappers in `issues/20261009-bubbling-focus-events.md` are the consumers.
 Moves between descendants and removal also dispatch. The approved ruling
 names no take; `:focus-within` remains out.
+
+**Expanded (Charlie, 2026-12-05, #2782):** `FocusEvent.within` is DOM's
+`currentTarget.contains(relatedTarget)`, answered for each handler: true when
+the element gaining focus (`focusout`) or losing it (`focusin`) is the
+listening node or inside it on the declaration path (LLP 1013.002 D1), false
+when there is none. It answers for elements with no `id`. `:focus-within`
+remains out.
 
 - GPU / WebGPU substrate. The old repo carries ~139,000 lines of Rust adapter code
   across two files, neither marked generated. The door stays open the way React's
@@ -1407,6 +1481,21 @@ names no take; `:focus-within` remains out.
   that picks APNs's host from the subscription. Take: waived by the ruling.
   Simulator verified; development, Ad Hoc, enterprise, TestFlight and App Store
   device rows remain owed (`packages/push/test/checklist.md`).
+  **Expanded (Charlie, 2026-12-05, on expo/exact#3300; LLP 1133.004 §9 P5 and
+  LLP 1133.004.000 D7, amended):** top-level `"quiet_push_when_shown": true` in
+  `app.json` suppresses foreground presentation of a remote notification
+  message on iOS, iPadOS, macOS and Android when its tap would open, as it is,
+  the visit shown in the focused window (on Android, the activity in use): on
+  Apple that window holds the session the tap opens in, the route table admits
+  its `navigate` unchanged, the tap reaches that visit, and its path and query
+  are that visit's. A window holding two
+  sessions quiets nothing, and an embedder that keeps the notification
+  delegate decides presentation itself. No app code runs on arrival, no new
+  payload key is read, and local notifications and data-only pushes are
+  unchanged. Consumer: expo/exact#3300, a messaging app
+  avoiding duplicate banners over the open conversation. Take: waived by the
+  ruling. Real APNs and FCM device delivery checks remain owed
+  (`packages/push/test/checklist.md`).
 
 **Components** — roughly 15 built-in tags, not 40; roughly 12 Facet components, not 47.
 
@@ -2032,8 +2121,10 @@ reading. Nothing that isn't HTML is added by it.
   Show my activity and Fieldnotes' walk. Unblocks a person's steps,
   workouts and climb without app Swift. Take: none named. Still out, each
   until a consumer asks (LLP 1133.026 §14): writing Health samples and
-  workouts, and workout sessions; Health background delivery and reads in
-  the background; clinical records and required read types; samples,
+  workouts, and workout sessions; Health background delivery past its
+  grant line (`device.health-background` signs the entitlement for an
+  app's own Swift, the consumer of expo/exact#5190; the wake that
+  delivers is still out), and reads in the background; clinical records and required read types; samples,
   characteristics and routes as tier 1; a tool or an agent reading these
   modules, until LLP 1133.002 D12's delegation; a closed range of steps on
   Android, and motion activity; ambient light; and the Windows, visionOS,
@@ -2212,10 +2303,13 @@ reading. Nothing that isn't HTML is added by it.
   (LLP 1133.006 D6 and the Android entry in D7).
   **Android image reads and writes (Charlie, 2026-11-24, "ask panel about questions then follow recs of panel"; panel 4–0).**
   Pocket Lab’s Paste image reads an `image/*` content URI as a sanitized temporary PNG under D2 and D6’s bounds.
-  Android writes of plain text, HTML with a plain alternative and PNG through the host’s file provider are
-  admitted and await implementation. A text write over the Binder bound is refused.
+  Android writes of plain text, HTML with a plain alternative, PNG through the host’s file provider, and promised
+  `ClipboardItem` data with per-call write ordering across native Copy/Cut and `copyText` are built
+  (expo/exact#1588): a 256 KiB bound over the item’s strings, a strict HTML tokenizer, a bounded cache (8 files,
+  128 MiB) of sanitized PNGs served read-only by `Files`, and synchronous admitted write-sequence reservation across
+  package writes, `copyText`, hosted `EditText` Copy/Cut, and painted `TextSelection` Copy.
   **Formatted clipboard writes (Charlie, 2026-11-24, "recs ok").** Pocket Lab
-  can write sanitized `text/html` on macOS, iOS and the web (LLP 1133.006 D1).
+  can write sanitized `text/html` on macOS, iOS, Android and the web (LLP 1133.006 D1).
   **Device-local and expiring copies (Charlie, 2026-11-24, "recs ok").**
   Pocket Lab can pass `apple.localOnly` and `apple.expirationDate` to an iOS
   write (LLP 1133.006 D4). Still out: `apple.currentHostOnly`,
@@ -2411,15 +2505,17 @@ browser as the oracle, the same shape layout already has. In exchange, not in v1
   **Amended (Charlie, 2026-11-24, "recs ok"):** A cancelled contact fires
   `pointercancel` in place of `pointerup`, before `panrelease(0, 0)`.
   It bubbles along the held path. Unblocks restoring a cancelled drag while committing a drop at rest.
-  **Amended (Charlie, 2026-12-05, waived; #2778):** On the web, a node removed
-  while it holds a pointer hears nothing more and nothing takes its place, and
-  a node still mounted hears the contact's real end: losing pointer capture
-  ends a contact only when a `pan` took it, as before. A `pointerdown` that
-  reuses a held `pointerId` first cancels that stale contact, and the JS
-  target's `on()` runs a pointer handler only for a node still in the tree
-  after the work due at the event's arrival. Unblocks drags that re-render
-  under a mounted ancestor or reorder a keyed `for` row. Take: none offered;
-  waived by Charlie. Still out: painted hosts (landing R2), following a
+  **Amended (Charlie, 2026-12-05, waived; #2778):** Across web, Apple (macOS,
+  iOS) and painted hosts (Linux, Windows, Android), a node removed while it
+  holds a pointer hears nothing more and nothing takes its place, and a mounted
+  ancestor holding the pointer hears the contact's real end: losing pointer
+  capture on the web or retiring the pressed descendant on Apple and painted
+  hosts ends a contact only when a native gesture (such as `pan`) took it, as
+  before. On the web, a `pointerdown` that reuses a held `pointerId` first
+  cancels that stale contact, and the JS target's `on()` runs a pointer handler
+  only for a node still in the tree after the work due at the event's arrival.
+  Unblocks drags that re-render under a mounted ancestor or reorder a keyed
+  `for` row. Take: none offered; waived by Charlie. Still out: following a
   detached target's events, and mouse drags past the window edge.
   **Built (2026-10-04, LLP 1056 §8.6; the widening confirmed by Charlie the
   same day):** stage 3's pointer coordinates, which Canvas 2D's acceptance
@@ -2858,6 +2954,8 @@ This half matters more than the feature half.
 
 Write one line naming what it unblocks, and take something off the doing-list in the same PR. If nothing can come off, Charlie may waive the take in writing; the waiver is recorded beside the entry, in his words. Without a take or a waiver, the answer is no. **Restated (Charlie, 2026-09-27):** the take stays the default; the waiver exists so that an exception is a visible act and not drift.
 
+**An accent fold for search (expo/exact#2786, LLP 1116.016 §5).** `foldAccents(text)` removes accents by one fixed rule with no locale (Unicode canonical decomposition, nonspacing marks removed), the same on every executor. This lets a view's filter find "Café" for `cafe` without a data module. Still out: `normalize`, `localeCompare`, a collator, and any locale's own equivalences or order. Take waived (Charlie, 2026-12-05, "lets just go w all your recs").
+
 **`exactViewport().fullscreen` (Charlie, 2026-12-05, "lets just go w all your recs"; expo/exact#3223; LLP 1039 D7).** A Boolean on every host: whether the session's window, or on the web the document's root element, holds the full screen `exitFullscreen()` leaves, as the platform reports it. `displayMode` stays CSS's `display-mode`, which a browser can leave at `browser` while the root holds full screen and set to `fullscreen` when no element does. Unblocks one full-screen toggle that is right on every host. Take: none offered; waived. Still out: an event for the window's full screen, and which element holds it.
 
 **A formatter's value arguments may be computed (expo/exact#2786, LLP 1054.000.003 D9).** `formatNumber`'s currency code and fraction digit count, and `toFixed`'s digit count, take any expression of their type. A literal is still checked when the program compiles; a computed value outside the 24 codes or 0 to 100 prints `""`. This lets a library's price or number field take its currency and precision as props. A style stays a literal, and so does `formatDecimal`'s digit count. Take waived (Charlie, 2026-12-05, "lets just go w all your recs").
@@ -2914,7 +3012,7 @@ bounded event, browser executors and the shared AppKit/UIKit/Linux geometry
 slice; native qualification remains open. Container
 queries, derive-time frame and general live-position feedback stay deferred.
 
-**Admitted (Charlie, 2026-12-05, #2785):** `scrollMetrics(id)` may read a mounted, visible scroller in an action; a read made once in an action is outside the live-position feedback that feeds geometry back into the tree every frame. Still out: reads outside actions (`derive`, view bindings, `fn`). Web (JS and wasm) and Painted (Linux, Windows, Android) answer for any mounted, visible scrollport (excluding platform-hosted single-line inputs on Android and Windows until their native editors supply all six fields); Apple remains textarea-only until its slice lands.
+**Admitted (Charlie, 2026-12-05, #2785):** `scrollMetrics(id)` may read a mounted, visible scroller in an action; a read made once in an action is outside the live-position feedback that feeds geometry back into the tree every frame. Still out: reads outside actions (`derive`, view bindings, `fn`). Web (JS and wasm), Painted (Linux, Windows, Android) and Apple (macOS, iOS, tvOS) answer for any mounted, visible scrollport, excluding platform-hosted single-line text inputs whose native editors do not expose live scrollport metrics.
 
 **Expo Build compatibility (Charlie, 2026-11-12, #48; LLP 1030.003 D6, D8):**
 "Def want to make Exact work well w EAS Build" ([issue comment](https://github.com/expo/exact/issues/48#issuecomment-6807074446)).
@@ -2950,6 +3048,16 @@ can capture one window, one display or a display-local region and include
 the cursor. The capture package identifies the frontmost window and the
 window at a screen point under the existing recording grant (LLP 1178 D3).
 
+**Name the control at a screen point (W3, LLP 1133.025 D1a, #1584).** A guide
+recorder can read one control's ARIA role, accessible name, desktop frame and
+owning app under its own `device.accessibility` grant. macOS has an
+Accessibility trust status and foreground request pair; Windows uses UI
+Automation without prompting. The control's value, parent ancestry, actions
+and tree traversal remain deferred. W1 supplies the window handle through
+`@exact/screen-capture`. Take: none proposed; Charlie directed the team on
+2026-11-24 to "ask panel about questions then follow recs of panel," and the
+panel admitted this read 3–1.
+
 **Expanded (Charlie, 2026-11-24, "recs ok").** Float may read its own window's
 `screenX`, `screenY`, `outerWidth` and `outerHeight` on macOS and the web,
 and dock, expand and constrain it on macOS with `setBounds(bounds, animate)`
@@ -2975,8 +3083,13 @@ target gives the same bits, and `Math.cbrt`/`Math.atan2` on the web JS target,
 where ordinary results may differ in the last bits while ECMA-262 special cases
 match). Unblocks OKLCH colour conversion in the view without a data module (the
 component-library port's colour area). Take: none offered; waived by Charlie,
-2026-12-05. Still out: `sqrt`, `exp` and other maths without a view-only use shown
-in source.
+2026-12-05. **Expanded (2026-12-09, expo/exact#2786):** `sqrt(x)` and `exp(x)`
+join the roster under the same evidence rule after concrete component-library
+call sites (`colorHypot`, `cmToPolar`, `springOf`, `springDecay`, `viewportWheelBy`,
+`imageCropperWheelZoom`) showed Newton–Raphson and Cody–Waite/Taylor workarounds
+in source (`exact_motion::math::sqrt` / `libm::exp` natively, `Math.sqrt` / `Math.exp`
+on the web JS target). Still out: other maths (`pow`, `log`, `tan`, etc.) without
+a view-only use shown in source.
 
 **A `then` that takes its reply (Charlie, 2026-12-05, "lets just go w all your recs"; expo/exact#3336; LLP 1016.001 D2; take waived, none offered).** A mutation's `then` action may take one parameter of the mutation's answer type: the reply captured when the answer was admitted, the last one when several are admitted before the action runs. A parameterless `then` is unchanged. Unblocks one handler shared by every mutation of a shape (#3336's app has 73 one-per-mutation handlers). Still out: `then` on a `parallel` mutation, a `then` per superseded reply, and a `then` that sends its own mutation.
 
@@ -2985,13 +3098,12 @@ in source.
 **Admitted (Charlie, 2026-12-05, #2785 item 6; LLP 1010 §6.5, LLP 1101.004 R3):**
 `scrollBy(x, y)` (two numeric arguments, no `id`) scrolls the current window's
 document viewport by CSS pixels, clamped to its travel, as `Window.scrollBy` does.
-Zero travel accepts the command and moves zero. Both web targets (JS and wasm)
-and painted hosts (Linux, Android, Windows) run it. The terminal (which has no
-page scroller) and watchOS refuse it by name in lowering. iOS, macOS, tvOS and
-watchOS refuse it in `exact-bake` and at boot. The terminal also refuses it at
-boot. In a dev loop a save that adds it reaches an Apple client, which refuses the
-plan at boot. The command neither follows nor releases a `scroll document` with
-`scrollFollowEnd`. Reserved document IDs, `scrollBy` on Apple, `scrollTo` and
-document `scrollMetrics` remain deferred.
+Zero travel accepts the command and moves zero. Every graphical host runs it: both
+web targets (JS and wasm), painted hosts (Linux, Android, Windows) and Apple hosts
+(macOS, iOS, tvOS). The terminal (which has no page scroller) and watchOS refuse it
+by name in lowering; watchOS also refuses it in `exact-bake` and the terminal
+refuses it at boot. On the web it neither follows nor releases a `scroll document`
+with `scrollFollowEnd`. Reserved document IDs, `scrollBy(id, x, y)` on Apple,
+`scrollTo` and document `scrollMetrics` remain deferred.
 
 **Admitted (Charlie, 2026-12-06; take waived; #3606; LLP 1016 D4, LLP 1162):** `Request::keepalive()` (Rust module ABI 16, wrapper tag 21) and TypeScript `fetch(url, { keepalive: true })` / `Request.keepalive` (`typescriptRuntime` 27) pass Fetch `keepalive: true` on the web for plain HTTP requests with bodies up to 64 KiB so small teardown beacons can survive page close (with no guaranteed `parse` after teardown), and act as a validated no-op natively where `Runner::must_finish` and `@exact/background-transfer` handle background persistence; streams, `exactBodyFrom`, `exactBodyTo`, non-HTTP work and bodies over 64 KiB are refused.

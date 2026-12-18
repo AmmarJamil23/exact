@@ -787,9 +787,9 @@ pub(super) mod pure;
 #[cfg(not(any(target_os = "android", windows, target_os = "macos")))]
 pub(super) use pure::decode;
 
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", windows, test))]
 #[path = "isobmff.rs"]
-mod isobmff;
+pub(super) mod isobmff;
 #[cfg(test)]
 #[path = "isobmff_tests.rs"]
 mod isobmff_tests;

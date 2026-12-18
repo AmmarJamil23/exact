@@ -386,20 +386,17 @@ fn home_and_end_pass_a_tab_this_host_cannot_focus_by_key() {
     assert_eq!(p.host.runner().slot("presses"), Some(&Value::Number(0.)));
 }
 
-fn guide_toolbar_source() -> String {
-    let guide = include_str!("../../../../docs/contract-for-agents.md");
-    let after = guide
-        .split_once("#### A hand-painted group")
+fn guide_toolbar_source() -> &'static str {
+    include_str!("../../../../docs/contract-for-agents.md")
+        .split_once("# A hand-painted group\n")
         .expect("guide heading")
-        .1;
-    let body = after
+        .1
         .split_once("```contract\n")
         .expect("contract fence")
         .1
         .split_once("\n```")
         .expect("closing fence")
-        .0;
-    body.to_string()
+        .0
 }
 
 fn boot_as(plan: &[u8], size: (f32, f32), platform: exact_runner::page::Platform) -> Presenter<()> {

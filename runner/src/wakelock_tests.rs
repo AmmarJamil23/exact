@@ -2,17 +2,8 @@
 //! under a `display: none` ancestor, on unmount and at `none`; a computed
 //! word outside the two is journaled and holds nothing.
 
-use crate::{DataError, DataSource, Event, Runner};
+use crate::{Event, Runner};
 use exact_kernel::Kernel;
-use exact_plan::Value;
-
-struct NoData;
-
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const SOURCE: &str = r#"component App
   state shown = true
@@ -43,25 +34,18 @@ const SOURCE: &str = r#"component App
               text "playing"
 "#;
 
-fn boot() -> Runner<NoData> {
+fn boot() -> Runner<()> {
     let plan = contract::compile(SOURCE).unwrap();
-    Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap()
+    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
 }
 
-fn press(r: &mut Runner<NoData>, id: &str) {
+fn press(r: &mut Runner<()>, id: &str) {
     let k = r.kernel();
     let view = k.node_by_key(k.find_by_test_id(id)[0]).unwrap().id;
     r.dispatch(view, Event::Press).unwrap();
 }
 
-fn player(r: &Runner<NoData>) -> Option<u32> {
+fn player(r: &Runner<()>) -> Option<u32> {
     let k = r.kernel();
     k.find_by_test_id("player")
         .first()
@@ -69,7 +53,7 @@ fn player(r: &Runner<NoData>) -> Option<u32> {
         .map(|n| n.id)
 }
 
-fn state(r: &Runner<NoData>) -> String {
+fn state(r: &Runner<()>) -> String {
     let mut s = String::new();
     super::state(r, &mut s);
     s
@@ -125,14 +109,7 @@ fn none_and_a_computed_word_outside_the_two_hold_nothing() {
 #[test]
 fn a_plan_without_the_attribute_holds_nothing() {
     let plan = contract::compile("component App\n  view\n    text \"hi\"\n").unwrap();
-    let r = Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let r = Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
     assert_eq!(state(&r), ",\"wakelock\":{\"held\":false,\"by\":[]}");
 }
 
@@ -151,16 +128,9 @@ fn a_bad_word_is_journaled_each_time_it_comes_back() {
     assert_eq!(lines, 2);
 }
 
-fn boot_source(source: &str) -> Runner<NoData> {
+fn boot_source(source: &str) -> Runner<()> {
     let plan = contract::compile(source).unwrap();
-    Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap()
+    Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap()
 }
 
 const TABS: &str = r#"routes nav
@@ -253,7 +223,7 @@ fn a_covered_screen_holds_nothing_but_one_under_a_sheet_does() {
     assert_eq!(super::holders(&r), vec![id], "a sheet leaves it shown");
 }
 
-fn view(r: &Runner<NoData>, id: &str) -> u32 {
+fn view(r: &Runner<()>, id: &str) -> u32 {
     let k = r.kernel();
     k.node_by_key(k.find_by_test_id(id)[0]).unwrap().id
 }

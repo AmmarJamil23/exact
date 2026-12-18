@@ -13,6 +13,6 @@ package enum WakeLockLink {
 extension Presenter {
     /// The batch's word on the wake lock, when it says one.
     func applyWakeLock(_ batch: Batch) {
-        if let held = batch.wakelock { WakeLockLink.hold?(self, held) }
+        if session?.isGuest != true, let held = batch.wakelock { WakeLockLink.hold?(self, held) } // a guest holds no lock of the app's
     }
 }

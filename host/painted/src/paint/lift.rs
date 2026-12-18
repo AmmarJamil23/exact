@@ -38,6 +38,15 @@ pub(crate) struct Ghost {
     pub(crate) shadow: f32,
 }
 
+/// [`Painter::holds_nested_group`]'s answers for one walk (`frame`): the
+/// nodes that are, or contain, a scroller that scrolls down (`down`) or only
+/// across (`across`) and can open its own group.
+pub(super) struct ScrollerAncestors {
+    pub(super) frame: u64,
+    pub(super) down: std::rc::Rc<exact_kernel::id::IdSet<ViewId>>,
+    pub(super) across: std::rc::Rc<exact_kernel::id::IdSet<ViewId>>,
+}
+
 impl Painter {
     /// A row kept before a ghost stood for its wrapper holds the wrapper's players, which
     /// are the ghost's from this frame: record it again.
@@ -115,7 +124,7 @@ impl Painter {
             self.replay_kept(walk, &kept, at, space);
             if wrap || Self::is_row_section(walk, sections.as_deref(), child) {
                 self.wrapped(walk, child, ts, child_offset, child_rect);
-            } else if rows {
+            } else if rows || self.splits_rows(walk) || self.referable(walk.scene.kernel, child) {
                 self.row(walk, child, ts, child_offset, child_rect);
             } else {
                 self.node(walk, child, ts, child_offset, child_rect);
@@ -178,39 +187,55 @@ impl Painter {
         walk.field_clip = prev_field_clip;
     }
 
-    /// Whether `id` is, or contains, a visible vertical scroller that can open
-    /// its own row group (so an enclosing scroller walks `id` directly instead
-    /// of baking the inner scroller into an outer row recording).
-    pub(super) fn holds_nested_group(&mut self, kernel: &Kernel, id: ViewId) -> bool {
-        let frame = self.rows.frame;
-        if let Some((_, set)) = self
-            .rows
-            .scroller_ancestors
-            .as_ref()
-            .filter(|(f, _)| *f == frame)
-        {
-            return set.contains(&id);
+    /// Whether a row group of `id`'s may move without a paint. A sticky box
+    /// moves with its constraint, independently of the group; a picture
+    /// drawn from its part is drawn from it only where the part covers what
+    /// shows (`Images::show_parts`), which a paint decides.
+    pub(super) fn group_can_move(&mut self, kernel: &Kernel, id: ViewId) -> bool {
+        if self.rows.part_ancestors.contains(&id) {
+            return false;
         }
-        let mut ancestors = exact_kernel::id::IdSet::default();
+        !self.pixel_grid
+            || !(self.rows.sticky_scrollers)
+                .get_or_insert_with(|| sticky_scrollers(kernel))
+                .contains(&id)
+    }
+
+    /// Whether `id` is, or contains, a visible scroller that can open its
+    /// own row group (so an enclosing scroller walks `id` directly instead of
+    /// baking the inner scroller into an outer row recording): one that
+    /// scrolls down, then one that scrolls only across.
+    pub(super) fn holds_nested_group(&mut self, kernel: &Kernel, id: ViewId) -> (bool, bool) {
+        let frame = self.rows.frame;
+        if let Some(known) = (self.rows.scroller_ancestors.as_ref()).filter(|a| a.frame == frame) {
+            return (known.down.contains(&id), known.across.contains(&id));
+        }
+        let mut down = exact_kernel::id::IdSet::default();
+        let mut across = exact_kernel::id::IdSet::default();
+        let sideways = self.backend.sideways_rows();
         let arena = kernel.arena();
         for slot in arena.iter_live() {
             let sid = arena.local_id(slot);
             let Some(n) = kernel.node(sid) else {
                 continue;
             };
-            let (_, oy) = super::effective_overflow(&n);
+            let (ox, oy) = super::effective_overflow(&n);
+            let scrolls = |o| {
+                matches!(
+                    o,
+                    exact_kernel::Overflow::Scroll | exact_kernel::Overflow::Auto
+                )
+            };
             let eligible = n.node_type.can_hold_children()
                 && n.node_type.lays_out_children()
                 && !n.children().is_empty()
-                && matches!(
-                    oy,
-                    exact_kernel::Overflow::Scroll | exact_kernel::Overflow::Auto
-                )
+                && (scrolls(oy) || (scrolls(ox) && sideways))
                 && super::zoom::range(&n).is_none()
                 && self.group_can_move(kernel, sid);
             if !eligible {
                 continue;
             }
+            let ancestors = if scrolls(oy) { &mut down } else { &mut across };
             let mut chain = Vec::new();
             let mut cur = Some(sid);
             while let Some(v) = cur {
@@ -229,9 +254,57 @@ impl Painter {
             }
             ancestors.extend(chain);
         }
-        let hit = ancestors.contains(&id);
-        self.rows.scroller_ancestors = Some((frame, std::rc::Rc::new(ancestors)));
+        let hit = (down.contains(&id), across.contains(&id));
+        self.rows.scroller_ancestors = Some(ScrollerAncestors {
+            frame,
+            down: std::rc::Rc::new(down),
+            across: std::rc::Rc::new(across),
+        });
         hit
+    }
+
+    /// Whether row `node` is walked rather than kept, for a nested scroller
+    /// in it to open its own group. One that scrolls only across does so while
+    /// the row shows: a strip out of view takes no swipe, and walking each
+    /// such row at every paint of a feed costs more than its kept drawing.
+    pub(super) fn walks_for_nested_group(
+        &mut self,
+        walk: &Walk<'_, '_>,
+        node: &NodeRef<'_>,
+        ts: Transform,
+        offset: PaintOffset,
+        clip_rect: Option<Rect4>,
+    ) -> bool {
+        let (down, across) = self.holds_nested_group(walk.scene.kernel, node.id);
+        if down || !across {
+            return down;
+        }
+        // A row its own transform moves may show where its layout does not:
+        // walked, as if it showed.
+        if (walk.scene.presented)(node.id).moves() {
+            return true;
+        }
+        let r = self.drawn_rect(node, offset);
+        let (x, y) = (ts.sx * r.0 + ts.tx, ts.sy * r.1 + ts.ty);
+        let (w, h) = (ts.sx * r.2, ts.sy * r.3);
+        let port = (0., 0., self.viewport.0, self.viewport.1);
+        let (cx, cy, cw, ch) = clip_rect.map_or(port, |c| super::space::intersect(c, port));
+        x < cx + cw && x + w > cx && y < cy + ch && y + h > cy
+    }
+
+    /// Whether a walked node's children are rows: it was walked only for the
+    /// nested scroller's group it holds, and the rest of it is kept in rows
+    /// (a card's header and text around its carousel), which a paint while
+    /// it shows (a swipe's, an animation's) replays ([`Painter::row`]).
+    fn splits_rows(&self, walk: &Walk<'_, '_>) -> bool {
+        walk.split && !self.rows.recording() && self.rows.refer.is_none() && self.rows.active()
+    }
+
+    /// Whether a drawing kept with rows by reference (`stage.rs`) can take
+    /// `id` by reference, without walking it again: the live walk drew it as
+    /// a row this frame, such as one split out by [`Painter::splits_rows`].
+    fn referable(&self, kernel: &Kernel, id: ViewId) -> bool {
+        self.rows.refer.is_some() && kernel.node(id).is_some_and(|n| self.rows.drew(n.key))
     }
 
     /// The row a list carries within itself, painted after its siblings.
@@ -324,4 +397,12 @@ pub(crate) fn scheme_of(
         at = kernel.node(id)?.parent;
     }
     None
+}
+
+/// The scrollers a sticky box sticks in. On a pixel grid (the Canvas
+/// recorder's) none of them has a row group ([`Painter::group_can_move`]).
+pub(crate) fn sticky_scrollers(kernel: &Kernel) -> exact_kernel::id::IdSet<ViewId> {
+    (kernel.sticky_nodes().into_iter())
+        .filter_map(|key| kernel.sticky_constraint(key).map(|c| c.scroller))
+        .collect()
 }

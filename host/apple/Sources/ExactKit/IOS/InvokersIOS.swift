@@ -114,7 +114,7 @@ extension MenuHost {
     func pressTarget(of source: NodeView) -> (node: NodeView, bubbled: Bool)? {
         guard let presenter, !source.inert else { return nil }
         var at: UIView? = source
-        while let view = at {
+        while let view = at, !(view is ExactView) {
             if let node = view as? NodeView {
                 if node.disabled || node.authoredInert { return nil }
                 let box = presenter.pressBox(of: node, from: source)

@@ -100,6 +100,31 @@ function clone(sources, into) {
   if (spawnSync('cp', ['-R', '-p', ...sources, into], { stdio: 'ignore' }).status !== 0) throw new Error(`cp to ${into} failed`);
 }
 
+// GNU cp keeps each source's parent path, so units with identically named files
+// can travel together. Copy only selected entries and finish every fingerprint
+// before any output. A host without --parents uses the per-unit copy below.
+function cloneUnits(target, into, units) {
+  if (process.platform !== 'linux' || !units.size) return false;
+  mkdirSync(into, { recursive: true });
+  const fingerprints = [], outputs = [];
+  for (const path of units.keys()) {
+    fingerprints.push(`${path}/fingerprint`);
+    for (const file of names(resolve(target, path))) if (file !== 'fingerprint') outputs.push(`${path}/${file}`);
+  }
+  const copy = paths => spawnSync('cp', ['--parents', '--reflink=auto', '-R', '-p', '--', ...paths, into],
+    { cwd: target, stdio: 'ignore' }).status === 0;
+  // Bound the argument list even for a directory with many targets and profiles.
+  for (const paths of [fingerprints, outputs]) {
+    for (let i = 0; i < paths.length; i += 512) {
+      if (!copy(paths.slice(i, i + 512))) {
+        rmSync(into, { recursive: true, force: true });
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 const generations = (dir) => names(dir).filter(name => name.startsWith('gen-')).sort();
 
 /** Publish whole units from one Cargo build directory. `wanted` selects units by profile. */
@@ -115,11 +140,14 @@ export function makeCrateGeneration(into, target, dirs, wanted, replacements) {
   }
   let made;
   try {
+    const cloned = cloneUnits(target, making, before);
     for (const path of before.keys()) {
       const from = resolve(target, path), to = resolve(making, path), stat = statSync(from);
       // Copy fingerprints first so Cargo never sees fresh evidence over older outputs.
-      const contents = ['fingerprint', ...names(from).filter(file => file !== 'fingerprint')];
-      clone(contents.map(file => resolve(from, file)), to);
+      if (!cloned) {
+        const contents = ['fingerprint', ...names(from).filter(file => file !== 'fingerprint')];
+        clone(contents.map(file => resolve(from, file)), to);
+      }
       // Cargo uses root-output to relocate paths in the build script's saved stdout.
       for (const file of depInfo(to)) rewriteDepInfo(file, replacements);
       utimesSync(to, stat.atimeMs / 1000, stat.mtimeMs / 1000);
@@ -340,7 +368,7 @@ export function keptCrates({ root, env, profile, app = null, sharedTarget = unde
   };
 }
 
-/** Seed and keep crates around a non-Apple development-trust `buildBake` (Android, Linux, Windows). */
+/** Seed and keep crates around a non-Apple development-trust bake (Android, Linux, Windows). */
 export function keptForBake(root, app, platform, kind, target, options, env) {
   const idle = { finish() {} };
   const apple = ['apple', 'ios', 'macos', 'tvos'].includes(kind) || ['ios', 'macos', 'tvos'].includes(platform);

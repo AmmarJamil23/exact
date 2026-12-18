@@ -9,8 +9,8 @@ use crate::grid::{CellRect, Grid, Rgb, Style};
 use crate::measure::{columns, wrap, Glyph, Line};
 use exact_kernel::style::cells::{COLUMN, ROW};
 use exact_kernel::{
-    BorderStyle, Color, ColorValue, Dimension, Display, Kernel, NodeRef, NodeType, Overflow,
-    PropId, TextDecorationLine, TextOverflow, ViewId, Visibility,
+    BorderStyle, Color, ColorValue, Dimension, Display, Kernel, NodeKey, NodeRef, NodeType,
+    Overflow, PropId, TextDecorationLine, TextOverflow, ViewId, Visibility,
 };
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
@@ -63,6 +63,8 @@ pub struct Scene<'a> {
     pub scroll: &'a HashMap<ViewId, f32>,
     /// The caret in the focused field, in clusters from its start.
     pub caret: usize,
+    /// Uncommitted field drafts keyed by view id (`(node_key, typed, bound)`).
+    pub drafts: &'a HashMap<ViewId, (NodeKey, String, String)>,
     /// The appearance `light-dark()` resolves by.
     pub dark: bool,
     /// Output palette; monochrome images use their alternate text.
@@ -420,10 +422,38 @@ pub(crate) fn content_cells(kernel: &Kernel, n: &NodeRef<'_>, dx: f32, dy: f32) 
     )
 }
 
-/// Whether a textarea's cluster of `cols` at `col` starts a new visual
-/// line in `width` columns: one that does not fit, unless the line is empty.
-pub(crate) fn wraps_before(col: usize, cols: usize, width: usize) -> bool {
-    col > 0 && col + cols > width
+/// One caret stop per grapheme and one after the text. A soft break
+/// belongs to the next row, where the grapheme under the cursor appears.
+/// Only a textarea supplies a wrap width.
+pub(crate) fn field_stops(shown: &[(&str, usize)], width: Option<usize>) -> Vec<(usize, usize)> {
+    let mut stops = Vec::with_capacity(shown.len() + 1);
+    let (mut row, mut col) = (0, 0);
+    for &(text, cols) in shown {
+        if let Some(width) = width {
+            if cols == 0 {
+                // A hard break after a full row has only its last cell
+                // available. The next row starts after the newline.
+                stops.push((row, col.min(width - 1)));
+                if text == "\n" {
+                    row += 1;
+                    col = 0;
+                }
+                continue;
+            }
+            if col > 0 && col + cols > width {
+                row += 1;
+                col = 0;
+            }
+        }
+        stops.push((row, col));
+        col += cols;
+    }
+    if width.is_some_and(|width| col >= width) {
+        row += 1;
+        col = 0;
+    }
+    stops.push((row, col));
+    stops
 }
 
 /// A determinate `progress` (LLP 1116 D8).
@@ -610,26 +640,63 @@ fn border(
     }
 }
 
-/// The decoration a node draws with: its own, or the nearest ancestor's
-/// (CSS propagates `text-decoration` to descendants' text).
-fn decoration(kernel: &Kernel, id: ViewId) -> (bool, bool) {
-    let mut at = Some(id);
+/// Effective `text-decoration-line` for `node`, applying its `:focus-visible` look while focused.
+fn decoration_line(scene: &Scene<'_>, node: &NodeRef<'_>) -> TextDecorationLine {
+    if scene.focus == Some(node.id) && node.props.bool(PropId::Disabled) != Some(true) {
+        if let Some((_, look)) = node
+            .looks()
+            .iter()
+            .find(|(state, _)| *state == exact_kernel::LOOK_FOCUS_VISIBLE)
+        {
+            if look.mask.has(exact_kernel::StyleId::TextDecorationLine) {
+                return look.text_decoration_line;
+            }
+            if look.written.has(exact_kernel::StyleId::TextDecorationLine) {
+                return TextDecorationLine::None;
+            }
+        }
+    }
+    node.style.text_decoration_line
+}
+
+/// The decoration a node draws with: its own, or an in-flow non-atomic
+/// ancestor's (CSS Text Decoration 3 §2.1: out-of-flow boxes and atomic
+/// controls stop propagation from ancestors above them).
+fn decoration(scene: &Scene<'_>, id: ViewId) -> (bool, bool) {
+    let Some(start) = scene.kernel.node(id) else {
+        return (false, false);
+    };
+    let mut in_paragraph = start.node_type == NodeType::Text;
+    let mut at = Some(start);
     let (mut under, mut strike) = (false, false);
-    while let Some(id) = at {
-        let Some(node) = kernel.node(id) else { break };
-        match node.style.text_decoration_line {
+    while let Some(node) = at {
+        match decoration_line(scene, &node) {
             TextDecorationLine::Underline => under = true,
             TextDecorationLine::LineThrough => strike = true,
             TextDecorationLine::UnderlineLineThrough => (under, strike) = (true, true),
             TextDecorationLine::None => {}
         }
-        at = node.parent;
+        let parent = node.parent.and_then(|p| scene.kernel.node(p));
+        let leaving_paragraph = in_paragraph
+            && parent
+                .as_ref()
+                .is_none_or(|p| p.node_type != NodeType::Text);
+        let out_of_flow = node.layout_position().is_out_of_flow();
+        let atomic =
+            !in_paragraph && matches!(node.node_type, NodeType::Pressable | NodeType::Control);
+        if (leaving_paragraph || !in_paragraph) && (out_of_flow || atomic) {
+            break;
+        }
+        if leaving_paragraph {
+            in_paragraph = false;
+        }
+        at = parent;
     }
     (under, strike)
 }
 
 fn base_style(scene: &Scene<'_>, n: &NodeRef<'_>, current: ColorValue) -> Style {
-    let (underline, strike) = decoration(scene.kernel, n.id);
+    let (underline, strike) = decoration(scene, n.id);
     Style {
         fg: rgb(current.resolve(scene.dark)),
         underline,
@@ -717,7 +784,7 @@ fn run_paints(
             {
                 next.bg = Some(bg);
             }
-            match child.style.text_decoration_line {
+            match decoration_line(scene, &child) {
                 TextDecorationLine::Underline => next.underline = true,
                 TextDecorationLine::LineThrough => next.strike = true,
                 TextDecorationLine::UnderlineLineThrough => {
@@ -947,7 +1014,12 @@ fn field(
     clip: CellRect,
     current: ColorValue,
 ) {
-    let value = exact_kernel::control::bound_field_value(n.props);
+    let value = scene
+        .drafts
+        .get(&n.id)
+        .filter(|(key, _, bound)| *key == n.key && crate::keys::bound_at(n, bound))
+        .map(|(_, typed, _)| std::borrow::Cow::Borrowed(typed.as_str()))
+        .unwrap_or_else(|| exact_kernel::control::bound_field_value(n.props));
     let focused = scene.focus == Some(n.id);
     let multiline = n.props.str(PropId::SemanticTag) == Some("textarea");
     let mut style = base_style(scene, n, current);
@@ -957,61 +1029,27 @@ fn field(
         clusters(n.props.str(PropId::Placeholder).unwrap_or(""))
     } else if n.props.str(PropId::Type) == Some("password") {
         // A password field shows a bullet per character, never the text.
-        clusters(&value)
-            .into_iter()
-            .map(|_| ("•".to_string(), 1))
-            .collect()
+        clusters(&value).into_iter().map(|_| ("•", 1)).collect()
     } else {
         clusters(&value)
     };
     let inner = clip.intersect(content);
     let width = content.w.max(1) as usize;
-    // Lay the clusters out as (row, col), breaking at newlines and, in a
-    // textarea, at the width; the caret's own position too.
+    let stops = field_stops(&shown, multiline.then_some(width));
     let caret_at = if placeholder {
         0
     } else {
         scene.caret.min(shown.len())
     };
-    let mut placed = Vec::with_capacity(shown.len());
-    let (mut row, mut col) = (0usize, 0usize);
-    let mut caret = (0, 0);
-    for (i, (text, cols)) in shown.iter().enumerate() {
-        if i == caret_at {
-            caret = (row, col);
-        }
-        if text == "\n" {
-            if multiline {
-                row += 1;
-                col = 0;
-            }
-            continue;
-        }
-        if *cols == 0 {
-            continue;
-        }
-        if multiline && wraps_before(col, *cols, width) {
-            row += 1;
-            col = 0;
-        }
-        placed.push((row, col, text.as_str(), *cols));
-        col += cols;
-    }
-    if caret_at >= shown.len() {
-        caret = if multiline && col >= width {
-            (row + 1, 0)
-        } else {
-            (row, col)
-        };
-    }
+    let caret = stops[caret_at];
     let height = content.h.max(1) as usize;
     let (skip_rows, skip_cols) = if multiline {
         (caret.0.saturating_sub(height - 1), 0)
     } else {
         (0, caret.1.saturating_sub(width - 1))
     };
-    for (r, c, text, cols) in placed {
-        if r < skip_rows {
+    for ((text, cols), (r, c)) in shown.into_iter().zip(stops) {
+        if cols == 0 || r < skip_rows {
             continue;
         }
         let x = content.x + c as i32 - skip_cols as i32;
@@ -1027,16 +1065,16 @@ fn field(
     }
 }
 
-pub(crate) fn clusters(s: &str) -> Vec<(String, usize)> {
+pub(crate) fn clusters(s: &str) -> Vec<(&str, usize)> {
     s.graphemes(true)
         .map(|g| {
             if g == "\n" || g == "\r\n" {
-                ("\n".to_string(), 0)
+                ("\n", 0)
             } else if g.chars().any(char::is_control) {
-                ("\u{fffd}".to_string(), 1)
+                ("\u{fffd}", 1)
             } else {
                 // A zero-width cluster takes no column, as text's does.
-                (g.to_string(), g.width())
+                (g, g.width())
             }
         })
         .collect()

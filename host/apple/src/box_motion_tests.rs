@@ -4,16 +4,7 @@
 //! sampled as before. The iOS fixtures also enable live SVG filters.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
-
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
+use exact_runner::Event;
 
 #[test]
 fn a_derive_bound_spring_moves_on_the_native_clock() {
@@ -31,7 +22,7 @@ fn a_derive_bound_spring_moves_on_the_native_clock() {
     ).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         420.,
         900.,
@@ -100,7 +91,7 @@ component A
           rect testId="followed" x=10 y=10 width=8 height=8 transform-box="fill-box" transform-origin="center" animation=(on ? "spin 1s linear infinite" : "none")
 "##;
 
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner.kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
@@ -125,7 +116,7 @@ fn keys(batch: &str, view: u32) -> Vec<String> {
         .collect()
 }
 
-fn ios(host: &mut Host<NoData>) {
+fn ios(host: &mut Host<()>) {
     host.svg.box_motion = true;
     host.svg.live_filters = true;
     host.engine.set_lowered_properties(&svg::lowered(true));
@@ -136,7 +127,7 @@ fn a_boxs_transform_and_colour_keyframes_play_in_core_animation() {
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -244,7 +235,7 @@ component A
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -280,7 +271,7 @@ component A
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -296,7 +287,7 @@ fn the_native_host_lowers_box_keyframes() {
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -336,7 +327,7 @@ component A
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -345,7 +336,7 @@ component A
     let on = host.dispatch_at(id(&host, "go"), Event::Press, 100.0);
     assert_eq!(keys(&on, id(&host, "free")), ["opacity"], "{on}");
     assert!(keys(&on, id(&host, "grouped")).is_empty(), "{on}");
-    let sampled = |host: &Host<NoData>, t: &str| {
+    let sampled = |host: &Host<()>, t: &str| {
         host.engine.node_sampled(exact_kernel::motion::motion_node(
             host.runner.kernel().node(id(host, t)).unwrap().key,
         ))
@@ -389,7 +380,7 @@ component A
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -449,7 +440,7 @@ component A
         let plan = contract::compile(app).unwrap().encode();
         let (mut host, _) = Host::boot(
             &plan,
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             390.0,
             844.0,
@@ -463,7 +454,7 @@ component A
         } else {
             &["square", "shape"]
         };
-        let sampled = |host: &Host<NoData>, name: &str| {
+        let sampled = |host: &Host<()>, name: &str| {
             host.engine.node_sampled(exact_kernel::motion::motion_node(
                 host.runner.kernel().node(id(host, name)).unwrap().key,
             ))
@@ -527,7 +518,7 @@ fn a_percentage_translate_lowers_against_the_box_and_follows_a_resize() {
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -588,7 +579,7 @@ component A
         let plan = contract::compile(app).unwrap().encode();
         let (mut host, _) = Host::boot(
             &plan,
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             390.0,
             844.0,
@@ -645,7 +636,7 @@ component A
         let plan = contract::compile(app).unwrap().encode();
         let (mut host, _) = Host::boot(
             &plan,
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             390.0,
             844.0,
@@ -746,7 +737,7 @@ fn linear_easings_lower_to_what_chrome_plays() {
     let plan = contract::compile(&app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -820,7 +811,7 @@ fn a_colours_linear_easing_lowers_to_what_chrome_plays() {
     let plan = contract::compile(&app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -1045,7 +1036,7 @@ fn lowered_matches_engine(colour: bool, seed: u64, boxes: usize) {
         .encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -1164,7 +1155,7 @@ fn an_unsupported_transition_property_is_named() {
     let plan = contract::compile(source).unwrap().encode();
     let (host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -1192,7 +1183,7 @@ fn hover_scale_transitions_without_layout_and_returns_to_the_changed_base() {
     let plan = contract::compile(source).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         400.,
@@ -1202,7 +1193,7 @@ fn hover_scale_transitions_without_layout_and_returns_to_the_changed_base() {
     let key = host.runner.kernel().node(view).unwrap().key;
     let motion = motion_node(key);
     let frame = host.runner.kernel().node(view).unwrap().frame;
-    let scale = |host: &Host<NoData>| host.engine.value(motion, Property::Scale).unwrap().x;
+    let scale = |host: &Host<()>| host.engine.value(motion, Property::Scale).unwrap().x;
     host.look_motion(view, 1, 0.);
     host.advance(75.);
     assert!((scale(&host) - 1.1).abs() < 1e-6);
@@ -1247,7 +1238,7 @@ fn hover_scale_clears_on_disable_and_destruction() {
     let plan = contract::compile(source).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         400.,
@@ -1295,7 +1286,7 @@ fn authored_translate_velocity_reaches_native_springs_from_panrelease() {
         let plan = contract::compile(&source).unwrap().encode();
         let (mut host, _) = Host::boot(
             &plan,
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             400.,
             400.,
@@ -1351,7 +1342,7 @@ fn clearing_or_refusing_authored_velocity_restores_interruption_inheritance() {
     let plan = contract::compile(source).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         400.,
         400.,
@@ -1407,7 +1398,7 @@ fn ios_rotation_tracks_preserve_sign_and_sample_axis_changes() {
         let source = format!("keyframes spin\n  from rotate=\"{from}\"\n  to rotate=\"{to}\"\ncomponent App\n  state on = false\n  action go\n    on = true\n  view\n    column\n      button \"Go\" testId=\"go\" press=go\n      view testId=\"box\" width=120 height=60 animation=(on ? \"spin 1s linear both\" : \"none\")\n");
         let (mut host, _) = Host::boot(
             &contract::compile(&source).unwrap().encode(),
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             300.,
             300.,
@@ -1435,7 +1426,7 @@ fn ios_rotation_tracks_preserve_sign_and_sample_axis_changes() {
     let source = "component App\n  state on = false\n  action go\n    on = true\n  view\n    column\n      button \"Go\" testId=\"go\" press=go\n      view testId=\"box\" width=120 height=60 rotate=(on ? \"45deg z\" : \"90deg x\") transition=\"rotate 1s linear\"\n";
     let (mut host, _) = Host::boot(
         &contract::compile(source).unwrap().encode(),
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         300.,
         300.,
@@ -1462,7 +1453,7 @@ fn negative_z_rows_inherit_the_authored_axis() {
             let source = format!("keyframes spin\n  to rotate=60\ncomponent App\n  state rotation = \"0 0 -1 0deg\"\n  state on = false\n  action go\n    on = true\n  view\n    column\n      button \"Go\" testId=\"go\" press=go\n      view testId=\"box\" width=100 height=100 rotate={row} animation=(on ? \"spin 1s linear both\" : \"none\")\n");
             let (mut host, _) = Host::boot(
                 &contract::compile(&source).unwrap().encode(),
-                NoData,
+                (),
                 Box::new(MonospaceMeasurer::default()),
                 300.,
                 300.,

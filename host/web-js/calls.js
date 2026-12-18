@@ -9,11 +9,9 @@
 // commit carries none; replacing owned work ends the call `superseded` once it stands.
 //
 // Each faced tool is offered to the browser's agent through WebMCP where the page has `document.modelContext`
-// (https://webmachinelearning.github.io/webmcp/, D8): registered with an input schema from the plan's types and the
-// face's words, an output schema of the call's envelope, its annotations (`readOnlyHint` for a `reads` that sends
-// nothing, `consequentialHint` for a `destroys` and for a `writes` but an `additive closed` one, `untrustedContentHint`
-// for a string `returns`), withdrawn while `available when` is false, and its `execute` a call through the `web` door,
-// which the caller's abort cancels.
+// (https://webmachinelearning.github.io/webmcp/, D8): `webmcp.js` holds the static `registerTool({ ... })` literals
+// emitted from the plan and face, and this module runs their `available when` lifecycle, `waitForToolsUntil`, and
+// `execute` calls through the `web` door.
 import { clock, data, After, Clocked, Resources, Mutations, Origin, Invocation, Writes, stood, say, time as refreshTime, drive, order } from "./rt.js";
 import { Counting } from "./held.js";
 
@@ -48,42 +46,10 @@ function check(json, type, path) {
   });
 }
 
-/** The JSON Schema of plan type `type`, with the face's title and `integer` for a parameter (D8). */
-function schema(type, face = {}) {
-  const words = { ...(face.title ? { title: face.title } : {}), ...(face.description ? { description: face.description } : {}) };
-  if (typeof type === "string") return { type: { n: face.type === "integer" ? "integer" : "number", b: "boolean", s: "string" }[type] ?? "null", ...words };
-  if (Array.isArray(type)) {
-    if (type[0] === "?") return { anyOf: [schema(type[1]), { type: "null" }], ...words };
-    if (type[0] === "e") return { type: "string", enum: type[1], ...words };
-    return { type: "array", items: schema(type[1]), ...words };
-  }
-  return { type: "object", properties: Object.fromEntries(Object.entries(type).map(([f, t]) => [f, schema(t)])), required: Object.keys(type),
-    additionalProperties: false, ...words };
-}
-
-/** WebMCP's `outputSchema` (D8): LLP 1111 D4's envelope, which `execute` resolves with for every outcome, its `value`
- * typed from `returns` (`type`, or null for none). An outcome other than `ok` is data in the result, not a rejection:
- * the caller of a rejected `execute` learns only "OperationError" (WebMCP §3, "tool execution error"). */
-function output(type) {
-  const words = description => ({ type: "string", description });
-  const properties = {
-    outcome: { ...words("ok: it ran and its work settled. failed: the app reports that it failed. refused: it did not run, or it stopped because it needs a person. timeout: its work had not settled 10 s after it started."),
-      enum: ["ok", "failed", "superseded", "timeout", "interrupted", "refused"] },
-    certainty: { ...words("none: the action did not run. applied: it ran and its work settled. uncertain: it ran, and its effect may or may not have landed; read before calling again."),
-      enum: ["none", "applied", "uncertain"] },
-    reason: words("Why it was refused or failed, as one word (unavailable, arguments, busy, cancelled, …); empty when there is none."),
-    stale: { type: "boolean", description: "Something else changed what it reports while it ran." },
-    skipped: { type: "array", items: { type: "string" }, description: "The commands it did not run because a call has no person: focus, scrolling, haptics." },
-    value: type ? { anyOf: [schema(type), { type: "null" }], description: "What the tool returns; null when it was refused." } : { type: "null" },
-    message: words("A sentence for the agent, empty when there is nothing to add."),
-  };
-  return { type: "object", properties, required: Object.keys(properties), additionalProperties: false };
-}
-
 /** `table`: tool name → [action, its parameters as a record type, consequence, [additive, idempotent, closed, sends],
- * description, fails, returns, available (each a thunk or null), face (an object or null), the type `returns` has (or
- * null)]. */
-export function tools(table) {
+ * description, fails, returns, available (each a thunk or null), face (an object or null)].
+ * `register`: compiled `webmcp.js` registrar `(offer, run) => void`, or null when the app offers no web tools. */
+export function tools(table, register = null) {
   const waiting = [], ended = [];
   let current = null, ids = 0, poll = 0, wake = null;
   const time = () => (globalThis.exact?.epochAtZero ?? 0) + clock.now;
@@ -131,7 +97,9 @@ export function tools(table) {
     // transition defers has already landed its writes and answers true.
     let landed;
     const run = Origin.as ? f => Origin.as(Origin.callCause(current.id), f) : f => Invocation.run(current.id, f);
-    try { landed = run(() => action()(...values)); } catch { landed = false; }
+    const prevHidden = Origin.dispatchingHidden;
+    Origin.dispatchingHidden = current.cold && current.hidden;
+    try { landed = run(() => action()(...values)); } catch { landed = false; } finally { Origin.dispatchingHidden = prevHidden; }
     if (landed === false) { end("failed", "uncertain", "refused-commit"); return; }
   };
   const complete = () => {
@@ -194,11 +162,16 @@ export function tools(table) {
 
   // ---- D4a's command rules hold for all work a call starts, even after the call ends (LLP 1133.023 D7a).
   Origin.callLive = id => !!current && current.id === id && !current.cancelled && (current.dispatched == null || clock.now < current.dispatched + BOUND);
+  Origin.callSkipped = (name, cause) => {
+    if (!SKIPPED.has(name)) return;
+    const c = cause && typeof cause === "object" ? cause : { id: Invocation.id, owner: Invocation.id };
+    if (current && (current.id === c.id || current.id === c.owner)) current.skipped.push(name);
+  };
   Origin.callRefuses = (name, cause) => {
     const c = cause && typeof cause === "object" ? cause : { call: cause === "tool" || !!Invocation.id, id: Invocation.id, owner: Invocation.id };
     if (!c.call || RUN.has(name)) return false;
     if (SKIPPED.has(name)) {
-      if (current && (current.id === c.id || current.id === c.owner)) current.skipped.push(name);
+      Origin.callSkipped(name, c);
       say(`${name}: skipped in a tool call`);
     } else say(`${name}: refused: in a tool call`);
     return true;
@@ -219,7 +192,7 @@ export function tools(table) {
     }
     let args = req.args ?? {};
     if (typeof args === "string") try { args = JSON.parse(args); } catch { args = null; }
-    const c = { id: ++ids, name: req.tool, args, door: req.door ?? "agent", digest: req.digest ?? null, cold: !!req.cold, arrived: clock.now,
+    const c = { id: ++ids, name: req.tool, args, door: req.door ?? "agent", digest: req.digest ?? null, cold: !!req.cold, hidden: !!req.hidden, arrived: clock.now,
       dispatched: null, skipped: [], cancelled: false, done };
     say(`tool:system:${c.door} ${c.name}: arrived`);
     waiting.push(c);
@@ -263,20 +236,30 @@ export function tools(table) {
 
   // ---- WebMCP (D8)
   const context = globalThis.document?.modelContext;
-  if (context?.registerTool) {
+  const releaseHead = () => globalThis.exact?.webmcpReady?.();
+  if (register && context?.registerTool) {
     // `turnedDown`: tools the browser refused, offered again only after they have been unavailable, so a
     // refusal that stands (a name another script holds) is not retried at every commit.
     const offered = new Map(), turnedDown = new Set();
+    let bootPasses = [];
+    // The caller's abort (§4.2.2) cancels the call: dropped while it waits, run to its end once dispatched.
+    const run = (name, input, options) => new Promise(resolve => {
+      const face = table[name]?.[8];
+      const r = call({ tool: name, args: input ?? {}, door: "web", digest: face?.digest ?? null }, resolve);
+      if (r.error) return resolve({ outcome: "refused", certainty: "none", reason: "unavailable", stale: false, skipped: [], value: null, message: r.error });
+      const abort = options?.signal;
+      if (abort?.aborted) cancel(r.call);
+      else abort?.addEventListener("abort", () => cancel(r.call), { once: true });
+    }).then(({ outcome, certainty, reason, stale, skipped, value, message }) => ({ outcome, certainty, reason, stale, skipped, value, message }));
     const offer = () => {
-      for (const [name, [, params, consequence, [additive, , closed, sends], description, , , available, face, returns]] of Object.entries(table)) {
-        if (!face || (face.doors && !face.doors.includes("web"))) continue;
+      const registrations = [];
+      const put = (name, start) => {
+        const available = table[name]?.[7];
         const on = !(available && available() === false);
         if (!on) turnedDown.delete(name);
-        else if (turnedDown.has(name)) continue;
-        if (on === offered.has(name)) continue;
-        if (!on) { offered.get(name).abort(); offered.delete(name); say(`webmcp ${name}: withdrawn`); continue; }
-        const input = schema(params);
-        for (const [p, words] of Object.entries(face.parameters ?? {})) if (input.properties[p]) input.properties[p] = schema(params[p], words);
+        else if (turnedDown.has(name)) return;
+        if (on === offered.has(name)) return;
+        if (!on) { offered.get(name).abort(); offered.delete(name); say(`webmcp ${name}: withdrawn`); return; }
         const signal = new AbortController();
         offered.set(name, signal);
         // A refusal (Chrome's InvalidStateError for a bad or duplicate name, an empty description) leaves the tool
@@ -289,26 +272,21 @@ export function tools(table) {
         // Only a registration still held is journalled as registered: one withdrawn before the browser answered is
         // not offered, whatever its promise says.
         const registered = () => { if (offered.get(name) === signal && !signal.signal.aborted) say(`webmcp ${name}: registered`); };
-        Promise.resolve(context.registerTool({
-          name, title: face.title ?? name, description, inputSchema: input, outputSchema: output(returns),
-          // `readOnlyHint`: a `reads` tool whose reach sends nothing, since what a source does with a send is the module's
-          // (LLP 1111 D3). `consequentialHint`: "significant, real-world, or non-reversible" (§4.2.1), so every write but
-          // one that only adds to the app's own data. `untrustedContentHint`: a string `returns` may carry text the author
-          // did not write, such as a note or a review (§6.4.4); a number or a bool cannot.
-          annotations: { readOnlyHint: consequence === "reads" && !sends, consequentialHint: consequence === "destroys" || (consequence === "writes" && !(additive && closed)),
-            untrustedContentHint: returns === "s" },
-          // The caller's abort (§4.2.2) cancels the call: dropped while it waits, run to its end once dispatched.
-          execute: (input, options) => new Promise(resolve => {
-            const r = call({ tool: name, args: input ?? {}, door: "web", digest: face.digest }, resolve);
-            if (r.error) return resolve({ outcome: "refused", certainty: "none", reason: "unavailable", stale: false, skipped: [], value: null, message: r.error });
-            const abort = options?.signal;
-            if (abort?.aborted) cancel(r.call);
-            else abort?.addEventListener("abort", () => cancel(r.call), { once: true });
-          }).then(({ outcome, certainty, reason, stale, skipped, value, message }) => ({ outcome, certainty, reason, stale, skipped, value, message })),
-        }, { signal: signal.signal })).then(registered, refused);
-      }
+        let registration;
+        try { registration = Promise.resolve(start(signal.signal)); } catch (e) { registration = Promise.reject(e); }
+        registrations.push(registration.then(registered, refused));
+      };
+      register(put, run);
+      if (!registrations.length) return;
+      const settled = Promise.allSettled(registrations);
+      try { context.waitForToolsUntil?.(settled); } catch {}
+      bootPasses?.push(settled);
     };
     After.push(offer);
-    queueMicrotask(offer);
-  }
+    queueMicrotask(() => {
+      offer();
+      Promise.all(bootPasses).then(releaseHead);
+      bootPasses = null;
+    });
+  } else releaseHead();
 }

@@ -242,7 +242,7 @@ fn an_empty_pump_delivers_a_refusal_from_waiting_admission() {
     );
     let (mut p, error) = Presenter::boot_with(
         &plan,
-        Oversized,
+        crate::test_source(Oversized),
         (200., 200.),
         1.,
         PathBuf::new(),

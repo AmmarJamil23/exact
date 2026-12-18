@@ -365,6 +365,8 @@ final class NativeViews: NativeModuleHosting {
     /// Views wait for activation's frame to commit, so a slow view (a map
     /// takes tens of ms) does not delay that frame or pending input.
     private var activationRan = false
+    // A module can connect its hatch before its first activation has even been queued.
+    var tabContainerActivating: Bool { !activationRan || activationQueued }
     func activated() {
         activationRan = true
         activateHatches()
@@ -436,7 +438,8 @@ final class NativeViews: NativeModuleHosting {
     var moduleAsksOnLine: Bool { if case .success(let t) = NativeProcess.table { t.asksOnLine } else { false } }
     var onHatchesConnected: (() -> Void)?
     var hatchCalls: (navigation: HatchNavigationFn, route: HatchRouteFn)?
-    var tabCalls: (HatchTabsFn, HatchTabContainerFn)?
+    var tabsCall: HatchTabsFn?
+    var tabContainerCall: HatchTabContainerFn?
     var elementCall: HatchElementFn?
     var toolbarCall: HatchToolbarFn?
     private var assets: SessionAssets?
@@ -465,7 +468,6 @@ final class NativeViews: NativeModuleHosting {
         sessionViewChanged()
         if Self.hatchesOff { log("hatches: off (EXACT_HATCHES=off); no hatch is connected or called") }
         if !Self.hatchesOff, let connect = table.connect, let navigation = table.navigationHatch, let route = table.routeHatch {
-            let tabs = table.tabsHatch.flatMap { tabs in table.tabContainerHatch.map { (tabs, $0) } }
             // The module's side of the table, and with it its frame clock, at
             // once; the hatches are called from first pixel on (LLP
             // 1075.003.000.001 D5), so a first-frame tag's module waits.
@@ -473,7 +475,7 @@ final class NativeViews: NativeModuleHosting {
             hatchClock.natives = self
             hatchClock.call = table.tickHatch
             pendingHatches = { [weak self] in
-                self?.connectHatches(navigation, route, tabs, table.elementHatch, table.toolbarHatch)
+                self?.connectHatches(navigation, route, table.tabsHatch, table.tabContainerHatch, table.elementHatch, table.toolbarHatch)
                 self?.connectScopes(app: table.appHatch, window: table.windowHatch)
             }
             if session.firstDrawMs != nil { activateHatches() }
@@ -692,6 +694,8 @@ final class NativeViews: NativeModuleHosting {
         guard let instance, case .success(let table)? = NativeProcess.table else { return }
         self.instance = nil
         hatchesConnected = false
+        tabsCall = nil
+        tabContainerCall = nil
         quitWork = nil
         table.moduleDestroy(instance)
         log("module instance destroyed")
@@ -816,7 +820,8 @@ final class NativeViews: NativeModuleHosting {
     func recycleFar(hide: CGFloat, release: CGFloat, _ distance: (NodeView) -> CGFloat?) -> [NodeView] {
         var gone: [NodeView] = []
         for entry in Array(entries.values) {
-            guard let view = entry.view, let owner = entry.owner, let d = distance(owner) else { continue }
+            // A covered route can leave the window without scrolling. Its return need not move a row.
+            guard let view = entry.view, let owner = entry.owner, owner.window != nil, let d = distance(owner) else { continue }
             let away = d > hide
             if view.isHidden != away { view.isHidden = away; hidden += away ? 1 : 0 }
             guard d > release, entry.state == "ready", entry.handle != nil else { continue }
@@ -885,21 +890,29 @@ final class NativeViews: NativeModuleHosting {
         }
         return editing(root)
     }
+    #endif
 
-    private func available(_ owner: NodeView) -> NativeEntry? {
+    private func available(_ owner: NodeView, through target: NativePlatformView? = nil) -> NativeEntry? {
         guard let entry = entries[owner.id], entry.owner === owner, entry.state == "ready",
               entry.handle != nil, let root = entry.view, entry.attached?.superview === owner,
               root.window != nil, !owner.disabled, !owner.inert,
               owner.bounds.width > 0, owner.bounds.height > 0 else { return nil }
-        var next: NSView? = root
+        #if EXACT_AGENT && canImport(UIKit)
+        guard owner.presenter?.acceptsNativeText(owner) == true, root.isDescendant(of: owner) else { return nil }
+        #endif
+        var next: NativePlatformView? = target ?? root
         while let view = next {
             if view.isHidden { return nil }
+            #if EXACT_AGENT && canImport(UIKit)
+            if !view.acceptsAgentTouches || (view.alpha <= 0.01 && view.canvasOverlayOwner == nil) { return nil }
+            #endif
             if (view as? NodeView)?.style["display"]?.string == "none" { return nil }
             next = view.superview
         }
         return entry
     }
 
+    #if os(macOS)
     /// One responder for explicit focus, sequential focus and dialog entry.
     func focusTarget(_ owner: NodeView) -> NSView? {
         guard let entry = available(owner), let handle = entry.handle, let root = entry.view,
@@ -957,6 +970,42 @@ final class NativeViews: NativeModuleHosting {
         if payload["text"] != nil, owner.props["editable"] == "false" {
             return ["error": "native view is readonly"]
         }
+        return deliver(payload, to: owner, handle: handle, input: input)
+    }
+    #elseif EXACT_AGENT
+    func typeText(_ owner: NodeView, _ text: String) -> [String: Any] {
+        guard let entry = available(owner), let handle = entry.handle, let root = entry.view,
+              let presenter = owner.presenter, case .success(let table)? = NativeProcess.table else {
+            return ["error": "native view is unavailable, hidden, inert, disabled or replaced"]
+        }
+        guard let input = table.agentInput, let focus = table.focusTarget else {
+            return ["error": "native view does not support agent input"]
+        }
+        let nonce = entry.nonce
+        func current() -> Bool {
+            owner.presenter === presenter && entries[owner.id] === entry && entry.nonce == nonce &&
+                entry.handle == handle && entry.view === root
+        }
+        guard let raw = focus(handle), current() else { return ["error": "native view refused focus"] }
+        let target = Unmanaged<UIView>.fromOpaque(raw).takeUnretainedValue()
+        func reachable() -> Bool {
+            guard target === root || target.isDescendant(of: root), target.window === owner.window,
+                  (target as? UIControl)?.isEnabled != false else { return false }
+            #if os(iOS)
+            if (target as? UITextView)?.isEditable == false { return false }
+            #endif
+            return available(owner, through: target) === entry && current()
+        }
+        guard reachable(), target.isFirstResponder || target.becomeFirstResponder() else { return ["error": "native view refused focus"] }
+        // UIKit callbacks and the module's focus hook can replace the row or its editor.
+        guard current(), focus(handle) == raw, target.isFirstResponder, reachable() else {
+            return ["error": "native view changed while taking focus"]
+        }
+        return deliver(["text": text], to: owner, handle: handle, input: input)
+    }
+    #endif
+
+    private func deliver(_ payload: [String: String], to owner: NodeView, handle: UnsafeMutableRawPointer, input: NativeTable.SetFn) -> [String: Any] {
         let bytes = Array((try! JSONSerialization.data(withJSONObject: payload)))
         var error = [UInt8](repeating: 0, count: 512)
         let status = bytes.withUnsafeBufferPointer { input(handle, $0.baseAddress, UInt32($0.count), &error, UInt32(error.count)) }
@@ -969,7 +1018,6 @@ final class NativeViews: NativeModuleHosting {
         if let phase = payload["phase"] { reply["phase"] = phase }
         return reply
     }
-    #endif
 
     /// The node is gone: the nonce dies first, then the instance (D4).
     func destroy(id: UInt32) {

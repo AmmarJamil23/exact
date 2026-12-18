@@ -148,23 +148,11 @@ impl Package for Probe {
     }
 }
 
-#[derive(Default)]
-struct Nothing;
-impl DataSource for Nothing {
-    fn query(
-        &mut self,
-        name: &str,
-        _: &[exact_runner::Value],
-    ) -> Result<exact_runner::Value, exact_runner::DataError> {
-        Err(exact_runner::DataError::UnknownSource(name.into()))
-    }
-}
-
-fn boot() -> Presenter<Nothing> {
+fn boot() -> Presenter<()> {
     let plan = crate::test_plan("component App\n  view\n    text \"Hi\"\n");
     let (p, _) = Presenter::boot_with(
         &plan,
-        Nothing,
+        (),
         (400., 800.),
         1.,
         std::path::PathBuf::new(),
@@ -176,15 +164,11 @@ fn boot() -> Presenter<Nothing> {
 
 /// Hand `body` to the native slot as the runner does, run a turn, and
 /// return what its reply carried.
-fn call(p: &mut Presenter<Nothing>, body: Json) -> std::sync::mpsc::Receiver<Json> {
+fn call(p: &mut Presenter<()>, body: Json) -> std::sync::mpsc::Receiver<Json> {
     call_status(p, body, 200)
 }
 
-fn call_status(
-    p: &mut Presenter<Nothing>,
-    body: Json,
-    status: u16,
-) -> std::sync::mpsc::Receiver<Json> {
+fn call_status(p: &mut Presenter<()>, body: Json, status: u16) -> std::sync::mpsc::Receiver<Json> {
     let (tx, rx) = std::sync::mpsc::channel();
     let reply = exact_runner::Reply::new(move |outcome| {
         if let exact_runner::Outcome::Response(r) = outcome {
@@ -199,7 +183,7 @@ fn call_status(
         .handler()
         .expect("a handler");
     handler(body.to_string().into_bytes(), reply);
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     rx
 }
 
@@ -310,7 +294,7 @@ fn an_admitted_call_reads_the_status_first() {
         &mut p,
         json!({"extension": "probe", "send": "ask", "args": {}, "origin": "tool", "admit": admit}),
     );
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     assert_eq!(made.recv().unwrap(), json!({ "name": "ask" }));
     assert_eq!(heard(), ["later status {} tool", "later ask {} tool"]);
 }
@@ -363,7 +347,7 @@ fn admit_heard() -> Vec<String> {
     ADMIT_HEARD.with(|h| std::mem::take(&mut *h.borrow_mut()))
 }
 
-fn enqueue(p: &mut Presenter<Nothing>, body: Json) -> std::sync::mpsc::Receiver<Json> {
+fn enqueue(p: &mut Presenter<()>, body: Json) -> std::sync::mpsc::Receiver<Json> {
     let (tx, rx) = std::sync::mpsc::channel();
     let reply = exact_runner::Reply::new(move |outcome| {
         if let exact_runner::Outcome::Response(r) = outcome {
@@ -408,7 +392,7 @@ fn admit_fails_closed_on_status_error_drop_missing_field_and_unknown() {
                 "admit": admit,
             }),
         );
-        p.run_commands(Nothing::default);
+        p.run_commands(|| ());
         let answer = rx.recv().unwrap();
         assert_eq!(
             (answer["error"].as_str(), answer["message"].as_str()),
@@ -432,7 +416,7 @@ fn admit_fails_closed_on_status_error_drop_missing_field_and_unknown() {
                 "admit": admit,
             }),
         );
-        p.run_commands(Nothing::default);
+        p.run_commands(|| ());
         assert_eq!(
             rx.recv().unwrap(),
             json!({ "name": "ask", "request": req }),
@@ -480,7 +464,7 @@ fn cancel_during_admit_probe_or_queued_retry_never_starts_the_send() {
         .with(|h| h.borrow_mut().take())
         .unwrap()
         .send(json!({ "state": "granted" }));
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     assert!(
         admit_heard().is_empty(),
         "cancelled send must never invoke later"
@@ -503,7 +487,7 @@ fn cancel_during_admit_probe_or_queued_retry_never_starts_the_send() {
     let _ = call(&mut p, json!({"extension": "admit-probe", "cancel": 8}));
     assert_eq!(send_rx.recv().unwrap(), json!({ "error": "AbortError" }));
     drop(ADMIT_HELD.with(|h| h.borrow_mut().take()));
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     assert!(admit_heard().is_empty());
 
     // Cancel while the admitted send is already queued awaiting the next turn.
@@ -521,7 +505,7 @@ fn cancel_during_admit_probe_or_queued_retry_never_starts_the_send() {
     );
     assert_eq!(admit_heard(), ["later status req=None"]);
     let cancel_rx = enqueue(&mut p, json!({"extension": "admit-probe", "cancel": 9}));
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     assert_eq!(cancel_rx.recv().unwrap(), json!({}));
     assert_eq!(send_rx.recv().unwrap(), json!({ "error": "AbortError" }));
     assert!(
@@ -542,7 +526,7 @@ fn cancel_during_admit_probe_or_queued_retry_never_starts_the_send() {
             "admit": admit,
         }),
     );
-    p.run_commands(Nothing::default);
+    p.run_commands(|| ());
     assert_eq!(
         send_rx.recv().unwrap(),
         json!({ "name": "ask", "request": 10 })
@@ -577,7 +561,7 @@ component App
 "#;
 
 /// Whether the runner binds the package's extension.
-fn bound(p: &Presenter<Nothing>) -> bool {
+fn bound(p: &Presenter<()>) -> bool {
     let state = (p.host().runner().extensions_json()).expect("the plan names a module");
     serde_json::from_str::<Json>(&state).unwrap()["geolocation"]["bound"] == true
 }
@@ -675,7 +659,7 @@ fn a_replaced_runner_reaches_the_packages_as_the_last_did() {
     let plan = crate::test_plan(READS_GEOLOCATION);
     let (mut p, _) = Presenter::boot_with(
         &plan,
-        Nothing,
+        (),
         (400., 800.),
         1.,
         std::path::PathBuf::new(),
@@ -690,13 +674,13 @@ fn a_replaced_runner_reaches_the_packages_as_the_last_did() {
     );
     assert!(bound(&p));
     heard();
-    let reload = |p: &mut Presenter<Nothing>, plan: &[u8]| {
-        p.reload(plan, Nothing).unwrap();
+    let reload = |p: &mut Presenter<()>, plan: &[u8]| {
+        p.reload(plan, ()).unwrap();
     };
-    let update = |p: &mut Presenter<Nothing>, plan: &[u8]| {
+    let update = |p: &mut Presenter<()>, plan: &[u8]| {
         let staged = super::super::delivery::tests::StagedPlan(plan.into());
         p.set_updates(Some(Box::new(staged)));
-        assert!(p.activate_update(Nothing).unwrap());
+        assert!(p.activate_update(()).unwrap());
     };
     for (name, replace) in [
         ("reload", &reload as &dyn Fn(&mut _, &[u8])),

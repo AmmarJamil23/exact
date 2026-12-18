@@ -348,6 +348,42 @@ impl<D: DataSource + Default> CanvasHost<D> {
         self.force = true;
     }
 
+    /// An AppFunctions caller's call of a tool, through the `android` door
+    /// (`Native.tool`, LLP 1133.023 D7, D8): `{"op":"call","tool","args",
+    /// "digest","cold","hidden"}` answers the call's id, `{"op":"called",
+    /// "id"}` its envelope once it ends, `{"op":"cancel","id"}` its
+    /// caller's cancellation. Any other op, or an error, is `{"error"}`.
+    pub fn tool(&mut self, request: &str) -> String {
+        let mut v: Json = serde_json::from_str(request).unwrap_or_default();
+        let op = v["op"].as_str().unwrap_or_default().to_owned();
+        if !matches!(op.as_str(), "call" | "called" | "cancel") {
+            return serde_json::json!({ "error": format!("unknown op: {op}") }).to_string();
+        }
+        v["door"] = "android".into();
+        let runner = self.p.host_mut().runner_mut();
+        let reply = match runner.call_agent(&op, &v.to_string()) {
+            Some(Ok(reply)) => reply,
+            Some(Err(e)) => serde_json::json!({ "error": e }).to_string(),
+            None => serde_json::json!({ "error": format!("unknown op: {op}") }).to_string(),
+        };
+        self.force = true;
+        reply
+    }
+
+    /// The tools the `android` door offers whose `available when` is false,
+    /// a JSON array of names, when that changed since the reader last
+    /// asked; the reader asks after each turn and sets their AppFunctions'
+    /// enabled state (`Native.toolsWithdrawn`).
+    pub fn tools_withdrawn(&mut self) -> Option<String> {
+        // Android persists disabled states. Publish even an empty first set
+        // when an update removes the last availability condition.
+        self.p
+            .host_mut()
+            .runner_mut()
+            .tools_withdrawn_changed("android")
+            .map(|names| serde_json::json!(names).to_string())
+    }
+
     /// Whether press `id` still runs (`Native.pressLive`).
     pub fn press_live(&mut self, id: u64) -> bool {
         self.p.host_mut().runner_mut().press_live(id)
@@ -377,10 +413,14 @@ impl<D: DataSource + Default> CanvasHost<D> {
         self.p.bind_pictures();
     }
 
-    /// A package's picture for request `id` (`Native.picture`): its pixels,
-    /// or the implementation's error.
-    pub fn picture_answer(&mut self, id: u32, answer: Result<tiny_skia::Pixmap, String>) {
-        self.force |= self.p.picture_answered(id, answer);
+    /// A package's picture for request `id` (`Native.picture`): its pixels and
+    /// optional natural dimensions, or the implementation's error.
+    pub fn picture_answer(
+        &mut self,
+        id: u32,
+        answer: Result<crate::image::PackagePicture, String>,
+    ) {
+        self.force |= self.p.picture_answered_sized(id, answer);
     }
 
     /// An extension announced picture `source` changed or revoked it

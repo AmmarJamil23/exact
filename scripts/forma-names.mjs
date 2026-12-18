@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compilerFrom } from './tools.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 
@@ -17,7 +18,11 @@ export function writeFormaNames(app, language) {
   // No design, no names: one left from a design since removed is not compiled.
   const file = resolve(app.dir, '.exact/forma', language === 'swift' ? 'forma.swift' : 'FormaTokens.kt');
   if (!app.manifest?.forma && !existsSync(resolve(app.dir, 'app.forma'))) return rmSync(file, { force: true });
-  const r = spawnSync('cargo', ['run', '-q', '-p', 'contract', '--bin', 'contract', '--manifest-path', resolve(root, 'Cargo.toml'), '--', 'forma', 'gen', language, app.dir], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
+  // The compiler the other verbs take, not `cargo run`'s debug build of it (68 s against 12 s on one app).
+  const built = compilerFrom('contract', resolve(root, 'target/debug/contract'))?.path;
+  const args = ['forma', 'gen', language, app.dir];
+  const r = built ? spawnSync(built, args, { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] })
+    : spawnSync('cargo', ['run', '-q', '-p', 'contract', '--bin', 'contract', '--manifest-path', resolve(root, 'Cargo.toml'), '--', ...args], { cwd: root, stdio: ['ignore', 'ignore', 'inherit'] });
   if (r.status !== 0) throw new Error(`contract forma gen ${language} ${app.dir} failed (${r.status ?? r.error?.message})`);
 }
 

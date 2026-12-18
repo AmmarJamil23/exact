@@ -167,7 +167,7 @@ fn authored_background_color_and_uniform_radius_honor_contrast_and_theme() {
 
     for item in &open.layout.items {
         match item {
-            Item::Text(_, _, color, node) => {
+            Item::Text(_, _, color, node, _) => {
                 let enabled = open
                     .layout
                     .targets
@@ -226,7 +226,7 @@ fn authored_background_color_and_uniform_radius_honor_contrast_and_theme() {
         assert!((shape.0 - clamped).abs() < 0.01);
         for item in &open.layout.items {
             match item {
-                Item::Text(_, _, color, _) => {
+                Item::Text(_, _, color, _, _) => {
                     assert!(
                         contrast(*color, expected_bg) >= 4.5,
                         "dark={dark}: text {color:?} on {expected_bg:?}"
@@ -268,6 +268,118 @@ fn translucent_background_composites_opaquely_over_surface_container() {
     assert_eq!(open.layout.container[3], 255);
 }
 
+/// The opened menu's request (kind 7) after its count.
+fn menu_request(p: &mut Presenter<()>, trigger: &str) -> Vec<i32> {
+    p.tell_shell();
+    p.take_requests();
+    p.tap(id(p, trigger)).unwrap();
+    p.run_commands(|| ());
+    p.frame();
+    p.tell_shell();
+    let words = p.take_requests().unwrap_or_default();
+    let mut at = 0;
+    while at < words.len() {
+        let (kind, n) = (words[at], words[at + 2] as usize);
+        if kind == 7 && words[at + 4] != 0 {
+            return words[at + 3..at + 3 + n].to_vec();
+        }
+        at += 3 + n;
+    }
+    panic!("no opened menu surface request")
+}
+
+fn text_inks(layout: &Layout) -> Vec<[u8; 4]> {
+    (layout.items.iter())
+        .filter_map(|item| match item {
+            Item::Text(_, _, ink, ..) => Some(*ink),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn backdrop_blur_keeps_a_translucent_container_over_the_windows_blur() {
+    let source = |style: &str| {
+        format!(
+            r##"component App
+  action noop
+    let _ = 0
+  view
+    column
+      button "Open" popovertarget="m" testId="open"
+      column id="m" popover="auto" role="menu" {style}
+        button "One" press=noop
+"##
+        )
+    };
+    for dark in [false, true] {
+        let translucent = r#"background-color="rgba(0, 128, 255, 0.5)""#;
+        let (mut plain, _) = boot(&source(translucent), "android", (400., 800.), dark);
+        let plain_words = menu_request(&mut plain, "open");
+        let plain_layout = &plain.top.open.as_ref().unwrap().layout;
+        assert_eq!(plain_layout.backdrop, None);
+        let plain_inks = text_inks(plain_layout);
+        // One presenter at a time: its kernel binds the colour-role session.
+        drop(plain);
+        let (mut p, pixels) = boot(
+            &source(&format!(
+                r#"{translucent} backdrop-filter="blur(20px) saturate(1.8)""#
+            )),
+            "android",
+            (400., 800.),
+            dark,
+        );
+        let words = menu_request(&mut p, "open");
+        let open = p.top.open.as_ref().unwrap();
+        let ground = Role::SurfaceContainer.color(dark);
+        // Painted translucent, for the window's blur to show through.
+        assert_eq!(open.layout.container, [0, 128, 255, 128]);
+        assert_eq!(open.layout.backdrop, Some(Backdrop { blur: 20., ground }));
+        let picture = pixels.borrow().last().unwrap().clone();
+        let fill = picture.pixel(picture.width() / 2, 2).unwrap();
+        assert_eq!(fill.alpha(), 128, "the container's fill stays translucent");
+        // Its inks are those of the opaque composite it stands on without the blur.
+        assert_eq!(text_inks(&open.layout), plain_inks);
+        // The shell is told the blur in pixels and the ground after the picture.
+        let tail = 10 + words[9] as usize;
+        assert_eq!(words.len(), tail + 2);
+        assert_eq!(f32::from_bits(words[tail] as u32), 20.);
+        let [r, g, b, a] = ground;
+        assert_eq!(words[tail + 1] as u32, u32::from_be_bytes([a, r, g, b]));
+        assert_eq!(
+            plain_words.len(),
+            10 + plain_words[9] as usize,
+            "no backdrop words"
+        );
+    }
+    // A blur under an opaque fill, or with no fill written, shows nothing: no backdrop.
+    for style in [
+        r##"background-color="#123456" backdrop-filter="blur(20px)""##,
+        r#"backdrop-filter="blur(20px)""#,
+        r#"background-color="rgba(0, 0, 0, 0.3)" backdrop-filter="saturate(2)""#,
+    ] {
+        let (mut p, _) = boot(&source(style), "android", (400., 800.), false);
+        let words = menu_request(&mut p, "open");
+        assert_eq!(
+            p.top.open.as_ref().unwrap().layout.backdrop,
+            None,
+            "{style}"
+        );
+        assert_eq!(words.len(), 10 + words[9] as usize, "{style}");
+    }
+    // A fully transparent fill is all blur, its inks those of the menu surface.
+    let (mut p, _) = boot(
+        &source(r#"background-color="transparent" backdrop-filter="blur(8px)""#),
+        "android",
+        (400., 800.),
+        false,
+    );
+    menu_request(&mut p, "open");
+    let open = p.top.open.as_ref().unwrap();
+    assert_eq!(open.layout.container[3], 0);
+    let ground = Role::SurfaceContainer.color(false);
+    assert_eq!(open.layout.backdrop, Some(Backdrop { blur: 8., ground }));
+}
 #[test]
 fn non_uniform_and_elliptical_radii_fall_back_to_4dp_and_log_once() {
     for style in [
@@ -620,7 +732,7 @@ fn midtone_background_keeps_text_contrast_under_focus_state_layer() {
     let lit = over(tint, container);
     for item in &open.layout.items {
         match item {
-            Item::Text(_, _, color, _) => {
+            Item::Text(_, _, color, _, _) => {
                 assert!(
                     contrast(*color, container) >= 4.5 && contrast(*color, lit) >= 4.5,
                     "text {color:?} fails 4.5:1 on container {container:?} or focused {lit:?}"
@@ -813,15 +925,14 @@ fn windows_submenu_rows_draw_a_trailing_chevron() {
     assert_eq!(
         inks,
         [
-            Role::OnSurfaceVariant,
-            Role::Disabled,
-            Role::OnSurfaceVariant
+            Role::OnSurfaceVariant.color(false),
+            crate::paint::look::role("GrayText", false),
+            Role::OnSurfaceVariant.color(false),
         ]
-        .map(|r| r.color(false))
     );
     assert!(label_end(layout, 4) <= drawn[2].0 - 24. + 0.01);
     assert!(layout.items.iter().any(|item| match item {
-        Item::Text(p, _, _, node) if *node == layout.targets[4].node => p
+        Item::Text(p, _, _, node, _) if *node == layout.targets[4].node => p
             .layout_runs()
             .flat_map(|run| run.glyphs)
             .any(|glyph| glyph.start == glyph.end),
@@ -954,4 +1065,54 @@ fn system_role_background_refreshes_on_palette_update_and_keeps_scroll_and_press
         Some(2),
         "paint-only palette refresh preserves active press"
     );
+}
+
+#[test]
+fn lazy_toggle_submenu_row_draws_chevron_and_exposes_expandable_before_open() {
+    use crate::presenter::access::flag;
+    let src = r#"component App
+  state loaded = false
+  action loadSub(e: ToggleEvent)
+    if e.newState == "open"
+      loaded = true
+  action noop
+    let _ = 0
+  view
+    column
+      button "Open" popovertarget="m" testId="open"
+      column id="m" popover="auto" role="menu"
+        button "Plain" press=noop
+        button "Lazy" popovertarget="sub"
+        button "Empty" popovertarget="empty"
+      column id="sub" popover="auto" role="menu" toggle=loadSub
+        if loaded
+          button "Deeper" press=noop
+      column id="empty" popover="auto" role="menu"
+"#;
+    let (mut p, _) = boot(src, "windows", (400., 400.), false);
+    p.tap(id(&p, "open")).unwrap();
+    p.run_commands(|| ());
+    p.frame();
+
+    let open = p.top.open.as_ref().unwrap();
+    let rows: Vec<_> = (open.plan.rows())
+        .map(|row| (row.title.as_str(), row.opens.map(|opens| opens.menu)))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Plain", None),
+            ("Lazy", Some(true)),
+            ("Empty", Some(false)),
+        ]
+    );
+    assert_eq!(
+        chevrons(&open.layout).0.len(),
+        1,
+        "only the lazy toggle role=menu submenu gets a trailing chevron before opening"
+    );
+    p.reader_access(1., true);
+    let row = |name| p.access_told().iter().find(|n| n.name == name).unwrap();
+    assert_ne!(row("Lazy").flags & flag::EXPANDABLE, 0);
+    assert_eq!(row("Empty").flags & flag::EXPANDABLE, 0);
 }

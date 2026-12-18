@@ -114,6 +114,11 @@ pub struct Delivery {
     pub refused_reason: String,
     /// Candidate stream `seq` of the last refusal (`0` when unknown or none).
     pub refused_seq: u64,
+    /// The web's sign-in callback page when app.json moves it
+    /// (`host.web.authCallback` on `app.origin`), `compat.json`'s
+    /// `inputs.webAuthCallback`: a web popup's return, which no native
+    /// carrier takes (`auth::web_return`).
+    pub web_callback: Option<String>,
 }
 
 impl Default for Delivery {
@@ -133,6 +138,7 @@ impl Default for Delivery {
             sunset: None,
             interpreted: Vec::new(),
             refused_reason: String::new(),
+            web_callback: None,
             refused_seq: 0,
         }
     }
@@ -185,6 +191,12 @@ impl Delivery {
         {
             out.executors = executors;
         }
+        if let Some(page) = member(json, "inputs")
+            .and_then(|inputs| member(inputs, "webAuthCallback"))
+            .and_then(|rest| string_at(rest).map(|(s, _)| s))
+        {
+            out.web_callback = Some(page);
+        }
         if let Some(seq) = member(json, "embedded")
             .and_then(|embedded| member(embedded, "seq"))
             .and_then(|seq| seq.trim().parse::<u64>().ok())
@@ -216,8 +228,10 @@ impl Delivery {
 }
 
 /// One immediate JSON object member, bounded to its value. Nested publisher
-/// receipts and asset objects cannot supply the binary's own sequence.
-fn member<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+/// receipts and asset objects cannot supply the binary's own sequence, and
+/// unrelated keys such as a literal `$serde_json::private::RawValue` are
+/// skipped without invoking `serde_json::Value`.
+pub fn member<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     let mut rest = json.trim().strip_prefix('{')?;
     loop {
         rest = rest.trim_start();
@@ -324,6 +338,19 @@ mod tests {
         ] {
             assert_eq!(refuse_analysis(json), Ok(()), "{json}");
         }
+    }
+
+    #[test]
+    fn the_moved_web_callback_is_read_from_compat() {
+        let compat = r#"{"inputs":{"webAuthCallback":"https://app.example/oauth/callback"}}"#;
+        assert_eq!(
+            Delivery::default()
+                .with_compat(compat)
+                .web_callback
+                .as_deref(),
+            Some("https://app.example/oauth/callback")
+        );
+        assert_eq!(Delivery::default().with_compat("{}").web_callback, None);
     }
 
     #[test]

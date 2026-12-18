@@ -24,6 +24,7 @@ extension NodeView {
             if top >= r.maxY - 1 { return }
         }
         // No anchor at the scroll origin (spec §2.2): content inserted there shows.
+        guard presenter?.blocks.suppressesScrollAnchoring(for: self) != true else { return }
         let half = sv.scrollReadBackHalfPixel
         guard sv.contentShift.y > 0 ? top - sv.contentShift.y < r.minY - 0.5 : top > r.minY + half else { return }
         scrollAnchor = ScrollAnchoring.anchor(in: self, space: doc, port: doc.convert(sv.visibleScrollport, from: sv.contentView), focused: focused())
@@ -51,8 +52,12 @@ extension NodeView {
             let at = sv.contentView.bounds.minY
             let top = followedScroll?.top ?? beforeLayoutScroll.map { $0.y + sv.contentShift.y + r.minY } ?? at
             let shift = scrollAnchor.flatMap { anchor in
-                ScrollAnchoring.shift(of: anchor, in: self, space: doc, changes: presenter?.anchorChanges ?? .init(),
-                                      live: { [weak self] in self?.presenter?.views[$0.id] === $0 })
+                #if DEBUG
+                assert(presenter?.blocks.suppressesScrollAnchoring(for: self) != true,
+                       "scrollAnchor must not shift scroll position during a band-only owner update")
+                #endif
+                return ScrollAnchoring.shift(of: anchor, in: self, space: doc, changes: presenter?.anchorChanges ?? .init(),
+                                             live: { [weak self] in self?.presenter?.views[$0.id] === $0 })
             }
             if live {
                 // Shift directly without clamping during a live scroll or rubber band only when an anchor moved

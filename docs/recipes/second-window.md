@@ -60,4 +60,4 @@ What to know:
 - **Closing.** Closing a window ends its session. `main` holds the app: under
   `keepRunning` or with a status item placed, closing it hides it, and a Dock
   click shows it again.
-- For the Mac's Settings window, see [a Settings window](settings-window.md).
+- [Settings](settings-window.md) · [Shared Rust model](../reference.md#shared-rust-model)

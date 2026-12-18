@@ -223,19 +223,21 @@ pub fn elliptical(text: &str) -> bool {
     })
 }
 
-/// A box's padding or margin pair, whose left and right sides CSS also
-/// names by the inline axis (CSS Logical Properties 1 §4.2).
+/// A box's padding, margin or inset pair, whose left and right sides CSS also
+/// names by the inline axis (CSS Logical Properties 1 §4.2, §4.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pair {
     /// `padding-left` and `padding-right`.
     Padding,
     /// `margin-left` and `margin-right`.
     Margin,
+    /// `left` and `right`.
+    Inset,
 }
 
 impl Pair {
-    /// Both pairs.
-    pub const BOTH: [Self; 2] = [Self::Padding, Self::Margin];
+    /// All pairs.
+    pub const ALL: [Self; 3] = [Self::Padding, Self::Margin, Self::Inset];
 
     /// Its left and right rows, and the row that says whether they were
     /// written as the inline start and end.
@@ -244,12 +246,13 @@ impl Pair {
         [
             [PaddingLeft, PaddingRight, PaddingInlineSides],
             [MarginLeft, MarginRight, MarginInlineSides],
+            [Left, Right, InsetInlineSides],
         ][self as usize]
     }
 
     /// The pair `side`, a left or right row, is one side of.
     pub fn of(side: StyleId) -> Option<Self> {
-        Self::BOTH
+        Self::ALL
             .into_iter()
             .find(|p| p.rows()[..2].contains(&side))
     }
@@ -262,7 +265,9 @@ impl StyleProps {
             StyleId::PaddingLeft => &self.padding_left,
             StyleId::PaddingRight => &self.padding_right,
             StyleId::MarginLeft => &self.margin_left,
-            _ => &self.margin_right,
+            StyleId::MarginRight => &self.margin_right,
+            StyleId::Left => &self.left,
+            _ => &self.right,
         }
     }
 
@@ -279,6 +284,7 @@ impl StyleProps {
         let logical = match pair {
             Pair::Padding => self.rare.padding_inline_sides,
             Pair::Margin => self.rare.margin_inline_sides,
+            Pair::Inset => self.rare.inset_inline_sides,
         } == InlineSides::Logical;
         logical
             || !self.written.has(left)
@@ -309,21 +315,22 @@ impl StyleProps {
         }
     }
 
-    /// Its padding and margin pairs where `direction`, the node's computed
-    /// one, places them, the rows' set and written bits with them, for a
-    /// reader that takes `padding_left` as the left: the Apple host's style
-    /// record and the shared top-layer placement (`position_try`). The rows
-    /// that mark a pair logical are cleared; a pair its author left unsaid
-    /// would mirror again, so a placed style is not placed again or read
-    /// through [`Self::physical`].
+    /// Its padding, margin and inset pairs where `direction`, the node's
+    /// computed one, places them, the rows' set and written bits with them,
+    /// for a reader that takes `padding_left` or `left` as the left: the Apple
+    /// host's style record and the shared top-layer placement (`position_try`).
+    /// The rows that mark a pair logical are cleared; a pair its author left
+    /// unsaid would mirror again, so a placed style is not placed again or
+    /// read through [`Self::physical`].
     pub fn place_sides(&mut self, direction: Direction) {
-        for pair in Pair::BOTH {
+        for pair in Pair::ALL {
             let [left, right, mark] = pair.rows();
             if self.mirrors(pair, direction) {
                 let [l, r] = self.physical(pair, direction).map(Dimension::clone);
                 match pair {
                     Pair::Padding => (self.padding_left, self.padding_right) = (l, r),
                     Pair::Margin => (self.margin_left, self.margin_right) = (l, r),
+                    Pair::Inset => (self.left, self.right) = (l, r),
                 }
                 // Flipping both bits where one is set swaps them.
                 let both = crate::StyleMask::of(left).union(crate::StyleMask::of(right));
@@ -333,9 +340,17 @@ impl StyleProps {
                     }
                 }
             }
-            match pair {
-                Pair::Padding => self.rare.padding_inline_sides = InlineSides::Physical,
-                Pair::Margin => self.rare.margin_inline_sides = InlineSides::Physical,
+            let current = match pair {
+                Pair::Padding => self.rare.padding_inline_sides,
+                Pair::Margin => self.rare.margin_inline_sides,
+                Pair::Inset => self.rare.inset_inline_sides,
+            };
+            if current != InlineSides::Physical {
+                match pair {
+                    Pair::Padding => self.rare.padding_inline_sides = InlineSides::Physical,
+                    Pair::Margin => self.rare.margin_inline_sides = InlineSides::Physical,
+                    Pair::Inset => self.rare.inset_inline_sides = InlineSides::Physical,
+                }
             }
             self.mask.clear(mark);
             self.written.clear(mark);
@@ -360,14 +375,17 @@ impl crate::NodeRef<'_> {
     }
 }
 
-/// `style`'s padding and margin pairs in its engine style `s`, whose other
-/// passes set them physically, as they stand under `direction`.
+/// `style`'s padding, margin and inset pairs in its engine style `s`, whose
+/// other passes set them physically, as they stand under `direction`.
 pub(crate) fn place_pairs(style: &StyleProps, direction: Direction, s: &mut taffy::style::Style) {
     if style.mirrors(Pair::Padding, direction) {
         std::mem::swap(&mut s.padding.left, &mut s.padding.right);
     }
     if style.mirrors(Pair::Margin, direction) {
         std::mem::swap(&mut s.margin.left, &mut s.margin.right);
+    }
+    if style.mirrors(Pair::Inset, direction) {
+        std::mem::swap(&mut s.inset.left, &mut s.inset.right);
     }
 }
 
@@ -389,9 +407,11 @@ impl Dimension {
 /// `width` and `height` name no edge.
 pub fn reads_edge(text: &str) -> bool {
     use super::calc::{Family, SegmentRead};
-    use super::env::{Edge, Region, SegmentVar, ENV_NAMES};
+    use super::env::{Edge, KeyboardInsetVar, Region, SegmentVar, ENV_NAMES};
     use cssparser::{ParseError, Parser, Token};
     let segment_edge = |var: SegmentVar| !matches!(var, SegmentVar::Width | SegmentVar::Height);
+    let keyboard_edge =
+        |var: KeyboardInsetVar| !matches!(var, KeyboardInsetVar::Width | KeyboardInsetVar::Height);
     let named = |function: &str, name: &str| match function {
         "env" => {
             name.strip_prefix(ENV_NAMES[0].0)
@@ -401,6 +421,7 @@ pub fn reads_edge(text: &str) -> bool {
                 || (name.strip_prefix(ENV_NAMES[1].0))
                     .and_then(SegmentVar::from_name)
                     .is_some_and(segment_edge)
+                || KeyboardInsetVar::from_name(name).is_some_and(keyboard_edge)
         }
         _ => {
             Family::observed(name).is_some_and(|(_, _, side)| !side.logical())
@@ -458,6 +479,8 @@ mod tests {
             "calc(env(safe-area-inset-right) + 8px)",
             "env(-exact-layout-margins-inset-left)",
             "env(viewport-segment-left 1 0)",
+            "env(keyboard-inset-left)",
+            "calc(env(keyboard-inset-right) + 8px)",
             "var(--exact-viewport-segment-left-1-0, 4px)",
             "max(8px, var(--exact-keyboard-inset-bottom))",
             "var(--exact-window-safe-area-inset-right)",
@@ -469,6 +492,8 @@ mod tests {
             "8px",
             "calc(50% - 4px)",
             "env(titlebar-area-width, 8px)",
+            "env(keyboard-inset-width)",
+            "env(keyboard-inset-height, 0px)",
             "env(viewport-segment-width 0 0)",
             "var(--exact-viewport-segment-height-0-0)",
             "var(--exact-bar-inset-start)",
@@ -518,6 +543,44 @@ mod tests {
         let mut placed = physical.clone();
         placed.place_sides(Direction::Rtl);
         assert!(placed == physical, "a physical pair moved");
+
+        let mut inset = StyleProps::default();
+        for (id, text) in [
+            (StyleId::InsetInlineSides, "logical"),
+            (StyleId::Left, "12px"),
+        ] {
+            inset
+                .set_dynamic(id, &crate::StyleValue::Text(text.into()))
+                .unwrap();
+            inset.written.set(id);
+        }
+        let mut placed = inset.clone();
+        placed.place_sides(Direction::Rtl);
+        assert_eq!([&placed.left, &placed.right], [&inset.right, &inset.left]);
+        for mask in [placed.mask, placed.written] {
+            assert!(mask.has(StyleId::Right) && !mask.has(StyleId::Left));
+            assert!(!mask.has(StyleId::InsetInlineSides));
+        }
+        assert!(!placed.inline_relative(Pair::Inset));
+    }
+
+    #[test]
+    fn place_sides_on_ltr_style_keeps_rare_initial() {
+        let mut plain = StyleProps::default();
+        plain
+            .set_dynamic(StyleId::PaddingLeft, &crate::StyleValue::Text("8px".into()))
+            .unwrap();
+        assert!(plain.rare.is_initial());
+        plain.place_sides(Direction::Ltr);
+        assert!(
+            plain.rare.is_initial(),
+            "placing an LTR physical style must not allocate rare rows"
+        );
+        plain.place_sides(Direction::Rtl);
+        assert!(
+            plain.rare.is_initial(),
+            "placing an RTL physical style without logical marks must not allocate rare rows"
+        );
     }
 
     #[test]

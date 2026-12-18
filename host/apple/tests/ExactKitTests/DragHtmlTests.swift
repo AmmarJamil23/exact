@@ -207,10 +207,15 @@ final class DragHtmlTests: XCTestCase {
         XCTAssertEqual([ft.startingRow, ft.startingColumn], [3, 1], "past the cell that spans into its row")
         let foot = try XCTUnwrap(try style(at(s, "Foot")).textBlocks.first as? NSTextTableBlock)
         XCTAssertEqual(foot.startingRow, 4, "the foot's rows after the body's, as HTML lays them out")
-        if #available(iOS 27.0, macOS 27.0, *) {
+        #if os(macOS)
+        XCTAssertEqual(fuji.width(for: .border, edge: .minY), 2)
+        XCTAssertEqual(fuji.width(for: .padding, edge: .minX), 8)
+        #else
+        if #available(iOS 27.0, *) {
             XCTAssertEqual(fuji.width(for: .border, rectEdge: .minYEdge), 2)
             XCTAssertEqual(fuji.width(for: .padding, rectEdge: .minXEdge), 8)
         }
+        #endif
     }
 
     /// D19's property table, Apple's column.

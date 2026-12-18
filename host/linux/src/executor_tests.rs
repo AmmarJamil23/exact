@@ -9,6 +9,15 @@ use std::time::{Duration, Instant};
 struct TestWork;
 impl exact_runner::HostWork for TestWork {}
 
+/// C that sets `at` to the outcome tag of an op 4 `call_request` from the stubs
+/// below: past the header and source, the empty args list (u8 tag 6 + u32 0),
+/// target tag 0 (u8), call id tag 0 (u8), web callback tag 0 (u8), empty granted
+/// names (u32 0) and empty store pairs (u32 0). Both stubs share it so a layout
+/// change in `call_request` reaches both.
+const SKIP_TO_OUTCOME: &str = "uint32_t at = 5;
+    at += 4 + rd32(b + at);
+    at += 1 + 4 + 1 + 1 + 1 + 4 + 4;";
+
 #[test]
 fn retained_handoff_outcomes_drain_and_release_room_for_the_next_turn() {
     let executor = Executor::start("");
@@ -179,7 +188,12 @@ fn replaced_rust_module_deadlines_time_out_on_native_executor() {
         w.u8(0); // observed
         w.u32(0); // topics
         w.u32(0); // entropy
+        w.u32(0); // facts
         w.u32(0); // writes
+        w.u8(0); // unkeyed_read
+        w.u32(0); // read_keys
+        w.u8(0); // unkeyed_write
+        w.u32(0); // written_keys
         w.u32(0); // socket ops
         w.u8(0); // overload
         w.string("");
@@ -292,12 +306,7 @@ uint32_t exact_logic_call(uintptr_t h, uintptr_t p, uint32_t len) {{
     return 0;
   }}
   if (op == 4) {{
-    // Skip source, empty args list (u8 tag 6 + u32 0), target tag 0 (u8),
-    // call id tag 0 (u8), empty granted names (u32 0), empty store pairs (u32 0)
-    // to reach outcome tag.
-    uint32_t at = 5;
-    at += 4 + rd32(b + at);
-    at += 1 + 4 + 1 + 1 + 4 + 4;
+    {skip_to_outcome}
     if (at < len && b[at] == 9) {{ s->out = OK_TO; s->len = sizeof(OK_TO); }}
     else if (at < len && b[at] == 2) {{ s->out = OK_REF; s->len = sizeof(OK_REF); }}
     else {{ s->out = OTHER; s->len = sizeof(OTHER); }}
@@ -309,6 +318,7 @@ uintptr_t exact_logic_output(uintptr_t h) {{ return (uintptr_t)((Session*)h)->ou
 uint32_t exact_logic_output_len(uintptr_t h) {{ return ((Session*)h)->len; }}
 "#,
         abi = exact_logic::ABI,
+        skip_to_outcome = SKIP_TO_OUTCOME,
     );
     std::fs::write(&c_path, c_source).unwrap();
     let compiled = std::process::Command::new("cc")
@@ -456,7 +466,7 @@ uint32_t exact_logic_output_len(uintptr_t h) {{ return ((Session*)h)->len; }}
     );
 }
 
-/// ABI-15 modules are rejected, while ABI-16 replaced native modules carry
+/// Modules built at an older ABI are rejected, while replaced native modules carry
 /// `Request::keepalive` (tag 21) into the Linux executor: `<= 64 KiB` succeeds
 /// as a validated no-op against loopback HTTP, and `65_537` bytes is refused
 /// with `FailureKind::Refused` before contacting the server.
@@ -567,12 +577,17 @@ fn replaced_rust_module_keepalive_enforces_contract_on_native_executor() {
         to_c(w.into_vec())
     };
     let write_call_prefix = |w: &mut Writer| {
-        w.u8(0);
-        w.u32(0);
-        w.u32(0);
-        w.u32(0);
-        w.u32(0);
-        w.u8(0);
+        w.u8(0); // observed
+        w.u32(0); // topics
+        w.u32(0); // entropy
+        w.u32(0); // facts
+        w.u32(0); // writes
+        w.u8(0); // unkeyed_read
+        w.u32(0); // read_keys
+        w.u8(0); // unkeyed_write
+        w.u32(0); // written_keys
+        w.u32(0); // socket ops
+        w.u8(0); // overload
         w.string("");
     };
     let metadata = encode(0, &|w| {
@@ -684,9 +699,7 @@ uint32_t exact_logic_call(uintptr_t h, uintptr_t p, uint32_t len) {{
     return 0;
   }}
   if (op == 4) {{
-    uint32_t at = 5;
-    at += 4 + rd32(b + at);
-    at += 1 + 4 + 1 + 1 + 4 + 4;
+    {skip_to_outcome}
     if (at < len && b[at] == 0) {{ s->out = PARSED_OK; s->len = sizeof(PARSED_OK); }}
     else if (at < len && b[at] == 2) {{ s->out = PARSED_REF; s->len = sizeof(PARSED_REF); }}
     else {{ s->out = OTHER; s->len = sizeof(OTHER); }}
@@ -699,6 +712,7 @@ uint32_t exact_logic_output_len(uintptr_t h) {{ return ((Session*)h)->len; }}
 "#,
             ok_len = MAX_KEEPALIVE_BYTES,
             over_len = MAX_KEEPALIVE_BYTES + 1,
+            skip_to_outcome = SKIP_TO_OUTCOME,
         );
         std::fs::write(&c_path, c_source).unwrap();
         let compiled = std::process::Command::new("cc")
@@ -755,15 +769,18 @@ uint32_t exact_logic_output_len(uintptr_t h) {{ return ((Session*)h)->len; }}
         }
     }
 
-    // ABI-15 module is rejected before loading.
-    let old_so = build_so("keepalive15", 15);
+    // A module built at the previous ABI is rejected before loading.
+    let old_so = build_so("keepalive-old", exact_logic::ABI - 1);
     assert!(exact_logic::Swappable::native(Embedded(grants.clone()))
-        .replacement(&plan_bytes, &receipt_for(15, &old_so), old_so)
+        .replacement(
+            &plan_bytes,
+            &receipt_for(exact_logic::ABI - 1, &old_so),
+            old_so
+        )
         .is_err());
 
-    // ABI-16 module loads and enforces keepalive through the Linux executor.
-    assert_eq!(exact_logic::ABI, 16);
-    let so_bytes = build_so("keepalive16", exact_logic::ABI);
+    // A module at this ABI loads and enforces keepalive through the Linux executor.
+    let so_bytes = build_so("keepalive", exact_logic::ABI);
     let mut module = exact_logic::Swappable::native(Embedded(grants.clone()))
         .replacement(
             &plan_bytes,

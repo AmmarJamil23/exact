@@ -79,7 +79,7 @@ beside the nearest enclosing `app.json`. Pass `--app <directory>` to select the 
 |`bun exact.mjs …`|What it does|
 |---|---|
 |`contract build app.contract --json --errors-only`|A CI gate: `[]` and exit zero mean no errors (omit `--errors-only` for every unaccepted lowering warning); it rewrites the types `app.ts` imports and type-checks it.|
-|`verify`, `verify ios`|Builds, runs `app.test.contract` and each other `*.test.contract` beside it, `check`s the first screen and where each test ends (light, dark, two widths), reads each of those screens' accessibility tree once (`tree --ax`: a control with no name, or one a screen reader reaches though hidden or behind an open modal; counted as `check`'s findings are), relaunches once on real time, and reads those screens (on the web, also the ones the tests pass through) at the largest text size, where what spills is the app's layout to fix (the web comparison leaves out content iOS projects into its navigation bar and its tab bar, whose items UIKit keeps at one size), with a remedy that keeps the text's size (no `line-clamp` in a list's row; `hyphens="auto"` only on a text of one word, which a UILabel breaks between syllables when it is longer than its line); `verify ios` also plays real touches on a long list on the first screen, once per build, and says `scrolling: like UIKit` or what a person would notice, each with UIKit's value and its cause, counting only what the app can fix: one report. A clean run on the app's platform is done.|
+|`verify`, `verify ios`|Builds, runs `app.test.contract` and each other `*.test.contract` beside it, `check`s the first screen and where each test ends (light, dark, two widths), reads each of those screens' accessibility tree once (`tree --ax`: a control with no name, or one a screen reader reaches though hidden or behind an open modal; counted as `check`'s findings are), relaunches once on real time, and reads those screens (on the web, also the ones the tests pass through) at the largest text size, where what spills is the app's layout to fix (the web comparison leaves out content iOS projects into its navigation and tab bars and, for apps that target iOS, its bottom toolbar; UIKit keeps those items at one size), with a remedy that keeps the text's size (no `line-clamp` in a list's row; `hyphens="auto"` only on a text of one word, which a UILabel breaks between syllables when it is longer than its line); `verify ios` also plays real touches on a long list on the first screen, once per build, and says `scrolling: like UIKit` or what a person would notice, each with UIKit's value and its cause, counting only what the app can fix: one report. A clean run on the app's platform is done.|
 |`agent web --storage s1 "clock data" "tap add" "check both"`|Drives the app by hand, to see why something fails; `--keep-storage` reopens saved data.|
 |`web`, `ios --run`, `android --run --url <url>`, `windows --run`|For a person watching: its URL, rebuilds on save; a simulator; an Android device following `web`'s live loop without rebuilding the APK on each edit; a window (from SSH, on the signed-in desktop). A second web loop of the same target for this app refuses, naming the first URL and PID.|
 |`dev --ios`, `dev --android`, `dev --mac`|For you, looking at your changes in the native app: launches it once, then reloads each saved Contract or TypeScript change in place, keeping its state. On Android, use it rather than `android --run --url`, which is for a person following `web`'s loop. Rebuild with that platform's `--run` only when native code changed.|
@@ -90,12 +90,14 @@ including at the largest text size; answer the alert before the test ends to che
 
 `verify`, `test` and `agent` compile, build and serve their own copy, saying a compile error as `contract build` does: no `contract build` before them, no dev server. `test linux` and `agent linux` do not build: run `bun exact.mjs linux` first and after each edit; nor do `test android` and `agent android`, which drive the APK `bun exact.mjs android` builds and installs on the device `ANDROID_SERIAL` names (`verify android` builds it). Run `verify` when the features work; `verify ios` or `verify android` once at the end for a phone app. On Windows, `test windows`,
 `agent windows` and `verify windows` build first and drive headless at `app.json`'s `host.windows.window` size, in
-DejaVu Sans with no frame; `verify windows` also captures the app as it opens on the desktop (`windows-window.png`):
-judge the look from that one. Windows uses ink by default, or CPU when the manifest declares `game`; `host.windows.painter: "ink"` or `"cpu"` selects either painter. `EXACT_PAINTER` overrides either choice. Headless drives explicitly use CPU unless overridden ([painter choices](reference.md#windows-painter)). A screenshot path with a space is quoted: `"screenshot 'C:\a b\x.png'"`. A screen you
+DejaVu Sans with no frame. `verify windows` checks those screens in light and dark modes. To see the system font
+and window frame, look at the separate desktop capture (`windows-window.png`). Windows uses ink by default, or CPU when the manifest declares `game`; `host.windows.painter: "ink"` or `"cpu"` selects either painter. `EXACT_PAINTER` overrides either choice. Headless drives explicitly use CPU unless overridden ([painter choices](reference.md#windows-painter)). A screenshot path with a space is quoted: `"screenshot 'C:\a b\x.png'"`. A screen you
 want checked or captured is a test's end; a drive takes any others (`resize`, `prefer …`, `screenshot`).
 To accept a lowering warning at one site, put `// exact-accept lower-symbol-alias` on the line
 immediately above the reported line, using the warning’s ID. Separate multiple IDs with spaces.
-Other sites still report that warning. Text builds show the first 20 ranked warnings after acceptance.
+Other sites still report that warning. A comment that accepts nothing (a misspelt ID, an ID with a
+`:` after it, a blank line between it and the warning) is itself a warning, `lower-accept-unused`.
+Text builds show the first 20 ranked warnings after acceptance.
 
 Create seam types once with `bun exact.mjs contract types app.contract -o app.contract.d.ts`.
 `contract build`, development web builds, and native development builds (`ios`,
@@ -179,13 +181,26 @@ Read the app's AGENTS.md and `app.json` before choosing a host. Once the feature
 work, check each target platform; a native-only app does not need a web build. If a
 required tool, device or simulator is unavailable, report that target as untested.
 
+For a native-only app, keep the native targets in `app.json` and remove the
+`web` entry from `host`, `deploy.store` and `deploy.binaries` wherever present.
+Check your deployment targets before editing them. With any web entry left,
+or no targets at all, `bun exact.mjs verify` defaults to web. A plain
+`bun exact.mjs update` preserves your edits. The web tools remain available,
+so `update --without web` refuses to remove them.
+
+With only macOS declared, `verify` checks semantics. Run `bun exact.mjs test macos`
+to exercise the app. To keep web verification in a Rust app, put Mac-only
+dependencies under `[target.'cfg(target_os = "macos")'.dependencies]` in
+`data/Cargo.toml`. Guard their imports and calls with `#[cfg(target_os = "macos")]`
+and provide a web implementation for the same sources.
+
 |Target|Checks|Open the app|
 |---|---|---|
 |Web|`bun exact.mjs verify web`|`bun exact.mjs web`|
 |iOS|`bun exact.mjs verify ios`|`bun exact.mjs ios --run`|
 |Android|`bun exact.mjs verify android`|Start `bun exact.mjs web`, then run `bun exact.mjs android --run --url http://127.0.0.1:8765/` in another terminal.|
 |Windows|`bun exact.mjs verify windows`|`bun exact.mjs windows --run`|
-|macOS|`bun exact.mjs test macos`, then `bun exact.mjs agent macos --chrome platform "clock data" "screenshot .exact/mac.png window"` (`check` is the web's and iOS's)|`bun exact.mjs mac --run`|
+|macOS|`bun exact.mjs test macos`, then `bun exact.mjs agent macos --chrome platform "clock data" "screenshot .exact/mac.png window"` (`check` runs on the web, iOS, Android and Windows)|`bun exact.mjs mac --run`|
 |Linux|`bun exact.mjs linux`, then `bun exact.mjs test linux`|Run the binary the build prints from a Wayland desktop to open a window (an X11 window on Xorg is checked under Xvfb: a window, painting, basic input), or from a DRM/KMS console for full screen. For a headless screenshot, run `bun exact.mjs agent linux "screenshot .exact/linux.png"`.|
 
 For Android live iteration, use the port the web loop prints. Saving a Contract
@@ -231,6 +246,7 @@ For Expo Build, use [iOS](recipes/expo-build-ios.md) or [Android](recipes/expo-b
 |JSON from an HTTP endpoint (a `GET`, a GraphQL query) with no data module, so no JavaScript engine|`declared-source`|
 |a write that may be refused|`after-a-write`|
 |a slow screen, transition or hitch: measure, and whose it is|`performance`|
+|startup and navigation metrics, events, errors and user feedback in Expo Observe|`observe`|
 |a failure the person must acknowledge (an alert with OK)|`error-alert`|
 |tabular digits: numeric columns or values changing in place|`numeric-readout`|
 |a number field, a stepper's `step`|`number-field`, `stepper`|

@@ -3,7 +3,7 @@
 //! (`-exact-`) — and the old spellings are refused with their new ones.
 
 use crate::source::{boxed, Source};
-use contract_lower::style_names::{RENAMED_TOKENS, STYLE_NAMES};
+use contract_lower::style_names::{lookup, RENAMED_TOKENS, STYLE_NAMES};
 use exact_kernel::corner::{CornerShape, KEYWORDS};
 use exact_kernel::style::env::ENV_NAMES;
 use exact_kernel::style::roles::{is_css_system, role};
@@ -92,8 +92,9 @@ fn check(name: &str, provenance: &str) {
 
 #[test]
 fn every_name_is_its_kind() {
-    for (name, provenance, _) in STYLE_NAMES {
+    for (name, provenance, target) in STYLE_NAMES {
         check(name, provenance);
+        assert_eq!(lookup(name).as_ref(), Some(target), "{name}");
     }
     // The colour roles (LLP 1095 D2): CSS's system colours by their names,
     // Exact's as `-exact-<role>`, WebKit's aliases with WebKit's prefix.
@@ -136,7 +137,7 @@ fn every_author_motion_name_is_a_style_name() {
     for p in Property::ALL {
         if Property::from_author_name(p.name()) == Some(p) {
             assert!(
-                STYLE_NAMES.iter().any(|(n, ..)| *n == p.name()),
+                lookup(p.name()).is_some(),
                 "motion's `{}` is not a style name",
                 p.name()
             );

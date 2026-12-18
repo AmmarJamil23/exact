@@ -157,6 +157,15 @@ final class SwipeActionsHost: SwipeActionsHosting {
             close(id)
         }
     }
+    /// A swipe can move the row content out from under the finger. Check the
+    /// cell's bounds, including the exposed actions, before the pager begins.
+    func openSwipe(in scroll: UIScrollView, at start: CGPoint) -> Bool {
+        guard let id = openRow, let owner = presenter.views[id], owner.isDescendant(of: scroll) else { return false }
+        if let cell = rows[id]?.groupedCell {
+            return cell.configurationState.isSwiped && cell.bounds.contains(cell.convert(start, from: scroll))
+        }
+        return revealed(id) && owner.bounds.contains(owner.convert(start, from: scroll))
+    }
     /// `id`'s revealed actions close, by its kind's own dismissal.
     private func close(_ id: UInt32, opening: UInt32? = nil) {
         if let row = rows[id] {
@@ -228,6 +237,7 @@ final class SwipeActionsHost: SwipeActionsHosting {
             // nothing here; one given inside it put it in `reshaped`.
             if let changed, let row = painted.held(owner),
                relabelled.isEmpty || !row.controls.contains(where: { relabelled.contains($0.id) }),
+               !row.controls.contains(where: { changed.contains($0.id) || reshaped?.contains($0.id) == true }),
                !changed.contains(owner.id) || (reshaped?.contains(owner.id) == false && fills(row.body, owner)),
                claimed.insert(row.body.id).inserted {
                 paintedOwners.insert(owner.id)
@@ -264,6 +274,10 @@ final class SwipeActionsHost: SwipeActionsHosting {
                     for child in view.subviews {
                         if let node = child as? NodeView, node.props["id"] == name { found.append(node) }
                         visit(child)
+                    }
+                    for node in presenter.flightHost.flyingChildren(in: view) {
+                        if node.props["id"] == name { found.append(node) }
+                        visit(node)
                     }
                 }
                 visit(owner)
@@ -900,12 +914,15 @@ final class SwipeActionsHost: SwipeActionsHosting {
                 }
             }
         }
+        var groupedCell: UICollectionViewCell? {
+            guard grouped else { return nil }
+            return sequence(first: owner as UIView, next: { $0.superview }).first { $0 is UICollectionViewCell } as? UICollectionViewCell
+        }
         /// Where UIKit draws the row's actions: its table, or a grouped row's
         /// list, in the span of the row's cell (UIKit opens one cell at a time).
         private var drawn: (root: UIView, span: CGRect?)? {
             if let table { return (table, nil) }
-            guard grouped, let list = host.presenter.groupedLists?.scroller(for: owner.id),
-                  let cell = sequence(first: owner as UIView, next: { $0.superview }).first(where: { $0 is UICollectionViewCell }),
+            guard let cell = groupedCell, let list = host.presenter.groupedLists?.scroller(for: owner.id),
                   cell.isDescendant(of: list) else { return nil }
             return (list, cell.convert(cell.bounds, to: list))
         }
@@ -922,7 +939,7 @@ final class SwipeActionsHost: SwipeActionsHosting {
                 // body or its hidden actions, so a native body button labelled
                 // like an action is not taken for it (LLP 1069.011.000 D6).
                 if view is NodeView { return }
-                if visibleOnly && (view.isHidden || view.alpha <= 0.01) { return }
+                if visibleOnly && !view.isHitTestVisible { return }
                 if let button = view as? UIButton,
                    (!visibleOnly || table.bounds.intersects(button.convert(button.bounds, to: table))),
                    span.map({ $0.contains(CGPoint(x: $0.midX, y: button.convert(button.bounds, to: table).midY)) }) ?? true,

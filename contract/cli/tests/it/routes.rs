@@ -1164,6 +1164,8 @@ component Pane
     };
     let named = "navigationScroll=\"list\"";
     let accepted = [
+        r#"scroll id=(e.url == "/" ? "body" : "list") flex=1 min-height=0"#,
+        r#"scroll id=(e.url == "/" ? "body" : e.url) flex=1 min-height=0"#,
         "scroll id=\"list\" flex=1 min-height=0\n            text \"row\"",
         "column id=\"list\" flex=1 min-height=0 overflow-y=\"auto\"",
         // CSS: a visible y beside a scrolling x computes to auto.
@@ -1184,11 +1186,17 @@ component Pane
     compile("navigationScroll=e.url", "column").unwrap();
     compile("navigationScroll=\"\"", "column").unwrap();
     // No element carries the id.
-    let error = compile(named, "scroll id=\"lst\" flex=1 min-height=0").unwrap_err();
-    assert_eq!(error.id, "lower-route-scroll", "{error}");
-    assert!(error.message.contains("names no element"), "{error}");
+    for body in [
+        r#"scroll id="lst" flex=1 min-height=0"#,
+        r#"scroll id=(e.url == "/" ? "left" : "right") flex=1 min-height=0"#,
+    ] {
+        let error = compile(named, body).unwrap_err();
+        assert_eq!(error.id, "lower-route-scroll", "{error}");
+        assert!(error.message.contains("names no element"), "{error}");
+    }
     // The element that does never scrolls on y.
     for body in [
+        r#"column id=(e.url == "/" ? "list" : "other")"#,
         "column id=\"list\" flex=1",
         "column id=\"list\" flex=1 overflow-y=\"hidden\" overflow-x=\"auto\"",
         "column id=\"list\" overflow=\"hidden\"",

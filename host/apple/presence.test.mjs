@@ -81,7 +81,7 @@ test('named Mac widget profiles resolve before unrelated candidates, installed o
   for (const external of [false, true]) {
     const installed = [profile('OTHERTEAM0'), profile('OTHERTEAM0', `${owner.id}.widgets`), extension, ...(external ? [] : [named])];
     const profiles = { installed, named, udid: 'THIS-MAC' };
-    const signed = macSigning(owner, bake(''), { current: null, namedWidgetProfile: named,
+    const signed = macSigning(owner, bake(''), { current: null, namedWidgetProfile: named, identities: () => [],
       find: (a, required, options) => macProfile(a, required, { installed, named: null, udid: 'THIS-MAC', ...options }),
       widgetProfiles: options => macWidgetProfiles({ ...options, ...profiles }),
       identityFor: p => `identity of ${p.team}`, teamOf: () => 'CHOSENTEAM',
@@ -143,8 +143,8 @@ test('Developer ID profile ambiguity names its own identity selector', () => {
 test('Mac extension refusals name the ad hoc escape and the distribution identity', () => {
   for (const manifest of [{ widgets: [{ families: ['systemSmall'] }] }, { share_target: {} }]) {
     const owner = { id: app.id, manifest };
-    expect(() => macSigning(owner, bake(''), { current: null, find: none })).toThrow(/EXACT_IDENTITY=-.*without.*extension/);
-    expect(() => macSigning(owner, bake(''), { current: null, distribution: true, find: none })).toThrow(/EXACT_DEVELOPER_ID/);
+    expect(() => macSigning(owner, bake(''), { current: null, find: none, identities: () => [], namedWidgetProfile: null })).toThrow(/EXACT_IDENTITY=-.*without.*extension/);
+    expect(() => macSigning(owner, bake(''), { current: null, distribution: true, find: none, identities: () => [], namedWidgetProfile: null })).toThrow(/EXACT_DEVELOPER_ID/);
   }
   const owner = { id: app.id, manifest: { widgets: [{ families: ['systemSmall'] }] } };
   expect(() => macWidgetSigning(owner, null)).toThrow(/EXACT_IDENTITY=-.*without.*extension/);
@@ -222,6 +222,15 @@ test('a Mac HTTPS auth callback selects a profile and signs its webcredentials d
   for (const callback of ['app.test:/return', 'http://127.0.0.1/return', 'https://auth.example/.exact/auth/callback']) {
     expect(macProfileNeeds({ reach: { auth: { callbacks: [callback], associatedDomains: [] } } })).toEqual([]);
   }
+});
+
+// The app's host.web.authCallback is the web popup's return: a Mac build that signed it as a native HTTPS callback
+// asked for a profile it does not need, and a release without one was refused.
+test("a Mac build asks no profile for the app's configured web callback", () => {
+  const owner = { id: app.id, manifest: { app: { origin: 'https://app.example' }, host: { web: { authCallback: '/oauth/callback' } } } };
+  const needs = (callback) => macProfileNeeds({ reach: { auth: { callbacks: [callback], associatedDomains: [] } } }, owner);
+  expect(needs('https://app.example/oauth/callback')).toEqual([]);
+  expect(needs('https://app.example/native/return').map((n) => n.lines)).toEqual(['auth.callback https://app.example/native/return']);
 });
 
 test('one profile signs every need: the rows, the keychain group and the domains, each as its build signs it', () => {
@@ -468,6 +477,18 @@ test('the iCloud key-value store signs the application identifier as its value, 
   const chosen = mac([KEY_VALUE_STORE], 'iCloud');
   expect(macProfile(store, [KEY_VALUE_STORE], { installed: [chosen], named: null, udid: 'THIS-MAC', team: null })).toBe(chosen);
   expect(macProfileEntitlements(store, chosen, macProfileNeeds(compat), compat)[KEY_VALUE_STORE]).toBe('PREFIX0000.com.example.notes');
+});
+
+test('Health background delivery: a phone build takes only a profile that allows it beside HealthKit (expo/exact#5190)', async () => {
+  const { profile: iosProfile } = await import('./devices.mjs');
+  const health = 'com.apple.developer.healthkit', required = [health, `${health}.background-delivery`], steps = { id: 'com.example.steps' };
+  const ios = (entitlements, name, appId = `PREFIX0000.${steps.id}`) => ({ name, team: 'TEAMID0000', prefix: 'PREFIX0000', appId, path: `/p/${name}`, platforms: ['iOS'],
+    devices: ['PHONE'], dev: true, method: 'development', expires: new Date(Date.now() + 864e7), entitlements: ['application-identifier', ...entitlements], keychain: [], groups: [] });
+  const wildcard = ios([], 'wildcard', 'PREFIX0000.*'), healthOnly = ios([health], 'Health'), both = ios(required, 'Health and delivery');
+  const select = installed => iosProfile('PHONE', steps.id, required, { installed, named: null, team: null });
+  expect(() => select([wildcard, healthOnly]))
+    .toThrow(/^grant-device-profile: com\.apple\.developer\.healthkit, com\.apple\.developer\.healthkit\.background-delivery are needed by this app's grants/);
+  expect(select([wildcard, healthOnly, both])).toBe(both);
 });
 
 test('Sensitive Content Analysis signs its array on iOS and under a Mac profile, and a Mac release without one is refused (expo/exact#708)', async () => {

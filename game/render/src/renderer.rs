@@ -1,5 +1,7 @@
 pub(crate) mod culling;
 mod draw;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod hook_perf_tests;
 mod local;
 mod passes;
 pub(crate) use passes::Bound;

@@ -294,9 +294,9 @@ impl<D: DataSource> Presenter<D> {
 
     fn after_field_input(&mut self, id: ViewId) -> Option<String> {
         let outer = self.filtering_field;
-        if (self.host.kernel().node(id))
-            .is_some_and(|n| exact_kernel::control::is_text_input_type(n.props))
-        {
+        if (self.host.kernel().node(id)).is_some_and(|n| {
+            n.node_type == NodeType::TextInput && exact_kernel::control::is_text_input_type(n.props)
+        }) {
             self.filtering_field = Some(id);
         }
         let error = self.after_commit();
@@ -338,11 +338,9 @@ impl<D: DataSource> Presenter<D> {
 
     fn has_selection_api(&self, id: ViewId) -> bool {
         self.host.kernel().node(id).is_some_and(|node| {
-            node.props.str(PropId::SemanticTag) == Some("textarea")
-                || matches!(
-                    node.props.str(PropId::Type).unwrap_or("text"),
-                    "text" | "search" | "url" | "tel" | "password"
-                )
+            node.node_type == NodeType::TextInput
+                && (node.props.str(PropId::SemanticTag) == Some("textarea")
+                    || exact_kernel::control::has_text_selection_api(node.props))
         })
     }
 
@@ -732,7 +730,6 @@ impl<D: DataSource> Presenter<D> {
         let result = (|| {
             let id = self.text_field(name)?;
             let node = self.host.kernel().node(id).ok_or("no live field")?;
-            let textarea = node.props.str(PropId::SemanticTag) == Some("textarea");
             if node.props.str(PropId::Markup) == Some("markdown") {
                 return Err("this host edits Markdown as plain source");
             }
@@ -792,13 +789,7 @@ impl<D: DataSource> Presenter<D> {
                 _ => return Err("invalid selectionMode"),
             };
             let next = String::from_utf16_lossy(&[&value[..start], &units, &value[end..]].concat());
-            let next = field_value(node.props, &next);
-            let next = if !textarea && node.props.str(PropId::Type) == Some("url") {
-                next.trim_matches([' ', '\t', '\n', '\r', '\u{c}'])
-                    .to_owned()
-            } else {
-                next.into_owned()
-            };
+            let next = field_value(node.props, &next).into_owned();
             let selection = FieldSelection::clamped(
                 f64::from(a),
                 f64::from(b),
@@ -817,7 +808,8 @@ impl<D: DataSource> Presenter<D> {
         };
         let bound = self.bound_text(id);
         self.mark_field(id, &next, selection, true);
-        self.host.values.watch(id, Some(bound.clone()));
+        self.ime_commanded(id, &next, selection);
+        self.host.watch_value(id);
         self.chosen.insert(id, (next.clone(), bound.clone()));
         self.sync_field_drafts();
         if self
@@ -886,7 +878,8 @@ impl<D: DataSource> Presenter<D> {
     /// `selectText(id)`: focused, as `focus()` does, and its whole text
     /// selected, as `select()` does — which the next key replaces.
     pub(crate) fn select_text(&mut self, args: &[exact_plan::Value]) {
-        let Some(id) = self.focus_command(args) else {
+        // Only the id: `focus`'s second argument, `preventScroll`, is not `selectText`'s.
+        let Some(id) = self.focus_command(&args[..args.len().min(1)]) else {
             return;
         };
         if self
@@ -926,13 +919,34 @@ impl<D: DataSource> Presenter<D> {
         }
     }
 
+    /// Whether `id` takes edits: neither disabled nor read-only.
+    pub(super) fn field_editable(&self, id: ViewId) -> bool {
+        (self.host.kernel().node(id)).is_some_and(|n| {
+            n.props.bool(PropId::Editable) != Some(false)
+                && n.props.bool(PropId::Disabled) != Some(true)
+        })
+    }
+
     /// The field's `beforeinput` for `edit`: whether the edit goes ahead
-    /// (not prevented, and the field still there with the value it had).
+    /// (not prevented, and the field still there, editable, with the value
+    /// it had).
     pub(super) fn before_input(
         &mut self,
         id: ViewId,
         edit: &InputDetails,
         now: f64,
+    ) -> Result<bool, String> {
+        self.before_input_serviced(id, edit, now, true)
+    }
+
+    /// [`Self::before_input`]; `service` false leaves its handler's commit
+    /// to the caller, as `move_focus_serviced`'s are.
+    pub(super) fn before_input_serviced(
+        &mut self,
+        id: ViewId,
+        edit: &InputDetails,
+        now: f64,
+        service: bool,
     ) -> Result<bool, String> {
         if !self
             .host
@@ -946,15 +960,15 @@ impl<D: DataSource> Presenter<D> {
         let selection = self.reported_selection(id, &value, self.field_selection(id));
         let event = Event::BeforeInput(value.clone(), selection, edit.clone());
         let from = self.commands.len();
-        if let Some(e) = self
-            .host
-            .dispatch_at(id, event, now)
-            .or(self.after_commit())
-        {
+        let mut error = self.host.dispatch_at(id, event, now);
+        if service {
+            error = error.or(self.after_commit());
+        }
+        if let Some(e) = error {
             return Err(e);
         }
         Ok(!((self.prevented_since(from) && edit.cancelable)
-            || self.host.kernel().node(id).is_none()
+            || !self.field_editable(id)
             || self.field_text(id) != value))
     }
 
@@ -963,7 +977,6 @@ impl<D: DataSource> Presenter<D> {
     /// which carries the selection. The watch is the bound value from before
     /// the dispatch, so a write during the edit replaces the typed text and
     /// one that writes nothing leaves it (LLP 1069.001 D4).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_field_edit(
         &mut self,
         id: ViewId,
@@ -972,6 +985,22 @@ impl<D: DataSource> Presenter<D> {
         bound: String,
         now_ms: f64,
         edit: InputDetails,
+    ) -> Option<String> {
+        self.apply_field_edit_serviced(id, next, after, bound, now_ms, edit, true)
+    }
+
+    /// [`Self::apply_field_edit`]; `service` false leaves the `input`
+    /// handler's commit to the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_field_edit_serviced(
+        &mut self,
+        id: ViewId,
+        next: String,
+        after: EditSelection,
+        bound: String,
+        now_ms: f64,
+        edit: InputDetails,
+        service: bool,
     ) -> Option<String> {
         let selection = after;
         let after = match selection {
@@ -994,7 +1023,8 @@ impl<D: DataSource> Presenter<D> {
         self.edited = Some(id);
         self.mark_field(id, &next, after, false);
         self.ime_edited(id, &next);
-        self.host.values.watch(id, Some(bound.clone()));
+        self.hosted_heard(id, &next);
+        self.host.watch_value(id);
         // The input handler sees the edited field. An unchanged binding
         // must not reset its selection while that handler commits.
         self.chosen.insert(id, (next.clone(), bound.clone()));
@@ -1011,7 +1041,10 @@ impl<D: DataSource> Presenter<D> {
         } else {
             None
         };
-        let error = error.or(self.after_field_input(id));
+        let error = match service {
+            true => error.or(self.after_field_input(id)),
+            false => error,
+        };
         self.finish_field_edit(id);
         if matches!(selection, EditSelection::Presenter(_)) {
             // An input handler can replace the binding. The offsets index the value we send.

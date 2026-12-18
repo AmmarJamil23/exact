@@ -105,9 +105,8 @@ impl<D: DataSource> Runner<D> {
                 continue;
             };
             let extension = plan.str(row.extension).to_owned();
-            let props: Json = (node.props.str(PropId::NativeViewProps))
-                .and_then(|p| serde_json::from_str(p).ok())
-                .unwrap_or_default();
+            let binds = plan.str(row.binds);
+            let props = binding_props(binds, || node.props.str(PropId::NativeViewProps));
             let shown = row.displayed && crate::wakelock::displayed(kernel, &self.scrolled, id);
             let mut was = self.extensions.views.seen.remove(&id);
             if was.as_ref().is_some_and(|v| v.tag != tag) {
@@ -129,7 +128,7 @@ impl<D: DataSource> Runner<D> {
                 viewed.bound = std::mem::take(&mut was.bound);
             }
             let first_report = said.len();
-            for prop in plan.str(row.binds).split_whitespace() {
+            for prop in binds.split_whitespace() {
                 if props[prop].is_null() {
                     if viewed.bound.remove(prop).is_none() {
                         continue;
@@ -292,4 +291,23 @@ impl<D: DataSource> Runner<D> {
             handler(body.to_string().into_bytes(), Reply::new(|_| {}));
         }
     }
+}
+
+// This runs every host turn. A map's marker list can be hundreds of kilobytes.
+fn binding_props<'a>(binds: &str, read: impl FnOnce() -> Option<&'a str>) -> Json {
+    if binds.split_whitespace().next().is_none() {
+        return Json::Null;
+    }
+    read()
+        .and_then(|p| serde_json::from_str(p).ok())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_view_without_bindings_never_reads_its_props() {
+    for binds in ["", "  "] {
+        assert!(binding_props(binds, || panic!("read unbound props")).is_null());
+    }
+    let props = binding_props("tint", || Some(r#"{"tint":"blue"}"#));
+    assert_eq!(props["tint"], "blue");
 }

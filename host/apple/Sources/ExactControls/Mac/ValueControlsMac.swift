@@ -54,6 +54,8 @@ extension ControlHost {
            let copy = cell.copy() as? NSPopUpButtonCell {
             let probe = NSPopUpButton(frame: .zero, pullsDown: false)
             probe.cell = copy
+            probe.controlSize = popup.controlSize
+            probe.font = popup.font
             probe.menu = NSMenu()
             probe.addItem(withTitle: popup.titleOfSelectedItem ?? "")
             return CGSize(width: ceil(probe.intrinsicContentSize.width), height: natural.height)

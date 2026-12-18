@@ -1,5 +1,29 @@
-//! Test-owned fonts enter before the first layout and retained worker catalog.
+//! Shared data sources and fonts for presenter tests.
 use super::*;
+use exact_runner::{DataError, Value};
+
+/// Share one presenter and runner instantiation across numeric list fixtures.
+pub(crate) enum Rows {
+    Fixed(u32),
+    /// Page by (first, count), or use this count without a page request.
+    Paged(u32),
+}
+
+impl DataSource for Rows {
+    fn query(&mut self, _: &str, args: &[Value]) -> Result<Value, DataError> {
+        let (first, count) = match (self, args) {
+            (Self::Paged(_), [Value::Number(first), Value::Number(count)]) => {
+                (*first, *count as u32)
+            }
+            (Self::Fixed(n) | Self::Paged(n), _) => (0., *n),
+        };
+        Ok(Value::list(
+            (0..count)
+                .map(|i| Value::Number(first + f64::from(i)))
+                .collect(),
+        ))
+    }
+}
 
 impl<D: DataSource> Presenter<D> {
     pub(crate) fn boot_with_fixture_fonts(

@@ -254,29 +254,37 @@ impl Table {
 
     fn match_pattern_index(&self, url: &str) -> Option<(usize, Params)> {
         let path = url.split('?').next().unwrap_or(url);
-        let parts = segments(path);
-        if path == "/" || !path.ends_with('/') {
-            for (i, route) in self.routes.iter().enumerate().filter(|(_, r)| !r.notfound) {
-                let pattern = canonical(&route.pattern);
-                let pattern = segments(&pattern);
-                if pattern.len() != parts.len() {
-                    continue;
-                }
+        if path != "/" && path.ends_with('/') {
+            return None;
+        }
+        for (i, route) in self.routes.iter().enumerate().filter(|(_, r)| !r.notfound) {
+            // Ordinary absolute patterns need neither escaping nor dot resolution.
+            let raw = route.pattern.as_str();
+            let encoded;
+            let pattern = if raw.starts_with('/')
+                && raw
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/:_-$".contains(&b))
+            {
+                raw
+            } else {
+                encoded = canonical(raw);
+                &encoded
+            };
+            let mut parts = path.split('/');
+            let matched = pattern.split('/').all(|segment| match parts.next() {
+                Some(value) if segment.starts_with(':') => !value.is_empty(),
+                Some(value) => segment == value,
+                None => false,
+            });
+            if matched && parts.next().is_none() {
                 let mut params = self.empty_params();
-                let matched = pattern.iter().zip(&parts).all(|(segment, value)| {
+                for (segment, value) in pattern.split('/').zip(path.split('/')) {
                     if let Some(name) = segment.strip_prefix(':') {
-                        if value.is_empty() {
-                            return false;
-                        }
                         params.insert(name.to_owned(), decode(value, false));
-                        true
-                    } else {
-                        segment == value
                     }
-                });
-                if matched {
-                    return Some((i, params));
                 }
+                return Some((i, params));
             }
         }
         None

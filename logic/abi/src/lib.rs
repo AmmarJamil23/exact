@@ -13,12 +13,16 @@ use exact_runner::{
 };
 
 pub mod draw;
+mod export;
+mod forgotten;
 #[cfg(all(target_arch = "wasm32", getrandom_backend = "custom"))]
 mod random;
 pub mod sources;
 
+pub use forgotten::forgotten_request;
+
 /// Seam version, independent of the plan format version.
-pub const ABI: u32 = 16;
+pub const ABI: u32 = 20;
 /// Maximum request or response bytes, enforced on both sides.
 pub const MAX_MESSAGE: usize = exact_runner::MAX_HOST_WORK_BYTES;
 
@@ -145,6 +149,10 @@ pub fn call_request(
     w.u8(u8::from(store.call().is_some()));
     if let Some(id) = store.call() {
         w.u64(id);
+    }
+    w.u8(u8::from(store.web_callback().is_some()));
+    if let Some(page) = store.web_callback() {
+        w.string(page);
     }
     w.u32(store.granted().len() as u32);
     for name in store.granted() {
@@ -1049,6 +1057,7 @@ fn read_http(r: &mut Reader<'_>, tag: u8) -> Result<Request, String> {
             HttpScheduling::Ordered
         },
         continuation: None,
+        source_turn: false,
         independent_continuation: None,
         fetch_body_pull: None,
         local: false,
@@ -1131,6 +1140,7 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
             .map(|_| r.string().map_err(error))
             .collect::<Result<Vec<_>, _>>()?;
         let entropy = r.u32().map_err(error)?;
+        let facts = r.u32().map_err(error)?;
         let count = r.count().map_err(error)?;
         let mut writes = Vec::new();
         for _ in 0..count {
@@ -1150,15 +1160,74 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
             };
             writes.push((name, value, tag & 2 != 0));
         }
+        let unkeyed_read = match r.u8().map_err(error)? {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid read-keys flag".into()),
+        };
+        let read_key_count = r.count().map_err(error)?;
+        if read_key_count > Store::MAX_OBSERVED_KEYS {
+            return Err(format!(
+                "read-keys count {read_key_count} exceeds {}",
+                Store::MAX_OBSERVED_KEYS
+            ));
+        }
+        let read_keys = (0..read_key_count)
+            .map(|_| r.string().map_err(error))
+            .collect::<Result<Vec<_>, _>>()?;
+        let unkeyed_write = match r.u8().map_err(error)? {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid written-keys flag".into()),
+        };
+        let written_key_count = r.count().map_err(error)?;
+        if written_key_count > Store::MAX_OBSERVED_KEYS {
+            return Err(format!(
+                "written-keys count {written_key_count} exceeds {}",
+                Store::MAX_OBSERVED_KEYS
+            ));
+        }
+        let written_keys = (0..written_key_count)
+            .map(|_| {
+                let name = r.string().map_err(error)?;
+                if name.starts_with(Store::KEPT) || !store.granted().contains(&name) {
+                    return Err(format!("module wrote ungranted secret {name}"));
+                }
+                Ok(name)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let sockets = read_socket_ops(&mut r)?;
         let result = read_result(&mut r)?;
         end(&r)?;
-        Ok((observed, topics, entropy, writes, sockets, result))
+        Ok((
+            observed,
+            topics,
+            entropy,
+            facts,
+            writes,
+            (read_keys, unkeyed_read),
+            (written_keys, unkeyed_write),
+            sockets,
+            result,
+        ))
     };
-    let (observed, topics, entropy, writes, (ops, overload), result) =
-        decode().map_err(DataError::Unavailable)?;
+    let (
+        observed,
+        topics,
+        entropy,
+        facts,
+        writes,
+        (read_keys, unkeyed_read),
+        (written_keys, unkeyed_write),
+        (ops, overload),
+        result,
+    ) = decode().map_err(DataError::Unavailable)?;
     if observed {
         store.observe_any_secret_read();
+    }
+    store.observe_read_keys(&read_keys);
+    if unkeyed_read {
+        store.observe_unkeyed_secret_read();
     }
     // What the answer watched and drew, as an embedded source's store
     // records it: the runner takes them after the reply (LLP 1016.002, LLP
@@ -1166,9 +1235,8 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
     for topic in &topics {
         store.observe_topic(topic);
     }
-    for _ in 0..entropy {
-        store.observe_entropy();
-    }
+    store.observe_entropy_draws(entropy as usize);
+    store.observe_fact_reads(facts as usize);
     for (name, value, durable) in writes {
         match (value, durable) {
             (Some(value), false) => store.set(&name, &value)?,
@@ -1176,6 +1244,10 @@ pub fn call_reply(data: &[u8], store: &mut Store) -> Result<Answer, DataError> {
             (None, false) => store.forget(&name)?,
             (None, true) => store.forget_durable(&name)?,
         };
+    }
+    store.observe_written_keys(&written_keys);
+    if unkeyed_write {
+        store.observe_unkeyed_secret_write();
     }
     // What the module staged, through the same checks on the turn the
     // runner set (LLP 1016.003 D5); a socket it named is open here too.
@@ -1215,7 +1287,7 @@ impl<D: DataSource> Session<D> {
         let op = r.u8().map_err(error)?;
         let mut w = header(match op {
             0 => 0,
-            1 | 2 => 1,
+            1 | 2 | 6 => 1,
             3 | 4 => 2,
             5 => 3,
             _ => return Err("unknown logic operation".into()),
@@ -1259,6 +1331,11 @@ impl<D: DataSource> Session<D> {
                     1 => Some(r.u64().map_err(error)?),
                     _ => return Err("invalid call id tag".into()),
                 };
+                let web_callback = match r.u8().map_err(error)? {
+                    0 => None,
+                    1 => Some(r.string().map_err(error)?),
+                    _ => return Err("invalid web callback tag".into()),
+                };
                 let count = r.count().map_err(error)?;
                 let scope = (0..count)
                     .map(|_| {
@@ -1270,6 +1347,7 @@ impl<D: DataSource> Session<D> {
                     .join("\n");
                 let mut store = Store::module_mirror(self.data.grants(), read_store_pairs(&mut r)?);
                 store.set_call(call);
+                store.set_web_callback(web_callback);
                 let outcome = if op == 4 {
                     Some(read_outcome(&mut r)?)
                 } else {
@@ -1291,15 +1369,20 @@ impl<D: DataSource> Session<D> {
                     Some(name) => Err(exact_runner::StoreError::Locked(name).into()),
                     None => result,
                 };
-                // A read beyond its draws: each draw counts a read, and the
-                // draws cross apart below (LLP 1069.005 D2)
-                w.u8(u8::from(store.reads() > store.entropy_draws()));
+                // Facts and draws cross separately from the nameless read flag.
+                let (draws, facts) = (store.entropy_draws(), store.fact_reads());
+                w.u8(u8::from(store.reads() > draws.saturating_add(facts)));
+                let (read_keys, unkeyed_read) = store.take_read_keys();
+                let (written_keys, unkeyed_write) = store.take_written_keys();
+                debug_assert!(read_keys.len() <= Store::MAX_OBSERVED_KEYS);
+                debug_assert!(written_keys.len() <= Store::MAX_OBSERVED_KEYS);
                 let topics = store.take_topics();
                 w.u32(topics.len() as u32);
                 for topic in &topics {
                     w.string(topic);
                 }
-                w.u32(store.entropy_draws() as u32);
+                w.u32(u32::try_from(draws).map_err(error)?);
+                w.u32(u32::try_from(facts).map_err(error)?);
                 let writes = store.take_writes();
                 w.u32(writes.len() as u32);
                 for write in writes {
@@ -1308,6 +1391,16 @@ impl<D: DataSource> Session<D> {
                     if let Some(value) = write.value {
                         store_value(&mut w, &value);
                     }
+                }
+                w.u8(u8::from(unkeyed_read));
+                w.u32(read_keys.len() as u32);
+                for key in &read_keys {
+                    w.string(key);
+                }
+                w.u8(u8::from(unkeyed_write));
+                w.u32(written_keys.len() as u32);
+                for key in &written_keys {
+                    w.string(key);
                 }
                 encode_socket_ops(&mut w, &mut store);
                 encode_result(&mut w, result);
@@ -1369,6 +1462,10 @@ impl<D: DataSource> Session<D> {
                     }
                 }
             }
+            6 => {
+                forgotten::dispatch(&mut self.data, &mut r)?;
+                encode_result(&mut w, Ok(Answer::Now(Value::Unit)));
+            }
             _ => unreachable!(),
         }
         self.output = finish(w)?;
@@ -1376,88 +1473,10 @@ impl<D: DataSource> Session<D> {
     }
 }
 
-/// Export this app's data-only module as a native cdylib or standalone wasm.
-/// `$new` constructs fresh state per session. Call only on the session's thread.
-/// Input allocations must be freed by this module's deallocator, output is borrowed.
-#[macro_export]
-macro_rules! export {
-    ($data:ty, $new:expr) => {
-        $crate::export!(@exports $data, $new, false);
-    };
-    // Declares that all observable state lives in host inputs/Store/requests.
-    // Construction, binding, activation and destruction must be effect-free;
-    // parse must depend only on its explicit arguments/outcome. Derived caches
-    // may be rebuilt. This is an author contract, not a proof by the runtime.
-    ($data:ty, $new:expr, stateless) => {
-        $crate::export!(@exports $data, $new, true);
-    };
-    (@exports $data:ty, $new:expr, $stateless:expr) => {
-        #[no_mangle]
-        pub extern "C" fn exact_logic_stateless() -> u32 {
-            u32::from($stateless)
-        }
-        #[no_mangle]
-        pub extern "C" fn exact_logic_abi() -> u32 {
-            $crate::ABI
-        }
-        #[no_mangle]
-        pub extern "C" fn exact_logic_create() -> usize {
-            Box::into_raw(Box::new($crate::Session::<$data>::new($new))) as usize
-        }
-        #[no_mangle]
-        #[allow(clippy::missing_safety_doc)]
-        pub unsafe extern "C" fn exact_logic_destroy(session: usize) {
-            if session != 0 {
-                drop(Box::from_raw(session as *mut $crate::Session<$data>));
-            }
-        }
-        #[no_mangle]
-        pub extern "C" fn exact_logic_alloc(len: u32) -> usize {
-            if len as usize > $crate::MAX_MESSAGE {
-                return 0;
-            }
-            Box::into_raw(vec![0u8; len as usize].into_boxed_slice()) as *mut u8 as usize
-        }
-        #[no_mangle]
-        #[allow(clippy::missing_safety_doc)]
-        pub unsafe extern "C" fn exact_logic_dealloc(ptr: usize, len: u32) {
-            if ptr != 0 {
-                drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
-                    ptr as *mut u8,
-                    len as usize,
-                )));
-            }
-        }
-        #[no_mangle]
-        #[allow(clippy::missing_safety_doc)]
-        pub unsafe extern "C" fn exact_logic_call(session: usize, ptr: usize, len: u32) -> u32 {
-            if session == 0 || ptr == 0 || len as usize > $crate::MAX_MESSAGE {
-                return 1;
-            }
-            let input = std::slice::from_raw_parts(ptr as *const u8, len as usize);
-            u32::from(
-                (&mut *(session as *mut $crate::Session<$data>))
-                    .dispatch(input)
-                    .is_err(),
-            )
-        }
-        #[no_mangle]
-        #[allow(clippy::missing_safety_doc)]
-        pub unsafe extern "C" fn exact_logic_output(session: usize) -> usize {
-            (&*(session as *const $crate::Session<$data>))
-                .output()
-                .as_ptr() as usize
-        }
-        #[no_mangle]
-        #[allow(clippy::missing_safety_doc)]
-        pub unsafe extern "C" fn exact_logic_output_len(session: usize) -> u32 {
-            (&*(session as *const $crate::Session<$data>))
-                .output()
-                .len() as u32
-        }
-    };
-}
-
+#[cfg(test)]
+mod forgotten_tests;
+#[cfg(test)]
+mod observation_tests;
 #[cfg(test)]
 mod socket_tests;
 #[cfg(test)]

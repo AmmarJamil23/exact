@@ -12,10 +12,12 @@ import { request } from './http-body.js';
 import { fetchWith } from '../web-js/admission.js';
 import { rt } from '../web-js/rt-link.js';
 import { runtimeSource, stageHostHelpers, stageRuntime } from './tests/stand-ins.mjs';
+import { compilerCargo } from '../../scripts/tools.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const target = resolve(process.env.CARGO_TARGET_DIR || resolve(ROOT, 'target'), `debug/exact-web-js${process.platform === 'win32' ? '.exe' : ''}`);
-const built = spawnSync('cargo', ['build', '-q', '-p', 'exact-web-js'], { cwd: ROOT, encoding: 'utf8' });
+const target = resolve(ROOT, process.env.CARGO_TARGET_DIR || 'target', `debug/exact-web-js${process.platform === 'win32' ? '.exe' : ''}`);
+const cargo = compilerCargo('build', process.env, process.env.CARGO_TARGET_DIR, { pkg: 'exact-web-js' });
+const built = spawnSync(cargo.cmd, cargo.pre, { cwd: ROOT, env: cargo.env, encoding: 'utf8' });
 if (built.status !== 0) throw new Error(built.stderr || 'grant normalizer build failed');
 function normalized(spec) {
   const scratch = mkdtempSync(resolve(tmpdir(), 'exact-grants-'));
@@ -1176,6 +1178,93 @@ test('answer fetch records issue order, headers, no-cors, ceiling refusals, and 
   }
 });
 
+test('a driven checkpoint revalidates URL fixtures beside a carried source rule, and refuses other carried rules', () => {
+  // The render carried `feed`'s rule (here disarmed, `pass source`) and settled its rows; an `answer fetch` matching
+  // the answer's URL still names it.
+  expect(faultOp({ failSource: 'feed', times: 1 }).error).toBeUndefined();
+  expect(faultOp({ passSource: 'feed' }).error).toBeUndefined();
+  expect(faultOp({ answer: 'https://api.test/feed', response: { status: 200, headers: {}, body: '"MOCK"' } }).error).toBeUndefined();
+  const withUrl = {
+    location: '/', time: 0, logic: null,
+    answers: [['r', 'feed', [], 'SERVER']],
+    urls: [['https://api.test/feed']],
+    pending: [],
+    faults: 'feed\t1\t1\t0\t0\t{"source":true}\t0\n',
+  };
+  const nonSource = faultsJson().filter(f => f.family !== 'source');
+  const other = new TextEncoder().encode(faultSpecOf(nonSource)).length + 1
+    + nonSource.reduce((n, f) => n + 20 - String(f.hits).length - String(f.failureHits ?? 0).length, 0);
+  expect(checkpointFaults(withUrl)).toEqual([0]);
+  expect(drivenCheckpoint(`digest\n${JSON.stringify(withUrl)}`)).toBe(`digest driven:0;${other}\n${JSON.stringify(withUrl)}`);
+  const withoutUrl = { ...withUrl, urls: [[]] };
+  expect(checkpointFaults(withoutUrl)).toEqual([]);
+  expect(drivenCheckpoint(`digest\n${JSON.stringify(withoutUrl)}`)).toBe(`digest driven:;${other}\n${JSON.stringify(withoutUrl)}`);
+  for (const faults of ['', 'https://api.test/feed\t1\t1\t0\t1\t\t0', 'feed\t-\t-\t0\t1\t{"holdSource":true}\t0', ['feed\t1\t0\t1\t1\t{"source":true}\t1']]) {
+    expect(() => checkpointFaults({ answers: [], urls: [], faults })).toThrow();
+    const raw = `digest\n${JSON.stringify({ answers: [], urls: [], faults })}`;
+    // Wasm hands unreadable checkpoints to `read_checkpoint`, which logs and boots fresh.
+    expect(drivenCheckpoint(raw)).toBe(`digest driven:\n${raw.slice(7)}`);
+  }
+  expect(drivenCheckpoint('digest\n{broken')).toBe('digest driven:\n{broken');
+  expect(drivenCheckpoint('digest\nnull')).toBe('digest driven:\nnull');
+});
+
+test('a carried source rule that would take the table past its bound is refused, leaving the table', () => {
+  const big = 'x'.repeat(35000);
+  expect(faultOp({ answer: 'https://api.test/a', response: { status: 200, headers: {}, body: big } }).error).toBeUndefined();
+  const before = JSON.stringify(faultsJson());
+  const faults = `two\t-\t-\t0\t1\t${JSON.stringify({ source: true, message: big })}\t0`;
+  expect(() => checkpointFaults({ answers: [], urls: [], faults }, true)).toThrow('64 KiB');
+  expect(JSON.stringify(faultsJson())).toBe(before);
+  // The wasm target's runner checks the combined size only if the checkpoint is its logic's and location's,
+  // using the page's non-source fault byte budget carried beside `driven:`.
+  const wire = drivenCheckpoint(`digest\n${JSON.stringify({ answers: [], urls: [], faults })}`);
+  expect(wire).toMatch(/^digest driven:;35\d{3}\n/);
+  // Launch table errors are never swallowed by `drivenCheckpoint`.
+  const prevLoc = globalThis.location, prevFaults = globalThis.__exactFaults;
+  const url = new URL('http://localhost/?agent=1&failFetch=1');
+  globalThis.location = url;
+  globalThis.__exactFaults = undefined;
+  globalThis.__exactLaunchFaults = 'https://api.test/\t-\t-\t0\t1\t{broken';
+  try {
+    expect(() => drivenCheckpoint('digest\n{"location":"/","answers":[]}')).toThrow();
+  } finally {
+    delete globalThis.__exactLaunchFaults;
+    globalThis.__exactFaults = prevFaults;
+    if (prevLoc === undefined) delete globalThis.location; else globalThis.location = prevLoc;
+  }
+});
+
+test('a fail source rule\'s message counts toward the table\'s 64 KiB bound, with room for its hit counts', () => {
+  const prevFaults = globalThis.__exactFaults;
+  const msg = 'x'.repeat(35000);
+  const launch = `a\t1\t1\t0\t1\t${JSON.stringify({ source: true, message: msg })}\t0`;
+  const carried = `b\t1\t1\t0\t1\t${JSON.stringify({ source: true, message: msg })}\t0`;
+  try {
+    expect(parseFaults(launch)).toHaveLength(1);
+    expect(parseFaults(carried)).toHaveLength(1);
+    globalThis.__exactFaults = { entries: parseFaults(launch), log: null, pending: [], parked: [], fetches: [] };
+    const before = faultsJson();
+    expect(() => checkpointFaults({ faults: carried, answers: [], urls: [] }, true))
+      .toThrow('answer fetch: launch fixtures exceed 64 KiB');
+    expect(faultsJson()).toEqual(before);
+
+    // Arming the second rule is refused too, leaving the table.
+    expect(faultOp({ failSource: 'b', message: msg, times: 1 }))
+      .toEqual({ malformed: true, error: 'answer fetch: launch fixtures exceed 64 KiB' });
+    expect(faultsJson()).toEqual(before);
+
+    // One rule whose line fills the bound exactly leaves no room for its counts to grow.
+    const emptySpec = faultSpecOf([{ family: 'source', prefix: 'a', message: '', times: null, left: null, hits: 0, failureHits: 0, armed: true }]);
+    const full = 'y'.repeat(65536 - (emptySpec.length + 1));
+    const fullSpec = `a\t-\t-\t0\t1\t${JSON.stringify({ source: true, message: full })}\t0`;
+    expect(fullSpec.length + 1).toBe(65536);
+    expect(() => parseFaults(fullSpec)).toThrow('answer fetch: launch fixtures exceed 64 KiB');
+  } finally {
+    globalThis.__exactFaults = prevFaults;
+  }
+});
+
 test('canonical HTTP(S)/WS(S) prefix matching covers mixed case, default ports, and expanded IPv6 across web faults, holds, streams, and checkpoints', async () => {
   const prevClock = rt.clock, prevLetGo = rt.LetGo, prevDrive = rt.drive;
   const clock = { now: 0, agent: true, timers: [] };
@@ -1239,8 +1328,16 @@ test('canonical HTTP(S)/WS(S) prefix matching covers mixed case, default ports, 
     expect(prefixMatchLen('http://[0:0:0:0:0:0:0:1]:9/stream', 'http://[::1]:9/stream')).toBe('http://[::1]:9/stream'.length);
     expect(prefixMatchLen('http://[::1]:9/Stream', 'http://[0:0:0:0:0:0:0:1]:9/stream')).toBe(-1);
 
-    // 5. Checkpoint URLs match canonical prefixes, trailing colon stays raw, and partial mixed-case origins do not match.
-    expect(checkpointFaults({ urls: [['https://api.example.com/api/items'], ['https://api.example.com/other']] })).toEqual([0]);
+    // 5. Checkpoint URLs match canonical prefixes (including empty path, dot segments, and unencoded path spaces),
+    //    trailing colon stays raw, and partial mixed-case origins do not match.
+    expect(checkpointFaults({ urls: [
+      ['https://api.example.com/api/items'],
+      ['https://api.example.com/other'],
+      ['HTTPS://API.EXAMPLE.COM:443/v1/../api/items'],
+      ['https://API.EXAMPLE.COM/api/hello world'],
+    ] })).toEqual([0, 2, 3]);
+    expect(prefixMatchLen('http://LOCALHOST:8080', 'http://localhost:8080/')).toBe('http://localhost:8080/'.length);
+    expect(prefixMatchLen('http://LOCALHOST:8080/v1/../greeting/hello%20world', 'http://localhost:8080/greeting/hello%20world')).toBe('http://localhost:8080/greeting/hello%20world'.length);
     expect(prefixMatchLen('http://127.0.0.1:8080/api', 'http://127.0.0.1:')).toBe('http://127.0.0.1:'.length);
     expect(prefixMatchLen('http://127.0.0.1/api', 'http://127.0.0.1:')).toBe(-1);
     for (const [url, prefix] of [
@@ -1283,4 +1380,31 @@ test('canonical HTTP(S)/WS(S) prefix matching covers mixed case, default ports, 
     rt.LetGo = prevLetGo;
     rt.drive = prevDrive;
   }
+});
+
+test('fixture and fault journal lines strip URL queries and fragments', async () => {
+  const { countFault, countHoldTimeout, countStreamFault, countStreamFailure, matchFault, matchStreamFault } = await import('./faults.js');
+  delete globalThis.__exactFaults;
+  const lines = [];
+  setFaultLog(line => lines.push(line));
+  const url = 'https://api.test/items?key=secret#access_token=tok';
+  faultOp({ answer: 'https://api.test/items', response: { status: 200, headers: {}, body: '{}' } });
+  const answered = matchFault(url, true);
+  countFault(url, answered, false);
+  countFault(url, answered, true);
+  faultOp({ fail: 'https://api.test/fail' });
+  countFault('https://api.test/fail?token=1#frag', matchFault('https://api.test/fail?token=1#frag', false), false);
+  countHoldTimeout({ prefix: 'https://api.test/hold' }, 'https://api.test/hold?secret=2#f');
+  expect(faultOp({ answerStream: 'https://api.test/events', stream: { status: 200, headers: {}, mode: 'events', steps: [{ kind: 'end', afterMs: 0 }] } }).error).toBeUndefined();
+  const stream = matchStreamFault('https://api.test/events?key=3#s');
+  countStreamFault('https://api.test/events?key=3#s', stream);
+  countStreamFailure(stream, 'https://api.test/events?key=3#s');
+  expect(lines).toEqual([
+    'fetch answered (driver fixture): https://api.test/items',
+    'fetch timed out (driver fixture): https://api.test/items',
+    'fetch failed (driver fault): https://api.test/fail',
+    'fetch timed out while held (driver fault): https://api.test/hold',
+    'stream answered (driver fixture): https://api.test/events',
+    'stream failed (driver fixture): https://api.test/events',
+  ]);
 });

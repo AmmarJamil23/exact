@@ -97,7 +97,7 @@ pub use kernel::{
     HostCover, Kernel, Keyboard, KeyboardFacts, KeyboardPolicy, KeyboardReport, KeyboardTracking,
     NodeRef, Overscan, OwnerChrome, OwnerMargins, OwnerUpdate, PairedSearch, PresentedHeight,
     RegionKind, ReservedRegion, ScrollGeometry, ScrollTerms, SessionUpdate, StickyConstraint,
-    TablePlace, VerticalBarEdge, WindowCorners, WindowMap,
+    TablePlace, TrialState, VerticalBarEdge, WindowCorners, WindowMap,
 };
 pub use layout::{LayoutAnchor, LayoutReceipt};
 pub use motion::{motion_node, MotionSync};
@@ -110,8 +110,9 @@ pub use style::fixed::FixedContainingBlock;
 pub use style::{
     link_segments, uses_env, BoxShadow, Color, ColorValue, Dimension, Edge, Env, EnvRefusal,
     GridFitContent, GridLine, GridPlacement, GridRepeat, GridRepeatCount, GridTrack,
-    GridTrackComponent, GridTrackMax, GridTrackMin, GridTracks, LineHeight, Rect, Region, RowValue,
-    SegmentVar, SizeKeyword, StyleValue, TitleBarVar, Transitions, Vec2, ViewportUnit,
+    GridTrackComponent, GridTrackMax, GridTrackMin, GridTracks, KeyboardInsetVar, LineHeight, Rect,
+    Region, RowValue, SegmentVar, SizeKeyword, StyleValue, TitleBarVar, Transitions, Vec2,
+    ViewportUnit,
 };
 pub use text::case::link as link_text_transform;
 pub use text::case::{
@@ -128,7 +129,7 @@ pub use transform::{
     TransformDragBounds,
 };
 pub use txn::{CommitReceipt, Exit, MAX_DEPTH};
-pub use wire::{look_rows, FrameBuilder, Op, LOOK_FOCUS_VISIBLE, LOOK_HOVER};
+pub use wire::{look_rows, look_rows_for, FrameBuilder, Op, LOOK_FOCUS_VISIBLE, LOOK_HOVER};
 
 pub use region::{
     ContentRegion, RegionArtifact, RegionFrame, RegionInputs, RegionLayoutReceipt,

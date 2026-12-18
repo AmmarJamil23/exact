@@ -16,6 +16,7 @@ export function parseDevLaunchFlags(argv) {
     android: argv.includes('--android'),
     open: argv.includes('--open'),
     sim: value('--sim'),
+    phone: value('--phone'),
     noInteractive: argv.includes('--no-interactive'),
   };
 }
@@ -63,13 +64,13 @@ export function attachLineKeys({ stdin = process.stdin, onReload, onTypescript, 
 
 /** Build command + args to launch a native platform from `dev`.
  * External `exact new` apps route through `<app>/exact.mjs` so `bringPlatform` and `before_build` run. */
-export function platformLaunchCommand(platform, { app, root, url, simUdid = null }) {
+export function platformLaunchCommand(platform, { app, root, url, simUdid = null, phone = null }) {
   const ownExact = app.outside && existsSync(resolve(app.dir, 'exact.mjs'));
   if (platform === 'ios') {
-    const extra = ['--run', '--url', url, ...(simUdid ? ['--sim', simUdid] : [])];
+    const extra = ['--run', '--url', url, ...(phone ? ['--phone', phone] : simUdid ? ['--sim', simUdid] : [])];
     return ownExact
-      ? { command: process.execPath, args: [resolve(app.dir, 'exact.mjs'), 'ios', ...extra], cwd: app.dir }
-      : { command: process.execPath, args: [resolve(root, 'host/apple/build.mjs'), '--ios', app.crate('apple'), ...extra], cwd: root };
+      ? { command: process.execPath, args: [resolve(app.dir, 'exact.mjs'), 'ios', ...(phone ? ['--device'] : []), ...extra], cwd: app.dir }
+      : { command: process.execPath, args: [resolve(root, 'host/apple/build.mjs'), phone ? '--device' : '--ios', app.crate('apple'), ...extra], cwd: root };
   }
   if (platform === 'mac') {
     const extra = ['--run', '--url', url];
@@ -178,8 +179,18 @@ export function attachDevControls({
       return;
     }
     let sim = null;
+    // A named phone takes `i` (`I` still picks a simulator). It cannot reach the loop's loopback URL, so it
+    // opens EXACT_PHONE_URL: an address of this Mac on the phone's network that reaches this loop.
+    const phone = kind === 'ios' && !forcePick ? flags.phone ?? env.EXACT_PHONE ?? null : null;
+    const launchUrl = phone ? env.EXACT_PHONE_URL : url;
     try {
-      if (kind === 'ios') {
+      if (phone) {
+        if (!launchUrl) {
+          log(`ios: ${phone} cannot open ${url}; set EXACT_PHONE_URL to this loop's address on the phone's network`);
+          return;
+        }
+        log(`ios: launching ${app.displayName ?? app.name} on ${phone} (${launchUrl})`);
+      } else if (kind === 'ios') {
         paused = true;
         setRaw(false);
         try {
@@ -193,12 +204,12 @@ export function attachDevControls({
           paused = false;
           if (!closed) setRaw(true);
         }
-        if (!sim) { log('ios: cancelled'); launchGate.release(kind); return; }
+        if (!sim) { log('ios: cancelled'); return; }
         log(`ios: launching ${app.displayName ?? app.name} on ${sim.name} (${url})`);
       } else {
         log(`${kind}: launching ${app.displayName ?? app.name}${kind === 'mac' ? ` (${url})` : ''}`);
       }
-      const spec = platformLaunchCommand(kind, { app, root, url, simUdid: sim?.udid ?? null });
+      const spec = platformLaunchCommand(kind, { app, root, url: launchUrl, simUdid: sim?.udid ?? null, phone });
       // The launch builds as `exact mac --run` would, into the app's usual folders, where
       // the loop's producers read native receipts (dev-watch.mjs readDevBuilds), not into
       // the loop's private web output.

@@ -140,6 +140,9 @@ fn to_lower_case_links_the_case_tables_and_slice_links_nothing() {
     assert_eq!(lower.to_string(), "text_transform");
     let upper = used("component A\n  state s = \"Ab\"\n  view\n    text s.toUpperCase()\n");
     assert_eq!(upper.to_string(), "text_transform");
+    let fold = used("component A\n  state s = \"é\"\n  view\n    text foldAccents(s)\n");
+    assert_eq!(fold.to_string(), "fold_accents");
+    assert!(!cut.has(Capability::FoldAccents));
 }
 
 #[test]
@@ -155,6 +158,11 @@ fn materials_and_backdrop_filter_are_linked_by_use() {
         used("component A\n  view\n    box backdrop-filter=\"blur(4px)\"\n")
             .has(Capability::Backdrop)
     );
+    // @ref LLP 1035.001 D11 — a dialog's `::backdrop` filter, its only one
+    assert!(used(
+        "component A\n  view\n    dialog id=\"d\"\n      ::backdrop\n        backdrop-filter=\"blur(4px)\"\n"
+    )
+    .has(Capability::Backdrop));
 }
 
 #[test]

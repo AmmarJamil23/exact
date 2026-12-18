@@ -1,5 +1,6 @@
 //! Canvas handles use the file's natural pixels for source rectangles and patterns.
 use super::*;
+use RequestStatus::WaitingBudget;
 
 pub(super) struct Read {
     source: Option<Arc<SourceOwner>>,
@@ -107,6 +108,14 @@ impl Images {
     }
 
     pub(crate) fn start_canvas_reads(&mut self) {
+        // A part's bytes, subscription and queue place are a canvas read's
+        // first. A read waiting for bytes asks the same while parts are held
+        // or asked, which then let go, and while a drawn part's bytes return
+        // with the next frame (`RevealState::parts_returning`). One refused
+        // a subscription or a queue place asks again once they let go.
+        let parts = self.has_parts();
+        let returning = self.returning_released_bytes();
+        let (hold, mut refused) = (parts || self.reveal.parts_returning, None);
         self.canvas_reads.retain(|name, read| {
             if let Some((req, _)) = read.request {
                 if let Some(lease) = self.reveal.take_staged(req) {
@@ -118,12 +127,19 @@ impl Images {
             let result = read.poll(
                 &self.backend,
                 &self.assets,
-                self.generation,
-                self.canvas_generation,
+                (self.generation, self.canvas_generation),
                 name,
+                hold,
+                returning,
             );
             match result {
                 Ok(None) => true,
+                Err(e @ (Refusal::SubscriberLimit | Refusal::QueueFull)) if parts => {
+                    // A held part holds a subscription, never a queue place.
+                    let held = e == Refusal::SubscriberLimit;
+                    refused = Some(held || refused == Some(true));
+                    true
+                }
                 Err(e) if passing(e) => true,
                 finished => {
                     if let Some(request) = read.request {
@@ -137,17 +153,33 @@ impl Images {
                 }
             }
         });
+        // Parts let go for a read that waits for bytes; one that begins to
+        // wait after this look asks the same while they remain.
+        let s = &self.backend.session;
+        let waits = |r: &Read| {
+            r.request
+                .is_some_and(|(q, _)| s.status(q) == Some(WaitingBudget))
+        };
+        if parts && self.canvas_reads.values().any(waits) {
+            self.let_go_parts(true);
+        }
+        if refused.is_some_and(|held| self.let_go_parts(held)) {
+            self.start_canvas_reads();
+        }
     }
 }
 
 impl Read {
+    /// `hold`: parts hold bytes a waiting read is first to, or they return
+    /// with the next frame, so it asks the same until then.
     fn poll(
         &mut self,
         backend: &Arc<Backend>,
         assets: &Arc<Assets>,
-        generation: u64,
-        canvas_generation: u64,
+        (generation, canvas_generation): (u64, u64),
         name: &str,
+        hold: bool,
+        returning: u64,
     ) -> Result<Option<RasterLease>, Refusal> {
         self.backend = Arc::downgrade(backend);
         self.canvas_generation = canvas_generation;
@@ -165,9 +197,13 @@ impl Read {
                     rank: 1,
                     ..published
                 };
-                if let Ok(request) = backend.session.request_cached(demand) {
-                    self.request = Some((request, published.cost.peak()?));
-                    return Ok(backend.session.take_ready(request));
+                match backend.session.request_cached(demand) {
+                    Ok(request) => {
+                        self.request = Some((request, published.cost.peak()?));
+                        return Ok(backend.session.take_ready(request));
+                    }
+                    Err(Refusal::SubscriberLimit) => return Err(Refusal::SubscriberLimit),
+                    Err(_) => {}
                 }
             }
         }
@@ -187,7 +223,8 @@ impl Read {
                     self.request = None;
                     return Err(e);
                 }
-                Some(RequestStatus::WaitingBudget) => backend.session.budget(),
+                Some(WaitingBudget) if hold => return Ok(None),
+                Some(WaitingBudget) => backend.session.budget(),
                 Some(_) => return Ok(None),
                 None => {
                     backend.forget(request);
@@ -201,12 +238,10 @@ impl Read {
         if matches!(prepared, Some(Prepared::Queued | Prepared::Reading)) {
             let want = Want {
                 alive: self.alive.clone(),
-                reveal: false,
                 demand: Box::new(move |backend, header| {
                     let budget = backend.session.budget();
                     demand(header, view, source, generation, budget).map(|d| (d, true))
                 }),
-                on_outcome: None,
             };
             if backend.want(self.source.as_ref().unwrap(), want) {
                 return Ok(None);
@@ -226,7 +261,7 @@ impl Read {
         if let Some((_, peak)) = self.request {
             let n = header.metadata.natural;
             let fits = |l| sizing::fit(header, (n.width, n.height), l).is_some();
-            match sizing::parked(&backend.session, peak, fits) {
+            match sizing::parked(&backend.session, returning, peak, fits) {
                 Parked::Hold | Parked::Wait(None) => return Ok(None),
                 Parked::Replace(l) | Parked::Wait(Some(l)) => available = l,
             }

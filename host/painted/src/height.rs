@@ -111,6 +111,11 @@ impl<D: DataSource> Host<D> {
     }
 
     pub(crate) fn set_control_text_scale(&mut self, scale: f32) -> Result<bool, String> {
+        // Under the neutral look controls follow the root font size rather than
+        // Material's fixed control text styles (LLP 1104 D4; LLP 1115.000 D17).
+        if crate::paint::look::neutral() {
+            return Ok(false);
+        }
         let mut styles = crate::paint::control::control_text_styles();
         for font in [&mut styles.field, &mut styles.textarea, &mut styles.button] {
             font.size *= scale;
@@ -122,9 +127,12 @@ impl<D: DataSource> Host<D> {
         &mut self,
         styles: exact_kernel::ControlTextStyles,
     ) -> Result<bool, String> {
+        let field_fonts = (!crate::paint::look::neutral())
+            .then(|| crate::paint::control::control_field_fonts(&styles));
         let kernel = self.runner.kernel_mut();
         let env = exact_kernel::Env {
             control_text_styles: Some(styles),
+            field_fonts,
             ..kernel.env().clone()
         };
         match kernel.set_env(env) {
@@ -155,7 +163,7 @@ impl<D: DataSource> Host<D> {
             if let Some(id) = self.keys.remove(key) {
                 self.presented.remove(&id);
                 self.transformed_presented.remove(&id);
-                self.values.committed(id, |_| false);
+                self.values.replace(id);
             }
         }
         for key in &r.created {
@@ -189,14 +197,7 @@ impl<D: DataSource> Host<D> {
 
     fn layout_rows(&mut self) -> Result<bool, String> {
         let mut changed = self.layout_anchored()?;
-        let env = self.runner.kernel().arena().env();
-        let safe = self
-            .navigation
-            .bars
-            .window_safe
-            .unwrap_or([env.top, env.right, env.bottom, env.left]);
-        // The route's new frame determines how much of a safe-area band reaches it.
-        if changed && safe.iter().any(|&v| v > 0.0) && !self.navigation.bars.stacks.is_empty() {
+        if changed && !self.navigation.bars.stacks.is_empty() {
             // Clearance can change an intrinsically sized route's box and move
             // its edges again. Use the same bound as the UIKit cover delivery.
             for _ in 0..8 {
@@ -232,9 +233,10 @@ impl<D: DataSource> Host<D> {
             let (x, y) = self.runner.scroll_offset((!s.page).then_some(s.view));
             self.engine.set_scroll_offset(s.node, x, y);
         }
-        for (node, binding) in placed {
+        for &(node, binding) in &placed {
             self.engine.set_animation_timeline(node, binding);
         }
+        self.relower(placed.iter().map(|(node, _)| *node));
         Ok(changed)
     }
 
@@ -315,14 +317,17 @@ impl<D: DataSource> Host<D> {
         Ok(changed)
     }
 
-    // Compare projected CSS samples, not is_active: a held panel is active but
-    // quiescent. Translate ticks and identical held updates must not call layout.
+    // A held panel can stay still across ticks. When its layout changes
+    // without a commit, the generation tells the reader to repaint it.
     pub(super) fn layout_motion(&mut self) -> Result<bool, String> {
         if self.height_layout_valid && self.current_height_projection()? == self.height_projection {
-            Ok(false)
-        } else {
-            self.layout()
+            return Ok(false);
         }
+        let changed = self.layout()?;
+        if changed {
+            self.presented_generation = self.presented_generation.wrapping_add(1);
+        }
+        Ok(changed)
     }
 
     pub(super) fn present_hold(&mut self) -> Result<(), String> {

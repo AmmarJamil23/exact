@@ -9,13 +9,6 @@ use exact_kernel::MonospaceMeasurer;
 use exact_plan::Value;
 use exact_runner::{CollectionFeedback, DataError, Event, Preferences, RowMeasurement};
 
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
 /// A list of a hundred rows whose scrolls and start run actions no node
 /// shows, a counter no node shows, one a text shows, an image, a box the
 /// safe area pads, and the viewport, which no node reads.
@@ -46,15 +39,15 @@ component A
           text `${i}` height=20
 "#;
 
-fn boot() -> Host<NoData> {
+fn boot() -> Host<()> {
     boot_with(LIST)
 }
 
-fn boot_with(source: &str) -> Host<NoData> {
+fn boot_with(source: &str) -> Host<()> {
     let plan = contract::compile(source).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -77,7 +70,7 @@ fn boot_with(source: &str) -> Host<NoData> {
 }
 
 /// The list's port at `offset`, with every mounted row measured 20 tall.
-fn report(host: &mut Host<NoData>, offset: f64) -> String {
+fn report(host: &mut Host<()>, offset: f64) -> String {
     let c = host.runner.collections().remove(0);
     let f = CollectionFeedback {
         view: c.view,
@@ -105,7 +98,7 @@ fn report(host: &mut Host<NoData>, offset: f64) -> String {
     reply
 }
 
-fn press(host: &mut Host<NoData>, test_id: &str) -> String {
+fn press(host: &mut Host<()>, test_id: &str) -> String {
     let k = host.runner.kernel();
     let id = k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id;
     host.dispatch_at(id, Event::Press, 0.0)
@@ -298,7 +291,7 @@ fn an_empty_report_reuses_finish_only_while_the_deadline_is_unchanged() {
     .encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         100.,
         100.,

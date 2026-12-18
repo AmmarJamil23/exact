@@ -20,6 +20,8 @@ package protocol BoxAnimating: AnyObject {
     func seek(clock: Double?)
     /// Whether `id`'s view holds CSS animations.
     func animatesBox(_ id: UInt32) -> Bool
+    /// Whether `id` has a `backgroundColor` CSS animation spec (authored fill matte, even while suppressed).
+    func hasBackgroundColorAnimation(_ id: UInt32) -> Bool
     /// Whether `id`'s layer plays transform animations (none while it flies).
     func playsTransform(_ id: UInt32, flying: Bool, clock: Double?) -> Bool
     /// Whether `BoxAnimations` retains any animation, fill, proxy, clip or visibility state for `id`.
@@ -48,6 +50,7 @@ package final class NoBoxAnimations: BoxAnimating {
     package func boxVisibility(_ id: UInt32, hidden: Bool, clock: Double?) {}
     package func seek(clock: Double?) {}
     package func animatesBox(_ id: UInt32) -> Bool { false }
+    package func hasBackgroundColorAnimation(_ id: UInt32) -> Bool { false }
     package func playsTransform(_ id: UInt32, flying: Bool, clock: Double?) -> Bool { false }
     package func tracks(_ id: UInt32) -> Bool { false }
     package func forget(_ id: UInt32) {}

@@ -3,14 +3,6 @@ use super::*;
 use exact_plan::Value;
 use exact_runner::DataError;
 
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
 const APP: &str = r#"component App
   state n = 0
   action add
@@ -21,16 +13,16 @@ const APP: &str = r#"component App
         text `${n}`
 "#;
 
-fn booted() -> Bridge<NoData> {
+fn booted() -> Bridge<()> {
     let plan = contract::compile(APP).unwrap().encode();
     let mut bridge = Bridge::new();
-    bridge.boot(&plan, NoData, Hooks::none(), 400., 800.);
+    bridge.boot(&plan, (), Hooks::none(), 400., 800.);
     bridge
 }
 
-type Export = fn(&mut Bridge<NoData>, usize) -> u32;
+type Export = fn(&mut Bridge<()>, usize) -> u32;
 
-fn reply(bridge: &mut Bridge<NoData>, request: &str, f: Export) -> String {
+fn reply(bridge: &mut Bridge<()>, request: &str, f: Export) -> String {
     let len = bridge.input_write(request.as_bytes());
     let n = f(bridge, len);
     String::from_utf8(bridge.output_bytes(n as usize).to_vec()).unwrap()
@@ -140,29 +132,7 @@ fn each_production_export_answers_as_the_dispatcher() {
 fn the_share_export_opens_a_granted_app_file_for_a_drag() {
     use std::io::Read;
     use std::os::fd::FromRawFd;
-    const CHILD: &str = "EXACT_SHARE_OPEN_EXPORT_TEST";
-    if std::env::var_os(CHILD).is_none() {
-        let home = crate::TempDir(
-            std::env::temp_dir().join(format!("exact-share-open-{}", std::process::id())),
-        );
-        let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "abi::answers::tests::the_share_export_opens_a_granted_app_file_for_a_drag",
-            ])
-            .env(CHILD, "1")
-            .env("HOME", &*home)
-            .env_remove("EXACT_AGENT")
-            .output()
-            .unwrap();
-        let out = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && out.contains("1 passed"),
-            "{out}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !crate::own_process() {
         return;
     }
     #[derive(Clone, Default)]
@@ -221,7 +191,7 @@ fn only_the_tool_export_takes_a_press() {
     let mut plan = contract::compile(&tooled).unwrap();
     plan.add_control("go", Some(exact_plan::ToolsId(0)), "", "{}", "d");
     let mut bridge = Bridge::new();
-    bridge.boot(&plan.encode(), NoData, Hooks::none(), 400., 800.);
+    bridge.boot(&plan.encode(), (), Hooks::none(), 400., 800.);
     let press = r#"{"op":"press","control":"go","digest":"d"}"#;
     let answered: serde_json::Value =
         serde_json::from_str(&reply(&mut bridge, press, Bridge::tool)).unwrap();

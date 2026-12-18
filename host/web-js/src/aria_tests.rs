@@ -461,7 +461,7 @@ component App
       Child()
 
 component Child
-  derive place = 0
+  state place = 0
   view
     text "Plum" role="option" aria-posinset=place aria-setsize=50
 "#,
@@ -524,4 +524,229 @@ fn omitted_set_numbers_emit_po_only_in_plans_that_use_them() {
         .1;
     let served_end = served_arm.find("},").unwrap_or(served_arm.len());
     assert!(!served_arm[..served_end].contains("Po("), "{js}");
+}
+
+#[test]
+fn row_numbers_emit_guards_and_adoption_clears_them_where_omitted() {
+    let plan = contract::compile(
+        r#"fn bad(): number = -1
+
+component App
+  state mode = "a" persist
+  state index = 40
+  view
+    column
+      if mode == "a"
+        table aria-rowcount=100
+          tr aria-rowindex=index
+            td
+              text "A"
+      else
+        table
+          tr
+            td
+              text "A"
+      column role="grid" aria-rowcount=bad()
+"#,
+    )
+    .unwrap();
+    let js = crate::emit::emit(&plan, false, false).unwrap().js;
+    assert!(js.contains("\"aria-rowcount\":\"100\""), "{js}");
+    assert!(!js.contains("\"aria-rowcount\":\"-1\""), "{js}");
+    assert!(
+        js.contains("invalid aria-rowcount value") && js.contains("invalid aria-rowindex value"),
+        "{js}"
+    );
+    // A node clears the numbers it omits: the plain arm's both, the
+    // numbered `tr` the count it never binds.
+    assert!(
+        js.contains(",[\"aria-rowcount\",\"aria-rowindex\"])")
+            && js.contains(",[\"aria-rowcount\"])"),
+        "{js}"
+    );
+}
+
+#[test]
+fn aria_mixed_multiselectable_readonly_and_roledescription_emit_cleanly() {
+    let plan = contract::compile(
+        r#"component App
+  state desc = "slide"
+  state mode = "mixed"
+  view
+    column
+      button "Select all" role="checkbox" aria-checked="mixed"
+      button "Dyn" role="checkbox" aria-checked=mode
+      column role="listbox" aria-multiselectable=true aria-readonly=true
+        text "Apple" role="option" aria-selected=true
+      section aria-label="Intro" aria-roledescription="slide"
+      section aria-label="Dyn" aria-roledescription=desc
+"#,
+    )
+    .unwrap();
+    let js = crate::emit::emit(&plan, false, false).unwrap().js;
+    for needle in [
+        "\"aria-checked\":\"mixed\"",
+        "\"aria-multiselectable\":\"true\"",
+        "\"aria-readonly\":\"true\"",
+        "\"aria-roledescription\":\"slide\"",
+        "v.trim()===\"\"?null:v",
+    ] {
+        assert!(js.contains(needle), "{needle}: {js}");
+    }
+}
+
+#[test]
+fn link_href_and_role_admission_matches_design_matrix() {
+    // expo/exact#2782: unauthored empty/missing links emit no `role="link"`; authored
+    // `role="link"` survives refused literals (with a build warning naming `href`) and
+    // host-projected modal/grip roles; unusual literals match bound URL admission.
+    let plan = contract::compile(
+        r#"component App
+  state url = "/docs"
+  state rows = ["a"]
+  action moved(item: string, before: option<string>)
+    rows = rows
+  view
+    column
+      link testId="bare"
+        text "Bare"
+      link href="" testId="empty"
+        text "Empty"
+      link href="ftp://example.com/" role="link" testId="refused-authored"
+        text "FTP"
+      link href="http://[a]/invalid" testId="bad-v6"
+        text "BadV6"
+      link href="http:?section=home" role="link" testId="scheme-dep"
+        text "Query"
+      link href=url role="link" navigationKey="m1" navigationPresentation="modal" testId="modal-link"
+        text "Modal"
+      list id="rows" virtualized=true estimated-item-height=40 height=200 reorderdrop=moved
+        for item in rows key=item
+          row height=40
+            link href=url role="link" reorderFor="rows" testId="grip-link"
+              text "Grip"
+"#,
+    )
+    .unwrap();
+    let emitted = crate::emit::emit(&plan, false, false).unwrap();
+    let js = &emitted.js;
+    let node_frag = |tid: &str| {
+        let before = js
+            .split(&format!("\"data-testid\":\"{tid}\""))
+            .next()
+            .unwrap_or_else(|| panic!("missing {tid}: {js}"));
+        let start = before.rfind("h(").unwrap();
+        let after = &js[start..];
+        let end = after.find(");").unwrap_or(after.len());
+        &after[..end]
+    };
+    // Unauthored `link` and `link href=""` carry no `role="link"`.
+    assert!(!node_frag("bare").contains("\"role\":\"link\""), "{js}");
+    assert!(!node_frag("empty").contains("\"role\":\"link\""), "{js}");
+    // Refused literal `href` with authored `role="link"` keeps `role="link"`, drops `href`, and warns.
+    let refused_frag = node_frag("refused-authored");
+    assert!(
+        refused_frag.contains("\"role\":\"link\"") && !refused_frag.contains("\"href\":"),
+        "{refused_frag}\nfull:\n{js}"
+    );
+    assert!(
+        emitted
+            .warnings
+            .iter()
+            .any(|w| w.contains("href") && w.contains("ftp://example.com/")),
+        "{:?}",
+        emitted.warnings
+    );
+    // Invalid IPv6 literal drops `href`, `target`, and `rel` and warns.
+    let bad_v6 = node_frag("bad-v6");
+    assert!(
+        !bad_v6.contains("\"href\":")
+            && !bad_v6.contains("\"target\":")
+            && !bad_v6.contains("\"rel\":"),
+        "{bad_v6}"
+    );
+    assert!(
+        emitted
+            .warnings
+            .iter()
+            .any(|w| w.contains("href") && w.contains("http://[a]/invalid")),
+        "{:?}",
+        emitted.warnings
+    );
+    // Scheme-dependent literal defers to runtime `href` validation with no static `target`/`rel`.
+    let scheme_dep = node_frag("scheme-dep");
+    assert!(
+        !scheme_dep.contains("\"href\":")
+            && !scheme_dep.contains("\"target\":")
+            && !scheme_dep.contains("\"rel\":"),
+        "{scheme_dep}"
+    );
+    assert!(
+        js.contains("\"href\",()=>\"http:?section=home\",\"link\""),
+        "{js}"
+    );
+    // Modal route root and reorder grip with authored `role="link"` keep static `role="link"`.
+    for tid in ["modal-link", "grip-link"] {
+        let frag = node_frag(tid);
+        assert!(frag.contains("\"role\":\"link\""), "{tid}: {frag}\n{js}");
+    }
+}
+
+#[test]
+fn bound_panel_href_preserves_authored_and_default_tabindex() {
+    let plan = contract::compile(
+        r#"component App
+  state url = "/first"
+  state ti = -1
+  view
+    column
+      link id="authored" href=url target="hud" windowKind="panel" tabindex=-1 testId="authored"
+        text "Authored"
+      link id="default" href=url target="hud" windowKind="panel" testId="default"
+        text "Default"
+      link id="bound" href=url target="hud" windowKind="panel" tabindex=ti testId="bound"
+        text "Bound"
+"#,
+    )
+    .unwrap();
+    let js = crate::emit::emit(&plan, false, false).unwrap().js;
+    let node_frag = |tid: &str| -> &str {
+        let marker = format!("\"data-testid\":\"{tid}\"");
+        let pos = js
+            .find(&marker)
+            .unwrap_or_else(|| panic!("no {tid}:\n{js}"));
+        let start = js[..pos].rfind("h(").unwrap_or(0);
+        let end = js[pos..].find(");").map_or(js.len(), |n| pos + n);
+        &js[start..end]
+    };
+    assert!(
+        node_frag("authored").contains("\"tabindex\":\"-1\""),
+        "{}",
+        node_frag("authored")
+    );
+    assert!(
+        node_frag("default").contains("\"tabindex\":\"0\""),
+        "{}",
+        node_frag("default")
+    );
+    assert!(
+        !node_frag("bound").contains("\"tabindex\":"),
+        "{}",
+        node_frag("bound")
+    );
+    // PanelHref never emits a `P(e, "tabindex", ...)` binding from `url`;
+    // only the explicitly bound `tabindex=ti` emits one, with `"0"` fallback.
+    let tabindex_bindings: Vec<&str> = js
+        .match_indices(",\"tabindex\",")
+        .map(|(at, _)| &js[at.saturating_sub(8)..(at + 40).min(js.len())])
+        .collect();
+    assert_eq!(tabindex_bindings.len(), 1, "{tabindex_bindings:?}\n{js}");
+    assert!(
+        tabindex_bindings[0].contains("s_1"),
+        "{tabindex_bindings:?}\n{js}"
+    );
+    assert!(
+        tabindex_bindings[0].contains(",\"0\")"),
+        "{tabindex_bindings:?}\n{js}"
+    );
 }

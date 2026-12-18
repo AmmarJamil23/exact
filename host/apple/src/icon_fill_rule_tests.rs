@@ -3,15 +3,6 @@
 //! marker gone, and `symbolFillRule`; a nonzero icon's props are as before.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::DataError;
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const APP: &str = r#"component A
   state even = "symbol:icon||0 0 24 24|evenodd:M2 2 L22 2 L22 22 L2 22 Z M8 8 L16 8 L16 16 L8 16 Z|icons/frame.svg"
@@ -27,7 +18,7 @@ fn an_even_odd_icons_image_is_sent_its_rule_and_a_nonzero_ones_is_not() {
     let plan = contract::compile(APP).unwrap().encode();
     let (host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

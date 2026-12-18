@@ -3,21 +3,25 @@
 //! state as HTML's `input` then `change`.
 use super::*;
 
-/// Fixed geometry used by Linux's own painters. Text-bearing controls are
-/// measured from their painted labels in `size_controls` instead.
-fn fixed_painted_size(kind: exact_kernel::ControlKind) -> Option<(f32, f32)> {
+/// Fixed geometry used by painted non-neutral fallbacks. Text-bearing controls
+/// are measured from their painted labels in `size_controls` instead.
+fn fixed_painted_size(
+    kind: exact_kernel::ControlKind,
+    control_size: exact_kernel::ControlSize,
+) -> Option<(f32, f32)> {
     if kernel_sized(kind) {
         return None;
     }
+    let scale = exact_kernel::control::size_scale(control_size);
     match kind {
         exact_kernel::ControlKind::Checkbox | exact_kernel::ControlKind::Radio => {
-            Some((13.0, 13.0))
+            Some((13.0 * scale, 13.0 * scale))
         }
-        exact_kernel::ControlKind::Switch => Some((38.0, 22.0)),
+        exact_kernel::ControlKind::Switch => Some((38.0 * scale, 22.0 * scale)),
         // Linux's file picker activation is native, but its visible control
         // is the same painted square as a checkbox until the picker opens.
-        exact_kernel::ControlKind::File => Some((13.0, 13.0)),
-        exact_kernel::ControlKind::Range => Some((129.0, 16.0)),
+        exact_kernel::ControlKind::File => Some((13.0 * scale, 13.0 * scale)),
+        exact_kernel::ControlKind::Range => Some((129.0, 16.0 * scale)),
         _ => None,
     }
 }
@@ -376,7 +380,7 @@ impl<D: DataSource> Presenter<D> {
         self.advance_overdue(now);
         let before = self.chosen.get(&id).cloned();
         // Watched from here: a commit of these actions that writes the value ends the watch.
-        self.host.values.watch(id, Some(self.bound_text(id)));
+        self.host.watch_value(id);
         let (error, after) = self.defer_role_recovery(|p| {
             let mut error = None;
             let mut dispatched = false;
@@ -411,11 +415,11 @@ impl<D: DataSource> Presenter<D> {
         // until its bound value changes, as the web build's does
         // (`paint::control::choice`; kanban2 #5).
         if shown != value && !committed {
-            self.host.values.watch(id, Some(shown.clone()));
+            self.host.watch_value(id);
             self.chosen.insert(id, (value.to_owned(), shown.clone()));
             shown = value.to_owned();
         } else {
-            self.host.values.watch(id, None);
+            self.host.unwatch_value(id);
             self.chosen.remove(&id);
         }
         // A choice nothing binds shows without a commit.
@@ -487,6 +491,7 @@ impl<D: DataSource> Presenter<D> {
         let witness = display_frame::WitnessMenu {
             select: id,
             key: node.key,
+            serial: self.top.menu_serial,
             rect,
             row,
             offset,
@@ -555,7 +560,7 @@ impl<D: DataSource> Presenter<D> {
                     sizes.push((id, crate::paint::neutral::file_size(&mut text, &node)));
                     continue;
                 }
-                if let Some(size) = fixed_painted_size(kind) {
+                if let Some(size) = fixed_painted_size(kind, node.style.control_size) {
                     sizes.push((id, size));
                     continue;
                 }
@@ -638,11 +643,13 @@ impl<D: DataSource> Presenter<D> {
                 if h == 0.0 {
                     h = style.font_size * 1.2;
                 }
-                let high = (h + 32.0).max(crate::paint::material::height());
+                let size = node.style.control_size;
+                let high = (h + 2.0 * crate::paint::material::inset_for(size))
+                    .max(crate::paint::material::height_for(size));
                 sizes.push((
                     id,
                     (
-                        (w + crate::paint::material::with_icon()).ceil(),
+                        (w + crate::paint::material::with_icon_for(size)).ceil(),
                         high.ceil(),
                     ),
                 ));
@@ -941,27 +948,48 @@ mod tests {
 
     #[test]
     fn fixed_controls_report_the_geometry_linux_paints() {
+        let medium = exact_kernel::ControlSize::Medium;
         assert_eq!(
-            fixed_painted_size(ControlKind::Checkbox),
+            fixed_painted_size(ControlKind::Checkbox, medium),
             Some((13.0, 13.0))
         );
-        assert_eq!(fixed_painted_size(ControlKind::Radio), Some((13.0, 13.0)));
-        assert_eq!(fixed_painted_size(ControlKind::Switch), Some((38.0, 22.0)));
-        assert_eq!(fixed_painted_size(ControlKind::File), Some((13.0, 13.0)));
-        assert_eq!(fixed_painted_size(ControlKind::Range), Some((129.0, 16.0)));
-        assert_eq!(fixed_painted_size(ControlKind::Select), None);
-        assert_eq!(fixed_painted_size(ControlKind::Date), None);
-        assert_eq!(fixed_painted_size(ControlKind::Time), None);
-        assert_eq!(fixed_painted_size(ControlKind::DateTimeLocal), None);
         assert_eq!(
-            fixed_painted_size(ControlKind::Progress),
+            fixed_painted_size(ControlKind::Radio, medium),
+            Some((13.0, 13.0))
+        );
+        assert_eq!(
+            fixed_painted_size(ControlKind::Switch, medium),
+            Some((38.0, 22.0))
+        );
+        assert_eq!(
+            fixed_painted_size(ControlKind::File, medium),
+            Some((13.0, 13.0))
+        );
+        assert_eq!(
+            fixed_painted_size(ControlKind::Range, medium),
+            Some((129.0, 16.0))
+        );
+        assert_eq!(fixed_painted_size(ControlKind::Select, medium), None);
+        assert_eq!(fixed_painted_size(ControlKind::Date, medium), None);
+        assert_eq!(fixed_painted_size(ControlKind::Time, medium), None);
+        assert_eq!(fixed_painted_size(ControlKind::DateTimeLocal, medium), None);
+        assert_eq!(
+            fixed_painted_size(ControlKind::Progress, medium),
             None,
             "the kernel's 20 × 20"
         );
         assert_eq!(
-            fixed_painted_size(ControlKind::ProgressBar),
+            fixed_painted_size(ControlKind::ProgressBar, medium),
             None,
             "the kernel's `10em` by `1em`, under the plan's `width: 100%`"
+        );
+        assert_eq!(
+            fixed_painted_size(ControlKind::Range, exact_kernel::ControlSize::Small),
+            Some((129.0, 14.0))
+        );
+        assert_eq!(
+            fixed_painted_size(ControlKind::Checkbox, exact_kernel::ControlSize::Large),
+            Some((14.625, 14.625))
         );
     }
 

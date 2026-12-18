@@ -49,7 +49,7 @@ extension NodeView {
     /// The background colour (when `color`) and gradients within the
     /// clip's outline.
     func paintBackground(_ ctx: CGContext, border: CGPath, color: Bool) {
-        guard let clip = backgroundOutline(border) else { return }
+        guard flightLook?.hideBoxFill != true, let clip = backgroundOutline(border) else { return }
         // A split column's ground leaves the compiler's fill out, as the layer does (`applyBoxLayer`)
         #if os(iOS)
         let authored = groundIsSplitColumns ? nil : cgColor("background_color")
@@ -70,7 +70,7 @@ extension NodeView {
     #if os(macOS)
     /// `draw(_:)`'s background colour and gradients, within the clip.
     func drawBackground(_ path: NSBezierPath, rounded: Bool) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        guard flightLook?.hideBoxFill != true, let ctx = NSGraphicsContext.current?.cgContext else { return }
         if standsOnPanelGround || backgroundClip != "border-box" {
             if surface == nil { paintBackground(ctx, border: path.cgPath, color: !standsOnPanelGround) }
             return

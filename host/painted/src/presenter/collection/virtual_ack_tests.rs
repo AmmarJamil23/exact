@@ -2,29 +2,12 @@
 //! path: rows prepended while the reader moves between paint and acknowledgement, the end
 //! followed with and without a `scrollend` listener, and an app's `scrollLeft` refined by measurements.
 use super::*;
-use exact_runner::{DataError, Value};
-
-/// `rows(first, count)`: `count` consecutive numbers from `first`, as an older page grows a chat's window.
-struct Rows;
-impl DataSource for Rows {
-    fn query(&mut self, _: &str, args: &[Value]) -> Result<Value, DataError> {
-        let [Value::Number(first), Value::Number(count)] = args else {
-            return Ok(Value::list(
-                (0..25_000).map(|n| Value::Number(n as f64)).collect(),
-            ));
-        };
-        Ok(Value::list(
-            (0..*count as u32)
-                .map(|n| Value::Number(first + f64::from(n)))
-                .collect(),
-        ))
-    }
-}
+use crate::presenter::fixtures::Rows;
 
 fn boot(source: &str) -> Presenter<Rows> {
     let (mut p, error) = Presenter::boot_with(
         &crate::test_plan(source),
-        Rows,
+        Rows::Paged(25_000),
         (400., 500.),
         1.,
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/caltrain")),

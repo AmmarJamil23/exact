@@ -1,5 +1,4 @@
 import { expect } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -22,15 +21,15 @@ async function check(dist, serve, plan) {
   try {
     const page = await browser.newPage();
     await page.route('https://example.test/field-answer', route => route.fulfill({ json: { text: 'answer' }, headers: { 'access-control-allow-origin': '*' } }));
-    if (plan) {
-      const { exact, app, plan: entry } = JSON.parse(readFileSync(resolve(dist, 'exact.json'), 'utf8'));
-      const sha256 = createHash('sha256').update(plan).digest('hex');
-      await page.route('**/exact.json', route => route.fulfill({
-        json: { exact, app, plan: { ...entry, url: './app.plan', bytes: plan.length, sha256 } },
-      }));
-      await page.route('**/app.plan', route => route.fulfill({ body: plan }));
-    }
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    // Wasm boots its baked plan. Install this fixture through the host's reload path.
+    if (plan) {
+      await page.waitForFunction(() => document.getElementById('exact-root')?.dataset.bootMs != null);
+      await page.evaluate(async bytes => {
+        await globalThis.exact.ready;
+        await globalThis.exact.reload(new Uint8Array(bytes), true);
+      }, [...plan]);
+    }
     const field = id => page.locator(`[data-testid="${id}"]`);
     const position = (f, a, b = a) => f.evaluate((e, [a, b]) => {
       e.focus();
@@ -200,6 +199,53 @@ async function check(dist, serve, plan) {
       await page.waitForFunction(() => document.querySelector('[data-testid="digits"]').value === '470');
       expect(await shown(digits)).toEqual(['470', 1, 1]);
     }
+    // The picker sends one selection, never the keyboard's search text (LLP 1008 §9).
+    const emoji = field('emoji'), picks = field('picks');
+    await emoji.focus();
+    for (const text of ['a', '1', '❤', '😀😀']) {
+      await page.keyboard.insertText(text);
+      expect(await emoji.inputValue()).toBe('');
+    }
+    await mark('🌳');
+    expect(await emoji.inputValue()).toBe('🌳');
+    await mark('');
+    expect(await picks.textContent()).toBe('');
+    await mark('tree');
+    await cdp.send('Input.insertText', { text: '🌳' });
+    expect(await emoji.inputValue()).toBe('');
+    let log = '[🌳 🌳 2-2 false]';
+    expect(await picks.textContent()).toBe(log);
+    for (const text of ['👩🏽‍💻', '❤️', '1️⃣', '🇯🇵']) {
+      await page.keyboard.insertText(text);
+      log += `[${text} ${text} ${text.length}-${text.length} false]`;
+      expect(await picks.textContent()).toBe(log);
+      expect(await emoji.inputValue()).toBe('');
+    }
+    // A final input can follow compositionend, even with the same text.
+    for (const [type, draft] of [['insertCompositionText', '🌳'], ['insertFromComposition', 'tree']]) {
+      await emoji.evaluate((el, [type, draft]) => {
+        el.dispatchEvent(new CompositionEvent('compositionstart'));
+        el.value = draft;
+        el.dispatchEvent(new InputEvent('input', { isComposing: true, inputType: 'insertCompositionText' }));
+        el.dispatchEvent(new CompositionEvent('compositionend', { data: '🌳' }));
+        el.value = '🌳';
+        el.dispatchEvent(Object.defineProperty(new InputEvent('input'), 'inputType', { value: type }));
+      }, [type, draft]);
+      log += '[🌳 🌳 2-2 false]';
+      expect(await picks.textContent()).toBe(log);
+      expect(await emoji.inputValue()).toBe('');
+    }
+    const area = field('emoji-area');
+    await area.focus();
+    await page.keyboard.insertText('x');
+    await page.keyboard.insertText('🌳');
+    log += '[🌳 🌳 2-2 false]';
+    expect(await area.inputValue()).toBe('');
+    expect(await picks.textContent()).toBe(log);
+    await field('toggle-picker').click();
+    await emoji.fill('note');
+    expect(await emoji.inputValue()).toBe('note');
+    expect(await picks.textContent()).toBe(log + '[note note 4-4 false]');
   } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

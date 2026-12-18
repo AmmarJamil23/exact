@@ -30,8 +30,7 @@ fn in_place_rows() -> crate::StyleMask {
 }
 
 /// Whether a node's style scales or applies a box `transform` list, so
-/// scroller overflow walks below it (`Kernel::has_scroll_transform_descendant`, and
-/// `Kernel::has_scaled_descendant` for `scale` alone).
+/// scroller overflow walks below it (`Kernel::has_scroll_transform_descendant`).
 fn tracks_transform(node_type: NodeType, style: &StyleProps) -> bool {
     style.scale.x != 1.
         || style.scale.y != 1.
@@ -57,15 +56,16 @@ fn plain_dimensions(held: &StyleProps, patch: &StyleProps) -> bool {
     })
 }
 
-fn track_translation_and_rotation(slots: &mut SlotSet, slot: u32, style: &StyleProps) {
+/// Whether `slot`'s membership in `slots` changed.
+fn track_translation_and_rotation(slots: &mut SlotSet, slot: u32, style: &StyleProps) -> bool {
     if style.translate != crate::style::Vec2::default()
         || style.translate_percent != crate::style::Vec2::default()
         || style.rotate != 0.
         || style.translate_z != 0.
     {
-        slots.insert(slot);
+        slots.insert(slot)
     } else {
-        slots.remove(slot);
+        slots.remove(slot)
     }
 }
 
@@ -127,7 +127,9 @@ impl NodeArena {
         ));
         debug_assert!(self.relative.translates.contains(slot));
         self.shared.unshared.remove(slot);
-        track_translation_and_rotation(&mut self.translated_or_rotated, slot, &style);
+        if track_translation_and_rotation(&mut self.translated_or_rotated, slot, &style) {
+            self.transform_holders_moved();
+        }
         self.styles[slot as usize] = self.shared.intern(style);
     }
 
@@ -153,12 +155,20 @@ impl NodeArena {
         {
             let style = Rc::make_mut(&mut self.styles[slot as usize]);
             style.apply_patch(patch);
-            if tracks_transform(self.node_types[slot as usize], style) {
-                self.scaled.insert(slot);
+            let scaled = if tracks_transform(self.node_types[slot as usize], style) {
+                self.scaled.insert(slot)
             } else {
-                self.scaled.remove(slot);
+                self.scaled.remove(slot)
+            };
+            if style.translate_z != 0. {
+                self.translated_z.insert(slot);
+            } else {
+                self.translated_z.remove(slot);
             }
-            track_translation_and_rotation(&mut self.translated_or_rotated, slot, style);
+            if track_translation_and_rotation(&mut self.translated_or_rotated, slot, style) | scaled
+            {
+                self.transform_holders_moved();
+            }
             self.shared.unshared.insert(slot);
             return;
         }
@@ -176,16 +186,44 @@ impl NodeArena {
         self.set_shared_style(slot, style);
     }
 
+    /// Whether a slot of `set` lies below `key`.
+    pub(crate) fn holds_below(&self, set: &SlotSet, key: NodeKey) -> bool {
+        !set.is_empty()
+            && set.iter().any(|slot| {
+                let mut parent = self.parent(slot);
+                while let Some(at) = parent {
+                    if self.key(at) == key {
+                        return true;
+                    }
+                    parent = self.parent(at);
+                }
+                false
+            })
+    }
+
     fn set_shared_style(&mut self, slot: u32, style: Rc<StyleProps>) {
         if Rc::ptr_eq(&self.styles[slot as usize], &style) && !self.ignoring.contains(slot) {
             return;
         }
-        self.relative.update(slot, &style.relative);
-        track_translation_and_rotation(&mut self.translated_or_rotated, slot, &style);
-        if tracks_transform(self.node_types[slot as usize], &style) {
-            self.scaled.insert(slot);
+        let looks_relative = self.looks_have_relative(slot);
+        self.relative.update(slot, &style.relative, looks_relative);
+        let scaled = if tracks_transform(self.node_types[slot as usize], &style) {
+            self.scaled.insert(slot)
         } else {
-            self.scaled.remove(slot);
+            self.scaled.remove(slot)
+        };
+        if track_translation_and_rotation(&mut self.translated_or_rotated, slot, &style) | scaled {
+            self.transform_holders_moved();
+        }
+        if style.translate_z != 0. {
+            self.translated_z.insert(slot);
+        } else {
+            self.translated_z.remove(slot);
+        }
+        if style.transform.0.is_empty() || self.node_type(slot).is_svg_element() {
+            self.transform_lists.remove(slot);
+        } else {
+            self.transform_lists.insert(slot);
         }
         if crate::fragment::is_multicol(&style) {
             self.frag.containers.insert(slot);
@@ -193,8 +231,9 @@ impl NodeArena {
             self.frag.containers.remove(slot);
         }
         let read = self.readers.observed.get(&slot).copied();
+        let looks = self.looks.get(&slot).map_or(&[][..], |l| l);
         self.readers
-            .update(slot, &self.styles[slot as usize], &style);
+            .update(slot, &self.styles[slot as usize], &style, looks);
         // Measure a reader again when it reads a new component, whose input may be stale
         let reads = self.readers.observed.get(&slot).copied();
         if reads.unwrap_or(0) & !read.unwrap_or(0) != 0 {
@@ -247,6 +286,29 @@ impl NodeArena {
 }
 
 impl NodeArena {
+    /// Whether any state look on `slot` holds a relative length.
+    pub(crate) fn looks_have_relative(&self, slot: u32) -> bool {
+        self.looks(slot).iter().any(|(_, p)| !p.relative.is_empty())
+    }
+
+    /// Whether any live node's own style or state look holds a hairline row.
+    pub(crate) fn has_hairlines(&self) -> bool {
+        use crate::style::relative::Unit;
+        self.relative.all.iter().any(|slot| {
+            let has = |r: &crate::style::relative::Relative| {
+                r.iter().any(|(_, unit, _)| unit == Unit::Hairline)
+            };
+            has(&self.style(slot).relative)
+                || self.looks(slot).iter().any(|(_, p)| has(&p.relative))
+        })
+    }
+
+    /// Replace `slot`'s looks after resolving their relative lengths in place.
+    pub(crate) fn replace_resolved_looks(&mut self, slot: u32, looks: Vec<(u8, StyleProps)>) {
+        debug_assert!(!looks.is_empty());
+        self.looks.insert(slot, looks.into());
+    }
+
     /// Mark the colours its styles hold: the shared table's, the ones written
     /// in place, and the control, document and state look styles.
     pub(crate) fn wide_colors(&mut self, m: &mut crate::style::wide::WideMark) {
@@ -331,6 +393,17 @@ mod tests {
         assert!(arena.shared.unshared.contains(a));
         assert!(!arena.scaled.contains(a));
 
+        // `translated_z` follows both interned and in-place `TranslateZ` patches.
+        let lifted = |z| patch(|p| p.translate_z = z, &[StyleId::TranslateZ]);
+        arena.patch_style(a, &lifted(100.));
+        assert!(!arena.shared.unshared.contains(a));
+        assert!(arena.translated_z.contains(a));
+        arena.patch_style(a, &lifted(0.));
+        assert!(arena.shared.unshared.contains(a));
+        assert!(!arena.translated_z.contains(a));
+        arena.patch_style(a, &lifted(50.));
+        assert!(arena.translated_z.contains(a));
+
         // An authored clear unsets the row, so it interns and the sets follow.
         let mut clear = StyleProps::default();
         clear.written.set(StyleId::Translate);
@@ -361,6 +434,7 @@ mod tests {
         assert!(!arena.shared.unshared.contains(c) && !arena.shared.unshared.contains(d));
         arena.reset();
         assert!(!arena.shared.unshared.contains(a));
+        assert!(arena.translated_z.is_empty());
     }
 
     #[test]

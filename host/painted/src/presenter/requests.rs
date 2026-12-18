@@ -25,7 +25,7 @@ use exact_runner::ControlValue;
 
 #[cfg(target_os = "android")]
 pub(super) mod android;
-mod open_url;
+pub(super) mod open_url;
 pub(crate) mod packages;
 #[cfg(test)]
 mod packages_tests;
@@ -59,8 +59,8 @@ pub enum Request {
     CancelPicture(u32),
     /// Play this haptic.
     Haptic(Haptic),
-    /// Put this text on the clipboard.
-    Copy(String),
+    /// Put this text on the clipboard, carrying its act-time write order (0 when unordered).
+    Copy(String, u64),
     /// Show the system's share sheet with this. Answered `shared` or
     /// `dismissed`, or with why it could not be shown.
     Share(Share),
@@ -77,8 +77,9 @@ pub enum Request {
     /// The software keyboard: hidden (0), shown for an `input` (1) or for a
     /// `textarea` (3); and the field it is for where the shell hosts that
     /// field (LLP 1115.001 D8), which then takes the focus and shows its
-    /// own keyboard, else 0 (a field this host paints).
-    Keyboard(u32, ViewId),
+    /// own keyboard, else 0 (a field this host paints). The flag suppresses
+    /// the editor's ancestor scroll request when it takes focus.
+    Keyboard(u32, ViewId, bool),
     /// The top layer's surface (LLP 1115.001 D10): the window the shell
     /// shows for a confirmation or a menu, with its picture, or that it
     /// closed. A statement, told when it changes (`top.rs`). The shell says
@@ -174,7 +175,7 @@ impl Request {
         match self {
             Request::Open(_) => 1,
             Request::Haptic(_) => 2,
-            Request::Copy(_) => 3,
+            Request::Copy(..) => 3,
             Request::Share(_) => 4,
             Request::Back(_) => 5,
             Request::Keyboard(..) => 6,
@@ -292,6 +293,7 @@ pub(super) enum Waiting {
 /// Module calls' bodies and replies, handed over from the native slot's
 /// handler on any thread, stamped by replacement generation.
 type Inbox = std::sync::Arc<std::sync::Mutex<packages::ModuleInbox>>;
+type WakeLock = Box<dyn FnMut(bool) -> Result<(), String>>;
 
 /// What the presenter keeps of its shell's requests.
 #[derive(Default)]
@@ -324,6 +326,7 @@ pub(super) struct State {
     wakelock: Option<bool>,
     wakelock_epoch: Option<u64>,
     wakelock_said: bool,
+    keep_screen_on: Option<WakeLock>,
     /// The orientation lock the shell was last told and the kernel epoch it
     /// was read at; whether a host with no shell journaled it.
     orientation: Option<Session>,
@@ -380,12 +383,15 @@ fn encode(id: u32, request: &Request, out: &mut Vec<i32>) {
     out.extend([request.kind(), id as i32, 0]);
     match request {
         Request::Open(text)
-        | Request::Copy(text)
         | Request::Module(text)
         | Request::Presence(text)
         | Request::Sound(text)
         | Request::Activity(text)
         | Request::Assets(text) => string(out, text),
+        Request::Copy(text, order) => {
+            string(out, text);
+            out.extend([*order as i32, (*order >> 32) as i32]);
+        }
         Request::Auth(url, callback, state, logout) => {
             string(out, url);
             string(out, callback);
@@ -426,7 +432,10 @@ fn encode(id: u32, request: &Request, out: &mut Vec<i32>) {
         Request::Back(goes) | Request::KeepScreenOn(goes) | Request::PadInput(goes) => {
             out.push(i32::from(*goes));
         }
-        Request::Keyboard(kind, field) => out.extend([*kind as i32, *field as i32]),
+        Request::Keyboard(kind, field, prevent_scroll) => {
+            out.extend([*kind as i32, *field as i32]);
+            out.extend(prevent_scroll.then_some(1));
+        }
         // 0 for none; else 1, the types' bits (portrait-primary 1,
         // portrait-secondary 2, landscape-primary 4, landscape-secondary 8),
         // `natural`, `current`, the count of holders, then each one's view
@@ -890,10 +899,12 @@ impl<D: DataSource> Presenter<D> {
                 }
             }
         }
-        let keyboard = (self.editing(), self.hosted_focus());
+        let field = self.hosted_focus();
+        let keyboard = (self.editing(), field);
         if self.requests.keyboard != Some(keyboard) {
             self.requests.keyboard = Some(keyboard);
-            self.queue(Request::Keyboard(keyboard.0, keyboard.1));
+            let prevent_scroll = field != 0 && self.focus_prevented_scroll.take() == Some(field);
+            self.queue(Request::Keyboard(keyboard.0, keyboard.1, prevent_scroll));
         }
         let pad_input = self.pad_target().is_some();
         if self.requests.pad_input != Some(pad_input) {
@@ -931,18 +942,29 @@ impl<D: DataSource> Presenter<D> {
         })
     }
 
-    /// A host with no shell (desktop Linux, Windows, a headless run) keeps no
-    /// display awake: the first time an element holds the wake lock, the
-    /// journal says so (LLP 1125 D11). Asked as a loop's turn runs its
-    /// commands (`run_commands`), which Android's reader serves before.
-    pub(super) fn wakelock_unavailable(&mut self) {
-        if self.requests.shell || self.requests.wakelock_said || self.wakelock_moved() != Some(true)
-        {
+    /// Let the window own the screen wake lock for this session (LLP 1125 D11).
+    pub fn set_wakelock(&mut self, apply: impl FnMut(bool) -> Result<(), String> + 'static) {
+        self.requests.keep_screen_on = Some(Box::new(apply));
+        self.requests.wakelock_said = false;
+        (self.requests.wakelock, self.requests.wakelock_epoch) = (None, None);
+    }
+
+    pub(super) fn sync_wakelock(&mut self) {
+        if self.requests.shell || self.requests.wakelock_said {
             return;
         }
-        self.requests.wakelock_said = true;
-        self.host
-            .log("wakelock: unavailable: this host keeps no display awake");
+        let Some(held) = self.wakelock_moved() else {
+            return;
+        };
+        if let Some(apply) = &mut self.requests.keep_screen_on {
+            if let Err(why) = apply(held) {
+                self.host.log(format!("wakelock: unavailable: {why}"));
+            }
+        } else if held {
+            self.requests.wakelock_said = true;
+            self.host
+                .log("wakelock: unavailable: this host keeps no display awake");
+        }
     }
 
     /// The session's orientation lock (`exact_runner::orientation`, read
@@ -1400,22 +1422,6 @@ impl<D: DataSource> Presenter<D> {
         let kind = self.host.kernel().node(id).map(|n| n.style.press_haptic);
         if let Some(haptic) = kind.and_then(Haptic::pressed) {
             self.request(Request::Haptic(haptic));
-        }
-    }
-
-    /// `copyText(text)` on a host whose shell has a clipboard.
-    pub(super) fn copy_text(&mut self, args: &[exact_plan::Value]) {
-        match args {
-            [text] if text.is_str() => {
-                if let Some(clipboard) = &mut self.clipboard {
-                    if let Err(error) = clipboard.write_text(text.text()) {
-                        self.host.log(error);
-                    }
-                } else {
-                    self.request(Request::Copy(text.text().to_string()));
-                }
-            }
-            _ => self.host.log("copyText requires one string"),
         }
     }
 

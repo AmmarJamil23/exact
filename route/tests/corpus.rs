@@ -1226,7 +1226,7 @@ fn traversal(r: &Router, visit: u64, location: &str, tab: &str) -> Traversal {
         location: location.to_owned(),
         beneath: stack[..at]
             .iter()
-            .map(|e| (e.id, Some(e.url.clone())))
+            .map(|e| (e.id, Some(e.location())))
             .collect(),
     }
 }
@@ -1314,7 +1314,11 @@ fn a_traversal_selects_the_entrys_tab_at_its_visit() {
 fn a_traversal_makes_a_dropped_visit_again_where_its_entry_recorded_it() {
     let table = &corpus().tables["interview"];
     let mut r = success(Router::launch(table, "/"));
-    for location in ["/post/1", "/notifications", "/post/2#top"] {
+    for location in [
+        "/post/1#second",
+        "/notifications#notes%20here",
+        "/post/2#top",
+    ] {
         r = success(push(table, r, location));
     }
     let [home, post, mid, deep] = stack(&r).iter().map(|e| e.id).collect::<Vec<_>>()[..] else {
@@ -1323,6 +1327,8 @@ fn a_traversal_makes_a_dropped_visit_again_where_its_entry_recorded_it() {
     let to_deep = traversal(&r, deep, "/post/2#top", "home");
     let to_mid = traversal(&r, mid, "/notifications", "home");
     r = success(back(table, success(back(table, r))));
+    // The jump back landed on an earlier fragment of the retained visit.
+    r = success(push(table, r, "/post/1#first"));
     let next = r.next;
     let to_deep = Traversal {
         source: post,
@@ -1333,8 +1339,8 @@ fn a_traversal_makes_a_dropped_visit_again_where_its_entry_recorded_it() {
         visits(&forward),
         [
             (home, "/", ""),
-            (post, "/post/1", ""),
-            (next, "/notifications", ""),
+            (post, "/post/1", "second"),
+            (next, "/notifications", "notes%20here"),
             (next + 1, "/post/2", "top")
         ]
     );

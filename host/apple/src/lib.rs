@@ -56,7 +56,7 @@ mod doc_watch;
 pub mod documents;
 pub mod executor;
 /// The frame-health reducer, shared with the Android host (LLP 1079.000 §5.1).
-pub use exact_runner::{frame_health, frame_health_exports};
+pub use exact_runner::{frame_health, frame_health_exports, HostedSource};
 pub mod geometry;
 pub mod gradient;
 pub mod host;
@@ -72,13 +72,16 @@ pub mod panic_note;
 pub mod picker;
 mod plan_bytes;
 pub mod presence_secrets;
+pub mod press;
 pub mod raster;
 mod raster_exports;
+pub mod spring_track;
 pub mod store;
 pub mod style;
 pub mod svg_image;
 pub mod textflow;
 pub mod watch_sync;
+pub mod woff2;
 
 pub use host::{Host, HostError};
 
@@ -160,4 +163,37 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Run a test with private picker roots and storage, even when the user's home is read-only.
+#[cfg(test)]
+pub(crate) fn own_process() -> bool {
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    const CHILD: &str = "EXACT_APPLE_OWN_PROCESS_TEST";
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return true;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "exact-apple-{}-{:?}",
+        std::process::id(),
+        thread.id()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let home = TempDir(path);
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(CHILD, name)
+        .env("HOME", &*home)
+        .env_remove("EXACT_AGENT")
+        .env_remove("EXACT_STORE")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&result.stdout);
+    assert!(
+        result.status.success() && out.contains("1 passed"),
+        "{out}{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    false
 }

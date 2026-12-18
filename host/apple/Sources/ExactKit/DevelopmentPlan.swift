@@ -75,7 +75,7 @@ public struct ExactDevelopmentPlan {
             guard bytes.count <= limit else { throw CocoaError(.fileReadTooLarge) }
             return bytes
         }
-        let plan = try read(0, limit: 32 << 20)
+        let plan = try read(0, limit: 64 << 20)
         guard hasModule else { return (plan, nil) }
         var javascript: ExactModule?, rust: ExactModule?
         if files[1...2].contains(where: { FileManager.default.fileExists(atPath: $0.path) }) {

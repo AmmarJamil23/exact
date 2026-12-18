@@ -169,6 +169,15 @@ final class ExactSwitch: UISwitch {
         get { owner.flatMap { $0.presenter?.dragIn?.dropPoints(of: $0) } ?? super.accessibilityDropPointDescriptors }
         set { super.accessibilityDropPointDescriptors = newValue }
     }
+    #if DEBUG
+    var isConfiguring = false
+    override func setOn(_ on: Bool, animated: Bool) {
+        if isConfiguring, animated {
+            assert(owner?.presenter?.showed(owner!) == true, "ExactSwitch animated initial state before its owner was shown")
+        }
+        super.setOn(on, animated: animated)
+    }
+    #endif
 }
 #endif
 
@@ -206,8 +215,13 @@ final class BuiltInControlKinds: ControlKinding {
     func configure(_ control: UIControl, _ owner: NodeView, checked on: Bool?) {
         #if !os(tvOS)
         if let s = control as? UISwitch {
-            (s as? ExactSwitch)?.owner = owner
-            if let on, s.isOn != on { s.setOn(on, animated: s.window != nil) }
+            let exact = s as? ExactSwitch
+            exact?.owner = owner
+            #if DEBUG
+            exact?.isConfiguring = true
+            defer { exact?.isConfiguring = false }
+            #endif
+            if let on, s.isOn != on { s.setOn(on, animated: s.window != nil && owner.presenter?.showed(owner) == true) }
             assign(s, \.onTintColor, owner.accentUIColor())
             return
         }
@@ -250,13 +264,19 @@ final class BuiltInControlKinds: ControlKinding {
     func observation(_ control: UIControl) -> [String: Any] {
         let size = [InspectionValue.r2(control.bounds.width), InspectionValue.r2(control.bounds.height)]
         if let value = host.valueObservation(control) { return value.merging(["size": size]) { a, _ in a } }
+        let authoredSize = host.presenter.views[UInt32(control.tag)]?.style["control_size"]?.string
         #if os(tvOS)
         let on = (control as? ExactCheckbox)?.isOn ?? false
-        return ["view": "checkbox", "on": on, "size": size]
+        var out: [String: Any] = ["view": "checkbox", "on": on, "size": size]
         #else
         let on = (control as? UISwitch)?.isOn ?? (control as? ExactCheckbox)?.isOn ?? false
-        return ["view": control is UISwitch ? "UISwitch" : control is ExactRadio ? "radio" : "checkbox", "on": on, "size": size]
+        let name = control is UISwitch ? "UISwitch" : control is ExactRadio ? "radio" : "checkbox"
+        var out: [String: Any] = ["view": name, "on": on, "size": size]
         #endif
+        if authoredSize != nil {
+            out["standIns"] = ["-exact-control-size": "UIKit \(out["view"] ?? "control") has no controlSize API; keeps platform size"]
+        }
+        return out
     }
 
     func syncProgress() { host.syncProgress() }

@@ -114,6 +114,8 @@ mod tests {
             traversal: None,
             lists: None,
             format: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            fold_accents: None,
             geometry: None,
             slots: &[],
             derives: &[],
@@ -129,6 +131,7 @@ mod tests {
             failed_mutations: &[],
             store_dependent_derives: &[],
             store_dependent_resources: (&[]).into(),
+            child_derives: None,
         }
     }
 
@@ -221,10 +224,14 @@ mod tests {
             out: vm::Outcome::default(),
             extents: vm::Extents::default(),
             decoded: vm::Decoded::default(),
+            fn_machines: Vec::new(),
             steps: 0,
             calls: 0,
             depth: 0,
+            fn_depth: 0,
+            fn_limit: None,
             refused_read: None,
+            path_param: None,
         };
         assert_eq!(
             crate::machine::run(&mut run, &mut vm::Machine::new()).unwrap(),

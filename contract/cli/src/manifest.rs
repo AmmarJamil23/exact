@@ -27,6 +27,10 @@ pub fn selected_base(id: &str) -> Option<String> {
     variant::base_of(id)
 }
 
+pub(crate) fn cargo_directives_enabled() -> bool {
+    variant::cargo_directives_enabled()
+}
+
 /// The app manifest (`app.json`, LLP 1030 D2; 1030.000 D7) as the bake
 /// reads it — the JSON, and the identity every platform derives from it.
 /// An app without one gets the defaults `scripts/app.mjs` gives it.
@@ -43,6 +47,12 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// Suppress `cargo:` stdout directives emitted by manifest/watch helpers in
+    /// standalone CLI subcommands (`exact-bake compat`) when `OUT_DIR` is set.
+    pub fn suppress_cargo_directives() {
+        variant::suppress_cargo_directives();
+    }
+
     /// Parse JSON bytes literally, refusing repeated member names at any depth
     /// and never interpreting `$serde_json::private::RawValue` as a wrapper
     /// (LLP 1026 D11).
@@ -164,16 +174,20 @@ impl Manifest {
         Ok(placement)
     }
 
-    /// Path to `app_dir`'s declared manifest: a game's resolved
-    /// `.shells/app.json` when present, else `app.json`, or `None` when
-    /// `app_dir` declares neither.
+    /// Path to `app_dir`'s declared manifest: the first of
+    /// [`Manifest::paths_in`] that is a file, or `None` when `app_dir`
+    /// declares neither.
     pub fn file_in(app_dir: &Path) -> Option<std::path::PathBuf> {
-        let resolved = app_dir.join(".shells/app.json");
-        if resolved.is_file() {
-            return Some(resolved);
-        }
-        let direct = app_dir.join("app.json");
-        direct.is_file().then_some(direct)
+        Self::paths_in(app_dir).into_iter().find(|path| {
+            crate::observe_file(path);
+            path.is_file()
+        })
+    }
+
+    /// Where `app_dir`'s manifest is looked for, first to last: a game's
+    /// resolved `.shells/app.json`, then `app.json`.
+    pub fn paths_in(app_dir: &Path) -> [std::path::PathBuf; 2] {
+        [app_dir.join(".shells/app.json"), app_dir.join("app.json")]
     }
 
     /// Read `app_dir`'s declared manifest (`.shells/app.json` or `app.json`),
@@ -264,15 +278,20 @@ impl Manifest {
     /// (`game/app/shells.mjs`); a missing record counts as another.
     pub fn generated_stale(app_dir: &Path) -> bool {
         use sha2::{Digest, Sha256};
-        if !app_dir.join(".shells/app.json").is_file() {
+        let resolved = app_dir.join(".shells/app.json");
+        crate::observe_file(&resolved);
+        if !resolved.is_file() {
             return false;
         }
-        let authored = std::fs::read(app_dir.join("app.json")).map_or_else(
+        let authored_path = app_dir.join("app.json");
+        crate::observe_file(&authored_path);
+        let authored = std::fs::read(&authored_path).map_or_else(
             |_| "none".to_owned(),
             |bytes| format!("{:x}", Sha256::digest(bytes)),
         );
-        std::fs::read_to_string(app_dir.join(".shells/app-source.sha256"))
-            .map_or(true, |recorded| recorded.trim() != authored)
+        let stamp = app_dir.join(".shells/app-source.sha256");
+        crate::observe_file(&stamp);
+        std::fs::read_to_string(&stamp).map_or(true, |recorded| recorded.trim() != authored)
     }
 
     /// `host.<platform>` as an object (empty when absent).
@@ -418,10 +437,10 @@ impl Manifest {
         let Some(target) = self.json.get("share_target").filter(|t| !t.is_null()) else {
             return Ok(None);
         };
-        let Some(hosts) = target.get("hosts") else {
-            return Ok(Some(target));
-        };
         let allowed = &["ios", "macos", "android", "web"];
+        let Some(hosts) = target.get("hosts") else {
+            return Ok(allowed.contains(&platform).then_some(target));
+        };
         let list = host_list(hosts, allowed, true, true, "share_target.hosts")?;
         Ok(list.contains(&platform).then_some(target))
     }
@@ -1182,12 +1201,16 @@ mod share_target_tests {
 
     #[test]
     fn share_target_on_validates_and_filters_supported_unique_host_lists() {
-        assert!(manifest(None).share_target_on("ios").unwrap().is_some());
+        let implicit = manifest(None);
         let all = manifest(Some(json!(["ios", "macos", "android", "web"])));
         for host in ["ios", "macos", "android", "web"] {
+            assert!(implicit.share_target_on(host).unwrap().is_some(), "{host}");
             assert!(all.share_target_on(host).unwrap().is_some(), "{host}");
         }
-        assert!(all.share_target_on("tvos").unwrap().is_none());
+        for host in ["tvos", "watchos", "linux", "windows"] {
+            assert!(implicit.share_target_on(host).unwrap().is_none(), "{host}");
+            assert!(all.share_target_on(host).unwrap().is_none(), "{host}");
+        }
         let ios_only = manifest(Some(json!(["ios"])));
         assert!(ios_only.share_target_on("ios").unwrap().is_some());
         assert!(ios_only.share_target_on("macos").unwrap().is_none());

@@ -518,34 +518,7 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> Surface
         self.device = true;
     }
     fn device_lost(&mut self) -> bool {
-        self.hooks.device_lost();
-        self.hook_clock.reset();
-        self.gpu_timing = None;
-        self.look.retiered();
-        for child in &mut self.placed.children {
-            child.texture = None;
-        }
-        self.device = false;
-        self.render = None;
-        self.ready_work = None;
-        // The replacement device's textures are delivered again.
-        self.waiting.clear();
-        self.held_back = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.uploads = None;
-        }
-        self.format = None;
-        self.storage_limit = 0;
-        if ASSETS && !self.device_assets_invalidated {
-            if let Some(sim) = &mut self.sim {
-                sim.invalidate_device_assets();
-                self.device_assets_invalidated = true;
-            }
-        }
-        self.assets_dirty = true;
-        self.dirty = true;
-        true
+        self.reset_device()
     }
     fn take_error(&mut self) -> Option<SurfaceError> {
         if let Some(refusal) = self.refusal.take() {

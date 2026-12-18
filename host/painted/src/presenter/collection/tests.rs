@@ -1,5 +1,6 @@
 //! The cursor's corrections and the refinement queue.
 use super::*;
+use crate::presenter::fixtures::Rows;
 use exact_runner::AnchorCorrection;
 
 fn snapshot() -> CollectionSnapshot {
@@ -159,20 +160,6 @@ fn empty_collection_padding_resolves_lengths_and_percentages() {
 /// padding all take 0, on either axis, and the runner accepts the report.
 #[test]
 fn a_negative_resolved_padding_is_zero_on_either_axis() {
-    struct Rows;
-    impl DataSource for Rows {
-        fn query(
-            &mut self,
-            _: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Ok(exact_runner::Value::list(
-                (0..50)
-                    .map(|i| exact_runner::Value::Number(i as f64))
-                    .collect(),
-            ))
-        }
-    }
     let below = "\"calc(env(safe-area-inset-bottom) - 12px)\"";
     for list in [
         format!("list virtualized=true width=200 height=100 overflow-x=\"hidden\" padding-top={below} padding-bottom={below}"),
@@ -182,7 +169,7 @@ fn a_negative_resolved_padding_is_zero_on_either_axis() {
         let plan = contract::compile(&source).unwrap();
         let (mut host, error) = Host::boot(
             &plan.encode(),
-            Rows,
+            Rows::Fixed(50),
             Box::new(exact_kernel::MonospaceMeasurer::default()),
             400.,
             500.,
@@ -216,20 +203,6 @@ fn a_negative_resolved_padding_is_zero_on_either_axis() {
 /// padding, which the runner's feedback takes.
 #[test]
 fn a_claimed_list_reports_its_reached_port_and_its_insets_as_padding() {
-    struct Rows;
-    impl DataSource for Rows {
-        fn query(
-            &mut self,
-            _: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Ok(exact_runner::Value::list(
-                (0..50)
-                    .map(|i| exact_runner::Value::Number(i as f64))
-                    .collect(),
-            ))
-        }
-    }
     let vertical = crate::safe_area::ScrollClaim {
         reach: [40., 0., 60., 0.],
         insets: [40., 0., 100., 0.],
@@ -246,7 +219,7 @@ fn a_claimed_list_reports_its_reached_port_and_its_insets_as_padding() {
     ] {
         let source = format!("component App\n  resource rows = rows() as shape number[]\n  view\n    column width=200\n      {list}\n        for x in rows key=x\n          text `${{x}}` width=20 height=20\n");
         let plan = contract::compile(&source).unwrap();
-        let (host, error) = Host::boot(&plan.encode(), Rows, Box::new(exact_kernel::MonospaceMeasurer::default()), 400., 500.)
+        let (host, error) = Host::boot(&plan.encode(), Rows::Fixed(50), Box::new(exact_kernel::MonospaceMeasurer::default()), 400., 500.)
             .unwrap();
         assert!(error.is_none());
         let snapshot = host.collections()[0].clone();
@@ -288,20 +261,6 @@ fn a_claimed_list_reports_its_reached_port_and_its_insets_as_padding() {
 /// stays at the end as its padding grows under the claim; released, it follows back to the unclaimed end.
 #[test]
 fn a_claimed_list_follows_the_claims_end() {
-    struct Rows;
-    impl DataSource for Rows {
-        fn query(
-            &mut self,
-            _: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Ok(exact_runner::Value::list(
-                (0..20)
-                    .map(|i| exact_runner::Value::Number(i as f64))
-                    .collect(),
-            ))
-        }
-    }
     let source = r#"component App
   resource rows = rows() as shape number[]
   state end = 83
@@ -311,7 +270,7 @@ fn a_claimed_list_follows_the_claims_end() {
   action claim
     claimed = !claimed
   view
-    column padding-top=40 height=280 box-sizing="border-box"
+    column margin-top=40 height=180 box-sizing="border-box"
       button "Grow" press=grow testId="grow" position="absolute" top=0 left=220 height=20
       button "Claim" press=claim testId="claim" position="absolute" top=0 left=300 height=20
       list virtualized=true scrollFollowEnd=true height=180 width=200 padding-bottom=end -exact-scroll-content-inset=(claimed ? "0 0 40 0" : "0") box-sizing="border-box" testId="feed"
@@ -320,7 +279,7 @@ fn a_claimed_list_follows_the_claims_end() {
 "#;
     let (mut p, error) = Presenter::boot_with_fixture_fonts(
         &crate::test_plan(source),
-        Rows,
+        Rows::Fixed(20),
         (400., 280.),
         1.,
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/caltrain")),
@@ -400,20 +359,6 @@ fn a_claimed_list_follows_the_claims_end() {
 /// laid-out top, at offset 240, not under the reach at 280, as iOS aligns within what its bars cover.
 #[test]
 fn a_claimed_list_reveals_a_row_in_its_clear_region() {
-    struct Rows;
-    impl DataSource for Rows {
-        fn query(
-            &mut self,
-            _: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Ok(exact_runner::Value::list(
-                (0..40)
-                    .map(|i| exact_runner::Value::Number(i as f64))
-                    .collect(),
-            ))
-        }
-    }
     let source = r#"component App
   resource rows = rows() as shape number[]
   view
@@ -423,7 +368,7 @@ fn a_claimed_list_reveals_a_row_in_its_clear_region() {
 "#;
     let (mut p, error) = Presenter::boot_with_fixture_fonts(
         &crate::test_plan(source),
-        Rows,
+        Rows::Fixed(40),
         (400., 500.),
         1.,
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/caltrain")),

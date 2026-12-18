@@ -53,10 +53,37 @@ pub struct LexError {
     pub span: Span,
 }
 
-const PUNCT: &[&str] = &[
-    "==", "!=", "<=", ">=", "&&", "||", "=>", "(", ")", "{", "}", "[", "]", ",", ":", "?", ".",
-    "=", "+", "-", "*", "/", "%", "<", ">", "!",
-];
+fn punctuation(bytes: &[u8]) -> Option<&'static str> {
+    Some(match bytes {
+        [b'=', b'=', ..] => "==",
+        [b'!', b'=', ..] => "!=",
+        [b'<', b'=', ..] => "<=",
+        [b'>', b'=', ..] => ">=",
+        [b'&', b'&', ..] => "&&",
+        [b'|', b'|', ..] => "||",
+        [b'=', b'>', ..] => "=>",
+        [b'(', ..] => "(",
+        [b')', ..] => ")",
+        [b'{', ..] => "{",
+        [b'}', ..] => "}",
+        [b'[', ..] => "[",
+        [b']', ..] => "]",
+        [b',', ..] => ",",
+        [b':', ..] => ":",
+        [b'?', ..] => "?",
+        [b'.', ..] => ".",
+        [b'=', ..] => "=",
+        [b'+', ..] => "+",
+        [b'-', ..] => "-",
+        [b'*', ..] => "*",
+        [b'/', ..] => "/",
+        [b'%', ..] => "%",
+        [b'<', ..] => "<",
+        [b'>', ..] => ">",
+        [b'!', ..] => "!",
+        _ => return None,
+    })
+}
 
 /// Tokenizes one source text.
 pub struct Lexer;
@@ -144,11 +171,10 @@ impl Lexer {
             // A declaration keyword in the first column cannot continue an
             // expression (it is never a value): a bracket left open above
             // ends here, so what follows lexes as its own declaration.
-            let word = trimmed.split(|c: char| !c.is_ascii_alphanumeric()).next();
             if *depth > 0
                 && indent == 0
                 && matches!(
-                    word,
+                    trimmed.split(|c: char| !c.is_ascii_alphanumeric()).next(),
                     Some(
                         "component"
                             | "font"
@@ -337,59 +363,20 @@ impl Lexer {
                     }
                     continue;
                 }
-                // A vendor-prefixed CSS name, as the Compat Standard spells
-                // some (`-webkit-text-stroke`, LLP 1077 D7), or one Exact
-                // invents (`-exact-press-scale`, LLP 1081 D7), or a custom
-                // property (`--gap`, LLP 1123 D5; the host's own,
-                // `--exact-safe-area-inset-top`, D9): these prefixes only,
-                // and only as an attribute's name (followed by `=`), so
-                // `-webkit-x` in an expression stays a negation.
-                let vendor = ["-webkit-", "-apple-", "-exact-", "--"].iter().find(|p| {
-                    trimmed[pos..].starts_with(*p)
-                        && bytes.get(pos + p.len()).is_some_and(|n| {
-                            let n = *n as char;
-                            n.is_ascii_alphabetic()
-                                || (**p == "--" && (n.is_ascii_digit() || n == '_'))
-                        })
-                        && {
-                            let rest = &trimmed[pos + leading_dashes(p)..];
-                            let end = rest
-                                .find(|c: char| {
-                                    !(c.is_ascii_alphanumeric() || c == '-' || c == '_')
-                                })
-                                .unwrap_or(rest.len());
-                            let after = rest[end..].trim_start_matches([' ', '\t']);
-                            after.starts_with('=') && !after.starts_with("==")
-                        }
-                });
-                let dashes = vendor.map_or(0, |p| leading_dashes(p));
+                let rest = &trimmed[pos..];
+                let dashes = if c == '-' { attribute_prefix(rest) } else { 0 };
                 if c.is_ascii_alphabetic() || c == '_' || dashes > 0 {
-                    // An identifier may contain hyphens — `font-size`,
-                    // `aria-label` — as CSS's do; so, as in CSS `calc()`,
-                    // subtraction between two names needs spaces (`a - b`),
-                    // while `x-1` still lexes as `x`, `-`, `1` (LLP 1017 §8.1).
+                    // Custom properties and data attributes admit digits after
+                    // hyphens (LLP 1123 D5, 1075.003 §3.3). In an expression
+                    // `data-x-1` still means subtraction, as does `x-1`.
+                    let any_hyphen = dashes == 2 || (rest.starts_with("data-") && assigned(rest));
                     let start = pos;
                     pos += dashes;
-                    // A custom property's name, only ever an attribute's, takes
-                    // every character CSS's does (`--gap-2`)
-                    let custom = dashes == 2;
-                    // Data attributes admit any following digits and hyphens
-                    // (LLP 1075.003 §3.3); an expression still reads `data-x-1`
-                    // as subtraction.
-                    let data = trimmed[pos..].starts_with("data-") && {
-                        let rest = &trimmed[pos..];
-                        let end = rest
-                            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                            .unwrap_or(rest.len());
-                        let after = rest[end..].trim_start_matches([' ', '\t']);
-                        after.starts_with('=') && !after.starts_with("==")
-                    };
                     while pos < bytes.len()
                         && ((bytes[pos] as char).is_ascii_alphanumeric()
                             || bytes[pos] == b'_'
                             || (bytes[pos] == b'-'
-                                && (custom
-                                    || data
+                                && (any_hyphen
                                     || bytes
                                         .get(pos + 1)
                                         .is_some_and(|n| (*n as char).is_ascii_alphabetic()))))
@@ -431,9 +418,27 @@ impl Lexer {
                             _ => false,
                         };
                         if !midi_bytes {
+                            let mut message = "a decimal number cannot have leading zeroes; write the decimal value without leading zeroes (10 for decimal ten, 8 for octal 010)".to_string();
+                            // `accent-04` written as one name.
+                            if let [.., Token {
+                                kind: TokenKind::Ident(name),
+                                span: a,
+                            }, Token {
+                                kind: TokenKind::Punct("-"),
+                                span: b,
+                            }] = &out[..]
+                            {
+                                if a.line == span.line
+                                    && a.end_col == b.col
+                                    && b.end_col == span.col
+                                {
+                                    let digits = &trimmed[start..pos];
+                                    message = format!("{message}. A hyphen in a name is followed by a letter, so `{name}-{digits}` is `{name}` minus `{digits}`");
+                                }
+                            }
                             return Err(LexError {
                                 id: "syntax-bad-number",
-                                message: "a decimal number cannot have leading zeroes; write the decimal value without leading zeroes (10 for decimal ten, 8 for octal 010)".into(),
+                                message,
                                 span,
                             });
                         }
@@ -504,7 +509,7 @@ impl Lexer {
                     continue;
                 }
                 if c == '"' {
-                    let (s, end) = Self::string(trimmed, pos, '"', span)?;
+                    let (s, end) = Self::string(trimmed, pos, span)?;
                     out.push(Token {
                         kind: TokenKind::Str(s),
                         span: Span {
@@ -516,7 +521,7 @@ impl Lexer {
                     continue;
                 }
                 if c == '`' {
-                    let end = template_literal_end(trimmed, pos).ok_or(LexError {
+                    let end = template_literal_end(trimmed, pos).ok_or_else(|| LexError {
                         id: "syntax-unterminated-template",
                         message: "template string never closes".into(),
                         span,
@@ -577,14 +582,7 @@ impl Lexer {
                     pos += 6;
                     continue;
                 }
-                let mut matched = None;
-                for p in PUNCT {
-                    if trimmed[pos..].starts_with(p) {
-                        matched = Some(*p);
-                        break;
-                    }
-                }
-                let p = matched.ok_or_else(|| {
+                let p = punctuation(&bytes[pos..]).ok_or_else(|| {
                     // `c` is one byte; the refusal names the whole character.
                     let c = trimmed[pos..].chars().next().unwrap_or(c);
                     // A test's `tap` and `type` steps answer a held ticket by its target.
@@ -661,31 +659,25 @@ impl Lexer {
         (out, errors)
     }
 
-    fn string(
-        text: &str,
-        start: usize,
-        quote: char,
-        span: Span,
-    ) -> Result<(String, usize), LexError> {
+    fn string(text: &str, start: usize, span: Span) -> Result<(String, usize), LexError> {
         let mut out = String::new();
         let mut pos = start + 1;
-        while let Some(c) = text[pos..].chars().next() {
-            match c {
-                '\\' => {
-                    let (decoded, len) = escape(&text[pos + 1..]).map_err(|message| LexError {
-                        id: "syntax-bad-escape",
-                        message,
-                        span,
-                    })?;
-                    out.push(decoded);
-                    pos += 1 + len;
-                }
-                c if c == quote => return Ok((out, pos + 1)),
-                c => {
-                    out.push(c);
-                    pos += c.len_utf8();
-                }
+        while let Some(len) = text.as_bytes()[pos..]
+            .iter()
+            .position(|b| matches!(b, b'"' | b'\\'))
+        {
+            out.push_str(&text[pos..pos + len]);
+            pos += len;
+            if text.as_bytes()[pos] == b'"' {
+                return Ok((out, pos + 1));
             }
+            let (decoded, len) = escape(&text[pos + 1..]).map_err(|message| LexError {
+                id: "syntax-bad-escape",
+                message,
+                span,
+            })?;
+            out.push(decoded);
+            pos += len + 1;
         }
         Err(LexError {
             id: "syntax-unterminated-string",
@@ -830,8 +822,28 @@ fn char_len(text: &str, pos: usize) -> usize {
     text[pos..].chars().next().map(char::len_utf8).unwrap_or(1)
 }
 
-/// How many `-` a name prefix starts with: two for a custom property's
-/// `--`, one for a vendor's.
-fn leading_dashes(prefix: &str) -> usize {
-    prefix.len() - prefix.trim_start_matches('-').len()
+/// Only an attribute name can start with a vendor or custom property prefix.
+/// In an expression `-webkit-x` stays a negation (LLP 1077 D7, 1081 D7).
+fn attribute_prefix(name: &str) -> usize {
+    let prefix = ["--", "-webkit-", "-apple-", "-exact-"]
+        .into_iter()
+        .find(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|rest| {
+                rest.starts_with(|c: char| {
+                    c.is_ascii_alphabetic() || (*prefix == "--" && (c.is_ascii_digit() || c == '_'))
+                })
+            })
+        });
+    match prefix.filter(|_| assigned(name)) {
+        Some("--") => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+fn assigned(name: &str) -> bool {
+    let after = name
+        .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        .trim_start_matches([' ', '\t']);
+    after.starts_with('=') && !after.starts_with("==")
 }

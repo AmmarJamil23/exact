@@ -96,7 +96,8 @@ for (const engine of engines) {
   };
   const tap = (page, testId) => page.getByTestId(testId).click();
   try {
-    const context = await browser.newContext();
+    // WebKit can pause autoplay when the viewfinder starts below the viewport.
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1200 } });
     if (engine !== 'firefox') await context.grantPermissions(['camera'], { origin }).catch(() => {});
     const probe = await context.newPage();
     await probe.goto(origin);
@@ -144,22 +145,33 @@ for (const engine of engines) {
     const kept = await until(page, 'shot', t => t.startsWith('app:/data/kept.'), 15000);
     check(engine, 'a written path gets its extension', /^app:\/data\/kept\.(jpg|png|webp) /.test(kept), kept);
     // The camera app is the web's file input with `capture`, opened in the press; the test plays the person's choice.
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 10000 }), tap(page, 'camera-app')]);
-    const input = await chooser.element().evaluate(el => `${el.accept} capture=${el.getAttribute('capture')}`);
+    const pick = async (testId, file) => {
+      // Playwright's Firefox picker cancels as soon as it opens, before setFiles runs.
+      // Ignore that one browser event only on the input we are about to fill.
+      if (file && engine === 'firefox') await page.evaluate(() => {
+        function opening({ target }) {
+          if (!target.matches('input[type=file][capture]')) return;
+          document.removeEventListener('click', opening, true);
+          target.addEventListener('cancel', event => event.stopImmediatePropagation(), { capture: true, once: true });
+        }
+        document.addEventListener('click', opening, true);
+      });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 10000 }), tap(page, testId)]);
+      const request = await chooser.element().evaluate(el => `${el.accept} capture=${el.getAttribute('capture')}`);
+      await chooser.setFiles(file ?? []);
+      return request;
+    };
+    const input = await pick('camera-app', { name: 'card.jpg', mimeType: 'image/jpeg', buffer: readFileSync(resolve(pkg, 'fixture/card.jpg')) });
     check(engine, 'takePhotoWithCameraApp opens a file input asking for an image from the camera', input === 'image/* capture=', input);
-    await chooser.setFiles({ name: 'card.jpg', mimeType: 'image/jpeg', buffer: readFileSync(resolve(pkg, 'fixture/card.jpg')) });
     const fromApp = await until(page, 'shot', t => /^app:\/tmp\/camera\/2\.jpg /.test(t), 15000);
     check(engine, 'the chosen photo is written and answered as takePhoto answers one', /^app:\/tmp\/camera\/2\.jpg image\/jpeg true [1-9]\d*x[1-9]\d*$/.test(fromApp), `${fromApp} ${await text(page, 'shot-error')}`);
-    const [none] = await Promise.all([page.waitForEvent('filechooser', { timeout: 10000 }), tap(page, 'camera-app')]);
-    await none.setFiles([]);
+    await pick('camera-app');
     const cancelled = await until(page, 'shot-error', t => t === 'AbortError');
     check(engine, 'choosing nothing is AbortError', cancelled === 'AbortError', cancelled);
 
     // A video (LLP 1133.008.000 D2): the input asks for one, and the chosen File is the path's entry by reference.
-    const [recorder] = await Promise.all([page.waitForEvent('filechooser', { timeout: 10000 }), tap(page, 'camera-video')]);
-    const videoInput = await recorder.element().evaluate(el => `${el.accept} capture=${el.getAttribute('capture')}`);
+    const videoInput = await pick('camera-video', { name: 'clip.mp4', mimeType: 'video/mp4', buffer: clip });
     check(engine, 'recordVideoWithCameraApp opens a file input asking for a video from the camera', videoInput === 'video/* capture=', videoInput);
-    await recorder.setFiles({ name: 'clip.mp4', mimeType: 'video/mp4', buffer: clip });
     // An engine that plays no H.264 (Playwright's Chromium) reads no facts: each is 0, as the RFC says of an `error`.
     const plays = await page.evaluate(() => document.createElement('video').canPlayType('video/mp4; codecs="avc1.42C00A"') !== '');
     const want = `app:/tmp/camera/3.mp4 video/mp4 ${clip.length} ${plays ? '1 160x120' : '0 0x0'}`;
@@ -168,8 +180,7 @@ for (const engine of engines) {
     // WebKit's ephemeral context, as its private browsing, stores no Blob in IndexedDB: the bytes there.
     const entry = await stored(page, 'app:/tmp/camera/3.mp4', true), byReference = engine !== 'webkit';
     check(engine, `the video is stored ${byReference ? 'as the chosen File, not its bytes' : 'as its bytes, the store taking no File'}`, entry === `${byReference ? 'blob' : 'bytes'} ${clip.length}`, entry);
-    const [skipped] = await Promise.all([page.waitForEvent('filechooser', { timeout: 10000 }), tap(page, 'camera-video')]);
-    await skipped.setFiles([]);
+    await pick('camera-video');
     const noVideo = await until(page, 'clip-error', t => t === 'AbortError');
     check(engine, 'choosing no video is AbortError', noVideo === 'AbortError', noVideo);
 

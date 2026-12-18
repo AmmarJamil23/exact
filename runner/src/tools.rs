@@ -75,12 +75,31 @@ pub fn sends(plan: &Plan, tool: usize) -> bool {
         .any(|i| i.op == exact_plan::Opcode::Send)
 }
 
+fn input_schema(plan: &Plan, action: exact_plan::ActionsId, face: &Json) -> Json {
+    let action = plan.action(action);
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    for p in action.params.iter() {
+        let p = plan.param(p);
+        let name = p.declared_name(plan);
+        let words = &face["parameters"][name];
+        properties.insert(name.into(), schema(plan, p.ty, words));
+        required.push(json!(name));
+    }
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
 /// MCP's `Tool` objects (MCP 2025-11-25, server/tools) for the tools whose
 /// face names `door`, in the plan's order (LLP 1111.000 D2). The schemas
-/// are those `host/web-js/calls.js` registers with WebMCP: `inputSchema`
-/// the action's parameters with the face's words, `outputSchema` the call's
-/// envelope. The annotations are LLP 1111 D3's table. Every faced tool is
-/// listed; a running app leaves out one whose `available when` is false.
+/// are those WebMCP registers: `inputSchema` the action's parameters with
+/// the face's words, `outputSchema` the call's envelope. The annotations
+/// are LLP 1111 D3's table. Every faced tool is listed; a running app
+/// leaves out one whose `available when` is false.
 pub fn mcp_tools(plan: &Plan, door: &str) -> Vec<Json> {
     let mut listed = Vec::new();
     for (i, t) in plan.tools.iter().enumerate() {
@@ -89,22 +108,7 @@ pub fn mcp_tools(plan: &Plan, door: &str) -> Vec<Json> {
         if !named.is_some_and(|d| d.iter().any(|x| x == door)) {
             continue;
         }
-        let action = plan.action(t.action);
-        let mut properties = Map::new();
-        let mut required = Vec::new();
-        for p in action.params.iter() {
-            let p = plan.param(p);
-            let name = p.declared_name(plan);
-            let words = &face["parameters"][name];
-            properties.insert(name.into(), schema(plan, p.ty, words));
-            required.push(json!(name));
-        }
-        let input = json!({
-            "type": "object",
-            "properties": properties,
-            "required": required,
-            "additionalProperties": false,
-        });
+        let input = input_schema(plan, t.action, &face);
         let returns = t.returns.map(|d| plan.derives[d.0 as usize].ty);
         let consequence = plan.str(t.consequence);
         let read_only = consequence == "reads" && !sends(plan, i);
@@ -122,6 +126,44 @@ pub fn mcp_tools(plan: &Plan, door: &str) -> Vec<Json> {
             "inputSchema": input,
             "outputSchema": envelope(plan, returns),
             "annotations": annotations,
+        }));
+    }
+    listed
+}
+
+/// WebMCP's `Tool` definitions (without `execute`) for the tools whose face
+/// offers the web door, in the plan's order (LLP 1133.023 D8).
+pub fn webmcp_tools(plan: &Plan) -> Vec<Json> {
+    let mut listed = Vec::new();
+    for (i, t) in plan.tools.iter().enumerate() {
+        let face: Json = serde_json::from_str(plan.str(t.face)).unwrap_or_default();
+        if !face.is_object()
+            || !face["doors"]
+                .as_array()
+                .is_none_or(|d| d.iter().any(|x| x == "web"))
+        {
+            continue;
+        }
+        let input = input_schema(plan, t.action, &face);
+        let returns = t.returns.map(|d| plan.derives[d.0 as usize].ty);
+        let consequence = plan.str(t.consequence);
+        let name = plan.str(t.name);
+        let untrusted = returns.is_some_and(|ty| {
+            let row = &plan.types[ty.0 as usize];
+            row.kind == TypeKind::String && row.fields.is_empty()
+        });
+        listed.push(json!({
+            "name": name,
+            "title": face["title"].as_str().unwrap_or(name),
+            "description": plan.str(t.description),
+            "inputSchema": input,
+            "outputSchema": envelope(plan, returns),
+            "annotations": {
+                "readOnlyHint": consequence == "reads" && !sends(plan, i),
+                "consequentialHint": consequence == "destroys"
+                    || (consequence == "writes" && !(t.additive && t.closed)),
+                "untrustedContentHint": untrusted,
+            },
         }));
     }
     listed
@@ -412,6 +454,101 @@ component App
         assert_eq!(
             web[1]["inputSchema"]["required"],
             json!(["title", "author", "pages"])
+        );
+    }
+
+    #[test]
+    fn webmcp_tools_emit_web_annotations_schemas_and_door_filtering() {
+        let source = r#"shape Reply
+  ok: bool
+
+component App
+  state count = 0
+  state note = ""
+  state mode: enum<"fast", "slow"> = "fast"
+  mutation save as shape Reply
+  tool look reads "Look something up." = look
+    returns mode
+  tool search reads "Search through a mutation." = search
+  tool waitFor writes "Wait for ms milliseconds." = waitFor
+    returns count
+  tool addNote writes additive closed "Add a note." = addNote
+    returns note
+  tool replaceNote writes closed "Replace the note." = replaceNote
+  tool native writes "Apple only." = native
+  tool bare writes "No face." = bare
+  action look(q: string)
+    note = q
+  action search
+    send save = runSearch()
+  action waitFor(ms: number, size: enum<"small", "large">)
+    count = ms
+  action addNote
+    note = "Rain at noon"
+  action replaceNote
+    note = "Updated"
+  action native
+    count = 1
+  action bare
+    count = 2
+  view
+    text `${count}`
+"#;
+        let intents = json!({ "tools": {
+            "look": { "title": "Look" },
+            "search": { "title": "Search", "doors": ["web"] },
+            "waitFor": {
+                "title": "Wait For",
+                "doors": ["apple", "web"],
+                "parameters": {
+                    "ms": { "title": "Milliseconds", "type": "integer", "description": "How long, in milliseconds." },
+                    "size": { "title": "Size" }
+                }
+            },
+            "addNote": { "title": "Add Note", "doors": ["web"] },
+            "replaceNote": { "title": "Replace Note", "doors": ["web"] },
+            "native": { "title": "Native", "doors": ["apple"] },
+        } });
+        let plan = faced("webmcp", source, intents);
+        let listed = webmcp_tools(&plan);
+        let names: Vec<&str> = listed.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(
+            names,
+            ["look", "search", "waitFor", "addNote", "replaceNote"]
+        );
+        assert_eq!(
+            listed[0]["annotations"],
+            json!({ "readOnlyHint": true, "consequentialHint": false, "untrustedContentHint": false }),
+            "enum returns is not an untrusted free-form string"
+        );
+        assert_eq!(
+            listed[1]["annotations"],
+            json!({ "readOnlyHint": false, "consequentialHint": false, "untrustedContentHint": false }),
+            "a reads tool that sends is not read-only"
+        );
+        assert_eq!(
+            listed[2]["inputSchema"],
+            json!({
+                "type": "object",
+                "properties": {
+                    "ms": { "type": "integer", "title": "Milliseconds", "description": "How long, in milliseconds." },
+                    "size": { "type": "string", "enum": ["small", "large"], "title": "Size" },
+                },
+                "required": ["ms", "size"],
+                "additionalProperties": false,
+            })
+        );
+        assert_eq!(
+            listed[2]["annotations"],
+            json!({ "readOnlyHint": false, "consequentialHint": true, "untrustedContentHint": false })
+        );
+        assert_eq!(
+            listed[3]["annotations"],
+            json!({ "readOnlyHint": false, "consequentialHint": false, "untrustedContentHint": true })
+        );
+        assert_eq!(
+            listed[4]["annotations"],
+            json!({ "readOnlyHint": false, "consequentialHint": true, "untrustedContentHint": false })
         );
     }
 }

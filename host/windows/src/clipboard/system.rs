@@ -378,9 +378,20 @@ impl exact_painted::presenter::clipboard::Clipboard for Clipboard {
 struct Memory(HGLOBAL);
 impl Memory {
     fn copy(bytes: &[u8]) -> Result<Self, String> {
-        // SAFETY: copy within the movable allocation while it is locked.
+        Self::fill(bytes.len(), |out| {
+            out.copy_from_slice(bytes);
+            Ok(())
+        })
+    }
+
+    fn fill(
+        len: usize,
+        write: impl FnOnce(&mut [u8]) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        // SAFETY: we own all len initialized bytes until the clipboard takes
+        // the block. The slice only lives while the block is locked.
         unsafe {
-            let memory = Self(GlobalAlloc(GMEM_MOVEABLE, bytes.len()));
+            let memory = Self(GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, len));
             if memory.0.is_null() {
                 return Err(error());
             }
@@ -388,8 +399,9 @@ impl Memory {
             if pointer.is_null() {
                 return Err(error());
             }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+            let result = write(std::slice::from_raw_parts_mut(pointer, len));
             GlobalUnlock(memory.0);
+            result?;
             Ok(memory)
         }
     }
@@ -432,8 +444,12 @@ pub(super) fn write(item: &super::Item) -> Result<(), String> {
             return Err(error());
         }
         formats.push((png, Memory::copy(&image.png)?));
-        if let Some(dib) = &image.dib {
-            formats.push((17, Memory::copy(dib)?)); // CF_DIBV5
+        if let Some(rgba) = &image.bitmap_rgba {
+            let (width, height) = image.dimensions();
+            let dib = Memory::fill(image::DIB_HEADER + rgba.len(), |out| {
+                image::dib_v5(width, height, rgba, out)
+            })?;
+            formats.push((17, dib)); // CF_DIBV5
         }
     }
     if let Some(text) = &item.text {

@@ -1,9 +1,7 @@
 # Recipe: update a direct-distribution Mac app's binary
 
-`exact deploy` and `exact push` already update Contract, TypeScript, assets
-and signed Rust modules without a new binary ([over-the-air
-updates](over-the-air-updates.md)). Swift, the host and binary inputs need one:
-for that the app links [Sparkle](https://sparkle-project.org) as its own Swift.
+Use [over-the-air updates](over-the-air-updates.md) for Contract, TypeScript,
+assets and Rust modules. To update Swift or the host, link [Sparkle](https://sparkle-project.org).
 
 1. **`app.json`**, then `bun exact.mjs lock`:
 
@@ -37,8 +35,9 @@ for that the app links [Sparkle](https://sparkle-project.org) as its own Swift.
    let exactModule: ExactModule.Type = Updates.self
    ```
 
-3. **The menu item.** `-exact-menu="about"` puts it under About (LLP 1021).
-   `updateState()` at launch starts the updater.
+3. **The menu item.** `updateState()` starts Sparkle at launch. The button
+   adds a command under About and stays out of the page's Tab order.
+   Hiding it removes the menu item (LLP 1021).
 
    ```contract
    shape Updates
@@ -50,9 +49,9 @@ for that the app links [Sparkle](https://sparkle-project.org) as its own Swift.
      action checkForUpdates
        send checked = checkForUpdates()
      view
-       main padding=16
+       column position="absolute" pointer-events="none"
          if updates.available
-           button "Check for Updates…" -exact-menu="about" press=checkForUpdates
+           button aria-label="Check for Updates…" -exact-menu="about" appearance="none" tabindex=-1 width=1 height=1 padding=0 press=checkForUpdates
    ```
 
    In `app.ts`'s `sources`:

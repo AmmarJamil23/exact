@@ -152,7 +152,7 @@ export function implementation({ changed, agent, log, tracks, files, now = () =>
     const want = !!(v.el && v.shown && v.src && v.reports >= v.changes && entry?.kind === 'video');
     if (v.sub && (!want || v.sub.track !== v.src)) { v.sub.leave(); v.sub = null; v.el?.blank(); }
     // Shown again by the person or the app, a viewfinder that took no lease takes one (§14).
-    if (want && v.sub && !v.sub.live && v.madeBy === 'app' && v.sub.origin !== 'app') { v.sub.leave(); v.sub = null; }
+    if (want && v.sub && v.madeBy === 'app' && v.sub.origin !== 'app') { v.sub.leave(); v.sub = null; }
     if (!want || v.sub) return;
     const sub = { track: v.src, origin: v.madeBy, live: false, leave: () => {} };
     const show = source => {
@@ -334,13 +334,15 @@ export function implementation({ changed, agent, log, tracks, files, now = () =>
       const entry = tracks.lookup(args?.track);
       if (!entry) return { error: 'NotFoundError' };
       if (entry.kind !== 'video') return { error: 'NotSupportedError' };
-      const s = entry.state?.() ?? {};
-      // A track that is not shown takes no photo (D1): ended, disabled, or muted (`idle` among them).
-      if (s.readyState !== 'live' || !s.enabled || s.muted) return { error: 'InvalidStateError' };
-      let blob;
-      try { blob = await capture(args.track, args); }
-      catch (e) { say(`takePhoto: ${e.message}`); return { error: /Error$/.test(e?.name ?? '') ? e.name : 'UnknownError' }; }
-      return kept(blob, args, args.track);
+      const leave = entry.holdPhoto();
+      if (!leave) return { error: 'InvalidStateError' };
+      try {
+        const blob = await capture(args.track, args);
+        return await kept(blob, args, args.track);
+      } catch (e) {
+        say(`takePhoto: ${e.message}`);
+        return { error: /Error$/.test(e?.name ?? '') ? e.name : 'UnknownError' };
+      } finally { leave(); }
     },
     /** The web's system camera UI for a photo, `<input type="file" accept="image/*" capture>`. */
     takePhotoWithCameraApp(args, call) {

@@ -43,52 +43,257 @@ const TARGETS: [(&str, &str); 5] = [
 ];
 
 #[test]
-fn native_bakes_refuse_composition_handlers_by_name_and_web_admits_them() {
+fn unsupported_bakes_refuse_composition_handlers_and_supported_ones_admit_them() {
     let dir = app("composition");
+    let plain_src = "component App\n  view\n    input value=\"\"\n";
     let src = "component App\n  action a(v: string)\n    let x = v\n  view\n    input value=\"\" compositionstart=a compositionend=a\n";
     let source = dir.join("app.contract");
-    std::fs::write(&source, src).unwrap();
     let mut manifest = Manifest::read(&dir).unwrap();
     manifest.json["deploy"]["store"] = serde_json::json!({ "windows": "0" });
     let id = |p, t| super::compatibility_id(&dir, p, t, &manifest, Some(""), false);
+
+    // Without composition handlers, `compositionEvents` is absent from compat inputs and requires.
+    std::fs::write(&source, plain_src).unwrap();
+    let plain_bytes = contract::compile_path(&source).unwrap().encode();
+    let installed_linux = id("linux", "x86_64-unknown-linux-gnu").unwrap();
+    assert!(installed_linux.inputs.get("compositionEvents").is_none());
+    let plain_graph = crate::receipt::plan_graph(
+        &plain_bytes,
+        &installed_linux.inputs,
+        "x86_64-unknown-linux-gnu",
+        &dir,
+    )
+    .unwrap();
+    assert!(plain_graph["artifacts"][0]["requires"]["compositionEvents"].is_null());
+
+    std::fs::write(&source, src).unwrap();
     let msg = "does not support compositionend, compositionstart";
     for (p, t) in TARGETS.into_iter().chain([
         ("linux", "x86_64-unknown-linux-gnu"),
+        ("linux", "aarch64-linux-android"),
         ("windows", "x86_64-pc-windows-gnu"),
+        ("ios", "aarch64-apple-tvos"),
+        ("ios", "aarch64-apple-watchos"),
     ]) {
-        assert!(
-            id(p, t).map_or_else(|e| p != "web" && e.ends_with(msg), |_| p == "web"),
+        let supported = !t.contains("watchos")
+            && matches!(
+                p,
+                "web" | "linux" | "windows" | "android" | "macos" | "ios" | "tvos"
+            );
+        match id(p, t) {
+            Ok(compat) => {
+                assert!(supported, "{p}/{t} should have refused");
+                assert_eq!(compat.inputs["compositionEvents"], serde_json::json!(true));
+            }
+            Err(e) => {
+                assert!(!supported && e.contains(msg), "{p}/{t}: {e}");
+            }
+        }
+    }
+    let expanded_linux = id("linux", "x86_64-unknown-linux-gnu").unwrap();
+    assert_ne!(expanded_linux.id, installed_linux.id);
+    assert!(id("web", "aarch64-linux-android").is_ok());
+
+    let bytes = contract::compile_path(&source).unwrap().encode();
+    let linux_graph = crate::receipt::plan_graph(
+        &bytes,
+        &installed_linux.inputs,
+        "x86_64-unknown-linux-gnu",
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        linux_graph["artifacts"][0]["requires"]["compositionEvents"],
+        serde_json::json!(true)
+    );
+    let android_graph = crate::receipt::plan_graph(
+        &bytes,
+        &serde_json::json!({"platform": "android"}),
+        "aarch64-linux-android",
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        android_graph["artifacts"][0]["requires"]["compositionEvents"],
+        serde_json::json!(true)
+    );
+
+    // Pre-existing Apple cohorts without `compositionEvents` get a distinct cohort id and
+    // artifact `requires.compositionEvents: true`, while watchOS still refuses at build time.
+    for (p, t) in [
+        ("macos", "aarch64-apple-darwin"),
+        ("ios", "aarch64-apple-ios"),
+        ("ios", "aarch64-apple-tvos"),
+    ] {
+        std::fs::write(&source, plain_src).unwrap();
+        let installed_apple = id(p, t).unwrap();
+        assert!(installed_apple.inputs.get("compositionEvents").is_none());
+        let plain_apple_graph =
+            crate::receipt::plan_graph(&plain_bytes, &installed_apple.inputs, t, &dir).unwrap();
+        assert!(plain_apple_graph["artifacts"][0]["requires"]["compositionEvents"].is_null());
+
+        std::fs::write(&source, src).unwrap();
+        let expanded_apple = id(p, t).unwrap();
+        assert_eq!(
+            expanded_apple.inputs["compositionEvents"],
+            serde_json::json!(true)
+        );
+        assert_ne!(expanded_apple.id, installed_apple.id, "{p}/{t}");
+        let apple_graph =
+            crate::receipt::plan_graph(&bytes, &installed_apple.inputs, t, &dir).unwrap();
+        assert_eq!(
+            apple_graph["artifacts"][0]["requires"]["compositionEvents"],
+            serde_json::json!(true),
             "{p}/{t}"
         );
     }
-    let err = id("web", "aarch64-linux-android").unwrap_err();
-    assert!(
-        err.contains("android does not support compositionend, compositionstart"),
-        "{err}"
-    );
-    let bytes = contract::compile_path(&source).unwrap().encode();
+
     std::fs::create_dir(dir.join("app")).unwrap();
     std::fs::rename(&source, dir.join("app/app.contract")).unwrap();
-    assert!(id("macos", "aarch64-apple-darwin")
+    assert!(id("ios", "aarch64-apple-watchos")
         .unwrap_err()
-        .ends_with(msg));
-    let inputs = serde_json::json!({"platform": "linux"});
-    let err = crate::receipt::plan_graph(&bytes, &inputs, "x86_64-unknown-linux-gnu", &dir);
-    assert!(err.unwrap_err().ends_with(msg));
+        .contains("watchos does not support compositionend, compositionstart"));
+    let watch_err = crate::receipt::plan_graph(
+        &bytes,
+        &serde_json::json!({"platform": "ios"}),
+        "aarch64-apple-watchos",
+        &dir,
+    )
+    .unwrap_err();
+    assert!(
+        watch_err.contains("watchos does not support compositionend, compositionstart"),
+        "{watch_err}"
+    );
 }
 
 #[test]
-fn native_bakes_refuse_set_positions_by_name_and_web_admits_them() {
-    let dir = app("set-position");
-    let src = "component Repro\n  view\n    column role=\"listbox\" aria-label=\"Fruits\"\n      text \"Apple\" role=\"option\" aria-selected=false aria-posinset=5 aria-setsize=100\n      text \"Pear\" role=\"option\" aria-setsize=-1\n";
+fn dialog_cancel_prevent_default_separates_apple_cohorts() {
+    let dir = app("dialog_cancel_prevent_default");
     let source = dir.join("app.contract");
-    std::fs::write(&source, src).unwrap();
+    let passive_src = r#"component App
+  state count = 0
+  action onCancel
+    count = count + 1
+  view
+    dialog id="d" cancel=onCancel
+      text "a"
+"#;
+    let blocking_src = r#"component App
+  state dirty = true
+  action onCancel
+    if dirty
+      preventDefault()
+  view
+    dialog id="d" cancel=onCancel
+      text "a"
+"#;
+    std::fs::write(&source, passive_src).unwrap();
+    let passive_bytes = contract::compile_path(&source).unwrap().encode();
+    std::fs::write(&source, blocking_src).unwrap();
+    let blocking_bytes = contract::compile_path(&source).unwrap().encode();
+
     let mut manifest = Manifest::read(&dir).unwrap();
     manifest.json["deploy"]["store"] = serde_json::json!({ "windows": "0" });
     let id = |p, t| super::compatibility_id(&dir, p, t, &manifest, Some(""), false);
+
+    for (p, t) in [
+        ("macos", "aarch64-apple-darwin"),
+        ("ios", "aarch64-apple-ios"),
+        ("ios", "aarch64-apple-tvos"),
+    ] {
+        std::fs::write(&source, passive_src).unwrap();
+        let installed = id(p, t).unwrap();
+        assert!(installed.inputs.get("dialogCancelPreventDefault").is_none());
+        let passive_graph =
+            crate::receipt::plan_graph(&passive_bytes, &installed.inputs, t, &dir).unwrap();
+        assert!(passive_graph["artifacts"][0]["requires"]["dialogCancelPreventDefault"].is_null());
+
+        std::fs::write(&source, blocking_src).unwrap();
+        let expanded = id(p, t).unwrap();
+        assert_eq!(
+            expanded.inputs["dialogCancelPreventDefault"],
+            serde_json::json!(true)
+        );
+        assert_ne!(expanded.id, installed.id, "{p}/{t}");
+        let blocking_graph =
+            crate::receipt::plan_graph(&blocking_bytes, &installed.inputs, t, &dir).unwrap();
+        assert_eq!(
+            blocking_graph["artifacts"][0]["requires"]["dialogCancelPreventDefault"],
+            serde_json::json!(true),
+            "{p}/{t}"
+        );
+    }
+
+    // Non-Apple cohorts stay unchanged.
+    std::fs::write(&source, blocking_src).unwrap();
+    let linux = id("linux", "x86_64-unknown-linux-gnu").unwrap();
+    assert!(linux.inputs.get("dialogCancelPreventDefault").is_none());
+}
+
+/// Real tables and set positions are admitted on graphical native hosts (and
+/// stamped into the native cohort), refused on watchOS, while a grid built
+/// from boxes stays refused by name on every non-web build.
+#[test]
+fn native_bakes_refuse_row_numbers_with_the_reason_for_their_element() {
+    let dir = app("row-numbers");
+    let src = "component Repro\n  view\n    column\n      table aria-rowcount=100\n        tr aria-rowindex=40\n          td\n            text \"A\"\n      column role=\"grid\" aria-rowcount=250\n        row role=\"row\" aria-rowindex=12\n          text \"B\" role=\"gridcell\"\n      row role=\"tablist\"\n        button \"Slide 2\" role=\"tab\" aria-posinset=2 aria-setsize=6\n";
+    std::fs::write(dir.join("app.contract"), src).unwrap();
+    let mut manifest = Manifest::read(&dir).unwrap();
+    manifest.json["deploy"]["store"] = serde_json::json!({ "windows": "0" });
+    let id = |p, t| super::compatibility_id(&dir, p, t, &manifest, Some(""), false);
+    for (p, t) in TARGETS {
+        let named = if t.contains("tvos") { "tvos" } else { p };
+        match id(p, t) {
+            Ok(compat) => assert_eq!((p, &compat.inputs["platform"]), ("web", &"web".into())),
+            Err(e) => assert!(
+                p != "web"
+                    && e.contains(&format!("{named} does not support aria-rowcount, aria-rowindex: a native host presents only a real `table` as a table, so a grid built from boxes has no row numbers there (LLP 1166.001 D3); remove it and put the row's place, or the row count, in the label text"))
+                    && !e.contains("aria-posinset"),
+                "{p}/{t}: {e}"
+            ),
+        }
+    }
+    let watch_err = id("ios", "aarch64-apple-watchos").unwrap_err();
+    assert!(
+        watch_err.contains("watchos does not support aria-rowcount, aria-rowindex: a native host presents only a real `table`")
+            && watch_err.contains("watchos does not support aria-posinset, aria-rowcount, aria-rowindex, aria-setsize: the watch driver does not report written ARIA positions or row counts"),
+        "{watch_err}"
+    );
+}
+
+#[test]
+fn native_bakes_admit_set_positions_and_tables_and_refuse_box_grids_by_name() {
+    let dir = app("set-position");
+    let native_src = "component Repro\n  view\n    column\n      table aria-rowcount=100\n        tr aria-rowindex=40\n          td\n            text \"Row 40\"\n      column role=\"listbox\" aria-label=\"Fruits\"\n        text \"Apple\" role=\"option\" aria-selected=false aria-posinset=5 aria-setsize=100\n        text \"Pear\" role=\"option\" aria-setsize=-1\n";
+    let source = dir.join("app.contract");
+    std::fs::write(&source, native_src).unwrap();
+    let mut manifest = Manifest::read(&dir).unwrap();
+    manifest.json["deploy"]["store"] = serde_json::json!({ "windows": "0" });
+    let id = |p, t| super::compatibility_id(&dir, p, t, &manifest, Some(""), false);
+    for (p, t) in TARGETS {
+        let compat = id(p, t).unwrap_or_else(|e| panic!("native aria numbers {p}/{t}: {e}"));
+        let expect_guard = p != "web";
+        assert_eq!(
+            compat.inputs.get("nativeAriaNumbers"),
+            expect_guard.then_some(&serde_json::json!(true)),
+            "{p}/{t}"
+        );
+    }
+    let watch_native_err = id("ios", "aarch64-apple-watchos").unwrap_err();
+    assert!(
+        watch_native_err.contains(
+            "watchos does not support aria-posinset, aria-rowcount, aria-rowindex, aria-setsize"
+        ) && watch_native_err.contains("watch driver"),
+        "{watch_native_err}"
+    );
+
+    // Box-built grids stay web-only and are refused by name on every other target.
+    let grid_src = "component Repro\n  view\n    column role=\"grid\" aria-rowcount=100\n      row role=\"row\" aria-rowindex=5\n        text \"Apple\" role=\"gridcell\"\n";
+    std::fs::write(&source, grid_src).unwrap();
     let check_err = |p: &str, e: &str| {
-        e.contains(&format!("{p} does not support aria-posinset, aria-setsize"))
-            && e.contains("expo/exact#2779")
+        e.contains(&format!(
+            "{p} does not support aria-rowcount, aria-rowindex"
+        )) && e.contains("real `table`")
             && e.contains("label text")
     };
     for (p, t, named) in TARGETS
@@ -162,30 +367,24 @@ fn native_bakes_refuse_set_positions_by_name_and_web_admits_them() {
         }
     }
     let web_android_receipt = web_android_receipt.unwrap();
-    // Combining composition handlers, authored set positions, and `scrollBy(x, y)` reports all refusals in one run.
-    let combined_src = "component Both\n  action a(v: string)\n    let x = v\n  action down\n    scrollBy(0, 200)\n  view\n    column\n      input value=\"\" compositionstart=a\n      button \"Down\" press=down\n      column role=\"listbox\" aria-label=\"Fruits\"\n        text \"Apple\" role=\"option\" aria-posinset=5 aria-setsize=100\n";
+    // Combining composition handlers, box-built grid row numbers, and `scrollBy(x, y)` reports all refusals in one run.
+    let combined_src = "component Both\n  action a(v: string)\n    let x = v\n  action down\n    scrollBy(0, 200)\n  view\n    column\n      input value=\"\" compositionstart=a\n      button \"Down\" press=down\n      column role=\"grid\" aria-rowcount=100\n        row role=\"row\" aria-rowindex=5\n          text \"Apple\" role=\"gridcell\"\n";
     let combined_path = dir.join("app/app.contract");
     std::fs::write(&combined_path, combined_src).unwrap();
     let combined_bytes = contract::compile_path(&combined_path).unwrap().encode();
-    let web_android_both = id("web", "aarch64-linux-android").unwrap_err();
-    assert!(
-        web_android_both.contains("android does not support compositionstart")
-            && !web_android_both.contains("aria-posinset")
-            && !web_android_both.contains("scrollBy"),
-        "{web_android_both}"
+    let web_android_both = id("web", "aarch64-linux-android").unwrap();
+    assert_eq!(web_android_both.inputs["platform"], "web");
+    assert_eq!(
+        web_android_both.inputs["compositionEvents"],
+        serde_json::json!(true)
     );
-    let web_android_graph_both = crate::receipt::plan_graph(
+    assert!(crate::receipt::plan_graph(
         &combined_bytes,
         &web_android_receipt["inputs"],
         "aarch64-linux-android",
         &dir,
     )
-    .unwrap_err();
-    assert!(
-        web_android_graph_both.contains("android does not support compositionstart")
-            && !web_android_graph_both.contains("aria-posinset"),
-        "{web_android_graph_both}"
-    );
+    .is_ok());
     let web_wasm_both = id("web", "wasm32-unknown-unknown").unwrap();
     assert_eq!(web_wasm_both.inputs["platform"], "web");
     assert!(crate::receipt::plan_graph(
@@ -195,39 +394,72 @@ fn native_bakes_refuse_set_positions_by_name_and_web_admits_them() {
         &dir
     )
     .is_ok());
-    for (p, t, comp_who, set_who, apple_scroll) in [
-        ("linux", "x86_64-unknown-linux-gnu", "linux", "linux", false),
-        ("ios", "aarch64-apple-ios", "ios", "ios", true),
-        ("macos", "aarch64-apple-darwin", "macos", "macos", true),
-        ("ios", "aarch64-apple-tvos", "ios", "tvos", true),
-        ("ios", "aarch64-linux-android", "android", "android", true),
+    for (p, t, comp_who, grid_who, watch_scroll) in [
+        ("linux", "x86_64-unknown-linux-gnu", None, "linux", false),
+        ("ios", "aarch64-apple-ios", None, "ios", false),
+        ("macos", "aarch64-apple-darwin", None, "macos", false),
+        ("ios", "aarch64-apple-tvos", None, "tvos", false),
+        (
+            "ios",
+            "aarch64-apple-watchos",
+            Some("watchos"),
+            "watchos",
+            true,
+        ),
+        ("windows", "x86_64-pc-windows-gnu", None, "windows", false),
+        ("ios", "aarch64-linux-android", None, "android", false),
     ] {
         let err = id(p, t).unwrap_err();
+        let comp_ok = match comp_who {
+            Some(who) => err.contains(&format!("{who} does not support compositionstart")),
+            None => !err.contains("compositionstart"),
+        };
         assert!(
-            err.contains(&format!("{comp_who} does not support compositionstart"))
-                && check_err(set_who, &err)
-                && (err.contains("scrollBy(x, y)") == apple_scroll),
+            comp_ok
+                && check_err(grid_who, &err)
+                && (err.contains("scrollBy(x, y)") == watch_scroll),
             "compat {p}/{t}: {err}"
         );
         let inputs = serde_json::json!({"platform": p});
         let graph_err = crate::receipt::plan_graph(&combined_bytes, &inputs, t, &dir).unwrap_err();
+        let graph_comp_ok = match comp_who {
+            Some(who) => graph_err.contains(&format!("{who} does not support compositionstart")),
+            None => !graph_err.contains("compositionstart"),
+        };
         assert!(
-            graph_err.contains(&format!("{comp_who} does not support compositionstart"))
-                && check_err(set_who, &graph_err),
+            (watch_scroll && graph_err.contains("scrollBy(x, y)"))
+                || (graph_comp_ok && check_err(grid_who, &graph_err)),
             "graph {p}/{t}: {graph_err}"
         );
     }
-    // Set positions + `scrollBy(x, y)` without composition handlers still report both Apple refusals together.
+    // Set positions + `scrollBy(x, y)` is admitted on iOS and reports both refusals on watchOS.
     std::fs::write(
         &combined_path,
         "component Pair\n  action down\n    scrollBy(0, 200)\n  view\n    column role=\"listbox\" aria-label=\"Fruits\"\n      text \"Apple\" role=\"option\" aria-posinset=5\n      button \"Down\" press=down\n",
     )
     .unwrap();
+    let ios_pair = id("ios", "aarch64-apple-ios").unwrap();
+    assert_eq!(
+        ios_pair.inputs.get("nativeAriaNumbers"),
+        Some(&serde_json::json!(true))
+    );
+    let watch_pair_err = id("ios", "aarch64-apple-watchos").unwrap_err();
+    assert!(
+        watch_pair_err.contains("watchos does not support aria-posinset")
+            && watch_pair_err.contains("scrollBy(x, y)")
+            && watch_pair_err.contains("watchOS"),
+        "{watch_pair_err}"
+    );
+    // Box-built grid + `scrollBy(x, y)` reports only the grid refusal on iOS.
+    std::fs::write(
+        &combined_path,
+        "component Pair\n  action down\n    scrollBy(0, 200)\n  view\n    column role=\"grid\" aria-rowcount=50\n      button \"Down\" press=down\n",
+    )
+    .unwrap();
     let pair_err = id("ios", "aarch64-apple-ios").unwrap_err();
     assert!(
-        pair_err.contains("ios does not support aria-posinset")
-            && pair_err.contains("scrollBy(x, y)")
-            && pair_err.contains("Apple hosts"),
+        pair_err.contains("ios does not support aria-rowcount")
+            && !pair_err.contains("scrollBy(x, y)"),
         "{pair_err}"
     );
     let pair_web_android = id("web", "aarch64-linux-android").unwrap();
@@ -249,8 +481,8 @@ fn native_bakes_refuse_set_positions_by_name_and_web_admits_them() {
             "component P3\n  view\n    text \"Hi\" color=\"color(display-p3 1 0 0)\"\n",
         ),
         (
-            "option-p3",
-            "component P3\n  view\n    column role=\"listbox\" aria-label=\"Fruits\"\n      text \"Apple\" role=\"option\" aria-posinset=5 color=\"color(display-p3 1 0 0)\"\n",
+            "grid-p3",
+            "component P3\n  view\n    column role=\"grid\" aria-rowcount=50 color=\"color(display-p3 1 0 0)\"\n      row role=\"row\" aria-rowindex=5\n        text \"Apple\" role=\"gridcell\"\n",
         ),
     ] {
         std::fs::write(&source, src).unwrap();
@@ -282,7 +514,7 @@ fn native_bakes_refuse_set_positions_by_name_and_web_admits_them() {
     }
     std::fs::write(
         &source,
-        "component Hdr\n  view\n    column role=\"listbox\" aria-label=\"Fruits\"\n      text \"Apple\" role=\"option\" aria-posinset=5 color=\"color(rec2100-linear 2 2 2)\"\n",
+        "component Hdr\n  view\n    column role=\"grid\" aria-rowcount=50 color=\"color(rec2100-linear 2 2 2)\"\n",
     )
     .unwrap();
     let hdr_bytes = contract::compile_path(&source).unwrap().encode();
@@ -301,11 +533,12 @@ fn native_bakes_refuse_set_positions_by_name_and_web_admits_them() {
     let plain_web_android = id("web", "aarch64-linux-android").unwrap();
     let plain_android = id("android", "aarch64-linux-android").unwrap();
     assert_eq!(plain_web_android.inputs["platform"], "android");
+    assert_eq!(plain_web_android.inputs.get("nativeAriaNumbers"), None);
     assert_eq!(plain_web_android.to_json(), plain_android.to_json());
 }
 
 #[test]
-fn native_bakes_refuse_select_and_input_control_size_by_name_and_web_admits_them() {
+fn graphical_bakes_admit_select_and_input_control_size() {
     let dir = app("control-size");
     let src = "\
 component App
@@ -334,44 +567,277 @@ component SelectRow
     let mut manifest = Manifest::read(&dir).unwrap();
     manifest.json["deploy"]["store"] = serde_json::json!({ "windows": "0" });
     let id = |p, t| super::compatibility_id(&dir, p, t, &manifest, Some(""), false);
-    let msg = "does not support `-exact-control-size` on input, select";
+    for (p, t) in TARGETS.into_iter().chain([
+        ("linux", "x86_64-unknown-linux-gnu"),
+        ("windows", "x86_64-pc-windows-gnu"),
+    ]) {
+        let got = id(p, t).unwrap_or_else(|e| panic!("{p}/{t}: {e}"));
+        if p == "web" {
+            assert!(
+                got.inputs.get("fieldControlSize").is_none(),
+                "{p}/{t}: web must not add fieldControlSize"
+            );
+        } else {
+            assert_eq!(
+                got.inputs["fieldControlSize"],
+                serde_json::json!(true),
+                "{p}/{t}: native cohort records fieldControlSize"
+            );
+        }
+    }
+    let bytes = contract::compile_path(&source).unwrap().encode();
+    for (platform, target) in [
+        ("macos", "aarch64-apple-darwin"),
+        ("ios", "aarch64-apple-ios"),
+        ("linux", "x86_64-unknown-linux-gnu"),
+        ("windows", "x86_64-pc-windows-gnu"),
+        ("android", "aarch64-linux-android"),
+        ("web", "wasm32-unknown-unknown"),
+    ] {
+        // Simulate a receipt from before this change (no `fieldControlSize` in inputs).
+        let old_inputs = serde_json::json!({"platform": platform});
+        let graph = crate::receipt::plan_graph(&bytes, &old_inputs, target, &dir)
+            .unwrap_or_else(|e| panic!("{platform}/{target}: {e}"));
+        let req = &graph["artifacts"][0]["requires"]["fieldControlSize"];
+        if platform == "web" {
+            assert!(req.is_null(), "{platform}/{target}: {req}");
+        } else {
+            assert_eq!(
+                req,
+                &serde_json::json!(true),
+                "{platform}/{target}: update requires fieldControlSize so pre-change binaries refuse it"
+            );
+        }
+    }
+
+    // Adding `-exact-control-size="small"` to an existing select moves a native
+    // cohort's compatibility id by `fieldControlSize` alone, and a pre-change
+    // receipt's plan graph demands `fieldControlSize: true` for the update.
+    let unsized_src = "component App\n  view\n    select aria-label=\"Choice\"\n      option \"One\" value=\"a\"\n";
+    let sized_src = "component App\n  view\n    select aria-label=\"Choice\" -exact-control-size=\"small\"\n      option \"One\" value=\"a\"\n";
+    std::fs::write(&source, unsized_src).unwrap();
+    let old_compat = id("macos", "aarch64-apple-darwin").unwrap();
+    let old_plan = contract::compile_path(&source).unwrap().encode();
+    assert!(old_compat.inputs.get("fieldControlSize").is_none());
+    assert!(crate::receipt::plan_graph(
+        &old_plan,
+        &old_compat.inputs,
+        "aarch64-apple-darwin",
+        &dir
+    )
+    .unwrap()["artifacts"][0]["requires"]["fieldControlSize"]
+        .is_null());
+    std::fs::write(&source, sized_src).unwrap();
+    let new_compat = id("macos", "aarch64-apple-darwin").unwrap();
+    let new_plan = contract::compile_path(&source).unwrap().encode();
+    assert_ne!(new_compat.id, old_compat.id);
+    let mut stripped = new_compat.inputs.clone();
+    assert_eq!(
+        stripped.as_object_mut().unwrap().remove("fieldControlSize"),
+        Some(serde_json::json!(true))
+    );
+    assert_eq!(stripped, old_compat.inputs);
+    let update_graph =
+        crate::receipt::plan_graph(&new_plan, &old_compat.inputs, "aarch64-apple-darwin", &dir)
+            .unwrap();
+    assert_eq!(
+        update_graph["artifacts"][0]["requires"]["fieldControlSize"],
+        serde_json::json!(true)
+    );
+
+    // Apple bakes refuse `-exact-control-size` on `input type="file"` (no
+    // Apple control presentation for `type:file`), while web and painted
+    // platforms admit it.
+    let file_src = "\
+component App
+  view
+    input type=\"file\" id=\"f\" -exact-control-size=\"large\"
+";
+    std::fs::write(&source, file_src).unwrap();
+    for (p, t) in TARGETS.into_iter().chain([
+        ("linux", "x86_64-unknown-linux-gnu"),
+        ("windows", "x86_64-pc-windows-gnu"),
+    ]) {
+        let apple = matches!(p, "ios" | "macos" | "tvos" | "watchos" | "apple");
+        let got = id(p, t);
+        if apple {
+            let err = got.expect_err(&format!("{p}/{t} must refuse file control-size"));
+            assert!(
+                err.contains("-exact-control-size") && err.contains("input type=\"file\""),
+                "{p}/{t}: {err}"
+            );
+        } else {
+            assert!(got.is_ok(), "{p}/{t}: {got:?}");
+        }
+    }
+    let file_bytes = contract::compile_path(&source).unwrap().encode();
+    for (platform, target, apple) in [
+        ("macos", "aarch64-apple-darwin", true),
+        ("ios", "aarch64-apple-ios", true),
+        ("linux", "x86_64-unknown-linux-gnu", false),
+        ("android", "aarch64-linux-android", false),
+    ] {
+        let inputs = serde_json::json!({"platform": platform});
+        let graph = crate::receipt::plan_graph(&file_bytes, &inputs, target, &dir);
+        if apple {
+            let err = graph.expect_err(&format!(
+                "{platform}/{target} must refuse file control-size"
+            ));
+            assert!(
+                err.contains("-exact-control-size") && err.contains("input type=\"file\""),
+                "{platform}/{target}: {err}"
+            );
+        } else {
+            assert!(graph.is_ok(), "{platform}/{target}: {graph:?}");
+        }
+    }
+
+    // All non-web bakes refuse `-exact-control-size` on `input type="color"`
+    // (native hosts present no color well), while web admits it; Android target
+    // overrides report `android`.
+    let color_src = "\
+component App
+  view
+    input type=\"color\" value=\"#000000\" -exact-control-size=\"small\"
+";
+    std::fs::write(&source, color_src).unwrap();
     for (p, t) in TARGETS.into_iter().chain([
         ("linux", "x86_64-unknown-linux-gnu"),
         ("windows", "x86_64-pc-windows-gnu"),
     ]) {
         let got = id(p, t);
-        assert!(
-            got.as_ref()
-                .map_or_else(|e| p != "web" && e.ends_with(msg), |_| p == "web"),
-            "{p}/{t}: {got:?}"
-        );
+        if p == "web" {
+            assert!(got.is_ok(), "{p}/{t}: {got:?}");
+        } else {
+            let err = got.expect_err(&format!("{p}/{t} must refuse color control-size"));
+            assert!(
+                err.contains(&format!("{p} does not support `-exact-control-size`"))
+                    && err.contains("input type=\"color\""),
+                "{p}/{t}: {err}"
+            );
+        }
     }
-    let bytes = contract::compile_path(&source).unwrap().encode();
-    let inputs = serde_json::json!({"platform": "macos"});
-    let err = crate::receipt::plan_graph(&bytes, &inputs, "aarch64-apple-darwin", &dir);
-    assert!(err.unwrap_err().ends_with(msg));
+    let android_via_linux = id("linux", "aarch64-linux-android")
+        .expect_err("linux/android target must refuse color control-size");
+    assert!(
+        android_via_linux.contains("android does not support `-exact-control-size`")
+            && android_via_linux.contains("input type=\"color\""),
+        "{android_via_linux}"
+    );
+    let color_bytes = contract::compile_path(&source).unwrap().encode();
+    for (platform, target, expected) in [
+        ("macos", "aarch64-apple-darwin", Some("macos")),
+        ("ios", "aarch64-apple-ios", Some("ios")),
+        ("linux", "x86_64-unknown-linux-gnu", Some("linux")),
+        ("windows", "x86_64-pc-windows-gnu", Some("windows")),
+        ("android", "aarch64-linux-android", Some("android")),
+        ("web", "wasm32-unknown-unknown", None),
+    ] {
+        let inputs = serde_json::json!({"platform": platform});
+        let graph = crate::receipt::plan_graph(&color_bytes, &inputs, target, &dir);
+        if let Some(who) = expected {
+            let err = graph.expect_err(&format!("{platform}/{target} must refuse color"));
+            assert!(
+                err.contains(&format!("{who} does not support `-exact-control-size`"))
+                    && err.contains("input type=\"color\""),
+                "{platform}/{target}: {err}"
+            );
+        } else {
+            assert!(graph.is_ok(), "{platform}/{target}: {graph:?}");
+        }
+    }
 
-    // Native buttons, segmented controls, and implied grouped-form switches remain admitted everywhere.
-    let ok_src = "\
+    // Constant-folded unreachable `"color"` branches and standalone `"unset"` clears
+    // are accepted across all targets without introducing a `fieldControlSize` cohort bit.
+    let folded_and_unset = "\
 component App
   view
     column
-      button \"Go\" appearance=\"auto\" -exact-control-size=\"small\"
-      row role=\"tablist\" -exact-control-size=\"large\"
-        button role=\"tab\" \"A\"
-      list appearance=\"auto\"
-        section
-          row
-            text \"Wi-Fi\"
-            input type=\"checkbox\" switch checked=false aria-label=\"Wi-Fi\"
+      input type=(true ? \"text\" : \"color\") value=\"\" -exact-control-size=\"small\"
+      input type=\"file\" id=\"f\" -exact-control-size=\"unset\"
 ";
-    std::fs::write(&source, ok_src).unwrap();
+    std::fs::write(&source, folded_and_unset).unwrap();
     for (p, t) in TARGETS.into_iter().chain([
         ("linux", "x86_64-unknown-linux-gnu"),
         ("windows", "x86_64-pc-windows-gnu"),
     ]) {
-        assert!(id(p, t).is_ok(), "{p}/{t}: {:?}", id(p, t));
+        assert!(
+            id(p, t).is_ok(),
+            "{p}/{t} must accept folded text + unset file"
+        );
     }
+
+    // A plan containing only statically inactive `-exact-control-size` clears on `input`
+    // keeps the pre-change native cohort (no `fieldControlSize` requirement).
+    let unset_only = "\
+component App
+  state flag = false
+  view
+    column
+      input value=\"\" -exact-control-size=\"unset\"
+      input type=\"file\" id=\"f\" -exact-control-size=\"unset\"
+      input type=\"file\" id=\"f_media\"
+        @media (min-width: 800px)
+          -exact-control-size = \"large\"
+        @media (min-width: 600px)
+          -exact-control-size = \"unset\"
+      input type=\"file\" id=\"f_match\" -exact-control-size=(match some(\"unset\") { case some(x) => x, case none => \"unset\" })
+      input type=\"file\" id=\"f_branch_match\" -exact-control-size=(match (flag ? some(\"unset\") : none) { case some(x) => x, case none => \"unset\" })
+      input type=\"file\" id=\"f_concat\" -exact-control-size=(\"un\" + \"set\")
+";
+    std::fs::write(&source, unset_only).unwrap();
+    let unset_compat =
+        id("macos", "aarch64-apple-darwin").expect("unset-only compat accepted on macOS");
+    assert!(
+        unset_compat.inputs.get("fieldControlSize").is_none(),
+        "no-op clear must not add fieldControlSize to native cohort inputs: {}",
+        unset_compat.inputs
+    );
+    let unset_bytes = contract::compile_path(&source).unwrap().encode();
+    let mac_inputs = serde_json::json!({"platform": "macos"});
+    let unset_graph =
+        crate::receipt::plan_graph(&unset_bytes, &mac_inputs, "aarch64-apple-darwin", &dir)
+            .expect("unset-only plan accepted on macOS");
+    let unset_req = &unset_graph["artifacts"][0]["requires"];
+    assert!(
+        unset_req.is_object() && unset_req.get("fieldControlSize").is_none(),
+        "no-op clear must not require fieldControlSize: {unset_graph}"
+    );
+
+    // Clear-only `-exact-control-size` expressions kept in bytecode so a runtime trap
+    // (`range(n)`) can still fire must neither require `fieldControlSize` nor trigger
+    // native `color` or Apple `file` refusals.
+    let trapping_clear = "\
+component App
+  state n = 1
+  view
+    column
+      select -exact-control-size=(range(n).length > 0 ? \"unset\" : \"unset\")
+        option \"One\"
+      input type=\"color\" value=\"#000000\" -exact-control-size=(range(n).length > 0 ? \"unset\" : \"unset\")
+      input type=\"file\" id=\"f\" -exact-control-size=(range(n).length > 0 ? \"unset\" : \"unset\")
+";
+    std::fs::write(&source, trapping_clear).unwrap();
+    for (p, t) in TARGETS.into_iter().chain([
+        ("linux", "x86_64-unknown-linux-gnu"),
+        ("windows", "x86_64-pc-windows-gnu"),
+    ]) {
+        let got = id(p, t).unwrap_or_else(|e| panic!("{p}/{t} must accept trapping clear: {e}"));
+        assert!(
+            got.inputs.get("fieldControlSize").is_none(),
+            "{p}/{t} must not add fieldControlSize for trapping clear: {}",
+            got.inputs
+        );
+    }
+    let trapping_bytes = contract::compile_path(&source).unwrap().encode();
+    let trapping_graph =
+        crate::receipt::plan_graph(&trapping_bytes, &mac_inputs, "aarch64-apple-darwin", &dir)
+            .expect("trapping clear-only plan accepted on macOS");
+    let trapping_req = &trapping_graph["artifacts"][0]["requires"];
+    assert!(
+        trapping_req.is_object() && trapping_req.get("fieldControlSize").is_none(),
+        "trapping clear must not require fieldControlSize: {trapping_graph}"
+    );
 }
 
 /// A faced tool's signature is compiled into the binaries with its door
@@ -736,5 +1202,91 @@ fn linux_receipt_embeds_host_linux_window() {
     assert_eq!(compat.embedded["window"]["minWidth"], 600);
     assert_eq!(compat.embedded["window"]["minHeight"], 400);
     assert_eq!(compat.embedded["window"]["keepRunning"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn plain_atoms_admitted_on_web_and_apple_and_guarded_by_cohort() {
+    let dir = app("plain-atoms");
+    let source = dir.join("app.contract");
+    let plain =
+        "atom mention prefix=\"@\"\ncomponent App\n  view\n    text \"@ada \" atoms=\"mention\"\n";
+    let markdown = plain.replace("atoms=", "markup=\"markdown\" atoms=");
+    let manifest = Manifest::read(&dir).unwrap();
+    let id = |platform, target| {
+        super::compatibility_id(&dir, platform, target, &manifest, Some(""), false)
+    };
+    std::fs::write(&source, &markdown).unwrap();
+    let installed_apple = id("macos", "aarch64-apple-darwin").unwrap();
+    assert!(installed_apple.inputs.get("plainAtoms").is_none());
+    let web = id("web", "wasm32-unknown-unknown").unwrap();
+    assert!(web.inputs.get("plainAtoms").is_none());
+    let markdown_bytes = contract::compile_path(&source).unwrap().encode();
+    let markdown_graph = crate::receipt::plan_graph(
+        &markdown_bytes,
+        &installed_apple.inputs,
+        "aarch64-apple-darwin",
+        &dir,
+    )
+    .unwrap();
+    assert!(markdown_graph["artifacts"][0]["requires"]["plainAtoms"].is_null());
+
+    std::fs::write(&source, plain).unwrap();
+    let plan = contract::compile_path(&source).unwrap();
+    let bytes = plan.encode();
+    // Apple GUI platforms (macOS, iOS, tvOS) admit plain atoms and stamp `plainAtoms: true`
+    // on their cohort and update requirements so older Apple binaries cannot take the update.
+    crate::web_only::check(&dir, Some("tvos"), "aarch64-apple-tvos", [&plan]).unwrap();
+    for (platform, target) in [
+        ("macos", "aarch64-apple-darwin"),
+        ("ios", "aarch64-apple-ios"),
+        ("ios", "aarch64-apple-tvos"),
+    ] {
+        crate::web_only::check(&dir, Some(platform), target, [&plan]).unwrap();
+        let compat = id(platform, target).unwrap();
+        assert_eq!(compat.inputs["plainAtoms"], serde_json::json!(true));
+        let graph = crate::receipt::plan_graph(&bytes, &compat.inputs, target, &dir).unwrap();
+        assert_eq!(
+            graph["artifacts"][0]["requires"]["plainAtoms"],
+            serde_json::json!(true)
+        );
+    }
+    // An update to a plain-atoms plan against an installed Apple cohort without `plainAtoms`
+    // carries `requires.plainAtoms: true`, which the publisher refuses for that cohort.
+    let update_graph = crate::receipt::plan_graph(
+        &bytes,
+        &installed_apple.inputs,
+        "aarch64-apple-darwin",
+        &dir,
+    )
+    .unwrap();
+    assert_eq!(
+        update_graph["artifacts"][0]["requires"]["plainAtoms"],
+        serde_json::json!(true)
+    );
+    // watchOS, Linux, Windows, and Android still refuse plain atoms at bake.
+    for (platform, target) in [
+        ("watchos", "aarch64-apple-watchos"),
+        ("linux", "x86_64-unknown-linux-gnu"),
+        ("windows", "x86_64-pc-windows-msvc"),
+        ("android", "aarch64-linux-android"),
+    ] {
+        let error = crate::web_only::check(&dir, Some(platform), target, [&plan]).unwrap_err();
+        assert!(
+            error.contains("`atoms`") && error.contains(platform),
+            "{error}"
+        );
+    }
+    // Web targets admit plain atoms without adding the Apple cohort bit.
+    for target in [
+        "wasm32-unknown-unknown",
+        "x86_64-unknown-linux-gnu",
+        "aarch64-apple-darwin",
+    ] {
+        let compat = id("web", target).unwrap();
+        assert!(compat.inputs.get("plainAtoms").is_none());
+        let graph = crate::receipt::plan_graph(&bytes, &web.inputs, target, &dir).unwrap();
+        assert!(graph["artifacts"][0]["requires"]["plainAtoms"].is_null());
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

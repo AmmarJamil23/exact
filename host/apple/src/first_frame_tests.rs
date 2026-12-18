@@ -10,14 +10,6 @@ use exact_runner::{DataError, Event};
 #[path = "viewport_translate_tests.rs"]
 mod viewport_translate_tests;
 
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
 const APP: &str = r##"keyframes sweep
   from translate="-24px 0px"
   to translate="64px 8px"
@@ -33,11 +25,11 @@ component A
       box testId="fade" width=24 height=24 opacity=(on ? 0 : 1) transition="opacity 1s linear"
 "##;
 
-fn boot() -> Host<NoData> {
+fn boot() -> Host<()> {
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -50,12 +42,12 @@ fn boot() -> Host<NoData> {
     host
 }
 
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner.kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
 
-fn opacity(host: &Host<NoData>) -> f64 {
+fn opacity(host: &Host<()>) -> f64 {
     let k = host.runner.kernel();
     let key = k.find_by_test_id("fade")[0];
     host.engine
@@ -186,7 +178,7 @@ fn what_core_animation_cannot_play_as_uikit_draws_it_stays_sampled() {
     let plan = contract::compile(PLAYED).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -196,16 +188,15 @@ fn what_core_animation_cannot_play_as_uikit_draws_it_stays_sampled() {
     host.svg.play_transitions = true;
     host.engine.set_lowered_properties(&svg::lowered(true));
     host.start_on_frame(true, 0.0);
-    let key = |host: &Host<NoData>, test_id: &str| {
+    let key = |host: &Host<()>, test_id: &str| {
         let k = host.runner.kernel();
         exact_kernel::motion::motion_node(k.find_by_test_id(test_id)[0])
     };
     let go = id(&host, "go");
     host.dispatch_at(go, Event::Press, 100.0);
     host.tick_at(112.0, 116.0);
-    let played = |host: &Host<NoData>, test_id: &str, p: Property| {
-        host.engine.is_played(key(host, test_id), p)
-    };
+    let played =
+        |host: &Host<()>, test_id: &str, p: Property| host.engine.is_played(key(host, test_id), p);
     assert!(played(&host, "fade", Property::Opacity));
     assert!(played(&host, "plain", Property::BackgroundColor));
     assert!(
@@ -281,6 +272,84 @@ fn the_agents_takeover_reclaims_what_core_animation_plays() {
     );
 }
 
+/// A spring move's spec names the spring as an offset from the target, so
+/// two boxes moved by one distance at one speed carry one spec, and the
+/// presenter's samples of it are the engine's frames (LLP 1055.001 §3).
+#[test]
+fn a_played_spring_is_named_by_its_parameters_and_sampled_as_the_engine_samples_it() {
+    const SPRING: &str = r##"component A
+  state on = false
+  action go
+    on = not on
+  view
+    column
+      button press=go testId="go"
+        text "Go"
+      box testId="near" width=100 height=24 translate=(on ? "0px 0px" : "20px 0px") transition="translate -exact-spring(300, 20, 1)"
+      box testId="far" width=100 height=24 translate=(on ? "30px 0px" : "50px 0px") transition="translate -exact-spring(300, 20, 1)"
+      box testId="part" width=200 height=24 translate=(on ? "0px 0px" : "10% 0px") transition="translate -exact-spring(300, 20, 1)"
+"##;
+    let plan = contract::compile(SPRING).unwrap().encode();
+    let (mut host, _) = Host::boot(
+        &plan,
+        (),
+        Box::new(MonospaceMeasurer::default()),
+        390.0,
+        844.0,
+    )
+    .unwrap();
+    host.svg.box_motion = true;
+    host.svg.play_transitions = true;
+    host.engine.set_lowered_properties(&svg::lowered(true));
+    host.start_on_frame(true, 0.0);
+    host.dispatch_at(id(&host, "go"), Event::Press, 100.0);
+    let batch = host.tick_at(112.0, 116.0);
+    let (near, far) = (
+        spec(&batch, id(&host, "near")),
+        spec(&batch, id(&host, "far")),
+    );
+    assert_eq!(
+        near["sp"],
+        serde_json::json!([300, 20, 1, 20, 0, 0]),
+        "{near}"
+    );
+    assert_eq!(near["add"], 1);
+    assert_eq!(near["v"], serde_json::Value::Null, "no samples: {near}");
+    let part = spec(&batch, id(&host, "part"));
+    assert_eq!(
+        (&part["sp"], &part["f"]),
+        (&near["sp"], &near["f"]),
+        "a percentage is of the box and settles against points: {part}"
+    );
+    assert_eq!(
+        (&near["sp"], &near["f"]),
+        (&far["sp"], &far["f"]),
+        "one distance at one speed is one track"
+    );
+    let node =
+        exact_kernel::motion::motion_node(host.runner.kernel().node(id(&host, "far")).unwrap().key);
+    let frames = host
+        .engine
+        .spring_frames(node, Property::Translate)
+        .unwrap();
+    let count = near["f"].as_u64().unwrap() as usize;
+    assert_eq!(frames.values.len(), count);
+    let mut offsets = vec![0.0; count - 1];
+    crate::spring_track::offsets(
+        &crate::spring_track::config(300.0, 20.0, 1.0),
+        20.0,
+        0.0,
+        &mut offsets,
+    );
+    offsets.push(0.0);
+    for (n, (offset, frame)) in offsets.iter().zip(&frames.values).enumerate() {
+        assert!(
+            (offset - (frame.x - 30.0)).abs() < 1e-9,
+            "frame {n}: {offset} against {frame:?}"
+        );
+    }
+}
+
 /// Review round 2 (Astra 2): a played spring's track is made once and kept
 /// while the transition stands, and dropped with it.
 #[test]
@@ -298,7 +367,7 @@ fn a_played_springs_spec_is_made_once() {
     let plan = contract::compile(SPRING).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -312,10 +381,12 @@ fn a_played_springs_spec_is_made_once() {
     host.dispatch_at(go, Event::Press, 100.0);
     let started = host.tick_at(112.0, 116.0);
     let first = spec(&started, fade);
-    assert!(
-        first["v"].as_array().unwrap().len() > 2,
-        "a spring is its frames: {first}"
+    assert_eq!(
+        first["sp"],
+        serde_json::json!([300, 30, 1, 1, 0, 0]),
+        "a spring is named by its parameters, its offset and velocity at release, and its target: {first}"
     );
+    assert!(first["f"].as_u64().unwrap() > 2, "{first}");
     assert_eq!(host.svg.played_specs.len(), 1);
     let later = host.tick_at(140.0, 150.0);
     assert!(
@@ -391,7 +462,7 @@ component A
     let boot = |on: bool| {
         let mut bridge = crate::abi::Bridge::new();
         bridge.start_on_frame(on, 0.0);
-        let len = bridge.boot(&plan, NoData, crate::abi::Hooks::none(), 390., 844.);
+        let len = bridge.boot(&plan, (), crate::abi::Hooks::none(), 390., 844.);
         let batch = String::from_utf8_lossy(bridge.output_bytes(len as usize)).into_owned();
         (bridge, batch)
     };
@@ -455,7 +526,7 @@ component A
     let plan = contract::compile(LEAVE).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -534,11 +605,11 @@ const ACCORDION: &str = r##"component A
       box testId="following" width=20 height=20 -exact-layout-transition="200ms linear"
 "##;
 
-fn accordion() -> Host<NoData> {
+fn accordion() -> Host<()> {
     let plan = contract::compile(ACCORDION).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -548,7 +619,7 @@ fn accordion() -> Host<NoData> {
     host
 }
 
-fn height(host: &Host<NoData>, test_id: &str) -> f32 {
+fn height(host: &Host<()>, test_id: &str) -> f32 {
     host.runner
         .kernel()
         .node(id(host, test_id))
@@ -601,7 +672,7 @@ component A
     box testId="pulse" width=24 height=24 animation="pulse 1s infinite"
 "##;
     let plan = contract::compile(PULSE).unwrap().encode();
-    let spec = |bridge: &crate::abi::Bridge<NoData>, len: u32| {
+    let spec = |bridge: &crate::abi::Bridge<()>, len: u32| {
         let batch = String::from_utf8_lossy(bridge.output_bytes(len as usize)).into_owned();
         let v: serde_json::Value = serde_json::from_str(&batch).unwrap();
         let op = v["ops"]
@@ -615,7 +686,7 @@ component A
     let mut bridge = crate::abi::Bridge::new();
     bridge.start_on_frame(true, 0.0);
     bridge.input_write(&plan);
-    bridge.prepare_plan(plan.len(), NoData, crate::abi::Hooks::none(), 390., 844.);
+    bridge.prepare_plan(plan.len(), (), crate::abi::Hooks::none(), 390., 844.);
     bridge.start_on_frame(false, 50.0);
     let len = bridge.commit_plan();
     let (stored, batch) = spec(&bridge, len);
@@ -679,7 +750,7 @@ const CAPSULE: &str = r##"component A
 "##;
 
 /// The capsule's presented left edge, and its laid-out one.
-fn capsule_x(host: &Host<NoData>) -> (f64, f32) {
+fn capsule_x(host: &Host<()>) -> (f64, f32) {
     let k = host.runner.kernel();
     let key = k.find_by_test_id("capsule")[0];
     let shown = host
@@ -692,7 +763,7 @@ fn capsule_x(host: &Host<NoData>) -> (f64, f32) {
 
 /// `clock +N` as the agent runs it (`Agent.advanceRunner`, `clock_stepped`):
 /// the request stops it took.
-fn agent_jump(host: &mut Host<NoData>, to: f64) -> usize {
+fn agent_jump(host: &mut Host<()>, to: f64) -> usize {
     let mut stops = 0;
     while stops < 4096 && host.runner.timer_due_ms().is_some_and(|d| d <= to) {
         host.advance_until_request(to);
@@ -707,7 +778,7 @@ fn a_box_a_timer_moves_inside_an_agents_jump_starts_moving_at_the_timer() {
     let plan = contract::compile(CAPSULE).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -872,7 +943,7 @@ fn a_delayed_stepped_transition_fills_with_its_uneased_start() {
         let plan = contract::compile(&app).unwrap().encode();
         let (mut host, _) = Host::boot(
             &plan,
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             390.0,
             844.0,
@@ -913,11 +984,15 @@ fn box_transform_transitions_play_without_sampling_and_reclaim_for_the_agent() {
       box id="more" popover="auto"
         text "Menu"
       box testId="corner" width=40 height=40 transform-origin="0% 0%" rotate=(on ? 180 : 0) transition="rotate 1s linear"
+      box testId="anchored" width=40 height=40 transform-origin="0% 100%" -exact-layout-transition="300ms ease-in-out" translate=(on ? "-40px 0px" : "0px 0px") transition="translate 1s linear"
+        box swipe=go swipe-follow="right" width=20 height=20
+      scroll width=100 height=100 overflow="auto" -exact-max-zoom=4
+        box testId="zoomed" width=200 height=200 translate=(on ? "-40px 0px" : "0px 0px") transition="translate 1s linear"
 "##;
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -926,11 +1001,20 @@ fn box_transform_transitions_play_without_sampling_and_reclaim_for_the_agent() {
     host.start_on_frame(true, 0.0);
     host.dispatch_at(id(&host, "go"), Event::Press, 100.0);
     let batch = host.tick_at(112.0, 116.0);
-    let key = |host: &Host<NoData>, name| {
+    let key = |host: &Host<()>, name| {
         exact_kernel::motion::motion_node(host.runner.kernel().find_by_test_id(name)[0])
     };
+    // A move plays wherever its box is: a handler on it or under it, an
+    // off-centre origin and a layout transition keep nothing sampled
     for (name, property, path) in [
         ("move", Property::Translate, "transform.translation.x"),
+        ("hit", Property::Translate, "transform.translation.x"),
+        (
+            "invoker-parent",
+            Property::Translate,
+            "transform.translation.x",
+        ),
+        ("anchored", Property::Translate, "transform.translation.x"),
         ("turn", Property::Rotate, "transform.rotation.z"),
         ("grow", Property::Scale, "transform.scale.x"),
     ] {
@@ -945,10 +1029,11 @@ fn box_transform_transitions_play_without_sampling_and_reclaim_for_the_agent() {
         }
     }
     if svg::render_server() {
-        assert_eq!(
-            spec(&batch, id(&host, "move"))["v"],
-            serde_json::json!([0, 50])
-        );
+        // Its offset from the target, added over the model
+        let moved = spec(&batch, id(&host, "move"));
+        assert_eq!(moved["v"], serde_json::json!([-50, 0]));
+        assert_eq!(moved["add"], 1);
+        assert_eq!(spec(&batch, id(&host, "grow"))["add"], 0);
         let ops: serde_json::Value = serde_json::from_str(&batch).unwrap();
         let grow = id(&host, "grow");
         let tracks = ops["ops"]
@@ -959,27 +1044,27 @@ fn box_transform_transitions_play_without_sampling_and_reclaim_for_the_agent() {
             .unwrap()["specs"]
             .as_array()
             .unwrap();
+        // The spring from 0.5 at rest, added to its target 0.25
         let y = tracks
             .iter()
             .find(|track| track["k"] == "transform.scale.y")
-            .unwrap()["v"]
-            .as_array()
             .unwrap();
-        assert_eq!(y.first().unwrap(), 0.5);
-        assert_eq!(y.last().unwrap(), 0.25);
+        assert_eq!(y["sp"], serde_json::json!([200, 20, 1, 0.25, 0, 0.25]));
         let radians = spec(&batch, id(&host, "turn"))["v"][1].as_f64().unwrap();
         assert!((radians - std::f64::consts::PI).abs() < 1e-5);
     }
-    for (name, property) in [
-        ("hit", Property::Translate),
-        ("invoker-parent", Property::Translate),
-        ("corner", Property::Rotate),
-    ] {
-        assert!(
-            !host.engine.is_played(key(&host, name), property),
-            "{name} must sample"
-        );
-    }
+    assert!(
+        !host
+            .engine
+            .is_played(key(&host, "corner"), Property::Rotate),
+        "a turn about a corner samples"
+    );
+    assert!(
+        !host
+            .engine
+            .is_played(key(&host, "zoomed"), Property::Translate),
+        "a zoomed child's own transform carries the zoom an added move would miss"
+    );
     host.start_on_frame(false, 300.0);
     host.tick_at(300.0, 300.0);
     assert!(!host
@@ -993,13 +1078,13 @@ fn box_transform_transitions_play_without_sampling_and_reclaim_for_the_agent() {
 }
 
 #[test]
-fn sticky_translation_transitions_stay_sampled_for_host_placement() {
+fn a_sticky_boxs_translation_plays_over_its_placement() {
     let plan = contract::compile(include_str!("../tests/fixtures/sticky-transition.contract"))
         .unwrap()
         .encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         300.0,
         500.0,
@@ -1014,12 +1099,14 @@ fn sticky_translation_transitions_stay_sampled_for_host_placement() {
     let batch = host.tick_at(612.0, 616.0);
     let node = host.runner.kernel().node(id(&host, "pinned")).unwrap();
     let key = exact_kernel::motion::motion_node(node.key);
-    assert!(!host.engine.is_played(key, Property::Translate), "{batch}");
-    assert_eq!(host.engine.value(key, Property::Translate).unwrap().x, 50.0);
-    assert!(
-        motion(&batch),
-        "the host needs a sample while placement can change"
+    // The model holds the target with the sticky offset the presenter adds,
+    // and the move is added over it
+    assert!(host.engine.is_played(key, Property::Translate), "{batch}");
+    assert_eq!(
+        host.engine.value(key, Property::Translate).unwrap().x,
+        100.0
     );
+    assert!(!motion(&batch), "nothing samples it: {batch}");
 }
 
 #[test]
@@ -1142,7 +1229,7 @@ fn a_box_moving_when_a_control_is_measured_stays_where_it_shows() {
     let plan = contract::compile(MEASURED).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -1223,7 +1310,7 @@ fn a_native_button_moves_by_its_centre_at_its_laid_out_size() {
     let plan = contract::compile(NATIVE_MOVING).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

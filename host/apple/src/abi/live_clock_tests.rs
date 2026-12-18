@@ -2,15 +2,7 @@
 //! RFC, D1): a running runner and every one booted later take the choice.
 use super::super::{Bridge, Hooks};
 use exact_plan::Value;
-use exact_runner::{DataError, DataSource};
 use std::sync::atomic::{AtomicU64, Ordering};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const TICKER: &str = r#"component App
   state ticks = 0
@@ -28,12 +20,12 @@ extern "C" fn wall() -> f64 {
     f64::from_bits(WALL.load(Ordering::SeqCst))
 }
 
-fn booted(bridge: &mut Bridge<NoData>) {
+fn booted(bridge: &mut Bridge<()>) {
     let plan = contract::compile(TICKER).unwrap().encode();
-    bridge.boot(&plan, NoData, Hooks::none(), 390.0, 844.0);
+    bridge.boot(&plan, (), Hooks::none(), 390.0, 844.0);
 }
 
-fn ticks(bridge: &Bridge<NoData>) -> f64 {
+fn ticks(bridge: &Bridge<()>) -> f64 {
     bridge
         .host
         .as_ref()
@@ -47,7 +39,7 @@ fn ticks(bridge: &Bridge<NoData>) -> f64 {
 #[test]
 fn the_presenters_clock_reaches_every_boot_until_the_agents_takes_time() {
     WALL.store(500f64.to_bits(), Ordering::SeqCst);
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     // Told before the boot, as `primeTime` does.
     bridge.set_live_clock(Some(wall));
     booted(&mut bridge);
@@ -75,7 +67,7 @@ fn the_presenters_clock_reaches_every_boot_until_the_agents_takes_time() {
 
 #[test]
 fn the_agents_clock_boots_at_zero() {
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.set_live_clock(None);
     booted(&mut bridge);
     assert_eq!(
@@ -107,9 +99,9 @@ fn an_idle_viewport_resize_samples_the_presenters_clock_before_layout() {
     .unwrap()
     .encode();
     OBSERVED.store(500f64.to_bits(), Ordering::SeqCst);
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.set_live_clock(Some(observed));
-    bridge.boot(&plan, NoData, Hooks::none(), 100., 100.);
+    bridge.boot(&plan, (), Hooks::none(), 100., 100.);
     OBSERVED.store(750f64.to_bits(), Ordering::SeqCst);
     bridge.resize(200., 100.);
     let host = bridge.host.as_ref().unwrap();
@@ -151,11 +143,11 @@ component App
     .encode();
     for live in [false, true] {
         NOW.store(0f64.to_bits(), Ordering::SeqCst);
-        let mut bridge = Bridge::<NoData>::new();
+        let mut bridge = Bridge::<()>::new();
         if live {
             bridge.set_live_clock(Some(sample));
         }
-        bridge.boot(&plan, NoData, Hooks::none(), 100., 100.);
+        bridge.boot(&plan, (), Hooks::none(), 100., 100.);
         NOW.store(200f64.to_bits(), Ordering::SeqCst);
         if !live {
             bridge.tick(200.);
@@ -202,9 +194,9 @@ fn wait_admission_crosses_the_apple_batch_boundary() {
         ))
         .unwrap()
         .encode();
-        let mut bridge = Bridge::<NoData>::new();
+        let mut bridge = Bridge::<()>::new();
         bridge.set_live_clock(Some(sample));
-        bridge.boot(&plan, NoData, Hooks::none(), 400., 400.);
+        bridge.boot(&plan, (), Hooks::none(), 400., 400.);
         bridge.timer_waits(30, 0.0, 0);
         NOW.store(10.0f64.to_bits(), Ordering::SeqCst);
         bridge.advance(10.0, 0);
@@ -221,13 +213,13 @@ fn native_timer_batches_keep_independent_windows_across_boots_and_delivery() {
     extern "C" fn native_wall() -> f64 {
         0.0
     }
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.native_timers(true);
     bridge.set_live_clock(Some(native_wall));
     for _ in 0..2 {
         let source = TICKER.replace("every(1000, tick)", "every(1000, tick, tolerance=100)");
         let plan = contract::compile(&source).unwrap().encode();
-        bridge.boot(&plan, NoData, Hooks::none(), 390.0, 844.0);
+        bridge.boot(&plan, (), Hooks::none(), 390.0, 844.0);
         let batch: serde_json::Value = serde_json::from_slice(&bridge.output).unwrap();
         assert_eq!(batch["timers"], true);
         assert!(batch.get("timer_due_ms").is_none());
@@ -267,9 +259,9 @@ fn a_cleared_screen_restates_a_viewport_translate_at_the_presenters_clock() {
     .encode();
     for standalone in [true, false] {
         NOW.store(0f64.to_bits(), Ordering::SeqCst);
-        let mut bridge = Bridge::<NoData>::new();
+        let mut bridge = Bridge::<()>::new();
         bridge.set_live_clock(Some(sample));
-        bridge.boot(&plan, NoData, Hooks::none(), 400., 200.);
+        bridge.boot(&plan, (), Hooks::none(), 400., 200.);
         bridge.screen(400., 600.);
         // `50vh`, 300 pt under the screen, in place of the 300 pt the compiler admits
         let host = bridge.host.as_mut().unwrap();

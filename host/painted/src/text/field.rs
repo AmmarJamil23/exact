@@ -1,7 +1,7 @@
 //! Editing geometry from the immutable glyphs and CSS line boxes used to paint a field.
 use super::{shaping::ShapeData, LayoutRun, Paragraph, Spec, TextEngine};
 use exact_kernel::{Direction, TextAlign};
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{ops::Range, rc::Rc, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 
 type Rect = (f32, f32, f32, f32);
@@ -187,7 +187,7 @@ impl Paragraph {
         (width, height): (f32, f32),
     ) -> (f32, f32) {
         let mut bottom = self.line_bottoms().last().copied().unwrap_or_default();
-        if value.ends_with(super::PARAGRAPH_BREAKS) {
+        if value.ends_with('\n') {
             bottom += self.source.flow_box(std::iter::empty(), &[]).1;
         }
         (
@@ -234,7 +234,7 @@ impl Offsets {
     }
 }
 
-fn line_spans(run: LayoutRun<'_>, data: &ShapeData, offsets: &Offsets) -> Rc<[Span]> {
+fn line_spans(run: LayoutRun<'_>, data: &ShapeData, offsets: &Offsets) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut glyphs = run.glyphs.iter().peekable();
     while let Some(g) = glyphs.next() {
@@ -272,7 +272,7 @@ fn line_spans(run: LayoutRun<'_>, data: &ShapeData, offsets: &Offsets) -> Rc<[Sp
         }
     }
     spans.sort_by_key(|s| s.start);
-    spans.into()
+    spans
 }
 
 impl Geometry {
@@ -285,49 +285,66 @@ impl Geometry {
         previous: Option<(&Paragraph, &Geometry)>,
     ) -> Self {
         let data = &paragraph.source.data;
-        let mut retained = HashMap::new();
-        let key = |run: &LayoutRun<'_>| (run.text.as_ptr(), run.glyphs[0].start);
-        if let Some((old, geometry)) =
-            previous.filter(|(p, _)| !masked && p.source.data.strut_font == data.strut_font)
-        {
-            // Only a shared shape owns the same hard-line text and font metrics.
-            // Its first visual cluster identifies the row when wrapping changes.
-            for (run, line) in old.layout_runs().zip(&geometry.lines) {
-                if !run.glyphs.is_empty() {
-                    retained.insert(key(&run), (run.glyphs, &line.spans));
-                }
-            }
-        }
+        let previous = previous.filter(|(old, _)| {
+            !masked
+                && old.source.data.strut_font == data.strut_font
+                && paragraph.flow.is_none()
+                && old.flow.is_none()
+        });
+        let layout = paragraph.lines();
+        let count = layout.lines.len();
+        // The same shape supplies the text and font metrics. A soft wrap
+        // can still change which glyphs appear together on a visual line.
+        let retained = |row: usize| {
+            let (old, geometry) = previous?;
+            let lines = old.lines();
+            let line = &layout.lines[row];
+            let matched = |i: usize| {
+                let other = lines.lines.get(i)?;
+                (Arc::ptr_eq(
+                    &data.lines[line.hard as usize].shape,
+                    &old.source.data.lines[other.hard as usize].shape,
+                ) && layout.glyphs.same_line(line, &lines.glyphs, other))
+                .then(|| &geometry.lines[i].spans)
+            };
+            // A row before the edit keeps its index. After the edit it keeps its
+            // distance from the end, even if the replacement changed wrapping.
+            matched(row).or_else(|| matched(lines.lines.len().checked_sub(count - row)?))
+        };
         let mut hard_starts = vec![(0, 0)];
         let mut units = 0;
-        let mut after_cr = false;
-        for (byte, c) in value.char_indices() {
-            units += c.len_utf16() as u32;
-            if !masked && super::PARAGRAPH_BREAKS.contains(&c) {
-                let next = (byte + c.len_utf8(), units);
-                if c == '\n' && after_cr {
-                    *hard_starts.last_mut().unwrap() = next
-                } else {
-                    hard_starts.push(next)
-                }
+        let mut byte = 0;
+        for piece in value.split_inclusive('\n') {
+            byte += piece.len();
+            units += if piece.is_ascii() {
+                piece.len()
+            } else {
+                piece.encode_utf16().count()
+            } as u32;
+            if !masked && piece.ends_with('\n') {
+                hard_starts.push((byte, units));
             }
-            after_cr = c == '\r';
         }
         let (ascent, descent) = data.strut_font;
         let area = |y: f32| (y - ascent, ascent + descent);
-        let mut lines = Vec::new();
+        let mut lines: Vec<Line> = Vec::with_capacity(count);
+        let mut first_row = 0;
+        let mut preceding = 0..0;
         let empty_spans: Rc<[Span]> = Rc::default();
         let mut mapped_line = None;
-        for run in paragraph.layout_runs() {
-            let (byte, base) = hard_starts[run.line_i];
-            let spans = if value.is_empty() || run.glyphs.is_empty() {
+        for (row, line) in layout.lines.iter().enumerate() {
+            let (byte, base) = hard_starts[line.hard as usize];
+            if lines.last().is_some_and(|line| line.base != base) {
+                preceding = first_row..lines.len();
+                first_row = lines.len();
+            }
+            let peer = preceding.next();
+            let spans = if value.is_empty() || line.glyph_count() == 0 {
                 empty_spans.clone()
-            } else if let Some((_, spans)) = retained
-                .get(&key(&run))
-                .filter(|(glyphs, _)| std::ptr::eq(*glyphs, run.glyphs) || *glyphs == run.glyphs)
-            {
+            } else if let Some(spans) = retained(row) {
                 Rc::clone(spans)
             } else {
+                let run = paragraph.layout_run(row).unwrap();
                 // Wrapped rows index the same hard line. A flowed row indexes the whole paragraph.
                 if mapped_line.as_ref().is_none_or(|(i, _)| *i != run.line_i) {
                     let end = hard_starts.get(run.line_i + 1).map_or(value.len(), |s| s.0);
@@ -338,19 +355,27 @@ impl Geometry {
                     };
                     mapped_line = Some((run.line_i, Offsets::new(&value[byte..end], masked)));
                 }
-                line_spans(run, data, &mapped_line.as_ref().unwrap().1)
+                let spans = line_spans(run, data, &mapped_line.as_ref().unwrap().1);
+                // Offsets are local to a hard line. Its wrapped rows can have the
+                // same hit positions as the preceding line even when the text differs.
+                if let Some(row) = peer.filter(|&i| lines[i].spans.as_ref() == spans.as_slice()) {
+                    Rc::clone(&lines[row].spans)
+                } else {
+                    spans.into()
+                }
             };
+            let (top, baseline, height) = paragraph.line_band(row);
             let start = base + spans.first().map_or(0, |s| s.start);
             let end = base + spans.last().map_or(0, |s| s.end);
             lines.push(Line {
                 start,
                 end,
                 base,
-                top: run.line_top,
-                height: run.line_height,
-                baseline: run.line_y,
+                top,
+                height,
+                baseline,
                 empty_x: if lines.is_empty() { first_x } else { empty_x },
-                text: area(run.line_y),
+                text: area(baseline),
                 spans,
             });
             if value.is_empty() {
@@ -689,6 +714,25 @@ impl Geometry {
 mod tests {
     use super::*;
     use exact_kernel::{StyleProps, WhiteSpace};
+
+    #[test]
+    fn equal_hit_spans_share_storage_across_wrapped_hard_lines() {
+        let style = StyleProps::default().with_rows(|rows| rows.white_space = WhiteSpace::PreWrap);
+        let text = "1111 2222 3333\n4444 5555 6666\n😀 xx";
+        let spec = crate::paint::text_spec(&style, text);
+        let mut engine = super::super::fixtures::engine();
+        let paragraph = engine.edited_field(&spec, Some(55.), None);
+        let geometry = Geometry::new(&paragraph, text, false, 0., 0., None);
+        let first = |i| paragraph.layout_runs().position(|r| r.line_i == i).unwrap();
+        let rows = first(1);
+        assert!(rows > 1);
+        assert_eq!(first(2), rows * 2);
+        for row in 0..rows {
+            assert_eq!(geometry.lines[row].spans, geometry.lines[rows + row].spans);
+            assert!(geometry.shares_spans(row, &geometry, rows + row));
+        }
+        assert!(!geometry.shares_spans(first(2), &geometry, rows));
+    }
 
     #[test]
     fn edited_rows_keep_their_hit_spans_when_their_offsets_and_baselines_move() {

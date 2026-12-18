@@ -1,4 +1,5 @@
 use super::*;
+use exact_kernel::ControlSize;
 
 #[test]
 fn neutral_control_text_kernel_and_painter_share_pinned_font_lines() {

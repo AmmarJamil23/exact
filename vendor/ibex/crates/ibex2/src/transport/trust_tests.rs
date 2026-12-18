@@ -122,3 +122,34 @@ fn android_without_a_ca_bundle_uses_its_trust_manager() {
         ureq::tls::RootCerts::PlatformVerifier
     ));
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[test]
+fn partial_trust_bundle_keeps_its_usable_root() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::{env, fs, io::Write, process};
+
+    // The transport caches its first read for the life of the process.
+    if env::var_os("IBEX_TEST_PARTIAL_BUNDLE").is_some() {
+        assert_eq!(super::tls::tls_config().1, Roots::System(1));
+        return;
+    }
+    let path = env::temp_dir().join(format!("ibex-roots-{}.pem", process::id()));
+    let mut file = fs::File::create_new(&path).unwrap();
+    for body in [STANDARD.encode(ROOT), "!".to_owned()] {
+        writeln!(
+            file,
+            "-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----"
+        )
+        .unwrap();
+    }
+    drop(file);
+    let status = process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env("IBEX_TEST_PARTIAL_BUNDLE", "1")
+        .env("SSL_CERT_FILE", &path)
+        .env_remove("SSL_CERT_DIR")
+        .status();
+    fs::remove_file(path).unwrap();
+    assert!(status.unwrap().success());
+}

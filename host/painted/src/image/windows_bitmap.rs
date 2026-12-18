@@ -1,4 +1,4 @@
-//! Bounded metadata for the Windows bitmap and icon codecs.
+//! Bounded metadata for Windows bitmap, icon and ISO-BMFF image codecs.
 use super::png_decode::{inspect_png, Header};
 use exact_raster::{Metadata, PixelSize, Refusal, MAX_HEADER_BYTES, MAX_SOURCE_PIXELS};
 use std::io::{BufReader, Read, Seek, SeekFrom};
@@ -15,12 +15,17 @@ pub(super) fn inspect(
     input: &mut (impl Read + Seek),
     encoded_bytes: u64,
 ) -> Result<Option<Header>, Refusal> {
-    let (natural, header_bytes, icon) = if head.starts_with(b"BM") {
+    let (natural, header_bytes, icon, animated) = if head.starts_with(b"BM") {
         let (size, bytes) = bitmap_size(head, encoded_bytes)?;
-        (size, bytes, None)
+        (size, bytes, None, false)
+    } else if let Some((_, sequence, end)) =
+        super::jpeg_decode::isobmff::sniff(head, input, encoded_bytes)
+    {
+        let (natural, bytes) = crate::picker::read_isobmff_meta(input, encoded_bytes, end)?;
+        (natural, bytes, None, sequence)
     } else if head.starts_with(&[0, 0, 1, 0]) {
         let (natural, bytes, icon) = icon_entry(head, input, encoded_bytes)?;
-        (natural, bytes, Some(icon))
+        (natural, bytes, Some(icon), false)
     } else {
         return Ok(None);
     };
@@ -35,6 +40,7 @@ pub(super) fn inspect(
         encoded_bytes,
         header_bytes,
     });
+    header.animated = animated;
     if let Some(entry) = icon {
         // Keep the PNG decoder's sampling and alpha rounding when the icon wraps a PNG.
         let mut prefix = [0; 33];

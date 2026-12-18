@@ -70,6 +70,6 @@ export function composerRecords(path, fallback) {
       tag(1005, Buffer.concat([le(20, 0), string('public.layeredimage')])), tag(1006, le(1)),
     ]), empty, { width: 1024, height: 1024, scale: 100, format: 0x44415441 }));
   }
-  for (const idiom of [1, 2]) records.push({ name, kind: 'icon', dark: false, idiom, scale: 1, index: 1, filename: basename(fallback), original, ...bitmapPixels(original) });
+  for (const idiom of [1, 2]) records.push({ name, kind: 'icon', dark: false, idiom, scale: 1, index: 1, filename: basename(fallback), original, ...bitmapPixels(original, { icon: true }) });
   return records;
 }

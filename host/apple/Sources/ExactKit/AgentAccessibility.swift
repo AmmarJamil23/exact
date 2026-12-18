@@ -197,12 +197,14 @@ extension Presenter {
         }
         #endif
         #if os(iOS) || os(tvOS)
-        /// Whether the walk's rules leave `start` exposed: no view at or above it is hidden, transparent or hidden
-        /// from accessibility, and none `stops` it.
+        /// Whether UIKit's `hitTest(_:with:)` considers `start` and its ancestry visible (no view hidden or below
+        /// UIKit's `0.01` hit-test alpha cutoff, matching `RouteGeometry.shownBar`), not hidden from accessibility,
+        /// and not stopped by `stops`. This uses hit-test visibility to decide whether a native bar control is still
+        /// shown on screen and owes an accessibility element (excluding fading platters whose spring overshoots
+        /// negative or rings near zero after `transitionCoordinator` clears on iOS 27.1), distinct from `visit`'s
+        /// `<= 0` transparency rule (UIKit exposes faint positive subtrees such as `alpha = 0.001` to accessibility).
         func exposed(_ start: UIView, unless stops: (UIView) -> Bool) -> Bool {
-            sequence(first: start, next: \.superview).allSatisfy { view in
-                !view.isHidden && view.alpha != 0 && !view.accessibilityElementsHidden && !stops(view)
-            }
+            start.isHitTestVisibleInAncestry { $0.accessibilityElementsHidden || stops($0) }
         }
         w.nativeTabBar = navigation.tabController.flatMap { tabs -> UIView? in
             guard let owner = tabs.viewIfLoaded,
@@ -240,6 +242,12 @@ extension Presenter {
             case .failure(let limit):
                 w.gaps.append(.init(root: "bar-title", reason: "the lookup for UIKit's title stopped: it would read more than \(TitleLookupLimit.limit) views of \(limit.place)",
                                     affects: .nodes([id])))
+            }
+        }
+        for (id, object) in navigation.projectedSearchObjects() {
+            w.projections[ObjectIdentifier(object)] = id
+            if let backing = (object as? UIBarButtonItem)?.agentBackingView {
+                w.projections[ObjectIdentifier(backing)] = id
             }
         }
         if w.nativeTabBar is UITabBar, let items = navigation.tabController?.tabBar.items {
@@ -380,7 +388,7 @@ extension Presenter {
                 #endif
                 if !entered { exclusion.append(geometry) }
             }
-            if v.alpha == 0, !exclusion.contains("transparent") { exclusion.append("transparent") }
+            if v.alpha <= 0, !exclusion.contains("transparent") { exclusion.append("transparent") }
             if v === w.nativeTabBar, !exclusion.isEmpty { w.nativeTabBarExcluded = true }
         }
         if !exclusion.isEmpty && !w.excluded { return }
@@ -539,19 +547,26 @@ extension Presenter {
     private func emit(_ obj: AnyObject, role forced: String?, parent: Int?, exclusion: [String], into w: inout AxWalk) -> Int? {
         if w.elements.count >= w.limit { w.more += 1; return nil }
         var fields = 0
+        /// ECMAScript `String.prototype.trim()` whitespace (ECMA-262 §12.2–12.3): matches `agent-ax.mjs`'s `!name?.trim()`.
+        func isECMAScriptWhitespace(_ scalar: UnicodeScalar) -> Bool {
+            switch scalar.value {
+            case 0x0009...0x000D, 0x2028, 0x2029, 0xFEFF: true
+            default: scalar.properties.generalCategory == .spaceSeparator
+            }
+        }
         func cut(_ s: String?) -> String? {
             guard let s else { return nil }
             if s.count <= 200 { return s }
             fields += 1
-            if s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "" }
+            if s.unicodeScalars.allSatisfy(isECMAScriptWhitespace) { return "" }
             return String(s.prefix(199)) + "…"
         }
         let i = w.elements.count
         var e: [String: Any] = ["i": i, "parent": parent ?? NSNull()]
         func putName(_ name: String) {
-            let fieldsBeforeName = fields
-            e["name"] = cut(name) ?? ""
-            if fields > fieldsBeforeName { e["nameTruncated"] = true }
+            let cutName = cut(name) ?? ""
+            e["name"] = cutName
+            if name.count > 200, !cutName.isEmpty { e["nameTruncated"] = true }
         }
         let (id, via) = axOwner(obj, projections: w.projections)
         e["id"] = id ?? NSNull()
@@ -602,7 +617,12 @@ extension Presenter {
         e["interactive"] = forced == nil && (o.accessibilityRespondsToUserInteraction || editable || names.contains("button") || names.contains("link") || names.contains("adjustable"))
         if let actions = o.accessibilityCustomActions, !actions.isEmpty { e["actions"] = actions.prefix(16).compactMap { cut($0.name) } }
         native["role"] = names
-        if let ident = (o as? UIAccessibilityIdentification)?.accessibilityIdentifier, ident != axTestId(id) { native["identifier"] = cut(ident) }
+        if let ident = (o as? UIView)?.accessibilityIdentifier
+            ?? (o as? UIAccessibilityElement)?.accessibilityIdentifier
+            ?? (o as? UIAccessibilityIdentification)?.accessibilityIdentifier,
+           !ident.isEmpty, ident != axTestId(id) {
+            native["identifier"] = cut(ident)
+        }
         // A data table's rows and columns, and a cell's first row, rows, first column and columns, as Android's reader says them.
         if o.accessibilityContainerType == .dataTable, let table = obj as? UIAccessibilityContainerDataTable {
             native["collection"] = [table.accessibilityRowCount(), table.accessibilityColumnCount()]

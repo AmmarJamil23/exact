@@ -4,6 +4,14 @@ import XCTest
 /// A replaced element's content meets its border's inner curve, as Chrome
 /// draws them (CSS Backgrounds 3 §5.3), drawn offscreen.
 final class BorderContentCurveTests: XCTestCase {
+    func testFlightMixesCSSShapesAndSwitchesThePlatformCurveAtHalfway() {
+        let bevel = CornerShape([0, 0, 0, 0])
+        XCTAssertEqual(CornerShape.mix(bevel, nil, progress: 0.5), CornerShape([0.5, 0.5, 0.5, 0.5]))
+        let squircle = CornerShape([2, 2, 2, 2])
+        XCTAssertEqual(CornerShape.mix(.continuous, squircle, progress: 0.49), .continuous)
+        XCTAssertEqual(CornerShape.mix(.continuous, squircle, progress: 0.5), squircle)
+    }
+
     func testContentMeetsTheBordersInnerCurve() throws {
         // 100×100, a 10-point border and only a top-right radius of 100:
         // the inner radius 90 is reduced to the content box's 80.

@@ -203,7 +203,6 @@ private struct Builder {
     /// a block at its row and column, past the cells that span into it.
     mutating func table(_ kids: [DragHtml.Node], _ run: Run, _ outer: Block, _ style: [(String, String)]) {
         let table = NSTextTable()
-        table.layoutAlgorithm = .automatic
         if let width = style.first(where: { $0.0 == "width" })?.1 { size(table, width, run) }
         var head: [DragHtml.Node] = [], body: [DragHtml.Node] = [], foot: [DragHtml.Node] = []
         for case .element(let tag, let attrs, let rows) in kids {
@@ -260,7 +259,11 @@ private struct Builder {
             switch name {
             case "background-color": cell.backgroundColor = colour(value)
             case "vertical-align":
+                #if os(macOS)
+                cell.verticalAlignment = value == "middle" ? .middleAlignment : value == "bottom" ? .bottomAlignment : value == "top" ? .topAlignment : .baselineAlignment
+                #else
                 cell.verticalAlignment = value == "middle" ? .middle : value == "bottom" ? .bottom : value == "top" ? .top : .baseline
+                #endif
             case "width": size(cell, value, run)
             case _ where name.hasPrefix("padding-"): padding[side] = length(value, run) ?? 1
             case _ where name.hasSuffix("-width"): border[side] = length(value, run) ?? 0
@@ -276,43 +279,44 @@ private struct Builder {
 
     func size(_ block: NSTextBlock, _ value: String, _ run: Run) {
         if value.hasSuffix("%"), let n = Double(value.dropLast()) {
-            block.setValue(n, type: .percentage, for: .width)
+            block.setValue(n, type: Self.percent, for: .width)
         } else if let n = length(value, run) {
-            block.setValue(n, type: .absolute, for: .width)
+            block.setValue(n, type: Self.points, for: .width)
         }
     }
 
-    /// A block's widths on a layer, top, right, bottom and left. Before iOS
-    /// 27 a block takes one width for every edge, the largest here.
-    static func edges(_ block: NSTextBlock, _ layer: NSTextBlock.Layer, _ widths: [CGFloat]) {
-        let edges: [CGRectEdge] = [.minYEdge, .maxXEdge, .maxYEdge, .minXEdge]
-        if #available(iOS 27.0, macOS 27.0, *) {
-            for (edge, width) in zip(edges, widths) { block.setWidth(width, type: .absolute, for: layer, rectEdge: edge) }
-        } else {
-            #if os(macOS)
-            for (edge, width) in zip(Self.macEdges, widths) { block.setWidth(width, type: .absolute, for: layer, edge: edge) }
-            #else
-            block.setWidth(widths.max() ?? 0, type: .absolute, for: layer)
-            #endif
-        }
-    }
-
+    // AppKit's original names and per-edge methods work with both SDKs.
     #if os(macOS)
-    /// Top, right, bottom and left as AppKit's edges before macOS 27 name them.
-    static let macEdges: [NSRectEdge] = [.minY, .maxX, .maxY, .minX]
+    static let points = NSTextBlock.ValueType.absoluteValueType, percent = NSTextBlock.ValueType.percentageValueType
+    static let sides: [NSRectEdge] = [.minY, .maxX, .maxY, .minX]
+    #else
+    static let points = NSTextBlock.ValueType.absolute, percent = NSTextBlock.ValueType.percentage
+    static let sides: [CGRectEdge] = [.minYEdge, .maxXEdge, .maxYEdge, .minXEdge]
     #endif
 
-    static func borderColours(_ block: NSTextBlock, _ colours: [DragColor]) {
-        let edges: [CGRectEdge] = [.minYEdge, .maxXEdge, .maxYEdge, .minXEdge]
-        if #available(iOS 27.0, macOS 27.0, *) {
-            for (edge, colour) in zip(edges, colours) { block.setBorderColor(colour, rectEdge: edge) }
+    /// Before iOS 27 a block takes one width for every edge, the largest here.
+    static func edges(_ block: NSTextBlock, _ layer: NSTextBlock.Layer, _ widths: [CGFloat]) {
+        #if os(macOS)
+        for (edge, width) in zip(sides, widths) { block.setWidth(width, type: points, for: layer, edge: edge) }
+        #else
+        if #available(iOS 27.0, *) {
+            for (edge, width) in zip(sides, widths) { block.setWidth(width, type: points, for: layer, rectEdge: edge) }
         } else {
-            #if os(macOS)
-            for (edge, colour) in zip(Self.macEdges, colours) { block.setBorderColor(colour, for: edge) }
-            #else
-            block.setBorderColor(colours.first)
-            #endif
+            block.setWidth(widths.max() ?? 0, type: points, for: layer)
         }
+        #endif
+    }
+
+    static func borderColours(_ block: NSTextBlock, _ colours: [DragColor]) {
+        #if os(macOS)
+        for (edge, colour) in zip(sides, colours) { block.setBorderColor(colour, for: edge) }
+        #else
+        if #available(iOS 27.0, *) {
+            for (edge, colour) in zip(sides, colours) { block.setBorderColor(colour, rectEdge: edge) }
+        } else {
+            block.setBorderColor(colours.first)
+        }
+        #endif
     }
 
     /// One paragraph of runs. An empty block makes none, as CSS gives it no

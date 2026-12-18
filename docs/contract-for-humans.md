@@ -557,8 +557,51 @@ component Card
 ```
 
 Declare `slot` on the receiving component and place `children` in its view.
-The supplied children retain their caller's lexical scope and providers. This
-is one slot, not named slots or an arbitrary render-function API.
+The supplied children retain their caller's lexical scope and providers rather
+than the receiving component's `provide` section. This is one slot, not named
+slots or an arbitrary render-function API.
+
+A `slot` section may also list indented `name = expr` or bare `name` entries,
+evaluated in the receiving component's own scope, to satisfy matching `inject`
+fields of components inside that use's fill at any depth:
+
+```contract
+component App
+  view
+    ToggleGroup(label="Formatting")
+      ToggleItem(value="bold", label="Bold")
+      ToggleItem(value="italic", label="Italic")
+
+component ToggleGroup
+  props
+    label: string
+  state current = "bold"
+  action select(v: string)
+    current = v
+  slot
+    groupValue = current
+    groupSelect = select
+  view
+    row role="group" aria-label=label gap=4
+      children
+
+component ToggleItem
+  props
+    value: string
+    label: string
+  inject
+    groupValue: string
+    groupSelect: action
+  view
+    button label aria-pressed=(groupValue == value) press=groupSelect(value)
+```
+
+Slot entries reach only that use's fill, never the receiving component's own
+view, so sibling uses hold independent state. An action listed under `slot` is
+typed from the receiving component alone, so any parameter not inferred there
+must declare its type. Shadowing an enclosing `provide` section or another
+component's `slot` is a compile error, while nesting the same component reads
+the nearer use.
 
 ## Resources and mutations
 
@@ -752,7 +795,10 @@ resource profile = loadProfile(id) as shape Profile else previewProfile()
 
 These are alternative declarations. `empty` supplies the type's zero, with named
 constant field overrides for a record. A source-call placeholder takes plain-value
-arguments, not state, and is answered once at build. See
+arguments, not state: a pure one is answered once at build, while one that draws
+entropy or reads a device fact is evaluated on the host. The view shows its type's
+zero while the source loads or its worker takes the turn. The source must answer
+in that turn. See
 [placeholder examples](../contract/corpus/placeholder.contract);
 [RealWorld](../apps/realworld/app.contract) uses `else empty(…)`.
 
@@ -915,7 +961,7 @@ call outside them fails. The capabilities are:
 
 | Grant | Allows |
 |---|---|
-| `net.fetch https://api.example.com` | `fetch` to that origin (`https://*.example.com` for its subdomains; `https:` or `http:` for every origin of the scheme, as a CSP scheme source). Native checks each redirect before contact. Web checks the final response URL. On render-server pages, `connect-src` uses app grants: a hop outside the page origin and app grants is blocked before contact (`Network`); a hop the app grants but this source does not can receive a 307 POST body and return to a source-granted final URL, succeeding on web while native refuses. Static and dev pages have no such CSP, so even an app-ungranted hop can be contacted and a return chain can succeed. Without CSP, an ungranted final URL fails after contact, naming where it led: `outside the app's grants (net.fetch): redirected to https://other.example` |
+| `net.fetch https://api.example.com` | `fetch` to that origin (`https://*.example.com` for its subdomains; `https:` or `http:` for every origin of the scheme, as a CSP scheme source, except a literal cloud metadata address such as `169.254.169.254`). Native checks each redirect before contact. Web checks the final response URL. On render-server pages, `connect-src` uses app grants: a hop outside the page origin and app grants is blocked before contact (`Network`); a hop the app grants but this source does not can receive a 307 POST body and return to a source-granted final URL, succeeding on web while native refuses. Static and dev pages have no such CSP, so even an app-ungranted hop can be contacted and a return chain can succeed. Without CSP, an ungranted final URL fails after contact, naming where it led: `outside the app's grants (net.fetch): redirected to https://other.example` |
 | `net.websocket wss://api.example.com` | a WebSocket to that origin (`wss:` or `ws:` for every origin of the scheme) |
 | `sqlite.open app:/data/name.db` | `storage.sqlite.open` on that path |
 | `fs.read app:/data/dir`, `fs.write app:/data/dir` | `storage.fs` under that prefix (`app:/data`, `app:/cache`, `app:/tmp`) |
@@ -1170,6 +1216,22 @@ font "Flex"
 
 These are syntax examples requiring real font files. Apply with
 `font-family="Brand"`. Respect the font's license and use the app's asset layout.
+A file is TTF, OTF or WOFF2, and its name ends in the format it holds
+(`.ttf` or `.otf`, or `.woff2`). The web loads a WOFF2 file as a browser does,
+and the native hosts decode it to the font it compresses. The build refuses a
+file that is not one font a browser would draw: a font collection, which holds
+several, bytes that are not a font or do not decode, and a font without one of
+the tables a browser requires (`cmap`, `head`, `hhea`, `hmtx`, `maxp`, `name`,
+`OS/2`, `post`, and its glyphs). A native binary built before WOFF2 faces
+would draw a WOFF2 family in a fallback face, so the first WOFF2 face a native
+app's `app.contract` declares moves its compatibility id and ships in a new
+binary, not as an update. A face only its watch entry declares leaves the id as
+it is, and the web's id does not move.
+On the web JS target, each declared face is `font-display: optional`: a font
+that arrives after its short block period is not drawn in that page view.
+`app.json`'s `host.web.fontDisplay` (`swap`, `fallback`, `block` or `auto`)
+replaces it. `swap` and `block` show the font when it arrives, and `fallback`
+shows it only if it arrives within its short swap period (CSS Fonts 4 §2.4).
 A face is an `@font-face` rule: one weight, or for a variable file a range
 (`100 1000`), which draws every `font-weight` in it on the file's `wght` axis.
 The one-line form takes the file's own ranges, so a variable file declared
@@ -1336,10 +1398,13 @@ spacing. Title-to-subtitle spacing stays the platform's. `align-items` and
 `small`, `medium`, `large`; `-exact-corner-style` takes `dynamic`, `small`,
 `medium`, `large`, `capsule`. `-exact-corner-style` is for native buttons only;
 `-exact-control-size` also works on native `select` and single-line `input`
-controls on the web (directly or in a `control` part alongside `accent-color`;
-native bakes, terminal, and watchOS refuse it on `select` and `input` by name
-until their host mappings land) and on segmented controls (a `tablist` or
-`radiogroup`), while `textarea` and `appearance="none"` controls refuse it.
+controls (directly or in a `control` part alongside `accent-color`) across
+macOS (`NSControl.controlSize`), iOS and tvOS (`UIButton.Configuration.buttonSize`
+on `select`; `UITextField` stays at Dynamic Type `.body` as a declared stand-in),
+the web, and painted hosts (Linux, Windows and Android), and on segmented
+controls (a `tablist` or `radiogroup`). `textarea`, `appearance="none"`
+controls, `input type="file"` on Apple hosts, `input type="color"` on native
+hosts, and terminal and watchOS targets refuse it.
 With explicit `appearance="auto"`, `border-radius` sets a radius and wins over
 the named corner style. Under the default, a radius makes the button bare. `padding`
 and its longhands set content insets; leave them absent for the style's own.
@@ -1553,14 +1618,16 @@ the window below the status bar, `medium` half that; `fit-content` rests at
 (`host/android/README.md`). macOS and desktop Linux ignore the detent
 (LLP 1075.003 §9.11, LLP 1115.000 D4.8).
 
-A sheet's width on an iPad is its route's `navigationSizing`. `automatic`, the
+A sheet's sizing is its route's `navigationSizing`. `automatic`, the
 default, is the platform's own sheet, as UIKit and SwiftUI present one: a form
 sheet, centred at a standard size, on iPadOS 18 and later, and a page sheet
 before. `page` is a page sheet, the window's full width, for a sheet whose
 content needs the room, as a camera's or an editor's does; `form` is a form
-sheet on every version. On an iPhone and a closed iPhone Duo the three are the
-same full-width sheet, and the other hosts' sheets have one size. It is read as
-the sheet is presented.
+sheet on every version; `fitted` sizes the sheet's height to its content across
+iOS, Android, desktop and narrow web windows and refuses explicit
+`navigationDetent` stops. On an iPhone and a closed iPhone Duo `automatic`,
+`page` and `form` are the same full-width sheet. It is read as the sheet is
+presented.
 
 A route pushed while a sheet is on top is shown inside that sheet, which keeps the
 detents of the route that opened it, and Back returns to the route before it in
@@ -1774,7 +1841,9 @@ an `iframe` in the system's WPE WebKit 2.54 or later and draws its picture as pa
 of the app's own paint, on every display and headless; where WPE WebKit is not
 installed (Debian testing and unstable package it; Debian 13 has 2.48, and Ubuntu
 and Fedora do not package it yet) the frame keeps its box and
-draws nothing, and the journal says why.
+draws nothing, the journal says why, and the frame's `error` fires with that
+reason in place of `load`, so the app can show something else. A Windows frame
+without the WebView2 runtime does the same.
 
 A hyphenated tag can address the app's native module: the bake checks the tag
 against `app.json`'s `modules` list, and its unknown attributes pass to the
@@ -1849,12 +1918,17 @@ attributes. On the web JS target the two are literals: the page's HTML fixes the
 viewport policy before the app runs, so the build refuses a computed value.
 `exactViewport` also carries `prefersReducedMotion`,
 `prefersReducedTransparency`, `prefersContrast` and `prefersColorScheme`: facts
-for the app to honor, not automatic engine policy. `displayMode: string` reads
+for the app to honor, not automatic engine policy. On Android
+`prefersReducedMotion` is true while the animator duration scale is 0, which
+Remove animations, Developer options and some battery savers set. Where an
+app's motion does not play on a phone, read the scale first:
+`adb shell settings get global animator_duration_scale`. `displayMode: string` reads
 CSS's current `display-mode`: the browser's media query on the web (in Chrome,
 an agent's `prefer display-mode` replaces the reading and leaves the query
-alone). macOS and Windows report `fullscreen` while their window is in full
-screen. The window otherwise reports `window-controls-overlay` when the overlay
-is enabled, or `standalone`. Other native hosts report `standalone`. On
+alone). macOS, Windows and desktop Linux windows report `fullscreen` while the
+window is in full screen. When not in full screen, a macOS or Windows window
+reports `window-controls-overlay` while the overlay is enabled, and every
+native host reports `standalone` otherwise. On
 `exactPage`, `navigationType` is how the browser loaded the page
 (`navigate`, `reload` or `back_forward`), and empty in a native app. Available fields are documented beside their source validation (LLP 1039); start with [the viewport corpus](../contract/corpus/viewport.contract).
 

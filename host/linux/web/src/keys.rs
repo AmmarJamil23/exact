@@ -2,6 +2,13 @@
 //! an XKB keycode (the evdev code plus 8) and a keysym, which WebKit reads
 //! back as `KeyboardEvent.code` and `key`, and types from.
 
+#[path = "../../src/input/function.rs"]
+mod function;
+
+fn function_index(name: &str) -> Option<usize> {
+    function::NAMES.iter().position(|&key| key == name)
+}
+
 /// The XKB keycode of the physical key a DOM `code` names; 0 when unknown.
 pub fn keycode(code: &str) -> u32 {
     let evdev = match code {
@@ -63,16 +70,6 @@ pub fn keycode(code: &str) -> u32 {
         "AltLeft" => 56,
         "Space" => 57,
         "CapsLock" => 58,
-        "F1" => 59,
-        "F2" => 60,
-        "F3" => 61,
-        "F4" => 62,
-        "F5" => 63,
-        "F6" => 64,
-        "F7" => 65,
-        "F8" => 66,
-        "F9" => 67,
-        "F10" => 68,
         "Numpad7" => 71,
         "Numpad8" => 72,
         "Numpad9" => 73,
@@ -86,8 +83,6 @@ pub fn keycode(code: &str) -> u32 {
         "Numpad3" => 81,
         "Numpad0" => 82,
         "NumpadDecimal" => 83,
-        "F11" => 87,
-        "F12" => 88,
         "NumpadEnter" => 96,
         "ControlRight" => 97,
         "NumpadDivide" => 98,
@@ -105,7 +100,12 @@ pub fn keycode(code: &str) -> u32 {
         "MetaLeft" => 125,
         "MetaRight" => 126,
         "ContextMenu" => 127,
-        _ => return 0,
+        _ => {
+            let Some(i) = function_index(code) else {
+                return 0;
+            };
+            u32::from(function::EVDEV[i])
+        }
     };
     evdev + 8
 }
@@ -167,19 +167,7 @@ pub fn keysym(key: &str) -> u32 {
         "CapsLock" => 0xffe5,
         "Meta" => 0xffe7,
         "Alt" => 0xffe9,
-        "F1" => 0xffbe,
-        "F2" => 0xffbf,
-        "F3" => 0xffc0,
-        "F4" => 0xffc1,
-        "F5" => 0xffc2,
-        "F6" => 0xffc3,
-        "F7" => 0xffc4,
-        "F8" => 0xffc5,
-        "F9" => 0xffc6,
-        "F10" => 0xffc7,
-        "F11" => 0xffc8,
-        "F12" => 0xffc9,
-        _ => 0,
+        _ => function_index(key).map_or(0, |i| function::XK_F1 + i as u32),
     }
 }
 
@@ -195,6 +183,9 @@ mod tests {
         assert_eq!((keycode("Tab"), keysym("Tab")), (23, 0xff09));
         assert_eq!((keycode("ArrowDown"), keysym("ArrowDown")), (116, 0xff54));
         assert_eq!((keycode("F12"), keysym("F12")), (96, 0xffc9));
+        assert_eq!((keycode("F13"), keysym("F13")), (191, 0xffca));
+        assert_eq!((keycode("F24"), keysym("F24")), (202, 0xffd5));
+        assert_eq!((keycode("F25"), keysym("F25")), (0, 0));
         assert_eq!(keysym("é"), 0xe9);
         assert_eq!(keysym("€"), 0x0100_20ac);
         assert_eq!(keysym(" "), 0x20);

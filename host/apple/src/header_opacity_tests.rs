@@ -4,18 +4,9 @@
 //! promotes cleanly before its first frame.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
+use exact_runner::Event;
 
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
-fn node_id(host: &Host<NoData>, name: &str) -> u32 {
+fn node_id(host: &Host<()>, name: &str) -> u32 {
     let k = host.runner.kernel();
     let key = k.find_by_test_id(name)[0];
     k.node_by_key(key).unwrap().id
@@ -47,7 +38,7 @@ component App
     let plan = contract::compile(app).unwrap().encode();
     let (mut host, boot_batch) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

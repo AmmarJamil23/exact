@@ -297,13 +297,15 @@ impl<D: DataSource> Presenter<D> {
                     .map(|_| ())
             }
             1 => {
-                self.reader.lifting_touch = true;
+                use super::contact::crossing::Slop;
+                self.reader.lifting_slop =
+                    Some(crossing.map_or(Slop::Reader(None), Slop::from_reader));
                 self.reader.height_scroll_release = None;
                 if crossing.is_some_and(|word| word != 0) {
                     self.disarm_plain_press();
                 }
                 let result = self.pointer_up_at(x, y, now, at);
-                self.reader.lifting_touch = false;
+                self.reader.lifting_slop = None;
                 result.map(|_| ())
             }
             2 => self.reader_move(x, y, now, at, crossing),
@@ -313,7 +315,8 @@ impl<D: DataSource> Presenter<D> {
             }
             _ => {
                 let bits = self.pointer_kind.press_bit()
-                    | self.contact_owner().map_or(0, PointerKind::press_bit);
+                    | self.contact_owner().map_or(0, PointerKind::press_bit)
+                    | self.pointer_owner().map_or(0, PointerKind::press_bit);
                 let r = self.pointer_cancel(now);
                 self.buttons_released(bits);
                 r
@@ -378,7 +381,7 @@ impl<D: DataSource> Presenter<D> {
     pub(super) fn replacement_blocked(&self) -> bool {
         let runner = self.host.runner();
         if self.activation_failed.is_some() {
-            runner.has_pending()
+            runner.has_replacement_pending()
         } else {
             runner.holds_replacement()
         }
@@ -539,6 +542,7 @@ impl<D: DataSource> Presenter<D> {
                     self.viewport.1,
                     Some(&carried),
                     Some(self.host.runner().delivery().clone()),
+                    self.fold_accents,
                 )
             },
         )?;
@@ -560,7 +564,10 @@ impl<D: DataSource> Presenter<D> {
         let faults = self.host.runner().faults().clone();
         host.install_presence();
         self.host = host;
-        self.host.runner_mut().share_faults(&faults);
+        match carried.fault_snapshot() {
+            Some(snap) => self.host.runner_mut().share_faults_spent(&faults, &snap),
+            None => self.host.runner_mut().share_faults(&faults),
+        }
         // The old executor lets go of everything, then says which uploads had
         // begun to go out; the rest never left (LLP 1016.000 D10).
         self.executor.forget(|_| false);
@@ -838,5 +845,94 @@ mod tests {
         p.reader_fling_ended(scroller);
         p.resume_reload();
         assert_eq!(p.replacement_pending(), None);
+    }
+
+    #[test]
+    fn a_superseded_post_holds_module_replacement_until_settlement_decides() {
+        #[derive(Clone)]
+        struct PostSource {
+            keeps: bool,
+        }
+        impl DataSource for PostSource {
+            fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
+                Err(DataError::UnknownSource(name.into()))
+            }
+            fn answer(
+                &mut self,
+                _: &mut exact_runner::Store,
+                _: &str,
+                _: &[Value],
+            ) -> Result<exact_runner::Answer, DataError> {
+                Ok(exact_runner::Answer::Later(
+                    exact_runner::Request::post_json("https://example.test/write", "{}"),
+                ))
+            }
+            fn parse(
+                &mut self,
+                _: &mut exact_runner::Store,
+                _: &str,
+                _: &[Value],
+                _: exact_runner::Outcome,
+            ) -> Result<exact_runner::Answer, DataError> {
+                Ok(exact_runner::Answer::Now(Value::Number(1.0)))
+            }
+            fn keep_sent(
+                &mut self,
+                _: &exact_runner::Store,
+                let_go: &[exact_runner::InFlight<'_>],
+                _: bool,
+            ) -> Vec<Option<u64>> {
+                let_go.iter().map(|_| self.keeps.then_some(77)).collect()
+            }
+            fn replacement(&self, _: &[u8], _: &str, _: Vec<u8>) -> Result<Self, DataError> {
+                Ok(self.clone())
+            }
+        }
+        let plan = crate::test_plan(
+            "component App\n  resource n = feed(\"n\") as shape number\n  view\n    text `${n}`\n",
+        );
+        for keeps in [false, true] {
+            let mut l = exact_runner::time::Launch::NONE;
+            l.faults = Some(String::new());
+            let (mut p, error) = exact_runner::time::launching_with(l, || {
+                Presenter::boot_with(
+                    &plan,
+                    PostSource { keeps },
+                    (200., 200.),
+                    1.,
+                    PathBuf::new(),
+                    PainterChoice::Cpu,
+                )
+            })
+            .unwrap();
+            assert!(error.is_none());
+            p.painted = true;
+            assert!(p.host.runner().has_pending());
+
+            let armed = exact_runner::agent::handle(
+                p.host.runner(),
+                r#"{"op":"prefer","faults":{"answerSource":"feed","value":5}}"#,
+            );
+            assert!(!armed.contains("\"error\""), "{armed}");
+            assert!(!p.host.runner().has_pending(), "keeps={keeps}");
+            assert!(p.replacement_blocked(), "keeps={keeps}");
+            p.activation_failed = Some("failed".into());
+            assert!(p.replacement_blocked(), "keeps={keeps}");
+            p.activation_failed = None;
+
+            let module = Some(crate::delivery::Module {
+                receipt: String::new(),
+                bytes: Vec::new(),
+            });
+            assert_eq!(
+                p.reload_module(&plan, PostSource { keeps }, module, false)
+                    .unwrap(),
+                ReloadResult::Held("requests"),
+                "keeps={keeps}"
+            );
+
+            assert!(p.land_then().1.is_none());
+            assert_eq!(p.replacement_blocked(), keeps, "keeps={keeps}");
+        }
     }
 }

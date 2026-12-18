@@ -34,6 +34,9 @@ fn balance_and_the_part_colours_are_written_for_the_browser() {
     assert_eq!(ink, "--exact-placeholder-color:rgba(0,128,0,0.5019608);");
     let dim = text(StyleId::BackdropColor, "#00000000");
     assert_eq!(dim, "--exact-backdrop-color:rgba(0,0,0,0);");
+    exact_kernel::style::link_backdrop_filter();
+    let frost = text(StyleId::BackdropPartFilter, "blur(10px)");
+    assert_eq!(frost, "--exact-backdrop-filter:blur(10px);");
 }
 
 /// CSS Fonts 4 §6.12: `font-feature-settings` is written as CSS serializes it.
@@ -831,7 +834,7 @@ fn non_viewport_translate_declarations_match_origin_main() {
                 (StyleId::Translate, t("10px 20px 30px")),
                 (StyleId::TranslateZ, t("10px 20px 30px")),
             ],
-            "translate:10px 20px 30px;",
+            "translate:10px 20px 30px;--exact-translate-z:30px;",
         ),
         (
             "z-only",
@@ -839,7 +842,7 @@ fn non_viewport_translate_declarations_match_origin_main() {
                 (StyleId::Translate, t("0 0 8px")),
                 (StyleId::TranslateZ, t("0 0 8px")),
             ],
-            "translate:0px 0px 8px;",
+            "translate:0px 0px 8px;--exact-translate-z:8px;",
         ),
         (
             "pct-px",
@@ -874,7 +877,7 @@ fn non_viewport_translate_declarations_match_origin_main() {
                 (StyleId::TranslatePercent, t("calc(10px + 25%) 4px 12px")),
                 (StyleId::TranslateZ, t("calc(10px + 25%) 4px 12px")),
             ],
-            "translate:calc(10px + 25%) 4px 12px;",
+            "translate:calc(10px + 25%) 4px 12px;--exact-translate-z:12px;",
         ),
         (
             "press-alone",
@@ -1012,4 +1015,103 @@ fn a_keyframe_writes_its_clip_path() {
         keyframes_css(&list.0[0], false),
         "0%{clip-path:inset(0px 100% 0px 0px);}100%{clip-path:inset(0px 0px 0px 0px);}"
     );
+}
+
+#[test]
+fn rem_and_calc_translate_emits_authored_units_on_both_web_targets() {
+    use exact_kernel::{Kernel, NodeType, Op, StyleId, StyleProps, StyleValue, Vec2};
+
+    fn t(s: &str) -> StyleValue<'_> {
+        StyleValue::Text(s.into())
+    }
+
+    let mut style = StyleProps::default();
+    let tr = t("calc(50% + 1rem - 4px) -0.5rem calc(2rem - 6px)");
+    for id in [
+        StyleId::Translate,
+        StyleId::TranslatePercent,
+        StyleId::TranslateZ,
+    ] {
+        style.set_dynamic(id, &tr).unwrap();
+    }
+    let pt = t("calc(1rem - 4px) 25%");
+    for id in [StyleId::PressTranslate, StyleId::PressTranslatePercent] {
+        style.set_dynamic(id, &pt).unwrap();
+    }
+    for (css, skipped) in [
+        super::css_text(&style, &[]),
+        super::css_text_relative(&style, &[]),
+    ] {
+        assert!(skipped.is_empty(), "{skipped:?}");
+        for expected in [
+            "translate:calc(1rem + -4px + 50%) -0.5rem calc(2rem + -6px);",
+            "--exact-translate-x:calc(1rem + -4px + 50%);--exact-translate-y:-0.5rem;--exact-translate-z:calc(2rem + -6px);",
+            "--exact-press-translate:calc(1rem + -4px) 25%;",
+            "--exact-press-x:calc(1rem + -4px);--exact-press-y:25%;",
+        ] {
+            assert!(css.contains(expected), "missing {expected} in {css}");
+        }
+    }
+
+    // Even after kernel resolution at 24px root, both web emitters keep authored rem units.
+    let mut kernel = Kernel::with_monospace();
+    kernel.set_root_font_size(24.0).unwrap();
+    let mut simple = StyleProps::default();
+    for id in [
+        StyleId::Translate,
+        StyleId::TranslatePercent,
+        StyleId::TranslateZ,
+    ] {
+        simple.set_dynamic(id, &t("calc(1rem - 4px) 0px")).unwrap();
+    }
+    kernel
+        .apply(
+            0,
+            1,
+            &[
+                Op::CreateView {
+                    id: 1,
+                    node_type: NodeType::View,
+                },
+                Op::CreateView {
+                    id: 2,
+                    node_type: NodeType::View,
+                },
+                Op::SetChildren {
+                    id: 1,
+                    children: vec![2],
+                },
+                Op::AttachRoot { id: 1 },
+                Op::SetStyle {
+                    id: 2,
+                    patch: Box::new(simple),
+                },
+            ],
+        )
+        .unwrap();
+    let node = kernel.node(2).unwrap();
+    assert_eq!(node.style.translate, Vec2 { x: 20.0, y: 0.0 });
+    for css in [
+        super::css_text(node.style, &[]).0,
+        super::css_text_relative(node.style, &[]).0,
+    ] {
+        assert!(css.contains("translate:calc(1rem + -4px) 0px;"), "{css}");
+        assert!(!css.contains("20px"), "{css}");
+    }
+
+    // Large f64 coefficients keep exact precision in both emitted CSS and kernel resolution.
+    let mut exact_cancel = StyleProps::default();
+    exact_cancel
+        .set_dynamic(StyleId::Translate, &t("calc(1048576rem - 16777217px) 0px"))
+        .unwrap();
+    assert_eq!(exact_cancel.translate, Vec2 { x: -1.0, y: 0.0 });
+    for css in [
+        super::css_text(&exact_cancel, &[]).0,
+        super::css_text_relative(&exact_cancel, &[]).0,
+    ] {
+        assert!(
+            css.contains("translate:calc(1048576rem + -16777217px) 0px;"),
+            "{css}"
+        );
+    }
 }

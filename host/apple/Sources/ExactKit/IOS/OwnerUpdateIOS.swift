@@ -2,6 +2,14 @@
 import ObjectiveC
 import UIKit
 
+#if os(iOS)
+/// A search-results owner controller whose live safe-area sample filters top pull stretch
+/// the same way `NavigationHost.filterOwnerUpdate` filters a route's (LLP 1123 D9).
+package protocol SearchResultsOwnerFilter: UIViewController {
+    func filterSearchResultsUpdate(_ update: inout OwnerUpdateIOS, view: UIView)
+}
+#endif
+
 /// One content owner's update (LLP 1123 D2) as UIKit gives it at one layout pass, sampled
 /// from the owner's controller and its view, and its encoding, the kernel's
 /// (`OwnerUpdate::encode`), which `exact_host_covers` kind 21 carries. The OS decides every
@@ -193,7 +201,7 @@ package struct OwnerUpdateIOS: Equatable {
             minimum: UIEdgeInsets(top: minimum.top, left: rtl ? minimum.trailing : minimum.leading,
                                   bottom: minimum.bottom, right: rtl ? minimum.leading : minimum.trailing),
             readableWidth: ReadableWidthIOS.of(in: session.flatMap { $0.window === window ? $0 : nil } ?? view),
-            corners: WindowCornersIOS.corners(of: window))
+            corners: WindowCornersIOS.corners(for: controller, in: window))
         // The regions are in the view's bounds; the segments and the keyboard are reported from its origin
         let origin = view.bounds.origin
         update.bounds = view.bounds.size
@@ -232,6 +240,11 @@ package struct OwnerUpdateIOS: Equatable {
         update.windowMap = CGAffineTransform(a: right.x - at.x, b: right.y - at.y, c: below.x - at.x, d: below.y - at.y, tx: at.x, ty: at.y)
         update.configuration = configuration(of: controller, view: view, tabs: tabs)
         update.regions = regions
+        #if os(iOS)
+        if let filter = controller as? any SearchResultsOwnerFilter {
+            filter.filterSearchResultsUpdate(&update, view: view)
+        }
+        #endif
         return update
     }
 

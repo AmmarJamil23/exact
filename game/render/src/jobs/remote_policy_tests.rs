@@ -737,3 +737,309 @@ fn completed_byte_accounting_can_exceed_wasm_address_space() {
     drop(jobs.take_with_time(&live()));
     assert_eq!(script.posted_values(&script.posting(1).1), [3]);
 }
+
+#[test]
+fn max_batch_size_defaults_to_sixteen_clamps_and_spreads_work_across_workers() {
+    let (mut jobs, script, _) = setup(
+        Limits {
+            queued_bytes: 64,
+            running: 4,
+            completed_bytes: 64,
+            take_per_frame: 16,
+        },
+        4,
+    );
+    assert_eq!(jobs.max_batch_size(), 16);
+    jobs = jobs.with_max_batch_size(0);
+    assert_eq!(jobs.max_batch_size(), 1);
+    jobs.set_max_batch_size(99);
+    assert_eq!(jobs.max_batch_size(), 16);
+    jobs.set_max_batch_size(2);
+    assert_eq!(jobs.max_batch_size(), 2);
+
+    let rejected = jobs.submit_batch((1..=8u8).map(|v| (u64::from(v), 0, 0, Work::new(v))));
+    assert!(rejected.is_empty());
+    drop(jobs.take_with_time(&live()));
+    // 8 jobs spread across 4 workers in batches of 2 instead of all 8 on 1 worker.
+    assert_eq!(script.state.lock().unwrap().postings.len(), 4);
+    let mut posted = Vec::new();
+    for index in 0..4 {
+        let (_, ids) = script.posting(index);
+        assert_eq!(ids.len(), 2);
+        posted.extend(script.posted_values(&ids));
+        for id in ids {
+            script.complete(id);
+        }
+    }
+    assert_eq!(posted, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(results(&mut jobs, live()), [1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // Single-job batch mode (max_batch_size = 1) with Take::submit_batch.
+    let (mut single, script, _) = setup(
+        Limits {
+            queued_bytes: 3,
+            running: 2,
+            completed_bytes: 64,
+            take_per_frame: 8,
+        },
+        0,
+    );
+    single.set_max_batch_size(1);
+    let mut take = single.take_with_time(&live());
+    let rejected = take.submit_batch([
+        (1, 0, 0, Work::new(1)),
+        (2, 0, 0, Work::new(2)),
+        (3, 0, 0, Work::new(3)),
+        (4, 0, 0, Work::new(4)),
+    ]);
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(
+        (
+            rejected[0].0,
+            rejected[0].1,
+            rejected[0].2,
+            rejected[0].3.value
+        ),
+        (4, 0, 0, 4)
+    );
+    drop(take);
+    assert_eq!(script.state.lock().unwrap().starts, 1);
+
+    script.ready(2);
+    drop(single.take_with_time(&live()));
+    assert_eq!(script.state.lock().unwrap().postings.len(), 2);
+    assert_eq!(script.posting(0).1.len(), 1);
+    assert_eq!(script.posting(1).1.len(), 1);
+    script.complete(script.posting(0).1[0]);
+    script.complete(script.posting(1).1[0]);
+    assert_eq!(results(&mut single, live()), [1, 2]);
+    assert_eq!(script.state.lock().unwrap().postings.len(), 3);
+    assert_eq!(script.posting(2).1.len(), 1);
+    script.complete(script.posting(2).1[0]);
+    assert_eq!(results(&mut single, live()), [3]);
+}
+
+#[test]
+fn remote_read_reuses_bounded_scratch_buffer_and_caps_outliers() {
+    use super::remote::MAX_READ_SCRATCH_BYTES;
+
+    #[derive(Debug)]
+    struct BlobWork(u8, usize);
+
+    impl Job for BlobWork {
+        type Output = Vec<u8>;
+        fn bytes(&self) -> usize {
+            1
+        }
+        fn output_bytes(output: &Vec<u8>) -> usize {
+            output.len()
+        }
+        fn run(self, _: &Cancel) -> Result<Vec<u8>, JobError> {
+            Ok(vec![self.0; self.1])
+        }
+    }
+
+    impl WireJob for BlobWork {
+        const NAME: &'static str = "test.blob";
+        fn encode(&self, out: &mut Vec<u8>) {
+            out.push(self.0);
+            out.extend((self.1 as u32).to_le_bytes());
+        }
+        fn decode(bytes: &[u8]) -> Result<Self, JobError> {
+            let tag = *bytes.first().ok_or_else(|| JobError("short".into()))?;
+            let len = u32::from_le_bytes(
+                bytes[1..5]
+                    .try_into()
+                    .map_err(|_| JobError("short".into()))?,
+            ) as usize;
+            Ok(Self(tag, len))
+        }
+        fn encode_output(output: &Vec<u8>, out: &mut Vec<u8>) {
+            out.extend_from_slice(output);
+        }
+        fn decode_output(bytes: &[u8]) -> Result<Vec<u8>, JobError> {
+            Ok(bytes.to_vec())
+        }
+    }
+
+    #[derive(Default)]
+    struct BlobTransport {
+        events: Mutex<Vec<TransportEvent>>,
+        answers: Mutex<BTreeMap<Attempt, Option<Vec<u8>>>>,
+        posted: Mutex<Vec<Attempt>>,
+        forgotten: Mutex<Vec<Attempt>>,
+        rejected: Mutex<Vec<WorkerId>>,
+        read_lens: Mutex<Vec<usize>>,
+        ended: AtomicBool,
+    }
+
+    impl Transport for BlobTransport {
+        fn start(&self, _: &[&str]) {}
+        fn events(&self, _: QueueId) -> (TransportState, Vec<TransportEvent>) {
+            let events = std::mem::take(&mut *self.events.lock().unwrap());
+            let state = if self.ended.load(Ordering::Relaxed) {
+                TransportState::Ended
+            } else {
+                TransportState::Ready(1)
+            };
+            (state, events)
+        }
+        fn can_post(&self, _: QueueId) -> bool {
+            true
+        }
+        fn busy_workers(&self, _: QueueId) -> usize {
+            0
+        }
+        fn idle_workers(&self) -> usize {
+            1
+        }
+        fn set_asking(&self, _: QueueId, _: bool) {}
+        fn post(&self, _: QueueId, jobs: &[Posting]) -> Option<WorkerId> {
+            self.posted
+                .lock()
+                .unwrap()
+                .extend(jobs.iter().map(|job| job.attempt));
+            Some(1)
+        }
+        fn read_result(&self, _: QueueId, attempt: Attempt, out: &mut [u8]) -> ResultRead {
+            self.read_lens.lock().unwrap().push(out.len());
+            let Some(entry) = self.answers.lock().unwrap().remove(&attempt) else {
+                return ResultRead::Gone;
+            };
+            let Some(bytes) = entry else {
+                return ResultRead::Gone;
+            };
+            if bytes.len() != out.len() {
+                return ResultRead::Unreadable;
+            }
+            out.copy_from_slice(&bytes);
+            ResultRead::Copied
+        }
+        fn accept_answer(&self) {}
+        fn reject(&self, worker: WorkerId) {
+            self.rejected.lock().unwrap().push(worker);
+        }
+        fn forget_attempt(&self, _: QueueId, attempt: Attempt) {
+            self.forgotten.lock().unwrap().push(attempt);
+        }
+        fn forget(&self, _: QueueId) {}
+        fn retire(&self, _: QueueId) {}
+        fn report(&self) -> TransportReport {
+            TransportReport::default()
+        }
+    }
+
+    const BLOB_ENTRIES: &[RemoteJob] = &[RemoteJob::of::<BlobWork>()];
+    let transport = Arc::new(BlobTransport::default());
+    let handle = Arc::new(TransportHandle::new(BLOB_ENTRIES, transport.clone()).unwrap());
+    let mut jobs = Jobs::<BlobWork>::remote_with(
+        Limits {
+            queued_bytes: 64,
+            running: 4,
+            completed_bytes: MAX_READ_SCRATCH_BYTES * 4,
+            take_per_frame: 8,
+        },
+        Some(handle),
+    );
+
+    let deliver_one = |jobs: &mut Jobs<BlobWork>,
+                       transport: &BlobTransport,
+                       key: u64,
+                       tag: u8,
+                       len: usize,
+                       announced_len: Option<usize>,
+                       gone: bool|
+     -> Vec<u8> {
+        jobs.submit(key, 0, 0, BlobWork(tag, len)).unwrap();
+        drop(jobs.take_with_time(&live()));
+        let attempt = *transport.posted.lock().unwrap().last().unwrap();
+        let outcome_len = announced_len.unwrap_or(len + 1);
+        if !gone && announced_len.is_none() {
+            let mut payload = Vec::with_capacity(len + 1);
+            payload.push(0);
+            payload.resize(len + 1, tag);
+            transport
+                .answers
+                .lock()
+                .unwrap()
+                .insert(attempt, Some(payload));
+        } else {
+            transport.answers.lock().unwrap().insert(attempt, None);
+        }
+        transport
+            .events
+            .lock()
+            .unwrap()
+            .push(TransportEvent::Arrived {
+                attempt,
+                outcome: Outcome::Bytes(outcome_len),
+            });
+        jobs.take_with_time(&live()).next().unwrap().result.unwrap()
+    };
+
+    // 1. Warm the scratch buffer with a 4 KiB answer.
+    let first = deliver_one(&mut jobs, &transport, 1, 0xAA, 4096, None, false);
+    assert_eq!(first.len(), 4096);
+    assert!(first.iter().all(|&b| b == 0xAA));
+    let (ptr_after_first, cap_after_first) = {
+        let remote = jobs.remote.as_ref().unwrap().lock().unwrap();
+        (remote.read_scratch.as_ptr(), remote.read_scratch.capacity())
+    };
+    assert!((4097..=MAX_READ_SCRATCH_BYTES).contains(&cap_after_first));
+
+    // 2. A smaller 16-byte answer reuses the same buffer without reallocating and slices cleanly.
+    let small = deliver_one(&mut jobs, &transport, 2, 0x55, 16, None, false);
+    assert_eq!(small, vec![0x55; 16]);
+    {
+        let remote = jobs.remote.as_ref().unwrap().lock().unwrap();
+        assert_eq!(remote.read_scratch.as_ptr(), ptr_after_first);
+        assert_eq!(remote.read_scratch.capacity(), cap_after_first);
+    }
+    assert_eq!(*transport.read_lens.lock().unwrap().last().unwrap(), 17);
+
+    // 3. Another 4 KiB answer still reuses the exact same allocation.
+    let again = deliver_one(&mut jobs, &transport, 3, 0x33, 4096, None, false);
+    assert_eq!(again.len(), 4096);
+    assert!(again.iter().all(|&b| b == 0x33));
+    {
+        let remote = jobs.remote.as_ref().unwrap().lock().unwrap();
+        assert_eq!(remote.read_scratch.as_ptr(), ptr_after_first);
+        assert_eq!(remote.read_scratch.capacity(), cap_after_first);
+    }
+
+    // 4. An outlier payload larger than MAX_READ_SCRATCH_BYTES decodes cleanly without growing scratch.
+    let giant_len = MAX_READ_SCRATCH_BYTES + 4096;
+    let giant = deliver_one(&mut jobs, &transport, 4, 0x77, giant_len, None, false);
+    assert_eq!(giant.len(), giant_len);
+    assert!(giant.iter().all(|&b| b == 0x77));
+    {
+        let remote = jobs.remote.as_ref().unwrap().lock().unwrap();
+        assert_eq!(remote.read_scratch.as_ptr(), ptr_after_first);
+        assert_eq!(remote.read_scratch.capacity(), cap_after_first);
+        assert!(remote.read_scratch.capacity() <= MAX_READ_SCRATCH_BYTES);
+    }
+
+    // 5. ResultRead::Gone on an oversized payload falls back inline and leaves scratch untouched.
+    let gone_giant = deliver_one(
+        &mut jobs,
+        &transport,
+        5,
+        0x99,
+        32,
+        Some(giant_len + 1),
+        true,
+    );
+    assert_eq!(gone_giant, vec![0x99; 32]);
+    assert!(transport.rejected.lock().unwrap().is_empty());
+
+    // 6. Unallocatable announced length forgets the attempt, rejects the worker, and falls back inline.
+    let oom = deliver_one(&mut jobs, &transport, 6, 0x11, 8, Some(usize::MAX), false);
+    assert_eq!(oom, vec![0x11; 8]);
+    assert_eq!(transport.forgotten.lock().unwrap().len(), 1);
+    assert_eq!(transport.rejected.lock().unwrap().as_slice(), &[1]);
+    {
+        let remote = jobs.remote.as_ref().unwrap().lock().unwrap();
+        assert_eq!(remote.read_scratch.as_ptr(), ptr_after_first);
+        assert_eq!(remote.read_scratch.capacity(), cap_after_first);
+    }
+}

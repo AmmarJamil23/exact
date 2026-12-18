@@ -36,7 +36,7 @@ pub use windows_path::WindowsPath;
 /// Compared by exact tuple equality. Two patterns are their own grant
 /// kinds, so an exact grant never matches as a pattern: either network family
 /// may name every host under one domain, such as `https://*.host.example` or
-/// `wss://*.host.example`, or every origin of one scheme, such as `https:`
+/// `wss://*.host.example`, or a scheme, such as `https:`
 /// (a CSP scheme source; `FetchScheme`, `WebSocketScheme`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Origin {
@@ -203,8 +203,8 @@ pub enum Grant {
     /// the origin's scheme and port (Exact patch 1). The suffix is at least
     /// two labels and not an address.
     FetchSubdomains(Origin),
-    /// `net.fetch http:` or `net.fetch https:`: every origin of the scheme,
-    /// any host and any port, as a CSP scheme source admits it.
+    /// `net.fetch http:` or `net.fetch https:` admits any port on the scheme
+    /// except at literal cloud metadata addresses.
     FetchScheme(String),
     WebSocket(Origin),
     /// `net.websocket wss://*.<suffix>` or `ws://*.<suffix>`, with the same
@@ -251,7 +251,9 @@ impl Grant {
                         .strip_suffix(suffix.host.as_str())
                         .is_some_and(|head| head.len() > 1 && head.ends_with('.'))
             }
-            (Grant::FetchScheme(scheme), Operation::Fetch { origin }) => origin.scheme == *scheme,
+            (Grant::FetchScheme(scheme), Operation::Fetch { origin }) => {
+                origin.scheme == *scheme && !is_cloud_metadata(&origin.host)
+            }
             (Grant::WebSocket(granted), Operation::WebSocket { origin }) => granted == origin,
             (Grant::WebSocketScheme(scheme), Operation::WebSocket { origin }) => {
                 origin.scheme == *scheme
@@ -475,9 +477,7 @@ impl GrantSet {
                         Grant::WebSocketLoopback
                     }
                 }
-                // A scheme source, as CSP writes one (`https:`): every origin
-                // of the scheme. The platform's own refusals still apply (App
-                // Transport Security, a browser's mixed-content blocking).
+                // App Transport Security and browser mixed-content checks still apply.
                 "net.fetch" | "net.websocket" if is_scheme_source(target) => {
                     let scheme = target[..target.len() - 1].to_ascii_lowercase();
                     match (capability, scheme.as_str()) {
@@ -609,6 +609,13 @@ pub fn namespace_refusal(capability: &str, prefix: &PathPrefix) -> Result<(), St
             "home-grant-whole: a line names a subtree of the home directory, such as `home:/.ssh`"
                 .into(),
         ),
+        [app, root, ..]
+            if app == "app:" && !matches!(root.as_str(), "data" | "cache" | "tmp") =>
+        {
+            Err(format!(
+                "unknown app:/ root `{root}`: an app:/ line names `app:/` or a path under `data`, `cache` or `tmp`"
+            ))
+        }
         [folder, ..]
             if matches!(
                 folder.as_str(),
@@ -1298,5 +1305,33 @@ mod tests {
         assert!(!set.permits(&Operation::EnvRead {
             name: "AWS_SECRET_ACCESS_KEY".into()
         }));
+    }
+
+    #[test]
+    fn app_namespace_admits_only_bare_root_and_data_cache_tmp() {
+        for ok in [
+            "fs.read app:/",
+            "fs.write app:/",
+            "fs.read app:/data",
+            "fs.read app:/data/notes.txt",
+            "fs.write app:/cache/img",
+            "sqlite.open app:/tmp/a.db",
+            "fs.read \"app:/data/a b\"",
+        ] {
+            assert!(GrantSet::parse(ok).is_ok(), "{ok} should parse");
+        }
+        for bad in [
+            "fs.read app:/secret",
+            "fs.write app:/notes",
+            "sqlite.open app:/blog.db",
+            "fs.read app:/Data",
+            "fs.read \"app:/secret/a b\"",
+        ] {
+            let err = GrantSet::parse(bad).unwrap_err();
+            assert!(
+                err.contains("unknown app:/ root"),
+                "{bad}: unexpected error {err}"
+            );
+        }
     }
 }

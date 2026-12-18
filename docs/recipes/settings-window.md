@@ -54,3 +54,5 @@ What to know:
 - **Panes.** Give each pane a route under the Settings route
   (`/settings/:pane`) and a heading; a link to one with `target="settings"`
   from elsewhere navigates the open Settings window there.
+
+For a menu bar trigger with a web fallback, see [Settings from a status popover](status-popover.md).

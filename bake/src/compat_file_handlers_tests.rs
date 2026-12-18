@@ -82,36 +82,39 @@ fn file_handlers_are_linux_and_windows_binary_metadata() {
 }
 
 #[test]
-fn android_bakes_outgoing_schemes_independently_of_incoming_handlers() {
+fn binary_outgoing_schemes_are_independent_of_incoming_handlers() {
     let dir = app("outgoing-schemes");
-    let mut manifest = Manifest::read(&dir).unwrap();
-    manifest.json["host"]["android"]["urlSchemes"] = serde_json::json!(["incoming"]);
-    let bake = |manifest: &Manifest| {
-        compatibility_with_trust(
-            &dir,
-            "android",
-            "aarch64-linux-android",
-            manifest,
-            Some(""),
-            "development",
-        )
+    let plan = contract::compile("component App\n  view\n    text \"App\"\n")
         .unwrap()
-    };
-    let before = bake(&manifest);
-    assert!(before.inputs["capabilities"]
-        .get("openUrlSchemes")
-        .is_none());
-    manifest.json["open_url"]["schemes"] = serde_json::json!(["outgoing"]);
-    let after = bake(&manifest);
-    assert_ne!(before.id, after.id);
-    assert_eq!(
-        after.inputs["capabilities"]["openUrlSchemes"],
-        serde_json::json!(["outgoing"])
-    );
-    assert_eq!(
-        after.inputs["capabilities"]["urlSchemes"],
-        serde_json::json!(["incoming"])
-    );
+        .encode();
+    for (platform, target) in [
+        ("android", "aarch64-linux-android"),
+        ("ios", "aarch64-apple-ios"),
+        ("ios", "aarch64-apple-tvos"),
+        ("macos", "aarch64-apple-darwin"),
+    ] {
+        let mut manifest = Manifest::read(&dir).unwrap();
+        manifest.json["host"][platform]["urlSchemes"] = serde_json::json!(["incoming"]);
+        let bake = |m: &Manifest| {
+            compatibility_with_trust(&dir, platform, target, m, Some(""), "development").unwrap()
+        };
+        let before = bake(&manifest);
+        manifest.json["open_url"]["schemes"] = serde_json::json!(["outgoing"]);
+        let mut after = bake(&manifest);
+        assert_ne!(before.id, after.id, "{target}");
+        let graph = crate::plan_graph(&plan, &after.inputs, target, &dir).unwrap();
+        assert_eq!(
+            graph["artifacts"][0]["requires"]["openUrlSchemes"],
+            serde_json::json!(["outgoing"])
+        );
+        let caps = after.inputs["capabilities"].as_object_mut().unwrap();
+        assert_eq!(
+            caps.remove("openUrlSchemes"),
+            Some(serde_json::json!(["outgoing"]))
+        );
+        assert_eq!(caps["urlSchemes"], serde_json::json!(["incoming"]));
+        assert_eq!(after.inputs, before.inputs, "{target}");
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ package struct CornerShape: Equatable {
     let k: [Float]
 
     /// `-exact-continuous` at every corner
-    static let continuous = CornerShape(k: Array(repeating: .nan, count: 4))
+    package static let continuous = CornerShape(k: Array(repeating: .nan, count: 4))
     private init(k: [Float]) { self.k = k }
 
     /// The row, or nil when every corner is `round` (no row is sent).
@@ -35,9 +35,32 @@ package struct CornerShape: Equatable {
     /// Every corner Apple's: the layer can draw it when the radius is one.
     var isAppleContinuous: Bool { k.allSatisfy { $0.isNaN } }
 
+    /// Interpolate superellipse corner shapes across a flight (`nil` represents CSS `round`, `k = 1`).
+    package static func mix(_ a: CornerShape?, _ b: CornerShape?, progress p: CGFloat) -> CornerShape? {
+        if a == b { return a }
+        if p <= 0 { return a }
+        if p >= 1 { return b }
+        let t = Float(p)
+        let ka = a?.k ?? [1, 1, 1, 1]
+        let kb = b?.k ?? [1, 1, 1, 1]
+        var out: [Float] = []
+        out.reserveCapacity(4)
+        for i in 0..<4 {
+            let x = ka[i], y = kb[i]
+            // Apple's curve has no CSS exponent. Switch discrete shapes halfway through the flight (LLP 1077 D1).
+            if x.isFinite && y.isFinite {
+                out.append(x + (y - x) * t)
+            } else {
+                out.append(t < 0.5 ? x : y)
+            }
+        }
+        if out.allSatisfy({ !$0.isNaN && abs($0 - 1) < 1e-4 }) { return nil }
+        return CornerShape(k: out)
+    }
+
     /// The border box `rect` with these corners, `radii` already reduced as
     /// CSS reduces them, clockwise on screen.
-    func outline(_ rect: CGRect, _ radii: [CGSize]) -> CGMutablePath {
+    package func outline(_ rect: CGRect, _ radii: [CGSize]) -> CGMutablePath {
         let path = CGMutablePath()
         guard rect.width > 0, rect.height > 0 else { return path }
         let r = radii.flatMap { [Float($0.width), Float($0.height)] }

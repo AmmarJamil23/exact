@@ -13,12 +13,26 @@ import ExactKit
 /// Where a leaver was shown when its name moved on.
 struct FlightSource {
     var rect: NSRect // the window's content view coordinates
-    var radius: CGFloat
+    var boxRadii: FlightCornerRadii
+    var cornerShape: CornerShape? = nil
+    var radius: CGFloat { boxRadii.clipRadius }
     /// The picture and its content clip, as fractions of the leaver's box.
     var placement: FlightImagePlacement?
     var natural: CGSize?
     /// The leaver's decoded image (`FlightLook.stand`), held for the flight.
     package var raster: (any ImageLease)?
+    /// The leaver's photo-edge corners and inside-photo fill when flying on `imageLayer`.
+    var photoEdge: FlightPhotoEdge = .none
+    /// Whether the leaver was actively suppressing its box fill (carried across interrupted cover flights).
+    var wasHidingBoxFill: Bool = false
+
+    init(rect: NSRect, boxRadii: FlightCornerRadii = .zero) {
+        self.rect = rect; self.boxRadii = boxRadii
+    }
+
+    init(rect: NSRect, radius: CGFloat) {
+        self.rect = rect; self.boxRadii = FlightCornerRadii(repeating: radius)
+    }
 }
 
 final class Flight {
@@ -73,6 +87,10 @@ final class BuiltInFlights: FlightHosting {
     }
     func regridSlots() { presenter?.regridSlots() }
     func slot(of view: NodeView) -> NSView? { flights[view.id].flatMap { $0.view === view ? $0.slot : nil } }
+    func flyingChildren(in container: NSView) -> [NodeView] {
+        guard !flights.isEmpty else { return [] }
+        return flights.values.compactMap { $0.slot?.superview === container ? $0.view : nil }
+    }
     func owns(_ view: NSView) -> Bool { flights.values.contains { $0.container === view || $0.slot === view } }
     func frame(_ id: UInt32, _ frame: NSRect) -> Bool { presenter?.flightFrame(id, frame) ?? false }
 }
@@ -108,25 +126,35 @@ extension Presenter {
         // Through the layers: AppKit's own conversion ignores the layer
         // transforms a drag or a scale presents.
         let shown = leaver.layer.flatMap { l in content.layer.map { l.convert(l.bounds, to: $0) } } ?? leaver.convert(leaver.bounds, to: content)
-        var source = FlightSource(rect: shown, radius: leaver.cornerRadii(in: leaver.bounds).max() ?? 0)
+        var source = FlightSource(rect: shown, boxRadii: leaver.flightCornerRadii(in: leaver.bounds))
+        source.cornerShape = leaver.flightCornerShape
         if let flying = flights.values.first(where: { $0.view === leaver }), let look = leaver.flightLook {
-            source.placement = FlightImagePlacement(image: look.image, clip: look.contentClip ?? leaver.bounds)
+            let placement = FlightImagePlacement(image: look.image, clip: look.contentClip ?? leaver.bounds, coversBox: look.coversBox)
                 .fraction(in: leaver.bounds)
+            source.placement = placement
             source.natural = flying.source.natural ?? leaver.raster?.image.naturalSize
-            source.radius = leaver.layer?.cornerRadius ?? 0
+            source.boxRadii = look.boxRadii
+            source.cornerShape = look.cornerShape
+            source.wasHidingBoxFill = look.hideBoxFill
+            source.photoEdge = FlightPhotoEdge(
+                radii: look.imageEdge.radii,
+                fill: look.hideBoxFill ? look.imageEdge.fill : (placement.coversBox ? leaver.visibleBackgroundFill : nil)
+            )
             if let clip = flying.clip {
                 // Scaled in its clip: where and how round the clip is shown.
                 // The clip itself is unscaled, so AppKit's own conversion is
                 // right (the content view may have no layer to convert to).
                 source.rect = clip.convert(clip.bounds, to: content)
-                source.radius = clip.layer?.cornerRadius ?? 0
+                source.boxRadii = FlightCornerRadii(repeating: clip.layer?.cornerRadius ?? 0)
             }
             source.raster = leaver.raster ?? look.stand
             // The size of the image the stand draws, with it: after the
             // flying view's own raster landed, that is the replacement's.
             source.natural = source.raster?.image.naturalSize ?? source.natural
         } else if leaver.kind == "image", let natural = leaver.raster?.image.naturalSize {
-            source.placement = leaver.flightImagePlacement(natural: natural, in: leaver.bounds)
+            let placement = leaver.flightImagePlacement(natural: natural, in: leaver.bounds)
+            source.placement = placement
+            source.photoEdge = leaver.flightPhotoEdge(placement: placement, in: leaver.bounds)
             source.natural = natural
             source.raster = leaver.raster
         }
@@ -244,7 +272,7 @@ extension Presenter {
     private func restore(_ view: NodeView) {
         view.clipsToBounds = view.clipsItself
         view.layer?.masksToBounds = view.clipsToBounds
-        view.applyBoxLayer()
+        view.restoreFlightBox()
     }
 
     func forgetFlight(_ id: UInt32) {
@@ -311,7 +339,11 @@ extension Presenter {
         if view.kind == "image" {
             layer.addSubview(view)
             view.layer?.masksToBounds = true
-            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: view.bounds.size))
+            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: view.bounds.size),
+                                         boxRadii: f.source.boxRadii,
+                                         cornerShape: f.source.cornerShape,
+                                         imageEdge: f.source.photoEdge,
+                                         coversBox: f.source.placement?.coversBox ?? true)
         } else {
             // Its own look, at its own size, scaled in a clip (D4.4).
             let clip = FlightClip(frame: .zero)
@@ -354,7 +386,7 @@ extension Presenter {
     }
 
     private func showFlight(_ f: Flight) {
-        guard let view = f.view, let slot = f.slot, let layer = f.container, let content = layer.superview else { return }
+        guard let view = f.view, let look = view.flightLook, let slot = f.slot, let layer = f.container, let content = layer.superview else { return }
         let p = f.progress
         // Through the layers, as the source was: ancestors' transforms count.
         let from = layer.layer.flatMap { l in content.layer.map { l.convert(f.source.rect, from: $0) } } ?? layer.convert(f.source.rect, from: content)
@@ -372,26 +404,22 @@ extension Presenter {
             let s = FlightScale.of(shown: shown.size, layout: layout) ?? 1
             let ratio = to.width / max(layout.width, 1)
             clip.frame = shown
-            clip.layer?.cornerRadius = mix(f.source.radius, (view.cornerRadii(in: NSRect(origin: .zero, size: layout)).max() ?? 0) * ratio)
+            clip.layer?.cornerRadius = max(0, mix(f.source.radius, (view.cornerRadii(in: NSRect(origin: .zero, size: layout)).max() ?? 0) * ratio))
             view.frame = NSRect(origin: .zero, size: layout)
-            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: layout), scale: s)
+            look.image = CGRect(origin: .zero, size: layout)
+            look.scale = s
             view.applyTransform() // the flight's scale, and a backdrop's box with it
             CATransaction.commit()
             return
         }
         view.frame = shown
-        view.layer?.cornerRadius = mix(f.source.radius, view.cornerRadii(in: NSRect(origin: .zero, size: to.size)).max() ?? 0)
-        if view.kind == "image" {
-            let natural = view.raster?.image.naturalSize ?? f.source.raster?.image.naturalSize ?? f.source.natural ?? .zero
-            let end = view.flightImagePlacement(natural: natural, in: slot.bounds)
-            let start = f.source.placement ?? end
-            view.flightLook = FlightLook(image: Self.flightImage(from: from.size, fit: start.image, to: to.size, fit: end.image, progress: p),
-                                         contentClip: Self.flightImage(from: from.size, fit: start.clip, to: to.size, fit: end.clip, progress: p),
-                                         stand: view.raster == nil ? f.source.raster : nil)
-            view.applyImageLayer()
-        } else {
-            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: shown.size))
-        }
+        // Every non-image flight has a clip and returned above.
+        view.presentFlightImage(look, start: f.source.placement,
+                                natural: view.raster?.image.naturalSize ?? f.source.raster?.image.naturalSize ?? f.source.natural ?? .zero,
+                                stand: view.raster == nil ? f.source.raster : nil,
+                                fromSize: from.size, toSize: to.size, shownSize: shown.size, slotBounds: slot.bounds,
+                                fromBoxRadii: f.source.boxRadii, fromCornerShape: f.source.cornerShape,
+                                fromEdge: f.source.photoEdge, fromHidingBoxFill: f.source.wasHidingBoxFill, progress: p)
         CATransaction.commit()
     }
 
@@ -407,15 +435,6 @@ extension Presenter {
 
     private static func dropEmptyLayer(_ layer: NSView) {
         if layer.subviews.isEmpty { layer.removeFromSuperview() }
-    }
-
-    /// Where a flying image is drawn in its shown box, at `progress`: the
-    /// image moves in points from A's drawn rectangle to B's, as on iOS
-    /// (`FlightsIOS.swift`).
-    static func flightImage(from: CGSize, fit start: CGRect, to: CGSize, fit end: CGRect, progress p: CGFloat) -> CGRect {
-        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
-        return CGRect(x: mix(start.minX * from.width, end.minX * to.width), y: mix(start.minY * from.height, end.minY * to.height),
-                      width: mix(start.width * from.width, end.width * to.width), height: mix(start.height * from.height, end.height * to.height))
     }
 }
 #endif

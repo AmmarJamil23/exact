@@ -15,6 +15,8 @@ extension TextEngine {
             guard var icon = original.atomIcon else { return [original] }
             var label = original
             label.atomIcon = nil
+            // A guest's icon is a `data:` or `symbol:` source, never one the app loaded (LLP 1217 D3)
+            if sandboxed, !icon.source.hasPrefix("data:"), !icon.source.hasPrefix("symbol:") { return [label] }
             let face = font(label)
             let side = icon.size.map { icon.sizeEm ? $0 * face.pointSize : $0 } ?? face.capHeight
             let gap = icon.gap.map { icon.gapEm ? $0 * face.pointSize : $0 } ?? face.pointSize * 0.25

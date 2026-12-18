@@ -1,13 +1,6 @@
 //! First-frame slack-spacer sync on Apple for `align-content="end"` virtualized lists.
 use super::*;
-use exact_runner::{CollectionFeedback, CollectionFill, DataError, Event, Value};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
+use exact_runner::{CollectionFeedback, CollectionFill, Event};
 
 const APP: &str = r#"component App
   state count = 1
@@ -27,12 +20,12 @@ const APP: &str = r#"component App
         text "Shrink"
 "#;
 
-fn id_of(host: &Host<NoData>, test_id: &str) -> ViewId {
+fn id_of(host: &Host<()>, test_id: &str) -> ViewId {
     let k = host.runner().kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
 
-fn slack_id(host: &Host<NoData>, list: ViewId) -> Option<ViewId> {
+fn slack_id(host: &Host<()>, list: ViewId) -> Option<ViewId> {
     let k = host.runner().kernel();
     k.node(list)?
         .children()
@@ -63,7 +56,7 @@ fn align_content_end_slack_syncs_in_same_layout_batch_across_shrink_overflow_and
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         440.,
@@ -101,7 +94,10 @@ fn align_content_end_slack_syncs_in_same_layout_batch_across_shrink_overflow_and
     let row1_frame = last_frame(&batch, row1_wrapper).expect("row 1 wrapper framed");
     assert_eq!(row1_frame[1], 300.0, "row 1 sits at bottom: {batch}");
     assert_eq!(row1_frame[3], 100.0);
-    assert_eq!(host.mirror[&list].content, Some((0.0, 0.0, 300.0, 400.0)));
+    assert_eq!(
+        host.mirror[&list].content.map(|c| c.0),
+        Some((0.0, 0.0, 300.0, 400.0))
+    );
     assert!(
         host.runner().collections()[0]
             .rows
@@ -218,7 +214,7 @@ fn slack_repass_refreshes_presented_height_epoch_during_sibling_height_transitio
     let plan = contract::compile(SRC).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         500.,
@@ -295,7 +291,7 @@ fn nested_align_content_end_list_settles_inner_spacer_before_measuring_enclosing
     let plan = contract::compile(SRC).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         460.,
@@ -307,7 +303,7 @@ fn nested_align_content_end_list_settles_inner_spacer_before_measuring_enclosing
     let reset = id_of(&host, "reset");
     let append150 = id_of(&host, "append150");
 
-    let send_port = |host: &mut Host<NoData>, view: ViewId, port_main: f64, seq: u64, at: f64| {
+    let send_port = |host: &mut Host<()>, view: ViewId, port_main: f64, seq: u64, at: f64| {
         let rev = host
             .runner()
             .collections()
@@ -416,7 +412,7 @@ fn slack_repass_under_flat_nodes_preserves_sibling_rank_from_outer_commit() {
     let plan = contract::compile(SRC).unwrap().encode();
     let (mut host, _) = Host::boot_stored_after_decode(
         PlanBytes::Copied(&plan),
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         LaunchLayout {
             flat_nodes: true,
@@ -497,7 +493,7 @@ fn commit_tree_keeps_roles_bound_during_grouped_separator_layout_with_two_hosts(
     let plan = contract::compile(GROUPED).unwrap().encode();
     let (mut first, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         400.,
@@ -505,7 +501,7 @@ fn commit_tree_keeps_roles_bound_during_grouped_separator_layout_with_two_hosts(
     .unwrap();
     let (second, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         400.,
@@ -554,7 +550,7 @@ fn set_height_owner_none_does_not_auto_re_register_during_slack_repass() {
     let plan = contract::compile(SRC).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(exact_kernel::MonospaceMeasurer::default()),
         300.,
         400.,

@@ -45,7 +45,17 @@ package enum LiftTarget {
         let rtl = cell.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let edges = UIEdgeInsets(top: inset.top, left: rtl ? inset.trailing : inset.leading,
                                  bottom: inset.bottom, right: rtl ? inset.leading : inset.trailing)
-        return UIBezierPath(roundedRect: cell.bounds.inset(by: edges), cornerRadius: ground.cornerRadius)
+        let rect = cell.bounds.inset(by: edges)
+        let radius = min(ground.cornerRadius, min(rect.width, rect.height) / 2)
+        guard radius > 0 else { return UIBezierPath(rect: rect) }
+        // On iOS 26+, a sidebar cell's background view draws its corner radius with
+        // `UICornerConfiguration.fixed(radius:)` (matching `CGPath(roundedRect:)` at `r`),
+        // whereas `UIBezierPath(roundedRect:cornerRadius:)` expands past `min(w, h) / 2 / 1.5286648`
+        // into a full capsule (e.g., 26 pt on a 69-pt row).
+        if radius * 1.5286648 > min(rect.width, rect.height) / 2 {
+            return UIBezierPath(cgPath: CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        }
+        return UIBezierPath(roundedRect: rect, cornerRadius: radius)
     }
 
     /// How a node its clip path shapes lifts, for its context menu and its drag alike (LLP 1021 §5.1, LLP 1094.000
@@ -89,9 +99,126 @@ package enum LiftTarget {
             row.cgColor(dark: traits.userInterfaceStyle == .dark, contrast: traits.accessibilityContrast == .high, tint: node.tintColor)
                 .map(UIColor.init(cgColor:)) ?? .clear
         }
+        // What it and what it holds draw. A fill a lift holds (`lendFill`) draws in the copy in its own shape; a fill on
+        // its layer that no lift holds, which the copy leaves out, grounds the whole outline
+        if liftsPainted(node) {
+            let unlent = node.pictureHost.backgroundColor.flatMap { $0.alpha > 0 ? UIColor(cgColor: $0) : nil }
+            return (painted(node.layer).map(UIBezierPath.init(cgPath:)) ?? own.outline, ground ?? unlent ?? (asker == .drag ? .clear : nil))
+        }
         guard let shape else { return (own.outline, ground) }
         // Past the box, a padded platter needs an opaque ground: a clear one shows the screen through the padding
         return (outline(shape, of: node) ?? own.outline, ground ?? fill)
+    }
+
+    /// A hold on a `painted` node's own fill for UIKit's copy of its lift (`NodeView.lendFill`), nil where it lifts
+    /// otherwise or has no fill to lend
+    package static func lendFill(forLifting node: NodeView) -> FillLoan? {
+        liftsPainted(node) ? node.lendFill() : nil
+    }
+
+    /// Whether `node` lifts in what it draws: `painted`, and neither content a canvas places nor a filter's picture,
+    /// which lift as they would without the row (`lift(of:for:)`)
+    private static func liftsPainted(_ node: NodeView) -> Bool {
+        node.style["lift_shape"]?.string == "painted" && node.placedAncestor?.placement == nil && node.filterPicture == nil
+    }
+
+    /// What `layer` and the layers it holds draw, as one outline in its own space (`-exact-lift-shape: painted`,
+    /// LLP 1094.000 D4): each layer's own outline (`ownOutline`), cut by its mask where the mask draws and by its
+    /// bounds where it clips to them, with what its sublayers draw placed as Core Animation places them. A hidden or
+    /// transparent layer it holds and a box's extension add nothing; `layer` itself counts however UIKit shows it
+    /// while it lifts. Nil where nothing draws.
+    package static func painted(_ layer: CALayer) -> CGPath? {
+        var outline = ownOutline(layer)
+        // A material or glass draws through private backdrop layers: it counts as its own shape, and only its content
+        // view holds what the node holds
+        let mirror = (layer as? NodeLayer)?.node.flatMap { NodeView.extensions.object(forKey: $0)?.view.layer }
+        let held = (layer.delegate as? UIVisualEffectView).map { [$0.contentView.layer] } ?? (layer.sublayers ?? []).filter { $0 !== mirror }
+        for sublayer in held where !sublayer.isHidden && sublayer.opacity > 0 {
+            guard let inner = painted(sublayer) else { continue }
+            var place = layer.affine(from: sublayer)
+            let placed = inner.copy(using: &place) ?? inner
+            outline = outline.map { $0.union(placed) } ?? placed
+        }
+        guard var cut = outline else { return nil }
+        if let mask = layer.mask {
+            // A mask shows its layer where it draws
+            guard !mask.isHidden, mask.opacity > 0, let shown = painted(mask) else { return nil }
+            var place = placement(ofMask: mask)
+            cut = cut.intersection(shown.copy(using: &place) ?? shown)
+        }
+        if layer.masksToBounds {
+            cut = cut.intersection(roundedBounds(layer, clip: true))
+        }
+        return cut.boundingBoxOfPath.isEmpty ? nil : cut
+    }
+
+    /// The outline of what `layer` itself draws, nil where it draws nothing: a shape layer's filled path, by its fill
+    /// rule, and its stroke; a resize surface's box at the size it shows where its node paints a box, which it may not
+    /// have drawn yet; a material's or glass's shape; else, for a fill, a border, contents (a node's text, symbol or
+    /// picture), a gradient, a Metal surface or a video, its bounds in the shape the layer draws them
+    private static func ownOutline(_ layer: CALayer) -> CGPath? {
+        let shows = { (color: CGColor?) in (color?.alpha ?? 0) > 0 }
+        // A box's border adds its whole box, as a border Core Animation draws does, also where Exact draws it as a shape
+        // layer (a ring of unequal radii, or the sides of a square box)
+        if let border = layer as? CAShapeLayer, let node = (layer.superlayer as? NodeLayer)?.node, node.boxBorder === border {
+            return shows(border.fillColor) ? node.roundedPath(in: border.bounds).cgPath : nil
+        }
+        if let shape = layer as? CAShapeLayer {
+            guard let path = shape.path else { return nil }
+            let filled = shows(shape.fillColor) ? path.normalized(using: shape.fillRule == .evenOdd ? .evenOdd : .winding) : nil
+            guard shows(shape.strokeColor), shape.lineWidth > 0 else { return filled }
+            let cap: CGLineCap = shape.lineCap == .round ? .round : shape.lineCap == .square ? .square : .butt
+            let join: CGLineJoin = shape.lineJoin == .round ? .round : shape.lineJoin == .bevel ? .bevel : .miter
+            let stroke = path.copy(strokingWithWidth: shape.lineWidth, lineCap: cap, lineJoin: join, miterLimit: shape.miterLimit)
+            return filled.map { $0.union(stroke) } ?? stroke
+        }
+        if let surface = layer as? SurfaceLayer, let node = (surface.superlayer as? NodeLayer)?.node, node.surface === surface {
+            return node.hasBoxPaint ? node.roundedPath(in: CGRect(origin: .zero, size: surface.bounds.size)).cgPath : nil
+        }
+        if let effect = layer.delegate as? UIVisualEffectView {
+            // A glass group's container and a grouped glass's slot draw nothing of their own; a material takes its node's
+            // corners, which iOS 26 gives it as `UICornerConfiguration.fixed`, the circular curve (`applyMaterialRadius`,
+            // `backgroundShape`; not measured on glass)
+            guard effect.effect != nil, !(effect is GlassGroupView), !(effect is GlassSlot) else { return nil }
+            guard let node = NodeView.innermost(effect), node.materialView === effect else { return roundedBounds(layer) }
+            return BorderPaint.roundedRect(effect.bounds, node.effectiveCornerSizes(in: effect.bounds))
+        }
+        let draws = shows(layer.backgroundColor) || (layer.borderWidth > 0 && shows(layer.borderColor)) || layer.contents != nil
+            || layer is CAGradientLayer || layer is CAMetalLayer || MediaLink.isRenderServerMediaLayer?(layer) == true
+        return draws ? roundedBounds(layer) : nil
+    }
+
+    /// `layer`'s bounds in the shape the layer draws them, or with `clip` the bounds it clips to: where Core Animation
+    /// draws the corners (a radius on the layer), in its shape (`coreAnimationOutline`); else a node's by its own
+    /// corner sizes and corner shape, as it draws them itself (`roundedPath`), and any other layer's as a rectangle.
+    private static func roundedBounds(_ layer: CALayer, clip: Bool = false) -> CGPath {
+        // A node paints its box in `ownBox`, smaller than its bounds where they grow over a descendant's cover strip
+        // (LLP 1123 D13), and clips to its bounds
+        let node = (layer as? NodeLayer)?.node
+        let box = node.map { clip ? $0.bounds : $0.ownBox } ?? layer.bounds
+        if let node, layer.cornerRadius == 0 { return node.roundedPath(in: box).cgPath }
+        return coreAnimationOutline(box, radius: layer.cornerRadius, corners: layer.maskedCorners, curve: layer.cornerCurve)
+    }
+
+    /// The shape Core Animation draws a box in at `radius` on `corners`: Apple's continuous curve where each side has
+    /// room for its whole extent, else a circular arc, toward which Core Animation bends that curve. The kernel's
+    /// outline, which takes a smaller radius there (LLP 1077 D1), lies outside it (measured: LLP 1094.000, "Results for
+    /// `painted`").
+    package static func coreAnimationOutline(_ box: CGRect, radius: CGFloat, corners: CACornerMask, curve: CALayerCornerCurve) -> CGPath {
+        let half = min(box.width, box.height) / 2, radius = min(radius, half)
+        guard radius > 0 else { return CGPath(rect: box, transform: nil) }
+        let whole = curve == .continuous && radius * CALayer.cornerCurveExpansionFactor(.continuous) <= half
+        let size = { (mask: CACornerMask) in corners.contains(mask) ? CGSize(width: radius, height: radius) : .zero }
+        return BorderPaint.roundedRect(box, [size(.layerMinXMinYCorner), size(.layerMaxXMinYCorner), size(.layerMaxXMaxYCorner), size(.layerMinXMaxYCorner)],
+                                       shape: whole ? .continuous : nil)
+    }
+
+    /// How a mask's space maps into the space of the layer it masks: a mask has no superlayer, so `convert` cannot reach it
+    private static func placement(ofMask mask: CALayer) -> CGAffineTransform {
+        let bounds = mask.bounds
+        return CGAffineTransform(translationX: -bounds.minX - mask.anchorPoint.x * bounds.width, y: -bounds.minY - mask.anchorPoint.y * bounds.height)
+            .concatenating(mask.affineTransform())
+            .concatenating(CGAffineTransform(translationX: mask.position.x, y: mask.position.y))
     }
 
     /// An authored outline on the box as it shows, not cut to it. One circular radius is UIKit's own rounded
@@ -356,9 +483,8 @@ final class LiftStage: UIView {
         let opacity = boxes.reduce(Float(1)) { $0 * shown($1.layer).opacity }
         if layer.opacity != opacity { layer.opacity = opacity }
         let from = shown(parent.layer)
-        let origin = into.convert(CGPoint.zero, from: from)
-        let x = into.convert(CGPoint(x: 1, y: 0), from: from), y = into.convert(CGPoint(x: 0, y: 1), from: from)
-        let linear = CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y, c: y.x - origin.x, d: y.y - origin.y, tx: 0, ty: 0)
+        var linear = into.affine(from: from)
+        (linear.tx, linear.ty) = (0, 0)
         if transform != linear { transform = linear }
         if bounds != from.bounds { bounds = from.bounds }
         center = into.convert(CGPoint(x: from.bounds.midX, y: from.bounds.midY), from: from)
@@ -425,6 +551,66 @@ struct PressedNode {
     func still(_ view: UIView) -> Bool {
         guard let node, node.incarnation == incarnation else { return false }
         return NodeView.innermost(view) === node
+    }
+}
+extension CALayer {
+    /// How `layer`'s space maps into this layer's, as Core Animation places it: its position, anchor, bounds origin and
+    /// transform, mirroring included, as `convert` reads them. Boxes take no 3D transform (LLP 1077 D8), so it is affine.
+    func affine(from layer: CALayer) -> CGAffineTransform {
+        let origin = convert(CGPoint.zero, from: layer)
+        let x = convert(CGPoint(x: 1, y: 0), from: layer), y = convert(CGPoint(x: 0, y: 1), from: layer)
+        return CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y, c: y.x - origin.x, d: y.y - origin.y, tx: origin.x, ty: origin.y)
+    }
+}
+/// One hold on a node's lent fill (`NodeView.lendFill`), given back once, when its holder lets it go: a menu's
+/// configuration, which UIKit holds through its return, a drag's item, a pull-down's stand-in. A holder that knows
+/// the hold is over lets it go then.
+package final class FillLoan {
+    private weak var node: NodeView?
+    fileprivate init(_ node: NodeView) { self.node = node }
+    // Whatever thread lets its holder go: on the main thread now, else there next
+    deinit {
+        let node = node
+        if Thread.isMainThread { MainActor.assumeIsolated { node?.returnFill() } } else { DispatchQueue.main.async { node?.returnFill() } }
+    }
+}
+
+extension NodeView {
+    /// Lends the node's own layer fill (not a glass material's) to a sublayer in the shape the box draws, under its
+    /// children, for a copy UIKit makes of the view, which leaves out the view's own layer fill. The box paints it
+    /// there meanwhile (`applyBoxLayer`), so a style change or a new size reaches the copy. While lent, the box does
+    /// not extend (LLP 1123 D13), since its extension's picture would hold the fill. Nil where there is no fill to lend.
+    func lendFill() -> FillLoan? {
+        if extras?.lentFill != nil {
+            more.lentFillHolds += 1
+            return FillLoan(self)
+        }
+        guard glassBody == nil, let fill = pictureHost.backgroundColor, fill.alpha > 0 else { return nil }
+        let lent = CAShapeLayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.insertSublayer(lent, at: 0)
+        more.lentFill = lent
+        more.lentFillHolds = 1
+        applyBoxLayer()
+        applyExtension()
+        CATransaction.commit()
+        return FillLoan(self)
+    }
+
+    /// One hold given back (`FillLoan`); with the last, the fill back on the layer as the box paints it now: a
+    /// background the page changed or cleared meanwhile stays as it is
+    fileprivate func returnFill() {
+        guard let lent = extras?.lentFill else { return }
+        more.lentFillHolds -= 1
+        guard more.lentFillHolds == 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        more.lentFill = nil
+        lent.removeFromSuperlayer()
+        applyBoxLayer()
+        applyExtension()
+        CATransaction.commit()
     }
 }
 #endif

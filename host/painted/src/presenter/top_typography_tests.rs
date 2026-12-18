@@ -16,20 +16,7 @@ fn a_surface_follows_the_scheme_the_font_scale_and_a_reader_made_again() {
     // Night mode with the alert open: the same surface, painted again.
     let phone = Device {
         night: true,
-        font_scale: 1.0,
-        orientation: None,
-        screen_reader: exact_runner::ScreenReader::Unknown,
-        locale: "en-US".into(),
-        rtl: false,
-        hour24: false,
-        reduced_motion: false,
-        bold_text: false,
-        high_contrast: false,
-        touch: true,
-        tv: false,
-        touch_slop: 8.0,
-        dates: String::new(),
-        format_locale: String::new(),
+        ..Device::phone()
     };
     assert!(p.set_device(&phone).is_none());
     let dark = told(&mut p);
@@ -43,6 +30,7 @@ fn a_surface_follows_the_scheme_the_font_scale_and_a_reader_made_again() {
     assert!(p
         .set_device(&Device {
             font_scale: 2.0,
+            root_font_size: 32.0,
             ..phone.clone()
         })
         .is_none());
@@ -65,23 +53,7 @@ fn a_surface_follows_the_scheme_the_font_scale_and_a_reader_made_again() {
 fn material_surfaces_refresh_when_bold_text_changes_in_both_directions() {
     for trigger in ["ask", "more"] {
         let (mut p, pictures) = windowed();
-        let mut device = Device {
-            night: false,
-            font_scale: 1.0,
-            orientation: None,
-            screen_reader: exact_runner::ScreenReader::Unknown,
-            locale: "en-US".into(),
-            rtl: false,
-            hour24: false,
-            reduced_motion: false,
-            bold_text: false,
-            high_contrast: false,
-            touch: true,
-            tv: false,
-            touch_slop: 8.0,
-            dates: String::new(),
-            format_locale: String::new(),
-        };
+        let mut device = Device::phone();
         assert!(p.set_device(&device).is_none());
         tap(&mut p, trigger).unwrap();
         let first = told(&mut p)[0];
@@ -144,8 +116,10 @@ fn the_dialog_and_the_menu_keep_materials_metrics() {
     let alert = |rows: Vec<Row>| Plan::Alert {
         font_family: None,
         title: Some("Title".into()),
+        title_node: None,
         title_direction: exact_kernel::Direction::Ltr,
         message: Some("Message".into()),
+        message_nodes: Vec::new(),
         message_directions: vec![exact_kernel::Direction::Ltr],
         rows,
         cancellable: true,
@@ -315,7 +289,7 @@ fn alert_horizontal_keys_follow_visual_order_without_changing_tab_order() {
                 ("ArrowLeft", visual[0].node),
                 ("ArrowRight", visual[2].node),
             ] {
-                assert!(p.surface_focus(visual[1].node));
+                assert!(p.surface_focus(visual[1].node, true));
                 assert!(p.surface_key(key, 1.));
                 let open = p.top.open.as_ref().unwrap();
                 assert_eq!(
@@ -324,7 +298,7 @@ fn alert_horizontal_keys_follow_visual_order_without_changing_tab_order() {
                     "{direction}, desktop={desktop}, {key}"
                 );
             }
-            assert!(p.surface_focus(id(&p, "three-save")));
+            assert!(p.surface_focus(id(&p, "three-save"), true));
             assert!(p.surface_key("Tab", 2.));
             let open = p.top.open.as_ref().unwrap();
             assert_eq!(

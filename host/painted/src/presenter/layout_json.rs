@@ -88,12 +88,13 @@ impl<D: DataSource> Presenter<D> {
         let Some(mut slot) = arena.slot_of(id) else {
             return false;
         };
-        if !arena.flags(slot).has(exact_kernel::NodeFlags::HIDDEN)
-            || !self.display.shows_epoch(kernel.epoch())
-        {
+        if !arena.flags(slot).has(exact_kernel::NodeFlags::HIDDEN) {
             return false;
         }
         let alerts = self.alert_roots();
+        if !self.display.allows_hidden(kernel, id, &alerts) {
+            return false;
+        }
         let mut hidden = false;
         loop {
             hidden |= arena.style(slot).display == exact_kernel::Display::None;
@@ -138,6 +139,17 @@ impl<D: DataSource> Presenter<D> {
             );
         }
         s.push_str("]}");
+        if let Some(win) = self.window.window {
+            let (ox, oy) = self.page_origin();
+            let _ = write!(
+                s,
+                ",\"capture\":{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+                num(r2(ox)),
+                num(r2(oy)),
+                num(r2(win.size.0)),
+                num(r2(win.size.1)),
+            );
+        }
     }
 
     fn node_detail_json(
@@ -160,23 +172,32 @@ impl<D: DataSource> Presenter<D> {
         }
         // @ref LLP 1038 D6; LLP 1035.002 D1 — hidden rows remain in
         // the kernel, but have no painted box and refuse input.
-        let (route_hidden, inert) = self.host.route_visibility(id);
-        let painted = self.box_of(id);
-        let empty = !route_hidden
+        // The page hides projected controls. Only a live bar target
+        // represents them, in the same page coordinates as a menu anchor.
+        let bar = self.bar_anchor_rect(id);
+        let (route_hidden, inert) = if bar.is_some() {
+            self.host.authored_visibility(id)
+        } else {
+            self.host.route_visibility(id)
+        };
+        let painted = if bar.is_none() { self.box_of(id) } else { None };
+        let empty = bar.is_none()
+            && !route_hidden
             && (self.placement_hidden(id) || painted.is_none() && self.laid_out_display_none(id));
         let hidden = route_hidden || empty;
         let _ = write!(
             detail,
             ",\"visible\":{{\"hidden\":{hidden},\"inert\":{inert}}}"
         );
-        match painted {
-            Some(b) => {
-                let local = if self.host.kernel().node(id).is_some_and(|node| node.is_inline_run()) {
-                    self.inline_block(id).and_then(|owner| self.brush.inline_text.get(&owner)?.local_baseline(id))
-                } else {
-                    b.baseline
-                };
-                let baseline = local.and_then(|(x, y)| {
+        match bar.or_else(|| painted.as_ref().map(|b| b.rect)) {
+            Some((x, y, w, h)) => {
+                let baseline = painted.as_ref().and_then(|b| {
+                    let local = if self.host.kernel().node(id).is_some_and(|node| node.is_inline_run()) {
+                        self.inline_block(id).and_then(|owner| self.brush.inline_text.get(&owner)?.local_baseline(id))
+                    } else {
+                        b.baseline
+                    };
+                    let (x, y) = local?;
                     let y = crate::placement::map(&b.scroll_mapping()?, x, y).1;
                     y.is_finite().then_some(y)
                 }).map_or_else(String::new, |y| {
@@ -185,10 +206,10 @@ impl<D: DataSource> Presenter<D> {
                 let _ = write!(
                     detail,
                     ",\"space\":{{\"viewport\":{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}{baseline},\"capture\":{{\"scale\":1}}}}",
-                    num(r2(b.rect.0)),
-                    num(r2(b.rect.1)),
-                    num(r2(b.rect.2)),
-                    num(r2(b.rect.3))
+                    num(r2(x)),
+                    num(r2(y)),
+                    num(r2(w)),
+                    num(r2(h))
                 );
             }
             None if empty => detail.push_str(",\"space\":{\"viewport\":{\"x\":0,\"y\":0,\"w\":0,\"h\":0},\"capture\":{\"scale\":1}}"),
@@ -379,7 +400,8 @@ impl<D: DataSource> Presenter<D> {
     /// guessing.
     pub fn layout_json(&mut self, node: Option<u32>, include_plan: bool) -> String {
         let clock = self.host.now();
-        let mut boxes: Vec<PaintedBox> = self.boxes().to_vec();
+        self.boxes();
+        let mut boxes: Vec<PaintedBox> = self.resolved_boxes();
         boxes.sort_by_key(|b| b.id);
         let mut s = String::new();
         self.write_layout_header(clock, &mut s);
@@ -613,5 +635,76 @@ mod tests {
         assert_eq!(after_targets["ids"], serde_json::json!([second]));
         assert_eq!(after_targets["details"][0]["id"], second);
         assert_eq!(after_targets["details"][0]["space"]["viewport"]["y"], 180.0);
+    }
+
+    #[test]
+    fn windowed_layout_reports_full_window_capture_under_keyboard_shrink_and_bar_insets() {
+        for (fit, bars, keyboard, want_vp, want_cap) in [
+            (
+                r#"viewport-fit="cover""#,
+                [24., 0., 24., 0.],
+                [0., 0., 299., 0.],
+                (390., 545.),
+                (0., 0., 390., 844.),
+            ),
+            (
+                "",
+                [36., 0., 24., 0.],
+                [0., 0., 299., 0.],
+                (390., 509.),
+                (0., 36., 390., 844.),
+            ),
+        ] {
+            let source = format!(
+                r#"component App
+  view
+    column {fit} width="100%" height="100%"
+      text "Hi"
+"#
+            );
+            let (mut p, error) = Presenter::boot_with(
+                &crate::test_plan(&source),
+                (),
+                (390., 844.),
+                1.,
+                std::path::PathBuf::new(),
+                PainterChoice::Cpu,
+            )
+            .unwrap();
+            assert!(error.is_none(), "{error:?}");
+            assert!(p
+                .set_window(crate::presenter::Window {
+                    size: (390., 844.),
+                    bars,
+                    keyboard,
+                    ..Default::default()
+                })
+                .is_none());
+            let reply: serde_json::Value =
+                serde_json::from_str(&p.layout_json(None, false)).unwrap();
+            assert_eq!(
+                (
+                    reply["viewport"]["w"].as_f64(),
+                    reply["viewport"]["h"].as_f64()
+                ),
+                (Some(want_vp.0), Some(want_vp.1)),
+                "{fit}: {reply}"
+            );
+            assert_eq!(
+                (
+                    reply["capture"]["x"].as_f64(),
+                    reply["capture"]["y"].as_f64(),
+                    reply["capture"]["w"].as_f64(),
+                    reply["capture"]["h"].as_f64(),
+                ),
+                (
+                    Some(want_cap.0),
+                    Some(want_cap.1),
+                    Some(want_cap.2),
+                    Some(want_cap.3),
+                ),
+                "{fit}: {reply}"
+            );
+        }
     }
 }

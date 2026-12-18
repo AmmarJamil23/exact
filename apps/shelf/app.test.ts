@@ -183,3 +183,20 @@ test('a failed read is not a first launch, and no edit saves over the stored lib
   failing = false;
   expect((await call('library')).books.map((b: { title: string }) => b.title)).toEqual(['My Own Book']);
 });
+
+test('malformed JSON in the library is not overwritten by an edit', async () => {
+  for (const damaged of ['{"books":[{"title":"My Own Book"}]', '']) {
+    let file = damaged;
+    const storage = { fs: {
+      readFile: async () => new TextEncoder().encode(file).buffer,
+      mkdir: async () => {},
+      atomicWriteFile: async (_path: string, bytes: Uint8Array) => { file = new TextDecoder().decode(bytes); },
+    } };
+    const { answer } = await import(`./app.ts?case=${Math.random()}`);
+    const library = await answer('library', [], {}, storage, {});
+    const edit = await answer('setGoal', [20], {}, storage, {});
+    expect(file).toBe(damaged);
+    expect(library.ready).toBe(false);
+    expect(edit).toEqual({ ok: false });
+  }
+});

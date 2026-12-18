@@ -140,4 +140,11 @@ extension BatchOp {
         default: false
         }
     }
+
+    /// A `props` op that sets or clears some of `keys` and nothing else, such as the `value` a field's app writes to
+    /// echo each key typed in it.
+    package func writesOnly(_ keys: String...) -> Bool {
+        op == .props && (!props.isEmpty || !clear.isEmpty)
+            && props.keys.allSatisfy(keys.contains) && clear.allSatisfy(keys.contains)
+    }
 }

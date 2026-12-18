@@ -6,7 +6,7 @@
 
 mod auth;
 
-use crate::input::{InputEvent, Keyboard, LINE};
+use crate::input::{function, InputEvent, Keyboard, LINE};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
@@ -479,7 +479,7 @@ fn keysym(sym: u32) -> Option<(u16, Option<bool>)> {
             0xff09 => 15,
             0xff0d => 28,
             0xff8d => 96,
-            // XK_KP_Multiply to XK_KP_9, then XK_F1 to XK_F12.
+            // XK_KP_Multiply to XK_KP_9.
             0xffaa => 55,
             0xffab => 78,
             0xffad => 74,
@@ -487,9 +487,6 @@ fn keysym(sym: u32) -> Option<(u16, Option<bool>)> {
             0xffaf => 98,
             0xffb0 => 82,
             0xffb1..=0xffb9 => [79, 80, 81, 75, 76, 77, 71, 72, 73][(sym - 0xffb1) as usize],
-            0xffbe..=0xffc7 => 59 + (sym - 0xffbe) as u16,
-            0xffc8 => 87,
-            0xffc9 => 88,
             0xff1b => 1,
             0xff50 => 102,
             0xff51 => 105,
@@ -509,7 +506,7 @@ fn keysym(sym: u32) -> Option<(u16, Option<bool>)> {
             0xffea => 100,
             0xffeb => 125,
             0xffec => 126,
-            _ => return None,
+            _ => *function::EVDEV.get(sym.checked_sub(function::XK_F1)? as usize)?,
         },
         None,
     ))
@@ -574,6 +571,8 @@ mod tests {
             (0xffc7, 68),
             (0xffc8, 87),
             (0xffc9, 88),
+            (0xffca, 183),
+            (0xffd5, 194),
         ] {
             assert_eq!(keysym(sym), Some((code, None)), "{sym:#x}");
         }

@@ -4,6 +4,8 @@
 //! (LLP 1115.001.001 §5 Q5). Each test runs in a child process because the look is process-wide.
 use super::*;
 
+#[path = "material_field_tests.rs"]
+mod field_tests;
 #[path = "material_grouped_tests.rs"]
 mod grouped_tests;
 
@@ -272,23 +274,7 @@ fn materials_radio_and_touch_target_reach_past_the_drawn_control() {
     .unwrap();
     assert!(error.is_none(), "{error:?}");
     // A finger, as the reader's device says.
-    let phone = Device {
-        night: false,
-        font_scale: 1.0,
-        orientation: None,
-        screen_reader: exact_runner::ScreenReader::Unknown,
-        locale: "en-US".into(),
-        rtl: false,
-        hour24: false,
-        reduced_motion: false,
-        bold_text: false,
-        high_contrast: false,
-        touch: true,
-        tv: false,
-        touch_slop: 8.0,
-        dates: String::new(),
-        format_locale: String::new(),
-    };
+    let phone = Device::phone();
     assert!(p.set_device(&phone).is_none());
     p.set_pointer_kind(crate::presenter::PointerKind::Touch);
     p.frame();

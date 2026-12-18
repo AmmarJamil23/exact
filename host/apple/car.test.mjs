@@ -454,7 +454,7 @@ test('tinted app icons match the recorded actool catalog and preserve any-only b
   const root = mkdtempSync(resolve(tmpdir(), 'exact-tinted-car-'));
   try {
     const red = solidIconPng([220, 40, 40, 255]), blue = solidIconPng([40, 40, 200, 255]), tinted = solidIconPng([128, 128, 128, 255]);
-    // An icon set without dark or tinted variants produces the exact bytes of origin/main.
+    // An icon set without dark or tinted variants produces these exact bytes (opaque, LZFSE icon renditions, as actool writes them).
     const anyCatalog = writeCatalogFiles(root, 'AnyOnly', {
       'AppIcon.appiconset/icon.png': red,
       'AppIcon.appiconset/Contents.json': JSON.stringify({
@@ -465,8 +465,13 @@ test('tinted app icons match the recorded actool catalog and preserve any-only b
     compileCatalogCommand([anyCatalog, '--platform', 'iphoneos', '--compile', anyOut, '--minimum-deployment-target', '17.0',
       '--target-device', 'iphone', '--target-device', 'ipad', '--app-icon', 'AppIcon', '--output-partial-info-plist', resolve(root, 'any.plist')]);
     const anyBytes = readFileSync(resolve(anyOut, 'Assets.car'));
-    expect(anyBytes.length).toBe(8407515);
-    expect(createHash('sha256').update(anyBytes).digest('hex')).toBe('44a1b6c09c445aa839bd3e8212ebfb2f147e67e6f64426d8349fb0153b067d4d');
+    // App Store Connect rejects an app icon read back as transparent, or fallback PNGs with an alpha channel (ITMS-90717).
+    for (const idiom of ['phone', 'pad'])
+      expect(assetCatalogInfo(anyBytes).find(r => r.AssetType === 'Icon Image' && r.Idiom === idiom)).toMatchObject({ Compression: 'lzfse', Opaque: true });
+    for (const file of ['AppIcon60x60@2x.png', 'AppIcon76x76@2x~ipad.png'])
+      expect(readFileSync(resolve(anyOut, file))[25]).toBe(2); // IHDR colour type 2: RGB, no alpha
+    expect(anyBytes.length).toBe(93795);
+    expect(createHash('sha256').update(anyBytes).digest('hex')).toBe('a9a99a10b8051637ea470fe21d7abea6863526ebbfc8fd41d32d8ad69aa22b5b');
 
     const makeSet = (label, dark, hasTinted) => {
       const images = [
@@ -584,7 +589,7 @@ test('tinted app icons classify premultiplied grayscale vs color and pair with I
         const row = rows.find(r => r.Appearance === 'ISAppearanceTintable' && r.Idiom === idiom);
         expect({ Encoding: row.Encoding, ColorModel: row.ColorModel, Colorspace: row.Colorspace, Compression: row.Compression, Opaque: row.Opaque }).toEqual(expected);
         const untinted = rows.find(r => !r.Appearance && r.AssetType === 'Icon Image' && r.Idiom === idiom);
-        expect({ Compression: untinted.Compression, Opaque: untinted.Opaque }).toEqual({ Compression: undefined, Opaque: false });
+        expect({ Compression: untinted.Compression, Opaque: untinted.Opaque }).toEqual({ Compression: 'lzfse', Opaque: true });
       }
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -897,3 +902,95 @@ test.skipIf(process.platform !== 'darwin')('Xcode actool regenerates the recorde
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 120000);
+
+test('explicit luminosity: light in .colorset and .imageset maps to UIAppearanceLight (4)', () => {
+  const root = mkdtempSync(resolve(tmpdir(), 'exact-car-light-'));
+  const entryColor = (rgba, luminosity) => ({
+    idiom: 'universal',
+    ...(luminosity ? { appearances: [{ appearance: 'luminosity', value: luminosity }] } : {}),
+    color: { 'color-space': 'srgb', components: Object.fromEntries(['red', 'green', 'blue', 'alpha'].map((k, i) => [k, rgba[i].toFixed(6)])) },
+  });
+  const png = rgba => encodePng({ width: 2, height: 2, data: Buffer.concat(Array.from({ length: 4 }, () => Buffer.from(rgba))) });
+  try {
+    for (const [label, colors, images, expectedAppearances, expectedRows] of [
+      [
+        'any-light-dark',
+        [entryColor([0.1, 0.2, 0.3, 1]), entryColor([0.9, 0.9, 0.9, 1], 'light'), entryColor([0.05, 0.05, 0.05, 1], 'dark')],
+        [
+          { idiom: 'universal', filename: 'any.png', scale: '1x' },
+          { idiom: 'universal', appearances: [{ appearance: 'luminosity', value: 'light' }], filename: 'light.png', scale: '1x' },
+          { idiom: 'universal', appearances: [{ appearance: 'luminosity', value: 'dark' }], filename: 'dark.png', scale: '1x' },
+        ],
+        { UIAppearanceAny: 0, UIAppearanceDark: 1, UIAppearanceLight: 4 },
+        [
+          { Name: 'Tone', AssetType: 'Color', Appearance: undefined },
+          { Name: 'Tone', AssetType: 'Color', Appearance: 'UIAppearanceDark' },
+          { Name: 'Tone', AssetType: 'Color', Appearance: 'UIAppearanceLight' },
+          { Name: 'Glyph', AssetType: 'Image', Appearance: undefined, RenditionName: 'any.png' },
+          { Name: 'Glyph', AssetType: 'Image', Appearance: 'UIAppearanceDark', RenditionName: 'dark.png' },
+          { Name: 'Glyph', AssetType: 'Image', Appearance: 'UIAppearanceLight', RenditionName: 'light.png' },
+        ],
+      ],
+      [
+        'light-only',
+        [entryColor([0.9, 0.9, 0.9, 1], 'light')],
+        [{ idiom: 'universal', appearances: [{ appearance: 'luminosity', value: 'light' }], filename: 'light.png', scale: '1x' }],
+        { UIAppearanceLight: 4 },
+        [
+          { Name: 'Tone', AssetType: 'Color', Appearance: 'UIAppearanceLight' },
+          { Name: 'Glyph', AssetType: 'Image', Appearance: 'UIAppearanceLight', RenditionName: 'light.png' },
+        ],
+      ],
+    ]) {
+      const cat = resolve(root, `${label}.xcassets`), out = resolve(root, `${label}.out`);
+      mkdirSync(resolve(cat, 'Tone.colorset'), { recursive: true });
+      mkdirSync(resolve(cat, 'Glyph.imageset'), { recursive: true });
+      writeFileSync(resolve(cat, 'Tone.colorset/Contents.json'), JSON.stringify({ info: { version: 1, author: 'exact' }, colors }));
+      for (const [file, rgba] of [['any.png', [10, 20, 30, 255]], ['light.png', [240, 240, 240, 255]], ['dark.png', [20, 20, 20, 255]]]) {
+        writeFileSync(resolve(cat, 'Glyph.imageset', file), png(rgba));
+      }
+      writeFileSync(resolve(cat, 'Glyph.imageset/Contents.json'), JSON.stringify({ info: { version: 1, author: 'exact' }, images }));
+      compileCatalogCommand([cat, '--platform', 'iphonesimulator', '--compile', out, '--minimum-deployment-target', '17.0']);
+      const info = assetCatalogInfo(readFileSync(resolve(out, 'Assets.car')));
+      expect(info[0].Appearances).toEqual(expectedAppearances);
+      const summary = rows => rows.slice(1).map(row => ({
+        Name: row.Name, AssetType: row.AssetType, Appearance: row.Appearance,
+        ...(row.AssetType === 'Image' ? { RenditionName: row.RenditionName } : {}),
+      }));
+      expect(sortRows(summary(info))).toEqual(sortRows(expectedRows));
+      if (process.platform === 'darwin') {
+        const assetutil = spawnSync('xcrun', ['assetutil', '--info', resolve(out, 'Assets.car')], { encoding: 'utf8' });
+        expect(assetutil.status, assetutil.stderr).toBe(0);
+        const inspected = JSON.parse(assetutil.stdout);
+        expect(inspected[0].Appearances).toEqual(expectedAppearances);
+        expect(sortRows(summary(inspected))).toEqual(sortRows(expectedRows));
+        const actOut = resolve(root, `${label}.actool`); mkdirSync(actOut);
+        const native = spawnSync('xcrun', ['actool', cat, '--platform', 'iphonesimulator', '--minimum-deployment-target', '17.0',
+          '--target-device', 'iphone', '--compile', actOut], { encoding: 'utf8' });
+        expect(native.status, native.stderr).toBe(0);
+        const actInfo = JSON.parse(spawnSync('xcrun', ['assetutil', '--info', resolve(actOut, 'Assets.car')], { encoding: 'utf8' }).stdout);
+        expect(actInfo[0].Appearances).toEqual(info[0].Appearances);
+        expect(sortRows(summary(actInfo))).toEqual(sortRows(summary(info)));
+      }
+    }
+    // Duplicate explicit light variants are still refused for both colorsets and imagesets.
+    const dup = resolve(root, 'Dup.xcassets');
+    mkdirSync(resolve(dup, 'Tone.colorset'), { recursive: true });
+    writeFileSync(resolve(dup, 'Tone.colorset/Contents.json'), JSON.stringify({
+      info: { version: 1, author: 'exact' },
+      colors: [entryColor([0.9, 0.9, 0.9, 1], 'light'), entryColor([0.8, 0.8, 0.8, 1], 'light')],
+    }));
+    expect(() => catalogRecords([dup])).toThrow('duplicate color variant');
+    rmSync(resolve(dup, 'Tone.colorset'), { recursive: true, force: true });
+    mkdirSync(resolve(dup, 'Glyph.imageset'), { recursive: true });
+    writeFileSync(resolve(dup, 'Glyph.imageset/a.png'), png([255, 255, 255, 255]));
+    writeFileSync(resolve(dup, 'Glyph.imageset/Contents.json'), JSON.stringify({
+      info: { version: 1, author: 'exact' },
+      images: [
+        { idiom: 'universal', appearances: [{ appearance: 'luminosity', value: 'light' }], filename: 'a.png', scale: '1x' },
+        { idiom: 'universal', appearances: [{ appearance: 'luminosity', value: 'light' }], filename: 'a.png', scale: '1x' },
+      ],
+    }));
+    expect(() => catalogRecords([dup])).toThrow('duplicate image variant');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);

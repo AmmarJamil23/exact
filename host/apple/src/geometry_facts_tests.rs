@@ -2,15 +2,6 @@
 //! their delivery, and the host lays out the commit it makes before the batch is finished.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::DataError;
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 /// `hero` is half the window, and `half` is as wide as `hero` last read.
 const HALF: &str = r#"shape Rect
@@ -35,13 +26,13 @@ fn a_fact_follows_each_layout_the_window_makes() {
     let plan = contract::compile(HALF).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
     )
     .unwrap();
-    let half = |host: &Host<NoData>| {
+    let half = |host: &Host<()>| {
         let k = host.runner.kernel();
         k.node_by_key(k.find_by_test_id("half")[0])
             .unwrap()
@@ -83,8 +74,8 @@ fn a_press_after_a_delivery_that_moved_nothing_starts_a_chain() {
     // without a layout: the next press is another cause, so ten presses are ten chains
     let plan = contract::compile(PRESSED).unwrap().encode();
     let measurer = Box::new(MonospaceMeasurer::default());
-    let (mut host, _) = Host::boot(&plan, NoData, measurer, 390.0, 844.0).unwrap();
-    let id_of = |host: &Host<NoData>, test_id: &str| {
+    let (mut host, _) = Host::boot(&plan, (), measurer, 390.0, 844.0).unwrap();
+    let id_of = |host: &Host<()>, test_id: &str| {
         let k = host.runner.kernel();
         k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
     };
@@ -128,8 +119,8 @@ fn a_report_lays_out_for_the_facts_only_while_a_geometry_resource_is_awake() {
     // is awake to read them: in the commit that wakes it, and at each such report after
     let plan = contract::compile(WOKEN).unwrap().encode();
     let measurer = Box::new(MonospaceMeasurer::default());
-    let (mut host, _) = Host::boot(&plan, NoData, measurer, 390.0, 844.0).unwrap();
-    let report = |host: &mut Host<NoData>, top: f32| {
+    let (mut host, _) = Host::boot(&plan, (), measurer, 390.0, 844.0).unwrap();
+    let report = |host: &mut Host<()>, top: f32| {
         let band = [top, 0.0, 0.0, 0.0];
         let sessions = vec![exact_kernel::SessionUpdate {
             band,

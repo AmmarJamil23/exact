@@ -3,16 +3,7 @@
 //! which the presenter draws and hit-tests as the box's own.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
-
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
+use exact_runner::Event;
 
 const APP: &str = r##"component A
   state grown = true
@@ -25,7 +16,7 @@ const APP: &str = r##"component A
       box testId="balloon" width=120 height=48 background-color="#0088ff" clip-path=(grown ? "path('M0 0H120V40H0ZM104 40L120 40L120 48Z')" : "path('M0 0H120V40H0ZM104 40L120 40L120 40Z')") transition="clip-path 1s linear"
 "##;
 
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner.kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
@@ -54,7 +45,7 @@ fn each_frame_of_a_clip_transition_sends_the_presented_clip_and_the_end_the_row(
     let plan = contract::compile(APP).unwrap().encode();
     let mut host = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -105,11 +96,11 @@ const HIDING: &str = r##"component A
           text "Hi"
 "##;
 
-fn booted(app: &str) -> Host<NoData> {
+fn booted(app: &str) -> Host<()> {
     let plan = contract::compile(app).unwrap().encode();
     Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -145,7 +136,12 @@ fn an_inherited_colour_keeps_a_childs_moving_clip() {
     let mut host = booted(HIDING);
     let (parent, balloon) = (id(&host, "parent"), id(&host, "balloon"));
     host.dispatch_at(id(&host, "go"), Event::Press, 100.0);
-    host.tick(600.0);
+    let mid = host.tick(600.0);
+    let mid_clip = clip_of(&mid, balloon)
+        .flatten()
+        .expect("tick sends the child's moving clip with the parent's colour");
+    assert!(tip(&mid_clip) > 40.0 && tip(&mid_clip) < 48.0, "{mid_clip}");
+    host.engine.advance(0.65).unwrap();
     let mut batch = crate::batch::Batch::new();
     host.present_colors(parent, &mut batch, true);
     let sent = host.finish(batch, None);
@@ -277,4 +273,126 @@ fn a_clip_core_animation_cannot_play_is_sampled() {
         "M10 30 A30 30 0 0 1 50 30Z",
     ));
     assert!(played, "under `steps()` an arc's keys hold, so it plays");
+}
+
+#[test]
+fn resent_style_and_present_colors_preserve_inflight_filled_and_own_color_motion() {
+    let plan = contract::compile(
+        r##"keyframes toWhite
+  from color="#ff0000"
+  to color="#ffffff"
+keyframes toRed
+  from color="#00ff00"
+  to color="#ff0000"
+component App
+  state active = false
+  action go
+    active = true
+  view
+    column width="100%" height="100%"
+      box testId="mid" width=40 height=40 padding-top="env(safe-area-inset-top)" background-color=(active ? "#ffffff" : "#000000") transition="background-color 1s linear" press=go
+      column testId="par" color="#ff0000" animation="toWhite 1s linear forwards"
+        text "Inh" testId="inh" background-color=(active ? "#00ff00" : "#000000") transition="background-color 1s linear"
+        text "Own" testId="own" animation="toRed 1s linear forwards"
+"##,
+    )
+    .unwrap()
+    .encode();
+    let (mut host, _) = Host::boot(
+        &plan,
+        (),
+        Box::new(MonospaceMeasurer::default()),
+        390.,
+        844.,
+    )
+    .unwrap();
+    let id_of = |h: &Host<()>, tid: &str| {
+        let k = h.runner.kernel();
+        k.node_by_key(k.find_by_test_id(tid)[0]).unwrap().id
+    };
+    let style_of = |wire: &str, id: ViewId| -> Option<serde_json::Value> {
+        let v: serde_json::Value = serde_json::from_str(wire).unwrap();
+        v["ops"]
+            .as_array()?
+            .iter()
+            .rev()
+            .find(|op| op["op"] == "style" && op["id"] == id)
+            .map(|op| op["style"].clone())
+    };
+    let [mid, par, inh, own] = ["mid", "par", "inh", "own"].map(|n| id_of(&host, n));
+
+    // 1. Mid-flight: parent's `toWhite` is at 50% and `own`'s `toRed` (with no
+    //    authored `color`, so `source_of(TextColor) == Some(par)`) is at 50%;
+    //    `present_colors` must not overwrite `own` or drop `"text_color"` from `"written"`.
+    let at500 = host.tick(500.);
+    let own500 = style_of(&at500, own).expect("own animates toRed");
+    assert_eq!(own500["text_color"], serde_json::json!([128, 128, 0, 255]));
+    assert!(
+        own500["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "text_color"),
+        "own color animation must keep text_color in written: {own500}"
+    );
+    let inh500 = style_of(&at500, inh).expect("inh inherits toWhite");
+    assert_eq!(
+        inh500["text_color"],
+        serde_json::json!([255, 128, 128, 255])
+    );
+
+    // 2. Finish both forwards-filled animations at t = 1000 (`own` now equals its inherited
+    //    base #ff0000; `par` is filled at #ffffff). Start `mid` and `inh` background-color transitions.
+    let _ = host.tick(1000.);
+    let _ = host.dispatch_at(mid, Event::Press, 1000.);
+    let at1500 = host.tick(1500.);
+
+    // 2a. `inh` transitioning background-color preserves parent's filled `toWhite` colour.
+    let inh1500 = style_of(&at1500, inh).expect("inh ticks background-color");
+    assert_eq!(
+        inh1500["text_color"],
+        serde_json::json!([255, 255, 255, 255]),
+        "present_colors on descendant must preserve inherited forwards-filled color: {inh1500}"
+    );
+    assert!(
+        !inh1500["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "text_color"),
+        "inherited color must not be marked written on descendant: {inh1500}"
+    );
+    assert_eq!(
+        inh1500["background_color"],
+        serde_json::json!([0, 128, 0, 255])
+    );
+
+    // 2b. Re-sending `mid`'s style dictionary mid-flight via `set_insets` must publish
+    //     the mid-flight colour ([128, 128, 128, 255]), never the target ([255, 255, 255, 255]).
+    let resent = host.set_insets(20., 0., 0., 0.);
+    let mid_resent = style_of(&resent, mid).expect("mid re-sent on inset change");
+    assert_eq!(
+        mid_resent["background_color"],
+        serde_json::json!([128, 128, 128, 255]),
+        "re-sent style must keep mid-flight transition colour: {mid_resent}"
+    );
+
+    // 2c. A direct `present_colors(par)` walk while `own`'s forwards-filled `color` animation
+    //     equals its base colour (#ff0000) must leave `own` untouched with `"text_color"` written.
+    let mut batch = crate::batch::Batch::new();
+    host.present_colors(par, &mut batch, true);
+    let own_mirror: serde_json::Value = serde_json::from_str(&host.mirror[&own].style).unwrap();
+    assert_eq!(
+        own_mirror["text_color"],
+        serde_json::json!([255, 0, 0, 255]),
+        "child with own forwards-filled color matching base must not be overwritten: {own_mirror}"
+    );
+    assert!(
+        own_mirror["written"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "text_color"),
+        "child with own forwards-filled color must keep text_color in written: {own_mirror}"
+    );
 }

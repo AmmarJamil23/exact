@@ -4,7 +4,7 @@ import { buildEditor } from '../../web-js/module.mjs';
 import { suiteBrowser } from '../../../scripts/agent-launch.mjs';
 import { browserMissing } from '../../../scripts/agent-playwright.mjs';
 import { engineTests } from '../../../scripts/coverage.mjs';
-import { modelSeeds, generateModelCases, predictModelCase, runModelCase, firefoxMultiRangeCases, runFirefoxMultiCase } from './markup-face-model.mjs';
+import { modelSeeds, generateModelCases, predictModelCase, runModelCase, deleteWordForward, firefoxMultiRangeCases, runFirefoxMultiCase } from './markup-face-model.mjs';
 
 const engines = ['chromium', 'firefox', 'webkit'];
 const missing = new Map(await Promise.all(engines.map(async engine => [engine, await browserMissing(engine)])));
@@ -268,7 +268,7 @@ const cases = [
     await redraw(p, ada2);
     await key(p, 'Backspace');
   }, ada],
-  ['A5.3 caret on the editor and a label change on line two', 'a\n@ada hi', { chromium: 'xa\n@ada hi', firefox: 'x\na\n@ada hi', webkit: 'xa\n@ada hi' }, async p => {
+  ['A5.3 caret on the editor and a label change on line two', 'a\n@ada hi', 'xa\n@ada hi', async p => {
     await p.evaluate(() => getSelection().collapse(field, 0));
     await settle(p);
     await redraw(p, ada2);
@@ -297,14 +297,19 @@ const cases = [
     expect((await state(p)).slice(1, 3)).toEqual([8, 13]);
     await key(p, 'Z');
   }],
-  ['G3.2 survive a citation label change before a source range edit', `**${cite}**\nplain`, `**${cite}X**\nplain`, async p => {
-    // Matches origin/main with no label change (toDom(0) lands after the mounted pill at 13; Firefox jumped to 0 on redraw).
+  ['G3.2 a citation label change preserves a selection including its markers', `**${cite}**\nplain`, 'X\nplain', async p => {
     await select(p, 0, 15);
     await redraw(p, quote2);
     await settle(p);
-    expect((await state(p)).slice(1, 3)).toEqual([13, 13]);
-    await p.evaluate(() => field.setRangeText('X'));
+    expect((await state(p)).slice(1, 3)).toEqual([0, 15]);
+    await replaceText(p);
   }, quote],
+  ['deleting a heading prefix before a pill keeps the pill', '# @ada Head', '@ada Head', async p => {
+    await select(p, 0, 2);
+    await redraw(p, ada2);
+    await settle(p);
+    await replaceText(p, '');
+  }, ada],
   ['X1 replace a range spanning the arriving mention', doc, 'hZere', async p => {
     await select(p, 1, 10);
     await redraw(p);
@@ -471,7 +476,7 @@ const cases = [
     await replaceText(p);
   }, ada],
   ['a blurred styled line rebuild keeps the start caret on Shift+Tab', 'before **hi @ada there** after',
-    { chromium: 'xbefore **hi @ada there** after', firefox: 'x\nbefore **hi @ada there** after', webkit: 'xbefore **hi @ada there** after' }, async p => {
+    'xbefore **hi @ada there** after', async p => {
     await select(p, 0);
     await p.locator('#other').focus();
     await settle(p);
@@ -575,6 +580,19 @@ const cases = [
     await settle(p);
     await replaceText(p);
   }],
+  ['setRangeText syncs a DOM caret move before selectionchange fires', 'abc', 'abcX', async p => {
+    await select(p, 0);
+    await p.evaluate(() => {
+      const text = field.firstChild.firstChild;
+      getSelection().collapse(text, 3);
+      field.setRangeText('X');
+    });
+  }],
+  ['typing after collapse(field, 0) inserts into the first line without an extra newline', '@ada hi', 'x@ada hi', async p => {
+    await p.evaluate(() => getSelection().collapse(field, 0));
+    await settle(p);
+    await key(p, 'x');
+  }],
 ];
 
 async function blurAtEnd(page) {
@@ -620,6 +638,25 @@ for (const engine of engines) {
       await expectSource(page, typeof expected === 'string' ? expected : expected[engine]);
     }, mounted), 60_000);
   }
+  const file = '[main.rs](src/main.rs)';
+  for (const [name, source, initial, next] of [
+    ['styled mention', `**${doc}** tail`, empty, ada],
+    ['relative link', `x ${file} y`, empty, faces([file, 'File'])],
+    ['withdrawn mention', doc, ada, empty],
+  ]) {
+    engineTest[engine](`${engine}: typing continues after a face rebuild for a ${name}`, () =>
+      withEditor(engine, source, async page => {
+        expect(await page.locator('.exact-atom').count()).toBe(initial === empty ? 0 : 1);
+        await select(page, source.length);
+        await page.evaluate(face => { window.onEdit = () => applyFaces(face); }, next);
+        await key(page, 'x');
+        expect(await page.locator('.exact-atom').count()).toBe(next === empty ? 0 : 1);
+        const afterX = await state(page);
+        await key(page, 'y');
+        await expectSource(page, source + 'xy');
+        expect(afterX).toEqual([source + 'x', source.length + 1, source.length + 1, 'none']);
+      }, initial), 60_000);
+  }
   engineTest[engine](`${engine}: a label change after a pointer drag into a pill`, async () => {
     let control;
     await withEditor(engine, doc, async page => { control = await dragIntoPill(page, false); }, ada2);
@@ -640,10 +677,7 @@ for (const engine of engines) {
           const nextLine = source.indexOf('\n') + 1;
           expect((await state(page)).slice(1, 3)).toEqual([nextLine, nextLine]);
           const [edited] = await act(page, action);
-          // At this editor boundary Firefox types a separate line even before the face arrives.
-          const expected = engine === 'firefox' && action === 'type'
-            ? '**see @ada first**\nx\nplain @ada next'
-            : action === 'type' ? inNextLine : '**see @ada first**\nXplain @ada next';
+          const expected = action === 'type' ? inNextLine : '**see @ada first**\nXplain @ada next';
           expect(edited).toBe(expected);
         }
       }
@@ -950,7 +984,7 @@ for (const engine of engines) {
       }, bobAbcdef);
       expect(r13a1).toEqual({ patches: 0, writes: 1, reassertions: 0, before: [1, 5, 17, 'forward'], text: '@bob\nX' });
 
-      // R13-A2: 0..2 plus active caret 5 in hi @abcdef there, face delivery, and Option+Delete match origin/main (hi @abcdef).
+      // R13-A2: with range 0..2 and caret 5, deleting the next word after face delivery leaves "hi @abcdef".
       await prepare(page, 'hi @abcdef there', empty);
       await page.evaluate(() => {
         const text = field.firstChild.firstChild, s = getSelection();
@@ -963,7 +997,7 @@ for (const engine of engines) {
       expect(await redraw(page, abcdef)).toEqual([1, 0]);
       await settle(page);
       expect(await page.evaluate(() => [getSelection().rangeCount, field.selectionStart, field.selectionEnd])).toEqual([1, 10, 10]);
-      await key(page, 'Alt+Delete');
+      await key(page, deleteWordForward);
       await expectSource(page, 'hi @abcdef');
 
       // R13-B1: 5..6 (and 3-range 0..1, 7..8) plus caret 16 in hi @abcdef there, face delivery, and typing 'x' match origin/main.
@@ -979,62 +1013,49 @@ for (const engine of engines) {
         await settle(page);
         expect(await page.evaluate(() => [getSelection().rangeCount, field.selectionStart, field.selectionEnd])).toEqual([expectedCount, 0, 0]);
         await key(page, 'x');
-        await expectSource(page, 'x\nhi @abcdef there');
-      }
-
-      // R12-F4: when one line rebuilds and detaches an endpoint while another line patches, patchEcho does not discard the resulting selectionchange.
-      for (const [rangeSel, expectedSel, expectedText] of [
-        [[9, 12], [0, 0], 'Xhi @bob there\nhi @ada there'],
-        [[23, 26], [23, 26], 'hi @bob there\nhi @ada tXe'],
-      ]) {
-        await prepare(page, 'hi @bob there\nhi @ada there', bob);
-        await select(page, ...rangeSel);
-        await redraw(page, ada);
-        await settle(page);
-        expect(await page.evaluate(() => [field.selectionStart, field.selectionEnd])).toEqual(expectedSel);
-        await replaceText(page);
-        await expectSource(page, expectedText);
+        await expectSource(page, 'xhi @abcdef there');
       }
     }
 
-    // When any rebuilt line holds a selection endpoint, drop patches and replace the whole changed block as on origin/main.
-    const expectedMixed = engine === 'firefox'
-      ? { forward: [[0, 0], 'X**hi @ada xx**\nhi @bob tail'], reverse: [[0, 0], 'Xhi @bob tail\n**hi @ada xx**'],
-          unchanged: [[0, 0], 'X**hi @ada xx**\nmiddle\n**hi @bob yy**'] }
-      : { forward: [[11, 23], '**hi @ada xXtail'], reverse: [[8, 23], 'hi @bob Xxx**'],
-          unchanged: [[11, 19], '**hi @ada xXle\n**hi @bob yy**'] };
-    for (const [source, from, to, expected] of [
-      ['**hi @ada xx**\nhi @bob tail', 11, 23, expectedMixed.forward],
-      ['hi @bob tail\n**hi @ada xx**', 8, 23, expectedMixed.reverse],
-      ['**hi @ada xx**\nmiddle\n**hi @bob yy**', 11, 19, expectedMixed.unchanged],
-    ]) {
-      await prepare(page, source, empty);
+    // Withdraw one face and draw another while a range sits on either line.
+    for (const [from, to] of [[9, 12], [23, 26]]) {
+      const source = 'hi @bob there\nhi @ada there';
+      await prepare(page, source, bob);
       await select(page, from, to);
-      const patchesBefore = await page.evaluate(() => fixture.patches);
-      await redraw(page, both);
+      await redraw(page, ada);
       await settle(page);
-      expect(await page.evaluate(() => [field.selectionStart, field.selectionEnd])).toEqual(expected[0]);
+      expect((await state(page)).slice(1, 3)).toEqual([from, to]);
       await replaceText(page);
-      await expectSource(page, expected[1]);
-      expect(await page.evaluate(p => fixture.patches - p, patchesBefore)).toBe(0);
+      await expectSource(page, source.slice(0, from) + 'X' + source.slice(to));
     }
-    // Same-task selection + mixed redraw matches origin/main without throwing WebKit IndexSizeError.
-    for (const [source, from, to, domSel, expectedText] of [
-      ['**hi @ada xx**\nhi @bob tail', 11, 23, false, 'X**hi @ada xx**\nhi @bob tail'],
-      ['**hi @ada xx**\nhi @bob tail', 11, 23, true, 'X**hi @ada xx**\nhi @bob tail'],
-      ['hi @bob tail\n**hi @ada xx**', 8, 23, false, 'Xhi @bob tail\n**hi @ada xx**'],
+
+    // A rebuilt endpoint keeps the full range, including moves before selectionchange.
+    for (const [source, from, to, timings] of [
+      ['**hi @ada xx**\nhi @bob tail', 11, 23, ['settled', 'app', 'dom', 'backward']],
+      ['hi @bob tail\n**hi @ada xx**', 8, 23, ['settled', 'app']],
+      ['**hi @ada xx**\nmiddle\n**hi @bob yy**', 11, 19, ['settled']],
     ]) {
-      await prepare(page, source, empty);
-      await settle(page);
-      await page.evaluate(([from, to, domSel, face]) => {
-        if (domSel) getSelection().setBaseAndExtent(field.childNodes[0].querySelector('.md-b').firstChild, 9, field.childNodes[1].firstChild, 8);
-        else field.setSelectionRange(from, to);
-        applyFaces(face);
-      }, [from, to, domSel, both]);
-      await settle(page);
-      expect(await page.evaluate(() => [field.selectionStart, field.selectionEnd])).toEqual([0, 0]);
-      await replaceText(page);
-      await expectSource(page, expectedText);
+      for (const timing of timings) {
+        await prepare(page, source, empty);
+        if (timing === 'settled') await select(page, from, to);
+        else await settle(page);
+        const patchesBefore = await page.evaluate(() => fixture.patches);
+        await page.evaluate(([from, to, timing, face]) => {
+          if (timing === 'dom') {
+            const bold = field.firstChild.querySelector('.md-b').firstChild;
+            getSelection().setBaseAndExtent(bold, 9, field.lastChild.firstChild, 8);
+          } else if (timing !== 'settled') {
+            field.setSelectionRange(from, to, timing === 'backward' ? 'backward' : 'none');
+          }
+          applyFaces(face);
+        }, [from, to, timing, both]);
+        await settle(page);
+        expect((await state(page)).slice(1, 3)).toEqual([from, to]);
+        if (timing === 'backward') expect(await page.evaluate(() => getSelection().direction)).toBe('backward');
+        await replaceText(page);
+        await expectSource(page, source.slice(0, from) + 'X' + source.slice(to));
+        expect(await page.evaluate(p => fixture.patches - p, patchesBefore)).toBe(0);
+      }
     }
     // When both endpoints sit outside the rebuilt line (in patched lines or on editor boundaries), patching still runs and keeps the range.
     const all3 = faces(['@ada', 'Ada'], ['@bob', 'Bob'], ['@cam', 'Cam']);
@@ -1369,4 +1390,57 @@ for (const engine of engines) {
     console.log(`${engine}: ${evaluated} model sequences across seeds ${modelSeeds.join(',')}, ${wrong.length} wrong`);
     expect(wrong).toEqual([]);
   }), 180_000);
+
+  engineTest[engine](`${engine}: closing-marker caret survives face arrival and autocorrect replaces its target range (#2789)`, () => withEditor(engine, 'hi @ada ~~b~', async page => {
+    // 1. Typing the final `~` closes `~~b~~`; `@ada` arriving from input keeps the caret outside.
+    await select(page, 12);
+    await page.evaluate(face => { window.onEdit = () => applyFaces(face); }, ada);
+    await page.keyboard.type('~');
+    await settle(page);
+    await page.evaluate(() => { window.onEdit = null; });
+    expect(await state(page)).toEqual(['hi @ada ~~b~~', 13, 13, 'none']);
+    expect(await page.locator('.exact-atom').textContent()).toBe('Ada');
+    await page.keyboard.type('x');
+    await settle(page);
+    await expectSource(page, 'hi @ada ~~b~~x');
+
+    // 2. Async face arrival after settle (with 0 Selection writes during patch redraw) keeps the caret outside.
+    await prepare(page, 'hi @ada ~~b~', empty);
+    await select(page, 12);
+    await page.keyboard.type('~');
+    await settle(page);
+    expect(await state(page)).toEqual(['hi @ada ~~b~~', 13, 13, 'none']);
+    expect(await redraw(page, ada)).toEqual([0, 0]);
+    await settle(page);
+    expect(await state(page)).toEqual(['hi @ada ~~b~~', 13, 13, 'none']);
+    await page.keyboard.type('x');
+    await settle(page);
+    await expectSource(page, 'hi @ada ~~b~~x');
+
+    // 3. Autocorrect (`insertReplacementText`) after a closing marker replaces its target range instead of appending.
+    for (const viaTransfer of [false, true]) {
+      await prepare(page, 'hi @ada ~~helo~', empty);
+      await select(page, 15);
+      await page.keyboard.type('~');
+      await settle(page);
+      expect(await state(page)).toEqual(['hi @ada ~~helo~~', 16, 16, 'none']);
+      await redraw(page, ada);
+      await settle(page);
+      await page.evaluate(viaTransfer => {
+        const text = field.querySelector('.md-s').firstChild;
+        const target = new StaticRange({ startContainer: text, startOffset: 0, endContainer: text, endOffset: text.length });
+        const init = { bubbles: true, cancelable: true, inputType: 'insertReplacementText', targetRanges: [target] };
+        let dt = null;
+        if (viaTransfer) { dt = new DataTransfer(); dt.setData('text/plain', 'hello'); init.dataTransfer = dt; }
+        else init.data = 'hello';
+        const ev = new InputEvent('beforeinput', init);
+        // WebKit's InputEvent constructor ignores `targetRanges` and `dataTransfer`; native autocorrect populates both.
+        if (!ev.getTargetRanges().length) Object.defineProperty(ev, 'getTargetRanges', { value: () => [target] });
+        if (dt && !ev.dataTransfer) Object.defineProperty(ev, 'dataTransfer', { value: dt });
+        field.dispatchEvent(ev);
+      }, viaTransfer);
+      await settle(page);
+      expect(await state(page)).toEqual(['hi @ada ~~hello~~', 15, 15, 'none']);
+    }
+  }), 60_000);
 }

@@ -142,16 +142,17 @@ fn direct_window_blinks_without_a_softbuffer_surface() {
         name: "Ink caret regression".into(),
         title: WindowTitle::default(),
         min_size: (1., 1.),
-        config: Config::from_env(&plan, ""),
+        config: test_config(&plan, ""),
+        local_plan: None,
         titlebar: None,
         own_app: Default::default(),
         window: Some(window),
         fullscreen: WindowFullscreen::new(),
+        bounds: Default::default(),
         surface: None,
         preparing: None,
-        jump_list_started: false,
         direct: true,
-        painter: PainterBoot::windows::<true>("{}"),
+        painter: PainterBoot::windows::<false>("{}"),
         presenter: Some(p),
         timers: crate::timers::Timers::new(|_| {}),
         wheel: Default::default(),
@@ -419,7 +420,7 @@ fn a_shown_window_reveals_the_still_its_canvas_asked_for() {
             ctx: &exact_canvas::Context2d,
             frame: &exact_canvas::Frame,
         ) -> Result<bool, exact_canvas::DrawError> {
-            ctx.clear_rect(0., 0., frame.width as f64, frame.height as f64);
+            ctx.clear_rect(0., 0., frame.width, frame.height);
             if let Some(path) = args.first().and_then(|v| v.as_str()) {
                 if !path.is_empty() {
                     ctx.draw_image_with_image_handle(path, 0., 0.)?;
@@ -623,6 +624,20 @@ pub(super) fn windowless_app(
     test_app(proxy, plan, p)
 }
 
+pub(super) fn test_config(plan: &[u8], compat: &str) -> Config {
+    let mut config = Config::from_bake::<false>(plan, compat, Default::default());
+    config.launch = "/".into();
+    config.launch_external = false;
+    config.assets = Default::default();
+    config.scale = 1.0;
+    config.size = (420.0, 860.0);
+    config.agent = false;
+    config.smoke = false;
+    config.shot = None;
+    config.vnc = None;
+    config
+}
+
 fn test_app<D: DataSource>(
     proxy: EventLoopProxy<crate::accessibility::Event>,
     plan: &[u8],
@@ -638,16 +653,17 @@ fn test_app<D: DataSource>(
         name: "Frame scheduling regression".into(),
         title: WindowTitle::default(),
         min_size: (1., 1.),
-        config: Config::from_env(plan, ""),
+        config: test_config(plan, ""),
+        local_plan: None,
         titlebar: None,
         own_app: Default::default(),
         window: None,
         fullscreen: WindowFullscreen::new(),
+        bounds: Default::default(),
         surface: None,
         preparing: None,
-        jump_list_started: false,
         direct: true,
-        painter: PainterBoot::windows::<true>("{}"),
+        painter: PainterBoot::windows::<false>("{}"),
         presenter: Some(p),
         timers: crate::timers::Timers::new(|_| {}),
         wheel: Default::default(),
@@ -745,15 +761,15 @@ pub(crate) fn run_carrier_tests(events: EventLoop<crate::accessibility::Event>) 
         let retry = now + Duration::from_secs(1);
         app.presenter.as_mut().unwrap().frame();
         assert!(!app.presenter.as_ref().unwrap().dirty());
-        app.wait(events, true, |_| (Some(retry), Some(retry)));
+        app.wait::<false>(events, true, |_| (Some(retry), Some(retry)));
         assert_eq!(events.control_flow(), ControlFlow::WaitUntil(retry));
         app.redraw_pending = true;
-        app.wait(events, true, |_| (Some(retry), Some(retry)));
+        app.wait::<false>(events, true, |_| (Some(retry), Some(retry)));
         assert_eq!(events.control_flow(), ControlFlow::WaitUntil(retry));
         assert!(app.redraw_pending);
         app.next_frame = now + Duration::from_millis(500);
         app.frame_limit = Some(10);
-        app.wait(events, true, |_| (None, None));
+        app.wait::<false>(events, true, |_| (None, None));
         assert_eq!(events.control_flow(), ControlFlow::WaitUntil(app.next_frame));
         app.frame_limit = None;
         app.redraw_pending = false;
@@ -837,12 +853,12 @@ pub(crate) fn run_carrier_tests(events: EventLoop<crate::accessibility::Event>) 
         p.frame();
         let wake = p.wake_due_ms().unwrap();
         app.presenter = Some(p);
-        app.wait(events, true, |_| (Some(retry), Some(retry)));
+        app.wait::<false>(events, true, |_| (Some(retry), Some(retry)));
         assert_eq!(events.control_flow(), ControlFlow::WaitUntil(app.started + Duration::from_secs_f64(wake / 1000.)));
         app.config.agent = true;
         app.started = now - Duration::from_secs(2);
         let frozen = app.presenter.as_ref().unwrap().host().now();
-        app.wait(events, true, |_| (None, None));
+        app.wait::<false>(events, true, |_| (None, None));
         assert_eq!(events.control_flow(), ControlFlow::Wait);
         let p = app.presenter.as_mut().unwrap();
         assert_eq!(App::input_time(p, app.started, true), frozen);
@@ -858,7 +874,7 @@ pub(crate) fn run_carrier_tests(events: EventLoop<crate::accessibility::Event>) 
         assert!(!agent_app.presenter.as_ref().unwrap().dirty());
         assert!(agent_app.presenter.as_ref().unwrap().wants_display_frames());
         agent_app.caret.arm_for_test(now - Duration::from_secs(1));
-        agent_app.wait(events, true, |_| (None, None));
+        agent_app.wait::<false>(events, true, |_| (None, None));
         assert_eq!(agent_app.service_wake, None);
         assert_eq!(events.control_flow(), ControlFlow::Wait);
         // Non-agent `wait` keeps wall-clock time for runner work even when `test_now_ms` is set.
@@ -868,7 +884,7 @@ pub(crate) fn run_carrier_tests(events: EventLoop<crate::accessibility::Event>) 
         wall_app.presenter.as_mut().unwrap().frame();
         wall_app.started = Instant::now() - Duration::from_millis(300);
         wall_app.test_now_ms = Some(10.);
-        wall_app.wait(events, true, |_| (None, None));
+        wall_app.wait::<false>(events, true, |_| (None, None));
         assert_eq!(
             wall_app.presenter.as_ref().unwrap().host().runner().slot("n"),
             Some(&exact_runner::Value::Number(1.)),
@@ -1325,7 +1341,7 @@ fn document_title_reaches_the_window_without_drawing(
                 None
             );
         }
-        app.wait(events, true, |_| (None, None));
+        app.wait::<false>(events, true, |_| (None, None));
         let title = title.unwrap_or(&app.name);
         assert_eq!(window.title(), title);
         assert_eq!(
@@ -1336,7 +1352,7 @@ fn document_title_reaches_the_window_without_drawing(
     assert_eq!(app.frames, initial_frames);
 
     app.started -= Duration::from_secs(60);
-    app.wait(events, true, |_| (None, None));
+    app.wait::<false>(events, true, |_| (None, None));
     let p = app.presenter.as_mut().unwrap();
     let access = app.accessibility.as_mut().unwrap();
     assert_eq!(window.title(), "Timed document");

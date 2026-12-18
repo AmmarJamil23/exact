@@ -6,14 +6,23 @@
 // write or cannot see.
 
 /** Where `op`'s top stands, which a stamp records: its tab, by name, and the visits beneath it there, none at a root. */
-export function placeOf({ top, visits, roots, tab }) {
+export function placeOf({ top, visits, roots, tab }, stamp = false) {
   const at = visits?.findIndex(([id]) => id === top) ?? -1;
   const root = at < 0 || !roots ? -1 : visits.findLastIndex(([id], i) => i <= at && roots.includes(id));
-  return root < 0 ? {} : { tab, beneath: root < at ? visits.slice(root, at).map(([id]) => id).join() : undefined };
+  if (root < 0) return {};
+  if (root === at) return { tab, beneath: undefined };
+  const stack = visits.slice(root, at);
+  const place = { tab, beneath: stack.map(([id]) => id).join() };
+  // Forward can skip several entries. Record the whole location of each visit it may need to recreate.
+  if (stamp) place.under = stack.map(([, location]) => location);
+  return place;
 }
 
 /** Whether `entry`'s stamp places its visit elsewhere than `op` does: a restored router can mint its id again there. */
-export const misplaced = (entry, op) => entry.tab !== placeOf(op).tab || entry.beneath !== placeOf(op).beneath;
+export function misplaced(entry, op) {
+  const place = placeOf(op);
+  return entry.tab !== place.tab || entry.beneath !== place.beneath;
+}
 
 /**
  * Whether `op`'s top takes the entry at `cursor` of `written`, this page's mirror of its session history (`nid`, the
@@ -33,10 +42,11 @@ export function replaces(op, { written, cursor, memory, traversing }, canonicalO
   if (shown.tab !== place.tab || beneath.tab !== place.tab || shown.beneath !== place.beneath) return false;
   // The shown visit gone, and the entry beneath its parent's, at that visit's address; the top at an address no visit
   // beneath it in its tab has, which a step back to it would otherwise find there (the router's `go`)
-  const visits = op.visits, at = visits.findIndex(([id]) => id === op.top), [parent, address] = visits[at - 1];
+  const visits = op.visits, at = visits.findIndex(([id]) => id === op.top), [parent, location] = visits[at - 1];
+  const address = location.split("#", 1)[0];
   if (visits.some(([id]) => id === shown.id) || parent !== beneath.id) return false;
   if (canonicalOf(beneath.url.split("#")[0]) !== address || op.chain[0][0] !== address || op.chain[0][1] !== place.tab) return false;
-  if (visits.slice(at - place.beneath.split(",").length, at).some(([, url]) => url === visits[at][1])) return false;
+  if (address === visits[at][1].split("#", 1)[0]) return false;
   // No entry ahead, which only a push drops: this page's, or one the browser lists (a reload left it)
   const index = memory ? null : globalThis.navigation?.currentEntry?.index ?? null;
   const listed = index === null ? null : globalThis.navigation.entries();

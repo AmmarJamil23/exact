@@ -1,22 +1,74 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseSync, Visitor } from 'rolldown/utils';
 import { runtimeSource } from '../web/tests/stand-ins.mjs';
+import { webCompiler } from './module.mjs';
 
 // calls.js's WebMCP binding (LLP 1133.023 D8) against a fake `document.modelContext`
 // (https://webmachinelearning.github.io/webmcp/, §4.2 registerTool), over a stub runtime: calls.js is copied beside
 // an `rt.js` and a `held.js` of its own, so each test has a fresh module, as in scheduler.test.mjs.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-async function load(registerTool) {
+function registrar(names) {
+  return (offer, run) => {
+    const modelContext = document.modelContext;
+    if (!modelContext?.registerTool) return;
+    for (const name of names) {
+      offer(name, signal => modelContext.registerTool({ name, execute: (input, options) => run(name, input, options) }, { signal }));
+    }
+  };
+}
+
+function staticRegisterToolCalls(code, filename) {
+  const { program, errors } = parseSync(filename, code);
+  expect(errors).toEqual([]);
+  const contextBindings = new Set();
+  const isDocModelContext = node => node?.type === 'MemberExpression' && !node.computed
+    && node.object?.type === 'Identifier' && node.object.name === 'document'
+    && node.property?.type === 'Identifier' && node.property.name === 'modelContext';
+  new Visitor({
+    VariableDeclarator(node) {
+      if (node.id?.type === 'Identifier' && isDocModelContext(node.init)) contextBindings.add(node.id.name);
+    },
+  }).visit(program);
+  const propName = prop => prop.key?.type === 'Identifier' && !prop.computed ? prop.key.name
+    : prop.key?.type === 'Literal' ? String(prop.key.value) : null;
+  const staticString = node => node?.type === 'Literal' && typeof node.value === 'string' ? node.value
+    : node?.type === 'TemplateLiteral' && node.expressions.length === 0 ? node.quasis[0]?.value?.cooked : null;
+  const calls = [];
+  new Visitor({
+    CallExpression(node) {
+      const callee = node.callee;
+      if (callee?.type !== 'MemberExpression' || callee.computed || callee.property?.name !== 'registerTool') return;
+      const onContext = isDocModelContext(callee.object) || (callee.object?.type === 'Identifier' && contextBindings.has(callee.object.name));
+      if (!onContext) return;
+      const arg = node.arguments[0];
+      if (arg?.type !== 'ObjectExpression') return;
+      const fields = Object.fromEntries(arg.properties.filter(p => p.type === 'Property').map(p => [propName(p), p.value]));
+      calls.push({
+        name: staticString(fields.name),
+        title: staticString(fields.title),
+        description: staticString(fields.description),
+        hasLiteralInputSchema: fields.inputSchema?.type === 'ObjectExpression',
+        hasLiteralOutputSchema: fields.outputSchema?.type === 'ObjectExpression',
+        hasLiteralAnnotations: fields.annotations?.type === 'ObjectExpression',
+        hasExecute: fields.execute?.type === 'ArrowFunctionExpression' || fields.execute?.type === 'FunctionExpression',
+      });
+    },
+  }).visit(program);
+  return calls;
+}
+
+async function load(registerTool, waitForToolsUntil) {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-webmcp-'));
   writeFileSync(resolve(dir, 'calls.js'), runtimeSource('calls.js'));
   writeFileSync(resolve(dir, 'rt.js'), `export const clock={now:0,agent:false,timers:[]},data={},After=[],Clocked=[],Resources=[],Mutations=[],Origin={now:()=>'app'},journal=[],say=x=>journal.push(x),order=()=>0,drive=()=>{},time=()=>{},report=f=>({value:f(),pending:false});
 export const Invocation={id:0,pending:new Set()},Writes=null,stood=()=>{};`);
   writeFileSync(resolve(dir, 'held.js'), 'export const Counting=new Set(),heldTickets=()=>[];');
-  globalThis.document = { modelContext: { registerTool } };
+  globalThis.document = { modelContext: registerTool && { registerTool, waitForToolsUntil } };
   globalThis.exact = {};
   const at = name => import(pathToFileURL(resolve(dir, name)).href);
   const [{ tools }, rt, held] = await Promise.all([at('calls.js'), at('rt.js'), at('held.js')]);
@@ -33,32 +85,127 @@ function fake(answer = () => Promise.resolve(undefined)) {
   return { registered, registerTool, named: name => registered.filter(r => r.tool.name === name) };
 }
 
+function waits(fail = false) {
+  const asked = [];
+  const waitForToolsUntil = promise => {
+    const wait = { settled: false };
+    asked.push(wait);
+    promise.then(() => { wait.settled = true; });
+    if (fail) throw new TypeError('waitForToolsUntil is not ready');
+  };
+  return { asked, waitForToolsUntil };
+}
+
+function holdHead() {
+  const head = { released: 0 };
+  globalThis.exact.webmcpReady = () => { head.released++; delete globalThis.exact.webmcpReady; };
+  return head;
+}
+
 const face = (doors, extra = {}) => ({ digest: 'd1', doors, ...extra });
 const flags = [false, false, true];
 
-test('faced tools on the web door are registered, described, withdrawn while unavailable, and run as calls', async () => {
+test('compiled faced tools on the web door emit static registerTool literals, describe schemas, withdraw while unavailable, and run as calls', async () => {
+  const compiler = webCompiler();
+  if (compiler.cmd === 'cargo') throw new Error('build the compiler first: cargo build -p exact-web-js');
   const old = { document: globalThis.document, exact: globalThis.exact };
   const browser = fake();
   const { dir, tools, rt, settle, commit } = await load(browser.registerTool);
+  const appDir = mkdtempSync(resolve(tmpdir(), 'exact-webmcp-app-'));
   try {
+    writeFileSync(resolve(appDir, 'app.json'), JSON.stringify({
+      name: 'WebMCP Fixture',
+      app: { id: 'test.webmcp', name: 'WebMCP Fixture' },
+      intents: {
+        tools: {
+          waitFor: {
+            title: 'Wait For',
+            doors: ['apple', 'android', 'web'],
+            parameters: {
+              ms: { title: 'Milliseconds', type: 'integer', description: 'How long, in milliseconds.' },
+              size: { title: 'Size' },
+            },
+          },
+          look: { title: 'look' },
+          search: { title: 'Search', doors: ['web'] },
+          broken: { title: 'broken', doors: ['web'] },
+          note: { title: 'note', doors: ['web'] },
+          native: { title: 'Native', doors: ['apple'] },
+        },
+      },
+    }));
+    writeFileSync(resolve(appDir, 'app.contract'), `shape Reply
+  ok: bool
+
+component App
+  state count = 0
+  state noteText = ""
+  state open = true
+  mutation runSearch as shape Reply
+  tool waitFor writes "Wait for ms milliseconds." = waitFor
+    returns count
+    available when open
+  tool look reads "Look something up." = look
+  tool search reads "Search." = search
+  tool broken writes "Always fails." = broken
+    fails when true
+  tool note writes additive closed "Add a note." = note
+    returns noteText
+  tool native writes "Native only." = native
+  tool bare writes "No face." = bare
+  action waitFor(ms: number, size: enum<"small", "large">)
+    count = count + 1
+  action look(q: string)
+    noteText = q
+  action search
+    send runSearch = doSearch()
+  action broken
+    count = 0
+  action note
+    noteText = "Rain at noon"
+  action native
+    count = 1
+  action bare
+    count = 2
+  view
+    text \`\${count}\`
+`);
+    const outDir = resolve(appDir, 'gen');
+    const compile = Bun.spawnSync([compiler.cmd, ...compiler.pre, 'js', resolve(appDir, 'app.contract'), '-o', outDir, '--app', appDir], {
+      cwd: ROOT, env: compiler.env, stdout: 'pipe', stderr: 'pipe',
+    });
+    expect({ status: compile.exitCode, err: compile.stderr.toString() }).toEqual({ status: 0, err: '' });
+    const webmcpCode = readFileSync(resolve(outDir, 'webmcp.js'), 'utf8');
+    const parsedCalls = staticRegisterToolCalls(webmcpCode, 'webmcp.js');
+    expect(parsedCalls.map(c => c.name)).toEqual(['waitFor', 'look', 'search', 'broken', 'note']);
+    for (const call of parsedCalls) {
+      expect(call.hasLiteralInputSchema).toBe(true);
+      expect(call.hasLiteralOutputSchema).toBe(true);
+      expect(call.hasLiteralAnnotations).toBe(true);
+      expect(call.hasExecute).toBe(true);
+    }
+
+    const { webmcp } = await import(pathToFileURL(resolve(outDir, 'webmcp.js')).href);
     let open = true, waited = [];
     tools({
       waitFor: [() => (ms, size) => waited.push([ms, size]), { ms: 'n', size: ['e', ['small', 'large']] }, 'writes', flags,
         'Wait for ms milliseconds.', null, () => waited.length, () => open,
         face(['apple', 'android', 'web'], { title: 'Wait For', parameters: { ms: { title: 'Milliseconds', type: 'integer', description: 'How long, in milliseconds.' },
-          size: { title: 'Size' } } }), 'n'],
-      look: [() => () => {}, { q: 's' }, 'reads', flags, 'Look something up.', null, null, null, face(undefined), null],
-      broken: [() => () => {}, {}, 'destroys', flags, 'Always fails.', () => true, null, null, face(['web']), null],
-      note: [() => () => {}, {}, 'writes', [true, false, true], 'Add a note.', null, () => 'Rain at noon', null, face(['web']), 's'],
-      native: [() => () => {}, {}, 'writes', flags, 'Native only.', null, null, null, face(['apple']), null],
-      bare: [() => () => {}, {}, 'writes', flags, 'No face.', null, null, null, null, null],
-    });
+          size: { title: 'Size' } } })],
+      look: [() => () => {}, { q: 's' }, 'reads', flags, 'Look something up.', null, null, null, face(undefined)],
+      search: [() => () => {}, {}, 'reads', [false, false, true, true], 'Search.', null, null, null, face(['web'])],
+      broken: [() => () => {}, {}, 'writes', flags, 'Always fails.', () => true, null, null, face(['web'])],
+      note: [() => () => {}, {}, 'writes', [true, false, true], 'Add a note.', null, () => 'Rain at noon', null, face(['web'])],
+      native: [() => () => {}, {}, 'writes', flags, 'Native only.', null, null, null, face(['apple'])],
+      bare: [() => () => {}, {}, 'writes', flags, 'No face.', null, null, null, null],
+    }, webmcp);
     await settle();
-    expect(browser.registered.map(r => r.tool.name)).toEqual(['waitFor', 'look', 'broken', 'note']);
-    expect(rt.journal.filter(l => l.startsWith('webmcp'))).toEqual(['webmcp waitFor: registered', 'webmcp look: registered', 'webmcp broken: registered',
-      'webmcp note: registered']);
+    expect(browser.registered.map(r => r.tool.name)).toEqual(['waitFor', 'look', 'search', 'broken', 'note']);
+    expect(rt.journal.filter(l => l.startsWith('webmcp'))).toEqual(['webmcp waitFor: registered', 'webmcp look: registered', 'webmcp search: registered',
+      'webmcp broken: registered', 'webmcp note: registered']);
 
-    const [wait] = browser.named('waitFor'), [look] = browser.named('look'), [broken] = browser.named('broken'), [note] = browser.named('note');
+    const [wait] = browser.named('waitFor'), [look] = browser.named('look'), [search] = browser.named('search'),
+      [broken] = browser.named('broken'), [note] = browser.named('note');
     expect(wait.tool).toMatchObject({
       title: 'Wait For', description: 'Wait for ms milliseconds.',
       inputSchema: { type: 'object', properties: { ms: { type: 'integer', title: 'Milliseconds', description: 'How long, in milliseconds.' },
@@ -67,6 +214,8 @@ test('faced tools on the web door are registered, described, withdrawn while una
     });
     expect(look.tool).toMatchObject({ title: 'look', inputSchema: { properties: { q: { type: 'string' } }, required: ['q'] },
       annotations: { readOnlyHint: true, consequentialHint: false, untrustedContentHint: false } });
+    // A reads tool whose reach sends is not read-only (LLP 1111 D3).
+    expect(search.tool.annotations).toEqual({ readOnlyHint: false, consequentialHint: false, untrustedContentHint: false });
     expect(broken.tool.annotations).toEqual({ readOnlyHint: false, consequentialHint: true, untrustedContentHint: false });
     // A write that only adds to the app's own data is not consequential; a string it returns may carry text the
     // author did not write.
@@ -102,8 +251,69 @@ test('faced tools on the web door are registered, described, withdrawn while una
   } finally {
     Object.assign(globalThis, old);
     rmSync(dir, { recursive: true, force: true });
+    rmSync(appDir, { recursive: true, force: true });
   }
 });
+
+test('web-build splits static registerTool literals into a preloaded webmcp chunk and supports --inline', async () => {
+  if (webCompiler().cmd === 'cargo') throw new Error('build the compiler first: cargo build -p exact-web-js');
+  const dir = mkdtempSync(resolve(ROOT, 'target/webmcp-chunk-test-'));
+  try {
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({
+      name: 'WebMCP Chunk Test',
+      app: { id: 'test.webmcp.chunk', name: 'WebMCP Chunk Test' },
+      host: { web: {} },
+      intents: {
+        tools: {
+          add: { title: 'Add One', doors: ['web'], parameters: { step: { title: 'Step', type: 'integer', description: 'Amount to add.' } } },
+        },
+      },
+    }));
+    writeFileSync(resolve(dir, 'app.contract'), `routes nav
+  home "/" render=build
+
+component App
+  state n = 0
+  tool add writes additive closed "Add to the count." = add
+    returns n
+  action add(step: number)
+    n = n + step
+  view
+    main
+      text \`\${n}\`
+`);
+    for (const [label, flags] of [['chunked', ['--production']], ['inline', ['--production', '--inline']]]) {
+      const out = resolve(dir, `dist-${label}`);
+      const build = Bun.spawn([process.execPath, 'host/web-js/build.mjs', 'webmcp-chunk-test', '--out', out, '--render', 'js', ...flags], {
+        cwd: ROOT, env: { ...process.env, EXACT_APP_DIR: dir }, stdout: 'pipe', stderr: 'pipe',
+      });
+      const [status, stdout, stderr] = await Promise.all([build.exited, new Response(build.stdout).text(), new Response(build.stderr).text()]);
+      expect({ label, status, error: status ? stdout + stderr : '' }).toEqual({ label, status: 0, error: '' });
+      const routes = JSON.parse(readFileSync(resolve(out, 'routes.json'), 'utf8'));
+      const html = readFileSync(resolve(out, 'index.html'), 'utf8');
+      if (label === 'chunked') {
+        const webmcpFile = Object.values(routes.files).find(f => /^webmcp-[^/]+\.js$/.test(f));
+        expect(webmcpFile).toBeDefined();
+        expect(html).toContain(`<link rel="modulepreload" href="./${webmcpFile}" fetchpriority="low">`);
+        const calls = staticRegisterToolCalls(readFileSync(resolve(out, webmcpFile), 'utf8'), webmcpFile);
+        expect(calls).toEqual([{
+          name: 'add',
+          title: 'Add One',
+          description: 'Add to the count.',
+          hasLiteralInputSchema: true,
+          hasLiteralOutputSchema: true,
+          hasLiteralAnnotations: true,
+          hasExecute: true,
+        }]);
+      } else {
+        const calls = staticRegisterToolCalls(readFileSync(resolve(out, routes.files['app.js']), 'utf8'), routes.files['app.js']);
+        expect(calls.map(c => c.name)).toEqual(['add']);
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 120000);
 
 test('a refused registration is journalled, and offered again only after the tool has been unavailable', async () => {
   const old = { document: globalThis.document, exact: globalThis.exact };
@@ -116,7 +326,7 @@ test('a refused registration is journalled, and offered again only after the too
   const lines = () => rt.journal.filter(l => l.startsWith('webmcp'));
   try {
     let open = true;
-    tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web']), null] });
+    tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web'])] }, registrar(['look']));
     await settle();
     expect(lines()).toEqual(['webmcp look: refused: InvalidStateError: Duplicate tool name']);
     // A refusal that stands is not retried at every commit.
@@ -152,9 +362,9 @@ test('a call its caller aborts while it waits never runs; one aborted after disp
     // `slow` owns a request until the test lets it go; `quick` records that it ran.
     const ticket = {}, ran = [];
     tools({
-      slow: [() => () => { ticket.invocation = rt.Invocation.id; rt.Resources.push({ ticket }); }, {}, 'writes', flags, 'Slow.', null, () => 'done', null, face(['web']), 's'],
-      quick: [() => () => ran.push('quick'), {}, 'writes', flags, 'Quick.', null, null, null, face(['web']), null],
-    });
+      slow: [() => () => { ticket.invocation = rt.Invocation.id; rt.Resources.push({ ticket }); }, {}, 'writes', flags, 'Slow.', null, () => 'done', null, face(['web'])],
+      quick: [() => () => ran.push('quick'), {}, 'writes', flags, 'Quick.', null, null, null, face(['web'])],
+    }, registrar(['slow', 'quick']));
     await settle();
     const [slow] = browser.named('slow'), [quick] = browser.named('quick');
     const finish = async () => { rt.Resources.length = 0; await commit(); };
@@ -203,7 +413,7 @@ test('only a registration still held is journalled, and a withdrawal\'s own reje
       const { dir, tools, rt } = await load(browser.registerTool);
       try {
         let open = true;
-        tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web']), null] });
+        tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web'])] }, registrar(['look']));
         await Promise.resolve();
         expect(browser.named('look')).toHaveLength(1);
         open = false;
@@ -220,7 +430,7 @@ test('only a registration still held is journalled, and a withdrawal\'s own reje
       const { dir, tools, rt, settle, commit } = await load(browser.registerTool);
       try {
         let open = true;
-        tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web']), null] });
+        tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web'])] }, registrar(['look']));
         await settle();
         open = false;
         await commit();
@@ -237,17 +447,126 @@ test('only a registration still held is journalled, and a withdrawal\'s own reje
   }
 });
 
-test('a reads tool whose reach sends is not read-only (LLP 1111 D3)', async () => {
+test('each pass that registers tools asks the agent to wait until they settle, and the first ends the head\'s wait', async () => {
   const old = { document: globalThis.document, exact: globalThis.exact };
-  const browser = fake();
-  const { dir, tools, settle } = await load(browser.registerTool);
+  const answers = [];
+  const browser = fake(() => new Promise((resolve, reject) => answers.push({ resolve, reject })));
+  const agent = waits();
+  const { dir, tools, rt, settle, commit } = await load(browser.registerTool, agent.waitForToolsUntil);
   try {
+    const head = holdHead();
+    let open = true;
     tools({
-      look: [() => () => {}, {}, 'reads', [false, false, true, false], 'Look.', null, null, null, face(['web']), null],
-      search: [() => () => {}, {}, 'reads', [false, false, true, true], 'Search.', null, null, null, face(['web']), null],
-    });
+      look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => open, face(['web'])],
+      note: [() => () => {}, {}, 'writes', flags, 'Note.', null, null, null, face(['web'])],
+      native: [() => () => {}, {}, 'writes', flags, 'Native only.', null, null, null, face(['apple'])],
+    }, registrar(['look', 'note']));
     await settle();
-    expect(browser.registered.map(r => [r.tool.name, r.tool.annotations.readOnlyHint])).toEqual([['look', true], ['search', false]]);
+    expect(browser.registered.map(r => r.tool.name)).toEqual(['look', 'note']);
+    expect(agent.asked).toEqual([{ settled: false }]);
+    answers[0].resolve();
+    await settle();
+    expect([agent.asked[0].settled, head.released]).toEqual([false, 0]);
+    answers[1].reject(new DOMException('Duplicate tool name', 'InvalidStateError'));
+    await settle();
+    expect([agent.asked[0].settled, head.released, 'webmcpReady' in globalThis.exact]).toEqual([true, 1, false]);
+
+    await commit();
+    open = false;
+    await commit();
+    expect(agent.asked).toHaveLength(1);
+    open = true;
+    await commit();
+    expect(browser.named('look')).toHaveLength(2);
+    expect(agent.asked.map(w => w.settled)).toEqual([true, false]);
+    answers[2].resolve();
+    await settle();
+    expect(agent.asked.map(w => w.settled)).toEqual([true, true]);
+    expect(head.released).toBe(1);
+    expect(rt.journal.filter(l => l.startsWith('webmcp'))).toEqual(['webmcp look: registered', 'webmcp note: refused: InvalidStateError: Duplicate tool name',
+      'webmcp look: withdrawn', 'webmcp look: registered']);
+  } finally {
+    Object.assign(globalThis, old);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a registration that throws is a refusal, and a waitForToolsUntil that throws still ends the head\'s wait', async () => {
+  const old = { document: globalThis.document, exact: globalThis.exact };
+  const unhandled = [], listen = e => unhandled.push(e);
+  process.on('unhandledRejection', listen);
+  const browser = fake(({ tool }) => {
+    if (tool.name === 'look') throw new DOMException('The tool name is invalid', 'InvalidStateError');
+    return tool.name === 'note' ? Promise.reject(new TypeError('No description')) : Promise.resolve();
+  });
+  const agent = waits(true);
+  const { dir, tools, rt, settle, commit } = await load(browser.registerTool, agent.waitForToolsUntil);
+  try {
+    const head = holdHead();
+    tools({
+      look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, null, face(['web'])],
+      note: [() => () => {}, {}, 'writes', flags, 'Note.', null, null, null, face(['web'])],
+      add: [() => () => {}, {}, 'writes', flags, 'Add.', null, null, null, face(['web'])],
+    }, registrar(['look', 'note', 'add']));
+    await settle();
+    expect(browser.registered.map(r => r.tool.name)).toEqual(['look', 'note', 'add']);
+    expect([agent.asked.map(w => w.settled), head.released]).toEqual([[true], 1]);
+    expect(rt.journal.filter(l => l.startsWith('webmcp'))).toEqual(['webmcp look: refused: InvalidStateError: The tool name is invalid',
+      'webmcp note: refused: TypeError: No description', 'webmcp add: registered']);
+    await commit();
+    expect(browser.registered).toHaveLength(3);
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off('unhandledRejection', listen);
+    Object.assign(globalThis, old);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('the head\'s wait ends at once without document.modelContext, and after a first pass that offers no tool', async () => {
+  const old = { document: globalThis.document, exact: globalThis.exact };
+  try {
+    {
+      const { dir, tools } = await load(undefined);
+      try {
+        const head = holdHead();
+        tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, null, face(['web'])] }, registrar(['look']));
+        expect([head.released, 'webmcpReady' in globalThis.exact]).toEqual([1, false]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+    {
+      const browser = fake(), agent = waits();
+      const { dir, tools, settle } = await load(browser.registerTool, agent.waitForToolsUntil);
+      try {
+        const head = holdHead();
+        tools({
+          look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, () => false, face(['web'])],
+          native: [() => () => {}, {}, 'writes', flags, 'Native only.', null, null, null, face(['apple'])],
+        }, registrar(['look']));
+        await settle();
+        expect([browser.registered, agent.asked, head.released, 'webmcpReady' in globalThis.exact]).toEqual([[], [], 1, false]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  } finally {
+    Object.assign(globalThis, old);
+  }
+});
+
+test('the head\'s wait covers the tools that the app\'s first commit registers before the queued pass', async () => {
+  const old = { document: globalThis.document, exact: globalThis.exact };
+  const answers = [];
+  const browser = fake(() => new Promise(resolve => answers.push(resolve)));
+  const agent = waits();
+  const { dir, tools, rt, settle } = await load(browser.registerTool, agent.waitForToolsUntil);
+  try {
+    const head = holdHead();
+    tools({ look: [() => () => {}, {}, 'reads', flags, 'Look.', null, null, null, face(['web'])] }, registrar(['look']));
+    for (const f of rt.After) f();
+    await settle();
+    expect([browser.registered.length, agent.asked, head.released]).toEqual([1, [{ settled: false }], 0]);
+    answers[0]();
+    await settle();
+    expect([agent.asked, head.released, 'webmcpReady' in globalThis.exact]).toEqual([[{ settled: true }], 1, false]);
   } finally {
     Object.assign(globalThis, old);
     rmSync(dir, { recursive: true, force: true });

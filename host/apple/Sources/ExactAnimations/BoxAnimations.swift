@@ -91,6 +91,10 @@ final class BoxAnimations: BoxAnimating {
     /// Whether `id`'s view holds CSS animations, which are its layer's.
     func animatesBox(_ id: UInt32) -> Bool { boxSpecs[id] != nil }
 
+    func hasBackgroundColorAnimation(_ id: UInt32) -> Bool {
+        boxSpecs[id]?.specs.contains { Self.filled($0.key) } == true
+    }
+
     /// Whether `id`'s layer plays transform animations, which replace its
     /// translate, rotate and scale (`NodeView.applyTransform`). A box flying
     /// scaled in its clip (LLP 1013.000 D4.4) plays none: the flight's scale

@@ -1,16 +1,22 @@
 //! Reuse the bake's ambient-API analysis before a Contract build succeeds.
 use std::{
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
 };
 
-pub(crate) fn check(input: &Path) -> Vec<contract::CompileError> {
+pub(crate) struct Check<'a> {
+    app: &'a Path,
+    bun: PathBuf,
+    child: std::io::Result<Child>,
+}
+
+pub(crate) fn start(input: &Path) -> Option<Check<'_>> {
     let app = input
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     if !app.join("app.ts").is_file() {
-        return Vec::new();
+        return None;
     }
     let root = contract::root::sdk_root();
     let bun = std::env::var_os("BUN")
@@ -27,11 +33,18 @@ pub(crate) fn check(input: &Path) -> Vec<contract::CompileError> {
             path.is_file().then_some(path)
         })
         .unwrap_or_else(|| "bun".into());
-    let output = Command::new(&bun)
+    let child = Command::new(&bun)
         .arg(root.join("js/bake/src/typescript.mjs"))
         .arg("--ambient")
         .arg(app)
-        .output();
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    Some(Check { app, bun, child })
+}
+
+pub(crate) fn finish(Check { app, bun, child }: Check<'_>) -> Vec<contract::CompileError> {
     let failure = |message: String, file: Option<PathBuf>| {
         vec![contract::CompileError {
             pass: "analyze",
@@ -42,7 +55,7 @@ pub(crate) fn check(input: &Path) -> Vec<contract::CompileError> {
             related: Box::new([]),
         }]
     };
-    let output = match output {
+    let output = match child.and_then(Child::wait_with_output) {
         Ok(output) => output,
         Err(error) => {
             let bun = bun.display();

@@ -243,17 +243,21 @@ pub(super) fn route_info(is_route: bool, attrs: &[Attr]) -> RouteInfo {
     let is_popover = pres.as_deref() == Some("popover");
     let computed_pres = computed_attr(attrs, "navigationPresentation");
     let detent = literal_lower(attrs, "navigationDetent");
-    let fitted_y = detent
-        .as_deref()
-        .is_some_and(|d| d.split_whitespace().any(|w| w == "fit-content"));
+    let sizing = literal_lower(attrs, "navigationSizing");
+    let fitted_y = sizing.as_deref() == Some("fitted")
+        || detent
+            .as_deref()
+            .is_some_and(|d| d.split_whitespace().any(|w| w == "fit-content"));
     let computed_detent = computed_attr(attrs, "navigationDetent");
+    let computed_sizing = computed_attr(attrs, "navigationSizing");
     let width_follows = literal_lower(attrs, "navigationWidthFollowsPreferredContentSize")
         .as_deref()
         == Some("true");
     let computed_width_follows = computed_attr(attrs, "navigationWidthFollowsPreferredContentSize");
 
     let definite_x = !is_popover && !computed_pres && !width_follows && !computed_width_follows;
-    let definite_y = !is_popover && !computed_pres && !fitted_y && !computed_detent;
+    let definite_y =
+        !is_popover && !computed_pres && !fitted_y && !computed_detent && !computed_sizing;
     RouteInfo {
         is_route: true,
         fitted_y,
@@ -334,7 +338,7 @@ impl BoxInfo {
         };
         let align_self = parse_align_self(all);
         let auto_margins = effective_auto_margins(all, rtl);
-        let insets = effective_insets(all);
+        let insets = effective_insets(all, rtl);
         let (parent_x, parent_y) = if route.is_route {
             let rx = if route.definite_x {
                 AxisSize::Definite
@@ -1139,10 +1143,31 @@ fn has_auto_margin(auto_margins: [Option<bool>; 4], axis: Axis) -> bool {
     auto_margins[start] != Some(false) || auto_margins[end] != Some(false)
 }
 
-fn effective_insets(all: &[&Attr]) -> [InsetState; 4] {
+fn effective_insets(all: &[&Attr], rtl: Option<bool>) -> [InsetState; 4] {
     let mut out = [InsetState::Auto; 4];
+    let mut inline: Option<[InsetState; 2]> = None;
     for a in all {
         match a.name.as_str() {
+            "inset-inline" => {
+                inline = Some(match &a.value {
+                    Expr::Number(..) => [InsetState::Definite; 2],
+                    Expr::Str(v, _) => {
+                        let parts = box_sides::values(v);
+                        if parts.is_empty() {
+                            [InsetState::Unknown; 2]
+                        } else {
+                            let at = |i: usize| parts[i.min(parts.len() - 1)];
+                            [inset_token_state(at(0)), inset_token_state(at(1))]
+                        }
+                    }
+                    _ => [InsetState::Unknown; 2],
+                });
+            }
+            "inset-inline-start" | "inset-inline-end" => {
+                let mut sides = inline.unwrap_or([out[3], out[1]]);
+                sides[usize::from(a.name.ends_with("-end"))] = inset_expr_state(&a.value);
+                inline = Some(sides);
+            }
             "inset" => match &a.value {
                 Expr::Number(..) => out = [InsetState::Definite; 4],
                 Expr::Str(v, _) => {
@@ -1164,6 +1189,15 @@ fn effective_insets(all: &[&Attr]) -> [InsetState; 4] {
             "left" => out[3] = inset_expr_state(&a.value),
             _ => {}
         }
+        if a.name == "inset" {
+            inline = inline.map(|_| [out[3], out[1]]);
+        }
+    }
+    if let Some([start, end]) = inline {
+        [out[3], out[1]] = match rtl {
+            Some(true) => [end, start],
+            _ => [start, end],
+        };
     }
     out
 }

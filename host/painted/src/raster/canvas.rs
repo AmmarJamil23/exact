@@ -48,16 +48,11 @@ impl Raster {
         {
             return false;
         }
-        let Some((overlay, rows)) = self
-            .window_overlay
-            .take()
-            .filter(|(p, _)| p.width() == self.width && p.height() == self.height)
-            .or_else(|| Pixmap::new(self.width, self.height).map(|p| (p, 0..0)))
-        else {
+        let Some(overlay) = self.take_overlay() else {
             return false;
         };
         self.window_underlay = self.target.take_layer();
-        self.target = Target::overlay(overlay, rows);
+        self.target = overlay;
         self.window_underlay.is_some()
     }
 

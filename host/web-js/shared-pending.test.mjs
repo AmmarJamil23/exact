@@ -1,14 +1,7 @@
-import { expect, mock, test } from 'bun:test';
+import { expect, test } from 'bun:test';
+import { navMock } from './shared-nav-fixture.mjs';
 
-let mockShownStacks = () => new Map();
-let mockHoldRoutes = () => () => {};
-mock.module('./navigation.js', () => ({
-  shownStacks: root => mockShownStacks(root),
-  holdRoutes: (...args) => mockHoldRoutes(...args),
-  inertAncestor: () => false,
-}));
-
-let sharedAfterCommit;
+const mockReducedMotion = navMock.reducedMotion;
 
 // A ViewTransition whose update callback never runs (e.g. compositor/GPU loss skipping the
 // transition) must still drain pending commit tails so later UI commits never wedge.
@@ -21,7 +14,7 @@ test('a rejected ViewTransition drains pending tails and lets later commits run'
   };
   try {
     globalThis.CSS = { escape: s => s };
-    const style = { textContent: '' };
+    const style = navMock.style; style.textContent = '';
     let rejectUpdate, rejectFinished, rejectReady;
     globalThis.document = {
       head: { appendChild: el => el },
@@ -35,13 +28,13 @@ test('a rejected ViewTransition drains pending tails and lets later commits run'
         return { updateCallbackDone, ready, finished, skipTransition() {} };
       },
     };
-    globalThis.matchMedia = () => ({ matches: false });
-    globalThis.exact = sharedAfterCommit ? { afterCommit: sharedAfterCommit } : {};
+    globalThis.matchMedia = () => mockReducedMotion;
+    globalThis.exact = navMock.afterCommit ? { afterCommit: navMock.afterCommit } : {};
 
     const { rt } = await import('./rt-link.js');
     rt.Invocation ??= { id: 0, pending: new Set() };
     const { commit } = await import('./shared.js');
-    sharedAfterCommit ??= globalThis.exact.afterCommit;
+    navMock.afterCommit ??= globalThis.exact.afterCommit;
 
     const order = [];
     const inflight = { n: 0 };
@@ -103,7 +96,7 @@ test('a ViewTransition whose ready rejects before update still holds inflight an
   };
   try {
     globalThis.CSS = { escape: s => s };
-    const style = { textContent: '' };
+    const style = navMock.style; style.textContent = '';
     let runUpdate, resolveUpdate, resolveFinished, rejectReady;
     globalThis.document = {
       head: { appendChild: el => el },
@@ -118,13 +111,13 @@ test('a ViewTransition whose ready rejects before update still holds inflight an
         return { updateCallbackDone, ready, finished, skipTransition() {} };
       },
     };
-    globalThis.matchMedia = () => ({ matches: false });
-    globalThis.exact = sharedAfterCommit ? { afterCommit: sharedAfterCommit } : {};
+    globalThis.matchMedia = () => mockReducedMotion;
+    globalThis.exact = navMock.afterCommit ? { afterCommit: navMock.afterCommit } : {};
 
     const { rt } = await import('./rt-link.js');
     rt.Invocation ??= { id: 0, pending: new Set() };
     const { commit } = await import('./shared.js');
-    sharedAfterCommit ??= globalThis.exact.afterCommit;
+    navMock.afterCommit ??= globalThis.exact.afterCommit;
 
     const order = [];
     const inflight = { n: 0 };
@@ -197,7 +190,7 @@ test('a route entrance does not overwrite a pending cross-fade started synchrono
   };
   try {
     globalThis.CSS = { escape: s => s };
-    const style = { textContent: '' };
+    const style = navMock.style; style.textContent = '';
     const transitions = [];
     const routeA = {
       getAttribute: () => null,
@@ -239,14 +232,14 @@ test('a route entrance does not overwrite a pending cross-fade started synchrono
         return t;
       },
     };
-    globalThis.matchMedia = () => ({ matches: false });
-    globalThis.exact = sharedAfterCommit ? { afterCommit: sharedAfterCommit } : {};
+    globalThis.matchMedia = () => mockReducedMotion;
+    globalThis.exact = navMock.afterCommit ? { afterCommit: navMock.afterCommit } : {};
 
-    mockShownStacks = () => new Map([[nav, stack]]);
+    navMock.shownStacks = () => new Map([[nav, stack]]);
     const { rt } = await import('./rt-link.js');
     rt.Invocation ??= { id: 0, pending: new Set() };
     const { commit } = await import('./shared.js');
-    sharedAfterCommit ??= globalThis.exact.afterCommit;
+    navMock.afterCommit ??= globalThis.exact.afterCommit;
 
     const inflight = { n: 0 };
     const order = [];
@@ -268,7 +261,7 @@ test('a route entrance does not overwrite a pending cross-fade started synchrono
     expect(inflight.n).toBe(0);
     expect(rt.Invocation.pending.size).toBe(startPending);
   } finally {
-    mockShownStacks = () => new Map();
+    navMock.shownStacks = () => new Map();
     if (prev.CSS === undefined) delete globalThis.CSS; else globalThis.CSS = prev.CSS;
     if (prev.document === undefined) delete globalThis.document; else globalThis.document = prev.document;
     if (prev.matchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = prev.matchMedia;
@@ -285,7 +278,7 @@ test('a reentrant cross-fade inside a shared-element tail does not lose commits 
   };
   try {
     globalThis.CSS = { escape: s => s };
-    const style = { textContent: '' };
+    const style = navMock.style; style.textContent = '';
     const transitions = [];
     const leaver = {
       nodeType: 1,
@@ -329,13 +322,13 @@ test('a reentrant cross-fade inside a shared-element tail does not lose commits 
         return t;
       },
     };
-    globalThis.matchMedia = () => ({ matches: false });
-    globalThis.exact = sharedAfterCommit ? { afterCommit: sharedAfterCommit } : {};
+    globalThis.matchMedia = () => mockReducedMotion;
+    globalThis.exact = navMock.afterCommit ? { afterCommit: navMock.afterCommit } : {};
 
     const { rt } = await import('./rt-link.js');
     rt.Invocation ??= { id: 0, pending: new Set() };
     const { commit } = await import('./shared.js');
-    sharedAfterCommit ??= globalThis.exact.afterCommit;
+    navMock.afterCommit ??= globalThis.exact.afterCommit;
 
     const inflight = { n: 0 };
     const order = [];
@@ -404,7 +397,7 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
   };
   try {
     globalThis.CSS = { escape: s => s };
-    const style = { textContent: '' };
+    const style = navMock.style; style.textContent = '';
     const transitions = [];
     const nav = {};
     const routeA = { isConnected: true, style: { viewTransitionName: '', getPropertyValue: () => '' }, getAttribute: () => null };
@@ -452,20 +445,20 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
         return t;
       },
     };
-    globalThis.matchMedia = () => ({ matches: false });
-    globalThis.exact = sharedAfterCommit ? { afterCommit: sharedAfterCommit } : {};
+    globalThis.matchMedia = () => mockReducedMotion;
+    globalThis.exact = navMock.afterCommit ? { afterCommit: navMock.afterCommit } : {};
 
-    mockShownStacks = () => new Map([[nav, stack]]);
+    navMock.shownStacks = () => new Map([[nav, stack]]);
     const { rt } = await import('./rt-link.js');
     rt.Invocation ??= { id: 0, pending: new Set() };
     const { commit } = await import('./shared.js');
-    sharedAfterCommit ??= globalThis.exact.afterCommit;
+    navMock.afterCommit ??= globalThis.exact.afterCommit;
 
     const inflight = { n: 0 };
     const order = [];
     const startPending = rt.Invocation.pending.size;
     let released = 0;
-    mockHoldRoutes = () => {
+    navMock.holdRoutes = () => {
       commit(() => { order.push('blur-fade'); return true; }, [], inflight, [], true);
       return () => { released++; };
     };
@@ -507,7 +500,7 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
     released = 0;
     stack = [routeA];
     let reenterOnRelease = false;
-    mockHoldRoutes = () => () => {
+    navMock.holdRoutes = () => () => {
       released++;
       if (reenterOnRelease) {
         reenterOnRelease = false;
@@ -535,7 +528,7 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
     released = 0;
     stack = [routeA];
     let cutOnRelease = false;
-    mockHoldRoutes = () => () => {
+    navMock.holdRoutes = () => () => {
       released++;
       if (cutOnRelease) {
         cutOnRelease = false;
@@ -564,8 +557,8 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
     const otherTabNav = {};
     const routeOtherTab = { isConnected: true, style: { viewTransitionName: '', getPropertyValue: () => '' }, getAttribute: () => null };
     let activeTab = 'a';
-    mockShownStacks = () => (activeTab === 'a' ? new Map([[nav, stack]]) : new Map([[otherTabNav, [routeOtherTab]]]));
-    mockHoldRoutes = () => {
+    navMock.shownStacks = () => (activeTab === 'a' ? new Map([[nav, stack]]) : new Map([[otherTabNav, [routeOtherTab]]]));
+    navMock.holdRoutes = () => {
       activeTab = 'b';
       return () => { released++; };
     };
@@ -581,7 +574,7 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
     released = 0;
     activeTab = 'a';
     stack = [routeA];
-    mockHoldRoutes = () => () => { released++; };
+    navMock.holdRoutes = () => () => { released++; };
     commit(() => { stack = [routeA, routeB]; order.push('entrance-tail-base'); return true; }, [], inflight, [], false);
     commit(() => { activeTab = 'b'; order.push('tail-tab-cut'); return true; }, [], inflight, [], false);
     const vtTailCut = globalThis.exact.viewTransition();
@@ -610,7 +603,7 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
     globalThis.document.querySelectorAll = sel => (sel.includes('card') ? [arriverEl] : []);
     startAnchor.nextSibling = ghostEl;
     ghostEl.nextSibling = endAnchor;
-    mockHoldRoutes = () => { activeTab = 'b'; return () => { released++; }; };
+    navMock.holdRoutes = () => { activeTab = 'b'; return () => { released++; }; };
     transitions.length = 0;
     commit(() => { stack = [routeA, routeB]; order.push('cut-shared'); return true; }, [region], inflight, [], false);
     expect(transitions.length).toBe(1);
@@ -625,8 +618,8 @@ test('reentrant cross-fade during holdRoutes in entrance and shared transitions 
     expect(arriverScrolled).toBe(0);
     expect(inflight.n).toBe(0);
   } finally {
-    mockShownStacks = () => new Map();
-    mockHoldRoutes = () => () => {};
+    navMock.shownStacks = () => new Map();
+    navMock.holdRoutes = () => () => {};
     if (prev.CSS === undefined) delete globalThis.CSS; else globalThis.CSS = prev.CSS;
     if (prev.document === undefined) delete globalThis.document; else globalThis.document = prev.document;
     if (prev.matchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = prev.matchMedia;
@@ -646,7 +639,7 @@ test('non-pairing commits leave a running shared-element flight alive while genu
   const prevLists = rt.listsShared;
   try {
     globalThis.CSS = { escape: s => s };
-    const style = { textContent: '' };
+    const style = navMock.style; style.textContent = '';
     const transitions = [];
     const makeEl = (name, extra = {}) => ({
       nodeType: 1,
@@ -703,11 +696,11 @@ test('non-pairing commits leave a running shared-element flight alive while genu
         return t;
       },
     };
-    globalThis.matchMedia = () => ({ matches: false });
-    globalThis.exact = sharedAfterCommit ? { afterCommit: sharedAfterCommit } : {};
+    globalThis.matchMedia = () => mockReducedMotion;
+    globalThis.exact = navMock.afterCommit ? { afterCommit: navMock.afterCommit } : {};
     rt.Invocation ??= { id: 0, pending: new Set() };
     const { commit } = await import('./shared.js');
-    sharedAfterCommit ??= globalThis.exact.afterCommit;
+    navMock.afterCommit ??= globalThis.exact.afterCommit;
 
     const inflight = { n: 0 };
     // 1. Start a real paired flight (`running = transitions[0]`, update done, still animating).
@@ -770,14 +763,14 @@ test('non-pairing commits leave a running shared-element flight alive while genu
     const [ra, rb] = wrapRange(routeRoot, routeLeaf);
     const [ma, mb] = wrapRange(routeModal);
     globalThis.document.getElementById = id => (id === 'exact-root' ? {} : null);
-    mockShownStacks = () => new Map([[nav, [routeRoot]]]);
+    navMock.shownStacks = () => new Map([[nav, [routeRoot]]]);
     commit(() => { tailCalls++; return true; }, [{ gone: false, s: 2, $r: () => ({ ranges: [[ra, rb, false]], scopes: [], arrives: 0 }) }], inflight, [], false);
-    mockShownStacks = () => new Map([[nav, [routeRoot, routeModal]]]);
+    navMock.shownStacks = () => new Map([[nav, [routeRoot, routeModal]]]);
     commit(() => { tailCalls++; return true; }, [{ gone: false, s: 2, $r: () => ({ ranges: [[ma, mb, false]], scopes: [], arrives: 0 }) }], inflight, [], false);
-    mockShownStacks = () => new Map([[nav, [routeRoot, routeLeaf]]]);
+    navMock.shownStacks = () => new Map([[nav, [routeRoot, routeLeaf]]]);
     // Both root and leaf leave together -> whole-stack swap, not a pop.
     commit(() => { tailCalls++; return true; }, [{ gone: false, s: 2, $r: () => ({ ranges: [[ra, rb, false]], scopes: [], arrives: 0 }) }], inflight, [], false);
-    mockShownStacks = () => new Map();
+    navMock.shownStacks = () => new Map();
     globalThis.document.getElementById = () => null;
     expect(tailCalls).toBe(8);
     expect(transitions.length).toBe(1);
@@ -935,7 +928,7 @@ test('non-pairing commits leave a running shared-element flight alive while genu
     const [ea, eb] = wrapRange(detailR);
     globalThis.document.getElementById = id => (id === 'exact-root' ? {} : null);
     let shownStack = [homeR, detailR];
-    mockShownStacks = () => new Map([[navEl, shownStack]]);
+    navMock.shownStacks = () => new Map([[navEl, shownStack]]);
     // Replace: detailR leaves with `eachAdds = true` and navKey switches to `itemB` -> no exit transition.
     commit(() => { tailCalls++; return true; }, [
       { gone: false, s: 2, $r: () => ({ ranges: [[ea, eb, false, true]], scopes: [], arrives: 0 }) },
@@ -951,7 +944,7 @@ test('non-pairing commits leave a running shared-element flight alive while genu
     transitions[8].finishUpdate();
     transitions[8].finishAll();
     await globalThis.exact.viewTransition();
-    mockShownStacks = () => new Map();
+    navMock.shownStacks = () => new Map();
     globalThis.document.getElementById = () => null;
 
     // 16. Matching literal name with no layout curve on either end (`["badge", 0]`) takes the plain path.
@@ -1047,7 +1040,8 @@ test('non-pairing commits leave a running shared-element flight alive while genu
     expect(fifoOrder).toEqual(['A', 'B', 'C', 'hook A', 'hook C', 'hook B']);
     expect(inflight.n).toBe(0);
   } finally {
-    mockShownStacks = () => new Map();
+    navMock.shownStacks = () => new Map();
+    navMock.navTabsOf = () => [];
     rt.waitingShared = prevWaiting;
     rt.listsShared = prevLists;
     if (prev.CSS === undefined) delete globalThis.CSS; else globalThis.CSS = prev.CSS;

@@ -383,7 +383,7 @@ fn symbols(
         matches.extend(elements::lookup(sources, filters.unwrap_or_default(), file));
     };
     let visit = filters.map(|_| &mut collect as sources::ViewVisitor<'_>);
-    let loaded = sources::load_partial_with(path, &src, &root, &mut refused, visit, None);
+    let loaded = sources::load_partial_with(path, &src, &root, None, &mut refused, visit, None);
     let (file, sources) = match loaded {
         Ok(loaded) => loaded,
         Err(all) => {
@@ -538,11 +538,8 @@ impl<'a> Resolver<'a> {
                 .graph
                 .define("enum", &e.name, names.name(e.span), None, None);
             if !self.left_out.contains(&e.span) {
-                if let Some(values) = self.types.shapes.enums.get(&e.name) {
-                    let ty = contract_types::Ty::Enum(contract_types::EnumTy::named(
-                        e.name.clone(),
-                        values.clone(),
-                    ));
+                if let Some(decl) = self.types.shapes.enums.get(&e.name) {
+                    let ty = contract_types::Ty::Enum(decl.clone());
                     self.graph.definitions[at].ty = self.typescript(&ty, None);
                 }
             }
@@ -930,10 +927,10 @@ impl<'a> Resolver<'a> {
                     self.expr(expr);
                 }
                 Stmt::Command { name, args, span } => {
-                    if let ("focus" | "blur", [Expr::Str(id, span)]) =
-                        (name.as_str(), args.as_slice())
-                    {
-                        self.graph.id(id, *span);
+                    if matches!(name.as_str(), "focus" | "blur") {
+                        if let Some(Expr::Str(id, span)) = args.first() {
+                            self.graph.id(id, *span);
+                        }
                     }
                     // A call of an action, an action prop or an inject (LLP
                     // 1089 D1) refers to it; a host command keeps its name.
@@ -978,9 +975,26 @@ impl<'a> Resolver<'a> {
                     otherwise,
                     ..
                 } => {
-                    self.expr(cond);
-                    self.stmts(then);
-                    self.stmts(otherwise);
+                    let (mut cond, mut then, mut otherwise) =
+                        (cond, then.as_slice(), otherwise.as_slice());
+                    loop {
+                        self.expr(cond);
+                        self.stmts(then);
+                        if let [Stmt::If {
+                            cond: nc,
+                            then: nt,
+                            otherwise: no,
+                            ..
+                        }] = otherwise
+                        {
+                            cond = nc;
+                            then = nt.as_slice();
+                            otherwise = no.as_slice();
+                        } else {
+                            self.stmts(otherwise);
+                            break;
+                        }
+                    }
                 }
                 Stmt::Match {
                     subject,

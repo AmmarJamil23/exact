@@ -12,6 +12,8 @@ junit = "4.13.2"
 media3 = "1.11.1"
 # What the reference's test manifest resolves already, so the catalogue adds no version to the reference's graph.
 activity = "1.8.2"
+# The AppFunctions SDK and its compiler, linked only into an app with a face whose doors name android (LLP 1133.023 D8).
+appfunctions = "1.0.0"
 
 [libraries]
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
@@ -29,3 +31,7 @@ media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = 
 media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
 media3-session = { module = "androidx.media3:media3-session", version.ref = "media3" }
 media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
+appfunctions = { module = "androidx.appfunctions:appfunctions", version.ref = "appfunctions" }
+appfunctions-compiler = { module = "androidx.appfunctions:appfunctions-compiler", version.ref = "appfunctions" }
+# What the generated service suspends with; the version the SDK names.
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version = "1.9.0" }

@@ -60,21 +60,8 @@ fn boot_app(source: &str, reduced_motion: bool) -> Presenter<()> {
     .unwrap();
     assert!(error.is_none(), "{error:?}");
     let phone = Device {
-        night: false,
-        font_scale: 1.0,
-        orientation: None,
-        screen_reader: exact_runner::ScreenReader::Unknown,
-        locale: "en-US".into(),
-        format_locale: String::new(),
-        rtl: false,
-        hour24: false,
         reduced_motion,
-        bold_text: false,
-        high_contrast: false,
-        touch: true,
-        tv: false,
-        touch_slop: 8.0,
-        dates: String::new(),
+        ..Device::phone()
     };
     assert!(p.set_device(&phone).is_none());
     p.set_pointer_kind(crate::presenter::PointerKind::Touch);
@@ -260,6 +247,16 @@ fn a_press_in_what_scrolls_waits_the_tap_timeout() {
     assert!(!p.needs_animation_frame());
     p.pointer_down(at.0, at.1, 2000.).unwrap();
     assert_eq!(p.brush.ripples.keys().count(), 1, "a ripple waits");
+    // Waiting, it shows nothing and so owes no frame: a swipe that takes the
+    // touch meanwhile moves without a paint. The loop wakes when it starts.
+    p.clock(2040.);
+    assert!(!p.brush.moving(), "a waiting ripple asks for no frames");
+    assert_eq!(p.brush.ripples.starts_at(2040.), Some(2100.));
+    assert!(
+        p.wake_due_ms().is_some_and(|due| due <= 2100.),
+        "the loop wakes by its start: {:?}",
+        p.wake_due_ms()
+    );
     p.clock(2090.);
     assert_eq!(red(&mut p, at.0, at.1), 255, "not yet");
     assert_eq!(p.brush.ripples.keys().count(), 1, "it still waits");
@@ -374,7 +371,7 @@ fn the_reader_plays_a_moving_ripple() {
     let mut tracks = crate::canvas::tracks::Tracks::default();
     let mut sent = |p: &Presenter<()>| {
         let mut ops = Vec::new();
-        tracks.send(p, 0, &mut ops);
+        tracks.send(p, 0, &[], &mut ops);
         ops
     };
     let ops = sent(&p);

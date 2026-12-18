@@ -64,13 +64,14 @@ impl<D: DataSource> Bridge<D> {
         if let Some(revision) = &self.measure_revision {
             revision.set(revision.get().wrapping_add(1));
         }
-        let fonts = self.control_text.map(|f| {
-            (
-                crate::control_text::text_styles(f, hooks.ctx),
-                Some(crate::control_text::button_fonts(f, hooks.ctx)),
-                crate::control_text::bar_item_font(f, hooks.ctx),
-            )
-        });
+        let fonts = self
+            .control_text
+            .map(|f| crate::control_text::ControlFonts {
+                styles: crate::control_text::text_styles(f, hooks.ctx),
+                button_fonts: Some(crate::control_text::button_fonts(f, hooks.ctx)),
+                field_fonts: crate::control_text::field_fonts(f, hooks.ctx),
+                bar_item_font: crate::control_text::bar_item_font(f, hooks.ctx),
+            });
         let out = match self.host.as_mut() {
             Some(host) => host.measuring_traits_changed(fonts),
             None => not_booted(),
@@ -134,11 +135,14 @@ impl<D: DataSource> Bridge<D> {
                     10 + count
                         + usize::from(given(16))
                         + usize::from(given(32))
-                        + 4 * usize::from(given(128)),
+                        + 4 * usize::from(given(128))
+                        + usize::from(given(256)),
                 )?
                 .checked_mul(4)
         });
+        // A window's mode goes with no blocks or aspect-fit guide, which a refused size would keep.
         if (count != 0 && count != 20)
+            || (given(256) && (given(64) || given(128)))
             || !length.is_some_and(|n| {
                 if given(64) {
                     n <= bytes.len()
@@ -194,8 +198,16 @@ impl<D: DataSource> Bridge<D> {
             self.launch_layout.geometry = geometry;
             return self.emit(r#"{"ops":[],"unchanged":true}"#.into());
         }
+        // With 256, the window's display mode (bits 11–13) and full-screen flag (bit 28).
+        let mode_at = end - usize::from(given(256)) * 4;
+        let window_mode = given(256).then(|| {
+            let prefs = exact_runner::Preferences::from_bits(
+                word(mode_at / 4).map_or(0, u32::from_le_bytes),
+            );
+            (prefs.display_mode, prefs.fullscreen)
+        });
         // With 128, the window's aspect-fit guide, x y width height, after the keyboard; no size clears it
-        let fit_at = end - usize::from(given(128)) * 16;
+        let fit_at = mode_at - usize::from(given(128)) * 16;
         let fit = given(128).then(|| {
             let r = [0, 1, 2, 3].map(|i| float(fit_at / 4 + i));
             (r[2] > 0.0 || r[3] > 0.0).then_some(r)
@@ -209,8 +221,8 @@ impl<D: DataSource> Bridge<D> {
             .live_clock
             .filter(|_| size.is_some() || screen.is_some())
             .map(|clock| clock());
-        let out = self.host.as_mut().map_or_else(not_booted, |h| {
-            h.set_view_at(
+        let (out, accepted) = match self.host.as_mut() {
+            Some(h) => h.set_view_checked(
                 screen,
                 insets,
                 regions,
@@ -218,13 +230,26 @@ impl<D: DataSource> Bridge<D> {
                 segments,
                 keyboard,
                 fit,
+                window_mode,
                 &owners.blocks,
                 &owners.placements,
                 owners.reports,
                 observed,
-            )
-        });
+            ),
+            None => (not_booted(), false),
+        };
+        if accepted {
+            self.sync_window_mode();
+        }
         self.emit(out)
+    }
+
+    pub(super) fn sync_window_mode(&mut self) {
+        if let Some(h) = self.host.as_ref() {
+            let held = h.runner().viewport().preferences;
+            (self.preferences.display_mode, self.preferences.fullscreen) =
+                (held.display_mode, held.fullscreen);
+        }
     }
     /// The safe-area insets changed. Before a boot, the next boot's first
     /// layout takes them (the latest told).
@@ -269,6 +294,7 @@ pub(super) fn prepare<D: DataSource>(
         let mut env = runner.kernel().env();
         env.control_text_styles = Some(crate::control_text::text_styles(callback, ctx));
         env.button_fonts = Some(crate::control_text::button_fonts(callback, ctx));
+        env.field_fonts = crate::control_text::field_fonts(callback, ctx);
         env.bar_item_font = crate::control_text::bar_item_font(callback, ctx);
         runner
             .kernel_mut()

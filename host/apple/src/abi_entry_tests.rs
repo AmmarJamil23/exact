@@ -3,21 +3,7 @@ use super::*;
 #[test]
 fn entry_refresh_answers_without_mutating_the_preview() {
     // Picker roots are process-global; isolate this check from parallel picker tests.
-    if std::env::var_os("EXACT_ENTRY_ROOTS_TEST").is_none() {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "entry_refresh_answers_without_mutating_the_preview",
-                "--test-threads=1",
-            ])
-            .env("EXACT_ENTRY_ROOTS_TEST", "1")
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
+    if !crate::own_process() {
         return;
     }
     #[derive(Default)]
@@ -28,10 +14,15 @@ fn entry_refresh_answers_without_mutating_the_preview() {
         }
         fn answer(
             &mut self,
-            _: &mut Store,
+            store: &mut Store,
             source: &str,
             args: &[Value],
         ) -> Result<Answer, DataError> {
+            // The refresh's fresh store carried no web callback, so its `authCallback()` picked the browser's page.
+            assert_eq!(
+                store.web_callback(),
+                Some("https://app.example/oauth/callback")
+            );
             if self.0 == 4 {
                 return Ok(Answer::Later(exact_runner::Request::get(
                     "https://example.invalid/timeline",
@@ -85,18 +76,16 @@ fn entry_refresh_answers_without_mutating_the_preview() {
             158.0,
             158.0,
         );
-        let before = bridge
-            .host
-            .as_ref()
-            .unwrap()
-            .runner()
-            .slot("snapshot_props")
-            .cloned();
-        let picker_roots = crate::picker::roots();
+        let host = bridge.host.as_mut().unwrap();
+        let mut delivery = host.runner().delivery().clone();
+        delivery.web_callback = Some("https://app.example/oauth/callback".into());
+        host.runner_mut().set_delivery(delivery).unwrap();
+        let before = host.runner().slot("snapshot_props").cloned();
+        let picker_roots = crate::picker::roots_for(&app_id);
         let n = bridge.refresh_entry(Timeline(response, app_id.clone()), 1000.0, 0);
         let result: serde_json::Value =
             serde_json::from_slice(bridge.output_bytes(n as usize)).unwrap();
-        assert_eq!(crate::picker::roots(), picker_roots);
+        assert_eq!(crate::picker::roots_for(&app_id), picker_roots);
         assert_eq!(std::fs::read(&picked).unwrap(), b"running app pick");
         if response == 0 {
             assert_eq!(result["entryRefresh"], "timeline");

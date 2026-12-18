@@ -1,6 +1,6 @@
 //! Painted-host boot extension roster tests (LLP 1133 D7, #3361).
 use super::super::packages::BootRoster;
-use super::{Nothing, *};
+use super::*;
 use std::sync::{Arc, Condvar, Mutex};
 
 struct WakeGate {
@@ -505,7 +505,7 @@ fn android_and_desktop_agent_boot_reads_receive_preferred_catalog_before_call() 
         real: Vec::new(),
         agent: vec!["purchases".into()],
     };
-    let (mut p, error) = crate::app::boot_presenter_with_roster::<Nothing>(
+    let (mut p, error) = crate::app::boot_presenter_with_roster::<()>(
         &mut config,
         (400., 800.),
         crate::presenter::PainterBoot::cpu(),
@@ -521,7 +521,7 @@ fn android_and_desktop_agent_boot_reads_receive_preferred_catalog_before_call() 
         },
         "preferred and getDetails in Android inbox",
     );
-    p.run_commands(|| Nothing);
+    p.run_commands(|| ());
     p.say_target("android");
     p.bind_modules(Vec::new(), vec!["purchases".into()]);
     assert!(!p.host().has_announced());
@@ -557,7 +557,7 @@ fn android_and_desktop_agent_boot_reads_receive_preferred_catalog_before_call() 
     ))
     .unwrap();
     assert_eq!(state["resources"]["products"], "plus.yearly", "{state}");
-    p.run_commands(|| Nothing);
+    p.run_commands(|| ());
     assert_eq!(p.take_requests(), None);
 
     // 2. Desktop under agent: preferred runs before later("getDetails") with no race and no reread.
@@ -567,7 +567,7 @@ fn android_and_desktop_agent_boot_reads_receive_preferred_catalog_before_call() 
     config.services = services_with_wake(&gate);
     config.agent = true;
     config.packages = vec![Entry::of::<AgentCatalogPurchases>("purchases")];
-    let (mut p, error) = crate::app::boot_presenter_with_painter::<Nothing>(
+    let (mut p, error) = crate::app::boot_presenter_with_painter::<()>(
         &mut config,
         (400., 800.),
         crate::presenter::PainterBoot::cpu(),
@@ -581,7 +581,7 @@ fn android_and_desktop_agent_boot_reads_receive_preferred_catalog_before_call() 
         },
         "preferred and getDetails in desktop inbox",
     );
-    p.run_commands(|| Nothing);
+    p.run_commands(|| ());
     gate.wait_until(
         || {
             let _ = p.pump(0.0);
@@ -1069,7 +1069,7 @@ fn content_region_activate_statement_reaches_bound_package() {
         config.agent = agent;
         config.content_region = Some(region);
         config.packages = vec![Entry::of::<LaunchEffectPackage>("badge")];
-        let (mut p, error) = crate::app::boot_presenter_with_painter::<Nothing>(
+        let (mut p, error) = crate::app::boot_presenter_with_painter::<()>(
             &mut config,
             (400., 800.),
             crate::presenter::PainterBoot::cpu(),
@@ -1083,11 +1083,78 @@ fn content_region_activate_statement_reaches_bound_package() {
                 .any(|line| line.contains("NotSupportedError")),
             "launch statement must not fail NotSupportedError"
         );
-        p.run_commands(|| Nothing);
+        p.run_commands(|| ());
         assert_eq!(
             ACTIVATE_EVENTS.with(|e| e.borrow().clone()),
             expected,
             "bound package must receive launch statement (agent={agent})"
         );
     }
+}
+
+#[derive(Default)]
+struct DeferredBatteryData;
+impl DataSource for DeferredBatteryData {
+    fn ready(&self) -> bool {
+        false
+    }
+    fn query(
+        &mut self,
+        name: &str,
+        _: &[exact_runner::Value],
+    ) -> Result<exact_runner::Value, exact_runner::DataError> {
+        Err(exact_runner::DataError::UnknownSource(name.into()))
+    }
+}
+
+#[test]
+fn desktop_empty_roster_paints_unbound_battery_substitute_before_data_ready() {
+    use exact_kernel::NodeType;
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+    let mut b = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
+    let number = b.primitive(TypeKind::Number);
+    let boolean = b.primitive(TypeKind::Bool);
+    let battery_ty = b.record(
+        "BatteryManager",
+        &[("level", number), ("charging", boolean)],
+    );
+    let src = b.source("getBattery", &[], battery_ty);
+    b.module(
+        src,
+        ("device", "@exact/device"),
+        "getBattery",
+        false,
+        false,
+        "never",
+        "",
+        &json!({ "default": { "level": 1, "charging": true } }).to_string(),
+    );
+    let res = b.resource("battery", "getBattery", &[], battery_ty, None);
+    b.set_resource_placeholder_value(
+        res,
+        &Value::record(vec![Value::Number(-1.0), Value::Bool(false)]),
+    );
+    b.node(NodeType::View as u8, None, None, 0, &[], &[], None);
+    let plan = b.finish().unwrap().encode();
+
+    let mut config = crate::app::Config::from_env(&plan, "{}");
+    config.packages = Vec::new();
+    let (p, error) = crate::app::boot_presenter_with_painter::<DeferredBatteryData>(
+        &mut config,
+        (400., 800.),
+        crate::presenter::PainterBoot::cpu(),
+    )
+    .unwrap();
+    assert!(error.is_none(), "{error:?}");
+    let state: Json = serde_json::from_str(&exact_runner::agent::handle(
+        p.host().runner(),
+        r#"{"op":"state"}"#,
+    ))
+    .unwrap();
+    assert_eq!(state["resources"]["battery"]["level"], 1.0, "{state}");
+    assert_eq!(state["resources"]["battery"]["charging"], true, "{state}");
+    assert!(!p.host().runner().has_pending());
+    // An empty roster binds nothing, so no package handler answers a native call.
+    let slot = p.host().runner().native_slot();
+    assert!(slot.handler().is_none() && slot.extension_handler().is_none());
 }

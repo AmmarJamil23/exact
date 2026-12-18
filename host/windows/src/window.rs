@@ -24,6 +24,7 @@ use winit::{
 };
 
 pub(crate) mod agent;
+mod bounds;
 mod edit_menu;
 mod file_dialog;
 mod file_drop;
@@ -49,14 +50,15 @@ struct App<D: DataSource> {
     title: WindowTitle,
     min_size: (f32, f32),
     config: Config,
+    local_plan: Option<app::LocalPlan>,
     titlebar: Option<titlebar::TitleBar>,
     own_app: std::rc::Weak<std::cell::RefCell<App<D>>>,
     painter: PainterBoot,
     window: Option<Rc<Window>>,
+    bounds: bounds::WindowBounds,
     fullscreen: WindowFullscreen<crate::fullscreen::native::Placement>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
     preparing: Option<exact_ink::device::d3d11::Startup>,
-    jump_list_started: bool,
     direct: bool,
     presenter: Option<Presenter<D>>,
     timers: crate::timers::Timers,
@@ -248,15 +250,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     }
     let mut config = Config::from_bake::<DEVELOPMENT>(plan, compat, services);
     config.agent = DEVELOPMENT && config.agent;
-    config.preferences = Some(exact_runner::Preferences {
-        screen_reader: if config.agent {
-            exact_runner::ScreenReader::Unknown
-        } else {
-            crate::appearance::screen_reader()
-        },
-        reduced_motion: !config.agent && crate::appearance::reduced_motion(),
-        ..Default::default()
-    });
+    config.preferences = Some(crate::pointing::launch_preferences(config.agent));
     // The presenter makes the hatches' value after its first frame is shown.
     config.hatches = composed.hatches;
     config.packages = composed.packages;
@@ -271,7 +265,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     let windowed_agent = config.agent && std::env::var("EXACT_DISPLAY").as_deref() == Ok("window");
     if DEVELOPMENT && !config.windowed() && !windowed_agent {
         crate::displays::install_headless();
-        return crate::clipboard::run_headless::<D>(&mut config, started);
+        return crate::clipboard::run_headless::<D>(&mut config, started, opening.keep_running);
     }
     // A live window marks the person's acts; a measured run's window is a test's
     if !windowed_agent
@@ -280,7 +274,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
     {
         config.mark_the_persons_acts();
     }
-    let args = crate::instance::arguments();
+    let args = crate::instance::arguments(crate::instance::takes_folders(compat));
     let instance =
         match lifecycle::claim(frame_limit.is_some() || windowed_agent, compat, name, &args) {
             Ok(instance) => instance,
@@ -344,15 +338,16 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
         name: name.to_owned(),
         title: WindowTitle::default(),
         min_size: (opening.min_width, opening.min_height),
+        local_plan: config.dev_plan.as_deref().map(app::LocalPlan::new),
         config,
         titlebar: None,
         own_app: Default::default(),
         painter,
         window: None,
+        bounds: Default::default(),
         fullscreen: WindowFullscreen::new(),
         surface: None,
         preparing,
-        jump_list_started: false,
         direct: painter.direct_d3d11().is_some(),
         presenter: None,
         timers,
@@ -447,12 +442,7 @@ pub(super) fn run<D: DataSource + Default + 'static, const DEVELOPMENT: bool>(
         eprintln!("exact-windows: the first-screen readiness target was not painted");
         state.failed = true;
     }
-    frames::report(
-        state.frames,
-        state.paint_ms,
-        state.present_ms,
-        &state.samples,
-    );
+    state.report_frames();
     i32::from(state.failed)
 }
 
@@ -495,6 +485,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         let Some(frame_started) = self.admit_frame::<DEVELOPMENT>(events) else {
             return Ok(false);
         };
+        let slot = frames::slot();
         if self.frames == 0 {
             boot_phase("first-draw-entered");
         }
@@ -725,6 +716,7 @@ impl<D: DataSource + Default + 'static> App<D> {
         let present_ms = present.elapsed().as_secs_f64() * 1000. + direct_present_ms;
         let presented_at = frame_started.elapsed().as_secs_f64() * 1000.;
         let render_ms = p.last_frame_ms().map_or(0., |(render, _)| render);
+        frames::worked(p, frame_started, slot);
         self.present_ms += present_ms;
         if let Some(previous) = self.previous_frame.replace(frame_started) {
             let sample = (
@@ -824,10 +816,7 @@ impl<D: DataSource + Default + 'static> App<D> {
             }
         }
         let logged_at = frame_started.elapsed().as_secs_f64() * 1000.;
-        if !self.jump_list_started && p.last_frame_succeeded() {
-            self.jump_list_started = true;
-            crate::jump_list::start(self.config.compat.clone());
-        }
+        self.desktop.jump_list.after_frame(&self.config, p);
         apply_title(&mut self.title, p, window, &self.name);
         if let Some(access) = &mut self.accessibility {
             access.sync(p, window, self.title.caption(&self.name));
@@ -856,7 +845,7 @@ impl<D: DataSource + Default + 'static> App<D> {
             }
         }
         if repaint_owed || p.dirty() {
-            p.repaint();
+            p.repaint_picture();
         }
         if self.frame_limit.is_some_and(|limit| self.frames >= limit) {
             // Bounded measurements write their per-frame log after the timed run.
@@ -993,6 +982,7 @@ impl<D: DataSource + Default + 'static> App<D> {
                 self.dialogs
                     .install(handle.hwnd.get(), self.modal.clone(), self.proxy.clone());
                 self.desktop.set_window(handle.hwnd.get());
+                self.bounds.install(handle.hwnd.get(), self.min_size);
                 let proxy = self.proxy.clone();
                 crate::displays::install(handle.hwnd.get(), self.min_size, move |display_change| {
                     let _ = proxy
@@ -1053,6 +1043,7 @@ impl<D: DataSource + Default + 'static> App<D> {
                     }
                     boot_phase("composition-ready");
                 }
+                p.set_wakelock(crate::wakelock::handler());
                 p.host_mut().runner_mut().set_row_reuse(true);
                 if let Some(scale) = self.appearance.text_scale() {
                     if let Some(error) = p.set_text_scale(scale) {
@@ -1088,6 +1079,12 @@ impl<D: DataSource + Default + 'static> App<D> {
                     p.serve_file_dialogs();
                 }
                 p.set_window_active(self.focused);
+                frames::record(
+                    &mut p,
+                    self.config.agent,
+                    self.frame_limit.is_some(),
+                    DEVELOPMENT,
+                );
                 // A drive owns the clock even when its pixels go to a real window.
                 if !self.config.agent {
                     p.use_native_timers(true);
@@ -1157,6 +1154,12 @@ impl<D: DataSource + Default + 'static> App<D> {
             return;
         }
         self.flush_wheel_and_sync();
+        // What an editor reported precedes this event: a commit precedes the
+        // click outside the editor that ended it, or a Tab or an Enter the
+        // editor leaves to the window.
+        if self.fields_unread() {
+            self.field_edits(self.now());
+        }
         if let (Some(access), Some(window)) = (&mut self.accessibility, &self.window) {
             access.process_event(window, &event);
         }
@@ -1380,10 +1383,7 @@ impl<D: DataSource + Default + 'static> App<D> {
                         None
                     }
                     MouseButton::Right => {
-                        p.pointer_aux(2, down, x, y, now);
-                        (released && buttons == 0)
-                            .then(|| p.edit_menu_at((x, y)))
-                            .flatten()
+                        edit_menu::secondary_button(p, down, (x, y), now, buttons)
                     }
                     MouseButton::Middle => {
                         p.pointer_aux(4, down, x, y, now);

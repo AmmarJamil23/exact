@@ -5,15 +5,6 @@
 use super::*;
 use exact_kernel::style::metrics::Column;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::DataError;
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const APP: &str = r#"component A
   view
@@ -37,7 +28,7 @@ fn a_popover_with_no_surface_of_its_authors_is_sent_the_platforms_corner() {
     let plan = contract::compile(APP).unwrap().encode();
     let (host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

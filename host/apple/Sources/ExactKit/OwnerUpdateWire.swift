@@ -38,10 +38,13 @@ package struct OwnerUpdateWire: Equatable {
         }
     }
 
-    /// A window's width and height and its corner radii, top left, top right, bottom right, bottom left.
+    /// An enclosing corner container's origin, size (in window coordinates), and corner radii,
+    /// top left, top right, bottom right, bottom left.
     package struct Corners: Equatable {
-        package var size: CGSize, radii: [CGFloat]
-        package init(size: CGSize, radii: [CGFloat]) { (self.size, self.radii) = (size, radii) }
+        package var origin: CGPoint, size: CGSize, radii: [CGFloat]
+        package init(origin: CGPoint = .zero, size: CGSize, radii: [CGFloat]) {
+            (self.origin, self.size, self.radii) = (origin, size, radii)
+        }
     }
 
     package enum Keyboard: Equatable {
@@ -311,7 +314,17 @@ struct WireOut {
             w.edges(m.plain)
             w.optional(m.minimum) { $0.edges($1) }
             w.optional(m.readableWidth) { $0.f32($1) }
-            w.optional(m.corners) { w, c in ([c.size.width, c.size.height] + c.radii).forEach { w.f32($0) } }
+            if let c = m.corners {
+                if c.origin == .zero {
+                    w.u8(1)
+                    ([c.size.width, c.size.height] + c.radii).forEach { w.f32($0) }
+                } else {
+                    w.u8(2)
+                    ([c.origin.x, c.origin.y, c.size.width, c.size.height] + c.radii).forEach { w.f32($0) }
+                }
+            } else {
+                w.u8(0)
+            }
         }
     }
     mutating func chrome(_ c: OwnerUpdateWire.Chrome?) {

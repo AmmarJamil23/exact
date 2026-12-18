@@ -1,7 +1,6 @@
 # Recipe: a grouped form
 
-An entry or settings form: a grouped list with a text field, a quantity, a switch and
-a date picker. Save is disabled until the form is valid, saying why.
+Save stays disabled until the form is valid. The footer explains why.
 
 ```contract
 routes nav
@@ -64,11 +63,12 @@ test "Save waits for a name, saying why; Enter saves"
   expect state saved == true
 ```
 
-- Leave a field in a grouped row unsaid: each platform draws its own, as it does a switch, a
-  date picker and a menu (`select` of `option "Metric" value="metric"`).
+- Each platform draws its own fields, switches, date pickers and menus
+  (`select` of `option "Metric" value="metric"`).
+- A section's `footer` takes one `text`. Preserve line breaks in its string with
+  `white-space="pre-line"`.
 - A quantity from 1 to 99 is `input type="number" min=1 max=99 step=1`: the platform draws its
   stepper, which adds `step`; the field stays editable and its `value` is text (`parseNumber` it).
 - A `text` and a control in a row are a title and its accessory; any other is a flex row.
-  Save is disabled until valid, the reason in the section's `footer`; red under a field is a
-  refusal the data sent back ([after a write](after-a-write.md)), kept until a Save succeeds.
+  Red under a field shows a refusal from the data source ([after a write](after-a-write.md)), kept until a Save succeeds.
   `submit=save` makes Enter save (no `form`).

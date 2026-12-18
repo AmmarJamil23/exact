@@ -4,14 +4,6 @@
 //! dev loop's reload) is told its own after it, as before. The root font size
 //! and display scale are the latest valid ones told, before or after a boot.
 use super::{Bridge, Hooks};
-use exact_runner::{DataError, DataSource, Value};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const PAGE: &str = r#"component App
   view
@@ -21,15 +13,15 @@ const PAGE: &str = r#"component App
 
 /// Boots `plan`, refused by nothing: a refused boot keeps the old host,
 /// whose layout would pass for the new one's.
-fn boots(bridge: &mut Bridge<NoData>, plan: &[u8]) {
-    let len = bridge.boot(plan, NoData, Hooks::none(), 390.0, 844.0);
+fn boots(bridge: &mut Bridge<()>, plan: &[u8]) {
+    let len = bridge.boot(plan, (), Hooks::none(), 390.0, 844.0);
     let batch: serde_json::Value =
         serde_json::from_slice(bridge.output_bytes(len as usize)).unwrap();
     assert!(batch["error"].is_null(), "{}", batch["error"]);
 }
 
 /// Where the first row sits: the top inset the layout read.
-fn top(bridge: &Bridge<NoData>) -> f32 {
+fn top(bridge: &Bridge<()>) -> f32 {
     let kernel = bridge.host.as_ref().unwrap().runner().kernel();
     kernel
         .node_by_key(kernel.find_by_test_id("first")[0])
@@ -41,7 +33,7 @@ fn top(bridge: &Bridge<NoData>) -> f32 {
 #[test]
 fn the_latest_insets_told_before_a_boot_are_its_first_layouts() {
     let plan = contract::compile(PAGE).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     // Rotations between the first report and the boot: the latest wins.
     bridge.insets(59.0, 0.0, 34.0, 0.0);
     bridge.insets(0.0, 59.0, 21.0, 59.0);
@@ -60,12 +52,12 @@ fn the_latest_insets_told_before_a_boot_are_its_first_layouts() {
 #[test]
 fn primed_insets_wait_through_a_refused_boot_or_a_discarded_candidate() {
     let plan = contract::compile(PAGE).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.insets(47.0, 0.0, 34.0, 0.0);
-    bridge.boot(b"not a plan", NoData, Hooks::none(), 390.0, 844.0);
+    bridge.boot(b"not a plan", (), Hooks::none(), 390.0, 844.0);
     assert!(bridge.host.is_none());
     bridge.input_write(&plan);
-    bridge.prepare_plan(plan.len(), NoData, Hooks::none(), 390.0, 844.0);
+    bridge.prepare_plan(plan.len(), (), Hooks::none(), 390.0, 844.0);
     bridge.discard_plan();
     boots(&mut bridge, &plan);
     assert_eq!(top(&bridge), 47.0);
@@ -74,10 +66,10 @@ fn primed_insets_wait_through_a_refused_boot_or_a_discarded_candidate() {
 #[test]
 fn a_committed_candidate_takes_the_primed_insets() {
     let plan = contract::compile(PAGE).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.insets(47.0, 0.0, 34.0, 0.0);
     bridge.input_write(&plan);
-    bridge.prepare_plan(plan.len(), NoData, Hooks::none(), 390.0, 844.0);
+    bridge.prepare_plan(plan.len(), (), Hooks::none(), 390.0, 844.0);
     bridge.commit_plan();
     assert_eq!(top(&bridge), 47.0);
     boots(&mut bridge, &plan);
@@ -94,7 +86,7 @@ component App
         box width="env(viewport-segment-width 1 0)" height=10 testId="second-panel"
 "#;
 
-fn tell_window(bridge: &mut Bridge<NoData>) {
+fn tell_window(bridge: &mut Bridge<()>) {
     let mut geometry = vec![
         7_u32,
         600f32.to_bits(),
@@ -113,13 +105,13 @@ fn tell_window(bridge: &mut Bridge<NoData>) {
     bridge.view(geometry.len());
 }
 
-fn tell_fold(bridge: &mut Bridge<NoData>) {
+fn tell_fold(bridge: &mut Bridge<()>) {
     let rects = [0f32, 0., 185., 844., 195., 0., 195., 844.];
     bridge.input_write(&rects.map(f32::to_le_bytes).concat());
     bridge.segments(1, 2, 1, 2);
 }
 
-fn assert_folded_layout(bridge: &Bridge<NoData>) {
+fn assert_folded_layout(bridge: &Bridge<()>) {
     let host = bridge.host.as_ref().unwrap();
     assert_eq!(host.runner().viewport().fold.cols, 2);
     let kernel = host.runner().kernel();
@@ -133,7 +125,7 @@ fn assert_folded_layout(bridge: &Bridge<NoData>) {
 #[test]
 fn the_first_layout_reads_the_scenes_window_and_fold() {
     let plan = contract::compile(FOLD_PAGE).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     tell_window(&mut bridge);
     tell_fold(&mut bridge);
     boots(&mut bridge, &plan);
@@ -151,10 +143,10 @@ fn the_first_layout_reads_the_scenes_window_and_fold() {
 #[test]
 fn a_window_or_fold_report_after_prepare_is_kept_for_the_first_commit() {
     let plan = contract::compile(FOLD_PAGE).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
-    let prepare = |bridge: &mut Bridge<NoData>| {
+    let mut bridge = Bridge::<()>::new();
+    let prepare = |bridge: &mut Bridge<()>| {
         bridge.input_write(&plan);
-        bridge.prepare_plan(plan.len(), NoData, Hooks::none(), 390.0, 844.0);
+        bridge.prepare_plan(plan.len(), (), Hooks::none(), 390.0, 844.0);
         assert!(bridge.prepared.is_some());
     };
 
@@ -196,7 +188,7 @@ const REM: &str = r#"component App
 
 #[test]
 fn a_reload_lays_out_at_the_latest_root_font_size() {
-    let height = |bridge: &Bridge<NoData>| {
+    let height = |bridge: &Bridge<()>| {
         let kernel = bridge.host.as_ref().unwrap().runner().kernel();
         (kernel.node_by_key(kernel.find_by_test_id("first")[0]))
             .unwrap()
@@ -204,7 +196,7 @@ fn a_reload_lays_out_at_the_latest_root_font_size() {
             .height
     };
     let plan = contract::compile(REM).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.set_root_font_size(17.0);
     boots(&mut bridge, &plan);
     assert_eq!(height(&bridge), 34.0);
@@ -221,12 +213,12 @@ fn a_reload_lays_out_at_the_latest_root_font_size() {
 
 #[test]
 fn a_reload_lays_out_at_the_latest_display_scale() {
-    let scale = |bridge: &Bridge<NoData>| {
+    let scale = |bridge: &Bridge<()>| {
         let kernel = bridge.host.as_ref().unwrap().runner().kernel();
         kernel.reported_display_scale()
     };
     let plan = contract::compile(REM).unwrap().encode();
-    let mut bridge = Bridge::<NoData>::new();
+    let mut bridge = Bridge::<()>::new();
     bridge.set_display_scale(2.0);
     boots(&mut bridge, &plan);
     assert_eq!(scale(&bridge), Some(2.0));
@@ -235,4 +227,47 @@ fn a_reload_lays_out_at_the_latest_display_scale() {
     bridge.set_display_scale(1e-50);
     boots(&mut bridge, &plan);
     assert_eq!(scale(&bridge), Some(3.0));
+}
+
+#[test]
+fn prepared_candidate_refuses_stale_pane_size_after_live_resize() {
+    let plan = contract::compile(REM).unwrap().encode();
+    let mut bridge = Bridge::<()>::new();
+    boots(&mut bridge, &plan);
+    assert_eq!(bridge.host.as_ref().unwrap().viewport(), (390.0, 844.0));
+
+    let prepare = |bridge: &mut Bridge<()>, w: f32, h: f32| {
+        bridge.input_write(&plan);
+        bridge.prepare_plan(plan.len(), (), Hooks::none(), w, h);
+        assert!(bridge.prepared.is_some());
+    };
+
+    // Candidate prepared at 390x844 becomes stale once the live pane resizes to 600x844.
+    prepare(&mut bridge, 390.0, 844.0);
+    let _ = bridge.resize(600.0, 844.0);
+    assert_eq!(bridge.host.as_ref().unwrap().viewport(), (600.0, 844.0));
+
+    let reply = bridge.check_prepared();
+    let batch: serde_json::Value =
+        serde_json::from_slice(bridge.output_bytes(reply as usize)).unwrap();
+    assert_eq!(batch["pending"], true, "{batch}");
+    assert!(bridge.prepared.is_none());
+    assert_eq!(bridge.host.as_ref().unwrap().viewport(), (600.0, 844.0));
+
+    prepare(&mut bridge, 390.0, 844.0);
+    let reply = bridge.commit_plan();
+    let batch: serde_json::Value =
+        serde_json::from_slice(bridge.output_bytes(reply as usize)).unwrap();
+    assert_eq!(batch["pending"], true, "{batch}");
+    assert!(bridge.prepared.is_none());
+    assert_eq!(bridge.host.as_ref().unwrap().viewport(), (600.0, 844.0));
+
+    // A candidate prepared at the current pane size commits cleanly.
+    prepare(&mut bridge, 600.0, 844.0);
+    let reply = bridge.commit_plan();
+    let batch: serde_json::Value =
+        serde_json::from_slice(bridge.output_bytes(reply as usize)).unwrap();
+    assert!(batch["pending"].is_null(), "{batch}");
+    assert!(batch["error"].is_null(), "{batch}");
+    assert_eq!(bridge.host.as_ref().unwrap().viewport(), (600.0, 844.0));
 }

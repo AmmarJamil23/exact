@@ -89,8 +89,10 @@ package protocol NativeModuleHosting: AnyObject {
     func scopesChanged()
     func flushScopes()
     func windowLeaving(_ window: FocusWindow?)
-    /// Whether the module has tab hatches (`tabs` and `tabContainer`).
-    var hasTabHatches: Bool { get }
+    /// Whether the module overrides `tabContainer(_:)`.
+    var hasTabContainerHatch: Bool { get }
+    /// Whether a tab offer is part of launch and must wait for its owner's appearance.
+    var tabContainerActivating: Bool { get }
     func tabsHatch(_ controller: AnyObject?, event: UInt32, index: Int)
     func tabContainerHatch(names: [String], nodes: [UInt32], selected: Int, controllers: [AnyObject]) -> AnyObject?
     func tabNodesChanged(_ nodes: [UInt32])
@@ -115,6 +117,9 @@ package protocol NativeModuleHosting: AnyObject {
     #endif
     #if os(iOS) || os(tvOS)
     var observation: [String: Any] { get }
+    #if EXACT_AGENT
+    func typeText(_ owner: NodeView, _ text: String) -> [String: Any]
+    #endif
     func speaksForItself(_ owner: NodeView) -> Bool
     func declined(_ owner: NodeView, at point: CGPoint, with event: UIEvent?) -> Bool
     func refreshWorldGeometry()
@@ -137,7 +142,11 @@ package protocol NativeModuleHosting: AnyObject {
 }
 
 extension NativeModuleHosting {
+    package var tabContainerActivating: Bool { activationQueued }
     package func tabsHatch(_ controller: AnyObject?, event: UInt32) { tabsHatch(controller, event: event, index: 0) }
+    #if EXACT_AGENT && canImport(UIKit)
+    package func typeText(_ owner: NodeView, _ text: String) -> [String: Any] { ["error": "no native module"] }
+    #endif
 }
 
 /// No native module: no view, no hatch, nothing in flight.
@@ -180,7 +189,7 @@ final class NoNativeModule: NativeModuleHosting {
     func scopesChanged() {}
     func flushScopes() {}
     func windowLeaving(_ window: FocusWindow?) {}
-    var hasTabHatches: Bool { false }
+    var hasTabContainerHatch: Bool { false }
     func tabsHatch(_ controller: AnyObject?, event: UInt32, index: Int) {}
     func tabContainerHatch(names: [String], nodes: [UInt32], selected: Int, controllers: [AnyObject]) -> AnyObject? { nil }
     func tabNodesChanged(_ nodes: [UInt32]) {}

@@ -6,6 +6,10 @@ struct Quad { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> }
     let p = vec2(f32((i << 1u) & 2u), f32(i & 2u));
     return Quad(vec4(p * 2.0 - 1.0, 0.0, 1.0), vec2(p.x, 1.0 - p.y));
 }
+// 10-bit blue in Rg11b10Ufloat tops out at 64512 (11-bit red/green at 65024).
+// Capping each bright, downsample and upsample pass at 31744 (exact in 10-,
+// 11- and 16-bit floats) keeps additive upsampling <= 63488, strictly finite.
+const PASS_LIMIT: f32 = 31744.0;
 fn sample(uv: vec2<f32>, bright_pass: bool) -> vec3<f32> {
     let logical = sampling.xy;
     let pixel = clamp(uv * logical, vec2(0.5), logical - 0.5);
@@ -28,7 +32,8 @@ fn threshold(c: vec3<f32>) -> vec3<f32> {
     let excess = max(peak - frame.height_bloom.y, 0.0);
     // One-sided soft knee: strictly zero below threshold, smooth onset above it.
     let knee = max(frame.height_bloom.y * 0.5, 0.0001);
-    return c * (excess * excess / (excess + knee)) / max(peak, 0.0001);
+    let out = c * (excess * excess / (excess + knee)) / max(peak, 0.0001);
+    return clamp(out, vec3(0.0), vec3(PASS_LIMIT));
 }
 fn filter13(uv: vec2<f32>, bright_pass: bool) -> vec4<f32> {
     let t = 1.0 / sampling.xy;
@@ -39,7 +44,7 @@ fn filter13(uv: vec2<f32>, bright_pass: bool) -> vec4<f32> {
         + sample(uv + t * vec2(0.0, -2.0), bright_pass) + sample(uv + t * vec2(0.0, 2.0), bright_pass)) * 0.0625;
     c += (sample(uv + t * vec2(-1.0, -1.0), bright_pass) + sample(uv + t * vec2(1.0, -1.0), bright_pass)
         + sample(uv + t * vec2(-1.0, 1.0), bright_pass) + sample(uv + t * vec2(1.0, 1.0), bright_pass)) * 0.125;
-    return vec4(c, 0.0);
+    return vec4(clamp(c, vec3(0.0), vec3(PASS_LIMIT)), 0.0);
 }
 // Independent direct-load oracle for the bright pass. Pixel centers use the
 // same exact UV division: raster-interpolated UV roundoff is amplified by 65k
@@ -58,7 +63,7 @@ fn filter13(uv: vec2<f32>, bright_pass: bool) -> vec4<f32> {
         }
     }
     // Each coarser octave contributes half as much; energy stays bounded by 2.
-    return vec4(c / 32.0, 0.0);
+    return vec4(clamp(c / 32.0, vec3(0.0), vec3(PASS_LIMIT)), 0.0);
 }
 
 // The bright pass in two at an even logical size (an odd one takes
@@ -87,5 +92,5 @@ fn split_tap(corner: vec2<f32>) -> vec3<f32> {
         + textureSampleLevel(source, linear_sampler, (x + vec2(2.0, 2.0)) * odd, 0.0).rgb;
     let inner = textureSampleLevel(even_taps, linear_sampler,
         (x + 1.0) / vec2<f32>(textureDimensions(even_taps)), 0.0).rgb;
-    return vec4(tent * 0.125 + inner * 0.5, 0.0);
+    return vec4(clamp(tent * 0.125 + inner * 0.5, vec3(0.0), vec3(PASS_LIMIT)), 0.0);
 }

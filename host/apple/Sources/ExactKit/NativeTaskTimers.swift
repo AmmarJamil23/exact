@@ -110,14 +110,17 @@ final class NativeTaskTimers {
 
 extension ExactSession {
     /// A batch that changes nothing: it shows nothing new (`showsNothing`), has no orientation
-    /// readback or error and moves no wake lock (LLP 1125 D11) or work the app must
-    /// finish (`Holds.swift`). Its timer deadline is the caller's to compare. Its alerts and
-    /// journal lines are no change: a caller that skips it logs them (`logSkipped`).
+    /// readback or non-refusal error and moves no wake lock (LLP 1125 D11) or work the app must
+    /// finish (`Holds.swift`). A refused call's empty error batch changes nothing either: its error
+    /// is logged by `logSkipped` without running a presentation pass that would re-publish owners.
+    /// Its timer deadline is the caller's to compare. Its alerts and journal lines are no change:
+    /// a caller that skips it logs them (`logSkipped`).
     func changesNothing(_ batch: Batch) -> Bool {
-        showsNothing(batch) && batch.orientation == nil && batch.error == nil && batch.wakelock == nil && batch.mustFinish == nil && batch.deliveryHold == nil
+        showsNothing(batch) && batch.orientation == nil && (batch.error == nil || batch.refused) && batch.wakelock == nil && batch.mustFinish == nil && batch.deliveryHold == nil
     }
-    /// A skipped batch's alerts and journal lines, written as `apply` writes them (LLP 1171 D1: never dropped).
+    /// A skipped batch's error, alerts and journal lines, written as `apply` writes them (LLP 1171 D1: never dropped).
     func logSkipped(_ batch: Batch) {
+        if let e = batch.error { FileHandle.standardError.write(Data("exact: \(e)\n".utf8)) }
         reportAlerts(batch); logJournal(batch.journal)
         #if DEBUG
         onSkippedLogForTests?(batch.alerts, batch.journal)
@@ -135,7 +138,7 @@ extension ExactSession {
             && (hasEarlierBatch(than: batch.sequence) || (batch.landing == timerLanding && batch.timerWaits == timerAdmissions.waits))
     }
     func updateTimerState(_ batch: Batch) {
-        taskTimers.update(batch.nativeTimers, epoch: generation, enabled: clock == nil && !ExactEnv.agentFreezes && state != .destroyed && !drainingForQuit)
+        taskTimers.update(batch.nativeTimers, epoch: generation, enabled: clock == nil && !ExactEnv.agentFreezes && state != .destroyed && !drainingForQuit && !pausedAsGuest)
         if drainingForQuit { timerAdmissions.takeover() } else { timerAdmissions.update(batch.timerWaits) }
     }
     /// A task's native firing that waited while a batch applied or owner work was in flight (`deliverNativeTimer`) is
@@ -145,7 +148,7 @@ extension ExactSession {
     /// A firing waits in its queue while a batch applies or owner work is in flight, and is asked for again once neither
     /// holds it (`releaseWaitingFirings`).
     func deliverNativeTimer() {
-        guard state != .destroyed, !drainingForQuit, clock == nil, !ExactEnv.agentFreezes, !applying, !ownerInFlight,
+        guard state != .destroyed, !drainingForQuit, !pausedAsGuest, clock == nil, !ExactEnv.agentFreezes, !applying, !ownerInFlight,
               let timer = taskTimers.take() else { return }
         followOffset()
         if postsTimerAdvances {

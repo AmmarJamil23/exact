@@ -162,7 +162,7 @@ async function readJson<T>(storage: Parameters<Answer>[3], path: string, empty: 
     if (e.code === 'ENOENT' || e.code === 'bake') return null;
     throw e;
   });
-  try { return bytes ? { ...empty, ...JSON.parse(new TextDecoder().decode(bytes)) } : empty; } catch { return empty; }
+  return bytes ? { ...empty, ...JSON.parse(new TextDecoder().decode(bytes)) } : empty;
 }
 async function writeJson(storage: Parameters<Answer>[3], path: string, value: unknown): Promise<void> {
   await storage.fs.atomicWriteFile(path, new TextEncoder().encode(JSON.stringify(value)));

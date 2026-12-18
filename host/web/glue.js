@@ -6,7 +6,7 @@ import { boot, loadRust, main, reportColors, replacements } from "./wasm/boot.js
 import { agentInputReady, agent, agentSettled } from "./wasm/agent.js";
 import { loadOnce, retryTransient, isTransientLoadError, isModuleFetchError, classifyScriptError, nextTry, armOnline, clearOnline, watchOnline } from './load-once.js';
 
-placePopovers();
+placePopovers(log);
 stampOpenings();
 // @ref LLP 1007 §3: the wasm DOM host and its live session state.
 export const host = { announcedKeyboard: 0 };
@@ -148,7 +148,7 @@ host.bodyHeard = undefined;
 host.keyEvent = null;
 host.pointerEvent = null;
 host.pointerDepth = 0;
-// keyEvent: the keydown (or wheel, beforeunload, clipboard event) a handler is running for, which its `preventDefault()` command prevents; pointerEvent: the pointer's down or up, which only its `stopPropagation()` reaches (its default is the browser's), from its own batch alone (`pointerDepth`, `send`)
+// keyEvent: the keydown (or wheel, beforeunload, clipboard event) a handler is running for, which its `preventDefault()` command prevents; pointerEvent: the pointer's down or up, which its `stopPropagation()` and `preventDefault()` reach, from its own batch alone (`pointerDepth`, `send`)
 host.wasm = null;
 // The module's own exports, which a stage imports; `host.wasm` is what the page calls (boot.js `guardedExports`).
 host.exports = null;
@@ -468,7 +468,18 @@ export const contextAnchors = new Map();
 // preview view id -> mounted source and entry box
 // @ref LLP 1039 D2, LLP 1061 D4 — viewport facts and display preferences, on every change, without debounce.
 let toldScreenReader = "unknown";
-export const pageFacts = pageReporter(agentMode), pageChanged = () => {
+export const pageFacts = pageReporter(agentMode), geometryChanged = () => {
+  if (!host.wasm || !host.incarnation) return;
+  // A size the runner has not been told goes with the geometry, in one
+  // commit (LLP 1039 D9): the visual viewport's `resize` can come first.
+  if (host.toldSize !== `${innerWidth}x${innerHeight}`) {
+    resizeRunner();
+  } else if (host.wasm.exact_set_viewport_geometry && document.body) {
+    const batch = JSON.parse(readOut(host.wasm.exact_set_viewport_geometry(writeIn(pageGeometry()))));
+    applyBatch(batch);
+    if (!batch.error) notifyKeyboardGeometry();
+  }
+}, pageChanged = () => {
   if (host.wasm?.exact_set_page && host.incarnation) {
     const screenReader = pageFacts.read()["screen-reader"];
     if (screenReader !== toldScreenReader) {
@@ -477,20 +488,17 @@ export const pageFacts = pageReporter(agentMode), pageChanged = () => {
     }
     applyBatch(JSON.parse(readOut(host.wasm.exact_set_page(pageFacts.bits()))));
     if (host.wasm.exact_set_root_font_size) {
-      applyBatch(JSON.parse(readOut(host.wasm.exact_set_root_font_size(pageFacts.rootFontSize()))));
+      const nextRoot = pageFacts.rootFontSize();
+      if (!pageFacts.agent && host.wasm.exact_advance && host.toldRoot !== undefined && host.toldRoot !== nextRoot) {
+        applyBatch(JSON.parse(readOut(host.wasm.exact_advance(now(), 0))));
+      }
+      host.toldRoot = nextRoot;
+      applyBatch(JSON.parse(readOut(host.wasm.exact_set_root_font_size(nextRoot))));
     }
     if (host.wasm.exact_set_display_scale) {
       applyBatch(JSON.parse(readOut(host.wasm.exact_set_display_scale(pageFacts.displayScale()))));
     }
-    // A size the runner has not been told goes with the geometry, in one
-    // commit (LLP 1039 D9): the visual viewport's `resize` can come first.
-    if (host.toldSize !== `${innerWidth}x${innerHeight}`) {
-      resizeRunner();
-    } else if (host.wasm.exact_set_viewport_geometry && document.body) {
-      const batch = JSON.parse(readOut(host.wasm.exact_set_viewport_geometry(writeIn(pageGeometry()))));
-      applyBatch(batch);
-      if (!batch.error) notifyKeyboardGeometry();
-    }
+    geometryChanged();
   }
 };
 // @ref LLP 1039 D11 — notify the root `main`'s `keyboardgeometrychange` handler after D9 commits when the overlap changes.
@@ -559,7 +567,7 @@ export const foldChanged = mediaChanged;
 onFold(foldChanged);
 // @ref LLP 1078 D6 — the posture and the segment counts ride the facts word beside the preferences; the browser resolves the `env(viewport-segment-*)` lengths itself
 visualViewport?.addEventListener("resize", () => { pageChanged(); requestAnimationFrame(positionContexts); });
-onKeyboard(pageChanged); // LLP 1039 D9: the VirtualKeyboard API moves the keys without a resize
+onKeyboard(geometryChanged); // LLP 1039 D9: VirtualKeyboard or visual viewport scroll changes overlap alone
 matchMedia("(forced-colors: active)").addEventListener("change", (event) => {
   if (!event.matches) refreshSymbols();
 });
@@ -573,6 +581,14 @@ for (const [type, on] of [["compositionstart", true], ["compositionend", false]]
     e.target.exactComposing = on;
   }, true);
 }
+// A `compositionstart` handler that takes the focus hands the composition, and its end, to the field that took it
+// (Chromium), which hears its composing edits and no start: the field it left composes no more.
+addEventListener("input", (e) => {
+  if (e.isComposing) e.target.exactComposing = true;
+}, true);
+addEventListener("blur", (e) => {
+  if (e.target.exactComposing) e.target.exactComposing = false;
+}, true);
 // which field composes, for a piece loaded later (LLP 1114.007)
 host.markupModule = undefined;
 host.decorationsModule = undefined;
@@ -690,10 +706,16 @@ export function track(p, ticket) {
   // Its end may be what a replacement waits for (wasm/boot.js).
   p.finally(() => { inflight.delete(p); replacements.changed(); });
 }
-export const holds = (ticket, owner = host.incarnation) => owner === host.incarnation && host.wasm?.exact_request_active(ticket) === 1;
-export const waiting = () => [...inflight].filter((p) => p.ticket == null || holds(p.ticket, p.owner));
+export const holds = (ticket, owner = host.incarnation) => owner === host.incarnation && (host.wasm?.exact_request_active(ticket) ?? 0) > 0;
+// A superseded request with effects returns `2` (transport-only) until settlement
+// decides whether its source keeps it; the browser clock waits only on `1`.
+export const clockWaits = (ticket, owner = host.incarnation) => owner === host.incarnation && host.wasm?.exact_request_active(ticket) === 1;
+export const waiting = () => [...inflight].filter((p) => p.ticket == null || clockWaits(p.ticket, p.owner));
+// Module replacement waits on every request whose transport the runner still owns,
+// including superseded requests with effects (`2`) until settlement decides their fate.
+export const replacementWaiting = () => [...inflight].filter((p) => p.ticket == null || holds(p.ticket, p.owner));
 export const heldNamed = (r) => {
-  const h = [...heldAsks].filter(([ticket, e]) => holds(ticket, e.owner));
+  const h = [...heldAsks].filter(([ticket, e]) => clockWaits(ticket, e.owner));
   return h.length && r && !r.error ? {
     ...r,
     held: h.length,
@@ -835,7 +857,7 @@ export function mutate(work) {
 host.ready = undefined;
 globalThis.exact = {
   ...globalThis.exact,
-  discardSecretWrite: (name) => pendingStore.discard(name),
+  discardSecretWrite: (...args) => pendingStore.discard(...args),
   mutate,
   devFirst: () => devFirst(),
   pageFacts: Object.assign(pageFacts, { changed: () => pageChanged() }),
@@ -1058,6 +1080,22 @@ export function traversed(id, kind, payload, traversal) {
   return JSON.parse(readOut(host.wasm.exact_dispatch_traversal(id, kind, len, writeIn(payload + JSON.stringify(traversal)) - len, now())));
 }
 // the runner's own `go` (LLP 1115.000 D4.3): Forward, and a link to a route (input-glue.js)
+const splitViewId = (el) => {
+  const raw = el?.dataset?.view;
+  if (raw == null) return null;
+  const id = Number(raw);
+  return views.get(id) === el ? id : null;
+};
+navigation.setSplitOracle?.({
+  triple: (el) => {
+    const id = splitViewId(el);
+    return id !== null && host.wasm?.exact_stack_split_triple?.(id) === 1;
+  },
+  middle: (el) => {
+    const id = splitViewId(el);
+    return id !== null && host.wasm?.exact_stack_split_middle?.(id) === 1;
+  },
+});
 navigation.connect(root, navigate, log, (id, traversal) => {
   if (host.inputReady) {
     applyBatch(JSON.parse(readOut(host.wasm.exact_host_back(id, traversal?.delivery ?? -1, now()))));

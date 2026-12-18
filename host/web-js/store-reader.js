@@ -4,15 +4,18 @@
 // (runner/src/runner/settlement.rs). An answer kept or carried replaces the build-time answer as before (resources.js
 // `res`), so it stands.
 import { booting } from './mount.js';
-import { Kept, say } from './rt.js';
+import { secretPrefix, say } from './rt.js';
 
 let opened = false;
+
+/** Whether launch opened with any granted secret (LLP 1027 D4); shared by `$baked` when a baked row reads the store. */
+export const secretsOpened = () => opened;
 
 /** `names`: the secrets the app grants (build.mjs). Called before the app runs, so it sees the store as the page
  * opened it. */
 export function install(names) {
   try {
-    opened = names.some(name => localStorage.getItem(Kept('secret') + name) !== null);
+    opened = names.some(name => localStorage.getItem(secretPrefix() + name) !== null);
   } catch {}
 }
 

@@ -136,7 +136,7 @@ internal class Zooming(private val view: ExactView, private val host: Host) {
         target = s; this.taps = taps; this.pans = pans || (caught && s != null)
         owns = caught && s != null; panning = false; panAfter = false
         scaling = false; scaled = false; doubled = false
-        pointer = e.getPointerId(0); tool = e.getToolType(0)
+        pointer = e.getPointerId(0); tool = e.tool(0)
         downX = e.x; downY = e.y; lastX = e.x; lastY = e.y
         tracker?.recycle()
         tracker = VelocityTracker.obtain().also { it.addMovement(e) }

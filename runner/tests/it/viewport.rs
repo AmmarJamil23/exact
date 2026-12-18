@@ -165,6 +165,59 @@ component App
     assert!(runner.set_delivery(delivery).unwrap().is_none());
 }
 
+// The page was set after the commit, so a resource it re-asked read the previous delivery's page.
+#[test]
+fn a_delivery_commit_reads_its_own_web_callback_and_a_refused_one_keeps_the_previous() {
+    struct Page;
+    impl DataSource for Page {
+        fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
+            unreachable!()
+        }
+        fn answer(
+            &mut self,
+            store: &mut exact_runner::Store,
+            _: &str,
+            _: &[Value],
+        ) -> Result<exact_runner::Answer, DataError> {
+            let page = store.web_callback().unwrap_or("none");
+            Ok(exact_runner::Answer::Now(Value::str(page)))
+        }
+    }
+    let plan = contract::compile(
+        r#"shape Delivery
+  seq: number
+component App
+  resource delivery = exactDelivery() as shape Delivery
+  resource page = page() with delivery.seq as shape string
+  derive spare = 1 / (5 - delivery.seq)
+  view
+    text `${page} ${spare}`
+"#,
+    )
+    .unwrap();
+    let mut runner = Runner::boot(
+        plan,
+        Page,
+        Kernel::with_monospace(),
+        Viewport::default(),
+        "/",
+    )
+    .unwrap();
+    let mut next = runner.delivery().clone();
+    (next.seq, next.web_callback) = (1, Some("https://app.example/one".into()));
+    runner.set_delivery(next.clone()).unwrap();
+    assert_eq!(
+        runner.resource("page"),
+        Some(&Value::str("https://app.example/one"))
+    );
+    (next.seq, next.web_callback) = (5, Some("https://app.example/refused".into()));
+    assert!(runner.set_delivery(next).is_err());
+    assert_eq!(
+        runner.store().web_callback(),
+        Some("https://app.example/one")
+    );
+}
+
 #[test]
 fn corrupt_unicode_kept_answers_do_not_prevent_boot() {
     for stored in ["€x|00", "é|00", "💬|00", "0500000000|€x", "0500000000|€"] {
@@ -418,7 +471,7 @@ fn fullscreen_updates_device_and_readers_and_set_view_leaves_it_alone() {
             Some((1280.0, 800.0)),
             None,
             None,
-            Some((exact_runner::viewport::DisplayMode::Fullscreen, 2.0)),
+            Some((exact_runner::viewport::DisplayMode::Fullscreen, Some(2.0))),
             None,
         )
         .unwrap()
@@ -441,7 +494,7 @@ fn fullscreen_updates_device_and_readers_and_set_view_leaves_it_alone() {
             Some((900.0, 600.0)),
             None,
             None,
-            Some((exact_runner::viewport::DisplayMode::Standalone, 1.0)),
+            Some((exact_runner::viewport::DisplayMode::Standalone, Some(1.0))),
             None,
         )
         .unwrap()

@@ -21,6 +21,7 @@ pub use pad::MAX_PADS;
 mod event;
 pub use event::InputEvent;
 
+pub(crate) mod function;
 mod keyboard;
 pub(crate) use keyboard::{key, Keyboard};
 
@@ -204,7 +205,7 @@ pub struct Input {
     /// when it is first read, by index; `None` once it is there.
     to_register: Vec<Option<Registering>>,
     keyboard: Keyboard,
-    touch_only: bool,
+    pointing_input: (exact_runner::Pointer, exact_runner::Hover, u8),
 }
 
 struct EventDevice {
@@ -437,14 +438,53 @@ impl Input {
             pads,
             to_register,
             keyboard: Keyboard::default(),
-            touch_only: exact_painted::presenter::touch_only(&pointing),
+            pointing_input: exact_painted::presenter::pointing_input(&pointing),
         }
     }
 
     /// Whether a touch screen is the only pointing device open
     /// ([`exact_painted::presenter::touch_only`]).
     pub fn touch_only(&self) -> bool {
-        self.touch_only
+        self.pointing_input.0 == exact_runner::Pointer::Coarse
+    }
+
+    /// Primary pointer, primary hover, and extra `any-pointer`/`any-hover` bits
+    /// across open evdev pointing devices (LLP 1069.000 D1).
+    pub fn pointing_input(&self) -> (exact_runner::Pointer, exact_runner::Hover, u8) {
+        self.pointing_input
+    }
+
+    /// Probe readable `/dev/input` pointing devices once for windowed sessions
+    /// without Wayland seat capability reports; returns `None` when no pointing
+    /// device can be opened.
+    pub(crate) fn probe_pointing() -> Option<(exact_runner::Pointer, exact_runner::Hover, u8)> {
+        let mut pointing = Vec::new();
+        for (_, d) in evdev::enumerate() {
+            if pad::is_pad(&d) {
+                continue;
+            }
+            let pointer = d.supported_events().contains(EventType::RELATIVE);
+            let keys = d.supported_keys();
+            let has = |code| keys.is_some_and(|k| k.contains(code));
+            let direct = d.properties().contains(PropType::DIRECT);
+            let touchpad = has(KeyCode::BTN_TOOL_FINGER) && !has(KeyCode::BTN_TOOL_PEN) && !direct;
+            let axes = d.supported_absolute_axes();
+            let has_abs = axes.is_some_and(|a| {
+                a.contains(AbsoluteAxisCode::ABS_X) && a.contains(AbsoluteAxisCode::ABS_Y)
+            });
+            let pad = has_abs && touchpad;
+            let abs_screen = has_abs && !pad;
+            if !(pointer || pad || abs_screen) {
+                continue;
+            }
+            pointing.push(exact_painted::presenter::Pointing {
+                relative: pointer || pad,
+                absolute: abs_screen,
+                touch: has(KeyCode::BTN_TOUCH),
+                left: has(KeyCode::BTN_LEFT),
+            });
+        }
+        (!pointing.is_empty()).then(|| exact_painted::presenter::pointing_input(&pointing))
     }
 
     /// How many devices are open.
@@ -1011,6 +1051,8 @@ mod tests {
         assert_eq!(key(59, false), Some(("F1", "F1")));
         assert_eq!(key(87, false), Some(("F11", "F11")));
         assert_eq!(key(88, false), Some(("F12", "F12")));
+        assert_eq!(key(KeyCode::KEY_F13.0, false), Some(("F13", "F13")));
+        assert_eq!(key(KeyCode::KEY_F24.0, true), Some(("F24", "F24")));
         // KEY_BACK is a key like any other, named as the web names it.
         assert_eq!(
             keyboard.event(158, 1, None),

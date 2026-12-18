@@ -144,8 +144,9 @@ fn memory_hints() -> wgpu::MemoryHints {
 /// block-compressed texture families a surface may choose its payloads from,
 /// forced early depth tests (a game's forward shaders, where nothing discards),
 /// half-precision shader arithmetic (a game's colour math, which a mobile GPU
-/// runs at twice the rate in half the registers) and a first instance in
-/// indirect draws (a game's culled draws then share one scene binding).
+/// runs at twice the rate in half the registers), a first instance in
+/// indirect draws (a game's culled draws then share one scene binding) and
+/// renderable packed 32-bit HDR targets (a game's bloom octaves).
 /// @ref llp/1046.003-game-engine-as-built.explainer.md#compressed-textures-2026-09-23
 pub fn requested_features() -> wgpu::Features {
     wgpu::Features::TIMESTAMP_QUERY
@@ -157,6 +158,7 @@ pub fn requested_features() -> wgpu::Features {
         | wgpu::Features::PIPELINE_CACHE
         | wgpu::Features::SHADER_F16
         | wgpu::Features::INDIRECT_FIRST_INSTANCE
+        | wgpu::Features::RG11B10UFLOAT_RENDERABLE
 }
 
 /// Request each optional capacity independently; a low inter-stage limit must

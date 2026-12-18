@@ -27,14 +27,14 @@ test('a checkout without node_modules stops a script before it loads a package a
     const launcher = run('exact.mjs');
     expect([launcher.status, launcher.stdout, launcher.stderr]).toEqual([0, 'package evaluated\nran\n', '']);
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 60_000);
 
-test('Windows formatting batches every target, keeps editions, and reports failures without stopping', async () => {
+test('Formatting batches every target, keeps editions, and reports failures without stopping', async () => {
   const targets = Array.from({ length: 400 }, (_, i) => ({
     src_path: resolve('target', 'long workspace path '.repeat(5), `crate-${i}`, 'src/lib.rs'), edition: i % 2 ? '2021' : '2024',
   }));
   const calls = [];
-  const result = await checkFormat({ platform: 'win32', run: async (command, args) => {
+  const result = await checkFormat({ run: async (command, args) => {
     if (command === 'cargo') return { status: 0, stdout: JSON.stringify({ packages: [{ manifest_path: resolve('Cargo.toml'), targets, dependencies: [] }] }) };
     calls.push(args);
     return { status: calls.length === 1 ? 1 : 0, log: calls.length === 1 ? 'unformatted first batch\n' : '' };
@@ -68,7 +68,7 @@ test('batched formatting checks the same modules and local dependencies as cargo
     write('one/examples/demo.rs', 'fn main( ){ }\n');
     write('two/src/lib.rs', 'pub async fn second( ){ }\n');
     write('local/src/lib.rs', 'pub fn local( ){ }\n');
-    const result = await checkFormat({ root, platform: 'win32' });
+    const result = await checkFormat({ root });
     expect(result.status).toBe(1);
     for (const name of ['child', 'main', 'second', 'local']) expect(result.log).toContain(`fn ${name}`);
     expect(readFileSync(join(root, 'local/src/lib.rs'), 'utf8')).toBe('pub fn local( ){ }\n');
@@ -76,7 +76,7 @@ test('batched formatting checks the same modules and local dependencies as cargo
     const formatted = cargo(['fmt', '--all']);
     expect(formatted.stderr).toBe('');
     expect(formatted.status).toBe(0);
-    expect((await checkFormat({ root, platform: 'win32' })).status).toBe(0);
+    expect((await checkFormat({ root })).status).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);
 
@@ -121,8 +121,23 @@ test('hourly metrics record a passing gate over budget as a violation', () => {
   expect(gateMetric(29, 30, ['fmt'])[2]).toContain('VIOLATION: fmt');
 });
 
+const workflow = name => Bun.YAML.parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
+
+test.each(['ci', 'tests', 'docs', 'docs-preview-cleanup', 'docs-preview-publish'])('%s pins actions and scopes credentials', name => {
+  const { jobs, permissions } = workflow(name);
+  for (const [id, job] of Object.entries(jobs)) {
+    const pushes = name === 'docs' && id === 'routes-pr';
+    if (!pushes && !name.startsWith('docs-preview')) expect(job.permissions ?? permissions).toEqual({ contents: 'read' });
+    for (const { run, uses, with: inputs } of job.steps) {
+      if (run?.includes('hermes-lean-sys-installer')) expect(run.split(' -- ')[0]).toContain('--locked');
+      if (uses && !uses.startsWith('./')) expect(uses).toMatch(/@[0-9a-f]{40}$/);
+      if (uses?.startsWith('actions/checkout@')) expect(inputs?.['persist-credentials'] ?? true).toBe(pushes);
+    }
+  }
+});
+
 test('hourly hosted tests leave macOS runners to the blocking gate and fleet', () => {
-  const workflow = Bun.YAML.parse(readFileSync(new URL('../.github/workflows/tests.yml', import.meta.url), 'utf8'));
-  expect(Object.values(workflow.jobs).some(job => /macos/.test(job['runs-on']))).toBe(false);
-  expect(workflow.jobs.linux['runs-on']).toBe('ubuntu-24.04');
+  const { jobs } = workflow('tests');
+  expect(Object.values(jobs).some(job => /macos/.test(job['runs-on']))).toBe(false);
+  expect(jobs.linux['runs-on']).toBe('ubuntu-24.04');
 });

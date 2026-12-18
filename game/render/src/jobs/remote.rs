@@ -9,6 +9,9 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+pub(super) const MAX_REMOTE_BATCH: usize = 16;
+pub(super) const MAX_READ_SCRATCH_BYTES: usize = 1024 * 1024;
+
 /// Identifies a queue within one GPU module instance.
 pub type QueueId = u32;
 /// Identifies one posting within the module instance. Pass both 32-bit words
@@ -214,6 +217,8 @@ impl TransportHandle {
             ended: false,
             ready: false,
             seekable: false,
+            max_batch_size: MAX_REMOTE_BATCH,
+            read_scratch: Vec::new(),
             metrics: Arc::default(),
         })
     }
@@ -262,10 +267,15 @@ pub(super) struct RemoteQueue<J> {
     ended: bool,
     ready: bool,
     seekable: bool,
+    max_batch_size: usize,
+    pub(super) read_scratch: Vec<u8>,
     pub metrics: Arc<Mutex<WireMetrics>>,
 }
 
 impl<J: Job> RemoteQueue<J> {
+    pub(super) fn set_max_batch_size(&mut self, max_batch_size: usize) {
+        self.max_batch_size = max_batch_size;
+    }
     pub(super) fn begin(
         &mut self,
         state: &mut State<J>,
@@ -321,6 +331,7 @@ impl<J: Job> RemoteQueue<J> {
         }
         if ended {
             self.requeue(state, true);
+            self.read_scratch = Vec::new();
             if matches!(readiness, TransportState::Ready(0)) {
                 self.handle.transport.forget(self.id);
             }
@@ -445,7 +456,21 @@ impl<J: Job> RemoteQueue<J> {
         let (queued, result, wire) = match (arrival, local) {
             (Some(order), _) if local.is_none_or(|local| order < local) => {
                 drop(state);
-                let result = self.read(shared.codec.as_ref().unwrap(), work, &self.arrived[&order]);
+                let (attempt, worker, outcome_len) = {
+                    let arrival = &self.arrived[&order];
+                    let len = match arrival.outcome {
+                        Outcome::Bytes(len) => Some(len),
+                        Outcome::Trapped => None,
+                    };
+                    (arrival.attempt, arrival.posted.worker, len)
+                };
+                let result = self.read(
+                    shared.codec.as_ref().unwrap(),
+                    work,
+                    attempt,
+                    worker,
+                    outcome_len,
+                );
                 let arrived = self.arrived.remove(&order).unwrap();
                 let queued = arrived.posted.queued;
                 let mut state = shared.state.lock().unwrap();
@@ -471,24 +496,55 @@ impl<J: Job> RemoteQueue<J> {
     }
 
     fn read(
-        &self,
+        &mut self,
         codec: &WireCodec<J>,
         work: &mut WireFrame,
-        arrival: &Arrived<J>,
+        attempt: Attempt,
+        worker: WorkerId,
+        outcome_len: Option<usize>,
     ) -> Option<Result<J::Output, JobError>> {
         let transport = &self.handle.transport;
-        let Outcome::Bytes(len) = arrival.outcome else {
+        let Some(len) = outcome_len else {
             transport.accept_answer();
             return Some(Err(JobError("job trapped".into())));
         };
         let stamp = Stamp::now();
-        let mut bytes = Vec::new();
-        let result = if bytes.try_reserve_exact(len).is_ok() {
-            bytes.resize(len, 0);
-            match transport.read_result(self.id, arrival.attempt, &mut bytes) {
+        let mut oversize = Vec::new();
+        let buf: Option<&mut [u8]> = if len <= MAX_READ_SCRATCH_BYTES {
+            if self.read_scratch.len() < len {
+                let mut reserved = true;
+                if self.read_scratch.capacity() < len {
+                    let target = len
+                        .max(self.read_scratch.capacity().saturating_mul(2))
+                        .min(MAX_READ_SCRATCH_BYTES);
+                    let extra = target - self.read_scratch.len();
+                    if self.read_scratch.try_reserve_exact(extra).is_err() {
+                        reserved = self
+                            .read_scratch
+                            .try_reserve_exact(len - self.read_scratch.len())
+                            .is_ok();
+                    }
+                }
+                if reserved {
+                    self.read_scratch.resize(len, 0);
+                    Some(&mut self.read_scratch[..len])
+                } else {
+                    None
+                }
+            } else {
+                Some(&mut self.read_scratch[..len])
+            }
+        } else if oversize.try_reserve_exact(len).is_ok() {
+            oversize.resize(len, 0);
+            Some(&mut oversize[..len])
+        } else {
+            None
+        };
+        let result = if let Some(bytes) = buf {
+            match transport.read_result(self.id, attempt, bytes) {
                 ResultRead::Copied => {
                     work.in_bytes += len as u64;
-                    codec.read_answer(&bytes)
+                    codec.read_answer(bytes)
                 }
                 ResultRead::Gone => {
                     work.ms += stamp.elapsed();
@@ -497,14 +553,14 @@ impl<J: Job> RemoteQueue<J> {
                 ResultRead::Unreadable => None,
             }
         } else {
-            transport.forget_attempt(self.id, arrival.attempt);
+            transport.forget_attempt(self.id, attempt);
             None
         };
         work.ms += stamp.elapsed();
         if result.is_some() {
             transport.accept_answer();
         } else {
-            transport.reject(arrival.posted.worker);
+            transport.reject(worker);
         }
         result
     }
@@ -519,6 +575,7 @@ impl<J: Job> RemoteQueue<J> {
         work: &mut WireFrame,
     ) {
         let transport = &self.handle.transport;
+        let max_batch_size = self.max_batch_size;
         let mut busy = transport.busy_workers(self.id);
         let past_deadline = || time.deadline.is_some_and(|deadline| deadline.passed());
         let mut asking = false;
@@ -530,9 +587,10 @@ impl<J: Job> RemoteQueue<J> {
             if !transport.can_post(self.id) {
                 return;
             }
-            let mut orders = Vec::new();
-            let mut batch = Vec::new();
-            for (&order, queued) in state.wire_queue.iter().take(16) {
+            let batch_cap = state.wire_queue.len().min(max_batch_size);
+            let mut orders = Vec::with_capacity(batch_cap);
+            let mut batch = Vec::with_capacity(batch_cap);
+            for (&order, queued) in state.wire_queue.iter().take(max_batch_size) {
                 if *late_unit_spent && past_deadline() {
                     break;
                 }

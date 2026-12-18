@@ -3,16 +3,7 @@
 use super::*;
 use exact_kernel::PropValue;
 use exact_runner::share_in::PendingFile;
-use exact_runner::{DataError, Value};
 use std::cell::RefCell;
-
-#[derive(Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
 
 const APP: &str = r#"routes nav
   tab home "/"
@@ -28,7 +19,7 @@ component App
       text `${files.files.length} ${files.pending}` testId="counts"
 "#;
 
-fn counts(p: &Presenter<NoData>) -> String {
+fn counts(p: &Presenter<()>) -> String {
     let k = p.host.kernel();
     let node = k.node_by_key(k.find_by_test_id("counts")[0]).unwrap();
     node.props
@@ -44,7 +35,7 @@ fn counts(p: &Presenter<NoData>) -> String {
 fn a_share_whose_delivery_fails_still_lands_its_files() {
     let (mut p, error) = Presenter::boot_with(
         &contract::compile(APP).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),

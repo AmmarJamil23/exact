@@ -1,4 +1,4 @@
-//! A candidate may commit only while its carried state and launch geometry are current.
+//! A candidate may commit only while its carried state, launch geometry and preferences are current.
 use super::*;
 impl<D: DataSource> Bridge<D> {
     /// Whether the live runner holds a module replacement back
@@ -9,7 +9,7 @@ impl<D: DataSource> Bridge<D> {
         self.host.as_ref().is_some_and(|host| {
             let runner = host.runner();
             if host.activation_failed {
-                runner.has_pending()
+                runner.has_replacement_pending()
             } else {
                 runner.holds_replacement()
             }
@@ -37,8 +37,14 @@ impl<D: DataSource> Bridge<D> {
             (Some(before), Some(now)) => same_carried(before, now),
             (None, None) => true,
             _ => false,
-        };
-        if !matches || candidate.geometry != self.launch_layout.geometry {
+        } && self.host.as_ref().is_none_or(|live| {
+            let faults = candidate.host.runner().faults();
+            (candidate.tree_base == TreeBase::Empty || live.viewport() == candidate.host.viewport())
+                && faults.same_holds(live.runner().faults())
+        });
+        let (width, height) = candidate.host.viewport();
+        let geometry = self.replacement_layout(width, height).geometry;
+        if !matches || candidate.geometry != geometry || candidate.preferences != self.preferences {
             self.discard_plan();
             return Some(self.emit("{\"ops\":[],\"pending\":true}".into()));
         }
@@ -82,6 +88,8 @@ fn same_carried(a: &exact_runner::Carried, b: &exact_runner::Carried) -> bool {
         router,
         data_revision,
         picked_count,
+        registrations,
+        live_registrations,
         shared_tokens,
         shared_claims,
         shared_visits,
@@ -95,6 +103,7 @@ fn same_carried(a: &exact_runner::Carried, b: &exact_runner::Carried) -> bool {
         streams,
         watched,
         store_readers,
+        fact_readers,
         clock_readers,
         epoch_at_zero,
         keepers,
@@ -106,8 +115,10 @@ fn same_carried(a: &exact_runner::Carried, b: &exact_runner::Carried) -> bool {
         peer_refused,
         forgot_waiting,
         // The commit shares the live fault table (`Runner::share_faults`), so
-        // a fault a long poll takes meanwhile does not hold the commit back.
+        // a fault a long poll takes meanwhile does not hold the commit back;
+        // `preparation_refusal` compares its holds (`Faults::same_holds`).
         faults: _,
+        fault_arms: _,
         modes,
         uploads,
     } = a;
@@ -120,6 +131,8 @@ fn same_carried(a: &exact_runner::Carried, b: &exact_runner::Carried) -> bool {
         && router == &b.router
         && data_revision == &b.data_revision
         && picked_count == &b.picked_count
+        && registrations == &b.registrations
+        && live_registrations == &b.live_registrations
         && shared_claims == &b.shared_claims
         && shared_visits == &b.shared_visits
         && shared_ids == &b.shared_ids
@@ -133,6 +146,7 @@ fn same_carried(a: &exact_runner::Carried, b: &exact_runner::Carried) -> bool {
         && streams == &b.streams
         && watched == &b.watched
         && store_readers == &b.store_readers
+        && fact_readers == &b.fact_readers
         && clock_readers == &b.clock_readers
         && epoch_at_zero.to_bits() == b.epoch_at_zero.to_bits()
         && keepers == &b.keepers

@@ -238,13 +238,17 @@ fn bloom_spreads_light_and_leaves_subthreshold_identical() {
     let Some(gpu) = gpu() else {
         return;
     };
-    let mut r = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
-    let (v, i) = shapes::sphere(48);
-    let sphere = r.add_mesh(&v, &i);
-    r.write_transforms_both(0, &transform(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE))
-        .unwrap();
-    r.write_materials(0, &material([0.0; 3], 20.0)).unwrap();
-    r.set_batches(&[Batch::new(sphere, 0..1)], &[0]).unwrap();
+    let make_sphere = |gpu: &Gpu| {
+        let mut r = Renderer::new(&gpu.device, &gpu.queue, wgpu::TextureFormat::Rgba8Unorm);
+        let (v, i) = shapes::sphere(48);
+        let sphere = r.add_mesh(&v, &i);
+        r.write_transforms_both(0, &transform(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE))
+            .unwrap();
+        r.write_materials(0, &material([0.0; 3], 20.0)).unwrap();
+        r.set_batches(&[Batch::new(sphere, 0..1)], &[0]).unwrap();
+        r
+    };
+    let mut r = make_sphere(&gpu);
     let texture = target(&gpu, (512, 320), wgpu::TextureFormat::Rgba8Unorm);
     let mut f = frame();
     let off = render(&gpu, &mut r, &texture, &f);
@@ -278,6 +282,35 @@ fn bloom_spreads_light_and_leaves_subthreshold_identical() {
             &mut r,
             &target(&gpu, size, wgpu::TextureFormat::Rgba8Unorm),
             &f,
+        );
+    }
+    if gpu
+        .device
+        .features()
+        .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
+    {
+        let fallback = fixture::device_without(wgpu::Features::RG11B10UFLOAT_RENDERABLE).unwrap();
+        let mut r_fallback = make_sphere(&fallback);
+        let fallback_target = target(&fallback, (512, 320), wgpu::TextureFormat::Rgba8Unorm);
+        let fallback_on = render(&fallback, &mut r_fallback, &fallback_target, &f);
+        let mut max_diff = [0u8; 4];
+        for (a, b) in on
+            .data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(fallback_on.data.as_chunks::<4>().0)
+        {
+            for c in 0..4 {
+                max_diff[c] = max_diff[c].max(a[c].abs_diff(b[c]));
+            }
+        }
+        eprintln!("Rg11b10Ufloat vs Rgba16Float bloom max diff per channel: {max_diff:?}");
+        // R/G have 6-bit mantissas and B has a 5-bit mantissa across the bloom
+        // octaves, which sRGB-encodes to at most a few 8-bit levels in the halo.
+        assert!(
+            max_diff[0] <= 5 && max_diff[1] <= 5 && max_diff[2] <= 10 && max_diff[3] == 0,
+            "Rg11b10Ufloat bloom diverged from Rgba16Float fallback: {max_diff:?}"
         );
     }
 }

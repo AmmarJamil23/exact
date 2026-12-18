@@ -58,6 +58,8 @@ package enum AtomIcons {
     /// once it is) or when it cannot be.
     package static func image(_ source: String, pixels: Int, node: NodeView?) -> CGImage? {
         let session = node?.presenter?.session
+        // A guest app's icon is a picture it carries, never one the app loaded (LLP 1217 D3)
+        if session?.isGuest == true, !source.hasPrefix("data:"), !source.hasPrefix("symbol:") { return nil }
         return image(source, pixels: pixels, resolver: session?.app.resolver, log: { [weak session] in session?.log($0) }, subscriber: node.map(ObjectIdentifier.init)) { [weak node] in node?.restyleMarkup() }
     }
 

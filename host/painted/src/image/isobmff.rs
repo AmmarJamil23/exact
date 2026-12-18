@@ -1,4 +1,4 @@
-//! ISO-BMFF `ftyp` classification (ISO/IEC 14496-12 §4.3) for Android's platform decoders:
+//! ISO-BMFF `ftyp` classification (ISO/IEC 14496-12 §4.3) for the platform decoders:
 //! HEIF (API 28+; ISO/IEC 23008-12:2022 §10.2–10.3, B.4) and AVIF (API 31+; AVIF v1.1.0 §7).
 use std::io::{Read, Seek, SeekFrom};
 
@@ -22,7 +22,11 @@ const BRANDS: [(&[u8; 4], i32, bool); 12] = [
 
 /// Classify a whole leading `ftyp` box within `MAX_FTYP_BYTES`; reads nothing past it.
 /// Returns `(min_android_api, is_sequence, ftyp_end)`.
-pub(super) fn sniff(head: &[u8], r: &mut (impl Read + Seek), len: u64) -> Option<(i32, bool, u64)> {
+pub(in crate::image) fn sniff(
+    head: &[u8],
+    r: &mut (impl Read + Seek),
+    len: u64,
+) -> Option<(i32, bool, u64)> {
     if head.len() < 16 || &head[4..8] != b"ftyp" {
         return None;
     }

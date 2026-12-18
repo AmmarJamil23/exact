@@ -3,32 +3,47 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
 
+pub(super) const MAX_POOL_WORKERS: usize = 16;
+
+pub(super) fn pool_worker_count(available: usize, running_limit: usize) -> usize {
+    available
+        .saturating_sub(2)
+        .clamp(1, MAX_POOL_WORKERS)
+        .min(running_limit.max(1))
+}
+
 impl<J: Job> Jobs<J> {
-    pub(super) fn wake_pool(&mut self) {
-        #[cfg(test)]
-        if self.fail_pool_start {
-            self.wake_pool_with(|_| Err(std::io::ErrorKind::WouldBlock.into()));
+    pub(super) fn wake_pool(&mut self, count: usize) {
+        if count == 0 {
             return;
         }
-        self.wake_pool_with(|shared| thread::Builder::new().spawn(move || work(&shared)));
+        #[cfg(test)]
+        if self.fail_pool_start {
+            self.wake_pool_with(count, |_| Err(std::io::ErrorKind::WouldBlock.into()));
+            return;
+        }
+        self.wake_pool_with(count, |shared| {
+            thread::Builder::new().spawn(move || work(&shared))
+        });
     }
 
     pub(super) fn wake_pool_with(
         &mut self,
+        count: usize,
         mut spawn: impl FnMut(Arc<Shared<J>>) -> std::io::Result<thread::JoinHandle<()>>,
     ) {
+        if count == 0 {
+            return;
+        }
         if self.workers.is_empty() {
             let state = self.shared.state.lock().unwrap();
             if state.lane != Lane::Pool || state.queue.is_empty() {
                 return;
             }
             let available = thread::available_parallelism().map_or(1, |n| n.get());
-            let count = available
-                .saturating_sub(2)
-                .clamp(1, 4)
-                .min(self.shared.limits.running);
+            let target = pool_worker_count(available, self.shared.limits.running);
             drop(state);
-            for _ in 0..count {
+            for _ in 0..target {
                 if let Ok(worker) = spawn(self.shared.clone()) {
                     self.workers.push(worker);
                 }
@@ -36,9 +51,25 @@ impl<J: Job> Jobs<J> {
             if self.workers.is_empty() {
                 self.pool_unavailable = true;
                 self.shared.state.lock().unwrap().lane = Lane::Inline;
+                return;
             }
         }
-        self.shared.changed.notify_all();
+        self.notify_workers(count);
+    }
+
+    pub(super) fn notify_workers(&self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if count == 1 {
+            self.shared.changed.notify_one();
+        } else if count >= self.workers.len() {
+            self.shared.changed.notify_all();
+        } else {
+            for _ in 0..count {
+                self.shared.changed.notify_one();
+            }
+        }
     }
 
     #[cfg(test)]
@@ -46,7 +77,7 @@ impl<J: Job> Jobs<J> {
         let state = self.shared.state.lock().unwrap();
         let (state, _) = self
             .shared
-            .changed
+            .finished
             .wait_timeout_while(state, std::time::Duration::from_secs(5), |state| {
                 state.completed.len() < count
             })
@@ -61,7 +92,7 @@ impl<J: Job> Jobs<J> {
         let state = self.shared.state.lock().unwrap();
         let (state, _) = self
             .shared
-            .changed
+            .finished
             .wait_timeout_while(state, std::time::Duration::from_secs(5), |state| {
                 !state.running.is_empty()
             })
@@ -76,8 +107,7 @@ pub(super) fn work<J: Job>(shared: &Shared<J>) {
         while !state.closed
             && (state.lane != Lane::Pool
                 || state.queue.is_empty()
-                || (!state.completed.is_empty()
-                    && state.completed_bytes >= shared.limits.completed_bytes as u64))
+                || state.backpressured(shared.limits.completed_bytes))
         {
             state = shared.changed.wait(state).unwrap();
         }
@@ -137,6 +167,7 @@ impl<J: Job> Drop for Running<'_, J> {
                 self.shared.counts.lock().unwrap().stale += 1;
             }
         }
-        self.shared.changed.notify_all();
+        drop(state);
+        self.shared.finished.notify_all();
     }
 }

@@ -24,6 +24,12 @@ impl<'a> crate::NodeRef<'a> {
         self.arena.content_reversed(self.slot)
     }
 
+    /// Whether this node carries a transform the kernel considers when it measures its scrollers' overflow: a
+    /// `transform` list, `translate`, `rotate`, `scale` or `translate_z`, an identity one included.
+    pub fn has_transform(&self) -> bool {
+        crate::scroll_extent::has_transform(self.arena.node_type(self.slot), self.style)
+    }
+
     /// This node's CSS transform reference box `(rx, ry, rw, rh)` in border-box space
     /// (content box for `content-box`/`fill-box`, border box otherwise; CSS Transforms 1 §5).
     pub fn transform_reference_box(&self, w: f32, h: f32) -> (f32, f32, f32, f32) {
@@ -86,6 +92,8 @@ impl crate::arena::NodeArena {
 
     /// `slot`'s composed 2D box transform in border-box space against its `transform-box`
     /// (content box for `content-box`/`fill-box`, border box otherwise; CSS Transforms 1 §5).
+    /// On an SVG child element (`is_svg_element()`), `style.transform` belongs to its SVG scene,
+    /// while an outer `svg` viewport composes its own `transform` once onto its outer box.
     pub fn box_transform(
         &self,
         slot: u32,
@@ -94,7 +102,22 @@ impl crate::arena::NodeArena {
         h: f32,
     ) -> crate::svg::transform::BoxTransform {
         let r = self.transform_reference_box(slot, style, w, h);
-        crate::svg::transform::box_transform(style, r)
+        let include_list = !self.node_type(slot).is_svg_element();
+        crate::svg::transform::box_transform_parts(style, r, include_list)
+    }
+
+    /// Like [`Self::box_transform`], preserving individual 3D `rotate` and
+    /// `translate_z` in CSS drawing order (`translate · rotate · scale · transform`).
+    pub(crate) fn projected_box_transform(
+        &self,
+        slot: u32,
+        style: &crate::StyleProps,
+        w: f32,
+        h: f32,
+    ) -> crate::svg::transform::ProjectedBoxTransform {
+        let r = self.transform_reference_box(slot, style, w, h);
+        let include_list = !self.node_type(slot).is_svg_element();
+        crate::svg::transform::projected_box_transform_parts(style, r, include_list)
     }
 }
 
@@ -106,6 +129,15 @@ impl Kernel {
             return None;
         }
         self.arena.scrollport(self.arena.resolve(key)?)
+    }
+
+    /// Whether `key`'s content fits its scrollport on each axis, x then y, from its overflow as the kernel measured
+    /// it (`scroll_max`), before any host rounds its lengths for the wire.
+    pub fn content_fits(&self, key: NodeKey) -> [bool; 2] {
+        let Some(slot) = self.arena.resolve(key) else {
+            return [true; 2];
+        };
+        [true, false].map(|x| self.arena.observations.fits(self, slot, x))
     }
 
     /// Where layout put a node, as last laid out: its published border box in
@@ -479,42 +511,11 @@ impl Kernel {
         Some(item)
     }
 
-    /// Whether a descendant can transform scrollable overflow. Box transform lists
-    /// count when the host draws them.
-    pub fn has_scroll_transform_descendant(&self, key: NodeKey, box_transform: bool) -> bool {
-        self.has_matching_descendant(key, self.arena.translated_or_rotated.iter())
-            || if box_transform {
-                self.has_matching_descendant(key, self.arena.scaled.iter())
-            } else {
-                self.has_scaled_descendant(key)
-            }
-    }
-
-    pub(crate) fn has_matching_scaled_descendant(
-        &self,
-        key: NodeKey,
-        matches: impl Fn(&crate::StyleProps) -> bool,
-    ) -> bool {
-        self.has_matching_descendant(
-            key,
-            self.arena
-                .scaled
-                .iter()
-                .filter(|&slot| matches(self.arena.style(slot))),
-        )
-    }
-
-    fn has_matching_descendant(&self, key: NodeKey, mut slots: impl Iterator<Item = u32>) -> bool {
-        slots.any(|slot| {
-            let mut parent = self.arena.parent(slot);
-            while let Some(at) = parent {
-                if self.arena.key(at) == key {
-                    return true;
-                }
-                parent = self.arena.parent(at);
-            }
-            false
-        })
+    /// Whether a descendant can transform scrollable overflow: a `translate`, `rotate`, `scale`, `translate_z` or box
+    /// `transform` list. The answer is a lookup in a set the arena keeps until a transform or a parent link changes.
+    pub fn has_scroll_transform_descendant(&self, key: NodeKey) -> bool {
+        self.arena
+            .with_transform_holders(|holders| holders.contains(&key))
     }
 
     /// The CSS padding the last layout resolved, in points: left, top,
@@ -545,6 +546,30 @@ impl Kernel {
         let tree = self.layout.as_deref().and_then(LayoutMirror::tree_ref)?;
         let margin = tree.layout(self.arena.taffy(slot)?).margin;
         Some([margin.top, margin.right, margin.bottom, margin.left])
+    }
+
+    /// The last layout's scrollable overflow of `slot`, `[left, top, right,
+    /// bottom]` in its border-box coordinates, as its parent's contribution
+    /// reads it; `None` for a box layout does not hold.
+    pub(crate) fn laid_overflow(&self, slot: u32) -> Option<[f32; 4]> {
+        let tree = self.layout.as_deref().and_then(LayoutMirror::tree_ref)?;
+        let l = tree.layout(self.arena.taffy(slot)?);
+        let (o, b) = (l.scrollable_overflow_rect.rect(), l.border);
+        Some([
+            o.left + b.left,
+            o.top + b.top,
+            o.right + b.left,
+            o.bottom + b.top,
+        ])
+    }
+
+    /// The in-flow bounds scroll container `slot`'s last layout padded at
+    /// their end (Taffy patch 101), `[left, top, right, bottom]` in its padding
+    /// box's frame.
+    pub(crate) fn inflow_bounds(&self, slot: u32) -> Option<[f32; 4]> {
+        let tree = self.layout.as_deref().and_then(LayoutMirror::tree_ref)?;
+        let b = tree.inflow_bounds(self.arena.taffy(slot)?)?;
+        Some([b.left, b.top, b.right, b.bottom])
     }
 
     /// A node's margins as its layout reads them under the kernel's

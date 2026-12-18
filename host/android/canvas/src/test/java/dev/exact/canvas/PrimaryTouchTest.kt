@@ -26,14 +26,17 @@ class PrimaryTouchTest {
     @Implements(Owner::class, isInAndroidSdk = false)
     class Thread {
         val touches = ArrayList<Int>()
+        val heard = ArrayList<String>()
         val touchTools = ArrayList<Pair<Int, Int>>()
         val fingerTools = ArrayList<Pair<Int, Int>>()
         val touching = ArrayList<Boolean>()
+        val touchingTools = ArrayList<Int>()
         val answers = ArrayDeque<(IntArray) -> Unit>()
         @Implementation fun __constructor__(hwbuf: Boolean, fast: Boolean, priority: Int, intent: (String) -> String?) {}
         @Implementation fun under(x: Float, y: Float, tool: Int, done: (IntArray, Long) -> Unit) { answers.addLast { done(it, 0L) } }
         @Implementation fun touch(action: Int, x: Float, y: Float, tool: Int, waitMs: Long, at: Long, history: MotionEvent?, released: ((IntArray) -> Unit)?, paired: Paired?, crossing: Int, crossingSample: Int): Boolean {
             touches.add(action)
+            heard.add("touch $action")
             touchTools.add(action to tool)
             return false
         }
@@ -41,7 +44,8 @@ class PrimaryTouchTest {
             fingerTools.add(action to tool)
             return false
         }
-        @Implementation fun touching(on: Boolean) { touching.add(on) }
+        @Implementation fun touching(on: Boolean, tool: Int) { touching.add(on); if (on) touchingTools.add(tool) }
+        @Implementation fun hover(x: Float, y: Float, pen: Boolean, left: Boolean, at: Long) { heard.add(if (left) "hover left" else "hover ${x.toInt()}") }
         @Implementation fun scrolled(id: Int, dx: Float, dy: Float, rev: Int, seq: Int): Int = seq
         @Implementation fun answer(waitMs: Long, f: () -> Unit): Boolean = false
         @Implementation fun call(f: () -> Unit) = f()
@@ -196,5 +200,57 @@ class PrimaryTouchTest {
         assertEquals(primary, downs[0])
         assertEquals("65 later queued downs must not evict the first queued down's secondary status", secondary, downs[1])
         assertTrue(downs.drop(2).all { it == primary })
+    }
+
+    /** A touchpad names its pointer a finger, from a mouse's source. Its click comes down with a button pressed and is
+     * the mouse ([tool]) through its release, which carries none, so the release leaves the hover where it is. A swipe
+     * comes down with no button and stays a finger. A drawing tablet's pen, from a mouse's source too, stays a pen. */
+    @Test fun aTouchpadsClickIsTheMouseToItsReleaseAndItsSwipeAndATabletsPenStayWhatTheyAre() {
+        val tablet = android.view.InputDevice.SOURCE_MOUSE or android.view.InputDevice.SOURCE_STYLUS
+        fun tap(buttons: Int, tool: Int = MotionEvent.TOOL_TYPE_FINGER, source: Int = android.view.InputDevice.SOURCE_MOUSE) {
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = tool })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply { x = 100f; y = 400f })
+                val pressed = if (action == MotionEvent.ACTION_DOWN) buttons else 0
+                val e = MotionEvent.obtain(0, time, action, 1, props, coords, 0, pressed, 1f, 1f, 0, 0, source, 0)
+                time += 10
+                view.dispatchTouchEvent(e)
+                e.recycle()
+                if (action == MotionEvent.ACTION_DOWN) answer(reply())
+            }
+        }
+        tap(MotionEvent.BUTTON_PRIMARY)
+        tap(0)
+        tap(0, MotionEvent.TOOL_TYPE_STYLUS, tablet)
+        val (mouse, finger, pen) = Triple(MotionEvent.TOOL_TYPE_MOUSE, MotionEvent.TOOL_TYPE_FINGER, MotionEvent.TOOL_TYPE_STYLUS)
+        assertEquals(
+            listOf(0 to mouse, 1 to mouse, 0 to finger, 1 to finger, 0 to pen, 1 to pen),
+            thread.touchTools.map { (action, tool) -> action to (tool and 0xff) },
+        )
+        assertEquals("exact2 is told what touched at each down", listOf(mouse, finger, pen), thread.touchingTools)
+    }
+
+    /** A mouse clicks and moves on before exact2 answers the click's down: its release, which [Contacts] holds for that
+     * answer, is heard before the hover that came after it, so the mouse hovers where it went. */
+    @Test fun aHoverAfterAReleaseHeldForTheDownsAnswerIsHeardAfterIt() {
+        fun mouse(action: Int, x: Float, buttons: Int = 0) {
+            val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
+            val coords = arrayOf(MotionEvent.PointerCoords().apply { this.x = x; y = 400f })
+            val e = MotionEvent.obtain(0, time, action, 1, props, coords, 0, buttons, 1f, 1f, 0, 0,
+                android.view.InputDevice.SOURCE_MOUSE, 0)
+            time += 10
+            if (e.isHover) view.dispatchGenericMotionEvent(e) else view.dispatchTouchEvent(e)
+            e.recycle()
+        }
+        mouse(MotionEvent.ACTION_DOWN, 100f, MotionEvent.BUTTON_PRIMARY)
+        mouse(MotionEvent.ACTION_UP, 100f)
+        mouse(MotionEvent.ACTION_HOVER_ENTER, 200f)
+        mouse(MotionEvent.ACTION_HOVER_MOVE, 250f)
+        assertEquals("the release and the hover wait for the answer", listOf("touch 0"), thread.heard)
+        answer(reply())
+        assertEquals(listOf("touch 0", "touch 1", "hover 200", "hover 250"), thread.heard)
+        // Answered, a hover is heard at once.
+        mouse(MotionEvent.ACTION_HOVER_EXIT, 250f)
+        assertEquals("hover left", thread.heard.last())
     }
 }

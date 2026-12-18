@@ -334,5 +334,5 @@ export async function servedFile(dist, pathname, accept = '', { base = buildBase
   // (under the mount, or the generation, the request names)
   if (found.status === 301) return { status: 301, location: pathname.slice(0, pathname.length - location.length) + found.location };
   const body = found.route.endsWith('.html') && found.id ? withGenerationBase(found.body, found.id, base) : found.body;
-  return { status: found.status ?? 200, route: found.route, body, id: found.id, render: found.render, location, immutable: found.immutable };
+  return { status: found.status ?? 200, route: found.route, body, id: found.id, render: found.render, location, immutable: found.immutable, callback: found.callback };
 }

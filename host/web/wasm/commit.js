@@ -1,12 +1,10 @@
 import { AGENT_ADMITTED, views, retiredViews, presence, host, followedScrolls, motion, loadAfterPaint, root, agentMode, log, t0, readOut, writeIn, loadLiveTime, lists, arrange, pieces, loadGpuIfNeeded, afterNativePaint, deferFulfill, holds, agentKeepsStore, pendingStore, moduleReady, safelyFulfill, encoder, track, byTicket, forgettable, surfaceGranted, HOST_WORK_BASE64, loadPageNative, localAssetURL, controllers, pageFile, heldAsks, httpHelpers, now, postSurface, ask, picker, inflight, documentsGlue, frameNav, followScroll, messageFrames, messageViews, dropSurface, register, seek, settleFollow, pendingScrolls, rememberScroll, ownFollowed, releaseFollowed, collections, focusAutofocus, markScrollDocument, letGo, holdWake, holdOrientation, clocks } from "../glue.js";
 import { prepareContexts, positionContexts } from "./context.js";
-import { carry, pageTitle, pageSaid, navigation, noteFit, syncListItemRoles, listItem, settleValue, afterPaint, createGrantSet, rawGrantText, grantError, grantWords, scopedGrantSet, refusal, appRootFontSize, liveById, navigableURL, sheetLeaves, modalCommand, popoverCommand, runFocusCommands, inertAncestor, refitTexts, noteSymbolEffect, playSymbolEffects } from "../navigation.js";
-import { applyProps, nativeCreate, listView, appSource, syncMedia, forgetList, syncViewportFit, refreshSymbols, syncLists } from "./views.js";
-import { attach, rootStop } from "./input.js";
+import { carry, pageTitle, pageSaid, navigation, noteFit, syncListItemRoles, listItem, settleValue, afterPaint, createGrantSet, rawGrantText, grantError, grantWords, scopedGrantSet, refusal, appRootFontSize, liveById, navigableURL, openBlank, sheetLeaves, dismissalLeaves, modalCommand, popoverCommand, runFocusCommands, inertAncestor, refitTexts, noteSymbolEffect, playSymbolEffects, pageScroller, adoptVirtualRowPosition, syncVirtualRow, virtualRowFor, virtualRowRoleAttr, openPopover, withOpenPopovers } from "../navigation.js";
+import { adoptedStyleMatches, applyProps, nativeCreate, listView, appSource, syncMedia, forgetList, syncViewportFit, refreshSymbols, syncLists, blurDisabledFocus } from "./views.js";
+import { attach, declare, rootStop } from "./input.js";
 import { flowBatch } from "./flow.js";
 import { loadOnce } from '../load-once.js';
-import { adoptVirtualRowPosition, syncVirtualRow, virtualRowFor, virtualRowRoleAttr } from "../navigation.js";
-import { openPopover, withOpenPopovers } from "../navigation.js";
 
 // The page's storage service for a Rust source's requests, made at the first one, for this incarnation's requests.
 async function storageService(requestIncarnation) {
@@ -99,14 +97,13 @@ function apply(batch) {
   if (batch.hatchWords) host.hatchWords = batch.hatchWords;
   // Hidden movers this batch makes: to the holder once it has made them.
   const hiddenLater = [];
-  let declarations;
-  let virtualRows;
+  let declarations, virtualRows, recover;
   const rowChanged = (el) => {
     if (!el || (!lists.size && !el.$listPosition)) return;
     const wrapper = virtualRowFor(el);
     if (wrapper) (virtualRows ??= new Set()).add(wrapper);
   };
-  // Retire before teardown blur. Keep removed descendants attached to their removed parent for the outgoing focusout; presence reads leaving boxes before any op (LLP 1063).
+  // Retire before teardown blur; keep removed descendants attached for outgoing focusout. Presence reads leaving boxes before any op (LLP 1063), and `dismissalLeaves` marks a leaving popover early so parent `children` skips it.
   for (const op of batch.ops ?? []) {
     if (op.op === "hold") {
       declarations ??= new Map();
@@ -114,9 +111,11 @@ function apply(batch) {
       holdMovers(op, hiddenLater, rowChanged);
     }
     if (op.op === "destroy") {
+      if (recover === undefined) recover = host.inputHandlers?.watchRemoval?.() ?? null;
       const el = views.get(op.id);
       if (el) {
         retiredViews.add(el);
+        dismissalLeaves(el);
         if (el.exactDrags || el.exactEarlyDrags || el.exactDrop) {
           el.exactRetired = true;
           if (globalThis.exact.documents?.retireDrags) globalThis.exact.documents.retireDrags(el);
@@ -129,6 +128,7 @@ function apply(batch) {
         el.exactIntersect?.();
         el.exactResize?.();
         el.exactPanRetire?.();
+        el.exactComposeClear?.();
       }
     }
   }
@@ -191,14 +191,14 @@ function apply(batch) {
           headOp = op;
           break;
         // the title at once: the head's, else the route's (LLP 1115.000 D4.1)
-        case "router":
+        case "router": {
           host.fragmentTurn++;
           if (!op.mirrored) navigation.apply(op);
-          if (op.scroll) {
-            op.since = navigation.personScrolls;
-            (loadOnce(host, "fragmentGlue", () => loadAfterPaint("./fragment.js", "fragment"))).then((f) => f.arm(root, op, navigation));
-          } else host.fragmentGlue?.then((f) => f.cancel());
+          const loadFrag = () => loadOnce(host, "fragmentGlue", () => loadAfterPaint("./fragment.js", "fragment"));
+          if (op.scroll) { op.since = navigation.personScrolls; loadFrag().then((f) => f.arm(root, op, navigation)); }
+          else { host.fragmentGlue?.then((f) => f.cancel()); if (op.launched?.some((e) => e?.url.includes("#"))) loadFrag().then((f) => f.bind?.(navigation)); }
           break;
+        }
         // a scroll to the visit's fragment, made at the runner's `scrollToFragment` once its content has arrived, which a scroll by the person since cancels (LLP 1153 D5)
         case "create": {
           // Canvas overlays use a div; data-surface is the host-owned drawing leaf.
@@ -212,10 +212,11 @@ function apply(batch) {
             surface.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:block;z-index:-1";
             el.append(surface);
           }
-          applyProps(el, op.props, [], !!adopted);
+          const clear = adopted && op.tag === "a" ? ["target", "rel"].filter((k) => !(k in op.props) && el.hasAttribute(k)) : [];
+          applyProps(el, op.props, clear, !!adopted);
           const css = op.css + (el.hasAttribute("data-action") ? ";touch-action:none" : "");
           // An adopted element may hold the glue's owned declarations already, which the write carries (inputs.js)
-          if ((el.getAttribute("style") ?? "") !== css) {
+          if (!(adopted ? adoptedStyleMatches(el, op.css, css) : (el.getAttribute("style") ?? "") === css)) {
             el.style.cssText = adopted ? carry(el, css) : css;
           }
           noteFit(css);
@@ -431,7 +432,7 @@ function apply(batch) {
           // starts from nothing; a named `--storage` keeps this origin's keys.
           if (agentKeepsStore) {
             if (op.durable) {
-              pendingStore.discard(op.name);
+              pendingStore.discard(op.name, op.value);
             } else {
               pendingStore.set(op.name, op.value);
             }
@@ -505,7 +506,7 @@ function apply(batch) {
             if (!exact.gpu) {
               throw Object.assign(new Error(`surface ${op.name}: expected one live surface, found 0`), { kind: 2 });
             }
-            if (requestIncarnation !== host.incarnation || host.wasm.exact_request_active(op.ticket) !== 1) {
+            if (!holds(op.ticket, requestIncarnation)) {
               throw Object.assign(new Error("surface request retired"), { kind: 4 });
             }
             let bytes;
@@ -515,7 +516,7 @@ function apply(batch) {
               }
               bytes = Uint8Array.from(atob(op.body ?? ""), (c) => c.charCodeAt(0));
             }
-            return exact.gpu.surfaceWork(op.name, op.mode, bytes, () => requestIncarnation === host.incarnation && host.wasm.exact_request_active(op.ticket) === 1);
+            return exact.gpu.surfaceWork(op.name, op.mode, bytes, () => holds(op.ticket, requestIncarnation));
           }).then((bytes) => safelyFulfill(requestIncarnation, op.ticket, op.mode === "capture" ? 6 : 7, 0, "", bytes ?? new Uint8Array())).catch((error) => safelyFulfill(requestIncarnation, op.ticket, error.kind ?? 3, 0, "", encoder.encode(String(error.message ?? error))));
           track(p, op.ticket);
           break;
@@ -646,6 +647,7 @@ function apply(batch) {
             el.exactIntersect?.();
             el.exactResize?.();
             el.exactPanRetire?.();
+            el.exactComposeClear?.();
             el.exactMarkup?.destroy();
             el.exactDecorations?.destroy();
             el.exactLiveTime?.destroy();
@@ -659,7 +661,7 @@ function apply(batch) {
             forgetList(el);
             followScroll(el, false);
             messageFrames.delete(el);
-            if (!presence.live?.keeps(el) && !retiredViews.has(el.parentElement) && !sheetLeaves(el)) {
+            if (!dismissalLeaves(el) && !presence.live?.keeps(el) && !retiredViews.has(el.parentElement) && !sheetLeaves(el)) {
               el.remove();
             }
           }
@@ -715,7 +717,7 @@ function apply(batch) {
     // A new mover and its declaration can both be created in this batch; skip movers destroyed in the same batch.
     for (const [id, declared] of declarations) {
       const el = views.get(id);
-      if (el) el.exactPortalParent = declared == null ? null : (views.get(declared) ?? null);
+      if (el) declare(el, declared == null ? null : (views.get(declared) ?? null));
     }
   }
   navigation.project(root, log);
@@ -733,13 +735,19 @@ function apply(batch) {
   for (const snapshot of collectionOp?.items ?? []) {
     followScroll(views.get(snapshot.view), false);
   }
+  // Mark document scrollers before follower ownership/settlement or scrollBy commands read pageScroller().
+  if (followedScrolls.size || firstRelativeScroll !== Infinity) markScrollDocument();
   // A scroll the batch asks for wins over the end-follow, and owns the
   // followed scrollers it moves until it settles (LLP 1070.000 §15).
   const reveals = [];
   for (const command of domCommands) {
-    const el = command.name === "scrollIntoView" ? liveById(command.args?.[0], root) : null;
-    if (el) {
-      reveals.push([ownFollowed(el), command.args?.[3] ?? "auto"]);
+    if (command.name === "scrollIntoView") {
+      const el = liveById(command.args?.[0], root);
+      if (el) reveals.push([ownFollowed(el), command.args?.[3] ?? "auto"]);
+    } else if (command.name === "scrollBy") {
+      const docScroll = command.args.length === 2, [x, y] = docScroll ? command.args : command.args.slice(1);
+      const el = docScroll ? (document.scrollingElement ?? document.documentElement) : liveById(command.args[0], root);
+      if (el) reveals.push([ownFollowed(el, true), x || y ? "auto" : "instant"]);
     }
   }
   for (const [el, offsets] of pendingScrolls) {
@@ -795,11 +803,8 @@ function apply(batch) {
     }
   }
   pendingScrolls.clear();
-  if (collectionOp) {
-    collections.commit(collectionOp.items);
-  } else {
-    collections.restyled();
-  }
+  if (collectionOp) collections.commit(collectionOp.items);
+  else collections.restyled();
   function applyJumps() {
     for (const [view, offset, name] of jumps) collections.jump(view, offset, name);
     jumps.length = 0;
@@ -807,10 +812,7 @@ function apply(batch) {
   applyJumps();
   host.listSelection?.after();
   syncLists();
-  // A command can scroll a page scroller mounted in this batch.
-  if (firstRelativeScroll !== Infinity) {
-    markScrollDocument();
-  }
+  if (host.disabledFocus?.size) blurDisabledFocus();
   if (domCommands.length) {
     runQueuedCommands(domCommands, firstRelativeScroll, modal => {
       const pending = modalOffsets?.get(modal);
@@ -827,9 +829,8 @@ function apply(batch) {
   // An instant reveal has landed; a smooth one settles at its `scrollend`.
   for (const [owned, behavior] of reveals) {
     for (const s of owned) {
-      if (behavior === "instant" || behavior === "auto" && getComputedStyle(s.el).scrollBehavior !== "smooth") {
-        releaseFollowed(s);
-      }
+      const styleEl = pageScroller(s.el) ? document.documentElement : s.el;
+      if (behavior === "instant" || behavior === "auto" && getComputedStyle(styleEl).scrollBehavior !== "smooth") releaseFollowed(s);
     }
   }
   if (declarations) {
@@ -839,11 +840,13 @@ function apply(batch) {
   if (!host.drainingCommands) {
     focusAutofocus();
     host.inputHandlers?.arrive();
+    recover?.();
   }
   // then the focus follows the route, unless either set it (input-glue.js; LLP 1115.000 D4.2)
   positionContexts();
   presence.live?.after(batch, views);
   markScrollDocument();
+  for (const s of followedScrolls.values()) if (s.page !== pageScroller(s.el)) settleFollow(s);
   return batch.timers;
 }
 const focusCommands = new Set([
@@ -942,14 +945,15 @@ function runCommand(op, openingOffsets) {
   } else if (["showPopover", "hidePopover", "togglePopover"].includes(op.name)) {
     popoverCommand(op.name, op.args?.[0], op.args?.[1], log);
   } else if (focusCommands.has(op.name)) {
-    runFocusCommands([op], { root, ready: host.inputReady, inertAncestor, log });
+    host.inputHandlers?.focusIntent?.(op.name, op.args);
+    runFocusCommands([op], { root, ready: host.inputReady, inertAncestor, log, aim: host.page?.aim });
   } else if (op.name === "preventDefault") {
-    host.keyEvent?.preventDefault();
+    host.keyEvent?.preventDefault?.();
     if (host.keyEvent?.type === "beforeunload") {
       host.keyEvent.returnValue = "";
     }
-    if (!host.keyEvent && host.sending === host.pointerDepth && host.pointerEvent?.type === "pointerdown") {
-      host.pointerEvent.preventDefault();
+    if (!host.keyEvent && host.sending === host.pointerDepth && (host.pointerEvent?.type === "pointerdown" || host.pointerEvent?.type === "pointerup")) {
+      host.pointerEvent.preventDefault?.();
     }
   } else if (op.name === "stopPropagation") {
     const e = host.keyEvent ?? (host.sending === host.pointerDepth ? host.pointerEvent : null);
@@ -970,7 +974,9 @@ function runCommand(op, openingOffsets) {
       });
     }
   } else if (op.name === "requestFullscreen" && !op.args?.length) {
-    log("requestFullscreen refused: not built on this host yet");
+    const root = globalThis.document?.documentElement;
+    if (!root?.requestFullscreen) log("requestFullscreen refused: fullscreen API is unavailable");
+    else if (document.fullscreenElement !== root) try { root.requestFullscreen()?.catch?.((e) => log(`requestFullscreen refused: ${e?.name ?? e}`)); } catch (e) { log(`requestFullscreen refused: ${e?.name ?? e}`); }
   } else if (op.name === "requestFullscreen") {
     const el = [...views.values()].find((el) => el.id === op.args?.[0] && el.exactMedia);
     if (!el) {
@@ -1066,8 +1072,7 @@ function runCommand(op, openingOffsets) {
         if (!target) {
           throw Error("unsupported external URL scheme");
         }
-        window.open(target, "_blank", "noopener,noreferrer");
-        opened = true;
+        opened = openBlank(target, typeof answer === "string", log);
       } catch (error) {
         console.error("exact: openURL refused", String(error));
       }
@@ -1386,7 +1391,7 @@ export function applyBatch(batch) {
     clocks.before?.();
     const timers = link ? navigation.withLink(link, () => apply(batch)) : apply(batch);
     letGo();
-    refitTexts();
+    refitTexts(true);
     playSymbolEffects();
     if (host.wakeLock) {
       holdWake();
@@ -1487,7 +1492,7 @@ export function settleGeometry(mode = 0) {
   } finally { settling = false; }
 }
 export const send = (len) => sendBatch(len).timers;
-export function sendBatch(len) {
+export function sendBatch(len, before) {
   host.sending++;
-  try { return applyBatch(JSON.parse(readOut(len))); } finally { host.sending--; }
+  try { const b = JSON.parse(readOut(len)); before?.(b); return applyBatch(b); } finally { host.sending--; }
 }

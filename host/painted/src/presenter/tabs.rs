@@ -18,6 +18,7 @@ pub(crate) struct FocusState {
     pub(super) recovery_depth: u8,
     pub(super) defer_recovery: u8,
     pub(super) draining_commands: u8,
+    pub(super) drain_budget: Option<usize>,
     pub(super) servicing: u8,
 }
 
@@ -43,10 +44,7 @@ impl<D: DataSource> Presenter<D> {
     fn role_focusable(&self, id: ViewId, boxed: &BTreeSet<ViewId>) -> bool {
         self.focus_refusal(id).is_none()
             && self.focusable(id)
-            && (boxed.contains(&id)
-                || self
-                    .inline_box(id)
-                    .is_some_and(|b| b.rect.2 > 0.0 && b.rect.3 > 0.0))
+            && (boxed.contains(&id) || self.inline_shown(id))
     }
 
     pub(super) fn tab_key(&mut self, id: ViewId, name: &str, now_ms: f64) -> bool {
@@ -207,7 +205,8 @@ impl<D: DataSource> Presenter<D> {
         } else {
             events::FocusService::After
         };
-        let (_, error) = self.move_focus_serviced(Some(next), self.host.now(), service, None, true);
+        let (_, error) =
+            self.move_focus_serviced(Some(next), self.host.now(), service, None, true, false);
         self.host.acts.sync_dispatch -= 1;
         self.focus_state.recovery_depth -= 1;
         error

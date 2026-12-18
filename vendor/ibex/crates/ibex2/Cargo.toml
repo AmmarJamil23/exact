@@ -32,7 +32,7 @@ socket2 = "0.6"
 libc = "0.2"
 ureq = { package = "exact-ureq", path = "../../../ureq", default-features = false, features = ["rustls", "gzip", "brotli"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "0.7"
+rustls-native-certs = "0.8.4"
 webpki-roots = "1"
 sha2 = "0.10"
 
@@ -49,7 +49,7 @@ socket2 = "0.6"
 libc = "0.2"
 ureq = { package = "exact-ureq", path = "../../../ureq", default-features = false, features = ["rustls", "gzip", "brotli"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "0.7"
+rustls-native-certs = "0.8.4"
 # The compiled-in roots for a socket's own TLS where the machine has none
 # (the copy ureq already links).
 webpki-roots = "1"
@@ -68,7 +68,7 @@ mio = { version = "1", features = ["os-poll", "net"], optional = true }
 socket2 = { version = "0.6", optional = true }
 ureq = { package = "exact-ureq", path = "../../../ureq", default-features = false, features = ["rustls", "gzip", "brotli"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
-rustls-native-certs = { version = "0.7", optional = true }
+rustls-native-certs = { version = "0.8.4", optional = true }
 webpki-roots = { version = "1", optional = true }
 
 [features]

@@ -2,6 +2,7 @@
 //! a full-screen route with no background hides the list's route, whose layout then has no travel, and the clamp put
 //! the list at 0, so the list showed its first rows when the route came back. On Linux and Android alike.
 use super::*;
+use crate::presenter::fixtures::Rows;
 
 /// A list of 100 rows of 20 px under a full-screen picture route; rows can arrive below or above while it shows.
 const APP: &str = r#"routes nav
@@ -304,26 +305,6 @@ fn a_hidden_id_reused_by_another_node_keeps_no_stale_offset() {
     );
 }
 
-/// `rows(first, count)`: `count` consecutive numbers from `first`.
-struct Rows;
-impl DataSource for Rows {
-    fn query(
-        &mut self,
-        _: &str,
-        args: &[exact_runner::Value],
-    ) -> Result<exact_runner::Value, exact_runner::DataError> {
-        use exact_runner::Value;
-        let [Value::Number(first), Value::Number(count)] = args else {
-            return Ok(Value::list(Vec::new()));
-        };
-        Ok(Value::list(
-            (0..*count as u32)
-                .map(|n| Value::Number(first + f64::from(n)))
-                .collect(),
-        ))
-    }
-}
-
 #[test]
 fn a_virtualized_list_keeps_its_row_when_rows_arrive_while_hidden() {
     // Excord's transcript: a virtualized list (collection feedback and corrections) under the picture, rows
@@ -362,7 +343,7 @@ component App
     for change in ["arrive", "page"] {
         let (mut p, error) = Presenter::boot_with(
             &crate::test_plan(source),
-            Rows,
+            Rows::Paged(0),
             (400., 600.),
             1.,
             PathBuf::new(),

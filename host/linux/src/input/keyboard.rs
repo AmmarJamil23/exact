@@ -1,4 +1,4 @@
-use super::InputEvent;
+use super::{function, InputEvent};
 use std::collections::HashSet;
 
 // Shift comes first so the two sides can select the shifted layout together.
@@ -156,19 +156,6 @@ pub(crate) fn key(code: u16, shift: bool) -> Option<(&'static str, &'static str)
         109 => ("PageDown", "PageDown", "PageDown"),
         110 => ("Insert", "Insert", "Insert"),
         111 => ("Delete", "Delete", "Delete"),
-        // KEY_F1 is 59; F11 and F12 are 87 and 88, not contiguous with F10.
-        59 => ("F1", "F1", "F1"),
-        60 => ("F2", "F2", "F2"),
-        61 => ("F3", "F3", "F3"),
-        62 => ("F4", "F4", "F4"),
-        63 => ("F5", "F5", "F5"),
-        64 => ("F6", "F6", "F6"),
-        65 => ("F7", "F7", "F7"),
-        66 => ("F8", "F8", "F8"),
-        67 => ("F9", "F9", "F9"),
-        68 => ("F10", "F10", "F10"),
-        87 => ("F11", "F11", "F11"),
-        88 => ("F12", "F12", "F12"),
         125 => ("MetaLeft", "Meta", "Meta"),
         126 => ("MetaRight", "Meta", "Meta"),
         // KEY_COMPOSE (127) and KEY_MENU (139): the context-menu key.
@@ -176,7 +163,11 @@ pub(crate) fn key(code: u16, shift: bool) -> Option<(&'static str, &'static str)
         // KEY_BACK, a keyboard's own Back key, by the web's name for it.
         158 => ("BrowserBack", "BrowserBack", "BrowserBack"),
         159 => ("BrowserForward", "BrowserForward", "BrowserForward"),
-        _ => return None,
+        _ => {
+            let i = function::EVDEV.iter().position(|&evdev| evdev == code)?;
+            let name = function::NAMES[i];
+            return Some((name, name));
+        }
     };
     Some((code, if shift { shifted } else { plain }))
 }

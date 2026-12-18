@@ -20,6 +20,8 @@ enum DragItems {
         /// For an item added to a drag in flight (`itemsForAddingTo`): the `DragSources` that added it, and the touch's point line
         weak var addedBy: DragSources?
         var addedLine: String?
+        /// Its `painted` lift's hold on the node's fill (`LiftTarget.lendFill(forLifting:)`), which goes with the item
+        var fillLoan: FillLoan?
         init(_ view: NodeView, snapshot: OwnDrag.LiftedItem?) {
             id = view.id
             incarnation = view.incarnation
@@ -65,13 +67,15 @@ enum DragItems {
     /// `NodeItem.type`'s data names the file's type, so an Exact drop reads
     /// the file among them.
     static func items(of node: NodeView, in session: ExactSession?, open: @escaping DragFiles.Opener = DragFiles.open) -> [UIDragItem] {
-        let files = DragFiles.files(of: node)
-        let url = url(of: node)
+        // A guest app's drag carries its text and links, never the app's files (LLP 1217 D3)
+        let guest = session?.isGuest == true
+        let files = guest ? [] : DragFiles.files(of: node)
+        let url = url(of: node).flatMap { !guest || $0.scheme == "http" || $0.scheme == "https" ? $0 : nil }
         let text = node.props["dataTransferText"].flatMap { $0.isEmpty ? nil : $0 }
         let custom = custom(of: node)
         let journal = DragFiles.Journal(session: session)
         let scratch = Scratch()
-        let html = node.props["dataTransferHtml"].flatMap { $0.isEmpty ? nil : $0 }
+        let html = guest ? nil : node.props["dataTransferHtml"].flatMap { $0.isEmpty ? nil : $0 }
         let parts = html.map { DragHtml.parts($0, files: files.map(\.entry)) }
         // The roles the text names, as the app shows them now, in the node's appearance
         let look = html.map { DragHtml.Look.of($0, dark: node.traitCollection.userInterfaceStyle == .dark, role: SystemColor.role) } ?? DragHtml.Look()

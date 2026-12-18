@@ -18,22 +18,41 @@ import UIKit
 import ExactCore
 import ExactKit
 
-/// A leaver held for a route change (`BuiltInFlights.holds`), with its destination's id then: the list pool can rebind
-/// that view to another row before the transition starts.
-struct Hold { let view: NodeView, to: NodeView, toID: UInt32, source: FlightSource, lines: CGRect, picture: UIView? }
+/// A leaver held for a route change (`BuiltInFlights.holds`), scoped to its leaving route and keeping its
+/// destination's id then: the list pool can rebind that view to another row before the transition starts.
+struct Hold {
+    let view: NodeView, to: NodeView, toID: UInt32
+    let leavingID: ObjectIdentifier
+    weak var leaving: UIView?
+    let source: FlightSource, lines: CGRect, picture: UIView?
+}
 
 /// Where a leaver was shown when its name moved on.
 struct FlightSource {
     var rect: CGRect // window coordinates
-    var radius: CGFloat
+    var boxRadii: FlightCornerRadii
+    var cornerShape: CornerShape? = nil
+    var radius: CGFloat { boxRadii.clipRadius }
     /// The picture and its content clip, as fractions of the leaver's box.
     var placement: FlightImagePlacement?
     var natural: CGSize?
     /// The leaver's decoded image (`FlightLook.stand`), held for the flight.
     package var raster: (any ImageLease)?
+    /// The leaver's photo-edge corners and inside-photo fill when flying on `imageLayer`.
+    var photoEdge: FlightPhotoEdge = .none
+    /// Whether the leaver was actively suppressing its box fill (carried across interrupted cover flights).
+    var wasHidingBoxFill: Bool = false
     /// The root of the presentation the leaver was in: a flight from an
     /// overlay over the routes into a route flies over that overlay.
     weak var root: UIView?
+
+    init(rect: CGRect, boxRadii: FlightCornerRadii = .zero) {
+        self.rect = rect; self.boxRadii = boxRadii
+    }
+
+    init(rect: CGRect, radius: CGFloat) {
+        self.rect = rect; self.boxRadii = FlightCornerRadii(repeating: radius)
+    }
 }
 
 final class Flight {
@@ -99,14 +118,28 @@ final class BuiltInFlights: FlightHosting {
     }
     func regridSlots() { presenter?.regridSlots() }
     func slot(of view: NodeView) -> UIView? { flights[view.id].flatMap { $0.view === view ? $0.slot : nil } }
+    func flyingChildren(in container: UIView) -> [NodeView] {
+        guard !flights.isEmpty else { return [] }
+        return flights.values.compactMap { $0.slot?.superview === container ? $0.view : nil }
+    }
     func owns(_ view: UIView) -> Bool { flights.values.contains { $0.container === view || $0.slot === view } }
     func frame(_ op: BatchOp) -> Bool { presenter?.flightFrame(op) ?? false }
+    func presentOpacity(_ view: NodeView) { presenter?.presentFlightOpacity(view) }
     #if os(iOS)
     func hold(leaving: UIView, arriving: UIView, zoom: String?) {
         presenter?.holdFlights(leaving: leaving, arriving: arriving, zoom: zoom)
     }
     func cross(_ coordinator: UIViewControllerTransitionCoordinator, leaving: UIView, arriving: UIView, zoom: String?, picture: UIView?) -> Bool {
         presenter?.crossFlights(coordinator, leaving: leaving, arriving: arriving, zoom: zoom, picture: picture) ?? false
+    }
+    func cross(in container: UIView, progress: @escaping () -> CGFloat, leaving: UIView, arriving: UIView, zoom: String?, picture: UIView?) -> RouteCrossing? {
+        presenter?.crossFlights(in: container, progress: progress, leaving: leaving, arriving: arriving, zoom: zoom, picture: picture)
+    }
+    func rehome(inside view: UIView, clearHolds: Bool) {
+        presenter?.rehomeFlights(inside: view, clearHolds: clearHolds)
+    }
+    func dropHolds(leaving: UIView?) {
+        presenter?.dropHeldFlights(leaving: leaving)
     }
     #endif
 }
@@ -156,24 +189,34 @@ extension Presenter {
 
     /// Where `leaver` shows now, as a flight starts from it.
     func flightSource(_ leaver: NodeView) -> FlightSource {
-        var source = FlightSource(rect: Self.shownRect(leaver), radius: leaver.cornerRadii(in: leaver.bounds).max() ?? 0)
+        var source = FlightSource(rect: Self.shownRect(leaver), boxRadii: leaver.flightCornerRadii(in: leaver.bounds))
+        source.cornerShape = leaver.flightCornerShape
         if let flying = flights.values.first(where: { $0.view === leaver }), let look = leaver.flightLook {
             // A flight interrupted: from where it is now.
-            source.placement = FlightImagePlacement(image: look.image, clip: look.contentClip ?? leaver.bounds)
+            let placement = FlightImagePlacement(image: look.image, clip: look.contentClip ?? leaver.bounds, coversBox: look.coversBox)
                 .fraction(in: leaver.bounds)
+            source.placement = placement
             source.natural = flying.source.natural ?? leaver.raster?.image.naturalSize
-            source.radius = leaver.layer.cornerRadius
+            source.boxRadii = look.boxRadii
+            source.cornerShape = look.cornerShape
+            source.wasHidingBoxFill = look.hideBoxFill
+            source.photoEdge = FlightPhotoEdge(
+                radii: look.imageEdge.radii,
+                fill: look.hideBoxFill ? look.imageEdge.fill : (placement.coversBox ? leaver.visibleBackgroundFill : nil)
+            )
             if let clip = flying.clip {
                 // Scaled in its clip: where and how round the clip is shown.
                 source.rect = clip.convert(clip.bounds, to: nil)
-                source.radius = clip.layer.cornerRadius
+                source.boxRadii = FlightCornerRadii(repeating: clip.layer.cornerRadius)
             }
             source.raster = leaver.raster ?? look.stand
             // The size of the image the stand draws, with it: after the
             // flying view's own raster landed, that is the replacement's.
             source.natural = source.raster?.image.naturalSize ?? source.natural
         } else if leaver.kind == "image", let natural = leaver.raster?.image.naturalSize {
-            source.placement = leaver.flightImagePlacement(natural: natural, in: leaver.bounds)
+            let placement = leaver.flightImagePlacement(natural: natural, in: leaver.bounds)
+            source.placement = placement
+            source.photoEdge = leaver.flightPhotoEdge(placement: placement, in: leaver.bounds)
             source.natural = natural
             source.raster = leaver.raster
         }
@@ -186,13 +229,29 @@ extension Presenter {
         flights[id]?.progress = progress
     }
 
+    /// A `present` op updated `view`'s opacity while it flies: carry that target alpha through
+    /// dissolve frames and landing so `showFlight` and `restore` do not clobber it.
+    func presentFlightOpacity(_ view: NodeView) {
+        guard let f = flights[view.id], f.view === view, f.saved != nil else { return }
+        let alpha = view.alpha
+        f.saved?.alpha = alpha
+        if f.fade != nil {
+            let t = min(max((f.progress - 0.2) / 0.4, 0), 1)
+            view.alpha = min(1, 2 * t) * alpha
+        }
+    }
+
     /// A flying view's frame op waits in its slot until it lands.
     func flightFrame(_ op: BatchOp) -> Bool {
         guard op.op == .frame, let f = flights[op.id], f.view != nil else { return false }
         f.geometry = op
-        // Layout's new size for what is placed in it while it flies (`layoutBounds`).
-        f.view?.grid?.layout = CGRect(x: op.x, y: op.y, width: op.w, height: op.h)
-        if let slot = f.slot { slot.frame = PixelGrid.place(CGRect(x: op.x, y: op.y, width: op.w, height: op.h), in: gridOrigin(above: slot), scale: gridScale).drawn }
+        let rect = CGRect(x: op.x, y: op.y, width: op.w, height: op.h)
+        // Layout's new size for what is placed in it while it flies (`layoutBounds`), also when the node
+        // was lifted while its modal route was still pending its first block (`grid == nil`).
+        let origin = gridOrigin(above: f.slot ?? f.view!)
+        let place = PixelGrid.place(rect, in: origin, scale: gridScale(under: origin))
+        f.view?.grid = place
+        if let slot = f.slot { slot.frame = place.drawn }
         return true
     }
 
@@ -274,7 +333,7 @@ extension Presenter {
             // touches (LLP 1156.008.001 A2).
             view.transform = .identity
             view.removeFromSuperview()
-            if views[f.id] === view, let parent = f.parent, parent.window != nil {
+            if views[f.id] === view || isLeavingMember(view), let parent = f.parent, parent.window != nil {
                 parent.addSubview(view)
                 home = parent
             }
@@ -282,12 +341,17 @@ extension Presenter {
         slot.removeFromSuperview()
         f.clip?.removeFromSuperview()
         if home != nil {
-            applyGeometry(f.geometry ?? {
-                var op = BatchOp(op: .frame, nodeID: f.id)
-                let r = view.grid?.layout ?? slot.frame // layout's, not the drawn one the slot took
-                op.x = r.minX; op.y = r.minY; op.w = r.width; op.h = r.height
-                return op
-            }())
+            let r = f.geometry.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? view.grid?.layout ?? slot.frame
+            if views[f.id] === view {
+                applyGeometry(f.geometry ?? {
+                    var op = BatchOp(op: .frame, nodeID: f.id)
+                    op.x = r.minX; op.y = r.minY; op.w = r.width; op.h = r.height
+                    return op
+                }())
+            } else {
+                // An exiting view has already left `views`: frame the ghost itself (as `FlightsMac` does).
+                applyFrame(view, r)
+            }
         }
         // At its landed size: a radius CSS reduces to fit is the size's.
         restore(view, f)
@@ -297,7 +361,8 @@ extension Presenter {
     }
 
     private func restore(_ view: NodeView, _ f: Flight) {
-        if let s = f.saved {
+        // An exit started after lift made the view an inert, accessibility-hidden ghost and owns its alpha.
+        if let s = f.saved, !isLeavingMember(view) {
             view.isUserInteractionEnabled = s.interaction
             view.accessibilityElementsHidden = s.hidden
             view.alpha = s.alpha
@@ -311,7 +376,7 @@ extension Presenter {
         // not the view. A gradient sublayer copies the layer's radius when
         // the view displays, so it displays again.
         view.layer.masksToBounds = view.clipsItself
-        view.applyBoxLayer()
+        view.restoreFlightBox()
         view.setNeedsDisplay()
     }
 
@@ -377,17 +442,7 @@ extension Presenter {
         // as UIKit's and Signal's zooms keep the image above their backdrops.
         // A flight inside one modal still stays inside it.
         let root = container ?? f.source.root.flatMap { outer in own !== outer && own.isDescendant(of: outer) ? outer : nil } ?? own
-        let layer = root.subviews.last as? FlightLayer ?? {
-            let l = FlightLayer(frame: root.bounds)
-            l.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            root.addSubview(l)
-            // Above every ranked sibling, as a transition snapshot is: a
-            // route's document plane sits at rank ½ (LLP 1083.000 D4), and a
-            // flight layer left at depth 0 drew under it, so a flight landing
-            // in a route was never seen.
-            l.setPaintForeground()
-            return l
-        }()
+        let layer = flightLayer(in: root)
         f.saved = (view.isUserInteractionEnabled, view.storedAccessibilityElementsHidden, view.alpha)
         f.view = view
         f.parent = parent
@@ -400,8 +455,12 @@ extension Presenter {
         if view.kind == "image" {
             layer.addSubview(view)
             view.layer.masksToBounds = true
-            view.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner, .layerMinXMaxYCorner]
-            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: size))
+            view.layer.maskedCorners = NodeView.allFlightCorners
+            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: size),
+                                         boxRadii: f.source.boxRadii,
+                                         cornerShape: f.source.cornerShape,
+                                         imageEdge: f.source.photoEdge,
+                                         coversBox: f.source.placement?.coversBox ?? true)
         } else {
             // Its own look, at its own size, scaled in a clip (D4.4).
             let clip = FlightClip(frame: f.source.rect.isNull ? .zero : layer.convert(f.source.rect, from: nil))
@@ -445,13 +504,13 @@ extension Presenter {
     }
 
     func showFlight(_ f: Flight) {
-        guard let view = f.view, let slot = f.slot, let layer = f.container else { return }
+        guard let view = f.view, let look = view.flightLook, let slot = f.slot, let layer = f.container else { return }
         let p = f.progress
         let from = layer.convert(f.source.rect, from: nil)
         var to = restingRect(of: slot, in: layer)
         // A route change's lands where its route is drawn now, which UIKit is still sliding, so it reaches its
         // place with the page and never shows past the page's edge.
-        if f.crossing, let s = slot.layer.presentation(), let l = layer.layer.presentation() { to = s.convert(s.bounds, to: l) }
+        if f.crossing, let s = slot.layer.presentation(), !s.bounds.isEmpty, let l = layer.layer.presentation() { to = s.convert(s.bounds, to: l) }
         func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
         let shown = CGRect(x: mix(from.minX, to.minX), y: mix(from.minY, to.minY),
                            width: max(0, mix(from.width, to.width)), height: max(0, mix(from.height, to.height)))
@@ -464,14 +523,15 @@ extension Presenter {
             let s = FlightScale.of(shown: shown.size, layout: layout) ?? 1
             let ratio = to.width / max(layout.width, 1)
             clip.frame = shown
-            clip.layer.cornerRadius = mix(f.source.radius, (view.cornerRadii(in: CGRect(origin: .zero, size: layout)).max() ?? 0) * ratio)
+            clip.layer.cornerRadius = max(0, mix(f.source.radius, (view.cornerRadii(in: CGRect(origin: .zero, size: layout)).max() ?? 0) * ratio))
             view.bounds = CGRect(origin: .zero, size: layout)
             // The flying view takes its scale as its look, which `applyTransform` makes its whole transform.
             func place(_ v: UIView, scale: CGFloat, at origin: CGPoint) {
                 let a = v.layer.anchorPoint
                 v.layer.position = CGPoint(x: origin.x + a.x * v.bounds.width * scale, y: origin.y + a.y * v.bounds.height * scale)
                 guard v === view else { v.transform = CGAffineTransform(scaleX: scale, y: scale); return }
-                view.flightLook = FlightLook(image: CGRect(origin: .zero, size: layout), scale: scale)
+                look.image = CGRect(origin: .zero, size: layout)
+                look.scale = scale
                 view.applyTransform()
             }
             guard let fade = f.fade else {
@@ -505,18 +565,13 @@ extension Presenter {
         }
         view.transform = .identity
         view.frame = shown
-        view.layer.cornerRadius = mix(f.source.radius, view.cornerRadii(in: CGRect(origin: .zero, size: to.size)).max() ?? 0)
-        if view.kind == "image" {
-            let natural = view.raster?.image.naturalSize ?? f.source.raster?.image.naturalSize ?? f.source.natural ?? .zero
-            let end = view.flightImagePlacement(natural: natural, in: slot.bounds)
-            let start = f.source.placement ?? end
-            view.flightLook = FlightLook(image: Self.flightImage(from: from.size, fit: start.image, to: to.size, fit: end.image, progress: p),
-                                         contentClip: Self.flightImage(from: from.size, fit: start.clip, to: to.size, fit: end.clip, progress: p),
-                                         stand: view.raster == nil ? f.source.raster : nil)
-            view.applyImageLayer()
-        } else {
-            view.flightLook = FlightLook(image: CGRect(origin: .zero, size: shown.size))
-        }
+        // Every non-image flight has a clip and returned above.
+        view.presentFlightImage(look, start: f.source.placement,
+                                natural: view.raster?.image.naturalSize ?? f.source.raster?.image.naturalSize ?? f.source.natural ?? .zero,
+                                stand: view.raster == nil ? f.source.raster : nil,
+                                fromSize: from.size, toSize: to.size, shownSize: shown.size, slotBounds: slot.bounds,
+                                fromBoxRadii: f.source.boxRadii, fromCornerShape: f.source.cornerShape,
+                                fromEdge: f.source.photoEdge, fromHidingBoxFill: f.source.wasHidingBoxFill, progress: p)
         CATransaction.commit()
     }
 
@@ -556,16 +611,39 @@ extension Presenter {
         if layer.subviews.isEmpty { layer.removeFromSuperview() }
     }
 
-    /// Where a flying image is drawn in its shown box, at `progress`: the
-    /// image moves in points from where A drew it (`fit` of A's box) to where
-    /// B draws it (`fit` of B's), as UIKit's zoom moves it, so its offset in
-    /// the box and its size are each a mix of the two ends' own. A mix of the
-    /// two fractions times the mixed box is not linear: a cover thumbnail
-    /// opening into a contain photo grew 25% taller than either end.
-    static func flightImage(from: CGSize, fit start: CGRect, to: CGSize, fit end: CGRect, progress p: CGFloat) -> CGRect {
-        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * p }
-        return CGRect(x: mix(start.minX * from.width, end.minX * to.width), y: mix(start.minY * from.height, end.minY * to.height),
-                      width: mix(start.width * from.width, end.width * to.width), height: mix(start.height * from.height, end.height * to.height))
+    /// Return (or create) the frontmost `FlightLayer` in `root`.
+    func flightLayer(in root: UIView) -> FlightLayer {
+        if let existing = root.subviews.last as? FlightLayer { return existing }
+        if let existing = root.subviews.first(where: { $0 is FlightLayer }) as? FlightLayer {
+            root.bringSubviewToFront(existing)
+            return existing
+        }
+        let layer = FlightLayer(frame: root.bounds)
+        layer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        root.addSubview(layer)
+        // Above every ranked sibling, as a transition snapshot is: a
+        // route's document plane sits at rank ½ (LLP 1083.000 D4), and a
+        // flight layer left at depth 0 drew under it, so a flight landing
+        // in a route was never seen.
+        layer.setPaintForeground()
+        return layer
+    }
+
+    /// Move an already-lifted flight into the frontmost `FlightLayer` of `root`
+    /// so it stays above a presented route or transition container while flying.
+    func rehomeFlight(_ f: Flight, in root: UIView) {
+        guard let item = f.clip ?? f.view, f.slot != nil else { return }
+        let layer = flightLayer(in: root)
+        if f.container !== layer {
+            let old = f.container
+            layer.addSubview(item)
+            f.container = layer
+            old.map(Self.dropEmptyLayer)
+            orderFlightLayer(layer)
+        } else if root.subviews.last !== layer {
+            root.bringSubviewToFront(layer)
+        }
+        showFlight(f)
     }
 }
 

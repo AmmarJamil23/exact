@@ -975,7 +975,7 @@ component App
     assert!(config.agent);
     assert!(!config.windowed());
     assert_eq!(
-        crate::clipboard::run_headless::<Board>(&mut config, std::time::Instant::now()),
+        crate::clipboard::run_headless::<Board>(&mut config, std::time::Instant::now(), false),
         0
     );
     crate::clipboard::PRIVATE.with(|board| {

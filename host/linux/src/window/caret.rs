@@ -33,6 +33,10 @@ impl Blink {
                 state: ElementState::Pressed,
                 ..
             }
+            | WindowEvent::Touch(winit::event::Touch {
+                phase: winit::event::TouchPhase::Started,
+                ..
+            })
             | WindowEvent::Focused(_)
             | WindowEvent::Ime(Ime::Commit(_)) => true,
             WindowEvent::Ime(Ime::Preedit(text, _)) => !text.is_empty(),

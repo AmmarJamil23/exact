@@ -10,7 +10,7 @@ pub use remote::{
     Attempt, Outcome, Posting, QueueId, ResultRead, Transport, TransportEvent, TransportReport,
     TransportState, WorkerId,
 };
-use remote::{RemoteQueue, TransportHandle, WireFrame, WireMetrics};
+use remote::{RemoteQueue, TransportHandle, WireFrame, WireMetrics, MAX_REMOTE_BATCH};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
@@ -269,6 +269,11 @@ impl<J: Job> State<J> {
         self.retained_peak = self.retained_peak.max(self.retained_bytes());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn backpressured(&self, limit: usize) -> bool {
+        !self.completed.is_empty() && self.completed_bytes >= limit as u64
+    }
+
     fn queued(&self) -> usize {
         self.queue.len() + self.wire_queue.len()
     }
@@ -328,6 +333,49 @@ impl<J: Job> State<J> {
         }
         queued
     }
+
+    fn try_enqueue(
+        &mut self,
+        shared: &Shared<J>,
+        remote: Option<&mut RemoteQueue<J>>,
+        priority: i32,
+        queued: Queued<J>,
+    ) -> Result<Option<Queued<J>>, Full<J>> {
+        let key = queued.ticket.key;
+        let generation = queued.ticket.generation;
+        let bytes = queued.bytes;
+        let replacing = self.latest.get(&key).and_then(|&(_, order)| {
+            self.queue
+                .get(&order)
+                .or_else(|| self.wire_queue.get(&order))
+                .map(|queued| queued.bytes)
+                .or_else(|| remote.as_deref()?.wanted_bytes(order))
+        });
+        let retained = self.queued_bytes - replacing.unwrap_or_default();
+        let pending = self.queued() + remote.as_deref().map_or(0, RemoteQueue::pending);
+        let empty = pending == usize::from(replacing.is_some());
+        let queued_bytes_limit = shared.limits.queued_bytes;
+        if !empty && (retained > queued_bytes_limit || bytes > queued_bytes_limit - retained) {
+            return Err(Full(queued.job));
+        }
+        let wire = remote
+            .as_deref()
+            .is_some_and(|remote| remote.accepts_wire() || cfg!(debug_assertions))
+            && (shared.codec.as_ref().unwrap().wire)(&queued.job);
+        let replaced = self.invalidate(key, remote, &shared.counts);
+        let order = (Reverse(priority), self.serial);
+        self.serial += 1;
+        self.latest.insert(key, (generation, order));
+        let queue = if wire {
+            &mut self.wire_queue
+        } else {
+            &mut self.queue
+        };
+        queue.insert(order, queued);
+        self.queued_bytes += bytes;
+        self.record_retained_peak();
+        Ok(replaced)
+    }
 }
 
 struct Shared<J: Job> {
@@ -337,6 +385,8 @@ struct Shared<J: Job> {
     limits: Limits,
     #[cfg(not(target_arch = "wasm32"))]
     changed: std::sync::Condvar,
+    #[cfg(not(target_arch = "wasm32"))]
+    finished: std::sync::Condvar,
 }
 
 impl<J: Job> Shared<J> {
@@ -359,6 +409,7 @@ impl<J: Job> Shared<J> {
 pub struct Jobs<J: Job> {
     shared: Arc<Shared<J>>,
     remote: Option<Mutex<RemoteQueue<J>>>,
+    max_batch_size: usize,
     prepare_serial: u64,
     yielded: usize,
     late_unit_spent: bool,
@@ -419,8 +470,11 @@ impl<J: Job> Jobs<J> {
                 },
                 #[cfg(not(target_arch = "wasm32"))]
                 changed: std::sync::Condvar::new(),
+                #[cfg(not(target_arch = "wasm32"))]
+                finished: std::sync::Condvar::new(),
             }),
             remote: remote.map(Mutex::new),
+            max_batch_size: MAX_REMOTE_BATCH,
             prepare_serial: 0,
             yielded: 0,
             late_unit_spent: false,
@@ -433,6 +487,28 @@ impl<J: Job> Jobs<J> {
         }
     }
 
+    /// Limit how many jobs are sent together in one remote worker batch, clamped to `1..=16`.
+    pub fn with_max_batch_size(mut self, max_batch_size: usize) -> Self {
+        self.set_max_batch_size(max_batch_size);
+        self
+    }
+
+    /// Set the maximum number of jobs sent together in one remote worker batch, clamped to `1..=16`.
+    pub fn set_max_batch_size(&mut self, max_batch_size: usize) {
+        self.max_batch_size = max_batch_size.clamp(1, MAX_REMOTE_BATCH);
+        if let Some(remote) = &mut self.remote {
+            remote
+                .get_mut()
+                .unwrap()
+                .set_max_batch_size(self.max_batch_size);
+        }
+    }
+
+    /// Maximum number of jobs sent together in one remote worker batch.
+    pub fn max_batch_size(&self) -> usize {
+        self.max_batch_size
+    }
+
     /// Queue a job, superseding the current work for its key on success.
     pub fn submit(
         &mut self,
@@ -441,57 +517,83 @@ impl<J: Job> Jobs<J> {
         priority: i32,
         job: J,
     ) -> Result<(), Full<J>> {
-        let bytes = job.bytes();
+        let queued = Queued {
+            ticket: Ticket { key, generation },
+            bytes: job.bytes(),
+            job,
+        };
         let mut state = self.shared.state.lock().unwrap();
         let mut remote = self.remote.as_mut().map(|remote| remote.get_mut().unwrap());
-        let replacing = state.latest.get(&key).and_then(|&(_, order)| {
-            state
-                .queue
-                .get(&order)
-                .or_else(|| state.wire_queue.get(&order))
-                .map(|queued| queued.bytes)
-                .or_else(|| remote.as_ref()?.wanted_bytes(order))
-        });
-        let retained = state.queued_bytes - replacing.unwrap_or_default();
-        let pending = state.queued() + remote.as_deref().map_or(0, RemoteQueue::pending);
-        let empty = pending == usize::from(replacing.is_some());
-        if !empty
-            && (retained > self.shared.limits.queued_bytes
-                || bytes > self.shared.limits.queued_bytes - retained)
-        {
-            return Err(Full(job));
-        }
-        let wire = remote
-            .as_deref()
-            .is_some_and(|remote| remote.accepts_wire() || cfg!(debug_assertions))
-            && (self.shared.codec.as_ref().unwrap().wire)(&job);
-        let replaced = state.invalidate(key, remote.as_deref_mut(), &self.shared.counts);
-        let order = (Reverse(priority), state.serial);
-        state.serial += 1;
-        state.latest.insert(key, (generation, order));
-        let queue = if wire {
-            &mut state.wire_queue
-        } else {
-            &mut state.queue
-        };
-        queue.insert(
-            order,
-            Queued {
-                ticket: Ticket { key, generation },
-                bytes,
-                job,
-            },
-        );
-        state.queued_bytes += bytes;
-        state.record_retained_peak();
+        let replaced = state.try_enqueue(&self.shared, remote.as_deref_mut(), priority, queued)?;
         if let Some(remote) = remote {
             remote.withdraw_if_empty(&state);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let wake =
+            state.lane == Lane::Pool && !state.backpressured(self.shared.limits.completed_bytes);
         drop(state);
         drop(replaced);
         #[cfg(not(target_arch = "wasm32"))]
-        self.wake_pool();
+        if wake {
+            self.wake_pool(1);
+        }
         Ok(())
+    }
+
+    /// Queue a batch of `(key, generation, priority, job)` entries under one lock.
+    /// Enqueues each entry that fits under `Limits::queued_bytes`, superseding earlier
+    /// work for its key, and returns any entries that did not fit so the caller can
+    /// retry them directly.
+    pub fn submit_batch(
+        &mut self,
+        jobs: impl IntoIterator<Item = (u64, u64, i32, J)>,
+    ) -> Vec<(u64, u64, i32, J)> {
+        let mut iter = jobs.into_iter();
+        let Some(first) = iter.next() else {
+            return Vec::new();
+        };
+        let mut state = self.shared.state.lock().unwrap();
+        let mut remote = self.remote.as_mut().map(|remote| remote.get_mut().unwrap());
+        let mut replaced = Vec::new();
+        let mut rejected = Vec::new();
+        let mut submitted = 0usize;
+        for (key, generation, priority, job) in std::iter::once(first).chain(iter) {
+            let queued = Queued {
+                ticket: Ticket { key, generation },
+                bytes: job.bytes(),
+                job,
+            };
+            match state.try_enqueue(&self.shared, remote.as_deref_mut(), priority, queued) {
+                Ok(old) => {
+                    submitted += 1;
+                    if let Some(old) = old {
+                        replaced.push(old);
+                    }
+                }
+                Err(Full(job)) => rejected.push((key, generation, priority, job)),
+            }
+        }
+        if submitted > 0 {
+            if let Some(remote) = remote {
+                remote.withdraw_if_empty(&state);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let wake = if submitted > 0
+            && state.lane == Lane::Pool
+            && !state.backpressured(self.shared.limits.completed_bytes)
+        {
+            submitted.min(state.queue.len())
+        } else {
+            0
+        };
+        drop(state);
+        drop(replaced);
+        #[cfg(not(target_arch = "wasm32"))]
+        if wake > 0 {
+            self.wake_pool(wake);
+        }
+        rejected
     }
 
     /// Invalidate the current job and signal cancellation to any native worker running it.
@@ -544,13 +646,32 @@ impl<J: Job> Jobs<J> {
             } else {
                 Lane::Pool
             };
-            self.shared.state.lock().unwrap().lane = lane;
+            let (was_pool, wake) = {
+                let mut state = self.shared.state.lock().unwrap();
+                let was_pool = state.lane == Lane::Pool;
+                state.lane = lane;
+                let wake = if lane == Lane::Pool
+                    && (!was_pool || self.workers.is_empty())
+                    && !state.backpressured(self.shared.limits.completed_bytes)
+                {
+                    state.queue.len()
+                } else {
+                    0
+                };
+                (was_pool, wake)
+            };
             if lane == Lane::Pool {
-                self.wake_pool();
-            } else {
+                if wake > 0 {
+                    self.wake_pool(wake);
+                }
+            } else if was_pool {
                 self.shared.changed.notify_all();
             }
-            self.shared.state.lock().unwrap().lane
+            if self.pool_unavailable {
+                Lane::Inline
+            } else {
+                lane
+            }
         }
     }
 
@@ -606,7 +727,7 @@ impl<J: Job> Jobs<J> {
                     let state = self.shared.state.lock().unwrap();
                     drop(
                         self.shared
-                            .changed
+                            .finished
                             .wait_while(state, |state| !state.running.is_empty())
                             .unwrap(),
                     );
@@ -722,6 +843,23 @@ impl<J: Job> Take<'_, J> {
         job: J,
     ) -> Result<(), Full<J>> {
         self.jobs.submit(key, generation, priority, job)?;
+        self.check_start_workers();
+        Ok(())
+    }
+
+    /// Queue a batch of `(key, generation, priority, job)` entries under one lock
+    /// without opening another take for this frame, returning any entries that did
+    /// not fit under `Limits::queued_bytes`.
+    pub fn submit_batch(
+        &mut self,
+        jobs: impl IntoIterator<Item = (u64, u64, i32, J)>,
+    ) -> Vec<(u64, u64, i32, J)> {
+        let rejected = self.jobs.submit_batch(jobs);
+        self.check_start_workers();
+        rejected
+    }
+
+    fn check_start_workers(&mut self) {
         if self.time.allowance > 0 && !self.time.seekable {
             self.start_workers |= self
                 .jobs
@@ -730,7 +868,6 @@ impl<J: Job> Take<'_, J> {
                 .is_some_and(|remote| remote.get_mut().unwrap().needs_start())
                 && !self.jobs.shared.state.lock().unwrap().wire_queue.is_empty();
         }
-        Ok(())
     }
 
     /// Spend this queue's late unit on work the hook did in this prepare.
@@ -767,17 +904,31 @@ impl<J: Job> Take<'_, J> {
             {
                 break;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let limit = self.jobs.shared.limits.completed_bytes;
+            #[cfg(not(target_arch = "wasm32"))]
+            let was_backpressured = state.backpressured(limit);
             let completed = state.completed.pop_first().unwrap().1;
             state.completed_bytes -= completed.bytes as u64;
             #[cfg(not(target_arch = "wasm32"))]
-            self.jobs.shared.changed.notify_all();
+            let wake =
+                if was_backpressured && !state.backpressured(limit) && state.lane == Lane::Pool {
+                    state.queue.len()
+                } else {
+                    0
+                };
             let done = completed.done;
             if state.latest.get(&done.key) == Some(&(done.generation, order)) {
                 state.latest.remove(&done.key);
+                drop(state);
+                #[cfg(not(target_arch = "wasm32"))]
+                self.jobs.notify_workers(wake);
                 return Some(done);
             }
             self.jobs.shared.counts.lock().unwrap().stale += 1;
             drop(state);
+            #[cfg(not(target_arch = "wasm32"))]
+            self.jobs.notify_workers(wake);
             drop(done);
             if self.past_deadline() {
                 return None;

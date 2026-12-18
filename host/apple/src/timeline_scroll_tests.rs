@@ -5,16 +5,7 @@
 use super::*;
 use exact_kernel::MonospaceMeasurer;
 use exact_motion::Property;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
-
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
+use exact_runner::Event;
 
 // Once each consumer has mounted, the list scrolls 304 (404 in 100) and the
 // page 1004 (1848 in 844).
@@ -38,12 +29,12 @@ component App
         view testId="paged" height=4 flex-shrink=0 opacity=0.25 animation="fade 1s linear both" animation-timeline="scroll(root)"
 "##;
 
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner.kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
 
-fn opacity(host: &Host<NoData>, test_id: &str) -> f64 {
+fn opacity(host: &Host<()>, test_id: &str) -> f64 {
     let k = host.runner.kernel();
     let node = exact_kernel::motion_node(k.find_by_test_id(test_id)[0]);
     host.engine
@@ -57,7 +48,7 @@ fn a_consumer_mounted_after_its_scroller_scrolled_starts_where_it_stands() {
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -113,7 +104,7 @@ fn a_paused_consumer_mounted_after_its_scroller_scrolled_locks_at_that_offset() 
     let plan = contract::compile(PAUSED_APP).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

@@ -200,12 +200,14 @@ test('only the selected app touches its hosts', () => {
 });
 
 test('an app\'s Linux render entry and package files also touch its web pages', () => {
-  const app = appAt('apps/caltrain');
-  expect(hostsTouched(['apps/caltrain/linux/src/bin/caltrain-render.rs'], app)).toEqual(['web']);
-  expect(hostsTouched(['apps/caltrain/linux/build.rs'], app)).toEqual(['web', 'linux']);
-  expect(hostsTouched(['apps/caltrain/linux/Cargo.toml'], app)).toEqual(['web', 'linux']);
-  expect(hostsTouched(['apps/caltrain/linux/src/main.rs'], app)).toEqual(['linux']);
-  expect(hostsTouched(['apps/caltrain/linux/src/bin/caltrain-render.rs'], appAt('apps/realworld'))).toEqual([]);
+  const app = appAt('apps/expose');
+  expect(hostsTouched(['apps/expose/linux/src/bin/expose-render.rs'], app)).toEqual(['web']);
+  expect(hostsTouched(['apps/expose/linux/build.rs'], app)).toEqual(['web', 'linux']);
+  expect(hostsTouched(['apps/expose/linux/Cargo.toml'], app)).toEqual(['web', 'linux']);
+  const caltrain = appAt('apps/caltrain');
+  expect(hostsTouched(['apps/caltrain/web/src/bin/caltrain-render.rs'], caltrain)).toEqual(['web']);
+  expect(hostsTouched(['apps/caltrain/linux/Cargo.toml', 'apps/caltrain/linux/src/main.rs'], caltrain)).toEqual(['linux']);
+  expect(hostsTouched(['apps/expose/linux/src/bin/expose-render.rs'], appAt('apps/realworld'))).toEqual([]);
 });
 
 test.each(['game/games/forest', 'game/games/rivals', 'game/bench/cubes', 'bench/list/exact-listbench',

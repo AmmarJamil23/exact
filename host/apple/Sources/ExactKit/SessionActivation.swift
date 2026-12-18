@@ -61,11 +61,11 @@ extension ExactSession {
     func firstDrawn(generation drawnGeneration: Int, token: UInt64) {
         guard state != .destroyed, generation == drawnGeneration else { return }
         if firstDrawMs == nil { firstDrawMs = ExactEnv.wall() }
-        app.sharedStore.firstPixel()
+        if !isGuest { app.sharedStore.firstPixel() } // a guest app's first pixel is not the app's launch
         ExactLaunch.shared.drawn(self)
         guard activatedGeneration != drawnGeneration else { return }
         activatedGeneration = drawnGeneration
-        app.replicateStore?()
+        if !isGuest { app.replicateStore?() }
         #if os(iOS)
         if presenter.navigation.bootOwnerDrawn({ [weak self] in self?.queueFirstDraw(drawnGeneration, token: token) }) { return }
         #endif
@@ -100,8 +100,12 @@ extension ExactSession {
             let started = CACurrentMediaTime()
             natives.prepareAppModule()
             ExactLaunch.shared.modulePrepared(self, seconds: CACurrentMediaTime() - started)
-            presenter.releaseLaunchAutofocus() // the next turn, never waiting on a loading source
-            restoreKeptDocuments() // before any answer reads a kept document (LLP 1069.010.000 D4)
+            if isGuest {
+                presenter.restarted(foundFocus: true) // a guest's boot takes no focus from its page; what mounts later may
+            } else {
+                presenter.releaseLaunchAutofocus() // the next turn, never waiting on a loading source
+                restoreKeptDocuments() // before any answer reads a kept document (LLP 1069.010.000 D4)
+            }
             if preparedGeneration != drawnGeneration { return prepareData(drawnGeneration, token: token) }
             openNativeViews(drawnGeneration)
             activateData(drawnGeneration, token: token)
@@ -214,24 +218,24 @@ extension ExactSession {
             pendingActivation = (drawnGeneration, token) // the generation stays activated: only the source's wake retries
             return
         }
-        appFileRoots = AppFiles.learn(runtime) // the roots storage configured
+        if !isGuest { appFileRoots = AppFiles.learn(runtime) } // the roots storage configured
         let applying = CACurrentMediaTime()
         apply(batch)
         ExactLaunch.shared.dataApplied(self, CACurrentMediaTime() - applying)
         shareHost.land(self) // a share claimed before the boot lands in the storage just configured
-        observeLeaving()
+        if !isGuest { observeLeaving() }
         dataGeneration = drawnGeneration
         ExactLaunch.shared.activated(self, ok: batch.error == nil)
         activityOutput?.drain()
         storeRefresh.activated = { [weak self] in
             guard let self, state != .destroyed, generation == drawnGeneration else { return }
-            presenter.collections.dataReady(); app.firstPixel(token)
+            presenter.collections.dataReady(); if !isGuest { app.firstPixel(token) }
         }
         recordStoreRefresh(batch)
         retryStoreActivation()
         notificationHost.deliverResponses(self)
         deliverModuleEvents() // a launching activation, once the module and the data are up (LLP 1133.004 D6)
-        NotificationCenter.default.post(name: Self.dataActivated, object: self)
+        if !isGuest { NotificationCenter.default.post(name: Self.dataActivated, object: self) }
         canvases.loadIfNeeded()
         openNativeViews(drawnGeneration)
         drainSurfaceWorkNow()

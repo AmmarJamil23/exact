@@ -5,11 +5,12 @@
 //! `~/.cache/exact/package-libraries/<sha256>/<target>/<link>/` (`scripts/package-libraries.mjs`). This build
 //! script only points the linker there: `-L` that directory, `-l` the declaration's `native.link`, and a run path
 //! where the product carries the library, beside a Linux executable (`$ORIGIN`) and a Mac one run as the Linux host
-//! (`@executable_path`). An Apple app's crate is an archive, for which Cargo records these and links nothing;
+//! (`@executable_path`). MSVC links the import library and Windows finds the DLL beside the executable.
+//! An Apple app's crate is an archive, for which Cargo records these and links nothing;
 //! `host/apple/build.mjs` links the framework into the app and embeds it. A web bake links no native library.
 
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Print the link of the app's package library for Cargo's `TARGET`; nothing for a web bake or when the package that
 /// fills the native slot declares none.
@@ -49,7 +50,7 @@ pub(crate) fn link(app: &Path, platform: &str, linked: bool) -> Result<(), Strin
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'+' | b'-'))
         })
         .ok_or_else(|| {
-            format!("{name}'s exact.json: native.link names the library (`lib<link>.so`, `<link>.framework`) in letters, digits and `_.+-`")
+            format!("{name}'s exact.json: native.link names the library (`lib<link>.so`, `<link>.framework`, `<link>.dll`) in letters, digits and `_.+-`")
         })?;
     let Some(entry) = library.get(&target) else {
         let named: Vec<&str> = library.keys().map(String::as_str).collect();
@@ -64,7 +65,7 @@ pub(crate) fn link(app: &Path, platform: &str, linked: bool) -> Result<(), Strin
     };
     if target.contains("-android") {
         return Err(format!(
-            "{name} declares a native library for {target}, and exact2 links a package's library only for Apple and Linux targets; Android's APK carries none yet (LLP 1154 D6)"
+            "{name} declares a native library for {target}, and exact2 links a package's library only for Apple, Linux and Windows MSVC targets; Android's APK carries none yet (LLP 1154 D6)"
         ));
     }
     let sha256 = entry["sha256"]
@@ -77,27 +78,35 @@ pub(crate) fn link(app: &Path, platform: &str, linked: bool) -> Result<(), Strin
                 "{name}'s exact.json: native.library.{target}.sha256 is 64 lowercase hex digits"
             )
         })?;
-    let home = std::env::var_os("HOME").ok_or_else(|| "build requires HOME".to_string())?;
-    let view = PathBuf::from(home)
+    let view = std::env::home_dir()
+        .ok_or_else(|| "build requires a home directory".to_string())?
         .join(".cache/exact/package-libraries")
         .join(sha256)
         .join(&target)
         .join(link);
     let apple = target.contains("-apple-");
-    let placed = view.join(if apple {
-        format!("lib{link}.dylib")
+    let windows = target.ends_with("-pc-windows-msvc");
+    let files = if windows {
+        vec![format!("{link}.lib"), format!("{link}.dll")]
+    } else if apple {
+        vec![format!("lib{link}.dylib")]
     } else {
-        format!("lib{link}.so")
-    });
-    if !placed.exists() {
-        return Err(format!(
-            "{name}'s library for {target} is not fetched ({}): the native build fetches it before Cargo runs (`bun exact.mjs linux`, `bun exact.mjs mac`, `bun exact.mjs ios`)",
-            placed.display()
-        ));
+        vec![format!("lib{link}.so")]
+    };
+    for file in files {
+        let path = view.join(file);
+        if !path.is_file() {
+            return Err(format!(
+                "{name}'s library for {target} is not fetched ({}): the native build fetches it before Cargo runs (`bun exact.mjs linux`, `bun exact.mjs mac`, `bun exact.mjs ios`, `bun exact.mjs windows`)",
+                path.display()
+            ));
+        }
     }
     println!("cargo:rustc-link-search=native={}", view.display());
     println!("cargo:rustc-link-lib=dylib={link}");
-    let origin = if apple { "@executable_path" } else { "$ORIGIN" };
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}");
+    if !windows {
+        let origin = if apple { "@executable_path" } else { "$ORIGIN" };
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}");
+    }
     Ok(())
 }

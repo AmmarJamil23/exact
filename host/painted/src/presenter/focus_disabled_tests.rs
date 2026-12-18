@@ -2,15 +2,7 @@
 //! `blur`, as HTML's focus fixup has it; a control inside a disabled box keeps
 //! it; a removed one runs no `blur`.
 use super::*;
-use exact_runner::{DataError, Value};
-
-#[derive(Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
+use exact_runner::Value;
 
 const APP: &str = r#"component App
   state busy = false
@@ -37,12 +29,12 @@ const APP: &str = r#"component App
           text "leaving"
 "#;
 
-fn named(p: &Presenter<NoData>, name: &str) -> ViewId {
+fn named(p: &Presenter<()>, name: &str) -> ViewId {
     let k = p.host.kernel();
     k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
 }
 
-fn log(p: &Presenter<NoData>) -> String {
+fn log(p: &Presenter<()>) -> String {
     p.host
         .runner()
         .slot("log")
@@ -52,10 +44,10 @@ fn log(p: &Presenter<NoData>) -> String {
         .to_owned()
 }
 
-fn presenter() -> Presenter<NoData> {
+fn presenter() -> Presenter<()> {
     let (p, error) = Presenter::boot_with(
         &contract::compile(APP).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -67,7 +59,7 @@ fn presenter() -> Presenter<NoData> {
 }
 
 /// Focus `name`, then press it: its action runs and its commit is serviced.
-fn focus_and_press(p: &mut Presenter<NoData>, name: &str) {
+fn focus_and_press(p: &mut Presenter<()>, name: &str) {
     let id = named(p, name);
     assert!(p.set_focus(Some(id), 0.).is_none());
     assert!(p.host.dispatch_at(id, Event::Press, 0.).is_none());
@@ -107,10 +99,10 @@ fn the_agents_tap_on_a_control_that_disables_itself_blurs_it_once() {
     assert_eq!(log(&p), "+-", "one focus, one blur");
 }
 
-fn boot(source: &str) -> Presenter<NoData> {
+fn boot(source: &str) -> Presenter<()> {
     let (p, error) = Presenter::boot_with(
         &contract::compile(source).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -469,7 +461,7 @@ fn css_hidden_focus_blurs_blocks_ghost_input_and_preserves_tab() {
 "#
             );
             let mut p = boot(&source);
-            let sync = |p: &mut Presenter<NoData>| {
+            let sync = |p: &mut Presenter<()>| {
                 if attached {
                     let frame = p.display_frame().unwrap();
                     assert!(p.display_complete(&frame));

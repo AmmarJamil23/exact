@@ -23,19 +23,39 @@ extension NodeView {
         if scrollView === self.scrollView, !followEndIfOwed() { scrollDelegateEnded(scrollView) }
     }
     package func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
-        guard scrollView === self.scrollView, presenter?.elementScrolls.cutting !== scrollView else { return }
+        guard scrollView === self.scrollView, presenter?.elementScrolls.cutting !== scrollView,
+              Self.cuttingScrollAnimation !== scrollView else { return }
         let authored = authoredScrollAnimating
         followingEndAnimated = false; authoredScrollAnimating = false
         if let after = afterScrollAnimation {
+            let token = incarnation
             afterScrollAnimation = nil
             if let next = after() {
+                // Capture after `after()` so bounded fallback re-arming stays valid while any external clear invalidates `gen`.
+                let gen = extras?.afterScrollToken ?? 0
                 // UIKit starts no new animation from inside the callback that ends one (`CollectionHost.animationEnded`):
                 // the scroll goes on next turn, and this end is that one's. A reader who took the list meanwhile ends it.
                 authoredScrollAnimating = authored
                 DispatchQueue.main.async { [weak self, weak scrollView] in
-                    guard let self, let scrollView, scrollView === self.scrollView, !scrollView.scrollsItself else { return }
-                    if !PixelGrid.same(scrollView.contentOffset, next, in: scrollView) { scrollView.setContentOffset(next, animated: true) }
-                    else { self.scrollViewDidEndScrollingAnimation(scrollView) }
+                    guard let self, self.incarnation == token, self.extras?.afterScrollToken == gen,
+                          let scrollView, scrollView === self.scrollView else { return }
+                    guard !scrollView.scrollsItself else {
+                        self.afterScrollAnimation = nil
+                        self.authoredScrollAnimating = false
+                        self.endScrollToTop()
+                        self.scrollDelegateEnded(scrollView)
+                        return
+                    }
+                    if scrollView.window == nil || PixelGrid.same(scrollView.contentOffset, next, in: scrollView) {
+                        self.afterScrollAnimation = nil
+                        self.scrollViewDidEndScrollingAnimation(scrollView)
+                        return
+                    }
+                    ScrollView.writingOffset { scrollView.setContentOffset(next, animated: true) }
+                    if #available(iOS 17.4, tvOS 17.4, *), !scrollView.isScrollAnimating {
+                        self.afterScrollAnimation = nil
+                        self.scrollViewDidEndScrollingAnimation(scrollView)
+                    }
                 }
                 return
             }
@@ -79,12 +99,12 @@ extension NodeView {
 
     func trackIntersections(previous: Presenter? = nil, listening: Bool = true) {
         if let previous, intersectListening {
-            previous.intersectHandlerCount -= 1
+            previous.noteIntersectNode(self, listening: false)
             intersectListening = false
         }
         let current = listening && presenter != nil && handlers.contains("intersect")
         if current != intersectListening {
-            presenter?.intersectHandlerCount += current ? 1 : -1
+            presenter?.noteIntersectNode(self, listening: current)
             intersectListening = current
         }
     }
@@ -96,7 +116,13 @@ extension NodeView {
         guard (handlers.contains("scrollend") || presenter?.collections.owns(id) == true || presenter?.session?.timerAdmissions.enabled == true), hasLayoutBox else { return }
         let end = scrollEnd ?? ScrollEnd()
         scrollEnd = end
-        guard end.moved(left: sv.contentOffset.x + scrollLeftInset(sv), top: sv.contentOffset.y, inset: scrollTopInset(sv), scale: sv.zoomScale) else { return }
+        let left = sv.contentOffset.x + scrollLeftInset(sv), top = sv.contentOffset.y, inset = scrollTopInset(sv), scale = sv.zoomScale
+        let userOrAuthor = end.live || sv.isTracking || sv.isDragging || sv.isDecelerating || sv.isZooming || sv.isZoomBouncing || authorOwnsScroll(sv)
+        if !userOrAuthor, ScrollEnd.isClamping || (presenter?.applying == true && !ScrollEnd.isScrolling && pendingScrollTop == nil && pendingScrollLeft == nil) {
+            end.sync(left: left, top: top, inset: inset, scale: scale)
+            return
+        }
+        guard end.moved(left: left, top: top, inset: inset, scale: scale) else { return }
         // A drag and its deceleration report their end; a touch that only
         // tracks reports none, so the quiet check asks until it lifts.
         if end.live || sv.isDragging || sv.isDecelerating || sv.isZooming || sv.isZoomBouncing { end.hold() } else { settleScrollEnd() }
@@ -120,7 +146,12 @@ extension NodeView {
     /// where the fling stopped (LLP 1070.000 §15).
     func scrollMayHaveEnded(_ sv: UIScrollView) {
         finishPendingSnap()
-        if scrollEnd?.live == true || sv.isTracking || sv.isDragging || sv.isZooming || sv.isZoomBouncing || authorOwnsScroll(sv) { settleScrollEnd() } else { endScroll() }
+        if scrollEnd?.live == true || sv.isTracking || sv.isDragging || sv.isZooming || sv.isZoomBouncing || authorOwnsScroll(sv) {
+            settleScrollEnd()
+        } else {
+            scrollEnd?.markQueuedEnd()
+            endScroll()
+        }
     }
 
     /// The app's scroll owns the port until it settles (LLP 1070.000 §15):
@@ -144,11 +175,14 @@ extension NodeView {
     /// The scroll is over: its last `scroll` first, then `scrollend`, once.
     func endScroll() {
         finishPendingSnap()
-        guard presenter?.views[id] === self, let end = scrollEnd, !end.live, end.take(), hasLayoutBox else { return }
+        guard presenter?.views[id] === self, let end = scrollEnd, !end.live else { return }
+        guard hasLayoutBox else { end.markDeferredWhileHidden(); return }
+        guard end.take() else { return }
         // The last `scroll` may run its handler at once, and a batch it
         // commits may give this view to another node.
         let node = id, token = incarnation
         presenter?.collections.rested(node)
+        presenter?.leaves?.scrollEnded()
         sendScrollEvent()
         guard id == node, incarnation == token, presenter?.views[node] === self else { return }
         if handlers.contains("scrollend") { presenter?.scrollend(node) }

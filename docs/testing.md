@@ -110,9 +110,11 @@ test or drive to investigate; it does not add another blocking check.
     commits (LLP 1016.000 D5), so for state a protocol reaches later (a socket's
     READY after its HELLO) use `clock until state <path> == <literal> within <ms>`.
     The clock stays frozen while it polls `state` on real time, and a miss
-    names the last value. `clock data` lands replies at the current virtual
-    time and leaves timers pending. `clock settle` can advance to an
-    `after(1, …)` task even when it was armed at mount and no motion is running.
+    names the last value. `clock data` lands replies and runs answer timers
+    already due at the current virtual time. Future answer timers and app
+    `after` and `every` timers stay pending. The wait before a test's first
+    step uses this same rule. `clock settle` can advance to an `after(1, …)`
+    task even when it was armed at mount and no motion is running.
     Use `clock +N` to advance to a timer's due time directly.
 - **Poll only when nothing notifies, and poll cheaply.** Every 50–100 ms, with a
   limit of tens of seconds that only stops hanging tests. A shorter interval can
@@ -161,11 +163,19 @@ entrances and immediate source replies.
 | Web wasm | 200 ms | 400 ms | 0 ms |
 | Headless Linux | 200 ms | 0 ms | 0 ms |
 
-On iOS, `background 1000` in a drive or an authored test opens Settings,
-waits one second after the app reports leaving the foreground, and brings
+On iOS, `background 1000` in a drive or an authored test presses Home on
+an iPad simulator and opens Settings elsewhere. It waits one second after
+the app reports leaving the foreground, then brings
 the same app back. The next step runs after its foreground notification.
 This exercises UIKit's scene callbacks on the system clock. A drive on the
 virtual clock retains its virtual time.
+
+On the Android APK, `background 1000` presses Home, waits one second from
+the activity's stop and brings the same task forward. The next step runs
+after the original app resumes. `rotate landscapeLeft` sets Android's user
+rotation and waits for the app to report the turn. When the drive ends it
+restores the old angle and auto-rotate setting. A headless drive has no
+activity or display to change.
 
 ## Structure and isolation
 
@@ -315,7 +325,10 @@ Ordinary app launches keep their saved website data.
   runner's extent. It adjusts both edges of following boxes on UIKit's pixel
   grid, relative to their enclosing scroller, even if a spacer exists in only
   one capture. It also accounts for the kernel's sticky rule at each capture's
-  scroll offset when the rule's scroller and insets agree.
+  scroll offset when the rule's scroller and insets agree. A node whose
+  animations follow a scroll or view timeline is placed by its scroller's
+  offset, and a fresh build starts every scroller at its start: where the
+  two offsets differ, that node and what is under it are not compared.
   The restart keeps the focus but not a component's own `state`, so a test whose
   tree is not the same after it (each node's type, props and focus) is not
   compared, with a note, nor is one whose screen does not settle or whose plan

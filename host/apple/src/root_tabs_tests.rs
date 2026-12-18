@@ -2,15 +2,7 @@
 //! presenter reads the tabs of the tree it applies (LLP 1115.001 D11).
 use super::Host;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, DataSource, Event};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
+use exact_runner::Event;
 
 /// Tabs under a navigation root, and another that comes once `more` is pressed.
 const TABS: &str = r#"routes nav
@@ -43,11 +35,11 @@ component App
             text "Third"
 "#;
 
-fn boot(source: &str) -> (Host<NoData>, String) {
+fn boot(source: &str) -> (Host<()>, String) {
     let plan = contract::compile(source).unwrap().encode();
     Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -55,7 +47,7 @@ fn boot(source: &str) -> (Host<NoData>, String) {
     .unwrap()
 }
 
-fn view(host: &Host<NoData>, test_id: &str) -> u32 {
+fn view(host: &Host<()>, test_id: &str) -> u32 {
     let kernel = host.runner().kernel();
     kernel
         .node_by_key(kernel.find_by_test_id(test_id)[0])
@@ -63,7 +55,7 @@ fn view(host: &Host<NoData>, test_id: &str) -> u32 {
         .id
 }
 
-fn press(host: &mut Host<NoData>, test_id: &str) -> String {
+fn press(host: &mut Host<()>, test_id: &str) -> String {
     let id = view(host, test_id);
     let now = host.engine().now() * 1000.0;
     host.dispatch_at(id, Event::Press, now)
@@ -139,7 +131,7 @@ fn the_route_inspector_is_a_full_height_trailing_complementary_pane() {
         aside testId="inspector" width=100 min-width="20%" max-width=160 box-sizing="border-box"
 "#;
     let (host, _) = boot(source);
-    let inspect = |host: &Host<NoData>| host.runner().route_inspector(view(host, "route"));
+    let inspect = |host: &Host<()>| host.runner().route_inspector(view(host, "route"));
     let pane = inspect(&host).unwrap();
     assert_eq!(pane.view, view(&host, "inspector"));
     assert_eq!(

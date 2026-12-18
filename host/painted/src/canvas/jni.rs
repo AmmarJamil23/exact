@@ -16,7 +16,7 @@ pub mod jni_agent;
 
 #[path = "jni_bytes.rs"]
 mod byte_arrays;
-pub use byte_arrays::{bytes, utf8};
+pub use byte_arrays::{bytes, material_sp, utf8};
 
 #[path = "jni_frames.rs"]
 mod frames;
@@ -156,16 +156,15 @@ macro_rules! canvas_jni {
 
             $crate::canvas_jni_start!();
 
-            /// The device's settings, whole (LLP 1115.001 D3.1): before
-            /// `start`, from any thread, and on the host's thread again
-            /// whenever one changes. A host that runs on the calling thread
-            /// takes them now; one that boots later starts with them.
+            /// Device settings (LLP 1115.001 D3.1), before start from any thread,
+            /// and on the host's thread whenever they change.
             #[no_mangle]
             pub unsafe extern "system" fn Java_dev_exact_canvas_Native_configure(
                 env: *mut JNIEnv,
                 _class: jclass,
                 night: jboolean,
                 font_scale: jfloat,
+                root_font_size: jfloat,
                 locale: jstring,
                 rtl: jboolean,
                 hour24: jboolean,
@@ -179,11 +178,14 @@ macro_rules! canvas_jni {
                 format_locale: jstring,
                 screen_reader: jint,
                 orientation: jint,
-                fine_pointer: jboolean,
-            ) {
+                fine_pointer: jint,
+                sizes: $crate::canvas::jni_sys::jfloatArray,
+            ) -> jboolean {
                 let device = $crate::presenter::Device {
                     night: night == JNI_TRUE,
                     font_scale,
+                    root_font_size,
+                    material_sp: $crate::canvas::jni::material_sp(env, sizes),
                     orientation: $crate::presenter::ScreenOrientation::from_code(orientation as u32),
                     screen_reader: $crate::presenter::ScreenReader::from_bits(screen_reader as u32),
                     locale: string(env, locale),
@@ -198,11 +200,11 @@ macro_rules! canvas_jni {
                     dates: string(env, dates),
                     format_locale: string(env, format_locale),
                 };
-                let fine = fine_pointer == JNI_TRUE;
-                $crate::canvas::configure(&device, fine);
+                let extra = fine_pointer as u8;
+                $crate::canvas::configure(&device, extra);
                 // What a hosted field measured was under the old settings.
                 $crate::canvas::field::forget();
-                with(|h| h.configure(&device, fine));
+                flag(with(|h| h.configure(&device, extra)).unwrap_or(true))
             }
 
             /// The window (LLP 1115.001 D3.3): its size in pixels, the
@@ -580,7 +582,8 @@ macro_rules! canvas_jni {
 
             /// The reader's field `id` holds `value` after its edit number
             /// `seq`, with its selection at `start` to `end` (UTF-16
-            /// units): the person's edit, composing text included.
+            /// units): the person's edit, composing text included, and
+            /// `composing` when the field composes after it.
             #[no_mangle]
             pub unsafe extern "system" fn Java_dev_exact_canvas_Native_fieldEdited(
                 env: *mut JNIEnv,
@@ -591,18 +594,20 @@ macro_rules! canvas_jni {
                 value: jstring,
                 start: jint,
                 end: jint,
+                composing: jboolean,
             ) {
                 let value = $crate::canvas::field::text(env, value);
                 let (edit, selection) = (
                     (generation as u32, seq as u32),
                     (start.max(0) as u32, end.max(0) as u32),
                 );
-                with(|h| h.field_edited(id as u32, edit, &value, selection));
+                let composing = composing == JNI_TRUE;
+                with(|h| h.field_edited(id as u32, edit, &value, selection, composing));
             }
 
             /// The reader's field `id` began to compose, holding `value`,
-            /// or its composition ended: told before the edit that began
-            /// or ended it (`Presenter::reader_field_composing`).
+            /// or its composition ended: told before the edit that began it,
+            /// or after any edit that ended it (`Presenter::reader_field_composing`).
             #[no_mangle]
             pub unsafe extern "system" fn Java_dev_exact_canvas_Native_fieldComposing(
                 env: *mut JNIEnv,
@@ -731,14 +736,16 @@ macro_rules! canvas_jni {
             }
 
             /// Whether a touch is down on the view, before the reader routes
-            /// it (`touching`). Whether a replacement waited for the lift.
+            /// it, and the tool type of its down (`touching`). Whether a turn
+            /// is wanted.
             #[no_mangle]
             pub unsafe extern "system" fn Java_dev_exact_canvas_Native_touching(
                 _env: *mut JNIEnv,
                 _class: jclass,
                 on: jboolean,
+                tool: jint,
             ) -> jboolean {
-                flag(with(|h| h.touching(on == JNI_TRUE)).unwrap_or(false))
+                flag(with(|h| h.touching(on == JNI_TRUE, tool)).unwrap_or(false))
             }
 
             /// A finger past the touch's first (0 down, 1 up, 2 move, 3

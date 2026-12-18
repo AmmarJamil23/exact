@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { zipSync } from 'fflate';
-import { directDependencies, fetchLibrary, libraryFor, missingDependencies, prepareLibrary, sharedObjectName } from './package-libraries.mjs';
+import { directDependencies, fetchLibrary, libraryFor, missingDependencies, prepareLibrary, sharedObjectName, windowsLibraryProducts } from './package-libraries.mjs';
 
 const scratch = mkdtempSync(join(tmpdir(), 'exact-package-libraries-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -63,12 +63,17 @@ test('an iOS xcframework is selected and laid out on every build host, retaining
     const path = join(scratch, `${label}.xcframework.zip`); writeFileSync(path, bytes);
     return fixture(label, declares(pathToFileURL(path).href, bytes, 'vault', target));
   };
-  const cache = join(scratch, 'cache-portable-ios');
+  // The digest and framework slice can take an ordinary Windows path past MAX_PATH.
+  const cache = join(scratch, 'cache-portable-ios', 'nested-'.repeat(12));
   const app = zipped('portable-ios');
   const library = prepareLibrary(app, target, { cache, ...quiet });
   expect(library.kind).toBe('apple');
   expect(readFileSync(join(library.placed, 'vault'))).toEqual(binary);
-  expect(readFileSync(join(library.view, 'libvault.dylib'))).toEqual(binary);
+  const alias = join(library.view, 'libvault.dylib');
+  expect(readFileSync(alias)).toEqual(binary);
+  writeFileSync(alias, 'damaged');
+  prepareLibrary(app, target, { cache, ...quiet });
+  expect(readFileSync(alias)).toEqual(binary);
   const wrong = Buffer.from(binary); wrong.write('bad', 56);
   expect(refusal(() => prepareLibrary(zipped('wrong-ios-name', wrong), target, { cache, ...quiet }))).toContain('framework\'s install name is bad');
   const fat = Buffer.alloc(48);
@@ -110,6 +115,43 @@ test('a library is fetched from a file: URL by its hash, laid out for the link, 
   expect(readFileSync(lib.placed)).toEqual(bytes);
 });
 
+test('MSVC links the import library and Windows carries only the DLL, checked against the pinned zip', async () => {
+  const { captureWindowsProducts, readPackagedProducts, writePackagedReceipt } = await import('../host/windows/build.mjs');
+  const target = 'x86_64-pc-windows-msvc', cache = join(scratch, 'windows-cache');
+  const dll = Buffer.from('dll bytes'), link = Buffer.from('import library');
+  const zipped = (label, files, name = 'vault') => {
+    const path = join(scratch, `${label}.zip`), bytes = zipSync(files);
+    writeFileSync(path, bytes);
+    return fixture(label, declares(pathToFileURL(path).href, bytes, name, target));
+  };
+  const prepare = app => prepareLibrary(app, target, { cache, ...quiet });
+  const app = zipped('windows', { 'vault.dll': dll, 'vault.lib': link, '../escape': dll });
+  const lib = prepare(app), importLib = join(lib.view, 'vault.lib');
+  expect(existsSync(join(lib.view, '../escape'))).toBe(false);
+  expect(readFileSync(importLib)).toEqual(link);
+  writeFileSync(importLib, 'changed');
+  writeFileSync(lib.placed, 'changed');
+  rmSync(join(scratch, 'windows.zip'));
+  const products = windowsLibraryProducts(prepare(app));
+  expect(readFileSync(importLib)).toEqual(link);
+  expect(products).toEqual([{ path: join(lib.view, 'vault.dll'), bytes: dll.length, sha256: sha256(dll) }]);
+
+  const path = join(app, 'probe.exe'), output = join(app, 'dist-windows'), host = { displayName: 'Probe', crate: () => 'probe' };
+  writeFileSync(path, 'exe');
+  const build = { products: [{ path, sha256: sha256('exe') }, ...products] };
+  expect(() => captureWindowsProducts(host, build, output, [{ path: join(app, 'Vault.dll') }], false)).toThrow('both package Vault.dll');
+  expect(existsSync(join(output, 'Probe.exe'))).toBe(false);
+  captureWindowsProducts(host, build, output, [], false);
+  writePackagedReceipt(host, build, output);
+  expect(readFileSync(join(output, 'vault.dll'))).toEqual(dll);
+  expect(existsSync(join(output, 'vault.lib'))).toBe(false);
+  expect(readPackagedProducts(output)).toEqual([{ path: 'Probe.exe', sha256: sha256('exe') }, { path: 'vault.dll', sha256: sha256(dll) }]);
+
+  expect(() => prepare(zipped('no-dll', { 'sub/vault.dll': dll, 'vault.lib': link }))).toThrow('nonempty vault.dll');
+  expect(() => prepare(zipped('no-lib', { 'vault.dll': dll }))).toThrow('nonempty vault.lib');
+  expect(() => prepare(zipped('device', {}, 'CON'))).toThrow('native.link CON');
+});
+
 test('bytes with another hash are refused by package, target and both hashes, and leave nothing in the cache', () => {
   const bytes = elf('libvault.so'), other = elf('libvault.so', 'served instead'), cache = join(scratch, 'cache-wrong');
   const app = fixture('wrong', declares(library('wrong', other), bytes));
@@ -138,7 +180,7 @@ test('a target the declaration does not name, one exact2 cannot link, an http: U
   const bytes = elf('libvault.so'), url = library('targets', bytes);
   const app = fixture('targets', { vault: { native: { link: 'vault', library: { [TARGET]: { url, sha256: sha256(bytes) }, 'aarch64-linux-android': { url, sha256: sha256(bytes) }, 'armv7-linux-androideabi': { url, sha256: sha256(bytes) } } } } });
   expect(refusal(() => libraryFor(app, 'aarch64-unknown-linux-gnu'))).toBe(`vault has no native library for aarch64-unknown-linux-gnu: its exact.json native.library names ${TARGET}, aarch64-linux-android, armv7-linux-androideabi. An app that builds for aarch64-unknown-linux-gnu waits for the package to publish one (LLP 1154 D6)`);
-  for (const android of ['aarch64-linux-android', 'armv7-linux-androideabi']) expect(refusal(() => libraryFor(app, android))).toStartWith(`vault declares a native library for ${android}, and exact2 links a package's library only for Apple and Linux targets`);
+  for (const android of ['aarch64-linux-android', 'armv7-linux-androideabi']) expect(refusal(() => libraryFor(app, android))).toStartWith(`vault declares a native library for ${android}, and exact2 links a package's library only for Apple, Linux and Windows MSVC targets`);
   expect(refusal(() => libraryFor(fixture('http', declares('http://example.com/libvault.so', bytes)), TARGET))).toBe(`vault's exact.json: native.library.${TARGET}.url is a file: or https: URL, not http:`);
   expect(refusal(() => libraryFor(fixture('apple-file', declares(url, bytes, 'vault', 'aarch64-apple-darwin')), 'aarch64-apple-darwin'))).toContain('native.library.aarch64-apple-darwin is a zip holding the .xcframework');
   expect(refusal(() => libraryFor(fixture('newline', declares(url, bytes, 'vault\ncargo:rustc-link-arg=-x')), TARGET))).toStartWith("vault's exact.json: native.link names the library");

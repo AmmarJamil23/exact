@@ -40,6 +40,7 @@ final class ReportingPinch: UIGestureRecognizer, UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     static func allowsHit(_ hit: UIView, on node: NodeView, in presenter: Presenter) -> Bool {
+        if NodeView.inGuest(hit, below: node) { return false }
         if !node.isTextControl && node.kind != "control",
            presenter.logicalAncestry(of: hit).prefix(while: { $0 !== node }).contains(where: {
                $0 is UIControl || $0 is UITextView

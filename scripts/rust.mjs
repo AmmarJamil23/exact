@@ -309,7 +309,11 @@ export class RustBaker {
     // build does in seconds. A compiler edit is in the web receipt's inputs, so
     // the dev server rebuilds and starts a new producer.
     if (!this.child) {
-      const target=resolve(this.app.target,'rust-tools'), env={...this.env,CARGO_TARGET_DIR:target};
+      // Share Cargo's checked host-dev units with the web compiler. A build
+      // script may already hold that lock. An outside app owns its own target.
+      const target = this.app.workspace === ROOT && !this.env?.OUT_DIR
+        ? this.app.target : resolve(this.app.target, 'rust-tools');
+      const env = {...this.env, CARGO_TARGET_DIR: target};
       run({...this.app,workspace:ROOT},'cargo',['build',...cargoReproducibilityFlags(this.app,ROOT),'-q','--profile',HOST_DEV,'-p','exact-logic-bake'],env);
       const child=this.child=spawn(resolve(target,HOST_DEV,'exact-logic-bake'),['--serve'],{cwd:this.app.workspace,env,stdio:['pipe','pipe','pipe']});
       this.ready=new Promise((accept,reject)=>{this.startup={accept,reject};});

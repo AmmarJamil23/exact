@@ -2,6 +2,13 @@
 #if os(iOS) || os(tvOS)
 import UIKit
 
+extension UIView {
+    /// A clipped blur forwards touches to the children in its disabled effect view.
+    package var acceptsAgentTouches: Bool {
+        isUserInteractionEnabled || Agent.enclosing(self).first.map { $0.blurHostsChildren && $0.materialView === self } == true
+    }
+}
+
 struct FlatBox {
     let id: UInt32
     let host: NodeView
@@ -22,7 +29,7 @@ extension Agent {
     }
 
     func flatBoxForRequest(_ req: [String: Any]) -> FlatBox? {
-        guard let id = req["id"] as? Int, presenter.textHost(UInt32(id)) == nil,
+        guard let id = Agent.requestID(req), presenter.textHost(id) == nil,
               let data = session.agent("{\"op\":\"node\",\"id\":\(id)}").data(using: .utf8),
               let node = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return flatBox(node)
@@ -81,7 +88,7 @@ extension Agent {
                 continue
             }
             if hiddenBy == nil, s.isHidden || (s.alpha == 0 && (s as? NodeView)?.placement == nil) { hiddenBy = describe(s) }
-            if inertBy == nil, !s.isUserInteractionEnabled, !handsTouchesOn(s) { inertBy = describe(s) }
+            if inertBy == nil, !s.acceptsAgentTouches { inertBy = describe(s) }
             if let sv = s as? ScrollView, let route = sv.superview?.next as? any RouteSurface, route.contentViewport === sv {
                 let port = box(sv, region: sv.bounds.inset(by: sv.adjustedContentInset))
                 chain.append(["route": Int(route.node.id), "port": [port.minX, port.minY, port.width, port.height].map(Agent.r2)]
@@ -121,12 +128,6 @@ extension Agent {
         if let inertBy { visible["inertBy"] = inertBy }
         facts["visible"] = visible
         return (facts, canvas)
-    }
-
-    /// Whether `view` is a clipped blur's effect view: it takes no touches, and its node hands them to the
-    /// children drawn in it (`NodeView.hitTest`).
-    private func handsTouchesOn(_ view: UIView) -> Bool {
-        Agent.enclosing(view).first.map { $0.blurHostsChildren && $0.materialView === view } ?? false
     }
 
     func logicalContains(_ ancestor: UInt32, _ descendant: UInt32) -> Bool {

@@ -10,12 +10,12 @@
 //! artifact) it adds to the set itself (`exact_bake`'s `production_uses`).
 
 use super::{
-    code_uses, constant_str, declares_sounds, decoration_rows, hears_midi, plan_uses, reads_midi,
-    str_can_be, Capability, Uses, DOCUMENT_PICKERS, MIDI_COMMANDS, PICTURE_IN_PICTURE,
+    code_uses, command_name, constant_str, declares_sounds, decoration_rows, hears_midi, plan_uses,
+    reads_midi, str_can_be, Capability, Uses, DOCUMENT_PICKERS, MIDI_COMMANDS, PICTURE_IN_PICTURE,
     SOUND_COMMANDS,
 };
 use exact_kernel::{NodeType, PropId, StyleId};
-use exact_plan::{BindingKind, BindingsRow, EventKind, Plan};
+use exact_plan::{ActionsId, BindingKind, BindingsRow, EventKind, Opcode, Plan, StrId};
 
 /// What `plan` uses on Apple: [`super::uses`], with [`Capability::Grid`] the grid
 /// rows' grammars and the grid algorithm together, which a grid row or a
@@ -66,10 +66,14 @@ pub fn apple_uses(plan: &Plan) -> Uses {
             _ => false,
         }),
     );
-    // An event-only or a view-only package reaches the module seam too.
+    // An event-only or a view-only package reaches the module seam too, and so does a guest
+    // app's call of a capability its page passed it, which runs one of the page's `tools`
     add(
         Capability::Modules,
-        !plan.modules.is_empty() || !plan.views.is_empty() || !plan.module_events.is_empty(),
+        !plan.modules.is_empty()
+            || !plan.views.is_empty()
+            || !plan.module_events.is_empty()
+            || hosts_guests(plan),
     );
     add(Capability::Tools, !plan.tools.is_empty());
     let images = image_sources(plan);
@@ -203,6 +207,7 @@ pub fn apple_uses(plan: &Plan) -> Uses {
                 PropId::NavigationPresentation,
                 PropId::NavigationDetent,
                 PropId::NavigationInitialDetent,
+                PropId::NavigationSizing,
                 PropId::NavigationGrabber,
                 PropId::NavigationBar,
                 PropId::NavigationSplit,
@@ -318,6 +323,9 @@ pub enum ImageSource<'a> {
     Computed,
     /// A literal source.
     Literal(&'a str),
+    /// A tab's selected picture (`selected-image`): a bundled raster the
+    /// platform decodes as an image, so it never names an SVG.
+    Selected,
 }
 
 impl ImageSource<'_> {
@@ -325,9 +333,10 @@ impl ImageSource<'_> {
     /// tells an SVG by its bytes, not its name, so a computed source can, and
     /// so can a download and an app file (a picked photo), whose bytes come
     /// at run time. A bundled asset's or a `data:` URL's bytes are the
-    /// bake's to read ([`ImageSource::bundled`]).
+    /// bake's to read ([`ImageSource::bundled`]); a selected picture is
+    /// always a raster.
     pub fn can_be_svg(&self) -> bool {
-        self.bundled().is_none()
+        !matches!(self, ImageSource::Selected) && self.bundled().is_none()
     }
 
     /// The literal source whose bytes ship with the app: a bundled asset or
@@ -347,25 +356,30 @@ impl ImageSource<'_> {
 }
 
 /// The image files `plan` can load (Apple's `RasterLoader`): each `image`'s
-/// source but a `symbol:` icon, which loads no file (the empty source is
-/// loaded, and fails with an `error`), and a computed one for each Markdown atom's icons (`atomFaces`), whose
-/// record the plan builds.
+/// source and its `selected-image` but a `symbol:` icon, which loads no file
+/// (the empty source is loaded, and fails with an `error`), and a computed one
+/// for each Markdown atom's icons (`atomFaces`), whose record the plan builds.
 pub fn image_sources(plan: &Plan) -> Vec<ImageSource<'_>> {
     let mut sources = Vec::new();
     for node in plan.nodes.iter() {
         if NodeType::from_wire(node.node_type) != Some(NodeType::Image) {
             continue;
         }
-        let source = node
-            .bindings
-            .iter()
-            .map(|b| plan.binding(b))
-            .find(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16);
-        let Some(source) = source else { continue };
-        match constant_str(plan, plan.code(source.expr)) {
-            Some(s) if s.starts_with("symbol:") => {}
-            Some(s) => sources.push(ImageSource::Literal(s)),
-            None => sources.push(ImageSource::Computed),
+        // A tab's selected picture (`selected-image`) is a file the host loads as its own is.
+        for (id, selected) in [(PropId::ImageSource, false), (PropId::SelectedImage, true)] {
+            let source = node
+                .bindings
+                .iter()
+                .map(|b| plan.binding(b))
+                .find(|b| b.kind == BindingKind::Prop && b.id == id as u16);
+            let Some(source) = source else { continue };
+            match constant_str(plan, plan.code(source.expr)) {
+                Some(s) if s.starts_with("symbol:") => {}
+                Some(_) if selected => sources.push(ImageSource::Selected),
+                Some(s) => sources.push(ImageSource::Literal(s)),
+                None if selected => sources.push(ImageSource::Selected),
+                None => sources.push(ImageSource::Computed),
+            }
         }
     }
     if binds(plan, BindingKind::Prop, PropId::AtomFaces as u16) {
@@ -401,6 +415,34 @@ fn uses_controls(plan: &Plan) -> bool {
         })
 }
 
+/// Whether any action passes `preventScroll=` to `focus(id, …)`.
+pub fn uses_focus_prevent_scroll(plan: &Plan) -> bool {
+    let mut uses = false;
+    plan.each_code(&mut |code| {
+        uses = uses
+            || crate::vm::instructions(plan.read_code(plan.code(code)).0)
+                .flatten()
+                .any(|i| command_name(plan, &i) == Some("focus") && i.args[1] >= 2);
+    });
+    uses
+}
+
+/// Whether any SVG child element binds `tabindex` or handles `focus`/`blur`
+/// (LLP 1055.000 D17).
+pub fn svg_element_uses_focus(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|row| {
+        NodeType::from_wire(row.node_type).is_some_and(NodeType::is_svg_element)
+            && (row
+                .handlers
+                .iter()
+                .any(|h| matches!(plan.handler(h).event, EventKind::Focus | EventKind::Blur))
+                || row.bindings.iter().any(|b| {
+                    let b = plan.binding(b);
+                    b.kind == BindingKind::Prop && b.id == PropId::TabIndex as u16
+                }))
+    })
+}
+
 /// Whether a binding's value can be one `used` accepts: follows literal
 /// branches and counts any non-literal computation as matching.
 fn can_be(plan: &Plan, binding: &BindingsRow, used: impl Fn(&str) -> bool) -> bool {
@@ -424,6 +466,47 @@ fn has_link_menu(plan: &Plan) -> bool {
                     && scheme.is_none_or(|s| {
                         s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https")
                     })
+            })
+    })
+}
+
+/// Whether an action's bytecode (with called actions already inlined) issues `preventDefault()`.
+pub fn action_prevents_default(plan: &Plan, action: ActionsId) -> bool {
+    crate::vm::instructions(plan.read_code(plan.code(plan.action(action).body)).0)
+        .flatten()
+        .any(|i| i.op == Opcode::Command && plan.str(StrId(i.args[0] as u32)) == "preventDefault")
+}
+
+/// Whether any `dialog` node binds a `cancel` handler whose bytecode calls `preventDefault()`.
+pub fn dialog_cancel_prevents_default(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let is_dialog = node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+            b.kind == BindingKind::Prop
+                && b.id == PropId::SemanticTag as u16
+                && constant_str(plan, plan.code(b.expr)) == Some("dialog")
+        });
+        is_dialog
+            && node
+                .handlers
+                .iter()
+                .map(|h| plan.handler(h))
+                .any(|h| h.event == EventKind::Cancel && action_prevents_default(plan, h.action))
+    })
+}
+
+/// The reserved native tag of a guest app a page hosts, whose name says that guest apps are
+/// experimental
+pub(crate) const GUEST_TAG: &str = "exact-app_experimental";
+
+/// Whether `plan` hosts guest apps: a native view of [`GUEST_TAG`], whose guests call the page's
+/// `tools` through the module seam
+pub(crate) fn hosts_guests(plan: &Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        NodeType::from_wire(node.node_type) == Some(NodeType::NativeView)
+            && node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
+                b.kind == BindingKind::Prop
+                    && b.id == PropId::NativeViewModuleName as u16
+                    && constant_str(plan, plan.code(b.expr)) == Some(GUEST_TAG)
             })
     })
 }

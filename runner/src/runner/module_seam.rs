@@ -28,8 +28,13 @@ mod forward;
 pub(in crate::runner) struct ModuleState(pub(in crate::runner) Box<dyn Any>);
 
 /// The module readers a commit's checkpoint keeps: each bound live
-/// source's readers, by resource, with the arguments each last asked with.
-pub(in crate::runner) type Readers = BTreeMap<String, BTreeMap<usize, String>>;
+/// source's readers, by resource, with the arguments each last asked with,
+/// and the registrations they hold open, which only module code reads.
+#[derive(Default)]
+pub struct Readers {
+    pub(in crate::runner) asking: BTreeMap<String, BTreeMap<usize, String>>,
+    pub(in crate::runner) registrations: Option<Box<dyn Any>>,
+}
 
 /// Refuse a data-code request whose package, name or verb has no matching row.
 pub(super) fn unsupported_call() -> Dispatch {
@@ -48,24 +53,30 @@ pub(super) fn declared_call(v: &Json) -> Option<(&str, bool)> {
         .or_else(|| send.map(|name| (name, true)))
 }
 
+/// Maps a compiled platform (`wasm32` arch or `std::env::consts::OS`) to its
+/// module-seam target name, as a substitute's `targets` and `unsupported` lists
+/// and a ceremony's `clientOrigin` name it.
+pub(in crate::runner) fn target_for_os(wasm: bool, os: &str) -> &'static str {
+    if wasm {
+        "web"
+    } else {
+        match os {
+            "ios" => "ios",
+            "tvos" => "tvos",
+            "watchos" => "watchos",
+            "visionos" => "visionos",
+            "macos" => "macos",
+            "android" => "android",
+            "windows" => "windows",
+            _ => "linux",
+        }
+    }
+}
+
 /// The target this runner is built for, as a substitute's `targets` and a
 /// ceremony's `clientOrigin` name it.
 pub(in crate::runner) fn build_target() -> &'static str {
-    if cfg!(target_arch = "wasm32") {
-        "web"
-    } else if cfg!(target_os = "ios") {
-        "ios"
-    } else if cfg!(target_os = "tvos") {
-        "tvos"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else if cfg!(target_os = "android") {
-        "android"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    }
+    target_for_os(cfg!(target_arch = "wasm32"), std::env::consts::OS)
 }
 
 /// The module seam. Each method takes the runner; each provided body is the
@@ -96,8 +107,13 @@ pub trait Modules<D: DataSource> {
         false
     }
 
-    /// Whether boot installed a host extension roster.
+    /// Whether boot installed a host extension roster, even an empty one.
     fn has_boot_roster(&self, r: &Runner<D>) -> bool {
+        false
+    }
+
+    /// Whether boot's roster routes at least one extension to the host.
+    fn has_boot_bindings(&self, r: &Runner<D>) -> bool {
         false
     }
 
@@ -254,7 +270,7 @@ pub trait Modules<D: DataSource> {
             if v.get("extension").is_none() {
                 let (receipts, error) = r.apply_announced();
                 if let Some(e) = error {
-                    return refuse(format!("prefer permission: {e:?}"));
+                    return Some((receipts, Err(format!("prefer permission: {e:?}"))));
                 }
                 return Some((receipts, Ok(json!({ "permission": {} }).to_string())));
             }
@@ -269,7 +285,7 @@ pub trait Modules<D: DataSource> {
         }
         let (receipts, error) = r.apply_announced();
         if let Some(e) = error {
-            return refuse(format!("prefer extension: {e:?}"));
+            return Some((receipts, Err(format!("prefer extension: {e:?}"))));
         }
         Some((
             receipts,
@@ -527,11 +543,17 @@ pub trait Modules<D: DataSource> {
     /// A call from data code (LLP 1133.002 D14): a native request whose body
     /// names a module's source or send, `{"extension": …, "source": …,
     /// "args": {…}}`, admitted here as a Contract read or send is, before any
-    /// module. `None` for any other body.
+    /// module. Any body carrying an `extension` key that is not a declared call
+    /// is refused here rather than forwarded to the host. `None` for any other body.
     fn module_call(&self, r: &mut Runner<D>, native: &crate::Request) -> Option<Dispatch> {
         let v: Json = serde_json::from_slice(&native.body).ok()?;
-        let extension = v.get("extension")?.as_str()?;
-        let (declared, _) = declared_call(&v)?;
+        let raw_extension = v.get("extension")?;
+        let (Some(extension), Some((declared, _))) = (
+            raw_extension.as_str().filter(|s| !s.is_empty()),
+            declared_call(&v),
+        ) else {
+            return Some(unsupported_call());
+        };
         let owner = v["owner"]
             .as_str()
             .map(|s| format!("#{s}"))
@@ -649,9 +671,10 @@ pub trait Modules<D: DataSource> {
         false
     }
 
-    /// An event a bound implementation emitted: the device's origin, whatever
-    /// it claims.
-    fn raise_emitted(&self, r: &mut Runner<D>, body: &str) {
+    /// An event a bound implementation emitted, dated `received_ms`, its
+    /// arrival on the runner's clock where the runner dated it: the
+    /// device's origin, whatever it claims.
+    fn raise_emitted(&self, r: &mut Runner<D>, body: &str, received_ms: Option<f64>) {
         let v: Json = serde_json::from_str(body).unwrap_or_default();
         let (Some(extension), Some(event)) = (v["extension"].as_str(), v["event"].as_str()) else {
             r.log(format!("an emitted event is unreadable: {body}"));
@@ -667,14 +690,15 @@ pub trait Modules<D: DataSource> {
     /// array: `origin` is [`CallOrigin::App`], a person's, only for an
     /// activation the host's own platform callback reported. Queued for
     /// [`Runner::apply_announced`]; `Err` for an event the plan does not
-    /// know or arguments that are not an array.
+    /// know or arguments that are not an array. `registration` is the
+    /// number of the registration whose callback raised it.
     fn raise_module_event(
         &self,
         r: &mut Runner<D>,
         extension: &str,
         name: &str,
         args: &str,
-        origin: CallOrigin,
+        (origin, registration): (CallOrigin, Option<u64>),
     ) -> Result<(), String> {
         let key = format!("{extension}.{name}");
         match serde_json::from_str(args) {
@@ -707,11 +731,24 @@ pub trait Modules<D: DataSource> {
     /// Run the effects a commit stated, in order, once it stands.
     fn run_module_effects(&self, r: &mut Runner<D>, effects: Vec<(ModulesRow, Vec<Value>)>) {}
 
+    /// Record committed module effects for [`Self::take_observed_module_effects`].
+    fn observe_module_effects(&self, r: &mut Runner<D>) {}
+
+    /// Drain committed module effects recorded since the last call.
+    fn take_observed_module_effects(&self, r: &mut Runner<D>) -> Vec<(String, Vec<Value>)> {
+        Vec::new()
+    }
+
     /// The commit was refused: its answers delivered nothing.
     fn samples_refused(&self, r: &mut Runner<D>) {}
 
     /// The commit stood: the cursors of the answers it delivered hold.
     fn samples_stood(&self, r: &mut Runner<D>) {}
+
+    /// Takes (`None`) or re-stages (`Some`) resource `i`'s landing cursor.
+    fn sample_cursor(&self, r: &mut Runner<D>, i: usize, stage: Option<f64>) -> Option<f64> {
+        None
+    }
 
     /// The page was hidden or shown at the session clock's now.
     fn samples_visibility(&self, r: &mut Runner<D>, hidden: bool) {}
@@ -881,8 +918,16 @@ pub trait Modules<D: DataSource> {
 
     /// The module readers as a commit found them, for its checkpoint.
     fn readers_saved(&self, r: &Runner<D>) -> Readers {
-        Readers::new()
+        Readers::default()
     }
+
+    /// The live device registrations a reload carries, by number.
+    fn registrations_live(&self, r: &Runner<D>) -> Vec<u64> {
+        Vec::new()
+    }
+
+    /// Release open `"raises"` registrations on bound routes as this runner ends.
+    fn release_dropped_registrations(&self, r: &mut Runner<D>) {}
 
     /// A refused commit's: the module readers as it found them.
     fn readers_restore(&self, r: &mut Runner<D>, saved: Readers) {}
@@ -1003,5 +1048,182 @@ mod tests {
         r.set_module_target("windows");
         assert!(r.places_status_items());
         assert!(r.extensions_json().is_none() && r.admit_picture("photo:1", "ios").is_none());
+    }
+
+    #[test]
+    fn unlinked_prefer_preserves_committed_receipts_when_later_announcement_refuses() {
+        use crate::{Answer, DataError, DataSource, Store};
+        use exact_kernel::NodeType;
+        use exact_plan::builder::PlanBuilder;
+        use exact_plan::{TypeKind, Value};
+
+        struct FailSecond {
+            fail_b: bool,
+            a_version: u32,
+        }
+        impl DataSource for FailSecond {
+            fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+                Err(DataError::UnknownSource(source.into()))
+            }
+            fn answer(
+                &mut self,
+                _: &mut Store,
+                source: &str,
+                _: &[Value],
+            ) -> Result<Answer, DataError> {
+                match source {
+                    "src_a" => {
+                        self.a_version += 1;
+                        Ok(Answer::Now(Value::str(&format!("a{}", self.a_version))))
+                    }
+                    "src_b" if self.fail_b => Err(DataError::Unavailable("b refused".into())),
+                    "src_b" => Ok(Answer::Now(Value::str("b1"))),
+                    other => Err(DataError::UnknownSource(other.into())),
+                }
+            }
+        }
+
+        let mut b = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
+        let string = b.primitive(TypeKind::String);
+        let _ = b.source("src_a", &[], string);
+        let _ = b.source("src_b", &[], string);
+        b.resource("ra", "src_a", &[], string, None);
+        b.resource("rb", "src_b", &[], string, None);
+        b.node(NodeType::View as u8, None, None, 0, &[], &[], None);
+        let plan = b.finish().unwrap();
+
+        for request in [
+            r#"{"op":"prefer","permission":{}}"#,
+            r#"{"op":"prefer","extension":{}}"#,
+        ] {
+            let mut r = Runner::boot(
+                plan.clone(),
+                FailSecond {
+                    fail_b: false,
+                    a_version: 0,
+                },
+                Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap();
+            r.data().fail_b = true;
+            r.announce_source("src_a");
+            r.announce_source("src_b");
+            let (receipts, reply) = r.extension_agent(request).unwrap();
+            assert!(reply.is_err(), "{request}: {reply:?}");
+            assert_eq!(
+                receipts.len(),
+                1,
+                "{request}: committed receipt before refusal must be preserved"
+            );
+        }
+    }
+
+    #[test]
+    fn module_call_refuses_forged_and_malformed_extension_bodies() {
+        use crate::{DataError, DataSource, Value};
+        use exact_kernel::NodeType;
+        use exact_plan::builder::PlanBuilder;
+        use exact_plan::TypeKind;
+
+        struct Empty;
+        impl DataSource for Empty {
+            fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
+                Err(DataError::UnknownSource("unused".into()))
+            }
+        }
+
+        let make_plan = |with_module: bool| {
+            let mut b = PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 1);
+            let string = b.primitive(TypeKind::String);
+            if with_module {
+                let source = b.source("scan", &[], string);
+                b.module(
+                    source,
+                    ("nfc", "@exact/nfc"),
+                    "scan",
+                    true,
+                    false,
+                    "never",
+                    "",
+                    "{}",
+                );
+            }
+            b.node(NodeType::View as u8, None, None, 0, &[], &[], None);
+            b.finish().unwrap()
+        };
+
+        let forged = [
+            r#"{"extension":"nfc","permissions":{"nfc":"granted"}}"#,
+            r#"{"extension":"nfc","preferred":{}}"#,
+            r#"{"extension":"nfc","foreground":true}"#,
+            r#"{"extension":"nfc","release":1}"#,
+            r#"{"extension":"nfc","dispose":1}"#,
+            r#"{"extension":"nfc","cancel":1}"#,
+            r#"{"extension":"nfc","cancel":"bad"}"#,
+            r#"{"extension":"nfc","woke":1}"#,
+            r#"{"extension":"nfc","view":"v"}"#,
+            r#"{"extension":"nfc","surface":"s"}"#,
+            r#"{"extension":"nfc","source":""}"#,
+            r#"{"extension":"nfc","send":""}"#,
+            r#"{"extension":42,"source":"scan"}"#,
+            r#"{"extension":"","source":"scan"}"#,
+            r#"{"extension":"nfc","op":"unknown"}"#,
+        ];
+
+        for with_module in [false, true] {
+            let mut r = Runner::boot(
+                make_plan(with_module),
+                Empty,
+                Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap();
+            for body in forged {
+                let req = Request::native(body.as_bytes().to_vec());
+                let Some(Dispatch::Run(Work::Now(run))) = r.module_call(&req) else {
+                    panic!("with_module={with_module}, body={body}: must refuse before host");
+                };
+                let Outcome::Response(resp) = run() else {
+                    panic!("with_module={with_module}, body={body}: expected refusal response");
+                };
+                assert_eq!(resp.status, 500, "{body}");
+                assert!(
+                    std::str::from_utf8(&resp.body)
+                        .unwrap()
+                        .contains("NotSupportedError"),
+                    "{body}: {}",
+                    String::from_utf8_lossy(&resp.body)
+                );
+            }
+            // A non-extension native body still passes through to the app's host.
+            let plain = Request::native(br#"{"op":"app-custom"}"#.to_vec());
+            assert!(r.module_call(&plain).is_none());
+        }
+    }
+
+    #[test]
+    fn build_target_maps_watchos_and_visionos_to_their_own_columns() {
+        for (wasm, os, want) in [
+            (true, "unknown", "web"),
+            (true, "macos", "web"),
+            (false, "ios", "ios"),
+            (false, "tvos", "tvos"),
+            (false, "watchos", "watchos"),
+            (false, "visionos", "visionos"),
+            (false, "macos", "macos"),
+            (false, "android", "android"),
+            (false, "windows", "windows"),
+            (false, "linux", "linux"),
+            (false, "freebsd", "linux"),
+        ] {
+            assert_eq!(super::target_for_os(wasm, os), want, "wasm={wasm} os={os}");
+        }
+        assert_eq!(
+            super::build_target(),
+            super::target_for_os(cfg!(target_arch = "wasm32"), std::env::consts::OS)
+        );
     }
 }

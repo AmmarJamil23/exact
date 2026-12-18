@@ -8,7 +8,7 @@ use super::{CompileError, Manifest};
 use contract_syntax::Span;
 use contract_types::strings::Strings;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The refusal of a base locale with no table names both repairs: the
@@ -38,6 +38,17 @@ fn base_missing<'a>(
     }
 }
 
+/// The tables in the `strings` directory `dir`, as every compile lists
+/// them: its `.json` files, sorted.
+pub(crate) fn listed(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
 /// The tables, `None` for an app without a `strings` directory.
 /// `source` is the root `app.contract`, which a manifest refusal names as
 /// the driver's own does.
@@ -53,8 +64,11 @@ pub(super) fn load(
         file: Some(file.into()),
         related: Box::new([]),
     };
-    let manifest = app_root.join("app.json");
-    let declared = if manifest.is_file() {
+    let manifest = Manifest::file_in(app_root);
+    if manifest.is_none() {
+        crate::observe_file(&app_root.join("app.json"));
+    }
+    let declared = if let Some(manifest) = manifest {
         let json = Manifest::read(app_root)
             .map_err(|message| {
                 vec![CompileError {
@@ -79,18 +93,14 @@ pub(super) fn load(
     };
     let dir = app_root.join("strings");
     let base = declared.clone().unwrap_or_else(|| "en".into());
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
+    crate::observe_listing(&dir);
+    let paths = match listed(&dir) {
+        Ok(paths) => paths,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && declared.is_none() => {
             return Ok(None)
         }
         Err(e) => return Err(vec![refusal("strings-unreadable", &dir, e.to_string())]),
     };
-    let mut paths: Vec<_> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "json"))
-        .collect();
-    paths.sort();
     let mut errors = Vec::new();
     let mut tables = BTreeMap::new();
     for path in &paths {
@@ -172,6 +182,7 @@ pub(super) fn load(
 }
 
 fn read_table(path: &Path) -> Result<BTreeMap<String, String>, String> {
+    crate::observe_file(path);
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let flat = || "a table is one flat object of texts: { \"key\": \"text\" }".to_string();

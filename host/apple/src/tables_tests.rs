@@ -2,16 +2,6 @@
 //! rows and cells stand and the order the table draws its rows in.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::DataError;
-
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 const APP: &str = r#"component App
   state wide = false
@@ -50,7 +40,7 @@ const PARTS: [&str; 6] = [
     "foot2-cell",
 ];
 
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner().kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
@@ -72,7 +62,7 @@ fn a_tables_size_order_and_places_reach_the_presenter() {
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, boot) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

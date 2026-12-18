@@ -3,15 +3,14 @@
 use exact_kernel::{paint_order, NodeFacts, NodeType, PropId, SortedMap, StyleId, StyleProps};
 use exact_plan::{BindingKind, BindingsRow, Plan};
 
-/// The CSS value, with NaN for a value outside the row's grammar.
+/// The CSS value, with NaN for a value outside the row's grammar. Trims CSS
+/// Syntax Level 3 §4.2 whitespace (`[\t\n\f\r ]`), matching `StyleValue::auto_i32`.
 pub const Z_INDEX: &str = r#"v=>{
   if(v==null)return null;
-  if(typeof v==='string'){
-    const t=v.trim();
-    if(!t)return null;
-    if(/^(auto|unset)$/i.test(t))return t.toLowerCase();
-  }
-  const n=typeof v==='number'?v:typeof v==='string'&&/^[+-]?\d+$/.test(v.trim())?Number(v):NaN;
+  const t=typeof v==='string'?v.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,''):null;
+  if(t==='')return null;
+  if(t&&/^(auto|unset)$/i.test(t))return t.toLowerCase();
+  const n=typeof v==='number'?v:t&&/^[+-]?\d+$/.test(t)?Number(t):NaN;
   return Number.isInteger(n)&&n>=-2147483648&&n<=2147483647?Math.max(-2147483645,Math.min(2147483645,n)):NaN;
 }"#;
 
@@ -101,6 +100,13 @@ pub(super) fn press_timing_map(
     )
 }
 
+/// Validate a computed `:active transition` on a node with no press paint, journaling invalid values.
+pub(super) fn press_timing_check(parser: &str, say: &str, view: &str) -> String {
+    format!(
+        "(v,el)=>{{if(v!=null&&!({parser})(v,false)){{{say}(`view ${{{view}(el)}}: invalid press-transition value ${{JSON.stringify(v)}}; unset`);}}return null;}}"
+    )
+}
+
 fn animations(plan: &Plan, words: &str) -> String {
     let names: Vec<_> = plan
         .keyframes
@@ -127,6 +133,7 @@ pub enum Parser {
     Transition,
     Animation,
     ComposedAnimation,
+    PressTranslate,
 }
 
 impl Parser {
@@ -135,10 +142,14 @@ impl Parser {
             Self::Transition => transitions(words, sampler),
             Self::Animation => animations(plan, words),
             Self::ComposedAnimation => composed_animation(words),
+            Self::PressTranslate => unreachable!("pressTranslateParts is a runtime export"),
         }
     }
 
     pub fn emit(self, plan: &Plan, uses: &mut crate::code::Uses) -> String {
+        if matches!(self, Self::PressTranslate) {
+            return uses.rt("pressTranslateParts").to_string();
+        }
         let words = uses.constant("$motionWords", motion_words);
         // (Only a transition's parser lowers a spring, for a layout row's text)
         let (name, sampler) = match self {
@@ -148,6 +159,7 @@ impl Parser {
             ),
             Self::Animation => ("$animationStacks", String::new()),
             Self::ComposedAnimation => ("$composeAnimation", String::new()),
+            Self::PressTranslate => unreachable!(),
         };
         uses.constant(name, || self.source(plan, &words, &sampler))
     }
@@ -615,7 +627,7 @@ pub fn binding_with_props(
             return flag(STACK, &test);
         }
         StyleId::Perspective => "v!=null&&parseFloat(v)>0",
-        StyleId::PressTranslate => return flag(POLICY, "v!=null&&String(v).trim()!==\"\"&&!/^(none|unset|initial|inherit|revert|revert-layer)$/i.test(String(v).trim())"),
+        StyleId::PressTranslate => return flag(POLICY, &format!("({})(v)!=null", parser(Parser::PressTranslate))),
         // A `rotate` row stacks at any angle, as the kernel counts it (paint_order.rs `own_from`): `none` is the
         // zero angle, which rows.rs writes as `0deg`.
         StyleId::Rotate => "v!=null",

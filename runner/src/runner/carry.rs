@@ -22,6 +22,15 @@ pub struct Carried {
     pub fresh_state: bool,
     /// Picked paths survive reloads, including copies still being imported.
     pub picked_count: u64,
+    /// The last live device registration's number (LLP 1133.002 D14): a
+    /// replacement numbers after it, so an event naming one the session
+    /// gave before names none of the replacement's.
+    pub registrations: u64,
+    /// The registrations open, or owed a release, when it was carried. A
+    /// host may keep their installations, so a replacement hears an event
+    /// naming one as no registration's; one naming another the session
+    /// gave is dropped.
+    pub live_registrations: Vec<u64>,
     /// Shared-target tokens survive reloads so pending claims remain readable.
     pub shared_tokens: Vec<(String, Value)>,
     /// Visit identities `(token, visit_id)` bound to live acknowledged share claims across reloads.
@@ -67,6 +76,8 @@ pub struct Carried {
     /// external storage is not asked again by a secret change after reload
     /// (LLP 1069.005 D2, LLP 1146).
     pub read_contents: Vec<(String, String, crate::StoreReadSet)>,
+    /// Declared `(resource, source)` pairs that evaluated a device fact in this runner.
+    pub fact_readers: Vec<(String, String)>,
     /// (Resource name, source name) pairs whose answer read the ambient clock
     /// (LLP 1195.000 D2.2): excluded from carry across a launch whose epoch changed.
     pub clock_readers: Vec<(String, String)>,
@@ -88,10 +99,14 @@ pub struct Carried {
     /// said once the new runner boots (LLP 1092 D4).
     pub forgot_waiting: Vec<(String, usize)>,
     /// The driver's fetch faults as they are (LLP 1103 D3, `Faults::spec`),
-    /// so a replacement neither revives a spent fault nor loses an armed one.
+    /// including an empty table so a reload never revives its launch table.
     /// A native host's replacement then shares the live table at its commit
     /// (`Runner::share_faults`).
     pub faults: Option<String>,
+    /// Live arming ids parallel to `faults` when captured by [`Runner::carry`],
+    /// so [`Runner::share_faults`] and [`Runner::share_faults_spent`] never
+    /// charge a rule re-armed before commit.
+    pub fault_arms: Vec<u64>,
     /// The window's app modes, (axis, value) (LLP 1121 D5): an app's
     /// `setMode` or the agent's `prefer mode` outlives a reload.
     pub modes: Vec<(String, String)>,
@@ -102,6 +117,15 @@ pub struct Carried {
 }
 
 impl Carried {
+    /// Snapshot of the carried fault table and its live arming ids, if carried.
+    pub fn fault_snapshot(&self) -> Option<super::FaultSnapshot> {
+        let spec = self.faults.clone()?;
+        Some(super::FaultSnapshot::from_parts(
+            spec,
+            self.fault_arms.clone(),
+        ))
+    }
+
     /// Take a disposable validation runner's answers, keeping the live session's
     /// sequence, state and router for the committed replacement.
     pub fn with_validated_answers(mut self, validated: Self) -> Self {
@@ -110,9 +134,12 @@ impl Carried {
         self.resources = validated.resources;
         self.waiting = validated.waiting;
         self.streams = validated.streams;
+        self.streams
+            .extend(validated.fact_readers.into_iter().map(|(n, _)| n));
         self.store_readers = validated.store_readers;
         self.keepers = validated.keepers;
         self.read_contents = validated.read_contents;
+        self.fact_readers = Vec::new();
         self.clock_readers = validated.clock_readers;
         self.epoch_at_zero = validated.epoch_at_zero;
         self
@@ -174,12 +201,15 @@ impl<D: super::DataSource> super::Runner<D> {
             last_view_id: self.ids.last_issued(),
             epoch: self.kernel.epoch(),
             fresh_state: true,
+            registrations: self.registrations.last,
+            live_registrations: self.registrations_live(),
             ..Carried::default()
         }
     }
 
     /// Everything a reload keeps.
     pub fn carry(&self) -> Carried {
+        let (fault_spec, fault_arms) = self.faults.snapshot().into_parts();
         Carried {
             generation: self.generation,
             last_view_id: self.ids.last_issued(),
@@ -196,6 +226,8 @@ impl<D: super::DataSource> super::Runner<D> {
                 .map(|tree| tree.carried_lists(&self.plan, &self.kernel))
                 .unwrap_or_default(),
             picked_count: self.picked_count,
+            registrations: self.registrations.last,
+            live_registrations: self.registrations_live(),
             shared_tokens: self
                 .router
                 .as_deref()
@@ -291,6 +323,7 @@ impl<D: super::DataSource> super::Runner<D> {
                     )
                 })
                 .collect(),
+            fact_readers: self.declared_where(|i| self.resources[i].fact_reader),
             clock_readers: self.declared_where(|i| self.resource_ambient_taint(i).0),
             epoch_at_zero: self.time.epoch_at_zero,
             now_ms: self.now_ms,
@@ -299,7 +332,8 @@ impl<D: super::DataSource> super::Runner<D> {
             persist_rest: self.carried_persisted(|i| self.persist_rest.get(&i)),
             peer_refused: self.peer_refused.clone(),
             forgot_waiting: self.forgot_waiting(),
-            faults: (!self.faults.is_empty()).then(|| self.faults.spec()),
+            faults: Some(fault_spec),
+            fault_arms,
             modes: self.modes(),
             uploads: self.carried_uploads(),
         }
@@ -344,6 +378,11 @@ impl<D: super::DataSource> super::Runner<D> {
         let epoch_changed = (self.time.epoch_at_zero - c.epoch_at_zero).abs() >= 1000.0;
         let carried_states: Vec<_> = (0..self.plan.resources.len())
             .map(|i| {
+                // Family rows assemble member answers in settlement and never
+                // adopt a plain resource's answer or watched topics.
+                if self.is_family(i) {
+                    return (false, None, Vec::new());
+                }
                 let name = self.plan.str(self.plan.resources[i].name);
                 let source = self.plan.str(self.plan.resources[i].source);
                 let is_clock = c
@@ -1023,5 +1062,100 @@ mod tests {
         assert_eq!(reloaded.resource("answer"), Some(&Value::str("ended")));
         assert!(reloaded.take_requests().is_empty());
         assert_eq!(reloaded.data().asks, 0);
+    }
+
+    #[test]
+    fn reloading_a_topic_watching_plain_resource_as_a_keyed_family_drops_the_watch() {
+        use crate::{Answer, DataError, DataSource, Outcome, Request, ResourceChange, Store};
+
+        struct TopicPost {
+            watch_topic: bool,
+        }
+        impl DataSource for TopicPost {
+            fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
+                Err(DataError::UnknownSource(source.into()))
+            }
+
+            fn answer(
+                &mut self,
+                store: &mut Store,
+                source: &str,
+                args: &[Value],
+            ) -> Result<Answer, DataError> {
+                assert_eq!(source, "post");
+                if self.watch_topic {
+                    store.observe_topic("news");
+                    return Ok(Answer::Now(Value::str(args[0].text())));
+                }
+                let mut req = Request::get(&format!("https://example.test/{}", args[0].text()));
+                req.method = "POST".into();
+                Ok(Answer::Later(req))
+            }
+
+            fn parse(
+                &mut self,
+                _: &mut Store,
+                _: &str,
+                args: &[Value],
+                _: Outcome,
+            ) -> Result<Answer, DataError> {
+                Ok(Answer::Now(Value::str(args[0].text())))
+            }
+        }
+
+        let plain_plan = contract::compile(
+            r#"component App
+  resource items = post("a") as shape string
+  view
+    text items
+"#,
+        )
+        .unwrap();
+        let first = Runner::boot(
+            plain_plan,
+            TopicPost { watch_topic: true },
+            Kernel::with_monospace(),
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        assert_eq!(first.resources[0].watching, ["news"]);
+        let carried = first.carry();
+        assert_eq!(carried.watched.len(), 1);
+
+        let family_plan = contract::compile(
+            r#"component App
+  resource items = post(k) for k in ["a"] key=k as shape string
+  view
+    text items.join(",")
+"#,
+        )
+        .unwrap();
+        let mut reloaded = Runner::boot_carrying(
+            family_plan,
+            TopicPost { watch_topic: false },
+            Kernel::with_monospace(),
+            &carried,
+            Default::default(),
+            "/",
+        )
+        .unwrap();
+        assert!(reloaded.is_family(0));
+        assert_eq!(
+            reloaded.resource("items"),
+            Some(&Value::list(vec![Value::str("")])),
+            "family row must assemble member placeholders rather than adopt the carried plain value"
+        );
+        assert!(reloaded.resources[0].watching.is_empty());
+
+        let pending = reloaded.take_requests();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].request.method, "POST");
+        assert!(reloaded
+            .changed(ResourceChange::Topic("news"))
+            .unwrap()
+            .is_none());
+        assert!(reloaded.holds(pending[0].ticket));
+        assert!(reloaded.take_requests().is_empty());
     }
 }

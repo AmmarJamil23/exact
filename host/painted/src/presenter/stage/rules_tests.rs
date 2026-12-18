@@ -234,6 +234,96 @@ fn a_batched_sheet_drag_settles_at_the_pace_and_position_of_its_lift() {
 }
 
 #[test]
+fn a_moving_sheets_drag_finishes_no_commit_pass_per_move() {
+    let mut p = phone_source(APP);
+    tap(&mut p, "open-info");
+    after(&mut p, 1000.);
+    p.host.mark_inputs();
+    let (_, frame) = p.top_sheet().unwrap();
+    let y = frame.1 + 10.;
+    let now = p.host().now();
+    let passes = |p: &mut Presenter<()>,
+                  act: &dyn Fn(&mut Presenter<()>) -> Result<bool, String>| {
+        let before = p.finished_commits;
+        p.person(now, |p| act(p)).unwrap();
+        p.finished_commits - before
+    };
+    passes(&mut p, &|p| p.pointer_down_at(200., y, now, now));
+    // The move past the slop lets the press go: a whole pass.
+    assert!(passes(&mut p, &|p| p.pointer_move_at(200., y + 24., now, now + 8.)) > 0);
+    for i in 1..=4 {
+        let to = y + 24. + 30. * i as f32;
+        assert_eq!(
+            passes(&mut p, &|p| p.pointer_move_at(
+                200.,
+                to,
+                now,
+                now + 8. * (i + 1) as f64
+            )),
+            0,
+            "move {i}"
+        );
+    }
+    let (_, (_, top, _, _)) = p.top_sheet().unwrap();
+    assert!(
+        near(top, frame.1 + 120.),
+        "the sheet follows the finger: {top}"
+    );
+    let end = y + 144.;
+    assert!(passes(&mut p, &|p| p.pointer_up_at(200., end, now, now + 48.)) > 0);
+}
+
+#[test]
+fn a_moving_sheets_batched_samples_feed_its_release_and_move_nothing() {
+    // Downward every 8 ms, fast and then slowing, so the release velocity depends on the
+    // points between the ends; the first move crosses the slop at either speed.
+    let trace = [24., 80., 150., 200., 230., 244., 250.];
+    let along = |dy: f32, flick: f32| 24. + (dy - 24.) * flick;
+    for flick in [1., 0.25] {
+        let settle = |batched: bool| {
+            let mut p = phone_source(APP);
+            tap(&mut p, "open-info");
+            after(&mut p, 1000.);
+            let (_, frame) = p.top_sheet().unwrap();
+            let y = frame.1 + 10.;
+            let now = p.host().now();
+            let at = |i: usize| now - 200. + 8. * i as f64;
+            p.pointer_down_at(200., y, now, at(0)).unwrap();
+            // Before the slop a sample is not the sheet's: a full move crosses it.
+            assert!(!p.record_pan_sample(200., y + 2., at(0) + 1.));
+            p.pointer_move_at(200., y + 24., now, at(1)).unwrap();
+            let last = trace.len() - 1;
+            for (i, &dy) in trace.iter().enumerate().take(last).skip(1) {
+                let to = y + along(dy, flick);
+                if batched {
+                    let before = p.top_sheet().map(|(_, f)| f.1);
+                    assert!(p.record_pan_sample(200., to, at(i + 1)));
+                    assert_eq!(
+                        p.top_sheet().map(|(_, f)| f.1),
+                        before,
+                        "a sample moved the sheet"
+                    );
+                } else {
+                    p.pointer_move_at(200., to, now, at(i + 1)).unwrap();
+                }
+            }
+            let end = y + along(trace[last], flick);
+            p.pointer_move_at(200., end, now, at(last + 1)).unwrap();
+            p.pointer_up_at(200., end, now, at(last + 1)).unwrap();
+            after(&mut p, 1000.);
+            p.top_sheet().map(|(_, f)| f.1)
+        };
+        let moved = settle(false);
+        let sampled = settle(true);
+        assert_eq!(
+            sampled.map(|t| (t * 100.).round()),
+            moved.map(|t| (t * 100.).round()),
+            "flick {flick}"
+        );
+    }
+}
+
+#[test]
 fn nan_x_move_while_sheet_drag_pending_reaches_pointer_validation() {
     let mut p = phone_source(APP);
     tap(&mut p, "open-info");
@@ -250,14 +340,14 @@ fn nan_x_move_while_sheet_drag_pending_reaches_pointer_validation() {
     p.pointer_move(x, y + 30., t + 16.).unwrap();
     assert!(p.stage_follows_finger());
     assert!(p.contact.is_none());
-    // Active vertical sheet drag keeps handling valid Y without falling into hover.
-    assert_eq!(p.pointer_move(f32::NAN, y + 40., t + 24.), Ok(true));
+    // Active vertical sheet drag rejects non-finite coordinates without falling into hover.
+    assert!(p.pointer_move(f32::NAN, y + 40., t + 24.).is_err());
     assert!(p.stage_follows_finger());
     p.pointer_cancel(t + 32.).unwrap();
 }
 
 #[test]
-fn nan_xy_move_on_pending_sheet_starts_drag_as_main_does() {
+fn nan_xy_move_on_pending_sheet_is_rejected_without_starting_drag() {
     let mut p = phone_source(APP);
     tap(&mut p, "open-info");
     after(&mut p, 1000.);
@@ -266,8 +356,9 @@ fn nan_xy_move_on_pending_sheet_starts_drag_as_main_does() {
     let (x, y) = (200., frame.1 + 10.);
     p.pointer_down(x, y, t).unwrap();
     assert!(p.stage_drag_pending());
-    assert_eq!(p.pointer_move(f32::NAN, f32::NAN, t + 8.), Ok(true));
-    assert!(p.stage_follows_finger());
+    assert!(p.pointer_move(f32::NAN, f32::NAN, t + 8.).is_err());
+    assert!(!p.stage_follows_finger());
+    assert!(p.stage_drag_pending());
     p.pointer_cancel(t + 16.).unwrap();
 }
 
@@ -878,4 +969,126 @@ fn bars_json_keeps_a_retained_sheet_on_an_unmatched_navigation_key() {
     after(&mut p, 1000.);
     assert!(p.top_sheet().is_none());
     assert!(p.bars_json()["sheet"].is_null());
+}
+
+/// Dismissing a sheet whose top route was pushed since the last paint keeps
+/// the finger's position and scrim even when an intermediate Back changes the
+/// sheet's detents, changing only the shown route (and bar) to the kept one.
+#[test]
+fn a_dismissed_sheet_with_unpainted_top_keeps_finger_position_and_scrim() {
+    let source = super::APP
+        .replace(
+            "  action back\n    nav = back(nav)",
+            "  state single = false\n  action back\n    single = true\n    nav = back(nav)",
+        )
+        .replace(
+            r#"navigationDetent="medium large""#,
+            r#"navigationDetent=(single ? "large" : "medium large")"#,
+        );
+    let mut p = phone_source(&source);
+    tap(&mut p, "open-info");
+    after(&mut p, 1000.);
+    let info_key = p.host().kernel().node(id(&p, "route-info")).unwrap().key;
+    let rest = p.top_sheet().unwrap().1 .1;
+    let medium_height = p.stage.sheets[0].heights[0];
+    let now = p.host().now();
+    let y = rest + 10.;
+    let down = (H - rest) * 0.6;
+    p.pointer_down(206., y, now).unwrap();
+    p.pointer_move(206., y + 10., now + 10.).unwrap();
+    p.pointer_move(206., y + down, now + 60.).unwrap();
+    let finger_top = p.top_sheet().unwrap().1 .1;
+    let expected_fade = (H - finger_top).max(medium_height);
+    // Push settings inside the sheet without painting it, then release the drag.
+    let open = id(&p, "open-settings");
+    assert_eq!(p.host.dispatch_at(open, Event::Press, now + 60.), None);
+    assert_eq!(p.after_commit(), None);
+    assert!(has(&p, "route-settings"));
+    p.pointer_up(206., y + down, now + 70.).unwrap();
+    p.run_commands(|| ());
+    assert!(!has(&p, "route-info"));
+    let [closing] = p.stage.closing.as_slice() else {
+        panic!("{} closing sheets", p.stage.closing.len());
+    };
+    assert_eq!(closing.shown, info_key);
+    assert!(
+        near(closing.from, finger_top),
+        "expected finger top {finger_top}, got {} (detent jump)",
+        closing.from
+    );
+    assert!(
+        near(closing.fade, expected_fade),
+        "expected finger scrim fade {expected_fade}, got {}",
+        closing.fade
+    );
+}
+
+#[test]
+fn pop_pair_cache_skips_unrelated_commits_and_invalidates_on_display_and_name() {
+    let source = r##"routes nav
+  home "/"
+    detail "/detail"
+component App
+  state count = 0
+  state hidden = false
+  state tag = "hero"
+  action openDetail
+    nav = push(nav, "/detail")
+  action back
+    nav = back(nav)
+  action bump
+    count = count + 1
+  action toggleHide
+    hidden = !hidden
+  action rename
+    tag = (tag == "hero" ? "other" : "hero")
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" viewport-fit="cover" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` testId="route-home" position="absolute" inset=0 background-color="#ffffff"
+            box sharedElement="hero" testId="home-hero" width=80 height=80 background-color="#2563eb"
+            button press=openDetail testId="open-detail" height=40
+              text "Detail"
+        if e.name == "detail"
+          column navigationKey=`${e.id}` testId="route-detail" position="absolute" inset=0 background-color="#ffffff"
+            text `${count}` testId="count"
+            column display=(hidden ? "none" : "flex")
+              box sharedElement=tag testId="detail-hero" width=120 height=120 background-color="#2563eb"
+            button press=bump testId="bump" height=40
+              text "Bump"
+            button press=toggleHide testId="toggle-hide" height=40
+              text "Hide"
+            button press=rename testId="rename" height=40
+              text "Rename"
+"##;
+    let mut p = phone_source(source);
+    tap(&mut p, "open-detail");
+    after(&mut p, 1000.);
+    let detail_hero = p.host().kernel().node(id(&p, "detail-hero")).unwrap().key;
+    let home_hero = p.host().kernel().node(id(&p, "home-hero")).unwrap().key;
+    assert_eq!(p.stage.pops.2, vec![(detail_hero, home_hero)]);
+    let rebuilds = p.stage.pops_rebuilds;
+    let epoch_before = p.host().kernel().epoch();
+
+    // Unrelated text update bumps kernel epoch without rebuilding pop pairs.
+    tap(&mut p, "bump");
+    assert!(p.host().kernel().epoch() > epoch_before);
+    assert_eq!(p.stage.pops_rebuilds, rebuilds);
+    assert_eq!(p.stage.pops.2, vec![(detail_hero, home_hero)]);
+
+    // Toggling display: none on an unnamed ancestor invalidates and clears the pair.
+    tap(&mut p, "toggle-hide");
+    assert_eq!(p.stage.pops_rebuilds, rebuilds + 1);
+    assert!(p.stage.pops.2.is_empty());
+
+    // Restoring display rebuilds and finds the pair again.
+    tap(&mut p, "toggle-hide");
+    assert_eq!(p.stage.pops_rebuilds, rebuilds + 2);
+    assert_eq!(p.stage.pops.2, vec![(detail_hero, home_hero)]);
+
+    // Renaming sharedElement invalidates and clears the pair.
+    tap(&mut p, "rename");
+    assert_eq!(p.stage.pops_rebuilds, rebuilds + 3);
+    assert!(p.stage.pops.2.is_empty());
 }

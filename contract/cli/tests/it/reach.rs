@@ -261,15 +261,71 @@ fn shortcuts_are_the_last_list_and_a_pin_is_requested() {
     );
 }
 
-/// Where the platform has no shortcut list, the send is refused
-/// `NotSupportedError` (D17).
 #[test]
-fn shortcuts_are_refused_where_the_platform_has_none() {
-    let (_app, mut r) = boot("web");
-    r.set_module_target("web");
+fn only_shortcuts_that_open_a_route_reach_the_windows_package() {
+    let (app, mut r) = boot("windows-shortcuts");
+    let bound = contract::native::bound(&app.0, &["quick-actions"], "windows").unwrap();
+    assert_eq!(bound.len(), 1);
+    r.set_module_target("windows");
+    let (send, received) = std::sync::mpsc::channel();
+    r.native_slot().host(Some(std::sync::Arc::new(
+        move |body: Vec<u8>, reply: exact_runner::Reply| {
+            let call: Json = serde_json::from_slice(&body).unwrap();
+            if call["send"].is_string() {
+                send.send(call).unwrap();
+            }
+            reply.send(exact_runner::Outcome::Response(exact_runner::Response {
+                status: 200,
+                headers: vec![],
+                body: b"{}".to_vec(),
+            }));
+        },
+    )));
+    r.bind_extensions(&[&bound[0].extension], &[]);
     act(&mut r, "shortcut", vec![s("/book/1")]);
-    assert_eq!(extension(&r, "quick-actions")["shortcuts"], json!([]));
-    assert!(logs(&r).contains("NotSupportedError"), "{}", logs(&r));
+    act(&mut r, "shortcut", vec![s("/elsewhere")]);
+    act(&mut r, "clear", vec![]);
+    let calls: Vec<_> = received.try_iter().collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0]["args"]["shortcuts"][0]["url"], "/book/1");
+    assert_eq!(calls[1]["send"], "clearAppShortcuts");
+    assert!(logs(&r).contains("matches none of the routes"));
+}
+
+/// Where the platform has no shortcut list (`web`, `linux`, `tvos`, `terminal`),
+/// `setAppShortcuts` and `clearAppShortcuts` do nothing, leave shortcuts empty,
+/// note the absence once per send in the journal, and never log a refusal
+/// (D3, D17, LLP 1133.004 D5).
+#[test]
+fn shortcuts_do_nothing_where_the_platform_has_none() {
+    for target in ["web", "linux", "tvos", "terminal"] {
+        let (_app, mut r) = boot(target);
+        r.set_module_target(target);
+        act(&mut r, "shortcut", vec![s("/book/1")]);
+        act(&mut r, "shortcut", vec![s("/book/2")]);
+        assert_eq!(
+            extension(&r, "quick-actions")["shortcuts"],
+            json!([]),
+            "{target}"
+        );
+        let set_note =
+            format!("setAppShortcuts: not supported on {target}, where each call does nothing");
+        let journal = logs(&r);
+        assert_eq!(journal.matches(&set_note).count(), 1, "{target}: {journal}");
+        assert!(!journal.contains("refused"), "{target}: {journal}");
+
+        act(&mut r, "clear", vec![]);
+        act(&mut r, "clear", vec![]);
+        let clear_note =
+            format!("clearAppShortcuts: not supported on {target}, where each call does nothing");
+        let journal = logs(&r);
+        assert_eq!(
+            journal.matches(&clear_note).count(),
+            1,
+            "{target}: {journal}"
+        );
+        assert!(!journal.contains("refused"), "{target}: {journal}");
+    }
 }
 
 #[test]
@@ -700,4 +756,48 @@ fn an_alternate_entry_ignores_main_entry_manifest_declarations() {
         format!("{refused:?}").contains("quick-actions-root"),
         "main entry without navigate=: {refused:?}"
     );
+}
+
+#[test]
+fn watch_and_terminal_entries_ignore_main_entry_shortcuts_and_intents() {
+    let main_source = "routes nav\n  home \"/\"\ncomponent App\n  derive current = top(nav)\n  state n = 0\n  tool log writes \"Log.\" = log\n  action log\n    n = n + 1\n  action follow(url: string)\n    nav = go(nav, url)\n  view\n    main navigationKey=`${current.id}` navigate=follow\n      text `${n}`\n";
+    let app = App::new("watch-terminal-reach", main_source);
+    std::fs::write(
+        app.0.join("app.json"),
+        json!({
+            "app": { "id": "com.exact.wt", "name": "WatchTerminal" },
+            "lang": "en",
+            "shortcuts": [{ "name": "Home", "url": "/" }],
+            "intents": { "tools": { "log": { "title": "Log", "doors": ["apple"] } } },
+            "controls": [{ "kind": "log", "title": "Log", "symbol": "plus", "tool": "log" }],
+            "watch": { "source": "watch.contract", "component": "WatchApp" }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let watch_path = app.0.join("watch.contract");
+    std::fs::write(
+        &watch_path,
+        "component WatchApp\n  view\n    text \"Watch\"\n",
+    )
+    .unwrap();
+    let manifest = contract::Manifest::read(&app.0).unwrap();
+    let watch_entry = manifest.watch().unwrap().expect("watch entry");
+    let watch_plan = contract::compile_watch(&app.0, &watch_entry)
+        .unwrap_or_else(|e| panic!("watch entry should ignore main shortcuts/intents: {e:?}"));
+    assert_eq!(watch_plan.app_id, "com.exact.wt");
+    assert_eq!(watch_plan.manifest_lang(), "en");
+    assert!(watch_plan.controls.is_empty());
+
+    let terminal_path = app.0.join("terminal.contract");
+    std::fs::write(
+        &terminal_path,
+        "component TerminalApp\n  view\n    text \"Term\"\n",
+    )
+    .unwrap();
+    let terminal_plan = contract::compile_path_terminal(&terminal_path)
+        .unwrap_or_else(|e| panic!("terminal entry should ignore main shortcuts/intents: {e:?}"));
+    assert_eq!(terminal_plan.app_id, "com.exact.wt");
+    assert_eq!(terminal_plan.manifest_lang(), "en");
+    assert!(terminal_plan.controls.is_empty());
 }

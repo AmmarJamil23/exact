@@ -25,6 +25,9 @@ exact-runner = { path = "../../../runner" }
 exact-web = { path = "../../../host/web" }
 exact-web-capabilities = { path = "../../../host/web-capabilities" }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+exact-render = { path = "../../../host/render" }
+
 [[bin]]
 name = "metrics"
 path = "src/bin/metrics.rs"

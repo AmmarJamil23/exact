@@ -150,9 +150,10 @@ final class KeyboardSheetIOSTests: XCTestCase {
         XCTAssertTrue(risen, "the keyboard rose while the sheet was being presented")
         XCTAssertGreaterThan(frames, 0, "frames were drawn while the sheet slid up")
         let sheet = try XCTUnwrap(p.modalHost.coordinateView), route = try XCTUnwrap(p.modalHost.routes.last?.node)
+        // The route's native view reaches past the keys to the sheet's edge (LLP 1123 D13)
         until("then the route ends at the keys") {
             guard let top = p.keyboardTop else { return false }
-            return abs(route.convert(route.bounds, to: nil).maxY - top) < 1
+            return abs(route.convert(route.laidOutBox, to: nil).maxY - top) < 1
         }
         let laid = Dictionary(p.views.values.filter { $0.window != nil }.map { ($0.id, $0.convert(CGPoint.zero, to: sheet)) }) { a, _ in a }
         let off = drawn.compactMap { d in laid[d.id].map { (d, max(abs(d.at.x - $0.x), abs(d.at.y - $0.y))) } }.max { $0.1 < $1.1 }
@@ -183,7 +184,7 @@ final class KeyboardSheetIOSTests: XCTestCase {
         let route = try XCTUnwrap(p.modalHost.routes.last?.node)
         let container = try XCTUnwrap(session.presenter.navigationHost.controllers[route.id]?.view)
         XCTAssertTrue(list.isDescendant(of: container), "the list lies in the presented route's view")
-        let side = container.safeAreaInsets.right, box = list.convert(list.bounds, to: container).maxX
+        let side = container.safeAreaInsets.right, box = list.convert(list.laidOutBox, to: container).maxX
         let reached = try XCTUnwrap(collection.superview).convert(collection.frame, to: container).maxX
         if try XCTUnwrap(window).traitCollection.placesVerticalBar {
             // On an iPhone Duo the case is the one this tests: the list's edge meets the sheet's clearance of the strip
@@ -251,6 +252,44 @@ final class KeyboardSheetIOSTests: XCTestCase {
         until("the dialog's entry ends") { p.dialogHost.top == nil }
         XCTAssertEqual(scroller.keyboardDismissMode, UIScrollView.KeyboardDismissMode.none, "given back: UIKit's")
         XCTAssertFalse(dialog.pageScroller === scroller, "it no longer scrolls for the dialog")
+    }
+
+    /// Swiping down a route sheet or a dialog sheet dismisses the keyboard when the swipe starts, rather than leaving
+    /// it over the page after the sheet has gone.
+    func testASheetSwipedDownTakesTheKeyboardWithIt() throws {
+        guard let scene = hostedWindowScene() else {
+            throw missing("scene", "a sheet and the system keyboard need the hosted app's window scene")
+        }
+        let session = try fixture(scene)
+        let p = session.presenter
+        p.press(try XCTUnwrap(named("open")).id)
+        until("the sheet is presented") { self.named("name")?.field?.window != nil && p.modalHost.coordinateView != nil }
+        let route = try XCTUnwrap(p.modalHost.owner?.presentationController)
+        try swipeTakesTheKeyboard(try XCTUnwrap(named("name")?.field)) { p.modalHost.presentationControllerWillDismiss(route) }
+        // The swipe finishes: UIKit dismisses the sheet, then tells its delegate.
+        route.presentingViewController.dismiss(animated: false)
+        p.modalHost.presentationControllerDidDismiss(route)
+        until("the sheet has gone") { p.modalHost.owner == nil && self.named("open-note")?.window != nil }
+
+        p.press(try XCTUnwrap(named("open-note")).id)
+        until("the dialog sheet is presented") { self.named("note")?.field?.window != nil && p.dialogHost.top != nil }
+        var presented: UIViewController = try XCTUnwrap(p.dialogHost.top)
+        while let parent = presented.parent { presented = parent }
+        let dialog = try XCTUnwrap(presented.presentationController), sheets = try XCTUnwrap(p.dialogHost as? DialogSheets)
+        try swipeTakesTheKeyboard(try XCTUnwrap(named("note")?.field)) { sheets.presentationControllerWillDismiss(dialog) }
+    }
+
+    /// `begin` makes the delegate call UIKit makes as the swipe starts: the field resigns at once, while the sheet is
+    /// still on screen.
+    private func swipeTakesTheKeyboard(_ field: UIView, file: StaticString = #filePath, line: UInt = #line, _ begin: () -> Void) {
+        let shown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
+        field.becomeFirstResponder()
+        wait(for: [shown], timeout: 10)
+        let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+        begin()
+        XCTAssertFalse(field.isFirstResponder, "the field let go of the keyboard as the swipe began", file: file, line: line)
+        wait(for: [hidden], timeout: 10)
+        until("the app reads no overlap", file: file, line: line) { (try? self.viewport()["keyboardHeight"] as? Double) == 0 }
     }
 }
 /// A display link's target, which a run of the run loop calls each frame.

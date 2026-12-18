@@ -289,11 +289,12 @@ pub(crate) struct AndroidManifestPermissions {
 
 fn read_app_manifest(app_root: &Path) -> Result<Value, String> {
     let resolved = app_root.join(".shells/app.json");
-    let path = if resolved.is_file() {
+    let path = if crate::observed_is_file(&resolved) {
         resolved
     } else {
         app_root.join("app.json")
     };
+    crate::observe_file(&path);
     if !path.exists() {
         return Ok(Value::Null);
     }
@@ -476,6 +477,30 @@ pub(crate) fn implementation_imports(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The builder can only bind desktop implementations exported by the package.
+    #[test]
+    fn each_packages_desktop_implementation_is_exported() {
+        let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        let mut missing = Vec::new();
+        for package in std::fs::read_dir(&packages).unwrap() {
+            let package = package.unwrap();
+            for target in ["linux", "windows"] {
+                let Some(json) = read(&package.path().join(target).join("exact.json")) else {
+                    continue;
+                };
+                let manifest = read(&package.path().join("package.json")).unwrap();
+                let exported = &manifest["exports"][format!("./{target}")];
+                if json["platform"] == target && exported != &format!("./{target}/exact.json") {
+                    missing.push(format!(
+                        "{}/{target}",
+                        package.file_name().to_string_lossy()
+                    ));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "not exported: {missing:?}");
+    }
 
     #[test]
     fn desktop_binding_stops_at_the_nearest_provider() {

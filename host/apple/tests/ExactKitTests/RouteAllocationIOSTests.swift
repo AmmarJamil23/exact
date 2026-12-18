@@ -93,5 +93,32 @@ final class RouteAllocationIOSTests: XCTestCase {
         XCTAssertGreaterThan(after.minY, 0)
         XCTAssertGreaterThan(after.height, 200)
     }
+
+    /// LLP 1123 D4: on iOS 27.1 Duo, disabling the vertical bar restores horizontal-bar
+    /// `edgesForExtendedLayout = []` placement (top below bar, zero top safe area), matching plain UIKit.
+    func testExtendedLayoutNoneWithVerticalBarDisabledMatchesPlainUIKit() throws {
+        guard #available(iOS 27.1, *) else { throw XCTSkip("vertical bar is iOS 27.1's") }
+        guard let scene = hostedWindowScene() else { throw missing("scene", "a route's controller is in a window") }
+        let window = UIWindow(windowScene: scene)
+        window.frame = scene.coordinateSpace.bounds
+        let presenter = Presenter()
+        let node = NodeView(id: 1, kind: "view", presenter: presenter)
+        node.props["navigationExtendedLayout"] = "none"
+        node.props["navigationVerticalBar"] = "disabled"
+        let route = RouteController(node)
+        route.title = "Horizontal"
+        route.followAllocation()
+        let nav = UINavigationController(rootViewController: route)
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        self.window = window
+        window.layoutIfNeeded()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.1))
+        window.layoutIfNeeded()
+
+        let screen = route.view.convert(route.view.bounds, to: window)
+        XCTAssertGreaterThan(screen.minY, 0)
+        XCTAssertEqual(route.view.safeAreaInsets.top, 0, accuracy: 0.5)
+    }
 }
 #endif

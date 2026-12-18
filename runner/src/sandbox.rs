@@ -259,6 +259,7 @@ mod tests {
         );
         assert!(refused("device.health-read purpose.health").contains("HealthKit"));
         assert!(refused("device.health-write purpose.health").contains("HealthKit"));
+        assert!(refused("device.health-background").contains("HealthKit"));
         assert!(refused("telepathy.read minds").contains("audited"));
     }
 }

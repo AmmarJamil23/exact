@@ -4,6 +4,7 @@
 //! scale stands.
 use super::super::kept_rows_tests::{Heard, Keeps};
 use super::*;
+use crate::presenter::fixtures::Rows;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -206,20 +207,6 @@ fn a_kept_row_is_stilled_when_less_motion_is_asked_for() {
 
 #[test]
 fn a_row_rebound_to_another_item_plays_nothing_for_its_value() {
-    struct Rows;
-    impl DataSource for Rows {
-        fn query(
-            &mut self,
-            _: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Ok(exact_runner::Value::list(
-                (0..200)
-                    .map(|x| exact_runner::Value::Number(x as f64))
-                    .collect(),
-            ))
-        }
-    }
     let source = r#"component App
   resource rows = rows() as shape number[]
   view
@@ -230,7 +217,7 @@ fn a_row_rebound_to_another_item_plays_nothing_for_its_value() {
 "#;
     let (mut p, error) = Presenter::boot_with(
         &crate::test_plan(source),
-        Rows,
+        Rows::Fixed(200),
         (400., 500.),
         1.,
         PathBuf::new(),

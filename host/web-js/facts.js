@@ -14,7 +14,7 @@
 //   surface's published record, decoded against each reader's shape.
 import { data, Resources, commit, R, Refusal, Kept, say, Sounds } from "./rt.js";
 import * as rt from "./rt.js";
-import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, rootFullscreen, preferences, UPDATES, updateCode, anyInputCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, drawnBox, launchPlatform } from "./navigation.js";
+import { environment, screenOrientation, keyboardInset, onKeyboard, displayMode, rootFullscreen, preferences, UPDATES, updateCode, anyInputCode, onPreferences, pageReporter, fold, foldEnv, onFold, preferFold, preferDisplayMode, preferAnyInput, drawnBox, launchPlatform, reportTime, reportPlace } from "./navigation.js";
 
 const asShown = (shown, f) => rt.Origin ? rt.Origin.asShown(shown, f) : f();
 const pageShown = () => rt.Origin ? rt.Origin.pageShown() : true;
@@ -57,6 +57,22 @@ export function viewportFacts(geometry = false, layout = layoutFacts(geometry)) 
     keyboardHeight,
     gpuTier: reporter()?.fields()["gpu-tier"] ?? "high" }; // @ref LLP 1139.003 D2: the page facts' tier; this target has no GPU module, so the screen's class, or the agent's
 }
+function sameViewportFacts(a, b) {
+  for (const key in a) {
+    const x = a[key], y = b[key];
+    if (x === y) continue;
+    if (key === "anyPointer") {
+      if (x.length !== y.length || x.some((v, i) => v !== y[i])) return false;
+      continue;
+    }
+    if (key === "segments") {
+      if (x.length !== y.length || x.some((s, i) => s.x !== y[i].x || s.y !== y[i].y || s.width !== y[i].width || s.height !== y[i].height)) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
 let Ahead;
 /** Takes the reading `viewport` answers the boot from, with the insets for `insets`. The plan calls it where its next
  * statement writes: `fitViewport`, which gives a root that says `resizes-content` its height. */
@@ -66,10 +82,12 @@ export function viewport(readers) {
   // `mount` writes anything, and the browser delivers no resize or keyboard change inside a task; a reader asked
   // between the boot's writes would bring style and layout up to date with them. What those writes themselves
   // change, the listeners below hear after the boot, and from then on each answer reads the page.
-  const atBoot = Ahead ?? layoutFacts(Object.values(readers).some(([names]) => names.some(safeArea)));
+  const needGeometry = Object.values(readers).some(([names]) => names.some(safeArea));
+  const atBoot = Ahead ?? layoutFacts(needGeometry);
+  let lastFacts = viewportFacts(needGeometry, atBoot), pendingFacts = null;
   (data.reserved ??= {}).exactViewport = (_, a, name) => {
     const [names, shape] = readers[name];
-    const facts = viewportFacts(names.some(safeArea), rt.booting?.() ? atBoot : undefined);
+    const facts = pendingFacts ?? viewportFacts(names.some(safeArea), rt.booting?.() ? atBoot : undefined);
     return shape ? shaped(shape, facts, "viewport", name) : byName(readers, name, facts);
   };
   if (typeof addEventListener !== "function") return;
@@ -78,8 +96,21 @@ export function viewport(readers) {
   let told = `${atBoot.width}x${atBoot.height}`;
   const changed = () => {
     if (rt.deferForReplacement(changed)) return;
-    const ok = asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === "exactViewport") R(r); }, "viewport", undefined, told !== (told = size())));
-    if (ok !== false) rt.notifyKeyboardGeometry?.();
+    const next = viewportFacts(needGeometry);
+    if (sameViewportFacts(lastFacts, next)) return;
+    const nextSize = size(), resized = told !== nextSize;
+    pendingFacts = next;
+    let ok;
+    try {
+      ok = asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === "exactViewport") R(r); }, "viewport", undefined, resized));
+    } finally {
+      pendingFacts = null;
+    }
+    if (ok !== false) {
+      lastFacts = next;
+      told = nextSize;
+      rt.notifyKeyboardGeometry?.();
+    }
   };
   addEventListener("resize", changed);
   globalThis.visualViewport?.addEventListener("resize", changed);
@@ -94,6 +125,7 @@ export function viewport(readers) {
   // Its `display-mode` is always the substitute (LLP 1039 D7).
   (globalThis.exact ??= {}).fold = { prefer: (f) => preferFold(f && Object.keys(f).length ? f : null), env: foldEnv };
   globalThis.exact.displayMode = { prefer: (mode) => { preferDisplayMode(mode); changed(); } };
+  globalThis.exact.anyInput = { prefer: (value) => { preferAnyInput(value); changed(); } };
 }
 /** `viewport` with `exactViewport().fullscreen` (LLP 1039 D7): imported only by plans that declare `fullscreen`, so
  * plans without it bundle neither `rootFullscreen` nor the `fullscreenchange` listener. */
@@ -160,11 +192,17 @@ export function page(readers, manifestLang = "en") {
   // `presented` (LLP 1069.000 D2 r7): true from the first animation frame after the first commit, at which the
   // browser presents its picture; under the agent from the first commit (the reporter's).
   let asked = false;
-  if (!facts.agent && typeof requestAnimationFrame === "function") rt.After?.push(() => {
-    if (asked) return;
-    asked = true;
-    requestAnimationFrame(() => { if (facts.presentedNow()) pageChanged(); });
-  });
+  if (!facts.agent && !facts.fields().presented && typeof requestAnimationFrame === "function" && rt.After) {
+    if (rt.Hosts) rt.Hosts.presenting = true;
+    rt.After.push(() => {
+      if (asked) return;
+      asked = true;
+      requestAnimationFrame(() => {
+        try { if (facts.presentedNow()) pageChanged(); }
+        finally { if (rt.Hosts) { rt.Hosts.presenting = false; rt.Hosts.onPresented?.(); } }
+      });
+    });
+  }
 }
 
 // Page fields' readers, and with `freezes` the freeze edge, which physical output and a sequence need even if the
@@ -199,6 +237,15 @@ let timeReaders = {};
 export function time(readers) { timeReaders = readers; }
 /** `facts`: every `exactTime` field, by the runner's names; the fields resource `name` declares, in its order. */
 export const timeFields = (name, facts) => byName(timeReaders, name, facts);
+/** Answer `exactTime` from the browser's clock and locale, re-answering when the zone offset moves (LLP 1027.000.000 D2). */
+export function installExactTime() {
+  (data.reserved ??= {}).exactTime = (_, a, name) => {
+    const [epochAtZero, utcOffset] = reportTime(rt.clock.now), [locale, timeZone, seed, formatLocale] = reportPlace().split("\0");
+    return timeFields(name, { epochAtZero, utcOffset, locale, timeZone, seed: Number(seed), formatLocale: formatLocale || locale, resolvedLocale: rt.resolvedLocale() });
+  };
+  let told = reportTime(rt.clock.now)[1];
+  rt.Clocked.push(() => { const o = reportTime(rt.clock.now)[1]; if (o === told) return; told = o; commit(() => { for (const r of Resources) if (r.source === "exactTime" || r.clock) R(r); }, "time"); });
+}
 
 /** Each reader's second entry: the value the build baked, if it baked one
  * (a plan built from source did not): the embedded answer. */
@@ -256,6 +303,7 @@ export function geometry(readers) {
       held.clear();
       said.clear();
       rt.Reporting?.own?.clear();
+      rt.Reporting?.ownScroll?.clear();
     } else if (cause === "scroll" || cause === "report") {
       chain = 0;
       looping.clear();
@@ -281,14 +329,51 @@ export function geometry(readers) {
     for (const name of moved) looping.add(name);
     generation++;
     ours = true;
+    // Snapshot watched elements (resize, intersection, scroll) and scroll ancestors of moved geometry targets
+    // before the correction commit so reports or deferred browser scrolls caused by this correction continue its chain (LLP 1123 D6, D17)
+    const snap = (e) => {
+      const r = e.getBoundingClientRect();
+      return `${r.left},${r.top},${r.width},${r.height},${e.scrollLeft ?? 0},${e.scrollTop ?? 0},${e.scrollWidth ?? 0},${e.scrollHeight ?? 0}`;
+    };
+    const scrollSnap = (e) => `${e.scrollLeft ?? 0},${e.scrollTop ?? 0},${e.scrollWidth ?? 0},${e.scrollHeight ?? 0}`;
+    const watchedBefore = [...rt.Reporting?.watched ?? []].map((e) => [e, snap(e), scrollSnap(e)]);
+    const scrollTargets = new Set();
+    for (const t of told.values()) {
+      if (!moved.includes(t.name) || typeof t.args?.[0] !== "string") continue;
+      for (let el = globalThis.document?.getElementById?.(t.args[0]); el; el = el.parentElement) scrollTargets.add(el);
+    }
+    const rootScroller = globalThis.document?.scrollingElement;
+    if (rootScroller) scrollTargets.add(rootScroller);
+    const scrollsBefore = [...scrollTargets].map((e) => [e, scrollSnap(e)]);
+    const winBefore = `${globalThis.scrollX ?? 0},${globalThis.scrollY ?? 0}`;
     // A refreshed name's snapshots go, and those its readers still read come back with the reads: an instance that
     // has gone reads nothing and leaves none
     for (const [k, t] of told) if (moved.includes(t.name)) told.delete(k);
-    // An observed element this correction resizes will report it: that report is the correction's own
-    const size = (e) => { const r = e.getBoundingClientRect(); return r.width + "," + r.height; };
-    const before = [...rt.Reporting?.watched ?? []].map((e) => [e, size(e)]);
-    asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === "exactGeometry" && moved.includes(r.name)) R(r); }, "geometry"));
-    for (const [e, s] of before) if (e.isConnected && size(e) !== s) rt.Reporting.own.add(e);
+    if (rt.Reporting) rt.Reporting.trackingScroll = true;
+    try {
+      asShown(pageShown(), () => commit(() => { for (const r of Resources) if (r.source === "exactGeometry" && moved.includes(r.name)) R(r); }, "geometry"));
+    } finally {
+      if (rt.Reporting) rt.Reporting.trackingScroll = false;
+    }
+    for (const [e, s, ss] of watchedBefore) {
+      if (!e.isConnected) continue;
+      if (snap(e) !== s) rt.Reporting.own?.add(e);
+      if (scrollSnap(e) !== ss) rt.Reporting.ownScroll?.add(e);
+    }
+    for (const [e, ss] of scrollsBefore) {
+      if (e.isConnected && scrollSnap(e) !== ss) {
+        rt.Reporting?.ownScroll?.add(e);
+        if (e === rootScroller) {
+          rt.Reporting?.ownScroll?.add(globalThis);
+          if (globalThis.document) rt.Reporting?.ownScroll?.add(globalThis.document);
+        }
+      }
+    }
+    if (`${globalThis.scrollX ?? 0},${globalThis.scrollY ?? 0}` !== winBefore) {
+      rt.Reporting?.ownScroll?.add(globalThis);
+      if (globalThis.document) rt.Reporting?.ownScroll?.add(globalThis.document);
+      if (rootScroller) rt.Reporting?.ownScroll?.add(rootScroller);
+    }
   };
   rt.After?.push(() => {
     const reporting = rt.Reporting?.now;
@@ -299,13 +384,25 @@ export function geometry(readers) {
   });
   if (typeof addEventListener !== "function") return;
   addEventListener("resize", () => check("resize"));
-  // A scroll moves the boxes it holds without a commit: compare them once a frame after one, while anything is read
-  let scrolled = 0;
-  addEventListener("scroll", () => {
-    if (!scrolled && told.size) scrolled = requestAnimationFrame(() => { scrolled = 0; check("scroll"); });
+  // A scroll moves the boxes it holds without a commit: compare them once a frame after one, while anything is read.
+  // A scroll whose target moved during our own geometry correction continues that correction's chain rather than resetting it.
+  let scrolled = 0, scrollCause = "scroll";
+  addEventListener("scroll", (ev) => {
+    const target = ev?.target;
+    const isOwn = target != null
+      ? !!rt.Reporting?.ownScroll?.delete(target)
+      : !!rt.Reporting?.ownScroll?.delete(globalThis);
+    if (isOwn && !scrolled) scrollCause = "continue";
+    else if (!isOwn) scrollCause = "scroll";
+    if (!scrolled && told.size) scrolled = requestAnimationFrame(() => {
+      const cause = scrollCause;
+      scrolled = 0;
+      scrollCause = "scroll";
+      check(cause);
+    });
   }, { capture: true, passive: true });
   // The person's input lays the page out anew, so what follows it is no correction's
-  for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) addEventListener(type, () => { chain = 0; looping.clear(); held.clear(); said.clear(); }, { capture: true, passive: true });
+  for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) addEventListener(type, () => { chain = 0; looping.clear(); held.clear(); said.clear(); rt.Reporting?.own?.clear(); rt.Reporting?.ownScroll?.clear(); }, { capture: true, passive: true });
 }
 /** The web has no native chain, and no settle loop that leaves a box unsettled until D17: each answered unavailable. */
 export function nativeChain(readers) {

@@ -3,11 +3,12 @@
 // Back control's press and to the runner's own `go`, and settles the traversal on that delivery's own result. After
 // each step the visit shown, the history entry's stamp, the address and the browser's history agree.
 import { expect, beforeAll, afterAll } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { engineTests } from '../../scripts/coverage.mjs';
 import { webCompiler } from './module.mjs';
+mkdirSync(resolve(import.meta.dir, '../../target'), { recursive: true });
 
 const engineTest = await engineTests(['chromium', 'webkit']);
 
@@ -78,6 +79,8 @@ component Traversals
       text nav.tab testId="tab"
       input id="sink" testId="sink"
       button "a" press=open("/a") testId="open-a"
+      button "a notes" press=open("/a?q=1#notes%20here") testId="open-notes"
+      text fragment(top(nav)) testId="fragment"
       button "b" press=open("/b") testId="open-b"
       button "c" press=open("/c") testId="open-c"
       button "more" press=tab("more") testId="tab-more"
@@ -517,6 +520,37 @@ for (const engine of ['chromium', 'webkit']) {
         const b2 = (await page.shown()).stack[2];
         expect(b2).not.toBe(b);
         await page.expectShown({ stack: [home, a1, b2], tab: 'home', stamp: b2, entry: 2, at: '/guide/b', entries: 4 }, 'forward');
+        expect([page.errors, await page.refusals()]).toEqual([[], []]);
+      } finally { await page.close(); }
+    }, 60_000);
+  }
+
+  for (const app of ['heard', 'bare-guide']) {
+    engineTest[engine](`${engine}, ${app}: Forward across a fragment restores it for the app's Back`, async () => {
+      const page = await open(engine, app);
+      try {
+        const base = BASES[app] ?? '/';
+        await page.press('open-notes');
+        const original = (await page.shown()).stack.at(-1);
+        await page.press(`far-${original}`);
+        await page.p.waitForFunction(() => location.hash === '#far');
+        await page.press('open-b');
+        // From home, Forward rebuilds both dropped visits. From the first fragment of /a,
+        // it reuses /a and must still restore the second fragment on that visit.
+        for (const start of [0, 1]) {
+          const from = (await page.shown()).entry;
+          await page.go(start - from);
+          await page.p.waitForFunction(index => history.state?.exact === index, start);
+          await page.go(3 - start);
+          await page.p.waitForFunction(() => history.state?.exact === 3);
+          await page.press('pop');
+          await page.p.waitForFunction(() => history.state?.exact === 2);
+          const at = base + 'a?q=1#far';
+          expect(await page.p.evaluate(() => [
+            document.querySelector('[data-testid=fragment]').textContent,
+            location.pathname + location.search + location.hash, history.state.url,
+          ])).toEqual(['far', at, at]);
+        }
         expect([page.errors, await page.refusals()]).toEqual([[], []]);
       } finally { await page.close(); }
     }, 60_000);

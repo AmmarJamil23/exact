@@ -79,7 +79,7 @@ package final class NoShare: ShareHosting {
             }
             return
         }
-        session.apply(batch, barrier: true)
+        session.apply(batch)
     }
     package func cancelShareAck(_ session: ExactSession, ticket: UInt64) {}
     package func reconcileAfterBoot(_ session: ExactSession) {}
@@ -107,9 +107,9 @@ package enum ShareLink {
 
 extension ExactSession {
     /// Sharing, or none.
-    var shareHost: any ShareHosting { ShareLink.installed ?? NoShare() }
+    var shareHost: any ShareHosting { isGuest ? NoShare() : (ShareLink.installed ?? NoShare()) }
     /// File preview (`showFile`), or none.
-    var showFileHost: any ShowFileHosting { ShowFileLink.installed ?? NoShowFile() }
+    var showFileHost: any ShowFileHosting { isGuest ? NoShowFile() : (ShowFileLink.installed ?? NoShowFile()) }
 }
 
 /// What a session asks of `showFile(path, title=)` (LLP 1069.012), provided by

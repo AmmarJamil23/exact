@@ -145,4 +145,68 @@ fn calls_push_derives_aps_environment_and_requires_callincoming_handler() {
         err.contains("grant-calls-push") && err.contains("callincoming"),
         "{err}"
     );
+    // Android (`linux` bake platform) records `device.calls-push`, derives the `Call` service,
+    // and enforces the same root `callincoming` requirement.
+    let mut android = compat(grants);
+    derive(&dir.0, "linux", None, &mut android).unwrap();
+    assert!(
+        android.reach["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["grant"] == "device.calls-push"),
+        "{}",
+        android.reach["rows"]
+    );
+    assert_eq!(
+        android.reach["androidServices"]["call"]["types"],
+        json!(["phoneCall", "microphone"])
+    );
+    let mut android_missing = compat(grants);
+    let android_err = derive(&dir.0, "linux", Some(&plan), &mut android_missing).unwrap_err();
+    assert!(
+        android_err.contains("grant-calls-push") && android_err.contains("callincoming"),
+        "{android_err}"
+    );
+}
+
+#[test]
+fn health_background_signs_its_entitlement_on_ios_alone() {
+    let dir = app(&[("en", r#"{"read": "Reads your runs."}"#)]);
+    let grants = "device.health-read read\ndevice.health-background";
+    let (health, background) = (
+        "com.apple.developer.healthkit",
+        "com.apple.developer.healthkit.background-delivery",
+    );
+    let mut ios = compat(grants);
+    derive(&dir.0, "ios", None, &mut ios).unwrap();
+    assert_eq!(ios.reach["entitlements"], json!([health, background]));
+    assert!(ios.reach.get("entitlementValues").is_none(), "a Boolean");
+    let omits = ios.reach["tvOmits"].as_array().unwrap();
+    assert!(omits.contains(&json!(background)), "{omits:?}");
+    // The line adds no usage key and no background mode.
+    assert_eq!(ios.reach["usage"].as_object().unwrap().len(), 2);
+    assert!(ios.reach.get("backgroundModes").is_none());
+    let mut mac = compat(grants);
+    derive(&dir.0, "macos", None, &mut mac).unwrap();
+    assert_eq!(mac.reach["entitlements"], json!([]));
+    assert_eq!(mac.reach["profileEntitlements"], json!([]));
+    let mut alone = compat("device.health-background");
+    let refused = derive(&dir.0, "ios", None, &mut alone).unwrap_err();
+    assert!(refused.contains("(grant-needs)"), "{refused}");
+}
+
+// The web popup's moved return (`host.web.authCallback`) is the browser's: the AASA names no webcredentials for it,
+// and the signed app asked for webcredentials:<app.origin> anyway.
+#[test]
+fn the_moved_web_callback_signs_no_webcredentials() {
+    let dir = app(&[("en", "{}")]);
+    let grants = "auth.session https://bsky.social\nauth.callback https://app.example/oauth/callback\nauth.callback https://auth.example/native";
+    let mut moved = compat(grants);
+    moved.inputs["webAuthCallback"] = json!("https://app.example/oauth/callback");
+    derive(&dir.0, "ios", None, &mut moved).unwrap();
+    assert_eq!(
+        moved.reach["auth"]["associatedDomains"],
+        json!(["webcredentials:auth.example"])
+    );
 }

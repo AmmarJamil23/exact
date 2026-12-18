@@ -473,6 +473,46 @@ final class KeyboardNavigationMacTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === p.controls.controls[3])
     }
 
+    /// A batch with a prop in it leaves the loop stale, and the next key that
+    /// is no plain letter rebuilds it. The rebuild asks each node whether it is
+    /// inert, and each ancestor answers once, not once for every node under
+    /// it: counted at the window's content view, which a walk up from any node
+    /// in the page passes. Two hundred pressable boxes twelve boxes deep, one
+    /// made inert by the batch, which takes it out of the loop.
+    func testARebuildAsksEachAncestorWhetherItIsInertOnce() throws {
+        final class Counting: NSView {
+            var reads = 0
+            override var superview: NSView? { reads += 1; return super.superview }
+        }
+        keyboardNavigation(true)
+        _ = NSApplication.shared
+        let p = Presenter()
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.autorecalculatesKeyViewLoop = false
+        let content = Counting(frame: NSRect(x: 0, y: 0, width: 400, height: 500))
+        window.contentView = content
+        p.viewport.frame = content.bounds
+        content.addSubview(p.viewport)
+        let boxes = Array(2...12), pressables = Array(100..<300)
+        var ops: [[String: Any]] = [["op": "create", "id": 1, "kind": "view"], ["op": "frame", "id": 1, "x": 0, "y": 0, "w": 400, "h": 500]]
+        for id in boxes + pressables {
+            ops.append(["op": "create", "id": id, "kind": "view", "handlers": id < 100 ? [] : ["press"]])
+            ops.append(["op": "frame", "id": id, "x": 0, "y": 0, "w": 400, "h": id < 100 ? 500 : 2])
+        }
+        for (parent, child) in zip([1] + boxes, boxes) { ops.append(["op": "children", "id": parent, "ids": [child]]) }
+        ops += [["op": "children", "id": boxes.last!, "ids": pressables], ["op": "roots", "ids": [1]]]
+        p.apply(wireBatch(ops))
+        p.flushKeyViewLoop()
+
+        p.apply(wireBatch([["op": "props", "id": 150, "set": ["inert": "true"]]]))
+        XCTAssertTrue(p.keyViewLoopStale)
+        content.reads = 0
+        p.flushKeyViewLoop()
+        XCTAssertLessThan(content.reads, 10, "the walk reaches the window a few times a rebuild, not once or more for every node")
+        XCTAssertEqual(stops(p), pressables.filter { $0 != 150 }.map(UInt32.init), "the inert box is no stop")
+    }
+
     /// The setting is read at each use: a change in System Settings is the
     /// next Tab's, with no batch in between.
     func testAChangeOfTheSettingIsTheNextTabs() throws {
@@ -515,6 +555,49 @@ final class KeyboardNavigationMacTests: XCTestCase {
         XCTAssertTrue(window.attachedSheet === dialog.window)
         XCTAssertTrue(dialog.window?.firstResponder === p.views[21], "on, the button comes first")
         p.dialogs.close(dialog)
+    }
+
+    /// `focus(id, preventScroll=true)` focuses an offscreen field while leaving both
+    /// ancestor scroller and page offsets at zero; `false` and omitted behave identically
+    /// (expo/exact#2782).
+    func testFocusPreventScrollKeepsScrollerAndPageStill() throws {
+        let p = page([
+            ["op": "frame", "id": 1, "x": 0, "y": 0, "w": 400, "h": 1500],
+            ["op": "create", "id": 2, "kind": "view", "style": ["overflow_y": "scroll"]],
+            ["op": "frame", "id": 2, "x": 0, "y": 700, "w": 360, "h": 120],
+            ["op": "content", "id": 2, "w": 360, "h": 1000],
+            ["op": "create", "id": 3, "kind": "input", "props": ["id": "field", "value": ""]],
+            ["op": "frame", "id": 3, "x": 10, "y": 800, "w": 200, "h": 30],
+            ["op": "children", "id": 2, "ids": [3]],
+            ["op": "children", "id": 1, "ids": [2]],
+        ])
+        let scroll = try XCTUnwrap(p.views[2]?.scroll)
+        let field = try XCTUnwrap(p.views[3]?.field)
+        scroll.contentView.postsBoundsChangedNotifications = true
+        p.viewport.contentView.postsBoundsChangedNotifications = true
+        var scrollMoves = 0
+        let obs1 = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: nil) { _ in scrollMoves += 1 }
+        let obs2 = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: p.viewport.contentView, queue: nil) { _ in scrollMoves += 1 }
+        defer { NotificationCenter.default.removeObserver(obs1); NotificationCenter.default.removeObserver(obs2) }
+
+        p.focusElement(["field", true])
+        XCTAssertNotNil(field.currentEditor(), "preventScroll=true still focuses the field")
+        XCTAssertTrue(window.firstResponder === field.currentEditor())
+        XCTAssertEqual(scroll.contentView.bounds.origin, .zero)
+        XCTAssertEqual(p.viewport.contentView.bounds.origin, .zero)
+        XCTAssertEqual(scrollMoves, 0, "neither ancestor scroller nor page moved")
+
+        // `preventScroll=false` and omitted `preventScroll` behave identically.
+        p.blurElement([])
+        p.focusElement(["field", false])
+        XCTAssertNotNil(field.currentEditor())
+        let falseOrigins = (scroll.contentView.bounds.origin, p.viewport.contentView.bounds.origin)
+
+        p.blurElement([])
+        p.focusElement(["field"])
+        XCTAssertNotNil(field.currentEditor())
+        XCTAssertEqual(scroll.contentView.bounds.origin, falseOrigins.0)
+        XCTAssertEqual(p.viewport.contentView.bounds.origin, falseOrigins.1)
     }
 }
 #endif

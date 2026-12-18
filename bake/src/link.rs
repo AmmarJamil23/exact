@@ -17,12 +17,16 @@ impl Compat {
         } else {
             "exact_linux_update"
         };
-        format!("fn main() {{ std::process::exit({host}::run_composed::<AppData>(PLAN, COMPAT, {composed})); }}\n")
+        let fold = contract::fold_service(&self.inputs);
+        format!(
+            "fn main() {{ std::process::exit({host}::run_composed::<AppData>(PLAN, COMPAT, {composed}, {host}::Services::default(){fold})); }}\n"
+        )
     }
 
     /// The Rust a Windows shell includes for `exact_windows::run_baked`:
-    /// `ADMIT_AGENT`, `SERVICES` (the data executor and image loader this
-    /// bake selected, as constructor paths the linker sees) and `window()`.
+    /// `ADMIT_AGENT`, `SERVICES` (the data executor, image loader and linked
+    /// capabilities this bake selected, as constructor paths the linker sees)
+    /// and `window()`.
     pub fn windows_shell(
         &self,
         plan: &exact_plan::Plan,
@@ -37,9 +41,10 @@ impl Compat {
         );
         let executor =
             windows_data_executor(self.admits_agent(), self.inputs["grantCeiling"].as_str());
+        let fold = contract::fold_service(&self.inputs);
         Ok(format!(
             "pub const ADMIT_AGENT: bool = {};\n\
-             pub const SERVICES: exact_windows::Services = {images}({executor});\n\
+             pub const SERVICES: exact_windows::Services = {images}({executor}){fold};\n\
              /// The window the app opens in (`host.windows.window`).\n\
              pub fn window() -> exact_windows::Window {{ {} }}\n",
             self.admits_agent(),
@@ -86,7 +91,8 @@ fn windows_data_executor(development: bool, ceiling: Option<&str>) -> &'static s
 /// Production links what the plan uses, what its grants allow, and the
 /// manifest's `link` ahead of use; on Apple, whose boot admits a widget's
 /// entry plan against the same set, what `entries` use too. Development and
-/// unknown grants link every capability (LLP 1047.001 D6). `EXACT_APPLE_LINK`
+/// unknown grants link every capability (LLP 1047.001 D6) but frame health
+/// where the manifest turns it off ([`frame_health`]). `EXACT_APPLE_LINK`
 /// selects `plan` or `all` explicitly, as Apple's build does. An update
 /// whose plan needs a capability this set lacks is a binary change
 /// ([`apple_requirement`]).
@@ -97,7 +103,7 @@ pub(crate) fn name_into(
     out: &std::path::Path,
     entries: &std::collections::BTreeMap<String, contract::snapshot::Entry>,
 ) -> Result<(), String> {
-    println!("cargo:rerun-if-env-changed=EXACT_APPLE_LINK");
+    crate::cargo_line!("cargo:rerun-if-env-changed=EXACT_APPLE_LINK");
     let by_plan = std::env::var("EXACT_APPLE_LINK").map_or_else(
         |_| std::env::var("EXACT_UPDATE_TRUST").is_ok_and(|v| v == "production"),
         |v| v == "plan",
@@ -109,7 +115,8 @@ pub(crate) fn name_into(
         })?;
         let plan = exact_plan::Plan::decode(&bytes)
             .map_err(|e| format!("the baked plan is invalid: {e}"))?;
-        let entries = entries.values().map(|entry| &entry.plan);
+        let platform = compat.inputs["platform"].as_str().unwrap_or("");
+        let entries = crate::compat::entry_plans(platform, entries);
         composed(
             app,
             &plan,
@@ -119,8 +126,9 @@ pub(crate) fn name_into(
             compat.host_work,
         )?
     } else {
-        Capability::ALL.into_iter().fold(Uses::NONE, Uses::with)
+        Uses::ALL
     };
+    let uses = frame_health(uses, manifest, &compat.inputs);
     // The native roster is Apple's: another platform's set, and so its id,
     // never names it, whatever a manifest links ahead; a macOS set never
     // names what the Mac's core presents itself.
@@ -159,6 +167,20 @@ pub(crate) fn composed<'a>(
     let uses = production_uses(app, plan, entries, inputs, host_work);
     let uses = linked_ahead(uses, ahead(manifest)?, inputs);
     Ok(dependents(uses, inputs, host_work))
+}
+
+/// `uses` with frame health on Apple (LLP 1079.000 §5.1): every build links
+/// it, a development one too, unless the manifest's `frame_health` mode is
+/// `off`, where none does. No plan uses it, and the mode is the binary's
+/// (`ExactFrameHealthMode`), so an update requires nothing of it
+/// ([`apple_requirement`]).
+fn frame_health(uses: Uses, manifest: &contract::Manifest, inputs: &serde_json::Value) -> Uses {
+    let off = manifest.json.pointer("/frame_health/mode") == Some(&serde_json::json!("off"));
+    match (apple(inputs), off) {
+        (false, _) => uses,
+        (true, false) => uses.with(Capability::FrameHealth),
+        (true, true) => uses.beyond(Uses::NONE.with(Capability::FrameHealth)),
+    }
 }
 
 /// `uses` with what the manifest links `ahead`. On Apple, an SVG linked
@@ -227,7 +249,15 @@ pub(crate) fn production_uses<'a>(
 ) -> Uses {
     let grants = Uses::NONE.with_grants(inputs["grantCeiling"].as_str().unwrap_or(""));
     if !apple(inputs) {
-        return plan_uses(plan, inputs).iter().fold(grants, Uses::with);
+        let mut uses = plan_uses(plan, inputs).iter().fold(grants, Uses::with);
+        if inputs["platform"] == "android"
+            && entries
+                .into_iter()
+                .any(|p| exact_runner::uses(p).has(Capability::FoldAccents))
+        {
+            uses = uses.with(Capability::FoldAccents);
+        }
+        return uses;
     }
     let plans: Vec<&exact_plan::Plan> = std::iter::once(plan).chain(entries).collect();
     let grants =
@@ -345,14 +375,7 @@ fn apple(inputs: &serde_json::Value) -> bool {
 /// The Apple entry's text for what `compat` says the archive links
 /// ([`contract::apple_linked`]); every capability where it says nothing.
 pub fn apple_link(compat: &Compat, host: &str) -> String {
-    let uses = match compat.inputs["linked"].as_array() {
-        Some(names) => names
-            .iter()
-            .filter_map(|n| n.as_str().and_then(Capability::from_name))
-            .fold(Uses::NONE, Uses::with),
-        None => Capability::ALL.into_iter().fold(Uses::NONE, Uses::with),
-    };
-    contract::apple_linked(uses, host)
+    contract::apple_linked(contract::linked_uses(&compat.inputs), host)
 }
 
 /// The manifest's `link`: capabilities by name, linked before any plan uses
@@ -463,7 +486,7 @@ fn registers(key: &str, android: bool) -> bool {
 pub fn take_linked(files: &[&str]) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     use std::{env, fs, path::PathBuf, process::Command};
-    println!("cargo:rerun-if-env-changed=EXACT_BAKED");
+    crate::cargo_line!("cargo:rerun-if-env-changed=EXACT_BAKED");
     let Some(mut baked) = env::var_os("EXACT_BAKED").map(PathBuf::from) else {
         return Ok(false);
     };
@@ -474,7 +497,7 @@ pub fn take_linked(files: &[&str]) -> Result<bool, String> {
     let executable = env::current_exe().map_err(|e| e.to_string())?;
     let android = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
     if android {
-        println!(
+        crate::cargo_line!(
             "cargo:rerun-if-changed={}",
             baked.join(".cargo-watch").display()
         );
@@ -532,13 +555,13 @@ pub fn take_linked(files: &[&str]) -> Result<bool, String> {
         if name == "warning"
             || (android && !matches!(name, "rerun-if-changed" | "rerun-if-env-changed"))
         {
-            println!("{line}");
+            crate::cargo_line!("{line}");
         }
     }
     for file in files {
         let from = baked.join(file);
         if !android {
-            println!("cargo:rerun-if-changed={}", from.display());
+            crate::cargo_line!("cargo:rerun-if-changed={}", from.display());
         }
         let bytes = fs::read(from).map_err(|e| e.to_string())?;
         let to = out.join(file);
@@ -559,7 +582,7 @@ pub fn take_linked(files: &[&str]) -> Result<bool, String> {
             _ => {}
         }
     }
-    println!("cargo:rerun-if-changed=build.rs");
+    crate::cargo_line!("cargo:rerun-if-changed=build.rs");
     Ok(true)
 }
 
@@ -690,6 +713,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desktop_shells_select_fold_accents_from_baked_linked_set() {
+        let plain = contract::compile("component A\n  view\n    text \"a\"\n").unwrap();
+        let m = manifest(serde_json::json!({}));
+        let compat = |linked: serde_json::Value| crate::Compat {
+            inputs: serde_json::json!({
+                "store": { "L": "0" },
+                "grantCeiling": "",
+                "linked": linked,
+            }),
+            embedded: serde_json::json!({ "trust": "production" }),
+            ..Default::default()
+        };
+        let without = compat(serde_json::json!(["format"]));
+        let with = compat(serde_json::json!(["format", "fold_accents"]));
+        assert!(!without
+            .linux_main("Default::default()")
+            .contains("with_fold_accents"));
+        assert!(with
+            .linux_main("Default::default()")
+            .contains(".with_fold_accents()"));
+        assert_eq!(
+            without.linux_main("runtime::compose()"),
+            "fn main() { std::process::exit(exact_linux::run_composed::<AppData>(PLAN, COMPAT, runtime::compose(), exact_linux::Services::default())); }\n"
+        );
+        assert_eq!(
+            with.linux_main("runtime::compose()"),
+            "fn main() { std::process::exit(exact_linux::run_composed::<AppData>(PLAN, COMPAT, runtime::compose(), exact_linux::Services::default().with_fold_accents())); }\n"
+        );
+        assert!(!without
+            .windows_shell(&plain, &m)
+            .unwrap()
+            .contains("with_fold_accents"));
+        assert!(with
+            .windows_shell(&plain, &m)
+            .unwrap()
+            .contains(".with_fold_accents()"));
+        // Headless Android entry follows `androidLinked.uses` when it disagrees with `linked`.
+        let android_dev_without = crate::Compat {
+            inputs: serde_json::json!({
+                "platform": "android",
+                "store": { "L": "0" },
+                "grantCeiling": "",
+                "linked": ["format", "fold_accents"],
+                "androidLinked": { "uses": ["format"], "permissions": [], "extensions": [] },
+            }),
+            embedded: serde_json::json!({ "trust": "development" }),
+            ..Default::default()
+        };
+        let android_with = crate::Compat {
+            inputs: serde_json::json!({
+                "platform": "android",
+                "store": { "L": "0" },
+                "grantCeiling": "",
+                "linked": ["format"],
+                "androidLinked": { "uses": ["format", "fold_accents"], "permissions": [], "extensions": [] },
+            }),
+            embedded: serde_json::json!({ "trust": "development" }),
+            ..Default::default()
+        };
+        assert_eq!(
+            android_dev_without.linux_main("Default::default()"),
+            "fn main() { std::process::exit(exact_linux::run_composed::<AppData>(PLAN, COMPAT, Default::default(), exact_linux::Services::default())); }\n"
+        );
+        assert_eq!(
+            android_with.linux_main("Default::default()"),
+            "fn main() { std::process::exit(exact_linux::run_composed::<AppData>(PLAN, COMPAT, Default::default(), exact_linux::Services::default().with_fold_accents())); }\n"
+        );
+    }
+
     /// A declared entity kind links the content index with no call to it:
     /// the launch after an update removes a kind kept out of search from
     /// Spotlight, and gives back a kind searched again, also when no call
@@ -756,6 +849,14 @@ mod tests {
             .unwrap()
         };
         assert_eq!(required("ios", false), Some(serde_json::json!(["grid"])));
+        let folded =
+            contract::compile("component F\n  view\n    text foldAccents(\"é\")\n").unwrap();
+        let ios = serde_json::json!({ "platform": "ios", "grantCeiling": "" });
+        assert_eq!(
+            super::apple_requirement(&hello, &folded, std::iter::empty(), &ios, &manifest, false)
+                .unwrap(),
+            Some(serde_json::json!(["fold_accents"]))
+        );
         assert_eq!(
             required("macos", true),
             Some(serde_json::json!(["grid", "io", "text_selection"]))
@@ -1007,6 +1108,43 @@ mod tests {
         }
         assert!(!super::registers("RUSTC", false));
         assert!(super::registers("RUSTC", true));
+    }
+
+    /// Frame health is linked in every Apple build, a development one too,
+    /// unless the manifest turns it off; no other platform names it, and no
+    /// update requires it (LLP 1079.000 §5.1).
+    #[test]
+    fn frame_health_follows_the_manifest_on_apple() {
+        let hello = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+        let on = contract::Manifest::read(&hello).unwrap();
+        let mut off = on.clone();
+        off.json["frame_health"] = serde_json::json!({ "mode": "off" });
+        let plan = contract::compile("component P\n  view\n    text \"a\"\n").unwrap();
+        for platform in ["ios", "macos", "android"] {
+            let inputs = serde_json::json!({ "platform": platform, "grantCeiling": "" });
+            let apple = platform != "android";
+            // Off Apple the set is left alone, and `name_into` drops the native roster
+            let linked = |uses, manifest| {
+                super::frame_health(uses, manifest, &inputs).has(Capability::FrameHealth)
+            };
+            assert_eq!(linked(super::Uses::NONE, &on), apple, "{platform}");
+            assert_eq!(linked(super::Uses::ALL, &off), !apple, "{platform}");
+            // An update requires nothing of it, so a binary built without it takes every update
+            let requires = |manifest| {
+                super::apple_requirement(
+                    &hello,
+                    &plan,
+                    std::iter::empty(),
+                    &inputs,
+                    manifest,
+                    false,
+                )
+                .unwrap()
+                .map(|names| names.as_array().unwrap().contains(&"frame_health".into()))
+            };
+            assert_eq!(requires(&on), apple.then_some(false), "{platform}");
+            assert_eq!(requires(&off), apple.then_some(false), "{platform}");
+        }
     }
 
     /// The manifest schema's `link` names are the roster's, in its order.

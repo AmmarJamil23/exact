@@ -5,33 +5,24 @@
 use super::*;
 use crate::link::{Links, TurnLinks};
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
+use exact_runner::Event;
 
-#[derive(Clone, Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let k = host.runner.kernel();
     k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
 }
 
 /// Every batch of a boot, two presses and the frames after each, with `turn`.
-fn run(source: &str, turn: TurnLinks<NoData>) -> Vec<String> {
+fn run(source: &str, turn: TurnLinks<()>) -> Vec<String> {
     run_linked(source, Links { turn, ..Links::ALL })
 }
 
 /// [`run`] with the whole link set `links`.
-fn run_linked(source: &str, links: Links<NoData>) -> Vec<String> {
+fn run_linked(source: &str, links: Links<()>) -> Vec<String> {
     let plan = contract::compile(source).unwrap().encode();
     let (mut host, boot) = Host::boot_stored_after_decode(
         PlanBytes::Copied(&plan),
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         scale::LaunchLayout::NONE,
         exact_runner::Viewport::sized(390.0, 844.0),
@@ -80,7 +71,7 @@ const STILL: &str = r##"component A
 
 #[test]
 fn a_still_plan_links_no_turn_motion_and_runs_the_same() {
-    assert!(TurnLinks::<NoData>::of(uses(STILL)).motion.is_none());
+    assert!(TurnLinks::<()>::of(uses(STILL)).motion.is_none());
     // Its whole by-use link set (the settle-only engine too) against everything.
     assert_eq!(
         run_linked(STILL, Links::of(uses(STILL))),
@@ -129,7 +120,7 @@ fn a_plan_that_moves_links_the_turn_motion_and_runs_as_everything_linked() {
             [&links],
             "{part}"
         );
-        assert!(TurnLinks::<NoData>::of(used).motion.is_some(), "{part}");
+        assert!(TurnLinks::<()>::of(used).motion.is_some(), "{part}");
         let linked = run(&source, TurnLinks::of(uses(&source)));
         assert_eq!(
             linked,
@@ -160,15 +151,15 @@ const HEIGHT_DRAG: &str = r#"component App
 /// and one with it begins the drag.
 #[test]
 fn drags_link_with_drag_and_an_archive_without_refuses_their_entry_points() {
-    assert!(TurnLinks::<NoData>::of(uses(STILL)).drag.is_none());
+    assert!(TurnLinks::<()>::of(uses(STILL)).drag.is_none());
     let used = uses(HEIGHT_DRAG);
     assert!(used.has(crate::link::Capability::Drag));
-    assert!(TurnLinks::<NoData>::of(used).drag.is_some());
-    let begin = |turn: TurnLinks<NoData>| {
+    assert!(TurnLinks::<()>::of(used).drag.is_some());
+    let begin = |turn: TurnLinks<()>| {
         let plan = contract::compile(HEIGHT_DRAG).unwrap().encode();
         let (mut host, _) = Host::boot_stored_after_decode(
             PlanBytes::Copied(&plan),
-            NoData,
+            (),
             Box::new(MonospaceMeasurer::default()),
             scale::LaunchLayout::NONE,
             exact_runner::Viewport::sized(800.0, 900.0),

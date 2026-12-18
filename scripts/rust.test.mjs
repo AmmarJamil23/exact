@@ -20,7 +20,8 @@ test('the resident Rust baker builds and runs host-dev once for repeated request
     import { PassThrough, Writable } from 'node:stream';
     import * as processes from 'node:child_process';
     let builds = 0, starts = 0, requests = 0;
-    const appTarget = resolve('fixture target'), target = resolve(appTarget, 'rust-tools');
+    const appTarget = resolve('fixture target'), isolated = resolve(appTarget, 'rust-tools');
+    let target;
     mock.module('node:child_process', () => ({ ...processes,
       spawnSync(command, args, options) {
         assert.equal(command, 'cargo');
@@ -48,10 +49,18 @@ test('the resident Rust baker builds and runs host-dev once for repeated request
       },
     }));
     const { RustBaker } = await import('./scripts/rust.mjs');
-    const baker = new RustBaker({ target: appTarget, workspace: process.cwd() }, {});
-    try { await baker.bake(['candidate', '1']); await baker.bake(['candidate', '2']); }
-    finally { baker.close(); }
-    assert.deepEqual([builds, starts, requests], [1, 1, 2]);
+    for (const [workspace, env, expected] of [
+      [process.cwd(), {}, appTarget],
+      [resolve('outside'), {}, isolated],
+      [process.cwd(), { OUT_DIR: resolve('build-script') }, isolated],
+    ]) {
+      target = expected;
+      builds = starts = requests = 0;
+      const baker = new RustBaker({ target: appTarget, workspace }, env);
+      try { await baker.bake(['candidate', '1']); await baker.bake(['candidate', '2']); }
+      finally { baker.close(); }
+      assert.deepEqual([builds, starts, requests], [1, 1, 2]);
+    }
   `;
   const result = spawnSync(process.execPath, ['-e', script], { cwd: resolve(import.meta.dir, '..'), encoding: 'utf8', timeout: 10_000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);

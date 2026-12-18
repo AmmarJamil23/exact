@@ -311,9 +311,9 @@
     },
     "link": {
       "type": "array",
-      "items": { "enum": ["markdown", "motion", "collections", "drag", "surfaces", "router", "format", "materials", "backdrop", "share", "documents", "picker", "timelines", "text_transform", "effects", "animations", "gradients", "grid", "geometry", "segments", "dataset", "tabs", "grouped_lists", "io", "transitions", "media_picker", "auth_session", "numerals", "dates", "sqlite", "tips", "shadows", "corners", "rotate", "text_stroke", "symbol_palette", "presence", "modules", "tools", "svg", "images", "native_views", "content_regions", "traces", "controls", "flights", "sticky", "notifications", "host_events", "activities", "wakes", "wake_lock", "video", "web_views", "sound", "midi", "navigation", "text_selection", "widgets", "content_index", "dialogs", "drag_out", "drag_in", "calls", "show_file"] },
+      "items": { "enum": ["markdown", "motion", "collections", "drag", "surfaces", "router", "format", "materials", "backdrop", "share", "documents", "picker", "timelines", "text_transform", "effects", "animations", "gradients", "grid", "geometry", "segments", "dataset", "tabs", "grouped_lists", "io", "transitions", "media_picker", "auth_session", "numerals", "dates", "sqlite", "tips", "shadows", "corners", "rotate", "text_stroke", "symbol_palette", "presence", "modules", "tools", "svg", "images", "native_views", "content_regions", "traces", "controls", "flights", "sticky", "notifications", "host_events", "activities", "wakes", "wake_lock", "video", "web_views", "sound", "midi", "navigation", "text_selection", "widgets", "content_index", "dialogs", "drag_out", "drag_in", "calls", "show_file", "fold_accents", "frame_health"] },
       "uniqueItems": true,
-      "description": "Capabilities a native production build links ahead of use (LLP 1047 D8; LLP 1047.001). Otherwise the composition contains what the plan and grants use: auth.session selects auth_session, sqlite.open selects sqlite, and secret.keep with a presence policy selects presence. Adding a grant changes compatibility and requires a new binary even if its capability was linked ahead. Development links every capability except media_picker, auth_session, numerals and tips, which follow use. Names are the runner's (exact_runner::Capability::name)."
+      "description": "Capabilities a native production build links ahead of use (LLP 1047 D8; LLP 1047.001). Otherwise the composition contains what the plan and grants use: auth.session selects auth_session, sqlite.open selects sqlite, and secret.keep with a presence policy selects presence. Adding a grant changes compatibility and requires a new binary even if its capability was linked ahead. Apple, Linux and Windows development builds link every capability except media_picker, auth_session, numerals and tips, which follow use. Android builds (development and production) link fold_accents only when the baked main plan or an Android home-screen (system*) widget calls foldAccents, or link names fold_accents; an APK built without it refuses a later plan that uses foldAccents until rebuilt. Names are the runner's (exact_runner::Capability::name)."
     },
     "icons": {
       "description": "The app's icons, as the web manifest spells them: PNG, SVG or ICO files under assets/. Each host picks the file a slot takes by purpose, then shape and size (LLP 1163 D5): iOS and macOS a square maskable, else any, of at least 1024 px, unless host.ios.icon or host.macos.icon selects an Icon Composer project; iOS's tinted icon a square monochrome PNG; Windows takes for each frame size (16 to 256 px) the smallest square any, else maskable, PNG of at least that size, requiring a qualifying PNG of 256 px or larger; the web's favicons the smallest square raster of at least 32 px and an SVG, and its Apple touch icon the smallest opaque square PNG of at least 180 px, else the largest. An iOS distribution build requires the iOS icon.",
@@ -667,7 +667,8 @@
                     "description": { "type": "string", "minLength": 1, "description": "What the parameter means and what it takes, for a caller choosing a value: App Intents' parameter description, the input schema's description on the web." },
                     "entity": { "type": "string", "minLength": 1, "description": "A kind of intents.entities: the system offers that kind's entries, and passes the entry's id." },
                     "accept": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "minLength": 1 }, "description": "Required for file: accepted MIME types from document-utis.json, excluding directories." },
-                    "type": { "enum": ["integer", "file"], "description": "integer asks for a whole number; file takes an IntentFile on a string parameter through the apple door." }
+                    "type": { "enum": ["integer", "file"], "description": "integer asks for a whole number; file takes an IntentFile on a string parameter through the apple door." },
+                    "prompt": { "type": "string", "minLength": 1, "description": "What Siri asks for the value when the caller gave none (App Intents' requestValueDialog), e.g. \"What did you eat?\". Apple door only." }
                   }
                 }
               },
@@ -676,7 +677,9 @@
                 "additionalProperties": false,
                 "properties": {
                   "phrases": { "type": "array", "items": { "type": "string", "pattern": "\\$\\{applicationName\\}" }, "description": "App Shortcuts phrases; each names ${applicationName}." },
-                  "authentication": { "enum": ["required", "local", "always"], "description": "Who may run it on a locked device (D10). Defaults to required." }
+                  "authentication": { "enum": ["required", "local", "always"], "description": "Who may run it on a locked device (D10). Defaults to required." },
+                  "systemImage": { "type": "string", "minLength": 1, "description": "The SF Symbol of its App Shortcut in Shortcuts and Spotlight. Defaults to app." },
+                  "openOnFailure": { "type": "boolean", "description": "When the tool fails (`fails when`), Siri says what it returned (or the fallback message) and offers to open the app (`ForegroundContinuableIntent`), e.g. to sign in. Defaults to false." }
                 }
               },
               "doors": {
@@ -1054,7 +1057,7 @@
             },
             "urlSchemes": {"type": "array", "description": "Custom schemes whose URLs open as app locations. Use protocol_handlers for a template.", "items": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9+.-]*$"}},
             "appLinks": {
-              "description": "Raw Android App Links per concrete host (LLP 1038 D8, 2026-12-02), the Android counterpart of `host.ios.associatedDomains` for hosts outside `handle_links: \"preferred\"`. Each entry names a concrete hostname and origin-relative `pathPrefixes` (trailing `/`, or `/` for the whole host) and/or exact `paths`. Refused beside `handle_links: \"not-preferred\"` or for a host `handle_links: \"preferred\"` already claims.",
+              "description": "Raw Android App Links per concrete host (LLP 1038 D8, 2026-12-02), the Android counterpart of `host.ios.associatedDomains` for hosts outside `handle_links: \"preferred\"`. Each entry names a concrete hostname and origin-relative `pathPrefixes` (trailing `/`, or `/` for the whole host), exact `paths`, and/or `pathAdvancedPatterns` (Android `PATTERN_ADVANCED_GLOB`, API 26+). Refused beside `handle_links: \"not-preferred\"` or for a host `handle_links: \"preferred\"` already claims.",
               "type": "array",
               "minItems": 1,
               "items": {
@@ -1064,9 +1067,16 @@
                 "properties": {
                   "host": { "type": "string", "minLength": 1 },
                   "pathPrefixes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
-                  "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                  "paths": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+                  "pathAdvancedPatterns": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
                 }
               }
+            },
+            "webCredentials": {
+              "description": "Web hosts whose saved passwords the Android app shares through Google Password Manager and Digital Asset Links (the Android counterpart of `webcredentials:<host>` in `host.ios.associatedDomains`). Each entry is a concrete bare hostname; Exact emits `<meta-data android:name=\"asset_statements\" android:resource=\"@string/exact_asset_statements\" />` referencing each host's `/.well-known/assetlinks.json` and includes `delegate_permission/common.get_login_creds` in generated and printed `assetlinks.json` files.",
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
             },
             "painter": {"enum": ["ink"], "description": "Opt into ink (LLP 1149 D12); absent: the current painter, with `EXACT_PAINTER` overriding the choice, and ink refused until its Vulkan presenter is implemented."},
             "minimumOS": { "description": "The oldest Android the app runs on, as \"12\"; never below 10. Below 12 the APK carries the reader's Android 10 and 11 code (host/android/README.md, \"Android 10 and 11\"); at 12 or later it carries none.",
@@ -1226,6 +1236,11 @@
               "type": "string",
               "pattern": "^/(?:[A-Za-z0-9_~-]+(?:\\.[A-Za-z0-9_~-]+)*/)*$"
             },
+            "authCallback": {
+              "description": "The path of the web's sign-in callback page, where `openAuthSession` and `@exact/oauth` return on the web: `authCallback()` is the page's origin and this path, and the web build writes the callback page here (and its script beside it, at this path and .js). For a redirect URI a provider already has registered, such as /oauth/callback. Defaults to /.exact/auth/callback. Starts with /, without a trailing /, query, fragment, dot segments or an extension on its last segment (a server types and caches a file by it), and outside /assets, /deck, /.exact, /__dev and /__exact in any letter case, which are Exact's own (a case-insensitive volume writes /Assets into assets/); a path an app route matches or lies under, or one at or under a file the build writes, is refused. Natively it stays in the browser, as Exact's path does: no App Link, associated domain or association file claims it. Requires a root `base`.",
+              "type": "string",
+              "pattern": "^(?!/(?:[Aa][Ss][Ss][Ee][Tt][Ss]|[Dd][Ee][Cc][Kk]|\\.[Ee][Xx][Aa][Cc][Tt]|__[Dd][Ee][Vv]|__[Ee][Xx][Aa][Cc][Tt])(?:/|$))(?:/[A-Za-z0-9_~-]+(?:\\.[A-Za-z0-9_~-]+)*)*/[A-Za-z0-9_~-]+$"
+            },
             "launchImage": {
               "description": "A picture centred on `background_color` (or the shell's page background) on the web shell until the app paints its first frame (`html:has(#exact-root:empty)`), drawn `width` CSS px wide (the same shape as `host.ios.launchImage`). A PNG in the app's directory; the same picture in both appearances unless `color_scheme_dark.src` names another. Omitted on pre-rendered pages, which already ship rendered HTML.",
               "type": "object",
@@ -1245,6 +1260,10 @@
             "cspReportOnly": {
               "description": "A policy sent as Content-Security-Policy-Report-Only by the render server, to try one before it is enforced: the same shape as `csp`, over a copy of Exact's policy. Absent or false, none is sent.",
               "anyOf": [{ "const": false }, { "$ref": "#/$defs/webCsp" }]
+            },
+            "fontDisplay": {
+              "enum": ["swap", "fallback", "block", "auto"],
+              "description": "The `font-display` of the faces the app declares, in place of `optional`. With `optional`, a font that arrives after its short block period is not used for that page view; `swap` and `fallback` show it once it arrives."
             }
           }
         }
@@ -1264,7 +1283,7 @@
         },
         "phased": {"type": "object", "additionalProperties": {"type": "boolean"}},
         "store": {
-          "description": "Per platform (web, macos, ios, linux, windows, android), whether an installed app has an update store: \"0\" links none, so every change ships as a new binary; \"A\" links the store, so signed plans and assets update over the air (LLP 1030 D4). The web host links none, so its can only be \"0\". Android's reads \"0\" when absent (every other native platform's reads \"A\"); at \"A\" the APK links the store and takes signed plans, assets and TypeScript modules, never native code (LLP 1030.006). `exact new` writes the web's; a native verb writes its platform's the first time it runs (LLP 1153 D1). Signed TypeScript and Rust module delivery isn't implemented.",
+          "description": "Per platform (web, macos, ios, linux, windows, android), whether an installed app has an update store: \"0\" links none, so every change ships as a new binary; \"A\" links the store, so signed plans, assets and TypeScript modules (Hermes bytecode, including mixed apps whose embedded Rust owns no Contract sources) update over the air on iOS, macOS (Developer ID), Android and Linux, and signed Rust modules (`rust.module.package`) update on Apple and Linux (LLP 1030 D4; LLP 1030.007). Paired delivery of both a TypeScript module and a replaceable Rust module (or Rust-owned Contract sources beside `app.ts`) isn't implemented and requires \"0\". The web host links none, so its can only be \"0\". `exact appstore` always bakes \"0\" for Mac App Store builds (App Review Guideline 2.4.5(vii); LLP 1030.005 D3). Android's reads \"0\" when absent (every other native platform's reads \"A\"); at \"A\" the APK takes signed plans, assets and TypeScript modules, never native code (LLP 1030.006). `exact new` writes the web's; a native verb writes its platform's the first time it runs (LLP 1153 D1).",
           "type": "object",
           "additionalProperties": {"type": "string", "enum": ["0", "A"]}
         },
@@ -1518,6 +1537,10 @@
       "type": "string",
       "enum": ["ambient", "playback", "playback-mix"],
       "description": "The audio session the app's sounds, media and canvas audio share (LLP 1096 D8). On iOS and tvOS: ambient (default) mixes with other apps' audio and obeys the ring/silent switch; playback ignores the switch and interrupts other audio; playback-mix ignores the switch and mixes without ducking, for sound played over another app's audio, and is never Now Playing. On the web page initialization sets the Audio Session API's type where the browser has it: playback-mix as ambient, the other values as written, without requiring sound output. An omitted setting keeps the browser's auto. The Mac has no session."
+    },
+    "quiet_push_when_shown": {
+      "type": "boolean",
+      "description": "When true, a remote push arriving while the app is in front is not presented (no banner, no sound, no Notification Centre or shade entry) if its navigate location has the same path and query as the route the focused window shows (LLP 1133.004 §9 P5). Honoured on iOS, iPadOS, macOS and Android; absent or false shows every push in front."
     },
     "dev": {
       "type": "object",

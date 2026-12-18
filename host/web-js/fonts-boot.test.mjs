@@ -16,6 +16,7 @@ import { webCompiler } from './module.mjs';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { drivable } from '../../scripts/coverage.mjs';
 import { warmRustRenderer } from './rendered-pages.mjs';
+mkdirSync(resolve(import.meta.dir, '../../target'), { recursive: true });
 
 const root = resolve(import.meta.dir, '../..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.ttf': 'font/ttf', '.wasm': 'application/wasm' };
@@ -23,9 +24,9 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 beforeAll(warmRustRenderer, 1_800_000);
 
 // `how`: Bun's renderer over an app of its own, or the render host (`rust`) over Caltrain with this contract.
-async function built(contract, faces, picture, files = {}, how = 'js') {
+async function built(contract, faces, picture, files = {}, how = 'js', web = {}) {
   const dir = mkdtempSync(resolve(root, 'target/fonts-boot-test-'));
-  writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Fonts Boot Test', app: { id: 'test.fontsboot', name: 'Fonts Boot Test' }, host: { web: {} } }));
+  writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Fonts Boot Test', app: { id: 'test.fontsboot', name: 'Fonts Boot Test' }, host: { web } }));
   mkdirSync(resolve(dir, 'assets'));
   if (faces) cpSync(resolve(root, 'host/apple/tests/fonts/InterVariable.ttf'), resolve(dir, 'assets/InterVariable.ttf'));
   if (picture) writeFileSync(resolve(dir, 'assets/icon.png'), Buffer.from(picture, 'base64'));
@@ -150,6 +151,19 @@ test('every declared face starts loading before the first render, which waits fo
     expect(late.early?.ready).toBe('function');
     expect(late.readyAt).toBeGreaterThanOrEqual(late.mounted);
   } finally { await browser?.close(); fast?.stop(true); slow?.stop(true); rmSync(dir, { recursive: true, force: true }); }
+}, 120000);
+
+test('host.web.fontDisplay is the declared faces\' font-display, and optional without it', async () => {
+  if (webCompiler().cmd === 'cargo') throw new Error('build the compiler first: cargo build -p exact-web-js');
+  const faces = async web => {
+    const dir = await built(INTER, true, null, {}, 'js', web);
+    try { return /<style data-exact-faces>(.*?)<\/style>/.exec(await Bun.file(resolve(dir, 'dist/index.html')).text())?.[1] ?? ''; }
+    finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  const [swap, plain] = await Promise.all([faces({ fontDisplay: 'swap' }), faces({})]);
+  expect(swap).toContain('font-display:swap}');
+  expect(swap).not.toContain('font-display:optional');
+  expect(plain).toContain('font-display:optional}');
 }, 120000);
 
 test('a page with no declared fonts loads none', async () => {

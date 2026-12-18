@@ -6,6 +6,7 @@ pub(crate) mod allocation;
 pub(crate) mod arrangement;
 pub(crate) mod bottom_toolbar;
 pub(crate) mod popover;
+pub(crate) mod split_controls;
 pub(crate) mod split_items;
 pub(crate) mod tab_accessory;
 mod visit;
@@ -191,8 +192,16 @@ impl Lowerer<'_> {
     }
 }
 
+/// The app's launch location, `launch=` on `routes <slot>` (LLP 1038 D5):
+/// the router slot's initializer, which the runner reads only for a launch
+/// nothing named.
+pub(crate) fn launch(routes: &contract_syntax::RoutesDecl) -> Option<&contract_syntax::Attr> {
+    routes.fields.iter().find(|f| f.name == "launch")
+}
+
 /// Table-level external-entry defaults on `routes <slot>` (LLP 1038 D2/D8):
 /// `external=link|none` (undeclared `link`) and optional `fallback=<route>`.
+/// `launch=` is the router's initializer, not a policy (LLP 1038 D5).
 fn routes_header_policy(
     routes: &contract_syntax::RoutesDecl,
 ) -> Result<ExternalRoutePolicy<'_>, LowerError> {
@@ -218,6 +227,8 @@ fn routes_header_policy(
                 fallback = Some((name, field.span));
                 continue;
             }
+            // @ref LLP 1038 D5 — the router's initializer, lowered with the root's states.
+            ("launch", _) => continue,
             ("external", _) => {
                 "`external` is a word: link or none (write `external=none`, not a quoted string)"
                     .to_owned()
@@ -227,7 +238,7 @@ fn routes_header_policy(
                     .to_owned()
             }
             (other, _) => format!(
-                "a `routes` header has no field `{other}`: it takes `external=` and `fallback=`"
+                "a `routes` header has no field `{other}`: it takes `external=`, `fallback=` and `launch=`"
             ),
         };
         return err("lower-route-field", refusal, field.span);
@@ -707,6 +718,7 @@ impl NavPlace {
         let root = self.is_root(first_root, attrs);
         self.check_accessory_place(tag, attrs)?;
         split_items::check(self, tag, attrs, self.is_route(attrs))?;
+        split_controls::check(self, attrs, self.is_route(attrs))?;
         if has("navigationKey") && has("navigationBack") && !root {
             return err(
                 "lower-route-place",
@@ -789,6 +801,31 @@ impl NavPlace {
                 );
             }
         }
+        // @ref LLP 1123 D7 — `navigationSizing="fitted"` fits the sheet to its content and refuses explicit detents
+        let sizing_attr = attrs.iter().rev().find(|a| a.name == "navigationSizing");
+        let sizing_fitted =
+            sizing_attr.is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == "fitted"));
+        let sizing_may_fit = sizing_fitted
+            || sizing_attr.is_some_and(|a| {
+                contract_checking::value_leaves(&a.value)
+                    .into_iter()
+                    .any(|leaf| matches!(leaf, Expr::Str(s, _) if s == "fitted"))
+            });
+        if sizing_may_fit {
+            if let Some(detent) = attrs.iter().rev().find(|a| {
+                a.name == "navigationDetent"
+                    && match &a.value {
+                        Expr::Str(s, _) => !s.trim().is_empty(),
+                        _ => sizing_fitted,
+                    }
+            }) {
+                return err(
+                    "lower-attr-value",
+                    "`navigationSizing=\"fitted\"` sizes the sheet to its content and refuses explicit `navigationDetent` stops; remove `navigationDetent`, or use `navigationDetent=\"fit-content ...\"` beside another sizing",
+                    detent.span,
+                );
+            }
+        }
         // A sheet opens at, and a route may hold it at, one of its own heights, which its route
         // says; a list the compiler cannot read is given the benefit of the doubt (iOS journals
         // a miss).
@@ -834,7 +871,7 @@ impl NavPlace {
                 );
             }
             let detents = attrs.iter().rev().find(|a| a.name == "navigationDetent");
-            let default = if tag == "dialog" {
+            let default = if tag == "dialog" || sizing_fitted {
                 "fit-content"
             } else {
                 "large"
@@ -848,6 +885,9 @@ impl NavPlace {
                 if !word.is_empty() && !heights.split(' ').any(|w| w == word) {
                     let said = if written {
                         format!("`navigationDetent=\"{heights}\"`")
+                    } else if sizing_fitted {
+                        "`fit-content` alone, as the sheet says `navigationSizing=\"fitted\"`"
+                            .to_string()
                     } else {
                         format!("`{default}` alone, as the sheet says no `navigationDetent`")
                     };
@@ -1254,9 +1294,9 @@ fn may_name(control: &Expr, panel: &Expr) -> bool {
 /// id (LLP 1075.003 §3.5), resolved inside the route as `navigationBack` is.
 /// Refused only where that provably fails: no element of the route can carry
 /// the id, or every one that does is a plain box that never scrolls on y.
-/// Anything the compiler cannot see through — a computed id or overflow, a
+/// Anything the compiler cannot see through — an open id or overflow, a
 /// class, an unexpanded use — is given the benefit.
-fn check_scroll(tag: &str, attrs: &[Attr], children: &[Node]) -> Result<(), LowerError> {
+fn check_scroll<'a>(tag: &'a str, attrs: &[Attr], children: &'a [Node]) -> Result<(), LowerError> {
     let Some(named) = attrs.iter().rev().find(|a| a.name == "navigationScroll") else {
         return Ok(());
     };
@@ -1266,57 +1306,49 @@ fn check_scroll(tag: &str, attrs: &[Attr], children: &[Node]) -> Result<(), Lowe
     if name.is_empty() {
         return Ok(());
     }
-    let mut carriers: Vec<(&str, &[Attr])> = Vec::new();
-    let mut doubt = false;
-    // The route itself is inside the route, as the hosts resolve it.
-    let mut elements = vec![(tag, attrs)];
-    let mut stack: Vec<&Node> = children.iter().collect();
-    while let Some(node) = stack.pop() {
-        match node {
-            Node::Element {
-                tag,
-                attrs,
-                children,
-                ..
-            } => {
-                elements.push((tag, attrs));
-                stack.extend(children);
+    // A choice is closed only when both branches have known ids.
+    fn matches_id(value: &Expr, name: &str) -> Option<bool> {
+        match value {
+            Expr::Str(id, _) => Some(id == name),
+            Expr::Ternary(_, a, b, _) => Some(matches_id(a, name)? | matches_id(b, name)?),
+            _ => None,
+        }
+    }
+
+    let mut still = None;
+    let mut could_scroll = |tag: &'a str, attrs: &[Attr]| {
+        let Some(id) = attrs.iter().rfind(|a| a.name == "id") else {
+            return false;
+        };
+        match matches_id(&id.value, name) {
+            Some(false) => false,
+            Some(true) if still_on_y(tag, attrs) => {
+                still.get_or_insert((tag, id.span));
+                false
             }
-            Node::When {
-                then, otherwise, ..
-            } => stack.extend(then.iter().chain(otherwise)),
-            Node::Each { body, .. } => stack.extend(body),
-            Node::Match { some, none, .. } => stack.extend(some.1.iter().chain(none)),
-            Node::Use { .. } | Node::Children { .. } => doubt = true,
+            _ => true,
         }
+    };
+    if could_scroll(tag, attrs)
+        || Node::walk(children).any(|node| match node {
+            Node::Element { tag, attrs, .. } => could_scroll(tag, attrs),
+            Node::Use { .. } | Node::Children { .. } => true,
+            _ => false,
+        })
+    {
+        return Ok(());
     }
-    for (tag, attrs) in elements {
-        match attrs
-            .iter()
-            .rev()
-            .find(|a| a.name == "id")
-            .map(|a| &a.value)
-        {
-            Some(Expr::Str(id, _)) if id == name => carriers.push((tag, attrs)),
-            Some(Expr::Str(..)) | None => {}
-            Some(_) => doubt = true,
-        }
-    }
-    if carriers.is_empty() && !doubt {
-        return err(
+    match still {
+        None => err(
             "lower-route-scroll",
             format!("this route's `navigationScroll=\"{name}\"` names no element: nothing in the route has `id=\"{name}\"`, so no host finds its content scroller (on iOS the large title stays still and nothing scrolls under the bar). Give the route's scroller, a `scroll` or `list` right after its `header`, `id=\"{name}\"`, or remove `navigationScroll` (docs/contract-for-agents.md, \"Routes and web documents\")"),
             named.span,
-        );
-    }
-    match carriers.as_slice() {
-        // A computed id elsewhere may name a scroller in another branch.
-        [(tag, attrs), ..] if !doubt && carriers.iter().all(|(t, a)| still_on_y(t, a)) => err(
+        ),
+        Some((tag, span)) => err(
             "lower-route-scroll",
             format!("this route's `navigationScroll=\"{name}\"` names a `{tag}` that never scrolls on y: its overflow-y is visible or hidden, so it grows with or clips its content and the host has no scroller to follow (on iOS the large title stays still). Make `id=\"{name}\"` a `scroll` or `list` with `flex=1 min-height=0`, or give it `overflow-y=\"auto\"` and a bounded height (docs/contract-for-agents.md, \"Routes and web documents\")"),
-            attrs.iter().find(|a| a.name == "id").map_or(named.span, |a| a.span),
+            span,
         ),
-        _ => Ok(()),
     }
 }
 

@@ -21,6 +21,18 @@ pub(crate) fn disabled_control(n: &exact_kernel::NodeRef<'_>) -> bool {
         }
 }
 
+/// What chose a press's target, which decides the link the press follows
+/// (`Presenter::target_link`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PressTarget {
+    /// What is under the release point.
+    Hit,
+    /// What a finger or pen first touched.
+    Touched,
+    /// What a mouse click's down and up share.
+    Clicked,
+}
+
 /// Where the pads' states go: the canvas that has them, and each connected
 /// pad's last reading, so moving the pads releases them on the old canvas
 /// and gives the new one each pad as it is.
@@ -455,14 +467,16 @@ impl<D: DataSource> Presenter<D> {
             return;
         }
         if down && matches!(code, "Space" | "Enter" | "NumpadEnter") {
+            // A canvas under an open surface or a modal box is inert: the key is the surface's.
+            let live = |s: &u32| !self.top_inert(*s);
             let owner = self
                 .control_bindings
                 .iter()
-                .find(|((_, c), _)| *c == contact)
+                .find(|((s, c), _)| *c == contact && live(s))
                 .or_else(|| {
                     self.control_bindings
                         .iter()
-                        .find(|((_, c), _)| *c < u32::MAX - 2)
+                        .find(|((s, c), _)| *c < u32::MAX - 2 && live(s))
                 })
                 .map(|(_, b)| b.clone());
             if let Some(owner) = owner {
@@ -505,15 +519,24 @@ impl<D: DataSource> Presenter<D> {
         }
         let surface_was_open = self.surface_takes_keys();
         if let Some(id) = self.focus.or_else(|| {
-            self.surfaces.canvases.keys().copied().find(|view| {
-                self.surfaces.wants_input(*view)
-                    && self.host.route_visibility(*view) == (false, false)
-                    && self
-                        .host
-                        .kernel()
-                        .node(*view)
-                        .is_some_and(|n| n.props.bool(PropId::Disabled) != Some(true))
-            })
+            // Tab with nothing focused takes the first stop (including a
+            // `tabindex=0` canvas), rather than focusing the canvas in
+            // `type_key` and immediately tabbing past it. A canvas an open
+            // surface makes inert is passed over, so the key reaches the surface.
+            (code != "Tab")
+                .then(|| {
+                    self.surfaces.canvases.keys().copied().find(|view| {
+                        self.surfaces.wants_input(*view)
+                            && !self.top_inert(*view)
+                            && self.host.route_visibility(*view) == (false, false)
+                            && self
+                                .host
+                                .kernel()
+                                .node(*view)
+                                .is_some_and(|n| n.props.bool(PropId::Disabled) != Some(true))
+                    })
+                })
+                .flatten()
         }) {
             let _ = self.type_key(id, code, key, down, repeat);
         } else if down {
@@ -793,8 +816,7 @@ impl<D: DataSource> Presenter<D> {
             return true;
         }
         !self.in_hidden_mover(id) && self.host.kernel().node(id).is_some_and(|n| {
-            n.computed_row(exact_kernel::StyleId::Visibility, |s| s.visibility)
-                == exact_kernel::Visibility::Visible
+            self.host.paints(id)
                 && !disabled_control(&n)
                 && (n.props.get(PropId::TabIndex).is_some()
                     || self.desktop_scroll_focus(id)
@@ -883,7 +905,7 @@ impl<D: DataSource> Presenter<D> {
             return self.menu_press(choice);
         }
         let hit = self.hit(x, y)?;
-        self.press_hit_after_down(hit, (x, y), now_ms, focus_before_down, false)
+        self.press_hit_after_down(hit, (x, y), now_ms, focus_before_down, PressTarget::Hit)
     }
 
     pub(crate) fn press_hit_after_down(
@@ -892,8 +914,9 @@ impl<D: DataSource> Presenter<D> {
         (x, y): (f32, f32),
         now_ms: f64,
         focus_before_down: Option<Option<ViewId>>,
-        mouse_click: bool,
+        chosen: PressTarget,
     ) -> Option<ViewId> {
+        let mouse_click = chosen == PressTarget::Clicked;
         self.note_press_from(hit, focus_before_down.unwrap_or(self.focus));
         let focus = focus_before_down.is_none() && !self.pointerdown_prevents_focus(hit);
         let click = mouse_click.then(|| self.mouse_press_target(hit)).flatten();
@@ -901,7 +924,7 @@ impl<D: DataSource> Presenter<D> {
             return self.retained_press(picture, now_ms);
         }
         let click = click.filter(|&target| {
-            let link = self.link_at(hit, Some((x, y)));
+            let link = self.target_link(hit, (x, y));
             self.link_listener(hit, target, link.as_ref())
         });
         // A popover's invoker, or a dialog's button: the top layer's, where
@@ -945,10 +968,10 @@ impl<D: DataSource> Presenter<D> {
         if self.press_control_at(hit, (x, y), now_ms, click, mouse_click) {
             return Some(hit);
         }
-        let (target, link) = if mouse_click {
-            (click, self.link_at(hit, Some((x, y))))
-        } else {
-            self.press_targets(hit, Some((x, y)))
+        let (target, link) = match chosen {
+            PressTarget::Hit => self.press_targets(hit, Some((x, y))),
+            PressTarget::Touched => self.press_targets_for(hit, self.target_link(hit, (x, y))),
+            PressTarget::Clicked => (click, self.target_link(hit, (x, y))),
         };
         if let Some(target) = target {
             self.press_then_follow(target, now_ms, true);

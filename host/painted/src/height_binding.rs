@@ -198,13 +198,6 @@ impl<D: DataSource> Host<D> {
 mod tests {
     use super::*;
     use exact_kernel::{MonospaceMeasurer, Op, PropId, PropValue};
-    use exact_runner::{DataError, Value as DataValue};
-    struct Empty;
-    impl DataSource for Empty {
-        fn query(&mut self, name: &str, _: &[DataValue]) -> Result<DataValue, DataError> {
-            Err(DataError::UnknownSource(name.into()))
-        }
-    }
     #[test]
     fn release_declaration_survives_idref_absent_set_clear_set() {
         let plan = contract::compile(
@@ -221,7 +214,7 @@ mod tests {
         .unwrap();
         let (mut h, error) = Host::boot(
             &plan.encode(),
-            Empty,
+            (),
             Box::new(MonospaceMeasurer::default()),
             400.,
             500.,

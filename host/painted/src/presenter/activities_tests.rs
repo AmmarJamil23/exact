@@ -1,14 +1,7 @@
 //! A live activity's send goes to the shell with its ticket, and the shell's
 //! report answers it and lists what it shows (LLP 1126 D13).
 use super::*;
-use exact_runner::{DataError, Value};
-
-struct Nothing;
-impl DataSource for Nothing {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
+use exact_runner::Value;
 
 const APP: &str = r#"shape State
   title: string
@@ -40,10 +33,10 @@ component App
 
 const MAPPED: &str = r#"{"reach":{"androidActivities":[{"kind":"patrol","android":{"channel":"default","title":"title"}}]}}"#;
 
-fn boot(compat: &str) -> Presenter<Nothing> {
+fn boot(compat: &str) -> Presenter<()> {
     let (mut p, error) = Presenter::boot_with_fixture_fonts(
         &crate::test_plan(APP),
-        Nothing,
+        (),
         (400., 800.),
         1.,
         std::path::PathBuf::new(),
@@ -56,12 +49,12 @@ fn boot(compat: &str) -> Presenter<Nothing> {
     p
 }
 
-fn shown(p: &Presenter<Nothing>, name: &str) -> bool {
+fn shown(p: &Presenter<()>, name: &str) -> bool {
     !p.host().kernel().find_by_test_id(name).is_empty()
 }
 
 /// How many activities `exactActivities` answers.
-fn listed(p: &Presenter<Nothing>) -> usize {
+fn listed(p: &Presenter<()>) -> usize {
     match p.host().runner().resource("activities") {
         Some(Value::Record(fields)) => match &fields[0] {
             Value::List(items) => items.len(),
@@ -72,7 +65,7 @@ fn listed(p: &Presenter<Nothing>) -> usize {
 }
 
 /// The bodies of the queued requests of kind 24.
-fn activity_requests(p: &mut Presenter<Nothing>) -> Vec<serde_json::Value> {
+fn activity_requests(p: &mut Presenter<()>) -> Vec<serde_json::Value> {
     let words = p.take_requests().unwrap_or_default();
     let (mut out, mut at) = (Vec::new(), 0);
     while at < words.len() {
@@ -92,7 +85,7 @@ fn activity_requests(p: &mut Presenter<Nothing>) -> Vec<serde_json::Value> {
     out
 }
 
-fn press(p: &mut Presenter<Nothing>, name: &str) {
+fn press(p: &mut Presenter<()>, name: &str) {
     let k = p.host().kernel();
     let view = k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id;
     p.tap(view).unwrap();

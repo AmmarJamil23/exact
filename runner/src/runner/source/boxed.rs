@@ -33,6 +33,19 @@ impl<T: DataSource + ?Sized> DataSourceWrapper for Box<T> {
     ) -> Result<Answer, DataError> {
         (**self).answer_for(target, store, source, args)
     }
+    fn answer_for_site(
+        &mut self,
+        target: Target,
+        site: Option<usize>,
+        store: &mut Store,
+        source: &str,
+        args: &[Value],
+    ) -> Result<Answer, DataError> {
+        (**self).answer_for_site(target, site, store, source, args)
+    }
+    fn check_bake(&mut self, tainted: &[bool]) -> Result<(), (String, DataError)> {
+        (**self).check_bake(tainted)
+    }
     fn overlay(
         &mut self,
         source: &str,
@@ -128,8 +141,12 @@ impl<T: DataSource + ?Sized> DataSourceWrapper for Box<T> {
     fn set_document_owner(&mut self, owner: u64) {
         (**self).set_document_owner(owner)
     }
-    fn render_web(&mut self) {
-        (**self).render_web()
+    fn rendering_document(&self) -> bool {
+        (**self).rendering_document()
+    }
+
+    fn render_web(&mut self, render: Option<std::sync::Arc<super::RenderWeb>>) {
+        (**self).render_web(render)
     }
     fn configure_storage(
         &mut self,
@@ -159,6 +176,9 @@ impl<T: DataSource + ?Sized> DataSourceWrapper for Box<T> {
     }
     fn release(&mut self, store: &Store) -> Vec<(u64, crate::Dispatch)> {
         (**self).release(store)
+    }
+    fn sequence_advanced(&mut self, key: &str, order: &str) -> bool {
+        (**self).sequence_advanced(key, order)
     }
     fn discard(&mut self, token: u64) {
         (**self).discard(token)

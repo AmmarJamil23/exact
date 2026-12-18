@@ -2,14 +2,7 @@
 //! is shown in, and a focused node in a mover that hides loses the focus
 //! once (LLP 1013.002 D1, D5).
 use super::*;
-use exact_runner::{DataError, Value};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
+use crate::surfaces::controls::PressTarget;
 
 const APP: &str = r#"component App
   state at = "a"
@@ -32,19 +25,19 @@ const APP: &str = r#"component App
         text "Hide"
 "#;
 
-fn named(p: &Presenter<NoData>, name: &str) -> ViewId {
+fn named(p: &Presenter<()>, name: &str) -> ViewId {
     let k = p.host.kernel();
     k.node_by_key(k.find_by_test_id(name)[0]).unwrap().id
 }
 
-fn log(p: &Presenter<NoData>) -> String {
+fn log(p: &Presenter<()>) -> String {
     (p.host.runner().slot("log").unwrap().as_str().unwrap()).to_owned()
 }
 
-fn presenter() -> Presenter<NoData> {
+fn presenter() -> Presenter<()> {
     let (p, error) = Presenter::boot_with(
         &contract::compile(APP).unwrap().encode(),
-        NoData,
+        (),
         (400., 400.),
         1.,
         PathBuf::new(),
@@ -77,7 +70,7 @@ fn a_mouse_click_on_a_moved_button_presses_its_declaration() {
     let mut p = presenter();
     // A mouse's press resolves through kernel ancestry (`mouse_press_target`).
     let inner = named(&p, "inner");
-    p.press_hit_after_down(inner, (0., 0.), 0., Some(None), true);
+    p.press_hit_after_down(inner, (0., 0.), 0., Some(None), PressTarget::Clicked);
     assert!(p.after_commit().is_none());
     assert_eq!(log(&p), "P");
 }
@@ -108,7 +101,7 @@ fn a_portal_press_reaches_its_declaration_and_follows_the_link_where_shown() {
         for mouse in [false, true] {
             let (mut p, error) = Presenter::boot_with(
                 &plan,
-                NoData,
+                (),
                 (400., 400.),
                 1.,
                 PathBuf::new(),
@@ -128,7 +121,7 @@ fn a_portal_press_reaches_its_declaration_and_follows_the_link_where_shown() {
             let (x, y) = p.box_of(moved).unwrap().center();
             if mouse {
                 let hit = p.hit(x, y).unwrap();
-                p.press_hit_after_down(hit, (x, y), 0., Some(None), true);
+                p.press_hit_after_down(hit, (x, y), 0., Some(None), PressTarget::Clicked);
             } else {
                 p.press_at(x, y, 0.);
             }

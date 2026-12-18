@@ -63,6 +63,12 @@ component App
   state lines = "a\u{D}\nbc"
   state enabled = false
   state quantity = "1"
+  state picker = true
+  state picks = ""
+  action togglePicker
+    picker = !picker
+  action pickEmoji(v: string, e: InputEvent)
+    picks = `${picks}[${v} ${e.value} ${e.selectionStart}-${e.selectionEnd} ${e.isComposing}]`
   derive selected = enabled ? other : digits
   action keepLines(v: string)
     lines = lines
@@ -128,6 +134,10 @@ component App
       input type="radio" name="pick" value="b" checked=(pick == "b") change=choose testId="radio-b"
       text `${record.count}` testId="assignments"
       text digits testId="accepted"
+      input emojiPicker=picker input=pickEmoji testId="emoji"
+      textarea emojiPicker=true input=pickEmoji testId="emoji-area"
+      button "Toggle picker" press=togglePicker testId="toggle-picker"
+      text picks testId="picks"
 
 component Child
   props

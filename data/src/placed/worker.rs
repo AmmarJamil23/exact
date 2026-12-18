@@ -136,7 +136,7 @@ impl<D: DataSource + 'static> Placed<D> {
         initial_changes: Option<exact_runner::Changed>,
     ) -> Result<(), DataError> {
         let (jobs, rx) = channel::<Job>();
-        let grants = self.grants.clone();
+        let grants = self.parsed_grants.clone();
         let storage_changed = self.storage_changed.clone();
         let ambient_clock = self.ambient_clock.clone();
         let ambient_entropy = self.ambient_entropy.clone();
@@ -172,169 +172,158 @@ impl<D: DataSource + 'static> Placed<D> {
                         instance,
                         wake: abort_wake.clone(),
                     };
-                    let (
-                        instance,
-                        target,
-                        name,
-                        args,
-                        outcome,
-                        snapshot,
-                        clock,
-                        epoch,
-                        call,
-                        guard,
-                        reply,
-                    ) = match job {
-                        Job::SendReplacers(names, rules) => {
-                            if let Ok(source) = &mut source {
-                                let _ = rules.set(SendReplacers::read(source, names));
-                            }
-                            continue;
-                        }
-                        Job::Changes(changed) => {
-                            if let Ok(source) = &mut source {
-                                source.changes(changed);
-                            }
-                            continue;
-                        }
-                        Job::Keep {
-                            calls,
-                            snapshot,
-                            refused,
-                        } => {
-                            if let Ok(source) = &mut source {
-                                let decoded: Vec<_> = calls
-                                    .iter()
-                                    .filter_map(|((target, name, args), fetch)| {
-                                        Some((
-                                            *target,
-                                            name.as_str(),
-                                            decode_args(args).ok()?,
-                                            *fetch,
-                                        ))
-                                    })
-                                    .collect();
-                                let view: Vec<_> = decoded
-                                    .iter()
-                                    .map(|(target, name, args, fetch)| InFlight {
-                                        target: *target,
-                                        source: name,
-                                        args,
-                                        fetch: *fetch,
-                                        continuation: None,
-                                    })
-                                    .collect();
-                                let local = Store::new(&grants, snapshot);
-                                source.keep_sent(&local, &view, refused);
-                                if local.clock_reads() > 0 {
-                                    ambient_clock.store(true, Ordering::Release);
+                    let (instance, target, name, args, outcome, snapshot, facts, guard, reply) =
+                        match job {
+                            Job::SendReplacers(names, rules) => {
+                                if let Ok(source) = &mut source {
+                                    let _ = rules.set(SendReplacers::read(source, names));
                                 }
-                                if local.entropy_draws() > 0 {
-                                    ambient_entropy.store(true, Ordering::Release);
+                                continue;
+                            }
+                            Job::Changes(changed) => {
+                                if let Ok(source) = &mut source {
+                                    source.changes(changed);
                                 }
+                                continue;
                             }
-                            sync_taint(&source, "");
-                            continue;
-                        }
-                        Job::KeptReply {
-                            token,
-                            outcome,
-                            snapshot,
-                            clock,
-                            epoch,
-                            guard,
-                            reply,
-                        } => {
-                            let mut local = Store::new(&grants, snapshot);
-                            local.set_clock_ms(clock);
-                            local.set_epoch_at_zero(epoch);
-                            let result = match &mut source {
-                                Ok(source) => source
-                                    .module_landed(&mut local, token, outcome)
-                                    .map(|()| Answer::Now(Value::Unit)),
-                                Err(error) => Err(error.clone()),
-                            };
-                            sync_taint(&source, "");
-                            if source.as_mut().is_ok_and(|s| s.take_storage_changed()) {
-                                storage_changed.store(true, std::sync::atomic::Ordering::Release);
-                            }
-                            let logs = source.as_mut().map(|s| s.take_logs()).unwrap_or_default();
-                            if let Ok(source) = source.as_mut() {
-                                publish_aborts(source.take_aborted(), &aborted, &abort_wake);
-                            }
-                            // Publish counts before sending the reply so a caller receiving the
-                            // reply observes `done == true` without racing the owner thread.
-                            guard.finish(&local);
-                            reply.send(envelope::encode(result, &mut local, logs));
-                            continue;
-                        }
-                        Job::Forgotten(slot) => {
-                            let retirement = slot.lock().unwrap().take();
-                            if let (Ok(source), Some((in_flight, snapshot))) =
-                                (&mut source, retirement)
-                            {
-                                let local = Store::new(&grants, snapshot);
-                                forget(source, &local, &in_flight);
-                                if local.clock_reads() > 0 {
-                                    ambient_clock.store(true, Ordering::Release);
+                            Job::SequenceAdvanced(key, order) => {
+                                if let Ok(source) = &mut source {
+                                    source.sequence_advanced(&key, &order);
                                 }
-                                if local.entropy_draws() > 0 {
-                                    ambient_entropy.store(true, Ordering::Release);
-                                }
-                                // A let-go call's continuations run here, and
-                                // may abort another call's fetch.
-                                publish_aborts(source.take_aborted(), &aborted, &abort_wake);
+                                continue;
                             }
-                            sync_taint(&source, "");
-                            continue;
-                        }
-                        Job::Answer {
-                            instance,
-                            target,
-                            source,
-                            args,
-                            snapshot,
-                            clock,
-                            epoch,
-                            call,
-                            guard,
-                            reply,
-                        } => (
-                            instance, target, source, args, None, snapshot, clock, epoch, call,
-                            guard, reply,
-                        ),
-                        Job::Resume {
-                            instance,
-                            fetch,
-                            continuation,
-                            target,
-                            source,
-                            args,
-                            outcome,
-                            snapshot,
-                            clock,
-                            epoch,
-                            call,
-                            guard,
-                            reply,
-                        } => (
-                            instance,
-                            target,
-                            source,
-                            args,
-                            Some((fetch, continuation, outcome)),
-                            snapshot,
-                            clock,
-                            epoch,
-                            call,
-                            guard,
-                            reply,
-                        ),
-                    };
-                    let mut local = Store::new(&grants, snapshot);
-                    local.set_clock_ms(clock);
-                    local.set_epoch_at_zero(epoch);
-                    local.set_call(call);
+                            Job::Keep {
+                                calls,
+                                snapshot,
+                                refused,
+                            } => {
+                                if let Ok(source) = &mut source {
+                                    let decoded: Vec<_> = calls
+                                        .iter()
+                                        .filter_map(|((target, name, args), fetch, call)| {
+                                            Some((
+                                                *target,
+                                                name.as_str(),
+                                                decode_args(args).ok()?,
+                                                *fetch,
+                                                *call,
+                                            ))
+                                        })
+                                        .collect();
+                                    let view: Vec<_> = decoded
+                                        .iter()
+                                        .map(|(target, name, args, fetch, call)| InFlight {
+                                            target: *target,
+                                            source: name,
+                                            args,
+                                            fetch: *fetch,
+                                            continuation: None,
+                                            call: *call,
+                                        })
+                                        .collect();
+                                    let local = Store::new_parsed(&grants, snapshot);
+                                    source.keep_sent(&local, &view, refused);
+                                    if local.clock_reads() > 0 {
+                                        ambient_clock.store(true, Ordering::Release);
+                                    }
+                                    if local.entropy_draws() > 0 {
+                                        ambient_entropy.store(true, Ordering::Release);
+                                    }
+                                }
+                                sync_taint(&source, "");
+                                continue;
+                            }
+                            Job::KeptReply {
+                                token,
+                                outcome,
+                                snapshot,
+                                facts,
+                                guard,
+                                reply,
+                            } => {
+                                let mut local = Store::new_parsed(&grants, snapshot);
+                                local.set_facts(facts);
+                                let result = match &mut source {
+                                    Ok(source) => source
+                                        .module_landed(&mut local, token, outcome)
+                                        .map(|()| Answer::Now(Value::Unit)),
+                                    Err(error) => Err(error.clone()),
+                                };
+                                sync_taint(&source, "");
+                                if source.as_mut().is_ok_and(|s| s.take_storage_changed()) {
+                                    storage_changed
+                                        .store(true, std::sync::atomic::Ordering::Release);
+                                }
+                                let logs =
+                                    source.as_mut().map(|s| s.take_logs()).unwrap_or_default();
+                                if let Ok(source) = source.as_mut() {
+                                    publish_aborts(source.take_aborted(), &aborted, &abort_wake);
+                                }
+                                // Publish counts before sending the reply so a caller receiving the
+                                // reply observes `done == true` without racing the owner thread.
+                                guard.finish(&local);
+                                reply.send(envelope::encode(result, &mut local, logs));
+                                continue;
+                            }
+                            Job::Forgotten(slot) => {
+                                let retirement = slot.lock().unwrap().take();
+                                if let (Ok(source), Some((in_flight, snapshot))) =
+                                    (&mut source, retirement)
+                                {
+                                    let local = Store::new_parsed(&grants, snapshot);
+                                    forget(source, &local, &in_flight);
+                                    if local.clock_reads() > 0 {
+                                        ambient_clock.store(true, Ordering::Release);
+                                    }
+                                    if local.entropy_draws() > 0 {
+                                        ambient_entropy.store(true, Ordering::Release);
+                                    }
+                                    // A let-go call's continuations run here, and
+                                    // may abort another call's fetch.
+                                    publish_aborts(source.take_aborted(), &aborted, &abort_wake);
+                                }
+                                sync_taint(&source, "");
+                                continue;
+                            }
+                            Job::Answer {
+                                instance,
+                                target,
+                                source,
+                                args,
+                                snapshot,
+                                facts,
+                                guard,
+                                reply,
+                            } => (
+                                instance, target, source, args, None, snapshot, facts, guard, reply,
+                            ),
+                            Job::Resume {
+                                instance,
+                                fetch,
+                                continuation,
+                                target,
+                                source,
+                                args,
+                                outcome,
+                                snapshot,
+                                facts,
+                                guard,
+                                reply,
+                            } => (
+                                instance,
+                                target,
+                                source,
+                                args,
+                                Some((fetch, continuation, outcome)),
+                                snapshot,
+                                facts,
+                                guard,
+                                reply,
+                            ),
+                        };
+                    let mut local = Store::new_parsed(&grants, snapshot);
+                    local.set_facts(facts);
+                    let first = outcome.is_none();
                     let result = match &mut source {
                         Err(e) => Err(e.clone()),
                         Ok(source) => match instance.as_ref().and_then(|i| i.failure()) {
@@ -344,6 +333,9 @@ impl<D: DataSource + 'static> Placed<D> {
                             }),
                         },
                     };
+                    if first {
+                        envelope::first_turn(&result, &mut local);
+                    }
                     sync_taint(&source, &name);
                     if source.as_mut().is_ok_and(|s| s.take_storage_changed()) {
                         storage_changed.store(true, std::sync::atomic::Ordering::Release);
@@ -360,11 +352,10 @@ impl<D: DataSource + 'static> Placed<D> {
                         Vec::new()
                     };
                     // The envelope carries tokens. Move their independent host work
-                    // out of the module while it is still on its owner thread;
-                    // `dispatch` always sees `store.call() == None`.
+                    // out of the module while it is still on its owner thread,
+                    // keeping the call id on `local` for `dispatch`.
                     if let (Ok(source), Ok(Some(Answer::Later(first)))) = (source.as_mut(), &result)
                     {
-                        local.set_call(None);
                         for request in std::iter::once(first).chain(&more) {
                             if let Some(token) = request.continuation.filter(|token| {
                                 request.is_independent_continuation()
@@ -399,18 +390,25 @@ impl<D: DataSource + 'static> Placed<D> {
 pub(super) fn forget<D: DataSource>(source: &mut D, store: &Store, in_flight: &[Flight]) {
     let decoded: Vec<_> = in_flight
         .iter()
-        .filter_map(|((target, name, args), fetch)| {
-            Some((*target, name.as_str(), decode_args(args).ok()?, *fetch))
+        .filter_map(|((target, name, args), fetch, call)| {
+            Some((
+                *target,
+                name.as_str(),
+                decode_args(args).ok()?,
+                *fetch,
+                *call,
+            ))
         })
         .collect();
     let view: Vec<InFlight<'_>> = decoded
         .iter()
-        .map(|(target, source, args, fetch)| InFlight {
+        .map(|(target, source, args, fetch, call)| InFlight {
             target: *target,
             source,
             args,
             fetch: *fetch,
             continuation: None,
+            call: *call,
         })
         .collect();
     source.forgotten(store, &view);

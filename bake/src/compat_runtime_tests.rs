@@ -91,7 +91,11 @@ fn a_bundle_needs_the_runtime_of_the_newest_option_it_names() {
     assert_eq!(needs(b"socket.notifyWhenLow(4096)"), 25);
     assert_eq!(needs(b"await storage.fs.readRange(p, 0, 1024)"), 26);
     assert_eq!(needs(b"fetch(u, {keepalive: true})"), 27);
-    assert_eq!(needs(b"fetch(u, {exactBodyFrom, exactBodyRange})"), 28);
+    assert_eq!(needs(b"fetch(u, {exactBodyFrom, exactBodyRange})"), 29);
+    assert_eq!(
+        needs(b"new Request(u, {credentials: 'omit'}).credentials"),
+        28
+    );
     assert_eq!(
         needs(b"fetch(u, {exactStream: m, exactProtocols: names})"),
         12

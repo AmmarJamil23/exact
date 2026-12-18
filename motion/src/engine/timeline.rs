@@ -281,6 +281,12 @@ impl Engine {
         self.timelines.bound.contains_key(&node)
     }
 
+    /// The timeline `node`'s animations follow and the stretch of it they
+    /// run over, as [`Engine::set_animation_timeline`] last bound it.
+    pub fn timeline_binding(&self, node: u64) -> Option<(NamedTimeline, [f64; 2])> {
+        self.timelines.bound.get(&node).copied()
+    }
+
     /// What timeline `node` is currently bound to, if any.
     pub(super) fn timeline_kind(&self, node: u64) -> Option<NamedTimeline> {
         self.timelines.bound.get(&node).map(|(t, _)| *t)
@@ -420,7 +426,7 @@ impl Engine {
             // source's `translate` moved.
             let paused_here =
                 progress.is_some() && self.timelines.freshly_paused.contains(&(node, i));
-            if play.animation.paused && play.hold.is_some_and(|h| !h.is_nan()) && !paused_here {
+            if play.paused_at_resolved_time() && !paused_here {
                 continue;
             }
             // The range spans the delay and the active interval together, as
@@ -458,7 +464,12 @@ impl Engine {
             play.clocked = false;
             // The source owns its time: nothing waits for a frame.
             play.pending = None;
-            moved |= play.hold.replace(local).map(f64::to_bits) != Some(local.to_bits());
+            // Keep the real time for a later timeline switch. While a fill
+            // holds the same sample, scrolling need not repaint it.
+            moved |= play.hold.replace(local).is_none_or(|old| {
+                old.to_bits() != local.to_bits()
+                    && play.animation.sample_time(old) != play.animation.sample_time(local)
+            });
         }
         self.schedule_animations(node);
         if !moved {

@@ -55,10 +55,12 @@ impl<D: DataSource> Runner<D> {
     /// one made before the data source is ready does (`unsent`, or its
     /// queue) and goes out with `data_ready`. A name with no implementation
     /// on this target, or one whose list the runner keeps, is the
-    /// substitute's either way and does not wait. Apple loads the app's
-    /// native module and binds its extensions in the main-thread turn after
-    /// first pixel (`prepareAppModule`, LLP 1067.000 D8). The hold ends at
-    /// the first of `bind_extensions`, `release_modules` and `data_ready`.
+    /// substitute's either way and does not wait; nor does a statement on a
+    /// target it is unsupported on, which does nothing either way (LLP
+    /// 1133.004 D5). Apple loads the app's native module and binds its
+    /// extensions in the main-thread turn after first pixel
+    /// (`prepareAppModule`, LLP 1067.000 D8). The hold ends at the first of
+    /// `bind_extensions`, `release_modules` and `data_ready`.
     pub fn hold_modules(&mut self) {
         let m = self.seams.modules;
         m.hold_modules(self);
@@ -106,9 +108,15 @@ impl<D: DataSource> Runner<D> {
         self.seams.modules.declines_compiled(self, source)
     }
 
-    /// Whether boot installed a host extension roster (`Launch`).
+    /// Whether boot installed a host extension roster (`Launch`), even an empty one.
     pub fn has_boot_roster(&self) -> bool {
         self.seams.modules.has_boot_roster(self)
+    }
+
+    /// Whether boot's roster routes at least one extension to the host, which then
+    /// handles module calls from boot on (LLP 1133 D7).
+    pub fn has_boot_bindings(&self) -> bool {
+        self.seams.modules.has_boot_bindings(self)
     }
 
     /// Admission without counting a draw: hosts recheck refused pictures
@@ -510,11 +518,12 @@ impl<D: DataSource> Runner<D> {
         self.seams.modules.polls_asking(self)
     }
 
-    /// An event a bound implementation emitted: the device's origin, whatever
-    /// it claims.
-    pub(in crate::runner) fn raise_emitted(&mut self, body: &str) {
+    /// An event a bound implementation emitted, dated `received_ms`, its
+    /// arrival on the runner's clock where the runner dated it: the
+    /// device's origin, whatever it claims.
+    pub(in crate::runner) fn raise_emitted(&mut self, body: &str, received_ms: Option<f64>) {
         let m = self.seams.modules;
-        m.raise_emitted(self, body)
+        m.raise_emitted(self, body, received_ms)
     }
 
     /// The host raises event `name` of `extension` with `args`, a JSON
@@ -530,7 +539,23 @@ impl<D: DataSource> Runner<D> {
         origin: CallOrigin,
     ) -> Result<(), String> {
         let m = self.seams.modules;
-        m.raise_module_event(self, extension, name, args, origin)
+        m.raise_module_event(self, extension, name, args, (origin, None))
+    }
+
+    /// [`Runner::raise_module_event`] for a platform callback that a live
+    /// registration installed, by the number the read that opened it named
+    /// (LLP 1133.002 D14): it runs under that registration's cause (LLP
+    /// 1133.023 D7a), and one not open is dropped and journaled.
+    pub fn raise_registered_event(
+        &mut self,
+        registration: u64,
+        extension: &str,
+        name: &str,
+        args: &str,
+        origin: CallOrigin,
+    ) -> Result<(), String> {
+        let m = self.seams.modules;
+        m.raise_module_event(self, extension, name, args, (origin, Some(registration)))
     }
 
     /// The host refused a handler's request at admission: it settles in
@@ -591,6 +616,12 @@ impl<D: DataSource> Runner<D> {
     pub(in crate::runner) fn samples_stood(&mut self) {
         let m = self.seams.modules;
         m.samples_stood(self)
+    }
+
+    /// Takes (`None`) or re-stages (`Some`) resource `i`'s landing cursor.
+    pub(in crate::runner) fn sample_cursor(&mut self, i: usize, stage: Option<f64>) -> Option<f64> {
+        let m = self.seams.modules;
+        m.sample_cursor(self, i, stage)
     }
 
     /// The page was hidden or shown at the session clock's now.
@@ -782,6 +813,18 @@ impl<D: DataSource> Runner<D> {
         self.seams.modules.readers_saved(self)
     }
 
+    /// The live device registrations a reload carries, by number: those a
+    /// host may still hold installed (LLP 1133.002 D14).
+    pub(in crate::runner) fn registrations_live(&self) -> Vec<u64> {
+        self.seams.modules.registrations_live(self)
+    }
+
+    /// Release open `"raises"` registrations on bound routes as this runner ends.
+    pub(in crate::runner) fn release_dropped_registrations(&mut self) {
+        let m = self.seams.modules;
+        m.release_dropped_registrations(self)
+    }
+
     /// A refused commit's: the module readers as it found them.
     pub(in crate::runner) fn readers_restore(&mut self, saved: Readers) {
         let m = self.seams.modules;
@@ -820,5 +863,17 @@ impl<D: DataSource> Runner<D> {
     /// area (LLP 1133.025 D4).
     pub fn places_status_items(&self) -> bool {
         matches!(self.host_target(), "macos" | "windows")
+    }
+
+    /// Record committed module effects for [`Self::take_observed_module_effects`].
+    pub fn observe_module_effects(&mut self) {
+        let m = self.seams.modules;
+        m.observe_module_effects(self)
+    }
+
+    /// Drain committed module effects recorded since the last call.
+    pub fn take_observed_module_effects(&mut self) -> Vec<(String, Vec<Value>)> {
+        let m = self.seams.modules;
+        m.take_observed_module_effects(self)
     }
 }

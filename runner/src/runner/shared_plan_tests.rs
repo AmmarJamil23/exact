@@ -1,13 +1,6 @@
 use super::*;
 use std::sync::{Arc, Barrier};
 
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
-
 #[test]
 fn concurrent_runners_share_indexing_and_keep_state_local() {
     let program = crate::Program::new(contract::compile(
@@ -22,7 +15,7 @@ fn concurrent_runners_share_indexing_and_keep_state_local() {
                 ready.wait();
                 let mut runner = Runner::boot_at(
                     program,
-                    NoData,
+                    (),
                     Kernel::with_monospace(),
                     Default::default(),
                     "/",
@@ -40,7 +33,7 @@ fn concurrent_runners_share_indexing_and_keep_state_local() {
                 assert_eq!(runner.slots[0], Value::Number(n as f64));
                 let fresh = Runner::boot_at(
                     program,
-                    NoData,
+                    (),
                     Kernel::with_monospace(),
                     Default::default(),
                     "/",

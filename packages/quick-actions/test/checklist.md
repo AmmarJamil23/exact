@@ -108,8 +108,13 @@ install -r` the APK it names.
     opens on its start, and logcat says `open /nowhere: no route matches
     it` when it was running.
 
-AppFunctions (Log Pages from Gemini) are not built (LLP 1133.023 stage
-3's as-built note).
+On Android 16 QPR2 or later, open Shelf once to index its books.
+`adb shell cmd app_function list-app-functions` should list only
+`logPages` and `addToShelf` for Shelf. Call `logPages` with
+`{"id":"Piranesi","page":50}` after a force stop, then with
+`{"id":"seed-2","page":51}` while Shelf runs in the background.
+Reopen the book after each call to check its page. A query matching
+several books must return an invalid argument with matching titles.
 
 Android resolves `apple.symbol` through the shared symbol table, using its
 Material shape where one exists. A missing symbol or one with no portable
@@ -118,11 +123,22 @@ shortcuts alike.
 
 ## Windows (the NucBox, signed-in console session)
 
-Build: `bun host/windows/build.mjs shelf-windows`.
+Build Shelf with `bun host/windows/build.mjs shelf`.
 
 13. **The jump list.** Run Shelf once, then right-click its taskbar
-    button: Tasks lists Add Book. Close Shelf, choose Add Book from the
-    jump list: Shelf opens on the add sheet.
+    button: Tasks lists Add Book, then Continue *title* once a book is in
+    progress. Close Shelf, choose Add Book from the jump list: Shelf opens
+    on the add sheet. Choose Continue *title*: Shelf opens on the book.
+    `cargo test -p exact-windows jump_list` reads committed tasks back
+    from the shell's `CustomDestinations` files.
+
+    2026-12-14, Windows 11 Pro 26300, Shelf built with `bun
+    host/windows/build.mjs shelf`, not driven by the agent: after launch
+    Shelf's `.customDestinations-ms` held Add Book (`"/add"`) and Continue
+    Piranesi (`"/book/seed-2"`), and `%LOCALAPPDATA%\exact\com.exact.shelf\jump-list.json`
+    kept the app's item. `Shelf.exe "/add"` opened on New Book and
+    `Shelf.exe "/book/seed-2"` on Piranesi (read through UI Automation). The
+    taskbar's right-click menu itself was not looked at.
 14. **A second launch.** With Shelf open, choose Add Book again: today a
     second window opens; the hand-off to the running one is LLP
     1133.025's.

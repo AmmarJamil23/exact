@@ -20,25 +20,33 @@ pub(super) fn boot(source: &str) -> Presenter<()> {
     p
 }
 
-/// A phone as its owner left it out of the box.
-pub(super) fn phone() -> Device {
-    Device {
-        night: false,
-        font_scale: 1.0,
-        orientation: None,
-        screen_reader: exact_runner::ScreenReader::Unknown,
-        locale: "en-US".into(),
-        rtl: false,
-        hour24: false,
-        reduced_motion: false,
-        bold_text: false,
-        high_contrast: false,
-        touch: true,
-        tv: false,
-        touch_slop: 8.0,
-        dates: String::new(),
-        format_locale: String::new(),
+impl Device {
+    /// A phone as its owner left it out of the box.
+    pub(crate) fn phone() -> Self {
+        Self {
+            night: false,
+            font_scale: 1.0,
+            root_font_size: 16.0,
+            material_sp: None,
+            orientation: None,
+            screen_reader: exact_runner::ScreenReader::Unknown,
+            locale: "en-US".into(),
+            rtl: false,
+            hour24: false,
+            reduced_motion: false,
+            bold_text: false,
+            high_contrast: false,
+            touch: true,
+            tv: false,
+            touch_slop: 8.0,
+            dates: String::new(),
+            format_locale: String::new(),
+        }
     }
+}
+
+pub(super) fn phone() -> Device {
+    Device::phone()
 }
 
 pub(super) fn facts(p: &Presenter<()>) -> String {
@@ -72,15 +80,16 @@ fn android_large_text_follows_the_system_scale() {
     let mut p = boot(source);
     p.host.runner_mut().act("authorFont", vec![]).unwrap();
     assert_eq!(p.host.runner().root_font_size(), 100.0);
-    for (font_scale, expected) in [
-        (1.29, "false"),
-        (1.3, "true"),
-        (2.0, "true"),
-        (1.0, "false"),
+    for (font_scale, root_font_size, expected) in [
+        (1.29, 20.0, "false"),
+        (1.3, 20.2, "true"),
+        (2.0, 28.0, "true"),
+        (1.0, 16.0, "false"),
     ] {
         assert!(p
             .set_device(&Device {
                 font_scale,
+                root_font_size,
                 ..phone()
             })
             .is_none());
@@ -117,6 +126,7 @@ fn screen_reader_readings_and_agent_preferences_reach_the_viewport() {
         assert!(p
             .set_device(&Device {
                 font_scale: 1.3,
+                root_font_size: 20.2,
                 screen_reader: ScreenReader::On,
                 ..phone()
             })
@@ -194,6 +204,7 @@ fn a_phones_settings_reach_the_app() {
     let night = Device {
         night: true,
         font_scale: 1.3,
+        root_font_size: 20.2,
         reduced_motion: true,
         high_contrast: true,
         ..phone()
@@ -201,9 +212,16 @@ fn a_phones_settings_reach_the_app() {
     assert!(p.set_device(&night).is_none());
     assert_eq!(facts(&p), "dark true more coarse none");
     assert!(p.dark(), "the system's scheme is dark");
-    // The root font size is 16 times the font scale: 20.8, so 10rem is 208.
-    assert!((p.host().runner().root_font_size() - 20.8).abs() < 1e-4);
-    assert!((width(&p, "rem") - 208.0).abs() < 1e-3);
+    // At 1.3 the 16 sp root can grow by less than 30% while the setting still requests large text.
+    assert!(
+        p.host()
+            .runner()
+            .viewport()
+            .preferences
+            .accessibility_text_size
+    );
+    assert!((p.host().runner().root_font_size() - 20.2).abs() < 1e-4);
+    assert!((width(&p, "rem") - 202.0).abs() < 1e-3);
     assert_eq!(p.device(), Some(&night));
 
     // The same settings again commit nothing.
@@ -439,6 +457,44 @@ fn a_touch_screen_alone_is_the_primary_pointer() {
     assert!(!touch_only(&[touchpad]));
     assert!(!touch_only(&[kvm]));
     assert!(!touch_only(&[]));
+    assert_eq!(
+        pointing_input(&[touch]),
+        (exact_runner::Pointer::Coarse, exact_runner::Hover::None, 0)
+    );
+    assert_eq!(
+        pointing_input(&[touch, mouse]),
+        (
+            exact_runner::Pointer::Fine,
+            exact_runner::Hover::Hover,
+            exact_runner::Preferences::EXTRA_COARSE
+        ),
+        "touch screen beside a mouse keeps coarse in anyPointer"
+    );
+    assert_eq!(
+        pointing_input(&[touch, touchpad]),
+        (
+            exact_runner::Pointer::Fine,
+            exact_runner::Hover::Hover,
+            exact_runner::Preferences::EXTRA_COARSE
+        ),
+        "touch screen beside a touchpad keeps coarse in anyPointer"
+    );
+    assert_eq!(
+        pointing_input(&[mouse]),
+        (exact_runner::Pointer::Fine, exact_runner::Hover::Hover, 0)
+    );
+    assert_eq!(
+        pointing_input(&[touchpad]),
+        (exact_runner::Pointer::Fine, exact_runner::Hover::Hover, 0)
+    );
+    assert_eq!(
+        pointing_input(&[kvm]),
+        (exact_runner::Pointer::Fine, exact_runner::Hover::Hover, 0)
+    );
+    assert_eq!(
+        pointing_input(&[]),
+        (exact_runner::Pointer::Fine, exact_runner::Hover::Hover, 0)
+    );
 }
 
 /// Android's shell tells its locale with the hour cycle the person forces

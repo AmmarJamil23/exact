@@ -108,8 +108,13 @@ impl<const PAINT: bool> Wrapped<PAINT> {
         self.trailing = 0;
     }
 
-    fn newline(&mut self) {
+    fn newline(&mut self, hard: bool) {
         self.finish_line();
+        // A wider box can avoid a soft wrap. A clamped hard break always
+        // paints an ellipsis, so its cell belongs in the intrinsic width.
+        if hard && self.rows == self.clamp {
+            self.width = self.width.max(self.cols + 1);
+        }
         self.rows += 1;
         self.cols = 0;
         if PAINT && self.included() {
@@ -119,7 +124,7 @@ impl<const PAINT: bool> Wrapped<PAINT> {
 
     fn cluster(&mut self, glyph: Cluster<'_>) {
         if glyph.text == "\n" {
-            self.newline();
+            self.newline(true);
         } else if glyph.text == "\t" {
             let stop = tab_stop(self.cols);
             for _ in 0..stop {
@@ -207,7 +212,7 @@ impl<const PAINT: bool> Wrapped<PAINT> {
                 });
             }
             if end < cells.len() && cells[end - 1].0.text != "\n" {
-                self.newline();
+                self.newline(false);
             }
             start = end;
         }
@@ -369,11 +374,11 @@ fn tab_stop(col: usize) -> usize {
 /// the accessible label of a symbol-only face, and a tab's badge (LLP
 /// 1075.003 §9.9) after it in parentheses. Measurement and paint share this
 /// wrap, with one cell of chrome on each side.
-pub(crate) fn button_lines(
+fn button_layout<const PAINT: bool>(
     face: &PressFace,
     style: &ButtonFaceStyle,
     width: AxisOffer,
-) -> Vec<Line> {
+) -> Wrapped<PAINT> {
     let title = face
         .title
         .as_deref()
@@ -396,7 +401,15 @@ pub(crate) fn button_lines(
         AxisOffer::MinContent => (Some(0), true),
         AxisOffer::MaxContent => (None, false),
     };
-    wrap(&runs, &Paragraph::from_style(&style.title), limit, min)
+    layout(&runs, &Paragraph::from_style(&style.title), limit, min)
+}
+
+pub(crate) fn button_lines(
+    face: &PressFace,
+    style: &ButtonFaceStyle,
+    width: AxisOffer,
+) -> Vec<Line> {
+    button_layout::<true>(face, style, width).lines
 }
 
 /// The kernel's measurer: every cluster is a column (two if wide), every
@@ -462,10 +475,10 @@ impl TextMeasurer for CellMeasurer {
     }
 
     fn button_measure(&mut self, request: &ButtonMeasureRequest) -> Option<ButtonMeasure> {
-        let lines = button_lines(&request.face, &request.style, request.width);
+        let title = button_layout::<false>(&request.face, &request.style, request.width);
         Some(ButtonMeasure {
-            width: (lines.iter().map(Line::cols).max().unwrap_or(0) + 2) as f32 * COLUMN,
-            height: lines.len() as f32 * ROW,
+            width: (title.width + 2) as f32 * COLUMN,
+            height: title.rows as f32 * ROW,
             provisional: false,
         })
     }

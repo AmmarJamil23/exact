@@ -4,6 +4,81 @@ use super::material_tests::{id, material_process};
 use super::*;
 use std::fmt::Write;
 
+fn boot(source: &str) -> Presenter<()> {
+    let (p, error) = Presenter::boot_with_fixture_fonts(
+        &crate::test_plan(source),
+        (),
+        (400., 600.),
+        2.4375,
+        PathBuf::new(),
+        PainterChoice::Cpu,
+    )
+    .unwrap();
+    assert!(error.is_none(), "{error:?}");
+    p
+}
+
+#[test]
+fn measured_material_sizes_apply_at_the_device_root_and_keep_the_roles_leading() {
+    if !material_process() {
+        return;
+    }
+    let source = r#"component App
+  view
+    column align-items="flex-start"
+      text "Title" font="-exact-title1" testId="title"
+      text "Cap" font-size="min(-exact-title1, 40px)" testId="cap"
+      text "Small" font-size="-exact-caption2" line-height=2 testId="small"
+      text "Root" font-size="1rem" testId="root"
+      text "Fixed" font-size=16 testId="fixed"
+"#;
+    let mut p = boot(source);
+    let size = |p: &Presenter<()>, name: &str| {
+        p.host()
+            .kernel()
+            .node(id(p, name))
+            .unwrap()
+            .text_style()
+            .font_size
+    };
+    let mut sp: [f32; 37] = std::array::from_fn(|i| i as f32 * 2.);
+    sp[16] = 28.;
+    sp[28] = 37.333332;
+    for style in exact_kernel::TEXT_STYLES {
+        assert!(style.material_size.fract() == 0. && (style.material_size as usize) < sp.len());
+    }
+    let large = Device {
+        font_scale: 2.,
+        root_font_size: 28.,
+        material_sp: Some(sp.into()),
+        ..Device::phone()
+    };
+    assert_eq!(p.set_device(&large), None);
+    assert_eq!(size(&p, "title"), sp[28]);
+    assert!((p.rect_of(id(&p, "title")).unwrap().3 - 48.).abs() < 0.01);
+    assert_eq!(size(&p, "cap"), sp[28]);
+    assert_eq!(size(&p, "small"), 22.);
+    assert_eq!(p.rect_of(id(&p, "small")).unwrap().3, 44.);
+    assert_eq!(size(&p, "root"), 28.);
+    assert_eq!(size(&p, "fixed"), 16.);
+    assert_eq!(
+        p.set_device(&Device {
+            material_sp: None,
+            ..large.clone()
+        }),
+        None
+    );
+    assert_eq!(size(&p, "title"), 49.);
+    assert_eq!(size(&p, "cap"), 40.);
+    assert_eq!(p.set_device(&large), None);
+    assert_eq!(size(&p, "title"), sp[28]);
+    let edit = crate::test_plan(&source.replace("Title", "Reload"));
+    assert_eq!(p.reload(&edit, ()).unwrap(), ReloadResult::Applied(None));
+    assert_eq!(size(&p, "title"), sp[28]);
+    assert_eq!(p.set_root_font_size(16.), None);
+    assert_eq!(size(&p, "title"), 28.);
+}
+
 #[test]
 fn materials_text_styles_are_its_type_scale() {
     if !material_process() {
@@ -30,16 +105,7 @@ fn materials_text_styles_are_its_type_scale() {
         )
         .unwrap();
     }
-    let (mut p, error) = Presenter::boot_with_fixture_fonts(
-        &crate::test_plan(&source),
-        (),
-        (400., 600.),
-        2.4375,
-        PathBuf::new(),
-        PainterChoice::Cpu,
-    )
-    .unwrap();
-    assert!(error.is_none(), "{error:?}");
+    let mut p = boot(&source);
     let mut differences = Vec::new();
     for scale in [1., 1.25] {
         assert_eq!(p.set_text_scale(scale), None);

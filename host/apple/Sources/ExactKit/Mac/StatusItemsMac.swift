@@ -55,19 +55,40 @@ final class StatusItemHost: NSObject {
     /// Whether any session's status item is placed.
     static var anyPlaced: Bool { hosts.contains { $0.host?.placed == true } }
 
+    /// Whether `node` is shown by the page (not `display: none` and no hidden ancestor,
+    /// ignoring the host's own hiding of a placed status button).
+    private func pageVisible(_ node: NodeView) -> Bool {
+        var at: NSView? = node
+        while let view = at {
+            if let n = view as? NodeView, n.style["display"]?.string == "none" { return false }
+            if view.isHidden, !(view === node && places(node)) { return false }
+            at = view.superview
+        }
+        return node.window != nil
+    }
+
+    /// Whether `node` is placed as a status item and still shown by the page.
+    func visible(_ node: NodeView) -> Bool { places(node) && pageVisible(node) }
+    /// The placed status bar button for `node`, while the page shows it.
+    func button(for node: NodeView) -> NSStatusBarButton? { visible(node) ? items[node.id]?.button : nil }
+    /// Where a painted popover opened from a placed status button anchors in `view`.
+    func anchor(of node: NodeView, in view: NSView) -> NSRect? {
+        guard let button = button(for: node) else { return nil }
+        if let statusWindow = button.window, statusWindow.frame.height > 0, let targetWindow = view.window {
+            let screen = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
+            return view.convert(targetWindow.convertFromScreen(screen), from: nil)
+        }
+        let bounds = view.convert(presenter.viewport.bounds, from: presenter.viewport)
+        return NSRect(x: bounds.maxX, y: bounds.minY, width: 0, height: 0)
+    }
+
     /// The status buttons the page shows now: an authored `display: none`
     /// or a hidden ancestor removes the item; the host's own hiding of a
     /// placed button does not.
     private func buttons() -> [NodeView] {
         presenter.chrome.ids("menuPlacement").sorted().compactMap { presenter.views[$0] }.filter { node in
-            guard node.isButton, node.props["menuPlacement"]?.split(whereSeparator: \.isWhitespace).contains("status") == true else { return false }
-            var at: NSView? = node
-            while let view = at {
-                if let n = view as? NodeView, n.style["display"]?.string == "none" { return false }
-                if view.isHidden, !(view === node && places(node)) { return false }
-                at = view.superview
-            }
-            return node.window != nil
+            node.isButton && node.props["menuPlacement"]?.split(whereSeparator: \.isWhitespace).contains("status") == true
+                && pageVisible(node)
         }
     }
 
@@ -96,6 +117,12 @@ final class StatusItemHost: NSObject {
         if had != placed { onPlacedChange?(placed) }
     }
 
+    /// An image can arrive after the last batch, including in an app with no visible window.
+    func imageChanged(_ image: NodeView) {
+        guard placed, let owner = sequence(first: image, next: \.nodeSuperview).first(where: places) else { return }
+        place(owner)
+    }
+
     private func place(_ node: NodeView) {
         node.rejectNativeActiveProperties(on: "NSStatusBarButton")
         let item = items[node.id] ?? {
@@ -111,24 +138,38 @@ final class StatusItemHost: NSObject {
         node.isHidden = true
         guard let button = item.button else { return }
         button.tag = Int(node.id)
-        let label = presenter.menus.title(of: node)
-        let imageKey = presenter.menus.imageKey(of: node)
+        let drawn = presenter.menus.title(of: node)
+        let spoken = node.accessibleName
+        var imageKey = presenter.menus.imageKey(of: node)
+        var glyph: NSImage?
+        // A rendered symbol already has the authored point size and weight. The menu face has only its name.
+        if case let .symbol(name) = imageKey, let child = MenuHost.firstImage(in: node),
+           child.faceSymbol == name, let image = child.image {
+            glyph = image
+            imageKey = .viewImage(ObjectIdentifier(image))
+        }
         if images[node.id] != imageKey {
             images[node.id] = imageKey
-            let template = presenter.menus.image(of: node)?.copy() as? NSImage
-            // The menu bar tints a template image (D7, Apple's HIG).
+            let template = (glyph ?? presenter.menus.image(of: node))?.copy() as? NSImage
             template?.isTemplate = true
-            if let template, template.size.height > 18 {
-                template.size = NSSize(width: template.size.width * 18 / template.size.height, height: 18)
+            if let template {
+                let size = template.size
+                if case let .raster(_, _, box) = imageKey, box.width > 0, box.height > 0 {
+                    let fit = min(box.width / size.width, min(box.height, 18) / size.height)
+                    template.size = CGSize(width: size.width * fit, height: size.height * fit)
+                } else if size.height > 18 {
+                    template.size = CGSize(width: size.width * 18 / size.height, height: 18)
+                }
             }
             button.image = template
         }
         // Guard AppKit writes: redundant assignments trigger NSStatusItem
         // replicant redraws on every batch (LLP 1156.007 §5.1).
-        let title = button.image == nil ? label : ""
+        let title = button.image == nil ? drawn : ""
         if button.title != title { button.title = title }
-        if button.toolTip != label { button.toolTip = label }
-        if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
+        if button.toolTip != drawn { button.toolTip = drawn }
+        if button.accessibilityLabel() != spoken { button.setAccessibilityLabel(spoken) }
+        if button.accessibilityTitle() != spoken { button.setAccessibilityTitle(spoken) }
         if button.appearsDisabled != node.disabled { button.appearsDisabled = node.disabled }
         // A menu AppKit opens on the click, filled from the rows then; a
         // disabled item has neither menu nor press.
@@ -184,8 +225,8 @@ final class StatusItemHost: NSObject {
             presenter.press(node.id, fromNativeMenu: true, outsideModal: true)
             return ["tapped": Int(node.id), "pressed": Int(node.id), "delivery": "host-activation", "native": "NSStatusItem"]
         }
-        presenter.menus.fill(menu)
-        agentMenu = menu
+        presenter.menus.fill(menu, activated: true)
+        agentMenu = menu.items.isEmpty ? nil : menu
         let rows = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
         return ["tapped": Int(node.id), "delivery": "host-activation", "native": "NSStatusItem", "menu": rows]
     }

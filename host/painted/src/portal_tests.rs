@@ -911,20 +911,9 @@ fn the_element_hears_what_the_portal_answered() {
       text opened testId="opened-value"
       text `${cancels}` testId="cancels"
 "#;
-    #[derive(Default)]
-    struct Nothing;
-    impl exact_runner::DataSource for Nothing {
-        fn query(
-            &mut self,
-            n: &str,
-            _: &[exact_runner::Value],
-        ) -> Result<exact_runner::Value, exact_runner::DataError> {
-            Err(exact_runner::DataError::UnknownSource(n.into()))
-        }
-    }
     let (mut p, _) = Presenter::boot_with(
         &crate::test_plan(APP),
-        Nothing,
+        (),
         (400., 400.),
         1.,
         PathBuf::new(),
@@ -934,7 +923,7 @@ fn the_element_hears_what_the_portal_answered() {
     p.compat = "{}".into();
     let k = p.host().kernel();
     let view = k.node_by_key(k.find_by_id("opened")[0]).unwrap().id;
-    let text = |p: &Presenter<Nothing>, id: &str| {
+    let text = |p: &Presenter<()>, id: &str| {
         let k = p.host().kernel();
         let node = k.node_by_key(k.find_by_test_id(id)[0]).unwrap();
         node.props
@@ -942,7 +931,7 @@ fn the_element_hears_what_the_portal_answered() {
             .unwrap()
             .to_owned()
     };
-    let until = |p: &mut Presenter<Nothing>, id: &str, not: &str| {
+    let until = |p: &mut Presenter<()>, id: &str, not: &str| {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while text(p, id) == not && std::time::Instant::now() < deadline {
             p.pump(p.host().now());
@@ -958,7 +947,7 @@ fn the_element_hears_what_the_portal_answered() {
         Duration::from_secs(1),
     );
     assert_eq!(until(&mut p, "cancels", "0"), "1");
-    let journal = |p: &Presenter<Nothing>| {
+    let journal = |p: &Presenter<()>| {
         p.host()
             .runner()
             .journal()
@@ -1076,7 +1065,7 @@ fn the_element_hears_what_the_portal_answered() {
             Duration::from_secs(1),
         );
         if !renew_first {
-            let answered = |p: &Presenter<Nothing>| !p.portal.lock().unwrap().answered.is_empty();
+            let answered = |p: &Presenter<()>| !p.portal.lock().unwrap().answered.is_empty();
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             while !answered(&p) && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));

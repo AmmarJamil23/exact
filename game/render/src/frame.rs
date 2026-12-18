@@ -38,6 +38,7 @@ pub(crate) fn clear_color(frame: &FrameInput<'_>) -> wgpu::Color {
 pub(crate) fn uniform(
     frame: &FrameInput<'_>,
     map: bool,
+    need_inverse: bool,
     cascades: Option<&Cascades>,
     size: (u32, u32),
     irradiance: &[f32; 36],
@@ -64,8 +65,8 @@ pub(crate) fn uniform(
         data[40..43].copy_from_slice(&fill.color.to_array());
     }
     data[44..48].copy_from_slice(&lights);
-    // The sky and the water's surface find each pixel's ray through it.
-    if has_sky(frame, map) || frame.water.is_some() {
+    // The sky, the water's surface and render hooks find each pixel's ray through it.
+    if need_inverse {
         data[48..64].copy_from_slice(&(frame.proj * frame.view).inverse().to_cols_array());
     }
     data[64..68].copy_from_slice(&(-frame.view.row(2)).to_array());

@@ -21,14 +21,21 @@ fn encode(
     out
 }
 
+fn bitmap(image: &Image) -> Vec<u8> {
+    let rgba = image.bitmap_rgba.as_ref().unwrap();
+    let mut out = vec![0; DIB_HEADER + rgba.len()];
+    dib_v5(image.width, image.height, rgba, &mut out).unwrap();
+    out
+}
+
 #[test]
 fn dib_header_stride_row_order_and_alpha_match_known_bytes() {
     let rgba = [
         255, 0, 0, 255, 200, 100, 50, 128, 90, 80, 70, 0, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255,
         255, 1,
     ];
-    let dib = dib_v5(3, 2, &rgba).unwrap();
-    assert_eq!(dib.len(), 124 + 24);
+    let mut dib = [0xff; 124 + 24];
+    dib_v5(3, 2, &rgba, &mut dib).unwrap();
     assert_eq!(
         &dib[..24],
         &[124, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0, 3, 0, 0, 0, 24, 0, 0, 0,]
@@ -50,7 +57,8 @@ fn dib_header_stride_row_order_and_alpha_match_known_bytes() {
             0,
         ]
     );
-    assert!(dib_v5(3, 2, &rgba[..20]).is_err());
+    assert!(dib_v5(3, 2, &rgba[..20], &mut dib).is_err());
+    assert!(dib_v5(3, 2, &rgba, &mut dib[..144]).is_err());
 }
 
 #[test]
@@ -68,10 +76,7 @@ fn sanitization_keeps_straight_alpha_in_png_and_removes_metadata() {
     assert_eq!(pixels, rgba);
     assert!(reader.info().uncompressed_latin1_text.is_empty());
     assert!(reader.info().animation_control.is_none());
-    assert_eq!(
-        &image.dib.as_ref().unwrap()[124..],
-        &[25, 50, 100, 128, 0, 0, 0, 0]
-    );
+    assert_eq!(&bitmap(&image)[124..], &[25, 50, 100, 128, 0, 0, 0, 0]);
 }
 
 #[test]
@@ -103,7 +108,7 @@ fn grayscale_rgb_and_sixteen_bit_pngs_are_expanded() {
         ),
     ] {
         let image = Image::decode(&encode(1, 1, color, depth, &data)).unwrap();
-        assert_eq!(&image.dib.as_ref().unwrap()[124..], &bgra);
+        assert_eq!(&bitmap(&image)[124..], &bgra);
     }
     let mut palette = Vec::new();
     {
@@ -114,7 +119,7 @@ fn grayscale_rgb_and_sixteen_bit_pngs_are_expanded() {
         e.write_header().unwrap().write_image_data(&[0]).unwrap();
     }
     assert_eq!(
-        &Image::decode(&palette).unwrap().dib.as_ref().unwrap()[124..],
+        &bitmap(&Image::decode(&palette).unwrap())[124..],
         &[25, 50, 100, 128]
     );
 }
@@ -146,9 +151,9 @@ fn apng_uses_first_animation_frame_including_offset_and_separate_default() {
             w.finish().unwrap();
         }
         let image = Image::decode(&out).unwrap();
-        assert_eq!(&image.dib.as_ref().unwrap()[128..], &[0, 255, 0, 255]);
+        assert_eq!(&bitmap(&image)[128..], &[0, 255, 0, 255]);
         assert_eq!(
-            &image.dib.as_ref().unwrap()[124..128],
+            &bitmap(&image)[124..128],
             if separate {
                 &[0, 0, 0, 0]
             } else {
@@ -310,7 +315,7 @@ fn icc_takes_precedence_over_srgb_without_losing_the_profile() {
         Some(profile.as_slice())
     );
     let image = Image::decode(&input).unwrap();
-    assert!(image.dib.is_none());
+    assert!(image.bitmap_rgba.is_none());
     let mut reader = png::Decoder::new(Cursor::new(&image.png))
         .read_info()
         .unwrap();
@@ -358,7 +363,7 @@ fn srgb_cicp_normalizes_to_srgb_png_and_bitmap() {
         let mut pixel = [0; 4];
         reader.next_frame(&mut pixel).unwrap();
         assert_eq!(pixel, [200, 100, 50, 128]);
-        assert_eq!(&image.dib.as_ref().unwrap()[124..], &[25, 50, 100, 128]);
+        assert_eq!(&bitmap(&image)[124..], &[25, 50, 100, 128]);
         let item = super::super::Item {
             image: Some(image),
             text: None,

@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { rootOf, tokens } from './page-style.mjs';
 import { renderedPages } from './rendered-pages.mjs';
+mkdirSync(resolve(import.meta.dir, '../../target'), { recursive: true });
 
 const root = resolve(import.meta.dir, '../..');
 const target = resolve(process.env.CARGO_TARGET_DIR ?? resolve(root, 'target'));
@@ -259,12 +260,12 @@ test('checkpoint replay credits each captured press once', async () => {
   const modules = {
     '/page-checkpoint.js': checkpoint,
     '/web/faults.js': 'export const checkpointFaults = () => [];',
-    '/mount.js': 'export const REPLAY_SITE = "data-exact-replay", documents = d => { globalThis.replay = () => d.early({ at: () => {}, done: () => {} }, document.body)(() => {}); };',
+    '/mount.js': 'export const REPLAY_SITE = "data-exact-replay", Portals = undefined, documents = d => { globalThis.replay = () => d.early({ at: () => {}, done: () => {} }, document.body)(() => {}); };',
     '/focus.js': 'export const focusable = () => true, markOffered = () => {};',
     '/navigation.js': 'export const clickFromInput = (target, input) => credits.push(input), authoredHref = el => el.getAttribute("href");',
     '/clock.js': 'export const clock = {}, agentMode = () => false;',
     '/route-pattern.js': 'export const canonical = s => s, documentPath = s => s;',
-    '/rt.js': 'export const say = () => {};',
+    '/rt.js': 'export const say = () => {}, equal = Object.is;',
   };
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
     const path = new URL(request.url).pathname;
@@ -290,6 +291,76 @@ test('checkpoint replay credits each captured press once', async () => {
     expect(await page.evaluate(() => { replay(); return credits; })).toEqual([true, false, true, false]);
   } finally { await browser.close(); server.stop(true); }
 });
+
+test('a driven JS page opened without failFetch loads source schemas before checkpoint answers run', async () => {
+  const { renderer } = await import('./render.mjs');
+  const dir = mkdtempSync(resolve(root, 'target/checkpoint-schema-'));
+  let server, browser;
+  try {
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'Schema', app: { id: 'test.schema', name: 'Schema' }, host: { web: {} }, rust: false }));
+    writeFileSync(resolve(dir, 'app.contract'), `routes nav
+  home "/" render=request
+shape Row
+  label: string
+component App
+  state q = "a"
+  resource row = feed(q) as shape Row else empty(label="WAIT")
+  resource extra = feed("boot") as shape Row else empty(label="WAIT")
+  action next
+    q = "b"
+  view
+    main
+      text (failed(row) ? "FAILED" : row.label) testId="label"
+      text (failed(extra) ? "FAILED" : extra.label) testId="extra"
+      button "Next" press=next testId="next"
+`);
+    writeFileSync(resolve(dir, 'app.ts'), 'export const grants = "";\nexport function answer() { return { label: "LIVE" }; }\n');
+    const dist = resolve(dir, 'dist');
+    const build = Bun.spawn([process.execPath, 'host/web-js/build.mjs', 'schema', '--out', dist, '--render', 'js'], {
+      cwd: root, env: { ...process.env, EXACT_APP_DIR: dir }, stdout: 'pipe', stderr: 'pipe',
+    });
+    const [status, stdout, stderr] = await Promise.all([build.exited, new Response(build.stdout).text(), new Response(build.stderr).text()]);
+    expect(status, stdout + stderr).toBe(0);
+    const render = renderer(dist); render.ahead = false;
+    const rendered = await render('/');
+    // Inject a checkpoint carrying a record `answer source` rule and its settled `row`, as a Rust render writes it,
+    // leaving `extra` to ask `feed("boot")` at boot and `row` to ask `feed("b")` when `q` changes.
+    const carried = JSON.stringify({
+      location: '/', time: 0, logic: null, answers: [], urls: [], pending: [],
+      faults: 'feed\t-\t-\t1\t1\t{"source":true,"answer":{"label":"OK"}}\t0\n',
+      faultRows: [[['row', 'feed', ['a'], { r: ['OK'] }], null, false, false, false, false, null, false, true]],
+    }).replace(/</g, '\\u003c');
+    const html = rendered.html.replace(
+      /(<script type="application\/vnd\.exact\.checkpoint"[^>]*>)[^<]*(<\/script>)/,
+      `$1${carried}$2`,
+    );
+    const types = { js: 'text/javascript', css: 'text/css', json: 'application/json', html: 'text/html; charset=utf-8' };
+    server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === '/') return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      const file = resolve(dist, path.slice(1)), ext = path.split('.').pop();
+      return new Response(Bun.file(file), { headers: { 'content-type': types[ext] ?? 'application/octet-stream' } });
+    } });
+    browser = await suiteBrowser();
+    const tab = await browser.newPage();
+    await tab.goto(new URL('/?agent=1', server.url).href);
+    await tab.waitForFunction(() => typeof globalThis.exact?.agentSettled === 'function');
+    const before = await tab.evaluate(async () => ({
+      label: document.querySelector('[data-testid="label"]')?.textContent,
+      extra: document.querySelector('[data-testid="extra"]')?.textContent,
+      state: await globalThis.exact.agentSettled({ op: 'state' }),
+    }));
+    expect([before.label, before.extra, before.state.failed]).toEqual(['OK', 'OK', undefined]);
+    await tab.click('[data-testid="next"]');
+    await tab.waitForFunction(() => globalThis.exact.journal.filter(l => l.includes('source answered (driver fixture): feed')).length >= 2);
+    const after = await tab.evaluate(async () => ({
+      label: document.querySelector('[data-testid="label"]')?.textContent,
+      state: await globalThis.exact.agentSettled({ op: 'state' }),
+    }));
+    expect([after.label, after.state.failed]).toEqual(['OK', undefined]);
+    await tab.close();
+  } finally { await browser?.close(); server?.stop(true); rmSync(dir, { recursive: true, force: true }); }
+}, 180_000);
 
 const REBUILT_ROW = `routes nav
   home "/" render=build activate=idle
@@ -462,3 +533,117 @@ test('a rebuilt waiting row replays only the same served control', async () => {
     } finally { await browser.close(); server.stop(true); }
   });
 }, 240000);
+
+test('a named checkpoint answering 200 with HTML boots afresh without leaving a page without languages inert', async () => {
+  const { renderer } = await import('./render.mjs');
+  const dir = mkdtempSync(resolve(root, 'target/html-checkpoint-'));
+  let server, browser;
+  try {
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify({ name: 'HtmlCheckpoint', app: { id: 'test.html-checkpoint', name: 'HtmlCheckpoint' }, host: { web: {} }, rust: false }));
+    writeFileSync(resolve(dir, 'app.contract'), `routes nav
+  home "/" render=request activate=interaction
+
+component App
+  state n = 0
+  resource payload = payload() as shape string
+  action more
+    n = n + 1
+  view
+    main
+      button press=more testId="more"
+        text \`pressed \${n}\`
+      text payload testId="payload"
+`);
+    writeFileSync(resolve(dir, 'app.ts'), "export const grants = '';\nexport function answer() { return 'ok:' + 'x'.repeat(2048); }\n");
+    const dist = resolve(dir, 'dist');
+    const build = Bun.spawn([process.execPath, 'host/web-js/build.mjs', 'html-checkpoint', '--out', dist, '--render', 'js'], {
+      cwd: root, env: { ...process.env, EXACT_APP_DIR: dir }, stdout: 'pipe', stderr: 'pipe',
+    });
+    const [status, stdout, stderr] = await Promise.all([build.exited, new Response(build.stdout).text(), new Response(build.stderr).text()]);
+    expect(status, stdout + stderr).toBe(0);
+    const render = renderer(dist); render.ahead = false;
+    const rendered = await render('/');
+    const namedSrc = /data-src="([^"]+)"/.exec(rendered.html)?.[1];
+    expect(namedSrc).toMatch(/^\/\.exact\/checkpoint\/[0-9a-f]{32}\.json$/);
+    const types = { js: 'text/javascript', css: 'text/css', json: 'application/json', html: 'text/html; charset=utf-8' };
+    server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === '/') return new Response(rendered.html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+      if (path === namedSrc) return new Response('<!doctype html><html><body>proxy fallback</body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+      const file = resolve(dist, path.slice(1)), ext = path.split('.').pop();
+      return new Response(Bun.file(file), { headers: { 'content-type': types[ext] ?? 'application/octet-stream' } });
+    } });
+    browser = await suiteBrowser();
+    const tab = await browser.newPage();
+    const pageErrors = [];
+    tab.on('pageerror', e => pageErrors.push(String(e)));
+    await tab.goto(server.url.href);
+    await tab.click('[data-testid="more"]');
+    await tab.waitForFunction(() => globalThis.exact?.ready === true && document.querySelector('[data-testid="payload"]')?.textContent?.length === 2051, null, { timeout: 10000 });
+    await tab.click('[data-testid="more"]');
+    await tab.waitForFunction(() => document.querySelector('[data-testid="more"]')?.textContent === 'pressed 1', null, { timeout: 5000 });
+    const state = await tab.evaluate(() => ({
+      button: document.querySelector('[data-testid="more"]')?.textContent,
+      payloadLen: document.querySelector('[data-testid="payload"]')?.textContent?.length,
+      unreadable: globalThis.exact.journal.some(l => l.includes("the checkpoint doesn't read")),
+    }));
+    expect([pageErrors, state]).toEqual([[], { button: 'pressed 1', payloadLen: 2051, unreadable: true }]);
+    await tab.close();
+  } finally { await browser?.close(); server?.stop(true); rmSync(dir, { recursive: true, force: true }); }
+}, 180_000);
+
+test('page-checkpoint and renderedAnswers rethrow intentional launchFaults and recover inline bad checkpoints', async () => {
+  const dir = mkdtempSync(resolve(root, 'target/checkpoint-fault-unit-'));
+  const saved = ['document', 'exact', 'fetch'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  try {
+    let checkpointRead, said = [], faultError = null;
+    writeFileSync(resolve(dir, 'page-checkpoint.js'), readFileSync(resolve(root, 'host/web-js/page-checkpoint.js'), 'utf8').replace('../web/faults.js', './faults.js'));
+    writeFileSync(resolve(dir, 'language-assets.js'), readFileSync(resolve(root, 'host/web-js/language-assets.js'), 'utf8'));
+    writeFileSync(resolve(dir, 'faults.js'), 'export const checkpointFaults = () => { if (globalThis.__testFault) throw globalThis.__testFault; return []; };');
+    writeFileSync(resolve(dir, 'navigation.js'), 'export const authoredHref = () => null, clickFromInput = () => {};');
+    writeFileSync(resolve(dir, 'focus.js'), 'export const focusable = () => false, markOffered = () => {};');
+    writeFileSync(resolve(dir, 'route-pattern.js'), 'export const canonical = s => s, documentPath = s => s;');
+    writeFileSync(resolve(dir, 'clock.js'), 'export const clock = { now: 0 }, agentMode = () => true;');
+    writeFileSync(resolve(dir, 'rt.js'), 'export const Chosen = {}, strings = () => {}, locale = () => "en", commit = f => f(), stood = () => {}, say = m => globalThis.__testSaid.push(m), inflight = { n: 0 }, journal = [], resolvedLocale = () => "en", W = () => {}, R = () => {}, Resources = [];');
+    writeFileSync(resolve(dir, 'strings.js'), 'export const LocaleSlot = {};');
+    writeFileSync(resolve(dir, 'fetch-table.js'), 'export const fetchTable = () => Promise.resolve({});');
+    writeFileSync(resolve(dir, 'mount.js'), 'let reader; export const REPLAY_SITE = "data-exact-replay", Portals = undefined, adoptAll = () => {}, documents = d => { reader = d; globalThis.__testReader = d; }, checkpoint = strict => reader.read(strict);');
+
+    globalThis.__testSaid = said;
+    const el = { dataset: { src: '/answers.json' }, textContent: '<!doctype html>' };
+    globalThis.document = { querySelector: () => el, documentElement: { lang: 'en' } };
+    await import(resolve(dir, 'page-checkpoint.js'));
+    const { renderedAnswers } = await import(resolve(dir, 'language-assets.js'));
+    checkpointRead = globalThis.__testReader.read;
+
+    // Non-strict read falls back to fresh render on non-JSON 200 HTML.
+    expect(checkpointRead(false)).toEqual({ kept: null, afresh: true });
+    expect(said.at(-1)).toContain("the checkpoint doesn't read");
+
+    // Strict read throws on non-JSON 200 HTML so `renderedAnswers` can retry a named checkpoint.
+    expect(() => checkpointRead(true)).toThrow();
+
+    // Intentional agent `launchFault` throws are never swallowed by `read(false)` or `renderedAnswers`.
+    faultError = Object.assign(new Error('fetch fixtures are missing from the browser carrier'), { launchFault: true });
+    globalThis.__testFault = faultError;
+    el.textContent = '{"location":"/","answers":[]}';
+    expect(() => checkpointRead(false)).toThrow('fetch fixtures are missing');
+
+    const reports = [];
+    globalThis.exact = { answers: Promise.resolve('{"location":"/","answers":[]}'), languageLaunch: { report: m => reports.push(m), reveal() {} } };
+    await expect(renderedAnswers(el)).rejects.toThrow('fetch fixtures are missing');
+    expect(reports).toEqual([]);
+
+    // Inline malformed checkpoint on a language page builds afresh instead of retrying static DOM forever.
+    globalThis.__testFault = null;
+    const inlineEl = { dataset: {}, textContent: '<!doctype html>' };
+    globalThis.document = { querySelector: () => inlineEl, documentElement: { lang: 'en' } };
+    globalThis.exact = { languageLaunch: { report: m => reports.push(m), reveal() {} } };
+    await expect(renderedAnswers(inlineEl)).resolves.toBeUndefined();
+    expect(reports).toEqual([]);
+  } finally {
+    delete globalThis.__testFault; delete globalThis.__testSaid; delete globalThis.__testReader;
+    for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

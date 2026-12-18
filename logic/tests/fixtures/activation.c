@@ -3,14 +3,15 @@
 #include <string.h>
 #include <unistd.h>
 
-__attribute__((constructor)) static void prepare(void) {
+// Wait after dlopen releases the loader lock so the next session can paint.
+uint32_t exact_logic_abi(void) {
     char byte = 1;
     write(@ENTERED@, &byte, 1);
     read(@RELEASE@, &byte, 1);
+    return @ABI@ + @REFUSE@;
 }
 
 typedef struct { uint8_t output[4096]; uint32_t length; } Session;
-uint32_t exact_logic_abi(void) { return @ABI@ + @REFUSE@; }
 uintptr_t exact_logic_create(void) { return (uintptr_t)calloc(1, sizeof(Session)); }
 void exact_logic_destroy(uintptr_t session) { free((void *)session); }
 uintptr_t exact_logic_alloc(uint32_t len) { return (uintptr_t)malloc(len); }

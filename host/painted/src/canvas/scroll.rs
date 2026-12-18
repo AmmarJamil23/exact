@@ -130,7 +130,10 @@ impl Painted {
         scale: f32,
         reader_only: bool,
     ) -> Option<Vec<u32>> {
-        if p.reader_selection_active() || (reader_only && !p.reader_moves_stand()) {
+        if p.reader_selection_active()
+            || (p.hover_point().is_some() && !p.held_down())
+            || (reader_only && !p.reader_moves_stand())
+        {
             return None;
         }
         p.scroll_timelines();
@@ -414,6 +417,10 @@ pub(super) fn encode_groups(groups: &[(ViewId, (f32, f32))]) -> Option<Vec<i32>>
 }
 
 #[cfg(test)]
+#[path = "scroll_anchor_tests.rs"]
+mod anchor_tests;
+
+#[cfg(test)]
 #[path = "scroll_timeline_tests.rs"]
 mod timeline_tests;
 
@@ -619,11 +626,11 @@ component App
         p.tap(toggle).unwrap();
         let mut ops = paint(&mut p);
         assert!(!layer::ALIVE.with(|a| a.borrow().is_empty()));
-        tracks.send(&p, 0, &mut ops);
+        tracks.send(&p, 0, &[], &mut ops);
         p.tap(toggle).unwrap();
         let mut ops = paint(&mut p);
         assert!(layer::ALIVE.with(|a| a.borrow().is_empty()));
-        tracks.send(&p, 0, &mut ops);
+        tracks.send(&p, 0, &[], &mut ops);
         let epoch = p.host().lowered_epoch();
         assert!(epoch > 0);
 
@@ -632,7 +639,7 @@ component App
         paint(&mut p);
         assert!(layer::ALIVE.with(|a| a.borrow().is_empty()));
         let mut tracks = Vec::new();
-        adopted.send(&p, 0, &mut tracks);
+        adopted.send(&p, 0, &[], &mut tracks);
         assert!(tracks.is_empty());
         assert_eq!(adopted.epoch, epoch);
     }
@@ -1377,5 +1384,104 @@ component App
         }
         assert_eq!(tops, [0., 53., 107., 160.]);
         assert_eq!(heights, [53., 54., 53., 53.]);
+    }
+
+    #[test]
+    fn a_held_part_prevents_shift_without_paint_before_display_and_off_margin() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::Duration;
+
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "exact-scroll-part-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bytes = tiny_skia::Pixmap::new(4000, 3000)
+            .unwrap()
+            .encode_png()
+            .unwrap();
+        std::fs::write(dir.join("photo.png"), bytes).unwrap();
+        let source = r#"component App
+  state width = 2048
+  state height = 1536
+  action zoom
+    width = 6400
+    height = 4800
+  view
+    scroll testId="stage" width=1280 height=800 press=zoom
+      image "photo.png" testId="photo" width=width height=height flex-shrink=0 object-fit="contain"
+"#;
+        let (mut p, error) = Presenter::boot_with(
+            &crate::test_plan(source),
+            (),
+            (1280., 800.),
+            1.,
+            dir.clone(),
+            PainterChoice::Canvas,
+        )
+        .unwrap();
+        assert!(error.is_none(), "{error:?}");
+        // Settle the ordinary 2,048 px decode first with no part requested.
+        for _ in 0..3 {
+            paint(&mut p);
+            p.wait_images(Duration::from_secs(30));
+        }
+        let stage = named(&p, "stage");
+        let photo = named(&p, "photo");
+        assert!(p.images_mut().bitmaps.contains_key(&photo) && !p.images_mut().has_parts());
+        // Zoom to 4× and paint Frame 1: Frame 1 paints the ordinary 2,048 px decode while
+        // its post-paint sync queues the 4,000 px part (`v.sharp.held` is still `None`).
+        p.tap(stage).unwrap();
+        paint(&mut p);
+        assert!(p.images_mut().has_parts() && !p.images_mut().shows_part());
+        let mut painted =
+            Painted::capture(&p).expect("Frame 1 painted ordinary while part decodes");
+        // Wait until the 4,000 px part reaches Ready, then take it in poll_images (before paint).
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let seq = p.images_mut().session().session_sequence();
+            if p.images_mut().stats().ready > 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "4,000 px part did not finish decoding"
+            );
+            p.images_mut()
+                .session()
+                .wait_session_since(seq, Duration::from_millis(50));
+        }
+        p.poll_images();
+        assert!(p.dirty() && !p.images_mut().shows_part());
+        assert!(
+            painted.shift(&mut p, None, 1., false).is_none(),
+            "shift must return None once poll_images holds a newly decoded part"
+        );
+        assert!(
+            p.dirty(),
+            "shift must not clear dirty before display_frame paints the held part"
+        );
+        assert!(
+            Painted::capture(&p).is_none(),
+            "capture must refuse while a held part awaits show_parts"
+        );
+        // Painting Frame 2 now displays the sharp 4,000 px part.
+        paint(&mut p);
+        assert!(
+            p.images_mut().shows_part() && !p.images_mut().bitmaps[&photo].crop().whole(),
+            "Frame 2 must paint the decoded sharp part"
+        );
+        // Simulate an off-margin fallback to ordinary while the part remains held:
+        // `capture` and `shift` must still return None so scrolling back repaints the part.
+        let empty = exact_kernel::Kernel::with_monospace();
+        let walk = crate::paint::reveal_walk::RevealWalk::default();
+        p.images_mut()
+            .show_parts(&empty, &walk, (1280., 800.), |_| false);
+        assert!(!p.images_mut().shows_part() && p.images_mut().has_parts());
+        assert!(Painted::capture(&p).is_none());
+        assert!(painted.shift(&mut p, None, 1., false).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

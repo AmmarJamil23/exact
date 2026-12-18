@@ -2,7 +2,7 @@ tap push-post
 tap push-post
 tap open-deep
 tap push-modal
-back 1
+back navigation
 tap back
 tap tab-search
 tap replace-search

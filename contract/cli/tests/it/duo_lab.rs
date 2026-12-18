@@ -45,8 +45,12 @@ fn fixture(name: &str) -> Runner<Source> {
 /// stack whose first root says `widget`, as Duo Lab's does.
 fn screen(file: &str, component: &str, widget: &str) -> Runner<Source> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab");
+    let props = match component {
+        "KeyboardResizeScreen" => ", autoEdit=false",
+        _ => "",
+    };
     let src = format!(
-        "use {component} from \"./safe-areas/{file}.contract\"\nroutes nav\n  home \"/\"\ncomponent Lab\n  view\n    main testId=\"root\" interactive-widget=\"{widget}\" navigationKey=`${{top(nav).id}}` width=\"100%\" height=\"100%\"\n      for e in stack(nav) key=e.id\n        {component}(routeKey=`${{e.id}}`)\n"
+        "use {component} from \"./safe-areas/{file}.contract\"\nroutes nav\n  home \"/\"\ncomponent Lab\n  view\n    main testId=\"root\" interactive-widget=\"{widget}\" navigationKey=`${{top(nav).id}}` width=\"100%\" height=\"100%\"\n      for e in stack(nav) key=e.id\n        {component}(routeKey=`${{e.id}}`{props})\n"
     );
     boot(contract::compile_path_source(&dir.join("lab.contract"), &src).unwrap())
 }

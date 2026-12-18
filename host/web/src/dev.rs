@@ -1,14 +1,15 @@
 //! The resident dev driver: source change observed → plan ready, in one
 //! long-lived process (LLP 1004 D5; LLP 1006 §8's owed piece).
 //!
-//! A [`Session`] watches one `.contract` file and every source it uses
-//! (LLP 1091 D10). When their bytes change it
-//! compiles, bakes against the app's data source, and writes the plan
-//! atomically where the page fetches it. A reload is a restart: the page
-//! boots the new plan from initial state (`exact_boot_plan`), with no state
-//! migration and no patch format — D5 taken literally. `host/web/dev.mjs`
-//! runs [`main`] for an app, pushes each ready plan to the page, and prints
-//! the edit → present numbers against `rules/RULES.md`'s row.
+//! A [`Session`] watches one `.contract` file, every source it uses and
+//! every place the build looks for one (LLP 1091 D10). When one changes, or
+//! is written while a build runs, it compiles, bakes against the app's data
+//! source, and writes the plan atomically where the page fetches it. A
+//! reload is a restart: the page boots the new plan from initial state
+//! (`exact_boot_plan`), with no state migration and no patch format — D5
+//! taken literally. `host/web/dev.mjs` runs [`main`] for an app, pushes each
+//! ready plan to the page, and prints the edit → present numbers against
+//! `rules/RULES.md`'s row.
 //!
 //! A value-only design edit (LLP 1121 stage 4): when only `.forma` files
 //! changed and the new plan's structure ([`exact_plan::Plan::structure`]) is
@@ -19,7 +20,10 @@
 //! edit and the Forma server's write are one case, in any process.
 
 use exact_runner::DataSource;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// One plan, built from one save.
@@ -59,11 +63,14 @@ pub struct Session {
     out: PathBuf,
     last: Option<String>,
     stamp: Option<(SystemTime, u64)>,
-    surfaces_stamp: Option<(SystemTime, u64)>,
-    /// The files the last build read besides the root, and how they looked.
-    uses: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
+    /// The files the last build read, probed, or listed, the root included,
+    /// sorted.
+    uses: Vec<Watched>,
     failed: bool,
     source_map: bool,
+    /// Polled until it stops; a static build is polled once.
+    resident: bool,
+    kept: Option<contract::Kept>,
     /// The published plan's structure digest and the design the builds run
     /// (the plan's, or the last batch's).
     design: Option<(String, Vec<exact_runner::design::Token>)>,
@@ -80,17 +87,136 @@ pub struct Session {
     /// That scrub is being written: the next build batches from it and
     /// ends it.
     released: bool,
+    /// The [`publication`] last written where the page fetches it.
+    published: Option<[u8; 32]>,
 }
 
-/// A used file as it reads: its time and a fingerprint of its bytes, so a
-/// link retargeted at a twin, a copy that kept its times, or a junction
-/// moved on any platform is a change. Used files are small Contract sources
-/// and manifests.
-fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
+/// How a build reads a path it watches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Read {
+    /// A file, by its bytes.
+    Bytes,
+    /// The tables directory, by the tables it lists
+    /// ([`contract::SourceGraph::listed`]), never as a file.
+    Listing,
+}
+
+/// A file a build read or looked for, as it was before the build read it.
+#[derive(Debug)]
+struct Watched {
+    path: PathBuf,
+    read: Read,
+    seen: Stamp,
+    /// Its write marks ([`written`]) before the build read it.
+    written: Marks,
+    /// What of it moved while that build ran, which may have read it midway
+    /// (an in-place save empties the file first), or made and removed it
+    /// then: a change on the next poll, whatever it holds by then.
+    moved: Moved,
+}
+
+/// What of a watched path moved while a build ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moved {
+    Nothing,
+    /// Only a directory it is read through or looked for in: an entry made,
+    /// removed or renamed there, which may not be it. The next poll builds
+    /// again, and the path is not an edit.
+    Directory,
+    /// The path or a link resolving it: written.
+    Itself,
+}
+
+impl Watched {
+    /// `path` before a build, which reads it as `read`: marked, then
+    /// stamped, so a write after the stamp moves the mark.
+    fn before_build(path: PathBuf, read: Read, app: &Path) -> Watched {
+        let written = written(&path, read, app);
+        let seen = stamp_of(&path, read);
+        Watched {
+            path,
+            read,
+            seen,
+            written,
+            moved: Moved::Nothing,
+        }
+    }
+
+    /// Once the build has read everything and before the session writes
+    /// anything: what of it was written while the build ran.
+    fn after_build(mut self, app: &Path) -> Watched {
+        let now = written(&self.path, self.read, app);
+        self.moved = if now.itself != self.written.itself {
+            Moved::Itself
+        } else if now.directories != self.written.directories {
+            Moved::Directory
+        } else {
+            Moved::Nothing
+        };
+        self
+    }
+
+    /// Whether the next poll builds again: it changed, or moved while the
+    /// last build ran.
+    fn changed(&self, now: &Stamp) -> bool {
+        self.moved != Moved::Nothing || now.print != self.seen.print
+    }
+
+    /// Whether it was edited since the last build read it: changed, or
+    /// written while that build ran. A directory that moved is no edit of
+    /// it, so it leaves a value-only design edit one.
+    fn edited(&self, now: &Stamp) -> bool {
+        self.moved == Moved::Itself || now.print != self.seen.print
+    }
+}
+
+/// A used file as [`stamp_of`] reads it.
+#[derive(Debug, Clone, Copy)]
+struct Stamp {
+    /// When it was last modified, which is when an edit to it was saved;
+    /// `None` when it cannot be read.
+    modified: Option<SystemTime>,
+    /// Its bytes and which file it is, or why it cannot be read: what a
+    /// change is.
+    print: u64,
+}
+
+/// A used file as it reads: a fingerprint of its bytes, so a link
+/// retargeted at a twin, a copy that kept its times, or a junction moved on
+/// any platform is a change. Used files are small Contract sources and
+/// manifests; the tables directory is fingerprinted by the tables it lists
+/// and the file each is, whatever is there. Only a regular file's bytes are
+/// read: opening a FIFO waits for a writer. A path that cannot be read is
+/// fingerprinted by why, so nothing there and a link that loops are two
+/// states.
+fn stamp_of(path: &Path, read: Read) -> Stamp {
     use std::hash::{Hash, Hasher};
-    let meta = std::fs::metadata(path).ok()?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    std::fs::read(path).ok()?.hash(&mut hasher);
+    if read == Read::Listing {
+        // Each table by its name and the file it is: a linked table
+        // retargeted keeps its name.
+        contract::SourceGraph::tables_in(path)
+            .map(|tables| {
+                let real = |table: PathBuf| (std::fs::canonicalize(&table).ok(), table);
+                tables.into_iter().map(real).collect::<Vec<_>>()
+            })
+            .map_err(|e| e.kind())
+            .hash(&mut hasher);
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) => {
+            e.kind().hash(&mut hasher);
+            return Stamp {
+                modified: None,
+                print: hasher.finish(),
+            };
+        }
+    };
+    (meta.is_dir(), meta.is_file()).hash(&mut hasher);
+    if read == Read::Bytes && meta.is_file() {
+        std::fs::read(path).map_err(|e| e.kind()).hash(&mut hasher);
+    }
     // Which file it really is, on every platform: a link or junction
     // retargeted at a byte-identical twin leads to another path.
     std::fs::canonicalize(path).ok().hash(&mut hasher);
@@ -101,30 +227,187 @@ fn stamp_of(path: &Path) -> Option<(SystemTime, u64)> {
         use std::os::unix::fs::MetadataExt;
         (meta.dev(), meta.ino()).hash(&mut hasher);
     }
-    Some((meta.modified().ok()?, hasher.finish()))
+    Stamp {
+        modified: meta.modified().ok(),
+        print: hasher.finish(),
+    }
 }
 
-/// The files compiling `root` reads besides itself: used files, packages'
-/// files and their `package.json`s, as they are now.
-fn uses(root: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
-    let graph = contract::source_graph(root);
-    let mut out = graph.consulted;
-    // The root by the path it is opened at: retargeting it at a twin whose
-    // relative uses differ is a change its bytes do not show.
-    out.push(root.to_path_buf());
-    for source in graph.sources.into_iter().skip(1) {
-        if source.path.is_absolute() {
-            out.push(source.path);
+/// `path`'s last write as the filesystem marks it ([`mark`]), which every
+/// write moves, even one that leaves the bytes as they were, and the marks
+/// of what resolving it meets ([`resolution`]); for the tables directory,
+/// those each table's resolution meets too. Writes within one tick of the
+/// filesystem's timestamps mark it the same. A directory's mark moves when
+/// an entry in it is made, removed or renamed. So a path with nothing there
+/// is marked by the directories above it, and one read through a directory
+/// that was swapped for another and set back, by that directory's parent.
+/// Any other entry made or removed in those directories moves them too: one
+/// more build, which publishes nothing new, never a lost save.
+fn written(path: &Path, read: Read, app: &Path) -> Marks {
+    use std::hash::Hasher;
+    let mut itself = std::collections::hash_map::DefaultHasher::new();
+    let mut directories = std::collections::hash_map::DefaultHasher::new();
+    if let Ok(meta) = std::fs::metadata(path) {
+        mark(&meta, &mut itself);
+    }
+    resolution(path, app, (&mut itself, &mut directories));
+    if read == Read::Listing {
+        for table in contract::SourceGraph::tables_in(path).into_iter().flatten() {
+            resolution(&table, app, (&mut itself, &mut directories));
         }
     }
-    out.sort();
-    out.dedup();
-    out.into_iter()
-        .map(|path| {
-            let stamp = stamp_of(&path);
-            (path, stamp)
-        })
-        .collect()
+    Marks {
+        itself: itself.finish(),
+        directories: directories.finish(),
+    }
+}
+
+/// A path's [`written`] marks.
+#[derive(Debug, Clone, Copy)]
+struct Marks {
+    /// Its own and those of the links resolving it.
+    itself: u64,
+    /// Those of the directories within the app resolving it meets.
+    directories: u64,
+}
+
+/// A file's or link's last write (`meta`, its metadata): its modification
+/// time and length and, on Unix, its status change time, which no call can
+/// set back (POSIX `st_ctime`), and which file it is.
+fn mark(meta: &std::fs::Metadata, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    (meta.modified().ok(), meta.len()).hash(hasher);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let changed = (meta.ctime(), meta.ctime_nsec());
+        (changed, meta.dev(), meta.ino()).hash(hasher);
+    }
+}
+
+/// The [`mark`] of each symbolic link resolving `path` meets, into
+/// `links`, and of each directory it meets within the app's directory
+/// `app`, into `directories`, until it meets a part that is not there. A
+/// link replaced and set back is a link made anew, though the file it leads
+/// to is the same one. Outside the app no directory is marked: the build
+/// looks for packages up to the filesystem's root, through directories (a
+/// temporary directory, a home) whose entries come and go all the time. At
+/// most [`MAX_LINKS`] are followed.
+fn resolution<H: std::hash::Hasher>(
+    path: &Path,
+    app: &Path,
+    (links, directories): (&mut H, &mut H),
+) {
+    use std::path::Component;
+    let Ok(start) = std::path::absolute(path) else {
+        return;
+    };
+    let one = |c: Component<'_>| PathBuf::from(c.as_os_str());
+    // What is left to resolve, the next component last.
+    let mut rest: Vec<PathBuf> = start.components().rev().map(one).collect();
+    let mut at = PathBuf::new();
+    let mut met = 0;
+    while let Some(next) = rest.pop() {
+        match next.components().next() {
+            Some(Component::Normal(_)) => {
+                at.push(&next);
+                let Ok(meta) = std::fs::symlink_metadata(&at) else {
+                    return;
+                };
+                if meta.is_dir() && at.starts_with(app) {
+                    mark(&meta, directories);
+                }
+                if !meta.file_type().is_symlink() {
+                    continue;
+                }
+                let Ok(target) = std::fs::read_link(&at) else {
+                    return;
+                };
+                met += 1;
+                if met > MAX_LINKS {
+                    return;
+                }
+                mark(&meta, links);
+                at.pop();
+                rest.extend(target.components().rev().map(one));
+            }
+            Some(Component::ParentDir) => {
+                at.pop();
+            }
+            Some(Component::RootDir | Component::Prefix(_)) => at.push(&next),
+            Some(Component::CurDir) | None => {}
+        }
+    }
+}
+
+/// The links [`resolution`] follows resolving one path, as Linux's own
+/// path resolution does (`MAXSYMLINKS`).
+const MAX_LINKS: usize = 40;
+
+/// What compiling `root` reads, each path paired with how the build reads it.
+type Watches = HashMap<(PathBuf, Read), Watched>;
+
+/// The compiler's pre-read observation state for one resident build.
+struct Observed {
+    stamped: Watches,
+    seen: HashSet<(PathBuf, Read)>,
+    order: Vec<(PathBuf, Read)>,
+}
+
+impl Observed {
+    fn new(root: PathBuf, stamped: Watches) -> Self {
+        let key = (root, Read::Bytes);
+        let mut seen = HashSet::with_capacity(stamped.len().max(8));
+        seen.insert(key.clone());
+        Self {
+            stamped,
+            seen,
+            order: vec![key],
+        }
+    }
+
+    fn record(&mut self, path: &Path, read: Read, app: &Path) {
+        let key = (path.to_path_buf(), read);
+        if !self.seen.insert(key.clone()) {
+            return;
+        }
+        self.stamped
+            .entry(key.clone())
+            .or_insert_with(|| Watched::before_build(path.to_path_buf(), read, app));
+        self.order.push(key);
+    }
+
+    fn finish(mut self, app: &Path) -> Vec<Watched> {
+        self.order.sort();
+        self.order.dedup();
+        self.order
+            .into_iter()
+            .map(|key| {
+                self.stamped
+                    .remove(&key)
+                    .expect("every observed path is stamped before read")
+                    .after_build(app)
+            })
+            .collect()
+    }
+}
+
+/// The SHA-256 of a plan's `bytes` and its `map`, as published.
+fn publication(bytes: &[u8], map: Option<&str>) -> [u8; 32] {
+    use sha2::Digest;
+    let mut digest = sha2::Sha256::new();
+    digest.update((bytes.len() as u64).to_le_bytes());
+    digest.update(bytes);
+    digest.update(map.unwrap_or_default());
+    digest.finalize().into()
+}
+
+/// The directory `root` is in, resolved, as the compile names the app's.
+fn app_dir(root: &Path) -> PathBuf {
+    let dir = (root.parent())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
 fn unix_ms(t: SystemTime) -> f64 {
@@ -140,15 +423,17 @@ impl Session {
             out: out.into(),
             last: None,
             stamp: None,
-            surfaces_stamp: None,
             uses: Vec::new(),
             failed: false,
             source_map: true,
+            resident: true,
+            kept: None,
             design: None,
             shape: String::new(),
             design_source: None,
             scrub: None,
             released: false,
+            published: None,
         }
     }
 
@@ -156,6 +441,7 @@ impl Session {
     pub fn static_build(source: impl Into<PathBuf>, out: impl Into<PathBuf>) -> Session {
         let mut session = Self::new(source, out);
         session.source_map = false;
+        session.resident = false;
         session
     }
 
@@ -179,65 +465,77 @@ impl Session {
     }
 
     /// Look once. `None` when the source has not changed since the last
-    /// build (a save with identical bytes is not a change); otherwise the
-    /// build or why it failed — a compile error names its line and column.
+    /// build (a save with identical bytes is not a change, unless it was
+    /// written while that build ran), or when its build makes the plan and
+    /// map already published; otherwise the build or why it failed — a
+    /// compile error names its line and column.
     pub fn poll<D: DataSource + Default>(&mut self) -> Option<Result<Built, String>> {
         let meta = std::fs::metadata(&self.source).ok()?;
         let stamp = (meta.modified().ok()?, meta.len());
-        let surfaces_stamp = std::fs::metadata(self.source.with_file_name(".shells/surfaces.json"))
-            .ok()
-            .and_then(|m| Some((m.modified().ok()?, m.len())));
         // By fingerprint (bytes and which file it is), not time: a used file
-        // re-saved with identical bytes is no change, as the root is not.
-        let print = |s: Option<(SystemTime, u64)>| s.map(|s| s.1);
-        let changed: Vec<(&Path, Option<SystemTime>)> = self
-            .uses
-            .iter()
-            .filter_map(|(path, seen)| {
-                let now = stamp_of(path);
-                (print(now) != print(*seen)).then(|| (path.as_path(), now.map(|s| s.0)))
-            })
+        // re-saved with identical bytes is no change, as the root is not,
+        // unless it was written while the last build ran.
+        let now: Vec<Stamp> = (self.uses.iter())
+            .map(|w| stamp_of(&w.path, w.read))
+            .collect();
+        let changed: Vec<(&Watched, &Stamp)> = (self.uses.iter().zip(&now))
+            .filter(|(w, now)| w.changed(now))
             .collect();
         // When the edit was saved: its newest file, a used one (a design)
         // included, not only the root's.
-        let edited = changed.iter().filter_map(|(_, at)| *at).max();
+        let edited = changed.iter().filter_map(|(_, now)| now.modified).max();
         let uses_changed = !changed.is_empty();
-        // Only design files: a value-only edit, if the structure agrees.
-        let design_only = uses_changed
-            && changed
-                .iter()
-                .all(|(p, _)| p.extension().is_some_and(|e| e == "forma"));
-        let surfaces_changed = self.surfaces_stamp != surfaces_stamp || uses_changed;
+        // Only design files edited: a value-only edit, if the structure
+        // agrees.
+        let mut edits = changed.iter().filter(|(w, now)| w.edited(now)).peekable();
+        let design_only = edits.peek().is_some()
+            && edits.all(|(w, _)| w.path.extension().is_some_and(|e| e == "forma"));
         // A failed compile may have observed a file while an editor was
         // replacing its bytes. Until a good plan lands, re-read even when
         // the coarse metadata stamp is unchanged; identical bad bytes are
         // still suppressed below.
-        if !self.failed && self.stamp == Some(stamp) && !surfaces_changed {
+        if !self.failed && self.stamp == Some(stamp) && !uses_changed {
             return None;
         }
-        self.stamp = Some(stamp);
+        // Each file is marked and stamped before the build reads it, the
+        // root before it is read here: a save from then on is a change on
+        // the next poll. A static build is polled once, so it watches
+        // nothing.
+        let app = app_dir(&self.source);
+        let root =
+            (self.resident).then(|| Watched::before_build(self.source.clone(), Read::Bytes, &app));
         let src = match std::fs::read_to_string(&self.source) {
             Ok(s) => s,
             Err(e) => {
+                // Publish again when the root is readable, even if the
+                // editor restored the last compiled bytes.
+                self.stamp = None;
                 self.failed = true;
                 return Some(Err(format!("{}: {e}", self.source.display())));
             }
         };
-        if self.last.as_deref() == Some(src.as_str()) && !surfaces_changed {
+        let same_source =
+            self.stamp.replace(stamp).is_some() && self.last.as_deref() == Some(src.as_str());
+        if same_source && !uses_changed {
             return None;
         }
-        let design_only = design_only
-            && self.last.as_deref() == Some(src.as_str())
-            && self.surfaces_stamp == surfaces_stamp;
+        let design_only = design_only && same_source;
         self.last = Some(src.clone());
-        self.surfaces_stamp = surfaces_stamp;
-        let saved = surfaces_stamp
-            .map_or(stamp.0, |s| s.0.max(stamp.0))
-            .max(edited.unwrap_or(stamp.0));
-        let built = self.build::<D>(&src, unix_ms(saved), design_only);
+        let saved = edited.map_or(stamp.0, |edited| edited.max(stamp.0));
+        let pre_stamped = root.map(|root| {
+            let mut stamped: Watches = (self.uses.iter())
+                .filter(|w| w.path != self.source || w.read != Read::Bytes)
+                .map(|w| {
+                    let watched = Watched::before_build(w.path.clone(), w.read, &app);
+                    ((w.path.clone(), w.read), watched)
+                })
+                .collect();
+            stamped.insert((self.source.clone(), Read::Bytes), root);
+            stamped
+        });
+        let built = self.build::<D>(&src, unix_ms(saved), design_only, (pre_stamped, &app));
         self.failed = built.is_err();
-        self.uses = uses(&self.source);
-        Some(built)
+        built.transpose()
     }
 
     fn build<D: DataSource + Default>(
@@ -245,38 +543,49 @@ impl Session {
         src: &str,
         saved_ms: f64,
         design_only: bool,
-    ) -> Result<Built, String> {
+        (pre_stamped, app): (Option<Watches>, &Path),
+    ) -> Result<Option<Built>, String> {
         // The design file's bytes, before the compile reads them and after:
         // the same, they are the ones it read.
-        let design_bytes = || {
+        let design_bytes = |source: &Path| {
             use sha2::Digest;
-            let bytes = std::fs::read(contract::design_path(&self.source)?).ok()?;
+            let bytes = std::fs::read(contract::design_path(source)?).ok()?;
             Some(format!("{:x}", sha2::Sha256::digest(bytes)))
         };
-        let design_before = design_bytes();
-        let t = Instant::now();
-        // Compile exactly the snapshot `poll` compared with `last`. Reading
-        // the path again here can observe the middle of the next save and
-        // then suppress its final bytes as already seen.
-        // Every independent refusal, one after another as `contract build`
-        // prints them: the page's overlay shows them all.
-        let (plan, map) = contract::compile_path_source_all(&self.source, src, self.source_map)
-            .map_err(|errors| {
-                errors
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })?;
-        let compile_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let t = Instant::now();
-        let baked = contract::bake(plan, D::default()).map_err(|e| {
-            map.as_ref().map_or_else(
-                || format!("bake: {e:?}"),
-                |map| map.bake_error(&e).to_string(),
-            )
-        })?;
-        let bake_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let design_before = design_bytes(&self.source);
+        let (made, watched) = match pre_stamped {
+            Some(stamped) => {
+                let state = Rc::new(RefCell::new(Observed::new(self.source.clone(), stamped)));
+                let shared = Rc::clone(&state);
+                let app_owned = app.to_path_buf();
+                let made = contract::with_input_observer(
+                    move |path, read| {
+                        let read = match read {
+                            contract::InputRead::Bytes => Read::Bytes,
+                            contract::InputRead::Listing => Read::Listing,
+                        };
+                        shared.borrow_mut().record(path, read, &app_owned);
+                    },
+                    || {
+                        // Prime the first design and keep it through design edits.
+                        // Don't copy or pin the program while editing Contract.
+                        let keep =
+                            design_before.is_some() && (self.published.is_none() || design_only);
+                        self.compile_and_bake::<D>(src, keep)
+                    },
+                );
+                // Checked before the session writes anything: a plan written beside
+                // an input moves the directory that input is looked for in.
+                let watched = Rc::into_inner(state)
+                    .expect("observer dropped before finishing")
+                    .into_inner()
+                    .finish(app);
+                (made, watched)
+            }
+            None => (self.compile_and_bake::<D>(src, false), Vec::new()),
+        };
+        self.uses = watched;
+        let (baked, map, compile_ms, bake_ms) = made?;
         let structure = exact_runner::design::structure(&baked);
         let shape = exact_runner::design::shape(&baked);
         let tokens = exact_runner::design::tokens(&baked);
@@ -300,13 +609,22 @@ impl Session {
             })
             .flatten();
         let bytes = baked.encode();
+        let map = map.map(|map| map.json(&bytes));
+        // A build that makes the plan and map already published publishes
+        // nothing: the page keeps running and a scrub keeps previewing.
+        // After a failure they are published again, which clears the
+        // error, and after a released scrub, which is batched from.
+        let made = publication(&bytes, map.as_deref());
+        if !self.failed && !self.released && self.published == Some(made) {
+            return Ok(None);
+        }
         exact_bake::write_development_artifacts(&baked)?;
         // Publish the map first, then its plan. Readers must check the digest
         // because the two complete files cannot be renamed as one operation.
         if let Some(map) = map {
             let mut path = self.out.as_os_str().to_os_string();
             path.push(".map.json");
-            write_atomic(&PathBuf::from(path), map.json(&bytes).as_bytes())?;
+            write_atomic(&PathBuf::from(path), map.as_bytes())?;
         }
         // Atomic, and per process: the page never fetches a half-written
         // plan, and two drivers on one file cannot trip over one tmp.
@@ -314,21 +632,60 @@ impl Session {
         // the file (`EXACT_DEV_PLAN=<path>`, which restarts from it); the
         // stream publishes only its batch.
         write_atomic(&self.out, &bytes)?;
+        self.published = Some(made);
         if self.released || live.is_none() {
             self.released = false;
             self.scrub = None;
         }
         self.design = Some((structure, tokens));
-        self.design_source = design_before.filter(|b| design_bytes().as_ref() == Some(b));
+        self.design_source =
+            design_before.filter(|b| design_bytes(&self.source).as_ref() == Some(b));
         self.shape = shape;
-        Ok(Built {
+        Ok(Some(Built {
             bytes,
             saved_ms,
             compile_ms,
             bake_ms,
             ready_ms: unix_ms(SystemTime::now()),
             live,
-        })
+        }))
+    }
+
+    /// The plan compiled from `src`, the root's bytes, and baked; its map;
+    /// and the milliseconds each step took.
+    fn compile_and_bake<D: DataSource + Default>(
+        &mut self,
+        src: &str,
+        keep: bool,
+    ) -> Result<(exact_plan::Plan, Option<contract::SourceMap>, f64, f64), String> {
+        let t = Instant::now();
+        // Compile exactly the snapshot `poll` compared with `last`. Reading
+        // the path again here can observe the middle of the next save and
+        // then suppress its final bytes as already seen.
+        // Every independent refusal, one after another as `contract build`
+        // prints them: the page's overlay shows them all.
+        let (plan, map) = if keep {
+            contract::Kept::compile(&mut self.kept, &self.source, src, self.source_map)
+        } else {
+            self.kept = None;
+            contract::compile_path_source_all(&self.source, src, self.source_map)
+        }
+        .map_err(|errors| {
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let compile_ms = t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let baked = contract::bake(plan, D::default()).map_err(|e| {
+            map.as_ref().map_or_else(
+                || format!("bake: {e:?}"),
+                |map| map.bake_error(&e).to_string(),
+            )
+        })?;
+        Ok((baked, map, compile_ms, t.elapsed().as_secs_f64() * 1000.0))
     }
 }
 

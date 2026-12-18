@@ -81,15 +81,7 @@ impl<D: exact_runner::DataSource + Default> super::CanvasHost<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exact_runner::{DataError, DataSource, Value};
     use std::time::Duration;
-
-    struct NoData;
-    impl DataSource for NoData {
-        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-            Err(DataError::UnknownSource(source.into()))
-        }
-    }
 
     #[test]
     fn published_frame_clock_delivers_sixty_hz_samples_without_runner_commits() {
@@ -98,7 +90,7 @@ mod tests {
         let plan = crate::test_plan("component App\n  view\n    canvas surface=ball()\n");
         let (mut p, error) = Presenter::boot_with(
             &plan,
-            NoData,
+            (),
             (40.0, 40.0),
             1.0,
             Default::default(),

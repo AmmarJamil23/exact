@@ -90,7 +90,7 @@ fn posix_locale(value: &str) -> String {
 /// host that has not supplied it, answer an unknown date as `0`.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WallTime {
-    /// Unix milliseconds at which `performanceNow()` read zero.
+    /// Whole Unix milliseconds at which `performanceNow()` read zero.
     pub epoch_at_zero: f64,
     /// Minutes east of UTC in the viewer's zone (UTC+2 is `120`).
     pub utc_offset: f64,
@@ -98,6 +98,16 @@ pub struct WallTime {
 
 std::thread_local! {
     static LAUNCH: std::cell::RefCell<Launch> = const { std::cell::RefCell::new(Launch::NONE) };
+}
+
+/// A cold background entry that booted the session before the entry itself is
+/// delivered (LLP 1133.023 D7a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColdEntry {
+    /// A system tool call (`--call` or an intent that booted a headless session).
+    ToolCall,
+    /// A background control press that booted a headless session.
+    BackgroundAction,
 }
 
 /// What a host knows at launch, before the boot: the date and where the
@@ -144,6 +154,10 @@ pub struct Launch {
     /// custom scheme, push tap, shortcut, CLI argument, or non-root web URL;
     /// LLP 1038 D8), so the route table's `external=` policy governs it.
     pub external_launch: bool,
+    /// No link, page, window or restored state named the launch location:
+    /// the host passed its start (`start_url`, else `/`), which the routes'
+    /// `launch=` may replace (LLP 1038 D5).
+    pub start: bool,
     /// The platform's layout direction, on a host where it is fixed for the
     /// process and governs a direction the author left unsaid (AppKit's
     /// `NSApp.userInterfaceLayoutDirection` on the Mac): the document's
@@ -162,6 +176,9 @@ pub struct Launch {
     pub module_target: Option<&'static str>,
     /// The effective page hostname on `"web"` for omitted `"omitted": "page"` grants.
     pub page_host: Option<String>,
+    /// Whether the host knows its complete extension roster at boot, even when
+    /// both lists are empty (LLP 1133 D7, "At boot").
+    pub boot_roster: bool,
     /// Extensions answered in production at boot (LLP 1133 D7, "At boot").
     pub bound_extensions: Vec<String>,
     /// Extensions answered under the agent at boot (LLP 1133 D7, "At boot").
@@ -173,6 +190,10 @@ pub struct Launch {
     /// `hidden`, `frozen` and `background` are the default's here and told
     /// with `set_page`, which applies them. `None`: the default.
     pub page: Option<PageFacts>,
+    /// A cold background entry that started the session before the runner
+    /// settles startup (LLP 1133.023 D7a): boots hidden under that entry's
+    /// restricted cause so startup tasks cannot show a hidden window.
+    pub cold_entry: Option<ColdEntry>,
 }
 
 /// [`Launch::page`]: the page facts for the plan a boot runs.
@@ -213,14 +234,17 @@ impl Launch {
         window_name: None,
         rooted: false,
         external_launch: false,
+        start: false,
         direction: None,
         natural_text: false,
         faults: None,
         module_target: None,
         page_host: None,
+        boot_roster: false,
         bound_extensions: Vec::new(),
         agent_extensions: Vec::new(),
         page: None,
+        cold_entry: None,
     };
 }
 
@@ -267,14 +291,17 @@ pub fn launching_with<T>(launch: Launch, boot: impl FnOnce() -> T) -> T {
         window_name: launch.window_name,
         rooted: launch.rooted,
         external_launch: launch.external_launch,
+        start: launch.start,
         direction: launch.direction,
         natural_text: launch.natural_text,
         faults: launch.faults,
         module_target: launch.module_target,
         page_host: launch.page_host,
+        boot_roster: launch.boot_roster,
         bound_extensions: launch.bound_extensions,
         agent_extensions: launch.agent_extensions,
         page: launch.page,
+        cold_entry: launch.cold_entry,
     };
     let _restore = Restore(Some(LAUNCH.with(|l| l.replace(launch))));
     boot()
@@ -288,10 +315,18 @@ pub fn without_launch_time<T>(boot: impl FnOnce() -> T) -> T {
         Launch {
             platform: launch_platform(),
             place: launch_place(),
+            faults: launch_faults(),
             ..Launch::NONE
         },
         boot,
     )
+}
+
+/// Runs `boot` under the active launch with only `faults` replaced.
+pub fn with_launch_faults<T>(faults: Option<String>, boot: impl FnOnce() -> T) -> T {
+    let mut launch = LAUNCH.with(|l| l.borrow().clone());
+    launch.faults = faults;
+    launching_with(launch, boot)
 }
 
 /// The date a boot under [`launching`] reads first.
@@ -305,17 +340,40 @@ pub(crate) fn launch_clock() -> f64 {
     LAUNCH.with(|l| l.borrow().clock).unwrap_or(0.0)
 }
 
+/// The cold background entry that started this boot, when the host or the
+/// agent's `--call` launch told it before startup settles (LLP 1133.023 D7a).
+pub(crate) fn launch_cold_entry() -> Option<ColdEntry> {
+    if let Some(entry) = LAUNCH.with(|l| l.borrow().cold_entry) {
+        return Some(entry);
+    }
+    if !crate::agent::carried() {
+        return None;
+    }
+    match std::env::var("EXACT_AGENT_COLD_CALL").ok().as_deref() {
+        Some("1" | "tool") => Some(ColdEntry::ToolCall),
+        Some("action") => Some(ColdEntry::BackgroundAction),
+        _ => None,
+    }
+}
+
 /// The page facts a boot of `plan` under [`launching_with`] was told.
 pub(crate) fn launch_page(plan: &exact_plan::Plan) -> crate::Page {
+    let hidden = launch_cold_entry().is_some();
     let told = LAUNCH
         .with(|l| l.borrow().page.clone())
         .map(|page| page.facts(plan));
-    told.map_or_else(Default::default, |told| crate::Page {
-        hidden: false,
-        frozen: false,
-        background: None,
-        ..told
-    })
+    told.map_or_else(
+        || crate::Page {
+            hidden,
+            ..Default::default()
+        },
+        |told| crate::Page {
+            hidden,
+            frozen: false,
+            background: None,
+            ..told
+        },
+    )
 }
 
 pub(crate) fn launch_preferences() -> Option<crate::Preferences> {
@@ -359,6 +417,12 @@ pub(crate) fn launch_external() -> bool {
     LAUNCH.with(|l| l.borrow().external_launch)
 }
 
+/// Whether a boot under [`launching_with`] launches where no link, page or
+/// window named (LLP 1038 D5).
+pub(crate) fn launch_start() -> bool {
+    LAUNCH.with(|l| l.borrow().start)
+}
+
 /// The platform's layout direction, when a boot under [`launching_with`] was told.
 pub(crate) fn launch_direction() -> Option<exact_kernel::Direction> {
     LAUNCH.with(|l| l.borrow().direction)
@@ -389,14 +453,20 @@ pub(crate) fn launch_page_host() -> Option<String> {
     LAUNCH.with(|l| l.borrow().page_host.clone())
 }
 
-/// The extension roster a boot under [`launching_with`] was told: `(real, agent)`.
-pub(crate) fn launch_extensions() -> (Vec<String>, Vec<String>) {
+/// The extension roster a boot under [`launching_with`] was told: `(real, agent)`,
+/// or `None` when the host supplied no boot roster.
+pub(crate) fn launch_extensions() -> Option<(Vec<String>, Vec<String>)> {
     LAUNCH.with(|l| {
         let launch = l.borrow();
-        (
-            launch.bound_extensions.clone(),
-            launch.agent_extensions.clone(),
-        )
+        (launch.boot_roster
+            || !launch.bound_extensions.is_empty()
+            || !launch.agent_extensions.is_empty())
+        .then(|| {
+            (
+                launch.bound_extensions.clone(),
+                launch.agent_extensions.clone(),
+            )
+        })
     })
 }
 
@@ -410,6 +480,7 @@ impl WallTime {
     pub fn validate(self) -> Result<(), crate::RunnerError> {
         if self.epoch_at_zero.is_finite()
             && self.epoch_at_zero >= 0.0
+            && self.epoch_at_zero.fract() == 0.0
             && self.utc_offset.is_finite()
             && self.utc_offset.abs() <= 18.0 * 60.0
         {
@@ -562,6 +633,41 @@ mod tests {
                 ))
                 .0,
                 expected
+            );
+        }
+    }
+
+    #[test]
+    fn wall_time_requires_whole_non_negative_epoch_at_zero() {
+        for epoch_at_zero in [0.0, 1_767_225_600_000.0, 1_796_802_509_476.0] {
+            assert!(
+                WallTime {
+                    epoch_at_zero,
+                    utc_offset: 0.0,
+                }
+                .validate()
+                .is_ok(),
+                "{epoch_at_zero}"
+            );
+        }
+        for epoch_at_zero in [
+            0.25,
+            1_796_802_509_475.976_6,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            assert!(
+                matches!(
+                    WallTime {
+                        epoch_at_zero,
+                        utc_offset: 0.0,
+                    }
+                    .validate(),
+                    Err(crate::RunnerError::InvalidTime)
+                ),
+                "{epoch_at_zero}"
             );
         }
     }

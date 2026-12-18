@@ -66,6 +66,18 @@ impl Interrupt {
     }
 }
 
+/// Refusal shared by render credential checks across JS and native transport hops.
+pub const RENDER_CREDENTIALS_REFUSAL: &str =
+    "fetch() with credentials is unavailable during render";
+/// Page base URL, canonical HTTP(S) origin, and same-origin fetches during `render_web()`.
+#[derive(Default)]
+#[allow(missing_docs)]
+pub struct RenderWeb {
+    pub url: Option<String>,
+    pub origin: Option<String>,
+    pub same_origin_fetches: std::sync::Mutex<std::collections::HashSet<u64>>,
+}
+
 /// A host's wake for a pending [`DataSource::preload`]. A source holds at
 /// most one at a time, so retries while an image loads add no waiters.
 #[derive(Default)]
@@ -198,7 +210,10 @@ impl Native {
     /// Record whether this runner's page is backgrounded or frozen so its data
     /// turns exclude OS-suspended wall intervals from their wall backstop (#2654).
     pub fn set_background(&self, in_background: bool) {
-        self.set_background_at(in_background, std::time::Instant::now());
+        // wasm32-unknown-unknown panics on `Instant::now()` and runs no OS-thread wall backstops.
+        if !cfg!(target_arch = "wasm32") {
+            self.set_background_at(in_background, std::time::Instant::now());
+        }
     }
 
     fn set_background_at(&self, in_background: bool, now: std::time::Instant) {
@@ -401,10 +416,11 @@ pub struct InFlight<'a> {
     pub args: &'a [Value],
     /// The request's fetch within its answer's set (LLP 1162 D2).
     pub fetch: Option<u64>,
-    /// The continuation token the source handed out for it, when it is one
-    /// (`None` for a fetch or storage request, or where a forwarder can no
-    /// longer tell): what tells two calls with equal arguments apart.
+    /// The continuation token the source handed out (`None` for a fetch or
+    /// storage request, or where a forwarder can no longer tell).
     pub continuation: Option<u64>,
+    /// The host's per-call id ([`Store::call`]), `None` when omitted.
+    pub call: Option<u64>,
 }
 
 /// One send to a mutation that declares `refreshes` on the resource being
@@ -532,6 +548,38 @@ macro_rules! data_source_self {
     };
 }
 
+// One method of `HostedSource<D>`'s source: the app's own, or a guest's. `replacement` rebuilds the app's own source for a
+// reload, which a guest does not take. A guest names no app, so its host gives it no storage (LLP 1217 G1).
+macro_rules! data_source_hosted {
+    (replacement(&$receiver:ident $($this:ident)? $(, $arg:ident: $arg_type:ty)*) $(-> $result:ty)?) => {
+        fn replacement(&$receiver $($this)?, $($arg: $arg_type),*) -> Result<Self, DataError>
+        where
+            Self: Sized,
+        {
+            match data_source_self!($receiver $($this)?) {
+                HostedSource::App(data) => <D as DataSource>::replacement(data, $($arg),*).map(HostedSource::App),
+                HostedSource::Guest(_) => Err(DataError::Unavailable("a guest app takes no replacement".into())),
+            }
+        }
+    };
+    (app_id(&$receiver:ident) $(-> $result:ty)?) => {
+        fn app_id(&$receiver) -> &str {
+            match $receiver {
+                HostedSource::App(data) => <D as DataSource>::app_id(data),
+                HostedSource::Guest(_) => "",
+            }
+        }
+    };
+    ($name:ident(&$receiver:ident $($this:ident)? $(, $arg:ident: $arg_type:ty)*) $(-> $result:ty)?) => {
+        fn $name(&$receiver $($this)?, $($arg: $arg_type),*) $(-> $result)? {
+            match data_source_self!($receiver $($this)?) {
+                HostedSource::App(data) => <D as DataSource>::$name(data, $($arg),*),
+                HostedSource::Guest(data) => <Box<dyn DataSource> as DataSource>::$name(data, $($arg),*),
+            }
+        }
+    };
+}
+
 macro_rules! data_source {
     (
         required {
@@ -604,6 +652,23 @@ macro_rules! data_source {
             )*
         }
 
+        impl<D: DataSource> DataSourceWrapper for HostedSource<D> {
+            $(
+                fn $new(&mut $new_self, $($new_arg: $new_type),*) -> $new_result {
+                    match $new_self {
+                        HostedSource::App(data) => <D as DataSource>::$new(data, $($new_arg),*),
+                        HostedSource::Guest(data) => <Box<dyn DataSource> as DataSource>::$new(data, $($new_arg),*),
+                    }
+                }
+            )*
+            $(
+                data_source_hosted!($required(&$r_receiver $($r_self)? $(, $r_arg: $r_type)*) -> $r_result);
+            )*
+            $(
+                data_source_hosted!($name(&$receiver $($this)? $(, $arg: $arg_type)*) $(-> $result)?);
+            )*
+        }
+
         impl<T: DataSourceWrapper + ?Sized + 'static> DataSource for T {
             $(
                 fn $new(&mut $new_self, $($new_arg: $new_type),*) -> $new_result {
@@ -673,7 +738,12 @@ data_source! {
     /// or while serving: what it renders must be what the browser's bundle
     /// reads, so a setting a launch may give reads the build's value (LLP
     /// 1153.002 D2). Called before activation; a wrapper passes it on.
-    fn render_web(&mut self) {}
+    fn render_web(&mut self, _render: Option<std::sync::Arc<RenderWeb>>) {}
+
+    /// Whether this runner projects an anonymous server render.
+    fn rendering_document(&self) -> bool {
+        false
+    }
 
     /// Whether the module serving `source` has latched ambient clock or
     /// `Math.random()` taint (`(clock, entropy)`; LLP 1195.000 D2.5).
@@ -745,9 +815,9 @@ data_source! {
     /// as committed then (LLP 1027.002 D3, change 1). A worker's proxy takes
     /// its scoped snapshot here. The default is `continuation`'s closure on
     /// the host's I/O worker, which is what every source did before
-    /// placement existed. `store.call()` is `None` in `dispatch`; save
-    /// `store.call()` beside the token in `answer_for` or `parse_for`, where
-    /// the token is handed out.
+    /// placement existed. `store.call()` carries the call id of the targeted
+    /// request that handed out `token` (and `None` for untargeted calls,
+    /// background work, or kept-reply deliveries).
     fn dispatch(&mut self, token: u64, store: &Store) -> Dispatch {
         let _ = store;
         match self.continuation(token) {
@@ -762,6 +832,14 @@ data_source! {
     fn release(&mut self, store: &Store) -> Vec<(u64, Dispatch)> {
         let _ = store;
         Vec::new()
+    }
+
+    /// Notify the source that a host-ordered sequence (`extension:group`, e.g.
+    /// `clipboard:write` on Android, LLP 1133.006 D2) advanced to `order` outside
+    /// data code, returning whether an awaiting call was superseded.
+    fn sequence_advanced(&mut self, key: &str, order: &str) -> bool {
+        let _ = (key, order);
+        false
     }
 
     /// A `Later` answer whose transaction was refused: its token is never
@@ -1027,9 +1105,8 @@ data_source! {
     }
 
     /// [`answer`] for `target`, which is how the runner asks. Key a parked call
-    /// by `store.call()` (each targeted ask has its own host id; it is `None`
-    /// in `dispatch`, so save `store.call()` beside the token in `answer_for`
-    /// or `parse_for`, where the token is handed out). A source that forwards
+    /// by `store.call()` (each targeted ask has its own host id, carried to its
+    /// `dispatch`, `parse_for`, and `parse_fetch_for`). A source that forwards
     /// to another source forwards this and [`parse_for`] too. The default
     /// forgets the target.
     ///
@@ -1117,20 +1194,15 @@ data_source! {
         let _ = (source, args, value);
     }
 
-    /// After a commit that let requests go, the ones still in flight. A
-    /// request is let go when newer arguments replace it (LLP 1016 D5), when
-    /// its target is answered now or assigned, when the runner is poisoned,
-    /// or when a refused commit puts back what it had and drops what it
-    /// asked; so is one a re-ask with equal arguments replaced (a `refresh`),
-    /// which only its continuation token tells apart. Its reply is never
-    /// parsed as its answer, so a source that parks calls until replies come
-    /// drops every call it parked for anything no longer in flight; one with
-    /// effects it may keep instead, when [`DataSource::keep_sent`] follows. A call parked without
-    /// a target (`answer`) is its own to keep. A source that forwards
-    /// `answer_for` forwards this too, translating any continuation token it
-    /// remapped back to the one its child handed out.
-    /// `store` supplies read context for external work that must finish.
-    /// Its reply and any Store writes are discarded, never committed here.
+    /// After a commit that let requests go, the ones still in flight: replaced
+    /// by newer arguments (LLP 1016 D5), equal-argument `refresh`, a newer send
+    /// of a plain mutation (neither `queue` nor `parallel`), immediate answer,
+    /// slot assignment, poison, or a refused commit's rollback. A source drops
+    /// every parked call not listed (matched by [`InFlight::call`] or
+    /// continuation token); one with effects may keep it in
+    /// [`DataSource::keep_sent`]. Untargeted `answer` calls are never pruned.
+    /// Forwarders translate continuation tokens back to their child's. `store`
+    /// is read-only context; replies and writes are never committed here.
     fn forgotten(&mut self, store: &Store, in_flight: &[InFlight<'_>]) {
         let _ = (store, in_flight);
     }
@@ -1242,6 +1314,30 @@ data_source! {
             None
         }
 
+        /// [`answer_for`] with the plan's declared resource site (`None` for mutations).
+        /// A wrapper that indexes per-resource bake state overrides this; the default
+        /// delegates to [`answer_for`].
+        ///
+        /// [`answer_for`]: DataSource::answer_for
+        fn answer_for_site(
+            &mut self,
+            target: Target,
+            site: Option<usize>,
+            store: &mut Store,
+            source: &str,
+            args: &[Value]
+        ) -> Result<Answer, DataError> {
+            let _ = site;
+            self.answer_for(target, store, source, args)
+        }
+
+        /// Validate bake-time decisions against the final per-site taint mask
+        /// after the first settlement has collected all runtime observations.
+        fn check_bake(&mut self, tainted: &[bool]) -> Result<(), (String, DataError)> {
+            let _ = tainted;
+            Ok(())
+        }
+
         /// Requests made by the last `Later` answer for `target`, after its
         /// first request, in order. Taken once per turn (LLP 1162 D2).
         /// A source forwarding request sets forwards this too.
@@ -1288,6 +1384,8 @@ pub enum DataError {
         message: String,
         /// An invalid option needs a build warning; ordinary deferral does not.
         warning: bool,
+        /// Caused by an unavailable device fact (`exactHost()`, `exactProcess()`, `authCallback()`).
+        fact: bool,
     },
     /// The seam to a loaded Rust module could not carry the call (an
     /// answer over its bound, a trap): the source is there but cannot
@@ -1326,89 +1424,24 @@ impl std::fmt::Display for DataError {
 }
 
 mod boxed;
-
 #[cfg(test)]
-mod native_tests {
-    #[test]
-    fn a_module_call_reaches_the_host_module_beside_a_source_native_module() {
-        let slot = super::Native::default();
-        let tag = |t: &'static str| -> super::NativeHandler {
-            std::sync::Arc::new(move |_body, reply: crate::Reply| {
-                reply.send(crate::Outcome::Response(crate::Response {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: t.as_bytes().to_vec(),
-                }))
-            })
-        };
-        let run = |h: Option<super::NativeHandler>| {
-            let (tx, rx) = std::sync::mpsc::channel();
-            h.expect("a handler")(Vec::new(), crate::Reply::new(move |o| tx.send(o).unwrap()));
-            match rx.recv().unwrap() {
-                crate::Outcome::Response(r) => String::from_utf8(r.body).unwrap(),
-                other => panic!("{other:?}"),
-            }
-        };
-        assert!(slot.extension_handler().is_none());
-        slot.set(Some(tag("source")));
-        assert_eq!(
-            run(slot.extension_handler()),
-            "source",
-            "no host module: the source's own answers"
-        );
-        slot.host(Some(tag("host")));
-        assert_eq!(
-            run(slot.extension_handler()),
-            "host",
-            "packages live in the host's module"
-        );
-        assert_eq!(
-            run(slot.handler()),
-            "source",
-            "the source's own native.later stays its own"
-        );
-        slot.host_packages(Some(tag("packages")));
-        slot.set(None);
-        assert_eq!(run(slot.handler()), "host");
-        assert_eq!(run(slot.extension_handler()), "packages");
-        slot.host(None);
-        assert!(!slot.hosted());
-        assert_eq!(run(slot.handler()), "packages");
-        slot.host(Some(tag("another host")));
-        assert!(slot.hosted());
-        assert_eq!(run(slot.handler()), "another host");
-        assert_eq!(run(slot.extension_handler()), "packages");
-        slot.host_packages(None);
-        assert_eq!(run(slot.extension_handler()), "another host");
-        slot.host(None);
-        assert!(slot.handler().is_none());
-    }
+mod tests;
 
-    #[test]
-    fn background_time_tracks_completed_and_ongoing_intervals() {
-        use std::time::{Duration, Instant};
-        let slot = super::Native::default();
-        let t0 = Instant::now();
-        let t1 = t0 + Duration::from_secs(2);
-        let t2 = t0 + Duration::from_secs(7);
-        let t3 = t0 + Duration::from_secs(10);
-        let t4 = t0 + Duration::from_secs(14);
-        assert_eq!(slot.background_time_at(t1), Duration::ZERO);
-        slot.set_background_at(true, t1);
-        // Repeated entry is idempotent; an in-flight read counts up to `now`.
-        slot.set_background_at(true, t1 + Duration::from_secs(1));
-        assert_eq!(slot.background_time_at(t2), Duration::from_secs(5));
-        // A clone (e.g. a worker module's slot) observes the same interval.
-        let worker = slot.clone();
-        assert_eq!(worker.background_time_at(t2), Duration::from_secs(5));
-        slot.set_background_at(false, t2);
-        slot.set_background_at(false, t3);
-        assert_eq!(slot.background_time_at(t3), Duration::from_secs(5));
-        // A second interval adds to the first.
-        slot.set_background_at(true, t3);
-        assert_eq!(slot.background_time_at(t4), Duration::from_secs(9));
-    }
+/// A runtime's source: the app's own, or that of a guest app a page hosts in a sandbox (LLP 1217), in one registry
+/// of the app's type. A Contract guest's is `()`; one with TypeScript, what [`GUEST_LOGIC`] makes.
+pub enum HostedSource<D> {
+    /// The app's own source
+    App(D),
+    /// A guest app's
+    Guest(Box<dyn DataSource>),
 }
+
+/// Makes a guest app's TypeScript source from its plan, its bake's module receipt and its bytecode (LLP 1217
+/// G1). The JavaScript executor sets it where it is linked, so an app without TypeScript hosts no guest logic.
+pub type GuestLogic = fn(&[u8], &str, Vec<u8>) -> Result<Box<dyn DataSource>, DataError>;
+
+/// The [`GuestLogic`] of this process, when it links the JavaScript executor
+pub static GUEST_LOGIC: std::sync::OnceLock<GuestLogic> = std::sync::OnceLock::new();
 
 /// A data source that answers no application queries, carrying only an app's
 /// identity and grants. Used by production embedded builds whose `app.ts`
@@ -1432,23 +1465,5 @@ impl DataSource for GrantsData {
         Err(DataError::Unavailable(format!(
             "{source}: no application data source is linked"
         )))
-    }
-}
-
-#[cfg(test)]
-mod target_tests {
-    use super::Target;
-
-    #[test]
-    fn a_target_text_is_its_debug_text() {
-        for i in [0, 1, 9, 10, 4_294_967_295, usize::MAX] {
-            for target in [
-                Target::Resource(i),
-                Target::Mutation(i),
-                Target::Sent(i, i as u64),
-            ] {
-                assert_eq!(target.text(), format!("{target:?}"));
-            }
-        }
     }
 }

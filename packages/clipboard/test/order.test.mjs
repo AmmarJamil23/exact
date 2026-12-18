@@ -1,7 +1,7 @@
 // The web implementation's write order (LLP 1133.006 D2): a write that reads an app file is superseded from before
 // that read, so a later write, `cancel` or `destroy` that comes while the file is read ends it. Under the agent, the
 // browser's decoder and canvas stood in for, since only the order is tested here.
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, mock, test } from 'bun:test';
 import { implementation } from '../web/index.js';
 
 // A 1×1 PNG's signature and IHDR: what `pngSize` reads.
@@ -163,4 +163,68 @@ test('letting go of a pending image read leaves no temporary file', async () => 
   } finally {
     if (before) Object.defineProperty(navigator, 'clipboard', before); else delete navigator.clipboard;
   }
+});
+
+test('read({ types }) skips unrequested representations in browser and agent modes', async () => {
+  const before = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const fetched = [];
+  const pngBlob = new Blob([PNG], { type: 'image/png' });
+  const bigText = new Blob(['x'.repeat((1 << 20) + 1)], { type: 'text/plain' });
+  const badPng = new Blob(['not a png'], { type: 'image/png' });
+  let mode = 'big-text';
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    read: mock(async () => [{
+      types: ['text/plain', 'image/png', 'text/html'],
+      getType: async type => {
+        fetched.push(type);
+        if (type === 'text/plain') return mode === 'big-text' ? bigText : new Blob(['hello'], { type: 'text/plain' });
+        if (type === 'image/png') return mode === 'big-text' ? pngBlob : badPng;
+        throw new Error(`unexpected getType(${type})`);
+      },
+    }]),
+  } });
+  let putCount = 0;
+  try {
+    const clip = implementation({ files: { putAll: async () => { putCount++; }, remove: async () => {} } });
+    // Requesting only image/png skips the >1 MiB text/plain blob completely.
+    const imgOnly = await clip.read({ types: ['image/png', 'image/png', 'text/html'] });
+    expect(fetched).toEqual(['image/png']);
+    expect(imgOnly).toHaveLength(1);
+    expect(Object.keys(imgOnly[0])).toEqual(['image/png']);
+    expect(imgOnly[0]['image/png']).toMatch(/^app:\/tmp\/clipboard-.*\.png$/);
+    expect(putCount).toBe(1);
+    // Requesting only text/plain skips a corrupt image/png and writes no temp file.
+    mode = 'bad-png';
+    fetched.length = 0;
+    const textOnly = await clip.read({ types: ['text/plain'] });
+    expect(fetched).toEqual(['text/plain']);
+    expect(textOnly).toEqual([{ 'text/plain': 'hello' }]);
+    expect(putCount).toBe(1);
+    // Neither call should ask the browser for paste permission.
+    expect(await clip.read({ types: [] })).toEqual([]);
+    expect(await clip.read({ types: ['text/html'] })).toEqual([]);
+    expect(navigator.clipboard.read).toHaveBeenCalledTimes(2);
+    // Omitted types reads all supported types; bad options reject with TypeError.
+    expect((await clip.read({ types: undefined })).error).toBe('DataError');
+    for (const bad of ['image/png', [], { types: null }, { types: 'image/png' }, { types: [123] }, { types: [null] }]) {
+      expect((await clip.read(bad)).error).toBe('TypeError');
+    }
+  } finally {
+    if (before) Object.defineProperty(navigator, 'clipboard', before); else delete navigator.clipboard;
+  }
+
+  // Agent in-memory pasteboard: requesting image/png skips oversized text and returns only image/png;
+  // requesting image/png on text-only returns [].
+  let agentPuts = 0;
+  const mem = { item: { 'text/plain': 'x'.repeat((1 << 20) + 1), 'image/png': pngBlob } };
+  const agentClip = implementation({ agent: true, clipboard: mem, files: { putAll: async () => { agentPuts++; }, remove: async () => {} } });
+  const agentImg = await agentClip.read({ types: ['image/png'] });
+  expect(agentImg).toHaveLength(1);
+  expect(Object.keys(agentImg[0])).toEqual(['image/png']);
+  expect(agentPuts).toBe(1);
+  expect((await agentClip.read()).error).toBe('DataError');
+  mem.item = { 'text/plain': 'only text' };
+  expect(await agentClip.read({ types: ['image/png'] })).toEqual([]);
+  expect(await agentClip.read({ types: ['text/plain'] })).toEqual([{ 'text/plain': 'only text' }]);
+  expect(await agentClip.read({ types: [] })).toEqual([]);
 });

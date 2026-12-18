@@ -84,21 +84,38 @@ fn share_target_claim_and_hosts_scope_cohorts_per_target() {
     assert!(ios(&ack_web_only).inputs.get("shareTargetClaim").is_none());
     assert_eq!(ios(&ack_web_only).id, ios(&none).id);
 
-    // tvOS and watchOS preserve origin/main's base encoding (`shareTarget: true` when declared,
-    // absent when undeclared) and never move when `share_target.hosts` changes.
+    // The extension alone pulls in sharing on iOS and macOS. An outgoing
+    // share still needs the product on a target without an extension.
+    let hello = contract::compile(include_str!("../../apps/hello/app.contract")).unwrap();
+    let sender = contract::compile(
+        "component A\n  action go\n    share(text=\"hi\")\n  view\n    button \"Share\" press=go\n",
+    )
+    .unwrap();
+    let links_share = |plan: &exact_plan::Plan, compat: &crate::Compat| {
+        crate::link::production_uses(&dir, plan, std::iter::empty(), &compat.inputs, false)
+            .has(exact_runner::Capability::Share)
+    };
+    assert!(links_share(&hello, &omitted_ios));
+    assert!(links_share(&hello, &mac(&base)));
+    assert!(!links_share(&hello, &ios(&web_only)));
     for check in [&tvos as &dyn Fn(&Manifest) -> crate::Compat, &watchos] {
-        assert!(check(&none).inputs.get("shareTarget").is_none());
-        let omitted = check(&base);
-        assert_eq!(omitted.inputs["shareTarget"], json!(true));
-        for other in [&native, &ios_only, &mac_only, &web_only] {
+        let absent = check(&none);
+        for other in [
+            &base,
+            &native,
+            &ios_only,
+            &mac_only,
+            &web_only,
+            &ack,
+            &ack_web_only,
+        ] {
             let got = check(other);
-            assert_eq!(got.inputs["shareTarget"], json!(true));
-            assert_eq!(got.id, omitted.id);
+            assert!(!links_share(&hello, &got));
+            assert!(links_share(&sender, &got));
+            assert!(got.inputs.get("shareTarget").is_none());
+            assert!(got.inputs.get("shareTargetClaim").is_none());
+            assert_eq!(got.id, absent.id);
         }
-        let ack_omitted = check(&ack);
-        assert_eq!(ack_omitted.inputs["shareTarget"], json!(true));
-        assert_eq!(ack_omitted.inputs["shareTargetClaim"], "acknowledged");
-        assert_eq!(check(&ack_web_only).id, ack_omitted.id);
     }
 
     // Android preserves origin/main's absent encoding for absent, omitted, and included targets,

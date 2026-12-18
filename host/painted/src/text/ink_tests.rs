@@ -449,6 +449,23 @@ fn raster_nested_scroll_clip_bounds_work_and_pop_restores_parent() {
 }
 
 #[test]
+fn a_small_index_groups_adjacent_lines_without_losing_their_ink() {
+    let mut engine = engine();
+    let p = engine.layout(&spec(&"before\n\nafter\n".repeat(41)), Some(220.0));
+    let mut cache = p.ink.borrow_mut();
+    cache.reset(&engine.catalog.borrow().ink_catalog, 1.);
+    cache.index =
+        ink::Index::with_limit(&mut engine.catalog.borrow_mut(), &p, 1., 1024).map(Into::into);
+    drop(cache);
+    assert!((1..=1024).contains(&p.ink_capacity_bytes()));
+    let all = p.paint_glyphs(&palette()).count();
+    for y in [0.25, -p.height / 2., 128. - p.height] {
+        let visits = compare(&mut engine, &p, &palette(), View::at(y, 1.), None);
+        assert!(visits > 0 && visits < all / 2);
+    }
+}
+
+#[test]
 fn refused_index_keeps_full_paint_without_rebuilding_until_scale_changes() {
     let mut engine = engine();
     let p = engine.layout(&spec(&"bounded metadata\n".repeat(100)), Some(220.0));
@@ -964,4 +981,40 @@ fn typing_at_the_start_of_a_textarea_shapes_places_and_indexes_only_the_edited_l
         let visited = ink::build_work().glyphs - before.glyphs;
         assert_eq!(visited, 64 + i, "keystroke {ch}");
     }
+}
+
+#[test]
+fn editing_one_line_does_not_read_every_other_glyph_slice() {
+    use super::field::Geometry;
+    let mut engine = engine();
+    let style =
+        StyleProps::default().with_rows(|r| r.white_space = exact_kernel::WhiteSpace::PreWrap);
+    let field = |s| crate::paint::text_spec(&style, s);
+    let value = format!(
+        "first line\n\na\nb\n{}",
+        "a longer line with several words\n".repeat(128)
+    );
+    let old = engine.edited_field(&field(&value), Some(140.), None);
+    let hits = Geometry::new(&old, &value, false, 0., 0., None);
+    old.paint_bounds(1.).unwrap();
+
+    let edited = format!("x{value}");
+    let new = engine.edited_field(&field(&edited), Some(140.), Some(&old));
+    new.reuse_field_ink(&old);
+    let start = lines::GLYPH_READS.get();
+    let updated = Geometry::new(&new, &edited, false, 0., 0., Some((&old, &hits)));
+    let bounds = new.paint_bounds(1.).unwrap();
+    let reads = lines::GLYPH_READS.get() - start;
+    // Hits and ink read the changed line. The two packed short lines
+    // compare their old and new glyphs by value.
+    assert_eq!(reads, 2 + 2 * 2, "glyph slices for a one-line edit");
+
+    let mut fresh = super::fixtures::engine();
+    let full = fresh.edited_field(&field(&edited), Some(140.), None);
+    let expected = Geometry::new(&full, &edited, false, 0., 0., None);
+    assert_eq!(bounds, full.paint_bounds(1.).unwrap());
+    assert_eq!(
+        updated.range(0, edited.len() as u32),
+        expected.range(0, edited.len() as u32)
+    );
 }

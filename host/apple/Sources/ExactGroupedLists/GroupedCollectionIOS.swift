@@ -59,6 +59,27 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
         if let list = reorderList, !list.proposedMove { list.drop(in: list.source.snapshot()) }
     }
     #endif
+    /// Guards re-entrant `bounds` writes caused by shrinking `super.contentSize.width` ahead of narrower bounds.
+    private var shrinkingContentWidth = false
+    /// A grouped list scrolls only vertically: when its width narrows (via `frame` or `bounds`) before layout updates
+    /// `contentSize.width`, UIKit's automatic inset adjustment treats the horizontal axis as scrollable, turning a
+    /// disappearing horizontal safe area (such as a split sidebar) into a sideways offset jump and animated bounce-back
+    /// during `layoutSubviews` (`UITableView` shrinks `contentSize.width` with width here; iOS 27.1).
+    private func shrinkContentWidthIfNeeded(to nextWidth: CGFloat) {
+        guard !shrinkingContentWidth, nextWidth < super.bounds.width else { return }
+        let width = max(0, nextWidth - max(0, super.contentInset.left) - max(0, super.contentInset.right))
+        guard width < super.contentSize.width else { return }
+        shrinkingContentWidth = true
+        defer { shrinkingContentWidth = false }
+        UIView.performWithoutAnimation { super.contentSize.width = width }
+    }
+    override var frame: CGRect {
+        get { super.frame }
+        set {
+            shrinkContentWidthIfNeeded(to: newValue.width)
+            super.frame = newValue
+        }
+    }
     /// The offset, which UIKit itself also sets (keeping the list at its
     /// start as a safe area reaches it and insets it): inside an animation
     /// UIKit has open it moves only if the last frame showed the list's node,
@@ -66,11 +87,23 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     override var bounds: CGRect {
         get { super.bounds }
         set {
+            var newValue = newValue
+            if ScrollView.suppressesFocusScroll { newValue.origin = super.bounds.origin }
             // An offset given since the layout dropped its heights, by a reader or a write, is the one kept
-            if heldOffset != nil, !laying, newValue.origin != super.bounds.origin { heldOffset = newValue.origin }
-            guard Presenter.animationMayBeOpen, let node = owner, let presenter = node.presenter else { return super.bounds = newValue }
-            presenter.moveOrPlace(node) { super.bounds = newValue }
+            if heldOffset != nil, !laying, !shrinkingContentWidth, newValue.origin != super.bounds.origin { heldOffset = newValue.origin }
+            func apply() {
+                shrinkContentWidthIfNeeded(to: newValue.width)
+                super.bounds = newValue
+            }
+            guard Presenter.animationMayBeOpen, let node = owner, let presenter = node.presenter else { return apply() }
+            presenter.moveOrPlace(node, apply)
         }
+    }
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+        if !ScrollView.suppressesFocusScroll { super.scrollRectToVisible(rect, animated: animated) }
+    }
+    override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+        if !ScrollView.suppressesFocusScroll { super.setContentOffset(contentOffset, animated: animated) }
     }
     /// The list's node, which the collection is the scroll view of.
     private var owner: NodeView? { superview as? NodeView }
@@ -78,8 +111,10 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     var rewrite: (() -> Void)?
     var baseline: ScrollInsetsIOS.Baseline?
     var written: ScrollInsetsIOS.Baseline?
+    var rewriteSuppressionDepth = 0
     private var rewriteOwed = false
     func clearPendingRewrite() { rewriteOwed = false }
+    var hasPendingRewrite: Bool { rewriteOwed && rewrite != nil && window != nil }
     #if EXACT_INSPECT
     override var automaticallyAdjustsScrollIndicatorInsets: Bool {
         didSet { ScrollInsetsIOS.claimed(self, of: owner, "automaticallyAdjustsScrollIndicatorInsets", oldValue != automaticallyAdjustsScrollIndicatorInsets) }
@@ -100,8 +135,15 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
         marginsDirty = true
         // UIKit moved the band over it: D14's writer measures it anew in its layout, as a plain scroller's does.
         // Margin sync waits for layout too so transient safe-area spikes during search dismissal settle first.
-        if writtenWhole, rewrite != nil, !rewriteOwed { rewriteOwed = true; setNeedsLayout() }
+        // Re-entry during terms reach settlement loses nothing: `writeTermsInsets` writes the settled terms next.
+        if writtenWhole, rewrite != nil, rewriteSuppressionDepth == 0, !rewriteOwed { scheduleRewrite() }
         else if safeAreaInsets.left > 0 || safeAreaInsets.right > 0 || appliedMargins != nil { setNeedsLayout() }
+    }
+    func scheduleRewrite() {
+        // Re-entry during terms reach settlement loses nothing: `writeTermsInsets` writes the settled terms next.
+        guard writtenWhole, rewrite != nil, rewriteSuppressionDepth == 0 else { return }
+        rewriteOwed = true
+        setNeedsLayout()
     }
     /// An inset UIKit moves outside a layout of the list reaches the arrangement, as a plain scroller's does
     /// (`ScrollView.adjustedContentInsetDidChange`).
@@ -116,7 +158,8 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     /// (`bounds`) and any view no frame has shown are placed (`Presenter.moveOrPlace`): animated, its self-sizing cells
     /// would grow from their estimated size down the list. A list that showed moves its cells with the animation.
     override func layoutSubviews() {
-        if rewriteOwed {
+        // Re-entry during terms reach settlement loses nothing: `writeTermsInsets` writes the settled terms next.
+        if rewriteOwed, rewriteSuppressionDepth == 0 {
             rewriteOwed = false
             rewrite?()
         }
@@ -132,8 +175,7 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
                 if !PixelGrid.same(kept, contentOffset, in: self) { UIView.performWithoutAnimation { contentOffset = kept } }
             }
         }
-        if shadowsOwed {
-            shadowsOwed = false
+        if shadowsOwed, window != nil {
             castCardShadows()
             return
         }
@@ -256,6 +298,7 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
         super.didMoveToWindow()
         guard window != nil else { return }
         syncLayoutMargins(force: true)
+        if shadowsOwed { setNeedsLayout() }
         marginsChanged()
         scrollingNode?.writeKeptTerms() // the writer skipped it out of a window
     }
@@ -276,7 +319,8 @@ final class GroupedCollectionView: UICollectionView, GroupedScroller, BandConsum
     private var referred: [UIContentInsetsReference?] = [nil, nil, nil]
     private var insets: [(clip: CALayer, caster: InsetShadowCaster)] = []
     private var hasActiveCardShadows = false
-    /// Whether `castCardShadows()` was deferred until `owners.writeScrollers()` settles this collection's frame.
+    /// Whether `castCardShadows()` waits for the collection's next layout in a window: the one after
+    /// `owners.writeScrollers()` settles its frame, or the one it asks for as it joins a window (`didMoveToWindow()`).
     var shadowsOwed = false
 
     /// How far a section's card's outer shadows reach; nil when it casts none.

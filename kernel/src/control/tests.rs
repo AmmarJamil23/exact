@@ -11,8 +11,12 @@ fn bound_field_value_follows_the_field_type() {
         ("input", Some("text"), raw, stripped),
         ("input", Some("search"), raw, stripped),
         ("input", Some("tel"), raw, stripped),
-        ("input", Some("url"), raw, stripped),
-        ("input", Some("email"), raw, stripped),
+        ("input", Some("url"), raw, "abcd"),
+        ("input", Some("email"), raw, "abcd"),
+        ("input", Some("url"), "\t\u{c} a b \u{c}\t", "a b"),
+        ("input", Some("email"), "\t\u{c} a b \u{c}\t", "a b"),
+        ("input", Some("url"), "a b", "a b"),
+        ("input", Some("email"), "a b", "a b"),
         ("input", Some("password"), raw, stripped),
         ("input", Some("number"), raw, raw),
         ("input", None, stripped, stripped),
@@ -37,6 +41,106 @@ fn bound_field_value_follows_the_field_type() {
         bound_field_value(&PropList::default()),
         std::borrow::Cow::Borrowed("")
     ));
+}
+
+#[test]
+fn html_floating_point_number_validation_matches_spec() {
+    for good in [
+        "0", "-0", "42", "-3.14", ".5", "-.5", "1e5", "1E+5", "1.5e-2",
+    ] {
+        assert!(is_valid_floating_point_number(good), "{good:?}");
+    }
+    for bad in [
+        "", "+1", "1.", ".", "-", " 1", "1 ", "1e", "1e+", "abc", "NaN", "Infinity", "1e500",
+    ] {
+        assert!(!is_valid_floating_point_number(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn invalid_input_type_falls_back_to_text_per_html() {
+    let raw = "a\nb\r\nc";
+    for kind in [
+        None,
+        Some("text"),
+        Some("TEXT"),
+        Some("unknown"),
+        Some("datetime"),
+        Some(""),
+    ] {
+        let mut props = PropList::default();
+        props.set(PropId::SemanticTag, "input".into());
+        props.set(PropId::Value, raw.into());
+        props.set(PropId::Maxlength, PropValue::Int(4));
+        if let Some(kind) = kind {
+            props.set(PropId::Type, kind.into());
+        }
+        assert_eq!(resolved_input_type(&props), "text", "{kind:?}");
+        assert!(is_text_input_type(&props), "{kind:?}");
+        assert!(has_text_selection_api(&props), "{kind:?}");
+        assert!(is_plain_text_input_type(&props), "{kind:?}");
+        assert_eq!(bound_field_value(&props), "abc", "{kind:?}");
+        assert_eq!(text_maxlength(&props), Some(4), "{kind:?}");
+        assert_eq!(limit_text(&props, "abcdef"), "abcd", "{kind:?}");
+    }
+
+    // `email` is a text input (strips line breaks, honours maxlength) without selection API.
+    let mut email = PropList::default();
+    email.set(PropId::Type, "email".into());
+    email.set(PropId::Value, raw.into());
+    email.set(PropId::Maxlength, PropValue::Int(5));
+    assert!(is_text_input_type(&email));
+    assert!(is_plain_text_input_type(&email));
+    assert!(!has_text_selection_api(&email));
+    assert_eq!(bound_field_value(&email), "abc");
+    assert_eq!(text_maxlength(&email), Some(5));
+
+    // `password` has maxlength, line-break stripping, and selection API, but is not plain text.
+    let mut password = PropList::default();
+    password.set(PropId::Type, "password".into());
+    password.set(PropId::Value, raw.into());
+    password.set(PropId::Maxlength, PropValue::Int(5));
+    assert!(is_text_input_type(&password));
+    assert!(has_text_selection_api(&password));
+    assert!(!is_plain_text_input_type(&password));
+    assert_eq!(bound_field_value(&password), "abc");
+    assert_eq!(text_maxlength(&password), Some(5));
+
+    // Non-text HTML input types keep their value verbatim and ignore maxlength/selection API.
+    for kind in [
+        "number",
+        "color",
+        "date",
+        "time",
+        "datetime-local",
+        "hidden",
+        "range",
+        "checkbox",
+        "radio",
+        "file",
+        "month",
+        "week",
+    ] {
+        let mut props = PropList::default();
+        props.set(PropId::Type, kind.into());
+        props.set(PropId::Value, raw.into());
+        props.set(PropId::Maxlength, PropValue::Int(2));
+        assert_eq!(resolved_input_type(&props), kind, "{kind}");
+        assert!(!is_text_input_type(&props), "{kind}");
+        assert!(!has_text_selection_api(&props), "{kind}");
+        assert!(!is_plain_text_input_type(&props), "{kind}");
+        assert_eq!(bound_field_value(&props), raw, "{kind}");
+        assert_eq!(text_maxlength(&props), None, "{kind}");
+        assert_eq!(limit_text(&props, "abcdef"), "abcdef", "{kind}");
+    }
+
+    // `bound_value` preserves raw values for non-TextInput controls like `<select>` while
+    // treating `<input type="select">` (an invalid input type) as text.
+    let mut select = PropList::default();
+    select.set(PropId::Type, "select".into());
+    select.set(PropId::Value, raw.into());
+    assert_eq!(bound_value(NodeType::Control, &select), raw);
+    assert_eq!(bound_value(NodeType::TextInput, &select), "abc");
 }
 
 fn select() -> Kernel {
@@ -385,4 +489,114 @@ fn a_radios_group_is_its_name_in_tree_order() {
     assert_eq!(k.radio_step(2, false), Some(5));
     assert_eq!(k.radio_step(3, true), None);
     assert_eq!(k.radio_value(2), "on");
+}
+
+#[test]
+fn an_arrow_at_a_menu_button_opens_its_menu_at_an_end() {
+    let mut k = Kernel::with_monospace();
+    // 2 to 8 are buttons, 9 a menu whose row 10 names it too, 11 a popover
+    // that is no menu, 13 a tablist whose button 14 names the menu, 15 an
+    // `aria-disabled` column whose buttons 16 and 17 (`aria-disabled="false"`)
+    // name it, and 18 a button with an `href`, which the web makes a link.
+    let views = [9, 11, 13, 15];
+    let mut ops: Vec<Op> = (1..=18)
+        .map(|id| Op::CreateView {
+            id,
+            node_type: if id == 1 || views.contains(&id) {
+                NodeType::View
+            } else {
+                NodeType::Pressable
+            },
+        })
+        .collect();
+    for (id, prop, value) in [
+        (2, PropId::Popovertarget, "m"),
+        (3, PropId::Commandfor, "m"),
+        (3, PropId::Command, "show-popover"),
+        (4, PropId::Commandfor, "m"),
+        (4, PropId::Command, "Toggle-Popover"),
+        (5, PropId::Commandfor, "m"),
+        (5, PropId::Command, "hide-popover"),
+        (6, PropId::Popovertarget, "m"),
+        (6, PropId::Popovertargetaction, "hide"),
+        (7, PropId::Popovertarget, "plain"),
+        (8, PropId::Popovertarget, "m"),
+        (8, PropId::Popovertargetaction, "show"),
+        (9, PropId::Id, "m"),
+        (9, PropId::Popover, "auto"),
+        (9, PropId::AccessibilityRole, "menu"),
+        (10, PropId::Popovertarget, "m"),
+        (11, PropId::Id, "plain"),
+        (11, PropId::Popover, "auto"),
+        (13, PropId::AccessibilityRole, "tablist"),
+        (14, PropId::Popovertarget, "m"),
+        (16, PropId::Popovertarget, "m"),
+        (17, PropId::Popovertarget, "m"),
+        (18, PropId::Popovertarget, "m"),
+        (18, PropId::Href, "/somewhere"),
+    ] {
+        let value = PropValue::Str(value.into());
+        ops.push(Op::SetProp { id, prop, value });
+    }
+    for (id, on) in [(15, true), (17, false)] {
+        let (prop, value) = (PropId::AccessibilityDisabled, PropValue::Bool(on));
+        ops.push(Op::SetProp { id, prop, value });
+    }
+    for (id, children) in [
+        (9, vec![10]),
+        (11, vec![12]),
+        (13, vec![14]),
+        (15, vec![16, 17]),
+    ] {
+        ops.push(Op::SetChildren { id, children });
+    }
+    ops.push(Op::SetChildren {
+        id: 1,
+        children: (2..=9).chain([11, 13, 15, 18]).collect(),
+    });
+    ops.push(Op::AttachRoot { id: 1 });
+    k.apply(0, 1, &ops).unwrap();
+    let menu = k.node(9).unwrap().key;
+    for button in [2, 3, 4, 8, 17] {
+        assert_eq!(k.role_menu_button(button, "ArrowDown"), Some((menu, false)));
+        assert_eq!(k.role_menu_button(button, "ArrowUp"), Some((menu, true)));
+    }
+    for key in ["Enter", " ", "ArrowLeft", "ArrowRight", "Home", "End"] {
+        assert_eq!(k.role_menu_button(2, key), None, "{key}");
+    }
+    for button in [5, 6] {
+        assert_eq!(k.role_menu_button(button, "ArrowDown"), None, "it hides");
+    }
+    assert_eq!(k.role_menu_button(7, "ArrowDown"), None, "no menu");
+    for button in [10, 14] {
+        assert_eq!(k.role_menu_button(button, "ArrowDown"), None, "in a group");
+    }
+    assert_eq!(
+        k.role_menu_button(16, "ArrowDown"),
+        None,
+        "aria-disabled above"
+    );
+    assert_eq!(k.role_menu_button(18, "ArrowDown"), None, "a link");
+    assert!(k.role_menu_disabled(16) && !k.role_menu_disabled(17));
+    assert!(
+        !k.role_menu_disabled(10) && !k.role_menu_disabled(99),
+        "none set"
+    );
+    let mut batch = 1;
+    let mut set = |k: &mut Kernel, id, prop, on| {
+        batch += 1;
+        let value = PropValue::Bool(on);
+        k.apply(0, batch, &[Op::SetProp { id, prop, value }])
+            .unwrap();
+    };
+    for prop in [PropId::AccessibilityDisabled, PropId::Disabled] {
+        set(&mut k, 2, prop, true);
+        assert_eq!(k.role_menu_button(2, "ArrowDown"), None, "{prop:?} button");
+        set(&mut k, 2, prop, false);
+    }
+    // `disabled` is the surface's to read on a row; `aria-disabled` is this.
+    set(&mut k, 10, PropId::Disabled, true);
+    assert!(!k.role_menu_disabled(10));
+    set(&mut k, 9, PropId::AccessibilityDisabled, true);
+    assert!(k.role_menu_disabled(10), "from the menu");
 }

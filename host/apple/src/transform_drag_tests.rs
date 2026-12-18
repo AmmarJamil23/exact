@@ -4,14 +4,7 @@ use super::Host;
 use crate::abi::{Bridge, Hooks};
 use exact_kernel::MonospaceMeasurer;
 use exact_motion::{HoldEnd, Property, Value as MotionValue};
-use exact_runner::{DataError, DataSource, Event, Value};
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
+use exact_runner::{Event, Value};
 
 const SOURCE: &str = r#"component App
   state zoom = 1
@@ -78,7 +71,7 @@ impl Packet {
         assert_eq!(bytes.len(), 128);
         bytes
     }
-    fn send(self, host: &mut Host<NoData>) -> String {
+    fn send(self, host: &mut Host<()>) -> String {
         host.transform_motion(&self.bytes()).finish()
     }
 }
@@ -92,7 +85,7 @@ fn quoted(json: &str, field: &str) -> u64 {
         .parse()
         .unwrap()
 }
-fn boot_source(source: &str) -> (Host<NoData>, Packet, String) {
+fn boot_source(source: &str) -> (Host<()>, Packet, String) {
     boot_plan(&contract::compile(source).unwrap().encode())
 }
 /// `source` compiled, with the `if shown` around the handle rewritten to
@@ -100,7 +93,7 @@ fn boot_source(source: &str) -> (Host<NoData>, Packet, String) {
 /// action wrote `x`. A region's subject, since a prop or style binding that
 /// traps is unset rather than failing the commit (LLP 1017.003 D3), as a
 /// bound value its row refuses is.
-fn boot_trapping(source: &str) -> (Host<NoData>, Packet, String) {
+fn boot_trapping(source: &str) -> (Host<()>, Packet, String) {
     use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode, RegionKind, SlotsId};
     let plan = contract::compile(source).unwrap();
     let slot = |name: &str| {
@@ -131,15 +124,9 @@ fn boot_trapping(source: &str) -> (Host<NoData>, Packet, String) {
     plan.validate().unwrap();
     boot_plan(&plan.encode())
 }
-fn boot_plan(plan: &[u8]) -> (Host<NoData>, Packet, String) {
-    let (host, batch) = Host::boot(
-        plan,
-        NoData,
-        Box::new(MonospaceMeasurer::default()),
-        400.,
-        800.,
-    )
-    .unwrap();
+fn boot_plan(plan: &[u8]) -> (Host<()>, Packet, String) {
+    let (host, batch) =
+        Host::boot(plan, (), Box::new(MonospaceMeasurer::default()), 400., 800.).unwrap();
     let binding = batch
         .split("\"op\":\"transform-drag\"")
         .nth(1)
@@ -160,24 +147,24 @@ fn boot_plan(plan: &[u8]) -> (Host<NoData>, Packet, String) {
     };
     (host, packet, batch)
 }
-fn boot() -> (Host<NoData>, Packet, String) {
+fn boot() -> (Host<()>, Packet, String) {
     boot_source(SOURCE)
 }
 fn accepted(reply: &str) {
     assert!(reply.contains("\"accepted\":true"), "{reply}");
     assert!(!reply.contains("\"error\":\""), "{reply}");
 }
-fn id(host: &Host<NoData>, test_id: &str) -> u32 {
+fn id(host: &Host<()>, test_id: &str) -> u32 {
     let kernel = host.runner().kernel();
     kernel
         .node_by_key(kernel.find_by_test_id(test_id)[0])
         .unwrap()
         .id
 }
-fn press(host: &mut Host<NoData>, test_id: &str, now: f64) -> String {
+fn press(host: &mut Host<()>, test_id: &str, now: f64) -> String {
     host.dispatch_at(id(host, test_id), Event::Press, now)
 }
-fn held() -> (Host<NoData>, Packet) {
+fn held() -> (Host<()>, Packet) {
     let (mut host, mut p, _) = boot();
     accepted(&p.send(&mut host));
     p.op = 11;
@@ -195,13 +182,13 @@ fn held() -> (Host<NoData>, Packet) {
     p.op = 12;
     (host, p)
 }
-fn current(host: &Host<NoData>, node: u64) -> [MotionValue; 2] {
+fn current(host: &Host<()>, node: u64) -> [MotionValue; 2] {
     let values = [Property::Translate, Property::Scale]
         .map(|property| host.engine().value(node, property).unwrap());
     assert_eq!(values[1].x, values[1].y, "a pinch keeps both axes uniform");
     values
 }
-fn count(host: &Host<NoData>, slot: &str) -> f64 {
+fn count(host: &Host<()>, slot: &str) -> f64 {
     let Some(Value::Number(value)) = host.runner().slot(slot) else {
         panic!("missing numeric slot {slot}")
     };
@@ -651,7 +638,7 @@ fn apple_bridge_preserves_high_sequence_and_exact_packet_length() {
     let mut bridge = Bridge::new();
     let n = bridge.boot(
         &contract::compile(SOURCE).unwrap().encode(),
-        NoData,
+        (),
         Hooks::none(),
         400.0,
         800.0,
@@ -720,7 +707,7 @@ fn bridge_activity_reply(geometry: bool) {
     bridge.link_activities();
     let n = bridge.boot(
         &contract::compile(&source).unwrap().encode(),
-        NoData,
+        (),
         Hooks::none(),
         400.0,
         800.0,
@@ -742,7 +729,7 @@ fn bridge_activity_reply(geometry: bool) {
         now: 0.0,
         at: None,
     };
-    let send = |bridge: &mut Bridge<NoData>, p: Packet| -> serde_json::Value {
+    let send = |bridge: &mut Bridge<()>, p: Packet| -> serde_json::Value {
         let n = bridge.input_write(&p.bytes());
         let n = bridge.transform_motion(n);
         serde_json::from_slice(bridge.output_bytes(n as usize)).unwrap()
@@ -1140,7 +1127,7 @@ const RACED: &str = r#"component App
           column testId="handle" transformDragFor=reference transformgeometry=geometry transformrelease=finish
 "#;
 
-fn raced_hold(arm: &str) -> (Host<NoData>, Packet) {
+fn raced_hold(arm: &str) -> (Host<()>, Packet) {
     let (mut host, mut p, _) = boot_source(RACED);
     accepted(&p.send(&mut host));
     press(&mut host, arm, 1000.0);
@@ -1297,15 +1284,15 @@ fn passed_over_transform_target_is_journaled_until_its_binding_disappears() {
             column transformDragFor=otherReference transformgeometry=geometry transformrelease=finish
       text `${released}"#);
     let (mut host, _, _) = boot_source(&source);
-    let message = |host: &Host<NoData>| {
+    let message = |host: &Host<()>| {
         format!(
         "transformDragFor: target view #{} passed over for owner view #{}; one owner (first valid, never stolen; LLP 1071)",
         id(host, "other-photo"), id(host, "photo")
     )
     };
-    let logs = |host: &Host<NoData>| host.agent(r#"{"op":"logs"}"#);
+    let logs = |host: &Host<()>| host.agent(r#"{"op":"logs"}"#);
     assert!(logs(&host).contains(&message(&host)), "{}", logs(&host));
-    let reports = |host: &Host<NoData>| logs(host).matches("passed over for owner").count();
+    let reports = |host: &Host<()>| logs(host).matches("passed over for owner").count();
     assert_eq!(reports(&host), 1, "two handles for one skipped target");
     host.advance(1.0);
     assert_eq!(reports(&host), 1, "reconcile must not repeat the report");

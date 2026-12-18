@@ -13,6 +13,8 @@ import android.view.MotionEvent
 internal class Fingers(private val view: ExactView, private val scrolling: Scrolling) {
     /** The first finger's pointer id while it is down, else -1. */
     private var first = -1
+    /** What the first finger is, as its down named it ([tool]). */
+    private var tool = MotionEvent.TOOL_TYPE_FINGER
     /** The other fingers that are down, each at its last pixels (x's and y's bits): a move that moved none of them is
      * not sent. */
     private val down = HashMap<Int, Long>()
@@ -38,14 +40,14 @@ internal class Fingers(private val view: ExactView, private val scrolling: Scrol
     }
     private fun eventDownPrimary(e: MotionEvent): Boolean {
         val idx = e.actionIndex
-        val bit = Exact.toolBit(e.getToolType(idx)) and 3
-        return bit == 0 || (0 until e.pointerCount).none { it != idx && (Exact.toolBit(e.getToolType(it)) and 3) == bit }
+        val bit = Exact.toolBit(e.tool(idx)) and 3
+        return bit == 0 || (0 until e.pointerCount).none { it != idx && (Exact.toolBit(e.tool(it)) and 3) == bit }
     }
     private fun encodeTool(raw: Int, primary: Boolean?): Int =
         if (primary == null) raw else (raw and 0xff) or 0x100 or (if (primary) 0x200 else 0)
 
     /** A touch began: before anything else (a hosted field, a scroll) can take its events. */
-    fun began(e: MotionEvent) { first = e.getPointerId(0); down.clear() }
+    fun began(e: MotionEvent) { first = e.getPointerId(0); tool = e.tool(0); down.clear() }
 
     /** What [e] is to the touch exact2 hears: 0 down, 1 up, 2 move or 3 cancel, of the first finger at [index]; -1 when
      * it was only the other fingers'. */
@@ -102,7 +104,7 @@ internal class Fingers(private val view: ExactView, private val scrolling: Scrol
             }
             if (primary >= 0) {
                 view.forward(2, e.getHistoricalX(primary, h), e.getHistoricalY(primary, h),
-                    e.getToolType(primary), 0L, e.historyNanos(h), null, h, crossing?.wordAt(h) ?: 0, h)
+                    tool, 0L, e.historyNanos(h), null, h, crossing?.wordAt(h) ?: 0, h)
             }
         }
     }
@@ -117,10 +119,10 @@ internal class Fingers(private val view: ExactView, private val scrolling: Scrol
         includeHistory: Boolean = true,
         primary: Boolean? = null,
     ) {
-        val tool = if (action == 0) encodeTool(e.getToolType(index), primary) else e.getToolType(index)
+        val sentTool = if (action == 0) encodeTool(tool, primary) else tool
         val history = e.takeIf { includeHistory && (action == 1 || action == 2) && it.pointerCount == 1 && it.historySize > 0 }
         val selected = crossing?.takeIf { history != null || it.sampleIndex == e.historySize }
-        view.forward(action, e.getX(index), e.getY(index), tool, -1L, e.sampleNanos(e.historySize), history,
+        view.forward(action, e.getX(index), e.getY(index), sentTool, -1L, e.sampleNanos(e.historySize), history,
             crossing = selected?.word ?: 0, crossingSample = selected?.sampleIndex ?: Int.MAX_VALUE)
     }
 

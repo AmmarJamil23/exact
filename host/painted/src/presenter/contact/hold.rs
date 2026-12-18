@@ -39,6 +39,48 @@ impl Hold {
 }
 
 impl<D: super::DataSource> super::Presenter<D> {
+    /// Record the shown position at the input time, leaving layout to the
+    /// last point in the batch. A reorder and a list sharing a height drag
+    /// depend on the whole path, so both need full moves.
+    #[cfg(any(target_os = "android", test))]
+    pub(in crate::presenter) fn hold_sample(&mut self, x: f32, y: f32, at_ms: f64) -> Option<bool> {
+        let c = self.contact.as_ref()?;
+        if c.hold.is_none() || c.canvas.is_some() || c.pinch.is_some() || c.group {
+            return None;
+        }
+        if c.press.0 != self.pointer_kind || !x.is_finite() || !y.is_finite() || !at_ms.is_finite()
+        {
+            return Some(false);
+        }
+        let now = self.pointer_now();
+        let mut contact = self.contact.take()?;
+        let (ox, oy) = contact.origin;
+        let held = contact.hold.as_mut().expect("a hold");
+        let taken = match held.kind {
+            HeldKind::Height { list: Some(_), .. } | HeldKind::Arrange(_) => false,
+            HeldKind::Height { .. } => self.sample_height_drag(held, oy as f64 - y as f64, at_ms),
+            HeldKind::Swipe { .. } => {
+                let (delta, start) = (x as f64 - ox as f64, held.motion().value);
+                let shown = exact_motion::gesture::swipe_displacement(start.x, delta);
+                held.sample(at_ms, Value::scalar(delta), Value::new(shown, start.y));
+                true
+            }
+            HeldKind::Transform { .. } => {
+                let delta = Value {
+                    x: x as f64 - ox as f64,
+                    y: y as f64 - oy as f64,
+                    ..Value::ZERO
+                };
+                matches!(
+                    self.move_transform_drag(held, delta, None, now, at_ms),
+                    Ok(true)
+                )
+            }
+        };
+        self.contact = Some(contact);
+        Some(taken)
+    }
+
     pub(in crate::presenter) fn pending_arrange(
         &self,
     ) -> Option<(exact_runner::ReorderBinding, (f32, f32))> {
@@ -64,11 +106,13 @@ impl<D: super::DataSource> super::Presenter<D> {
         binding: exact_runner::ReorderBinding,
         now: f64,
     ) -> bool {
+        let event_ms = self.contact_event_ms(Some(now)).unwrap_or(now);
         let Some(mut contact) = self.contact.take() else {
             return false;
         };
         match self.begin_arrange(binding, now) {
-            Ok(Some(held)) => {
+            Ok(Some(mut held)) => {
+                self.seed_arrange_velocity(&mut held, event_ms);
                 contact.hold = Some(held);
                 contact.origin = contact.position;
                 contact.candidate = Some(super::Candidate::Arrange(binding));

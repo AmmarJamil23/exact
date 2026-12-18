@@ -4,7 +4,9 @@
 //!
 //! - The sizes go through `compute::ratio` (patch 12), as an in-flow box's do.
 //!   With a ratio and neither dimension given, the inline size comes first
-//!   (from both insets, else shrink-to-fit) and the ratio gives the block size.
+//!   (from both insets, from the height both block insets stretch to, else
+//!   shrink-to-fit) and the ratio gives the block size. A content keyword
+//!   height, minimum height or maximum height is the ratio's (patch 100).
 //! - With both insets in an axis, `inset + margin + size + margin + inset` is
 //!   the containing block's size: auto margins take the space left (equal
 //!   shares; in the inline axis a negative share goes to the end margin alone),
@@ -16,7 +18,11 @@
 use crate::compute::common::sizing_keyword::resolve_absolute_sizing_keywords;
 use crate::compute::ratio::{floors_height, Ratio};
 use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
-use crate::style::{AvailableSpace, BoxSizing, CalcHandle, CoreStyle, Dimension, Direction, Overflow};
+use crate::style::{
+    AlignItemsKeyword, AlignSelf, AlignmentSafety, AvailableSpace, BoxSizing, CalcHandle, CoreStyle, Dimension,
+    Direction, Overflow,
+};
+use crate::style_helpers::TaffyMaxContent;
 #[cfg(feature = "content_size")]
 use crate::compute::common::scrollable_overflow::{
     compute_scrollable_overflow_contribution, ScrollableOverflowContainer,
@@ -53,6 +59,9 @@ struct AbsoluteBox {
     ratio: Option<Ratio>,
     /// Whether a height the ratio derives is a floor content can pass.
     floors_height: bool,
+    /// EXACT PATCH 100: with a ratio, whether the minimum and the maximum
+    /// height are content keywords, which the ratio resolves from the width.
+    keyword_height: Line<bool>,
     /// A replaced element's insets place it, never size it (patch 17).
     is_replaced: bool,
     /// `overflow`.
@@ -62,6 +71,10 @@ struct AbsoluteBox {
     contain: crate::style::Contain,
     /// `scrollbar-width`.
     scrollbar_width: f32,
+    /// EXACT PATCH 101: self-alignment and own direction for out-of-flow sizing and placement.
+    align_self: Option<AlignSelf>,
+    justify_self: Option<AlignSelf>,
+    direction: Direction,
 }
 
 /// Where the solver put a box: its border box in the container's coordinates,
@@ -205,6 +218,7 @@ impl AbsolutePass {
                 parent_size: self.area_size,
                 reversed: self.reversed,
                 padding: Rect::ZERO,
+                inflow: Default::default(),
             };
             compute_scrollable_overflow_contribution(
                 location,
@@ -266,6 +280,11 @@ impl AbsoluteBox {
             &style,
             padding_border_sum,
         );
+        let ratio = Ratio::of(style, padding_border_sum);
+        let keyword_height = Line {
+            start: ratio.is_some() && super::sizing_keyword::is_content_keyword(style.min_size().height),
+            end: ratio.is_some() && super::sizing_keyword::is_content_keyword(style.max_size().height),
+        };
         Some(Self {
             margin: style.margin().map(|margin| margin.resolve_to_option(area_size.width, calc)),
             padding,
@@ -281,14 +300,38 @@ impl AbsoluteBox {
             min_size,
             max_size: style.max_size().maybe_resolve(area_size, calc).maybe_add(box_sizing_adjustment),
             padding_border_sum,
-            ratio: Ratio::of(style, padding_border_sum),
-            floors_height: floors_height(style, min_size.height),
+            ratio,
+            // EXACT PATCH 100: a content keyword minimum or maximum height holds the height
+            // at the ratio's, as a definite limit would.
+            floors_height: floors_height(style, min_size.height) && !keyword_height.start && !keyword_height.end,
+            keyword_height,
             is_replaced: style.is_compressible_replaced(),
             overflow: style.overflow(),
             #[cfg(feature = "content_size")]
             contain: style.contain(),
             scrollbar_width: style.scrollbar_width(),
+            align_self: style.absolute_align_self(),
+            justify_self: style.absolute_justify_self(),
+            direction: style.direction(),
         })
+    }
+
+    /// EXACT PATCH 100: sets the height limits `keyword` names in `min` and `max` to the
+    /// height the ratio gives `width`, clamped by their width limits.
+    fn keyword_height_limits(
+        keyword: Line<bool>,
+        ratio: Ratio,
+        width: f32,
+        min: &mut Size<Option<f32>>,
+        max: &mut Size<Option<f32>>,
+    ) {
+        let height = ratio.height(width.maybe_clamp(min.width, max.width));
+        if keyword.start {
+            min.height = Some(height);
+        }
+        if keyword.end {
+            max.height = Some(height);
+        }
     }
 
     /// Sizes the box, lays it out, places it in its containing block (`area_size`
@@ -315,34 +358,77 @@ impl AbsoluteBox {
     ) -> Placed {
         let Self { margin, inset, .. } = self;
         let non_auto_margin = margin.map(|m| m.unwrap_or(0.0));
-        // The space the insets and margins leave: what an auto size fills with both insets, and
-        // what a box without them is measured in.
-        let inset_space = Size {
-            width: if inset.left.is_none() && inset.right.is_none() { static_inline_space } else { area_size.width }
-                - inset.left.unwrap_or(0.0)
-                - inset.right.unwrap_or(0.0)
+        // What a `stretch` size fills: the inset-modified containing block less the margins.
+        // EXACT PATCH 100: the block is floored at zero before the margins come off it (CSS
+        // Position 3 §4.1), so a negative margin widens a box whose insets cross, as
+        // `solve_axis` places it.
+        let stretch_size = Size {
+            width: f32_max(area_size.width - inset.left.unwrap_or(0.0) - inset.right.unwrap_or(0.0), 0.0)
                 - non_auto_margin.horizontal_axis_sum(),
-            height: area_size.height
-                - inset.top.unwrap_or(0.0)
-                - inset.bottom.unwrap_or(0.0)
+            height: f32_max(area_size.height - inset.top.unwrap_or(0.0) - inset.bottom.unwrap_or(0.0), 0.0)
                 - non_auto_margin.vertical_axis_sum(),
         }
         .map(|space| f32_max(space, 0.0));
+        // The space the insets and margins leave: what an auto size fills with both insets, and
+        // what a box without them is measured in.
+        let inset_space = Size {
+            width: if inset.left.is_none() && inset.right.is_none() {
+                f32_max(static_inline_space - non_auto_margin.horizontal_axis_sum(), 0.0)
+            } else {
+                stretch_size.width
+            },
+            height: stretch_size.height,
+        };
+        // EXACT PATCH 100: with a ratio, a content keyword height is the height the width
+        // transfers, which content can pass, as an automatic height's is (CSS Sizing 4 §5.1):
+        // it is neither measured before the width nor stretched between the insets.
+        let ratio_height =
+            self.ratio.is_some() && super::sizing_keyword::is_content_keyword(self.size_style.height);
+        let size_style = Size {
+            width: self.size_style.width,
+            height: if ratio_height { Dimension::auto() } else { self.size_style.height },
+        };
+        // EXACT PATCH 101: explicit self-alignment between both insets opts out of
+        // implicit stretch for non-`stretch` keywords and forces stretch for `stretch`
+        // (CSS Position 3 §5.1).
+        let explicit_align = |a: Option<AlignSelf>| a.filter(|a| a.keyword != AlignItemsKeyword::Normal);
+        let align_x = explicit_align(self.justify_self);
+        let align_y = explicit_align(self.align_self);
+        let stretch_x = align_x.is_some_and(|a| a.keyword == AlignItemsKeyword::Stretch);
+        let stretch_y = align_y.is_some_and(|a| a.keyword == AlignItemsKeyword::Stretch);
         let between_insets = Size {
-            width: (!self.is_replaced && inset.left.is_some() && inset.right.is_some()).then_some(inset_space.width),
-            height: (!self.is_replaced && inset.top.is_some() && inset.bottom.is_some())
-                .then_some(inset_space.height),
+            width: (inset.left.is_some()
+                && inset.right.is_some()
+                && (stretch_x || (align_x.is_none() && !self.is_replaced)))
+            .then_some(inset_space.width),
+            height: (inset.top.is_some()
+                && inset.bottom.is_some()
+                && (stretch_y || (align_y.is_none() && !self.is_replaced && !ratio_height)))
+            .then_some(inset_space.height),
         };
         let parent_size = area_size.map(Some);
         // EXACT PATCH 78: keyword bounds, which resolve to none as lengths; `fit-content`
-        // against the space the insets and margins leave.
-        let (keyword_min, keyword_max) = super::sizing_keyword::keyword_bounds(
+        // against the space the insets and margins leave. EXACT PATCH 100: measured, as
+        // the shrink-to-fit width below is, at the height both insets stretch an automatic
+        // one to, which a ratio transfers.
+        let stretched_height = (self.size.height)
+            .or(between_insets.height.filter(|_| size_style.height.is_auto()))
+            .map(|height| {
+                height.maybe_clamp(self.min_size.height, self.max_size.height).max(self.padding_border_sum.height)
+            });
+        let (mut keyword_min, mut keyword_max) = super::sizing_keyword::keyword_bounds(
             tree,
             node,
             parent_size,
-            self.size,
+            Size { width: self.size.width, height: stretched_height },
             AvailableSpace::Definite(inset_space.width),
         );
+        // EXACT PATCH 100: with a ratio, a content keyword minimum or maximum height is the
+        // ratio's height from the width (CSS Sizing 4 §5.1), resolved below once the width is
+        // known; until then it bounds nothing, nor transfers into the width.
+        if self.ratio.is_some() {
+            (keyword_min.height, keyword_max.height) = (None, None);
+        }
         self.min_size = self.min_size.or(keyword_min);
         self.max_size = self.max_size.or(keyword_max);
 
@@ -350,15 +436,21 @@ impl AbsoluteBox {
             self.min_size.width = Some(min).maybe_max(self.min_size.width);
         }
         let mut given = self.size;
-        if self.size_style.width.is_sizing_keyword() || self.size_style.height.is_sizing_keyword() {
+        if stretch_x && inset.left.is_some() && inset.right.is_some() && size_style.width.is_auto() {
+            given.width = Some(stretch_size.width);
+        }
+        if stretch_y && inset.top.is_some() && inset.bottom.is_some() && self.size_style.height.is_auto() {
+            given.height = Some(stretch_size.height);
+        }
+        if size_style.width.is_sizing_keyword() || size_style.height.is_sizing_keyword() {
             resolve_absolute_sizing_keywords(
                 tree,
                 node,
                 &mut given,
-                self.size_style,
+                size_style,
                 area_size,
-                inset,
-                margin,
+                stretch_size,
+                stretched_height,
                 sizing_mode,
             );
         }
@@ -382,13 +474,38 @@ impl AbsoluteBox {
         let (size, min_size, max_size) = match self.ratio {
             None => (given.or(between_insets), self.min_size, self.max_size),
             Some(ratio) => {
+                let keyword_height = self.keyword_height.start || self.keyword_height.end;
+                // EXACT PATCH 100: a replaced element's content keyword height is its height
+                // at an automatic one: the ratio's from its given or natural width, clamped.
+                if self.is_replaced && keyword_height {
+                    let width = given.width.unwrap_or_else(|| {
+                        tree.measure_child_size(
+                            node,
+                            Size::NONE,
+                            parent_size,
+                            Size::MAX_CONTENT,
+                            SizingMode::ContentSize,
+                            AbsoluteAxis::Horizontal,
+                            Line::FALSE,
+                        )
+                    });
+                    let keyword = self.keyword_height;
+                    Self::keyword_height_limits(keyword, ratio, width, &mut self.min_size, &mut self.max_size);
+                }
                 if given.width.is_none() && given.height.is_none() {
                     // An automatic size takes the limits the ratio transfers from the other axis.
                     let (_, min, max) = ratio.resolve(given, self.min_size, self.max_size, false);
                     if let Some(width) = between_insets.width {
                         given.width = Some(width.maybe_clamp(min.width, max.width));
                     } else if let Some(height) = between_insets.height {
-                        given.height = Some(height.maybe_clamp(min.height, max.height));
+                        // EXACT PATCH 100: the stretched height gives the width, at least the
+                        // automatic minimum's, and the ratio gives the height back from that
+                        // width, which content can pass as an automatic height's can (CSS
+                        // Position 3 §5.1, CSS Sizing 4 §5.2).
+                        let height = height.maybe_clamp(min.height, max.height);
+                        let width = crate::compute::ratio::minimum_ratio_width(tree, node, parent_size, Some(height))
+                            .unwrap_or_else(|| ratio.width(height));
+                        given.width = Some(width.maybe_clamp(min.width, max.width));
                     } else if !self.is_replaced {
                         // Shrink-to-fit inline size first; the ratio gives the block size from it.
                         let width = tree.measure_child_size(
@@ -406,7 +523,13 @@ impl AbsoluteBox {
                         given.width = Some(width.maybe_clamp(min.width, max.width));
                     }
                 }
-                ratio.resolve(given, self.min_size, self.max_size, self.floors_height)
+                let (size, mut min, mut max) = ratio.resolve(given, self.min_size, self.max_size, self.floors_height);
+                // EXACT PATCH 100: anything else's is the ratio's from its used width.
+                if !self.is_replaced && keyword_height {
+                    let width = size.width.expect("the ratio gives a non-replaced box its width");
+                    Self::keyword_height_limits(self.keyword_height, ratio, width, &mut min, &mut max);
+                }
+                (size, min, max)
             }
         };
         let min_size = min_size.or(self.padding_border_sum.map(Some)).maybe_max(self.padding_border_sum);
@@ -448,6 +571,8 @@ impl AbsoluteBox {
             Line { start: margin.left, end: margin.right },
             true,
             direction.is_rtl(),
+            self.direction.is_rtl(),
+            align_x,
         );
         let y = solve_axis(
             area_size.height,
@@ -456,6 +581,8 @@ impl AbsoluteBox {
             Line { start: margin.top, end: margin.bottom },
             false,
             false,
+            false,
+            align_y,
         );
         let static_position =
             if x.is_none() || y.is_none() { static_position(final_size, non_auto_margin) } else { Point::ZERO };
@@ -494,9 +621,10 @@ impl AbsoluteBox {
     }
 }
 
-/// One axis of CSS 2.1 §10.3.7 / §10.6.4 for a box whose size is known: its
-/// offset from the containing block's start edge and its used margins, or
-/// `None` when neither inset is set (the static position).
+/// One axis of CSS 2.1 §10.3.7 / §10.6.4 and CSS Position 3 §4.1 / §4.4 for a
+/// box whose size is known: its offset from the containing block's start edge
+/// and its used margins, or `None` when neither inset is set (the static position).
+#[allow(clippy::too_many_arguments)]
 fn solve_axis(
     area: f32,
     inset: Line<Option<f32>>,
@@ -504,6 +632,8 @@ fn solve_axis(
     margin: Line<Option<f32>>,
     inline: bool,
     rtl: bool,
+    child_rtl: bool,
+    alignment: Option<AlignSelf>,
 ) -> Option<(f32, Line<f32>)> {
     let non_auto = Line { start: margin.start.unwrap_or(0.0), end: margin.end.unwrap_or(0.0) };
     match (inset.start, inset.end) {
@@ -511,7 +641,13 @@ fn solve_axis(
             // EXACT PATCH 86: an inset-modified containing block is never negative: the
             // inset that gives way is reduced to bring it to zero (CSS Position 3 §4.1),
             // so the auto margins share only what the box itself leaves of it.
-            let free_space = (area - start - end).max(0.0) - size - non_auto.start - non_auto.end;
+            let (imcb_lo, imcb_hi) = if rtl {
+                let hi = area - end;
+                (start.min(hi), hi)
+            } else {
+                (start, (area - end).max(start))
+            };
+            let free_space = (imcb_hi - imcb_lo) - size - non_auto.start - non_auto.end;
             let margin = match (margin.start, margin.end) {
                 (None, None) if inline && free_space < 0.0 => {
                     if rtl {
@@ -523,7 +659,46 @@ fn solve_axis(
                 (None, None) => Line { start: free_space / 2.0, end: free_space / 2.0 },
                 (None, Some(end)) => Line { start: free_space, end },
                 (Some(start), None) => Line { start, end: free_space },
-                (Some(start), Some(end)) => Line { start, end },
+                (Some(m_start), Some(m_end)) => {
+                    // EXACT PATCH 101: explicit self-alignment places non-auto-margin boxes
+                    // inside the inset-modified containing block (CSS Position 3 §4.1, §4.4;
+                    // CSS Box Alignment 3 §5.3).
+                    if let Some(align) = alignment {
+                        let mut kw = match align.keyword {
+                            AlignItemsKeyword::SelfStart if inline && child_rtl != rtl => AlignItemsKeyword::End,
+                            AlignItemsKeyword::SelfStart => AlignItemsKeyword::Start,
+                            AlignItemsKeyword::SelfEnd if inline && child_rtl != rtl => AlignItemsKeyword::Start,
+                            AlignItemsKeyword::SelfEnd => AlignItemsKeyword::End,
+                            AlignItemsKeyword::Left if inline => {
+                                if rtl { AlignItemsKeyword::End } else { AlignItemsKeyword::Start }
+                            }
+                            AlignItemsKeyword::Right if inline => {
+                                if rtl { AlignItemsKeyword::Start } else { AlignItemsKeyword::End }
+                            }
+                            AlignItemsKeyword::Left | AlignItemsKeyword::Right => AlignItemsKeyword::Start,
+                            other => other,
+                        };
+                        if align.safety == AlignmentSafety::Safe && free_space < 0.0 {
+                            kw = AlignItemsKeyword::Start;
+                        }
+                        let mut offset = match kw {
+                            AlignItemsKeyword::End | AlignItemsKeyword::FlexEnd => {
+                                if rtl { imcb_lo + m_start } else { imcb_hi - m_end - size }
+                            }
+                            AlignItemsKeyword::Center => imcb_lo + m_start + free_space / 2.0,
+                            _ => {
+                                if rtl { imcb_hi - m_end - size } else { imcb_lo + m_start }
+                            }
+                        };
+                        if align.safety == AlignmentSafety::Default {
+                            let lo = imcb_lo.min(0.0) + m_start;
+                            let hi = imcb_hi.max(area) - m_end - size;
+                            offset = if rtl { offset.max(lo).min(hi) } else { offset.min(hi).max(lo) };
+                        }
+                        return Some((offset, Line { start: m_start, end: m_end }));
+                    }
+                    Line { start: m_start, end: m_end }
+                }
             };
             // Over-constrained: the end inset gives way (the start inset, in an RTL inline axis).
             let offset = if rtl { area - end - size - margin.end } else { start + margin.start };
@@ -532,5 +707,40 @@ fn solve_axis(
         (Some(start), None) => Some((start + non_auto.start, non_auto)),
         (None, Some(end)) => Some((area - end - size - non_auto.end, non_auto)),
         (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::AlignSelf;
+
+    #[test]
+    fn solve_axis_respects_safe_unsafe_and_default_alignment_safety() {
+        let inset = Line { start: Some(10.0), end: Some(580.0) };
+        let margin = Line { start: Some(0.0), end: Some(0.0) };
+        // Default safety shifts overflowing `end` back to container edge 0.
+        assert_eq!(solve_axis(600.0, inset, 80.0, margin, false, false, false, Some(AlignSelf::END)).unwrap().0, 0.0);
+        // `unsafe end` stays at `imcb_hi - size = 20 - 80 = -60`.
+        assert_eq!(
+            solve_axis(
+                600.0,
+                inset,
+                80.0,
+                margin,
+                false,
+                false,
+                false,
+                Some(AlignSelf::END.with_safety(AlignmentSafety::Unsafe)),
+            )
+            .unwrap()
+            .0,
+            -60.0
+        );
+        // `safe end` falls back to `imcb_lo = 10`.
+        assert_eq!(
+            solve_axis(600.0, inset, 80.0, margin, false, false, false, Some(AlignSelf::SAFE_END)).unwrap().0,
+            10.0
+        );
     }
 }

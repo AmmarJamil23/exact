@@ -29,7 +29,9 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { readBox } from './agent-inspect.mjs';
 import { decodePng } from './png.mjs';
+import { contractTool } from './tools.mjs';
 
 const ROOT = resolve(import.meta.dir, '..');
 /** The corner's rows read, below the box's top edge. */
@@ -57,6 +59,7 @@ export function coverage(px, fill, ground) {
  * coverage reaches one half. null when a row has no such place within the
  * box's left half, or the box is not wholly in the image. */
 export function edges(image, box, fill, ground) {
+  if (!readBox(box)) return null;
   const top = Math.ceil(box.y), left = Math.floor(box.x);
   if (box.x < 0 || box.y < 0 || box.x + box.w > image.width || box.y + box.h > image.height) return null;
   if (box.h < ROWS + 2 || box.w < 4) return null;
@@ -177,10 +180,10 @@ const pick = (v, host) => (v && typeof v === 'object' ? (host in v ? v[host] : '
  * (side bars, a cutout) is refused: its pixels a point are not the
  * screenshot's width over the page's. */
 export function pageTop(image, layout, expect, scale, boxes = expect.boxes) {
-  if (image.height <= layout.viewport.h * scale + 2) return 0;
+  if (!Number.isFinite(layout.viewport?.h) || !Number.isFinite(scale) || image.height <= layout.viewport.h * scale + 2) return 0;
   const ground = rgb(expect.background ?? '#ffffff');
   const [want, box] = boxes
-    .map(w => [w, w.fill && layout.nodes.find(n => n.testId === w.testId)])
+    .map(w => [w, w.fill && readBox(layout.nodes.find(n => n.testId === w.testId))])
     .filter(([, b]) => b)
     .sort(([, a], [, b]) => a.y - b.y)[0] ?? [];
   if (!box) return 0;
@@ -229,13 +232,19 @@ export function pageTop(image, layout, expect, scale, boxes = expect.boxes) {
  * number, or a base name (`space.md`), which `base(name, host)` gives. */
 export function check(host, layout, image, expect, base = () => undefined) {
   const named = v => (typeof v === 'string' ? (base(v, host, layout.cell) ?? v) : v);
-  const scale = image ? image.width / layout.viewport.w : 1;
+  const scale = image && Number.isFinite(layout.viewport?.w) && layout.viewport.w > 0 ? image.width / layout.viewport.w : 1;
   const top = image ? pageTop(image, layout, expect, scale, expect.calibrate) : 0;
   const ground = rgb(expect.background ?? '#ffffff');
   const nodes = layout.nodes;
+  const finiteNode = (raw, label) => {
+    if (!raw) return { box: null, error: null };
+    try { return { box: readBox(raw, raw.id ?? label), error: null }; }
+    catch (e) { return { box: null, error: e.message }; }
+  };
   return expect.boxes.map(want => {
-    const box = typeof want.testId === 'string' && want.testId ? nodes.find(n => n.testId === want.testId) : null;
-    if (!box) return { host, testId: want.testId, ok: false, why: 'not in the layout' };
+    const rawBox = typeof want.testId === 'string' && want.testId ? nodes.find(n => n.testId === want.testId) : null;
+    const { box, error: boxError } = finiteNode(rawBox, want.testId);
+    if (!box) return { host, testId: want.testId, ok: false, why: boxError ?? 'not in the layout' };
     // Its box as the host laid it out (and the cells it paints, in a grid).
     const row = { host, testId: want.testId, ok: true, why: [], box: { x: box.x, y: box.y, w: box.w, h: box.h, ...(box.cells ? { cells: box.cells } : {}) } };
     const fail = why => { row.ok = false; row.why.push(why); };
@@ -247,8 +256,9 @@ export function check(host, layout, image, expect, base = () => undefined) {
     if (padding === 'missing') fail(`no padding expected for ${host}`);
     else if (padding !== undefined && !Number.isFinite(padding)) fail(`padding ${JSON.stringify(padding)} is no number`);
     else if (padding !== undefined) {
-      const child = typeof want.child === 'string' && want.child ? nodes.find(n => n.testId === want.child) : null;
-      if (!child) fail(`its child ${want.child ?? '(unnamed)'} is not in the layout`);
+      const rawChild = typeof want.child === 'string' && want.child ? nodes.find(n => n.testId === want.child) : null;
+      const { box: child, error: childError } = finiteNode(rawChild, want.child);
+      if (!child) fail(childError ?? `its child ${want.child ?? '(unnamed)'} is not in the layout`);
       else {
         row.padding = [child.x - box.x, child.y - box.y];
         // In a grid of cells (the terminal's), the kernel lays each space out
@@ -282,8 +292,9 @@ export function check(host, layout, image, expect, base = () => undefined) {
     else if (gap !== undefined && !Number.isFinite(gap)) fail(`gap ${JSON.stringify(gap)} is no number`);
     else if (gap !== undefined) {
       // Between its two named children, across whichever axis they are apart on.
-      const [a, b] = (Array.isArray(want.between) ? want.between : []).map(id => (typeof id === 'string' && id ? nodes.find(n => n.testId === id) : null));
-      if (!a || !b) fail(`its children ${JSON.stringify(want.between)} are not both in the layout`);
+      const [aRes, bRes] = (Array.isArray(want.between) ? want.between : []).map(id => finiteNode(typeof id === 'string' && id ? nodes.find(n => n.testId === id) : null, id));
+      const a = aRes?.box, b = bRes?.box;
+      if (!a || !b) fail(aRes?.error ?? bRes?.error ?? `its children ${JSON.stringify(want.between)} are not both in the layout`);
       else {
         // Across the axis it names, or the one its children are aligned on.
         const axis = want.axis ?? (Math.abs(b.y - a.y) < 0.5 ? 'row' : Math.abs(b.x - a.x) < 0.5 ? 'column' : null);
@@ -367,13 +378,19 @@ export function drive(host, plan, png, steps = [], app = null) {
   return Object.assign(JSON.parse(line), { earlier: layouts.slice(0, -1).map(l => JSON.parse(l)) });
 }
 
+function contract(...args) {
+  const tool = contractTool({ targetDir: process.env.CARGO_TARGET_DIR, preferDebug: true });
+  if (!tool) throw new Error('The Contract compiler is unavailable');
+  return spawnSync(tool.cmd, [...tool.pre, ...args], { cwd: ROOT, env: tool.env, encoding: 'utf8', timeout: 900_000 });
+}
+
 /** `source` compiled for the terminal into `out`: the terminal host runs
  * only a plan whose header says `terminal` (LLP 1101.003 D9), so a GUI
  * source is measured there by its terminal lowering (`--surface terminal`,
  * which reports what a terminal entry refuses as warnings). Throws with the
  * compiler's output when it fails. */
 export function terminalPlan(source, out) {
-  const r = spawnSync('cargo', ['run', '-q', '-p', 'contract', '--', 'build', source, '-o', out, '--surface', 'terminal', '--errors-only'], { cwd: ROOT, encoding: 'utf8', timeout: 900_000 });
+  const r = contract('build', source, '-o', out, '--surface', 'terminal', '--errors-only');
   if (r.error || r.status !== 0) throw new Error(`${source} did not compile for the terminal${r.error ? ` (${r.error.message})` : ''}\n${r.stdout ?? ''}${r.stderr ?? ''}`);
   return out;
 }
@@ -420,13 +437,13 @@ if (import.meta.main) {
   if (typeof opts === 'string') { console.error(`${opts}\nusage: bun scripts/scale-check.mjs <plan.contract> <expect.json> [--host <h> …] [--app <name>] [--out <dir>] [--json]`); process.exit(2); }
   mkdirSync(opts.out, { recursive: true });
   const plan = join(opts.out, 'scale.plan');
-  const built = spawnSync('cargo', ['run', '-q', '-p', 'contract', '--', 'build', opts.source, '-o', plan, '--errors-only'], { cwd: ROOT, encoding: 'utf8', timeout: 900_000 });
+  const built = contract('build', opts.source, '-o', plan, '--errors-only');
   if (built.error || built.status !== 0) { console.error(`${built.error?.message ?? ''}${built.stdout}${built.stderr}`); process.exit(1); }
   const expect = JSON.parse(readFileSync(opts.expect, 'utf8'));
   // A length named is read from the kernel's table and the plan's own design,
   // as the compiler reads it, never a copy.
   const schema = JSON.parse(readFileSync(join(ROOT, 'kernel/tables/schema.json'), 'utf8'));
-  const ir = spawnSync('cargo', ['run', '-q', '-p', 'contract', '--', 'forma', 'ir', opts.source], { cwd: ROOT, encoding: 'utf8', timeout: 900_000 });
+  const ir = contract('forma', 'ir', opts.source);
   let overrides = {};
   try {
     // (A plan with no design has none of its own.)

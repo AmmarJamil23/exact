@@ -604,17 +604,19 @@ mod tests {
             .unwrap()
             .id;
         let paragraph = p.paragraph(id).unwrap();
-        // Click inside the glyph in "world" even when the chosen font wraps the line.
-        let glyph_point = |byte| {
-            let row = paragraph
+        // Glyph ranges index the whole paragraph when hard breaks collapse.
+        let glyph_point = |word: &str| {
+            paragraph
                 .layout_runs()
-                .find(|r| r.glyphs.iter().any(|g| g.start == byte))
-                .unwrap();
-            let g = row.glyphs.iter().find(|g| g.start == byte).unwrap();
-            (g.x + g.w / 2., row.line_y - 2.)
+                .find_map(|row| {
+                    let byte = row.text.find(word)? + 1;
+                    let g = row.glyphs.iter().find(|g| g.start as usize == byte)?;
+                    Some((g.x + g.w / 2., row.line_y - 2.))
+                })
+                .unwrap()
         };
-        let point = glyph_point(8);
-        let next_word = glyph_point(14);
+        let point = glyph_point("world");
+        let next_word = glyph_point("More");
         let mut at = Pointer::new(point);
         for (ms, selected) in [
             (0, ""),

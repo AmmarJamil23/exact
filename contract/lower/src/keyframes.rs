@@ -9,23 +9,18 @@ use contract_types::{records, Ref, Scope, Shapes, Ty};
 use exact_plan::{asm::Asm, builder::PlanBuilder, Opcode, Stdlib, TypeKind, Value};
 use exact_runner::vm;
 use std::borrow::Cow;
-use std::rc::Rc;
 
 /// The app's checked types and functions, without runtime values.
 pub(crate) struct Context<'a> {
-    fns: Rc<[&'a FnDecl]>,
+    fns: &'a [FnDecl],
     scope: Cow<'a, Scope>,
     shapes: &'a Shapes,
 }
 
 impl<'a> Context<'a> {
-    pub(crate) fn new(
-        fns: impl IntoIterator<Item = &'a FnDecl>,
-        scope: &'a Scope,
-        shapes: &'a Shapes,
-    ) -> Self {
+    pub(crate) fn new(fns: &'a [FnDecl], scope: &'a Scope, shapes: &'a Shapes) -> Self {
         Self {
-            fns: fns.into_iter().collect(),
+            fns,
             scope: Cow::Borrowed(scope),
             shapes,
         }
@@ -39,7 +34,7 @@ impl<'a> Context<'a> {
             .map(|ct| checked.types.component_scope(&checked.expanded.root, ct))
             .unwrap_or_default();
         Self {
-            fns: checked.file.fns.iter().collect(),
+            fns: &checked.file.fns,
             scope: Cow::Owned(scope),
             shapes: &checked.types.shapes,
         }
@@ -47,7 +42,7 @@ impl<'a> Context<'a> {
 
     fn with_scope(&self, scope: Scope) -> Self {
         Self {
-            fns: Rc::clone(&self.fns),
+            fns: self.fns,
             scope: Cow::Owned(scope),
             shapes: self.shapes,
         }
@@ -59,7 +54,7 @@ impl<'a> Context<'a> {
         'a: 'b,
     {
         Context {
-            fns: Rc::clone(&self.fns),
+            fns: self.fns,
             scope: Cow::Borrowed(scope),
             shapes: self.shapes,
         }
@@ -102,7 +97,7 @@ impl<'a> Context<'a> {
     pub(crate) fn constant(&self, e: &Expr) -> Result<String, String> {
         let mut compiler = Constant {
             b: PlanBuilder::new(exact_kernel::SCHEMA_DIGEST, 0),
-            fns: &self.fns,
+            fns: self.fns,
             inputs: &self.scope,
             shapes: self.shapes,
             remaining: FOLD_STEPS,
@@ -153,11 +148,7 @@ fn needs_runtime_input(expr: &Expr) -> bool {
 
 impl crate::Lowerer<'_> {
     pub(crate) fn constants<'a>(&'a self, scope: &'a Scope) -> Context<'a> {
-        Context::new(
-            self.fns.values().map(|(f, _)| *f),
-            scope,
-            &self.types.shapes,
-        )
+        Context::new(&self.file.fns, scope, &self.types.shapes)
     }
 }
 
@@ -170,7 +161,7 @@ const EXPANSION_DEPTH: usize = 128;
 
 struct Constant<'a> {
     b: PlanBuilder,
-    fns: &'a [&'a FnDecl],
+    fns: &'a [FnDecl],
     inputs: &'a Scope,
     shapes: &'a Shapes,
     remaining: usize,
@@ -823,6 +814,17 @@ pub(crate) fn scan_keyframes(
                     continue;
                 };
                 let value = crate::motion::folded(&a.name, &value, motion_tokens).unwrap_or(value);
+                let value = if a.name == "transform" {
+                    match crate::box_transform::validate_literal(&value) {
+                        Ok(normalized) => normalized.unwrap_or(value),
+                        Err(_) => {
+                            ok = false;
+                            continue;
+                        }
+                    }
+                } else {
+                    value
+                };
                 for name in names {
                     let css_val = match Property::from_author_name(name) {
                         Some(p) if p.is_color() => "transparent",
@@ -1046,6 +1048,8 @@ fn check_timeline_rows(
                             | Property::Translate
                             | Property::Scale
                             | Property::Rotate
+                            | Property::Transform
+                            | Property::Visibility
                     ) && !Property::PAINT.contains(p)
                 })
             });
@@ -1053,7 +1057,7 @@ fn check_timeline_rows(
                 return crate::err(
                     "lower-timeline-row",
                     format!(
-                        "`keyframes {}` animates `{}`, and this `animation` follows an `animation-timeline`: a timeline drives paint rows only (opacity, translate, scale, rotate, the colours, box-shadow), never layout or geometry (LLP 1057.003 Q1)",
+                        "`keyframes {}` animates `{}`, and this `animation` follows an `animation-timeline`: a timeline drives paint rows only (opacity, translate, scale, rotate, transform, the colours, box-shadow), never layout or geometry (LLP 1057.003 Q1)",
                         a.name,
                         p.name()
                     ),
@@ -1128,7 +1132,7 @@ mod tests {
         let mut scope = Scope::default();
         scope.push(vec![("amount".into(), Ref::Prop(0), Ty::Number)]);
         let shapes = Shapes::default();
-        let context = Context::new([], &scope, &shapes);
+        let context = Context::new(&[], &scope, &shapes);
         for (body, expected) in [
             (
                 "sum([0].map(i => i == 0 ? 0.5 : min(amount, 1)))",
@@ -1161,7 +1165,7 @@ mod tests {
             .map
             .insert("Cell".into(), vec![("amount".into(), Ty::Number)]);
         shapes.declared.insert("Cell".into());
-        let context = Context::new([], &scope, &shapes);
+        let context = Context::new(&[], &scope, &shapes);
         for (body, expected) in [
             ("1 + cell.amount", None),
             ("min(1, amount)", None),
@@ -1442,6 +1446,7 @@ fn value(): string = slot(2)
         let shapes = Shapes::default();
         let ctx = Context::new(&file.fns, &root_scope, &shapes);
         let borrowed = ctx.with_borrowed_scope(&inner_scope);
-        assert!(Rc::ptr_eq(&ctx.fns, &borrowed.fns));
+        assert!(std::ptr::eq(ctx.fns, file.fns.as_slice()));
+        assert!(std::ptr::eq(ctx.fns, borrowed.fns));
     }
 }

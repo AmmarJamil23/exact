@@ -140,7 +140,7 @@ impl Item {
         if let Some(image) = &self.image {
             types.push("image/png");
             platform_types.push("PNG");
-            if image.dib.is_some() {
+            if image.bitmap_rgba.is_some() {
                 platform_types.push("CF_DIBV5");
             }
         }
@@ -445,6 +445,7 @@ pub(super) fn text_bytes(text: &str) -> Vec<u8> {
 pub(crate) fn run_headless<D: exact_runner::DataSource + Default>(
     config: &mut exact_painted::app::Config,
     started: std::time::Instant,
+    keep_running: bool,
 ) -> i32 {
     let adapter: Box<dyn exact_painted::presenter::clipboard::Clipboard> = if substituting() {
         Box::<Memory>::default()
@@ -460,7 +461,7 @@ pub(crate) fn run_headless<D: exact_runner::DataSource + Default>(
         #[cfg(not(windows))]
         return 1;
     };
-    exact_painted::app::run_headless::<D>(config, started, Some(adapter))
+    exact_painted::app::run_headless::<D>(config, started, Some(adapter), keep_running)
 }
 
 /// Ask the clipboard used by the editor's Paste.

@@ -458,17 +458,11 @@ mod tests {
 
     #[test]
     fn held_file_answers_use_native_absolute_paths() {
-        struct NoData;
-        impl DataSource for NoData {
-            fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, crate::DataError> {
-                Err(crate::DataError::UnknownSource(source.into()))
-            }
-        }
         let plan =
             contract::compile(include_str!("../../contract/corpus/file-pickers.contract")).unwrap();
         let mut runner = Runner::boot(
             plan,
-            NoData,
+            (),
             exact_kernel::Kernel::with_monospace(),
             Default::default(),
             "/",
@@ -511,15 +505,9 @@ mod tests {
             "component App\n  view\n    column\n      input id=\"asked\" display=\"none\"\n",
         )
         .unwrap();
-        struct NoData;
-        impl DataSource for NoData {
-            fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, crate::DataError> {
-                Err(crate::DataError::UnknownSource(source.into()))
-            }
-        }
         let kernel = exact_kernel::Kernel::with_monospace();
-        let mut runner = Runner::boot(plan, NoData, kernel, Default::default(), "/").unwrap();
-        let ask = |runner: &mut Runner<NoData>, id: &str, path: &str, mode: &str| {
+        let mut runner = Runner::boot(plan, (), kernel, Default::default(), "/").unwrap();
+        let ask = |runner: &mut Runner<()>, id: &str, path: &str, mode: &str| {
             request(
                 runner,
                 &format!(
@@ -606,15 +594,9 @@ mod tests {
             "component App\n  view\n    column\n      input id=\"f\" display=\"none\"\n",
         )
         .unwrap();
-        struct NoData;
-        impl DataSource for NoData {
-            fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, crate::DataError> {
-                Err(crate::DataError::UnknownSource(source.into()))
-            }
-        }
         let kernel = exact_kernel::Kernel::with_monospace();
-        let mut runner = Runner::boot(plan, NoData, kernel, Default::default(), "/").unwrap();
-        let ask = |runner: &mut Runner<NoData>, start: &str| {
+        let mut runner = Runner::boot(plan, (), kernel, Default::default(), "/").unwrap();
+        let ask = |runner: &mut Runner<()>, start: &str| {
             request(
                 runner,
                 &format!(r#"{{"command":"showDirectoryPicker","id":"f","startIn":"{start}"}}"#),

@@ -16,7 +16,7 @@
 
 use crate::emit::Sites;
 use crate::style;
-use exact_kernel::{StyleId, StyleProps};
+use exact_kernel::{StyleId, StyleMask, StyleProps};
 use exact_plan::{BindingKind, Plan, RegionKind};
 use exact_runner::{agent, bridge};
 use serde_json::{json, Map, Value as Json};
@@ -88,13 +88,23 @@ pub fn table(plan: &Plan, sites: &Sites) -> Result<String, String> {
         let mut rows = Vec::new();
         let mut given = Map::new();
         let mut start = Map::new();
-        for row in StyleId::ALL {
+        // Keep inherited rows for platform styles and control defaults, and bindings
+        // for expressions that have no value in the static tree.
+        let mut relevant = view.style.mask.union(StyleMask::INHERITED);
+        let mut bindings = [None; StyleId::COUNT];
+        for b in node.bindings.iter().map(|id| plan.binding(id)) {
+            if b.kind == BindingKind::Style {
+                if let Some(row) = StyleId::from_bit(b.id as u32) {
+                    relevant.set(row);
+                    bindings[row as usize].get_or_insert(b);
+                }
+            }
+        }
+        for row in relevant.iter() {
             // The binding that sets it, if a binding does (a class expansion
             // or the compiler may set a row no binding names). An expression's
             // row is in no static tree: it is its own all the same.
-            let binding = node.bindings.iter().map(|b| plan.binding(b)).find(|b| {
-                b.kind == BindingKind::Style && StyleId::from_bit(b.id as u32) == Some(row)
-            });
+            let binding = bindings[row as usize];
             // Literal as the runner's `node` says (`vm::is_literal`); the
             // value, as the emitter reads it.
             let literal = binding.and_then(|b| style::binding_literal(plan, &b));
@@ -121,14 +131,7 @@ pub fn table(plan: &Plan, sites: &Sites) -> Result<String, String> {
                         json!({ "tuples": vs })
                     };
                     given.insert(row.name().into(), json!([from - 1, v]));
-                }
-            }
-            // (An expression's row cleared falls back to these too.)
-            if !view.style.mask.has(row) {
-                if view.style_source_of(row).is_none()
-                    && row.inherited()
-                    && view.source_of(row).is_none()
-                {
+                } else if row.inherited() && view.source_of(row).is_none() {
                     // Nothing above sets it: its initial value, which a node's
                     // type can make its own (a button's weight); and kept even
                     // when it is the initial one where a node above sets the
@@ -246,13 +249,9 @@ pub fn table(plan: &Plan, sites: &Sites) -> Result<String, String> {
         // A mode boundary (its `mode` or `color-scheme` row, as modes.rs
         // finds it): the inherited colour rows it does not set are its own
         // implied rows (LLP 1121 D7), the page's to find.
-        if node.bindings.iter().map(|b| plan.binding(b)).any(|b| {
-            b.kind == BindingKind::Style
-                && matches!(
-                    StyleId::from_bit(b.id as u32),
-                    Some(StyleId::Mode | StyleId::ColorScheme)
-                )
-        }) {
+        if bindings[StyleId::Mode as usize].is_some()
+            || bindings[StyleId::ColorScheme as usize].is_some()
+        {
             site.insert("b".into(), json!(true));
         }
         if !chain.is_empty() {

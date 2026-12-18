@@ -1,5 +1,6 @@
 //! `-exact-control-size` (LLP 1069.011.001 D8).
-use exact_kernel::style::relative::{text_style, text_style_size, MEDIUM};
+use exact_kernel::control::neutral_font_rem;
+use exact_kernel::ControlSize;
 use exact_num::push_text;
 
 /// Registered `<length>` property (`host/web/index.html`) used to resolve authored CSS math
@@ -13,13 +14,12 @@ pub const AUTHORED_FONT_SIZE: &str = "--exact-control-authored-font-size";
 /// a text style does. Large's title is the body × 18/16, the ratio
 /// browsers give CSS's `large`, standing in for UIKit's taller box.
 pub fn font_size(size: &str) -> String {
-    let style_rem =
-        |name| text_style_size(text_style(name).expect("schema text style"), MEDIUM) / MEDIUM;
-    let rem = match size {
-        "mini" | "small" => style_rem("-exact-subheadline"),
-        "large" => style_rem("-exact-body") * 18.0 / 16.0,
-        _ => style_rem("-exact-body"),
-    };
+    let rem = neutral_font_rem(match size {
+        "mini" => ControlSize::Mini,
+        "small" => ControlSize::Small,
+        "large" => ControlSize::Large,
+        _ => ControlSize::Medium,
+    });
     format!("{rem}rem")
 }
 

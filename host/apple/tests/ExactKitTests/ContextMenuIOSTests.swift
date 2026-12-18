@@ -380,6 +380,218 @@ final class ContextMenuIOSTests: XCTestCase {
         XCTAssertNil(try outline(), "no radius: the whole view, as UIKit shows it by default")
     }
 
+    /// `-exact-lift-shape: painted` (LLP 1094.000 D4): the outline of what the layers draw, as a chat balloon's
+    /// rounded body and its tail, a filled box that a mask cuts to a triangle and a transform mirrors. A layer that
+    /// draws nothing, a hidden one, a hidden material and what a bounds clip or a mask cuts add nothing.
+    func testAPaintedOutlineIsWhatTheLayersDraw() throws {
+        let root = CALayer()
+        root.frame = CGRect(x: 0, y: 0, width: 200, height: 60)
+        let body = CALayer()
+        body.frame = CGRect(x: 10, y: 0, width: 120, height: 40)
+        body.backgroundColor = UIColor.systemBlue.cgColor
+        body.cornerRadius = 18
+        body.cornerCurve = .continuous
+        root.addSublayer(body)
+        // The tail: mirrored about x 20, its triangle's right angle is at (10, 35) and its long side on x + y = 65
+        let tail = CALayer()
+        tail.bounds = CGRect(x: 0, y: 0, width: 20, height: 20)
+        tail.position = CGPoint(x: 20, y: 45)
+        tail.backgroundColor = UIColor.systemBlue.cgColor
+        tail.setAffineTransform(CGAffineTransform(scaleX: -1, y: 1))
+        let triangle = CAShapeLayer()
+        triangle.frame = tail.bounds
+        let corner = CGMutablePath()
+        corner.addLines(between: [CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 20)])
+        corner.closeSubpath()
+        triangle.path = corner
+        tail.mask = triangle
+        root.addSublayer(tail)
+        let hidden = CALayer()
+        hidden.frame = CGRect(x: 150, y: 0, width: 40, height: 40)
+        hidden.backgroundColor = UIColor.red.cgColor
+        hidden.isHidden = true
+        root.addSublayer(hidden)
+        let empty = CALayer()
+        empty.frame = CGRect(x: 150, y: 0, width: 40, height: 40)
+        root.addSublayer(empty)
+        let glass = UIVisualEffectView(effect: nil)
+        glass.frame = CGRect(x: 150, y: 44, width: 40, height: 12)
+        root.addSublayer(glass.layer)
+        var outline = try XCTUnwrap(LiftTarget.painted(root))
+        root.isHidden = true
+        XCTAssertEqual(LiftTarget.painted(root), outline, "the lifted layer itself, however UIKit shows it as it lifts")
+        root.isHidden = false
+        XCTAssertTrue(outline.contains(CGPoint(x: 70, y: 20)), "the body's middle")
+        XCTAssertFalse(outline.contains(CGPoint(x: 11, y: 1)), "outside the body's rounded corner")
+        XCTAssertTrue(outline.contains(CGPoint(x: 12, y: 45)), "inside the mirrored tail")
+        XCTAssertFalse(outline.contains(CGPoint(x: 28, y: 45)), "the part of the tail's box its mask cuts")
+        XCTAssertFalse(outline.contains(CGPoint(x: 170, y: 20)), "a hidden layer and one that draws nothing")
+        XCTAssertFalse(outline.contains(CGPoint(x: 170, y: 50)), "a material with no effect, as `visibility: hidden` leaves it")
+        glass.effect = UIBlurEffect(style: .regular)
+        XCTAssertTrue(try XCTUnwrap(LiftTarget.painted(root)).contains(CGPoint(x: 170, y: 50)), "a material draws its box")
+
+        root.masksToBounds = true
+        root.bounds.size.height = 40
+        outline = try XCTUnwrap(LiftTarget.painted(root))
+        XCTAssertFalse(outline.contains(CGPoint(x: 12, y: 45)), "cut by its parent's bounds")
+        XCTAssertNil(LiftTarget.painted(empty), "nothing drawn, no outline")
+    }
+
+    /// A mask shows its layer where the mask draws: an `evenodd` clip path's ring, and a clip path under a
+    /// `mask-image`, which is the picture mask's own mask
+    func testAPaintedOutlineIsCutByWhatItsMaskDraws() throws {
+        let ring = CALayer()
+        ring.frame = CGRect(x: 0, y: 0, width: 20, height: 20)
+        ring.backgroundColor = UIColor.systemBlue.cgColor
+        let hole = CAShapeLayer()
+        hole.frame = ring.bounds
+        let both = CGMutablePath()
+        both.addRect(CGRect(x: 0, y: 0, width: 20, height: 20))
+        both.addRect(CGRect(x: 5, y: 5, width: 10, height: 10))
+        hole.path = both
+        hole.fillRule = .evenOdd
+        ring.mask = hole
+        let cutRing = try XCTUnwrap(LiftTarget.painted(ring))
+        XCTAssertTrue(cutRing.contains(CGPoint(x: 2, y: 10)), "the ring")
+        XCTAssertFalse(cutRing.contains(CGPoint(x: 10, y: 10)), "its hole")
+        let picture = CAGradientLayer()
+        picture.frame = ring.bounds
+        let clip = CAShapeLayer()
+        clip.frame = ring.bounds
+        clip.path = CGPath(rect: CGRect(x: 0, y: 0, width: 10, height: 20), transform: nil)
+        picture.mask = clip
+        ring.mask = picture
+        let half = try XCTUnwrap(LiftTarget.painted(ring))
+        XCTAssertTrue(half.contains(CGPoint(x: 5, y: 10)))
+        XCTAssertFalse(half.contains(CGPoint(x: 15, y: 10)), "the clip inside the picture mask cuts")
+    }
+
+    /// A video's pixels are the render server's, not its layer's contents; a glass group and a grouped glass's slot
+    /// draw nothing of their own
+    func testAVideoDrawsItsBoxAndAGlassGroupNothing() throws {
+        let video = CALayer()
+        video.frame = CGRect(x: 0, y: 0, width: 30, height: 20)
+        XCTAssertNil(LiftTarget.painted(video))
+        let reads = MediaLink.isRenderServerMediaLayer
+        MediaLink.isRenderServerMediaLayer = { $0 === video }
+        defer { MediaLink.isRenderServerMediaLayer = reads }
+        XCTAssertTrue(try XCTUnwrap(LiftTarget.painted(video)).contains(CGPoint(x: 15, y: 10)), "a video draws its box")
+
+        // A glass group's container and a grouped glass's slot draw nothing of their own, only what they hold
+        let group = GlassGroupView(effect: nil)
+        group.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        group.effect = UIVisualEffect()
+        XCTAssertNil(LiftTarget.painted(group.layer), "a group with nothing in it")
+        let slot = GlassSlot(effect: UIVisualEffect())
+        slot.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let material = UIVisualEffectView(effect: UIBlurEffect(style: .regular))
+        material.frame = CGRect(x: 10, y: 10, width: 20, height: 20)
+        slot.contentView.addSubview(material)
+        let held = try XCTUnwrap(LiftTarget.painted(slot.layer))
+        XCTAssertEqual(held.boundingBoxOfPath, CGRect(x: 10, y: 10, width: 20, height: 20), "the material in the slot, not the slot")
+    }
+
+    /// A corner Core Animation draws lifts in its shape: Apple's curve where the box has room for it, else the circular
+    /// arc Core Animation bends it toward, not `UIBezierPath(roundedRect:cornerRadius:)`'s capsule (measured on one-
+    /// and two-line balloons: LLP 1094.000, "Results for `painted`")
+    func testAPaintedCornerIsWhatCoreAnimationDraws() throws {
+        func outline(_ width: CGFloat, _ height: CGFloat, _ radius: CGFloat) throws -> CGPath {
+            let box = CALayer()
+            box.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            box.backgroundColor = UIColor.systemBlue.cgColor
+            box.cornerRadius = radius
+            box.cornerCurve = .continuous
+            return try XCTUnwrap(LiftTarget.painted(box))
+        }
+        func corners(_ radius: CGFloat) -> [CGSize] { Array(repeating: CGSize(width: radius, height: radius), count: 4) }
+        let line = CGRect(x: 0, y: 0, width: 120, height: 37), lines = CGRect(x: 0, y: 0, width: 160, height: 58)
+        XCTAssertEqual(try outline(120, 37, 20), BorderPaint.roundedRect(line, corners(18.5), shape: nil), "one line: the arc, at half its height")
+        XCTAssertEqual(try outline(160, 58, 20.14), BorderPaint.roundedRect(lines, corners(20.14), shape: nil), "two lines: the arc")
+        XCTAssertNotEqual(try outline(160, 58, 20.14), UIBezierPath(roundedRect: lines, cornerRadius: 20.14).cgPath)
+        XCTAssertEqual(try outline(120, 80, 20), BorderPaint.roundedRect(CGRect(x: 0, y: 0, width: 120, height: 80), corners(20), shape: .continuous),
+                       "room for the whole curve: Apple's")
+    }
+
+    /// A node whose corners Core Animation draws lifts in its shape and lends its fill in it, at half its height a
+    /// circular arc that the kernel's smaller curve lies outside; a border of unequal radii, a ring, adds its whole box
+    func testAPaintedNodeLiftsInTheShapeItsLayersDraw() throws {
+        let session = try boot()
+        let peek = try node(session, "peek")
+        session.presenter.apply(wireBatch([["op": "style", "id": Int(peek.id), "style": [
+            "lift_shape": "painted", "background_color": [0, 122, 255, 255], "border_radius": 1000.0, "corner_shape": ["apple", "apple", "apple", "apple"]]]]))
+        peek.layer.displayIfNeeded()
+        let box = peek.bounds, half = min(box.width, box.height) / 2
+        XCTAssertEqual(peek.layer.cornerRadius, half, accuracy: 0.01, "Core Animation draws its corners")
+        // On the corner's diagonal, between the kernel's curve (about 0.19 of the radius in) and the arc (0.29)
+        let corner = CGPoint(x: 0.24 * half, y: 0.24 * half)
+        XCTAssertTrue(peek.roundedPath(in: box).cgPath.contains(CGPoint(x: box.minX + corner.x, y: box.minY + corner.y)), "inside the kernel's outline")
+        XCTAssertFalse(try XCTUnwrap(LiftTarget.painted(peek.layer)).contains(CGPoint(x: box.minX + corner.x, y: box.minY + corner.y)), "outside what it draws")
+        let loan = LiftTarget.lendFill(forLifting: peek)
+        XCTAssertFalse(try XCTUnwrap(peek.extras?.lentFill?.path).contains(corner), "its fill lent in that shape")
+        withExtendedLifetime(loan) {}
+
+        session.presenter.apply(wireBatch([["op": "style", "id": Int(peek.id), "style": [
+            "lift_shape": "painted", "border_width": 2.0, "border_color_top": [0, 0, 0, 255],
+            "border_radius_top_left": 12.0, "border_radius_top_right": 12.0, "border_radius_bottom_right": 4.0, "border_radius_bottom_left": 4.0]]]))
+        peek.layer.displayIfNeeded()
+        let ring = try XCTUnwrap(peek.boxBorder as? CAShapeLayer, "unequal radii: the border is a ring")
+        XCTAssertEqual(LiftTarget.painted(ring), peek.roundedPath(in: ring.bounds).cgPath, "its whole box")
+        session.presenter.apply(wireBatch([["op": "style", "id": Int(peek.id), "style": [
+            "lift_shape": "painted", "border_width": 2.0, "border_color_top": [0, 0, 0, 0],
+            "border_radius_top_left": 12.0, "border_radius_top_right": 12.0, "border_radius_bottom_right": 4.0, "border_radius_bottom_left": 4.0]]]))
+        peek.layer.displayIfNeeded()
+        let clear = try XCTUnwrap(peek.boxBorder as? CAShapeLayer, "a clear border keeps its ring")
+        XCTAssertNil(LiftTarget.painted(clear), "and adds nothing: it holds a place")
+    }
+
+    /// The menu lifts a `painted` node in that outline, as the drag does, on the ground of a node with no fill: UIKit's
+    /// in the menu, clear in the drag. Its own fill, which UIKit's copy leaves out, is lent to a sublayer in the shape
+    /// the box draws, held by each lift that lends it and back on its layer with the last. A resize surface counts at
+    /// the size it shows.
+    func testAPaintedNodeLiftsInWhatItDraws() throws {
+        let session = try boot()
+        let host = session.presenter.menus.context
+        let peek = try node(session, "peek")
+        let interaction = try XCTUnwrap(peek.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        session.presenter.apply(wireBatch([["op": "style", "id": Int(peek.id), "style": ["lift_shape": "painted", "background_color": [0, 122, 255, 255]]]]))
+        peek.layer.displayIfNeeded()
+        let fill = try XCTUnwrap(peek.layer.backgroundColor, "its own fill, on its layer")
+        var first = LiftTarget.lendFill(forLifting: peek)
+        XCTAssertNotNil(first)
+        let lent = try XCTUnwrap(peek.extras?.lentFill)
+        XCTAssertEqual([lent.fillColor, peek.layer.backgroundColor], [fill, nil], "lent to a sublayer")
+        XCTAssertEqual(lent.path, peek.roundedPath(in: peek.bounds).cgPath, "in the shape the box draws")
+        var second = LiftTarget.lendFill(forLifting: peek)
+        XCTAssertNotNil(second, "a second lift holds it too")
+        first = nil
+        XCTAssertNotNil(peek.extras?.lentFill, "still held")
+        second = nil
+        XCTAssertNil(peek.extras?.lentFill)
+        XCTAssertEqual(peek.layer.backgroundColor, fill, "back on its layer as the last hold goes")
+
+        let configuration = try XCTUnwrap(host.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero))
+        let parameters = try XCTUnwrap(host.contextMenuInteraction(interaction, configuration: configuration, highlightPreviewForItemWithIdentifier: configuration.identifier)).parameters
+        XCTAssertNotNil(peek.extras?.lentFill, "held by the menu's lift")
+        XCTAssertEqual(parameters.visiblePath?.cgPath, LiftTarget.painted(peek.layer), "what its layers draw")
+        XCTAssertEqual(parameters.backgroundColor, UIPreviewParameters().backgroundColor, "UIKit's ground in the menu")
+        XCTAssertEqual(LiftTarget.lift(of: peek, for: .drag).ground, .clear, "clear in the drag")
+        // A record that ends before UIKit's return, as an authored close ends it, leaves the fill lent to the return
+        host.restore(try XCTUnwrap(host.open))
+        XCTAssertNotNil(peek.extras?.lentFill, "held through the return")
+        host.contextMenuInteraction(interaction, willEndFor: configuration, animator: nil)
+        XCTAssertNil(peek.extras?.lentFill, "given back as the return is done")
+
+        let surface = SurfaceLayer()
+        surface.frame = CGRect(x: 0, y: 0, width: peek.bounds.width + 40, height: peek.bounds.height)
+        surface.drawn = { _, _ in }
+        peek.layer.addSublayer(surface)
+        peek.surface = surface
+        peek.applyBoxLayer()
+        defer { peek.surface = nil; surface.removeFromSuperlayer(); peek.applyBoxLayer() }
+        XCTAssertTrue(try XCTUnwrap(LiftTarget.painted(peek.layer)).contains(CGPoint(x: peek.bounds.width + 20, y: peek.bounds.midY)),
+                      "a surface at a larger size than its box, before it has drawn")
+    }
+
     func testTheLiftsGroundIsTheNodesLayerFill() throws {
         let session = try boot()
         let host = session.presenter.menus.context
@@ -572,12 +784,13 @@ final class ContextMenuIOSTests: XCTestCase {
         var pressed: [String] = []
         let press = session.presenter.onPress
         session.presenter.onPress = { [weak presenter = session.presenter] id in pressed.append(presenter?.views[id]?.props["testId"] ?? "?"); press?(id) }
-        _ = try XCTUnwrap(host.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero))
+        // UIKit holds the configuration from the press until its menu ends; one it lets go unshown ends its record (`trackConfiguration`)
+        let pressing = try XCTUnwrap(host.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero))
         let menu = try XCTUnwrap(host.menu(try XCTUnwrap(host.open)))
         let bump = try XCTUnwrap(menu.children.flatMap { ($0 as? UIMenu)?.children ?? [$0] }.first as? UIAction)
         UIButton().sendAction(bump)
         XCTAssertEqual(pressed, ["peek-bump"])
-        host.contextMenuInteraction(interaction, willEndFor: try XCTUnwrap(host.contextMenuInteraction(interaction, configurationForMenuAtLocation: .zero)), animator: nil)
+        host.contextMenuInteraction(interaction, willEndFor: pressing, animator: nil)
 
         // A preview whose press stays on this screen dismisses.
         session.presenter.onPress = { _ in }
@@ -725,6 +938,49 @@ final class ContextMenuIOSTests: XCTestCase {
             XCTAssertNil(url(href), href)
         }
         XCTAssertNotNil(NodeView.linkURL("HTTP://example.com", relativeTo: nil))
+    }
+
+    func testSidebarBackgroundShapeMatchesSelectedRadiusOnCompactRow() throws {
+        let cell = UICollectionViewListCell(frame: CGRect(x: 0, y: 0, width: 280, height: 69))
+        var ground = cell.defaultBackgroundConfiguration()
+        ground.cornerRadius = 26
+        cell.backgroundConfiguration = ground
+        let shape = try XCTUnwrap(LiftTarget.backgroundShape(of: cell))
+        // A 26-pt radius at dy = 2 pt starts near x = 16 pt, not a bloated 34.5-pt capsule (~23 pt).
+        XCTAssertTrue(shape.contains(CGPoint(x: 18, y: 2)), "corner keeps its 26-pt radius rather than expanding into a capsule")
+        XCTAssertFalse(shape.contains(CGPoint(x: 10, y: 2)), "corner stays rounded at 26 pt")
+    }
+
+    func testContextMenuPreviewPublishesTextInHiddenOffscreenPortalContainer() throws {
+        let session = try boot()
+        let p = session.presenter
+        let host = p.menus.context
+        let source = try node(session, "peek")
+        let menu = try XCTUnwrap(source.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
+        let config = try XCTUnwrap(host.contextMenuInteraction(menu, configurationForMenuAtLocation: CGPoint(x: 10, y: 10)))
+        let owner = try XCTUnwrap(host.open)
+        let controller = try XCTUnwrap(host.lift(owner))
+        // UIKit hosts a context-menu preview controller inside a hidden, offscreen UITransitionView
+        // and portals it into the platter on screen.
+        let window = try XCTUnwrap(p.viewport.window)
+        let transitionHost = UIView(frame: CGRect(x: -window.bounds.width, y: 0, width: 320, height: 400))
+        transitionHost.isHidden = true
+        window.addSubview(transitionHost)
+        defer {
+            controller.view.removeFromSuperview()
+            transitionHost.removeFromSuperview()
+        }
+        controller.view.frame = transitionHost.bounds
+        transitionHost.addSubview(controller.view)
+        controller.view.layoutIfNeeded()
+        XCTAssertTrue(p.presentations(includingRetiring: true).contains { $0 === controller.view },
+                      "preview controller view is exposed as a presentation surface")
+        let paragraphs = p.textViews.values.filter { $0.isDescendant(of: controller.view) && $0.usesTextRaster }
+        XCTAssertFalse(paragraphs.isEmpty, "the preview carries at least one text paragraph")
+        waitFor("preview text rasters settle inside hidden offscreen portal host", late: 1, cap: 2) {
+            paragraphs.allSatisfy(\.textRasterSettled)
+        }
+        host.contextMenuInteraction(menu, willEndFor: config, animator: nil)
     }
 }
 #endif

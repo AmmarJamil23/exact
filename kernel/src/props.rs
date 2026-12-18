@@ -9,12 +9,13 @@ use crate::generated::{PropId, PropKind};
 use crate::NodeType;
 use smol_str::SmolStr;
 
-/// Refusal detail shared by every non-web target for authored set positions.
-pub const ARIA_SET_NATIVE_REFUSAL: &str = "native reporting of a written position is not built yet (expo/exact#2779); until then, put the position in the label text";
+/// Why every build but the web refuses a row number on a grid built from
+/// boxes (LLP 1166.001 D3).
+const ARIA_GRID_NATIVE_REFUSAL: &str = "a native host presents only a real `table` as a table, so a grid built from boxes has no row numbers there (LLP 1166.001 D3); remove it and put the row's place, or the row count, in the label text";
 
 impl PropId {
     /// Whether this ARIA prop admits `option<bool>`: `none` clears or omits the
-    /// prop, and `some(b)` sets the bool (or `"true"`/`"false"` on the four
+    /// prop, and `some(b)` sets the bool (or `"true"`/`"false"` on the five
     /// word-valued ARIA props that also take a bool).
     pub const fn admits_option_bool(self) -> bool {
         matches!(
@@ -28,6 +29,8 @@ impl PropId {
                 | PropId::AccessibilityModal
                 | PropId::AccessibilityRequired
                 | PropId::AccessibilityAtomic
+                | PropId::AccessibilityMultiselectable
+                | PropId::AccessibilityReadOnly
                 | PropId::AccessibilityPressed
                 | PropId::AccessibilityInvalid
                 | PropId::AccessibilityHasPopup
@@ -61,9 +64,11 @@ impl PropId {
             | PropId::AccessibilityHint
             | PropId::AccessibilityDescribedBy
             | PropId::AccessibilityLive
+            | PropId::AccessibilityChecked
             | PropId::AccessibilityPressed
             | PropId::AccessibilityHasPopup
             | PropId::AccessibilitySort
+            | PropId::AccessibilityRoleDescription
             | PropId::AccessibilityActions
             | PropId::Spellcheck
             | PropId::Autocapitalize
@@ -74,13 +79,59 @@ impl PropId {
         }
     }
 
-    /// The author-facing name and minimum for a set position attribute.
-    pub fn aria_set_number(self) -> Option<(&'static str, i32)> {
+    /// The author-facing name and minimum of a whole-number ARIA position or
+    /// count, whose maximum is `i32::MAX` (LLP 1166.001 D3).
+    pub fn aria_number(self) -> Option<(&'static str, i32)> {
         match self {
             Self::AccessibilityPosInSet => Some(("aria-posinset", 1)),
             Self::AccessibilitySetSize => Some(("aria-setsize", -1)),
+            Self::AccessibilityRowCount => Some(("aria-rowcount", 0)),
+            Self::AccessibilityRowIndex => Some(("aria-rowindex", 1)),
             _ => None,
         }
+    }
+
+    /// Why a native build refuses a written row number on an element whose
+    /// HTML tag is `tag` (LLP 1166.001 D3): `Some` only for `aria-rowcount`
+    /// on anything but a `table` and `aria-rowindex` on anything but a `tr`,
+    /// since a native host presents only a real `table` as a table. `None`
+    /// for real tables, set positions, and every other prop.
+    pub fn aria_number_refusal(self, tag: Option<&str>) -> Option<&'static str> {
+        let table = match self {
+            Self::AccessibilityRowCount => "table",
+            Self::AccessibilityRowIndex => "tr",
+            _ => return None,
+        };
+        (tag != Some(table)).then_some(ARIA_GRID_NATIVE_REFUSAL)
+    }
+}
+
+/// Whether a view whose HTML tag is `semantic_tag` (`None` for a `div`) is a
+/// plain box, which can receive content a `portal` moves (LLP 1013.002 D3).
+/// The runner places by it and the compiler proves by it;
+/// host/web-js/portal.js `PLAIN` holds the same tags.
+pub fn plain_box(semantic_tag: Option<&str>) -> bool {
+    matches!(
+        semantic_tag,
+        None | Some("main" | "section" | "article" | "aside" | "nav" | "footer")
+    )
+}
+
+/// The roles of the items a virtualized list whose role is `owner` numbers
+/// (a list with no role is a `list`): the web writes a row's position on
+/// the row's root, or on the element its `swipeContent` names, whichever
+/// has one of these (host/web/navigation/lists.js, `itemRoles`, holds the
+/// same table).
+pub fn list_item_roles(owner: &str) -> &'static [&'static str] {
+    match owner {
+        "list" | "directory" => &["listitem"],
+        "listbox" => &["option"],
+        "menu" | "menubar" => &["menuitem", "menuitemcheckbox", "menuitemradio"],
+        "grid" => &["row"],
+        "tablist" => &["tab"],
+        "radiogroup" => &["radio"],
+        "feed" => &["article"],
+        _ => &[],
     }
 }
 
@@ -541,6 +592,7 @@ mod tests {
     #[test]
     fn admits_option_bool_matches_every_bool_and_bool_word_aria_prop() {
         let bool_words = [
+            PropId::AccessibilityChecked,
             PropId::AccessibilityPressed,
             PropId::AccessibilityInvalid,
             PropId::AccessibilityHasPopup,
@@ -560,7 +612,7 @@ mod tests {
             );
             admitted += usize::from(expected);
         }
-        assert_eq!(admitted, 13);
+        assert_eq!(admitted, 15);
     }
 
     #[test]
@@ -574,10 +626,10 @@ mod tests {
             PropId::InputMode,
         ];
         for (node_type, expected_count) in [
-            (NodeType::View, 23),
-            (NodeType::TextInput, 23),
-            (NodeType::Pressable, 23),
-            (NodeType::Image, 22),
+            (NodeType::View, 25),
+            (NodeType::TextInput, 25),
+            (NodeType::Pressable, 25),
+            (NodeType::Image, 24),
         ] {
             let mut count = 0;
             for prop in PropId::ALL {

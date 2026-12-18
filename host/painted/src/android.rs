@@ -357,16 +357,25 @@ pub fn redirect_stdio() {
 /// writable segments (relocated data, `.data`, `.bss`) are left alone.
 /// Returns the bytes let go of.
 fn release_pages_of(at: *const c_void) -> usize {
-    /// The loader's view of an ELF64 file header, up to the program headers.
+    #[cfg(target_pointer_width = "32")]
+    type Phdr = libc::Elf32_Phdr;
+    #[cfg(target_pointer_width = "64")]
+    type Phdr = libc::Elf64_Phdr;
+    #[cfg(target_pointer_width = "32")]
+    const ELF_CLASS: u8 = 1;
+    #[cfg(target_pointer_width = "64")]
+    const ELF_CLASS: u8 = 2;
+
+    /// The loader's view of an ELF file header (ELF32 or ELF64), up to the program headers.
     #[repr(C)]
     struct Header {
         ident: [u8; 16],
         _kind: u16,
         _machine: u16,
         _version: u32,
-        _entry: u64,
-        phoff: u64,
-        _shoff: u64,
+        _entry: usize,
+        phoff: usize,
+        _shoff: usize,
         _flags: u32,
         _ehsize: u16,
         phentsize: u16,
@@ -391,15 +400,13 @@ fn release_pages_of(at: *const c_void) -> usize {
     let headers = unsafe {
         let header = &*(base as *const Header);
         if header.ident[..4] != *b"\x7fELF"
-            || header.phentsize as usize != std::mem::size_of::<libc::Elf64_Phdr>()
+            || header.ident[4] != ELF_CLASS
+            || header.phentsize as usize != std::mem::size_of::<Phdr>()
         {
             return 0;
         }
-        std::slice::from_raw_parts(
-            (base + header.phoff as usize) as *const libc::Elf64_Phdr,
-            header.phnum as usize,
-        )
-        .to_vec()
+        std::slice::from_raw_parts((base + header.phoff) as *const Phdr, header.phnum as usize)
+            .to_vec()
     };
     // SAFETY: sysconf has no preconditions.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as usize;
@@ -409,7 +416,7 @@ fn release_pages_of(at: *const c_void) -> usize {
             continue;
         }
         let start = (base + h.p_vaddr as usize).next_multiple_of(page);
-        let end = (base + (h.p_vaddr + h.p_filesz) as usize) / page * page;
+        let end = (base + h.p_vaddr as usize + h.p_filesz as usize) / page * page;
         // SAFETY: a read-only, file-backed private mapping of this library:
         // dropping its pages loses nothing (they read back from the file
         // unchanged) and no Rust reference observes it.
@@ -422,17 +429,27 @@ fn release_pages_of(at: *const c_void) -> usize {
     released
 }
 
-/// The app's loaded libraries (the GPU module, LLP 1009, and the development
-/// bake), each by an address inside it. Their read-only pages go too.
+/// The app's loaded libraries (the GPU modules, LLP 1009, and the development
+/// bake), each by an address inside it, once for each time it was opened.
+/// Their read-only pages go too.
 static MODULES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
-/// `at`'s library is the app's and stays loaded: [`release_library_pages`]
-/// lets go of its pages too.
+/// `at`'s library is the app's: [`release_library_pages`] lets go of its
+/// pages too, until [`release_module_pages_no_more`].
 pub fn release_module_pages_too(at: *const c_void) {
     MODULES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(at as usize);
+}
+
+/// `at`'s library, registered by [`release_module_pages_too`], is about to
+/// close: [`release_library_pages`], which holds the same lock while it reads
+/// each library's headers, reads it no more.
+pub fn release_module_pages_no_more(at: *const c_void) {
+    let mut modules = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+    let k = modules.iter().position(|&m| m == at as usize);
+    modules.swap_remove(k.expect("a library registered before it closes"));
 }
 
 /// [`release_pages_of`] this library and the modules registered with
@@ -543,6 +560,8 @@ pub struct Launch {
     /// The window's safe-area insets (top, right, bottom, left), pixels:
     /// a surface under the status bar reports it so `env()` reserves it.
     pub insets: [f32; 4],
+    /// The bake-selected accent folder (`None` when the binary does not link `fold_accents`).
+    pub fold_accents: Option<exact_runner::AccentFold>,
 }
 
 struct Window(*mut c_void);
@@ -561,7 +580,7 @@ pub fn start<D: DataSource + Default + 'static>(launch: Launch) -> Handle {
     let (ff, fr) = (first_frame.clone(), frames.clone());
     let window = Window(launch.window);
     let (plan, compat, size, scale) = (launch.plan, launch.compat, launch.size, launch.scale);
-    let insets = launch.insets;
+    let (insets, fold_accents) = (launch.insets, launch.fold_accents);
     let thread = std::thread::Builder::new()
         .name("exact-render".into())
         .stack_size(crate::OWNER_STACK_BYTES)
@@ -579,7 +598,17 @@ pub fn start<D: DataSource + Default + 'static>(launch: Launch) -> Handle {
                 }
             }
             run::<D>(
-                plan, compat, window.0, size, scale, insets, rx, wake, ff, fr,
+                plan,
+                compat,
+                window.0,
+                size,
+                scale,
+                insets,
+                fold_accents,
+                rx,
+                wake,
+                ff,
+                fr,
             );
             // SAFETY: the painter (and its surface) dropped inside `run`.
             if !window.0.is_null() {
@@ -717,6 +746,7 @@ fn run<D: DataSource + Default>(
     (pw, ph): (u32, u32),
     scale: f32,
     insets: [f32; 4],
+    fold_accents: Option<exact_runner::AccentFold>,
     rx: Receiver<Command>,
     wake: c_int,
     first_frame: Arc<AtomicBool>,
@@ -732,7 +762,11 @@ fn run<D: DataSource + Default>(
     crate::gpu::set_window(window, pw, ph);
     let viewport = (pw as f32 / scale, ph as f32 / scale);
     std::env::set_var("EXACT_SCALE", scale.to_string());
-    let mut config = crate::app::Config::from_env_static(plan, compat);
+    let services = crate::app::Services {
+        fold_accents,
+        ..Default::default()
+    };
+    let mut config = crate::app::Config::from_env_static(plan, compat, services);
     config.scale = scale;
     config.clock_started = Some(started);
     // The page is presented at its first picture's present (LLP 1069.000 D2).

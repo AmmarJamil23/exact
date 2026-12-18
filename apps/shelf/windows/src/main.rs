@@ -13,13 +13,19 @@ fn embedded_data() -> ExactEmbeddedData {
     exact_js::Module::new(APP_BYTECODE, APP, GRANTS).placed(TYPESCRIPT_PLACEMENT)
 }
 include!(concat!(env!("OUT_DIR"), "/logic.rs"));
+// The packages' Windows implementations the build composes (`exact_packages()`).
+include!(concat!(env!("OUT_DIR"), "/packages.rs"));
 fn main() {
+    let composed = exact_painted::Composed {
+        packages: exact_packages(),
+        ..Default::default()
+    };
     std::process::exit(exact_windows::run_baked::<AppData, ADMIT_AGENT>(
         "Shelf",
         window(),
         PLAN,
         COMPAT,
-        Default::default(),
+        composed,
         SERVICES,
     ));
 }

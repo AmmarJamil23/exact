@@ -54,6 +54,8 @@ final class AppAccent {
     /// The window the view is in takes the accent. A window the view left,
     /// or one with no accent said, has its own back.
     func apply() {
+        // The window's accent is its page's, never a guest app's (`GuestHost`)
+        guard presenter.session?.isGuest != true else { return }
         let current = presenter.viewport.window
         if let window, window !== current || tint == nil {
             Ledger.leave(window, self)

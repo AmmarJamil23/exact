@@ -211,14 +211,6 @@ fn drag_types<D: DataSource>(runner: &Runner<D>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exact_plan::Value;
-
-    struct NoData;
-    impl DataSource for NoData {
-        fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, crate::DataError> {
-            Err(crate::DataError::UnknownSource(source.into()))
-        }
-    }
 
     #[test]
     fn an_open_is_answered_at_the_element_its_id_names() {
@@ -227,7 +219,7 @@ mod tests {
         )
         .unwrap();
         let kernel = exact_kernel::Kernel::with_monospace();
-        let mut runner = Runner::boot(plan, NoData, kernel, Default::default(), "/").unwrap();
+        let mut runner = Runner::boot(plan, (), kernel, Default::default(), "/").unwrap();
         let found = request(&mut runner, r#"{"command":"openURL","id":"opened"}"#);
         assert!(found.starts_with(r#"{"view":"#), "{found}");
         let absent = request(&mut runner, r#"{"command":"openURL","id":"absent"}"#);
@@ -244,7 +236,7 @@ mod tests {
         )
         .unwrap();
         let kernel = exact_kernel::Kernel::with_monospace();
-        let mut runner = Runner::boot(plan, NoData, kernel, Default::default(), "/").unwrap();
+        let mut runner = Runner::boot(plan, (), kernel, Default::default(), "/").unwrap();
         let reply = request(&mut runner, r#"{"command":"dragTypes"}"#);
         assert_eq!(
             reply,

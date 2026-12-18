@@ -33,6 +33,8 @@ package protocol SwipeActionsHosting: AnyObject {
     func opening(_ id: UInt32)
     /// `scroll` scrolls: rows it moves close.
     func scrolling(_ scroll: UIScrollView)
+    /// A horizontal drag at this point belongs to an open row inside the scroller.
+    func openSwipe(in scroll: UIScrollView, at start: CGPoint) -> Bool
     /// A grouped list row's swipe configuration.
     func configuration(row id: UInt32, leading: Bool) -> UISwipeActionsConfiguration?
     #endif
@@ -88,6 +90,7 @@ final class NoSwipeActions: SwipeActionsHosting {
     func paintedWillEnd(_ owner: NodeView, _ scroll: UIScrollView, target: UnsafeMutablePointer<CGPoint>) {}
     func opening(_ id: UInt32) {}
     func scrolling(_ scroll: UIScrollView) {}
+    func openSwipe(in scroll: UIScrollView, at start: CGPoint) -> Bool { false }
     func configuration(row id: UInt32, leading: Bool) -> UISwipeActionsConfiguration? { nil }
     #endif
     #if EXACT_INSPECT

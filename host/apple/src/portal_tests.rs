@@ -3,16 +3,8 @@
 //! receives them without making any again.
 use super::*;
 use exact_kernel::MonospaceMeasurer;
-use exact_plan::Value;
-use exact_runner::{DataError, Event};
+use exact_runner::Event;
 use serde_json::Value as Json;
-
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, source: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(source.into()))
-    }
-}
 
 /// The card exists only once `tab` is pressed: until then the player has
 /// nowhere to be shown.
@@ -44,12 +36,12 @@ fn ops(batch: &str) -> Vec<Json> {
     batch["ops"].as_array().unwrap().clone()
 }
 
-fn id(host: &Host<NoData>, test_id: &str) -> u64 {
+fn id(host: &Host<()>, test_id: &str) -> u64 {
     let k = host.runner.kernel();
     u64::from(k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id)
 }
 
-fn press(host: &mut Host<NoData>, test_id: &str) -> Vec<Json> {
+fn press(host: &mut Host<()>, test_id: &str) -> Vec<Json> {
     let view = id(host, test_id) as ViewId;
     ops(&host.dispatch_at(view, Event::Press, 0.0))
 }
@@ -79,7 +71,7 @@ fn a_mover_hidden_at_boot_is_made_and_later_shown_as_itself() {
     let plan = contract::compile(APP).unwrap().encode();
     let (mut host, boot) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,
@@ -161,7 +153,7 @@ fn new_button_with_text_does_not_mark_batch_controls() {
     let plan = contract::compile(src).unwrap().encode();
     let (mut host, _) = Host::boot(
         &plan,
-        NoData,
+        (),
         Box::new(MonospaceMeasurer::default()),
         390.0,
         844.0,

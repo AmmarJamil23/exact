@@ -10,8 +10,7 @@ use super::clone_edges::{run_edges, Edges, HardCloneSpan};
 use super::lines::{self, LayoutGlyph, LayoutLine, Lines, Room};
 use super::*;
 use parley::{
-    Alignment, AlignmentOptions, BaseDirection, IndentOptions, LineBreakContext, RangedBuilder,
-    StyleProperty,
+    Alignment, AlignmentOptions, BaseDirection, IndentOptions, RangedBuilder, StyleProperty,
 };
 use std::ops::Range;
 use std::sync::Mutex;
@@ -59,14 +58,6 @@ pub(super) struct RawFontMetrics {
     pub(super) strikeout_offset: f32,
     pub(super) stroke_size: f32,
 }
-
-/// Chrome's line-break choices for ordinary paragraphs (LLP 1085.000 G6):
-/// the table and rules the text-flow walker uses, so the two paths break
-/// alike (`exact_textflow::chrome_break`).
-fn chrome(cx: LineBreakContext) -> Option<bool> {
-    exact_textflow::chrome_break(cx.before_before, cx.before, cx.after)
-}
-static CHROME: &parley::LineBreakOverrideFn = &(chrome as fn(LineBreakContext) -> Option<bool>);
 
 /// One run's style over `range` of the text being built.
 /// Callers must not set non-empty `FontVariations` or `FontFeatures` via
@@ -478,8 +469,12 @@ impl ShapedSource {
             } else {
                 BaseDirection::Ltr
             });
-            builder.set_line_break_override(Some(CHROME));
+            let preserves = spec.white_space.model().preserves();
+            builder.set_line_break_override(Some(hard_lines::chrome_break_override(preserves)));
             let mut layout = builder.build(&text);
+            if preserves {
+                layout.zero_preserved_controls();
+            }
             let Edges {
                 rooms,
                 box_leads,
@@ -616,7 +611,12 @@ impl ShapedSource {
             .iter()
             .map(|line| {
                 let broken = line.layout.lock().expect("layout lock");
-                broken.layout.calculate_content_widths().min + line.inset.1
+                let empty = if line.text.is_empty() {
+                    line.rooms.iter().map(|r| r.w).sum::<f32>()
+                } else {
+                    0.0
+                };
+                broken.layout.calculate_content_widths().min + empty + line.inset.1
             })
             .fold(0.0, f32::max)
     }
@@ -741,20 +741,32 @@ impl ShapedSource {
             out.glyphs.reserve(clusters);
             for (i, line) in layout.lines().enumerate() {
                 let start = out.glyphs.len() as u32;
-                let content = lines::extract(
-                    &line,
-                    styles,
-                    shift,
-                    lines::Rooms {
+                let indent = if i == 0 { hard.indent } else { 0.0 };
+                let (content, line_x) = if hard.text.is_empty() && !hard.rooms.is_empty() {
+                    let avail = width.map(|w| (w - rest).max(0.0));
+                    lines::extract_empty_rooms(
+                        &hard.rooms,
+                        avail,
+                        shift,
+                        indent,
+                        align,
+                        rtl,
+                        &mut out,
+                    )
+                } else {
+                    let rooms = lines::Rooms {
                         rooms: &hard.rooms,
                         boxes: &hard.box_leads,
                         clone_spans: &hard.clone_spans,
                         text: &hard.text,
                         preserves,
                         rtl,
-                    },
-                    &mut out,
-                );
+                    };
+                    (
+                        lines::extract(&line, styles, shift, rooms, &mut out),
+                        lines::line_left(line.metrics(), shift),
+                    )
+                };
                 let m = line.metrics();
                 // A collapsible space that ends a line hangs; a preserved
                 // one counts where the hard line ends (`pre`, `pre-wrap`).
@@ -764,12 +776,12 @@ impl ShapedSource {
                 } else {
                     m.trailing_whitespace
                 };
-                let indent = if i == 0 { hard.indent } else { 0.0 };
                 out.lines.push(LayoutLine {
                     hard: h as u32,
                     run_base: hard.run_base,
                     glyphs: (start, out.glyphs.len() as u32),
                     w: (content - trailing + indent).max(0.0) + rest,
+                    x: line_x,
                     ..LayoutLine::default()
                 });
                 if ellipsis {
@@ -879,9 +891,7 @@ impl ShapedSource {
             let ends = breaks.iter().map(|&at| opportunities[at]);
             Some(ends.chain(opportunities.last().copied()).collect())
         };
-        // The lines to balance end at the hard line's first U+2028.
-        let before = hard.text.split('\u{2028}').next().unwrap_or("");
-        let tab = before.contains('\t');
+        let tab = hard.text.contains('\t');
         let cloned = !hard.clone_spans.is_empty();
         let balanced = if overflows || !(2..=exact_textflow::BALANCE_MAX_LINES).contains(&count) {
             None
@@ -1352,6 +1362,8 @@ pub struct LayoutRun<'a> {
     pub line_height: f32,
     /// Its width.
     pub line_w: f32,
+    /// Its left edge as alignment placed it ([`LayoutLine::x`]).
+    pub line_x: f32,
     /// Its inline boxes' room beside their text, as it draws them.
     pub rooms: &'a [lines::LayoutRoom],
 }
@@ -1371,23 +1383,22 @@ impl<'a> Runs<'a> {
 impl<'a> Iterator for Runs<'a> {
     type Item = LayoutRun<'a>;
     fn next(&mut self) -> Option<Self::Item> {
-        let p = self.paragraph;
-        let record = p.layouts();
-        let line = record.lines.get(self.index)?;
-        let i = self.index;
+        let run = self.paragraph.layout_run(self.index)?;
         self.index += 1;
-        let hard = &p.source.data.lines[line.hard as usize];
-        let (line_top, line_y, line_height) =
-            if let Some(flow) = p.flow.as_ref().filter(|f| !f.incomplete) {
-                (flow.fragments[i].y, p.baselines[i], flow.line_height)
-            } else {
-                let top = if i == 0 { 0.0 } else { p.bottoms[i - 1] };
-                (top, p.baselines[i], p.bottoms[i] - top)
-            };
+        Some(run)
+    }
+}
+
+impl Paragraph {
+    pub(super) fn layout_run(&self, i: usize) -> Option<LayoutRun<'_>> {
+        let record = self.layouts();
+        let line = record.lines.get(i)?;
+        let hard = &self.source.data.lines[line.hard as usize];
+        let (line_top, line_y, line_height) = self.line_band(i);
         Some(LayoutRun {
             run_base: line.run_base,
             line_i: line.hard as usize,
-            text: p
+            text: self
                 .flow
                 .as_ref()
                 .filter(|f| !f.incomplete)
@@ -1398,6 +1409,7 @@ impl<'a> Iterator for Runs<'a> {
             line_top,
             line_height,
             line_w: line.w,
+            line_x: line.x,
             rooms: {
                 let from = record.rooms.partition_point(|r| (r.line as usize) < i);
                 let to = record.rooms.partition_point(|r| (r.line as usize) <= i);

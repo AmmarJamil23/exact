@@ -1466,3 +1466,6 @@ component Repro
     quick.set_live_clock(None);
     check_delayed_step(&mut quick, 1_000., 200., 0.0, 60.);
 }
+
+#[path = "press_paint_rem_tests.rs"]
+mod rem_tests;

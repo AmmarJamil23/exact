@@ -47,12 +47,14 @@ impl<D: DataSource> Presenter<D> {
     /// A candidate has a new runner, but belongs to the same launch.
     pub(super) fn restore_time(&self, host: &mut Host<D>) -> Result<(), HostError> {
         host.incoming_links = self.host.incoming_links.clone();
-        if let Some(area) = self.host.kernel().env().titlebar_area {
+        let current = self.host.kernel().env();
+        if current.titlebar_area.is_some() || current.material_sp.is_some() {
             let kernel = host.runner_mut().kernel_mut();
-            let env = kernel.env().with_titlebar_area(Some(area));
+            let mut env = kernel.env().with_titlebar_area(current.titlebar_area);
+            env.material_sp = current.material_sp;
             kernel
                 .set_env(env)
-                .map_err(|error| HostError::Layout(format!("title bar: {error:?}")))?;
+                .map_err(|error| HostError::Layout(format!("window settings: {error:?}")))?;
         }
         host.set_scheme(self.dark());
         // The same launch keeps what the device said about itself.
@@ -77,7 +79,7 @@ impl<D: DataSource> Presenter<D> {
         if let Some(error) = host.set_root_font_size(runner.host_root_font_size()) {
             return Err(HostError::Layout(error));
         }
-        if let Some(styles) = self.host.kernel().env().control_text_styles.clone() {
+        if let Some(styles) = current.control_text_styles {
             host.set_control_text_styles(styles)
                 .map_err(HostError::Layout)?;
         }
@@ -124,7 +126,7 @@ impl<D: DataSource> Presenter<D> {
     /// drive's (`agent.rs` `retell_offset`), never this.
     pub fn follow_local_offset(&mut self) -> Option<String> {
         let clock = self.live_clock.as_ref()?;
-        let epoch = unix_ms() - clock();
+        let epoch = (unix_ms() - clock()).floor().max(0.0);
         let time = self.host.runner().wall_time();
         let offset = crate::zone::local_offset_minutes();
         let moved = (epoch - time.epoch_at_zero).abs() >= 1000.0;
@@ -165,6 +167,7 @@ impl<D: DataSource> Presenter<D> {
         if page.hidden != was_hidden {
             if page.hidden {
                 self.brush.trim(true);
+                self.images.trim_app_files(true);
             } else {
                 self.repaint();
             }
@@ -247,6 +250,10 @@ impl<D: DataSource> Presenter<D> {
         self.after_commit()
     }
 
+    pub(crate) fn has_hinge(&self) -> bool {
+        self.window.has_hinge
+    }
+
     /// `devicePosture` and the viewport segments (LLP 1078 D7): what the
     /// agent's `prefer posture` and `prefer segments` set on a host without a hinge.
     pub fn set_segments(
@@ -300,6 +307,7 @@ impl<D: DataSource> Presenter<D> {
         // View reports are paint state, outside the kernel's commit epoch.
         if before != self.host.presented(view).dark {
             self.window.status_bar.invalidate();
+            self.bars.invalidate_scheme();
         }
         self.dirty = true;
     }
@@ -312,7 +320,10 @@ impl<D: DataSource> Presenter<D> {
     /// What a `light-dark()` colour resolves to here (LLP 1034 D2).
     fn apply_scheme(&mut self) {
         let dark = self.scheme.0.unwrap_or(self.scheme.1);
-        self.dirty |= self.brush.dark != dark;
+        if self.brush.dark != dark {
+            self.dirty = true;
+            self.bars.invalidate_scheme();
+        }
         self.host.set_scheme(dark);
         self.brush.dark = dark;
         if let Some(error) = self.host.content_region_appearance(dark) {

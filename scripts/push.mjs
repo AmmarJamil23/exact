@@ -144,7 +144,12 @@ export async function pusher(opts) {
     // cannot reach it, and it stays as it is (LLP 1030.007 D3).
     const frozen = updates.filter((update) => update.superseded?.length);
     const current = updates.filter((update) => !update.superseded?.length);
-    const why = (update) => `its binary predates these sources (${listed(update.superseded)}); ${binaryCommand(app, update.row.platform)} starts a new stream`;
+    const why = (update) => {
+      // A changed capability freezes the stream before the per-artifact check below.
+      const missing = update.build && update.superseded.includes('capabilities')
+        ? classifyArtifacts(update.build, update.row.receipt, signingKey).needsBinary ?? [] : [];
+      return `its binary predates these sources (${listed([...missing, ...update.superseded])}); ${binaryCommand(app, update.row.platform)} starts a new stream`;
+    };
     if (!check && !current.length) refuse(`no stream on the channel ${channel} can take this as an update: ${frozen.map((update) => `${name(update.row)}: ${why(update)}`).join('; ')}`);
     if (!check) for (const update of frozen) console.log(`  ${name(update.row)} — frozen: ${why(update)}`);
     const byId = new Map(found.map((entry) => [entry.stream.compatibilityId, entry]));

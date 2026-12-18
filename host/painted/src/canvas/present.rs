@@ -45,15 +45,16 @@ impl Pictures {
         self.wants_repeat = false;
     }
 
-    /// `ops` unless they repeat what the reader shows; `rebased`: the reader is to read them on a new basis.
+    /// `ops` unless they repeat what the reader shows; with `kept` even then: the reader is to read them on a new basis,
+    /// or as a new visit's.
     fn stream<'a>(
         &mut self,
         dedup: &'a mut StreamDedup,
         ops: Vec<u32>,
         groups: &[(exact_kernel::ViewId, (f32, f32))],
-        rebased: bool,
+        kept: bool,
     ) -> Option<&'a mut [u32]> {
-        let keep = rebased || (self.painted.is_some() && self.wants_repeat);
+        let keep = kept || (self.painted.is_some() && self.wants_repeat);
         let stream = dedup.emit(ops, groups, keep);
         if stream.is_none() {
             self.painted = None;
@@ -131,10 +132,10 @@ impl Primed {
         p: &mut crate::presenter::Presenter<D>,
         tracks: &mut super::tracks::Tracks,
         presents: &mut Pictures,
-        present: bool,
+        extra: u8,
         on_discard: impl FnOnce(),
     ) -> (bool, Option<String>) {
-        let (committed, error) = p.set_fine_pointer(present);
+        let (committed, error) = p.set_fine_pointer(extra);
         if committed && self.0.take().is_some() {
             reset_primed_recording(p, tracks, presents);
             on_discard();
@@ -152,7 +153,7 @@ impl Primed {
         tracks: &mut super::tracks::Tracks,
         presents: &mut Pictures,
         device: &crate::presenter::Device,
-        fine_pointer: bool,
+        fine_pointer: u8,
         on_discard: impl FnOnce(),
     ) -> (bool, Option<String>) {
         let (changed, error) = p.set_device_with_pointer(device, fine_pointer);
@@ -325,17 +326,24 @@ pub(super) struct Delivered {
     /// The scale the last delivered paint was recorded at, which a `SHIFT` after it is in too, as a new scale paints
     /// before any `SHIFT` ([`super::CanvasHost::shift`]); `None` before the first since boot or adoption.
     pub(super) scale: Option<f32>,
+    /// The visit the last delivered stream shows ([`super::stream::Stream::visit`]).
+    pub(super) visit: Option<std::sync::Arc<str>>,
 }
 
 #[cfg(any(target_os = "android", test))]
 impl Delivered {
-    /// Record a delivered stream's logical group offsets and, for paint recordings, its painted pixel basis and scale.
+    /// Record a delivered stream's logical group offsets, its visit and, for paint recordings, its painted pixel basis
+    /// and scale.
     pub(super) fn accept(
         &mut self,
         groups: super::stream::GroupOffsets,
         painted_basis: Option<super::stream::PaintedBasis>,
+        visit: Option<std::sync::Arc<str>>,
     ) {
         self.groups = groups;
+        if visit.is_some() {
+            self.visit = visit;
+        }
         if let Some((drawn, scale)) = painted_basis {
             debug_assert!(scale.is_finite() && scale > 0.0);
             self.drawn = drawn;
@@ -358,12 +366,16 @@ pub(super) fn deliver<'a>(
         ops,
         groups,
         painted_basis,
+        visit,
     } = stream;
     let rebased = painted_basis
         .as_ref()
         .is_some_and(|(drawn, scale)| delivered.scale != Some(*scale) || delivered.drawn != *drawn);
-    let out = pictures.stream(dedup, ops, &groups, rebased)?;
-    delivered.accept(groups, painted_basis);
+    // A navigation that draws what the reader shows is still handed over: the reader learns the visit of each frame it
+    // draws from the stream that brings it (LLP 1133.004 §9 P5).
+    let revisited = visit.is_some() && visit != delivered.visit;
+    let out = pictures.stream(dedup, ops, &groups, rebased || revisited)?;
+    delivered.accept(groups, painted_basis, visit);
     Some(out)
 }
 
@@ -803,6 +815,7 @@ mod tests {
             ops: draw.clone(),
             groups: groups.clone(),
             painted_basis: Some((vec![(1, (0., drawn))], scale)),
+            visit: None,
         };
         let mut pictures = super::Pictures::default();
         let mut delivered = super::Delivered::default();
@@ -821,6 +834,55 @@ mod tests {
         assert_eq!(delivered.drawn, vec![(1, (0., 20.))]);
     }
 
+    /// A navigation whose frame draws what the reader shows is handed over
+    /// all the same, with its visit, which a push in front is compared with
+    /// once the reader draws it; a repeat at the same visit is not (LLP
+    /// 1133.004 §9 P5).
+    #[test]
+    fn a_navigation_that_draws_what_the_reader_shows_is_delivered_with_its_visit() {
+        let source = "routes nav\n  home \"/\"\n  chat \"/conversations/:id\"\ncomponent App\n  action follow(url: string)\n    nav = go(nav, url)\n  view\n    main navigationKey=\"chat\" navigationBack=\"back\" navigate=follow\n      text \"Conversation\"\n";
+        let (mut p, error) = Presenter::boot_with_fixture_fonts(
+            &crate::test_plan(source),
+            (),
+            (400., 300.),
+            1.,
+            std::path::PathBuf::new(),
+            crate::presenter::PainterChoice::Cpu,
+        )
+        .unwrap();
+        assert!(error.is_none(), "{error:?}");
+        p.agent = false;
+        p.reset_drawing(Box::new(crate::canvas::Recorder::new()));
+        let mut pictures = Pictures::default();
+        let mut delivered = super::Delivered::default();
+        let mut dedup = super::StreamDedup::new();
+        let mut paint = |p: &mut Presenter<()>| {
+            let frame = p.display_frame().expect("frame");
+            p.display_complete(&frame);
+            let stream = crate::canvas::stream::take_finished().expect("canvas op stream");
+            let (ops, visit) = (stream.ops.clone(), stream.visit.clone());
+            let handed =
+                super::deliver(&mut pictures, &mut delivered, &mut dedup, stream).is_some();
+            (ops, visit.as_deref().map(str::to_owned), handed)
+        };
+        let c1 = Some("/conversations/c1".to_owned());
+        assert_eq!(p.open_location("/conversations/c1", 0.), None);
+        let (_, visit, handed) = paint(&mut p);
+        assert_eq!((visit, handed), (c1.clone(), true));
+        p.repaint();
+        let (shown, visit, handed) = paint(&mut p);
+        assert_eq!((visit, handed), (c1, false), "a repeat");
+
+        assert_eq!(p.open_location("/conversations/c2", 10.), None);
+        let (ops, visit, handed) = paint(&mut p);
+        assert_eq!(ops, shown, "c2 draws what c1 drew");
+        assert_eq!(
+            (visit, handed),
+            (Some("/conversations/c2".to_owned()), true)
+        );
+        assert_eq!(delivered.visit.as_deref(), Some("/conversations/c2"));
+    }
+
     #[test]
     fn primed_first_frame_is_discarded_and_rebuilt_with_definitions_on_pointer_or_device_change() {
         let source = r#"shape Media
@@ -832,23 +894,7 @@ component App
   view
     text `${media.pointer} ${media.anyPointer.includes("fine")} ${media.anyHover}` testId="facts"
 "#;
-        let phone = crate::presenter::Device {
-            night: false,
-            font_scale: 1.0,
-            orientation: None,
-            screen_reader: exact_runner::ScreenReader::Unknown,
-            locale: "en-US".into(),
-            rtl: false,
-            hour24: false,
-            reduced_motion: false,
-            bold_text: false,
-            high_contrast: false,
-            touch: true,
-            tv: false,
-            touch_slop: 8.0,
-            dates: String::new(),
-            format_locale: String::new(),
-        };
+        let phone = crate::presenter::Device::phone();
         let tv = crate::presenter::Device {
             tv: true,
             touch: false,
@@ -898,13 +944,14 @@ component App
         primed.set(Some(stale.clone()));
         assert!(primed.is_queued());
 
+        let mouse = exact_runner::Preferences::EXTRA_FINE | exact_runner::Preferences::EXTRA_HOVER;
         // Unchanged pointer and device readings preserve the queued primed frame.
         assert_eq!(
-            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, false, || discards += 1),
+            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, 0, || discards += 1),
             (false, None)
         );
         assert_eq!(
-            primed.configure(&mut p, &mut tracks, &mut pictures, &phone, false, || {
+            primed.configure(&mut p, &mut tracks, &mut pictures, &phone, 0, || {
                 discards += 1
             }),
             (false, None)
@@ -914,7 +961,7 @@ component App
 
         // Mouse attaches while primed frame is queued: production Primed discards it and resets drawing.
         assert_eq!(
-            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, true, || discards += 1),
+            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, mouse, || discards += 1),
             (true, None)
         );
         assert_eq!(discards, 1);
@@ -941,7 +988,7 @@ component App
 
         // Subsequent frame after delivery reuses already-defined faces (incremental stream).
         assert_eq!(
-            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, false, || discards += 1),
+            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, 0, || discards += 1),
             (true, None)
         );
         assert_eq!(discards, 1, "no queued primed frame to discard");
@@ -956,7 +1003,7 @@ component App
         // Device change to TV with a mouse while a primed frame is queued discards it in one
         // atomic preferences update (never committing hover) and re-emits definitions.
         assert_eq!(
-            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, false, || discards += 1),
+            primed.set_fine_pointer(&mut p, &mut tracks, &mut pictures, 0, || discards += 1),
             (false, None)
         );
         p.reset_drawing(Box::new(crate::canvas::Recorder::new()));
@@ -964,7 +1011,7 @@ component App
         pictures.painted(p.picture_carried(), true, None, false, false);
         primed.set(Some(phone_primed.clone()));
         assert_eq!(
-            primed.configure(&mut p, &mut tracks, &mut pictures, &tv, true, || {
+            primed.configure(&mut p, &mut tracks, &mut pictures, &tv, mouse, || {
                 discards += 1
             }),
             (true, None)
@@ -1001,7 +1048,7 @@ component App
         plain_slot.set(Some(plain_primed.clone()));
         let mut plain_discards = 0u32;
         assert_eq!(
-            plain_slot.set_fine_pointer(&mut plain, &mut tracks, &mut pictures, true, || {
+            plain_slot.set_fine_pointer(&mut plain, &mut tracks, &mut pictures, mouse, || {
                 plain_discards += 1
             }),
             (false, None)

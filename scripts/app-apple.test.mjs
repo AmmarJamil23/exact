@@ -963,8 +963,8 @@ test('a device build with entries takes the app\'s and the extension\'s profiles
   const wildcardOnly = refusal([wildcard]);
   assert.match(wildcardOnly, /com.exact.test: "Team wildcard" covers it but none grants the App Group group.com.exact.test, aps-environment \(development on a development profile/);
   assert.match(wildcardOnly, /com.exact.test.widgets: "Team wildcard" covers it but none grants the App Group group.com.exact.test\n/);
-  assert.match(wildcardOnly, /register the App ID com.exact.test with App Groups \(group.com.exact.test\) and Push Notifications, and the App ID com.exact.test.widgets with App Groups \(group.com.exact.test\); then make one development profile for each App ID that includes this phone/);
-  assert.match(refusal([appOnly]), /com.exact.test: provisioned\n  com.exact.test.widgets: no profile covers it\nIn the Apple Developer portal, register the App ID com.exact.test.widgets with App Groups \(group.com.exact.test\) and Keychain Sharing \(the group <prefix>.com.exact.test, or the team's <prefix>.\*\); then make one development profile for each App ID that includes this phone/);
+  assert.match(wildcardOnly, /register the App ID com.exact.test with App Groups \(group.com.exact.test\) and Push Notifications, and register the App ID com.exact.test.widgets with App Groups \(group.com.exact.test\); then make one development profile for each App ID that includes this phone/);
+  assert.match(refusal([appOnly]), /com.exact.test: provisioned\n  com.exact.test.widgets: no profile covers it\nIn the Apple Developer portal, register the App ID com.exact.test.widgets with App Groups \(group.com.exact.test\) and Keychain Sharing \(the group TEAM.com.exact.test, or the team's TEAM.\*\); then make one development profile for each App ID that includes this phone/);
   // The grants: the push environment agrees with the method; HealthKit is the app's alone; the Keychain group is
   // the one both sign (the extension's own App ID's group is no grant of it), or the team wildcard.
   assert.match(refusal([make('App', 'TEAM.com.exact.test', {groups:['group.com.exact.test'], aps:'production'}), extension]), /"App" covers it but none grants aps-environment/);
@@ -987,7 +987,7 @@ test('a device build with entries takes the app\'s and the extension\'s profiles
   assert.equal(entryProfiles({app, udid:'PHONE', installed:[appOnly, make('Wildcard extension', 'TEAM.com.exact.test.widgets', {groups:['group.com.exact.test'], keychain:['TEAM.*']})], named:null}).extension.name, 'Wildcard extension');
   const ownGroup = refusal([appOnly, make('Own group', 'TEAM.com.exact.test.widgets', {groups:['group.com.exact.test'], keychain:['TEAM.com.exact.test.widgets']})]);
   assert.match(ownGroup, /com.exact.test.widgets: "Own group" covers it but none grants the Keychain group TEAM.com.exact.test\n/);
-  assert.match(ownGroup, /register the App ID com.exact.test.widgets with Keychain Sharing \(the group TEAM.com.exact.test, or the team's TEAM.\*\)/);
+  assert.match(ownGroup, /enable Keychain Sharing \(the group TEAM.com.exact.test, or the team's TEAM.\*\) on the App ID com.exact.test.widgets/);
   // The conditions, each named: expiry, this phone, the team, the prefix, the method (before the phone).
   const expired = refusal([wildcard, make('App', 'TEAM.com.exact.test', {groups:['group.com.exact.test'], aps:'development', expires:new Date(Date.now()-day)}), extension]);
   assert.match(expired, /com.exact.test: "Team wildcard" covers it but none grants the App Group group.com.exact.test, aps-environment[\s\S]*?pushes\); "App" is for it but expired on \d{4}-\d\d-\d\d/);
@@ -1090,15 +1090,15 @@ test('a profile allows aps-environment only with the value the build signs under
   assert.throws(() => profile('PHONE', 'com.exact.test', ['aps-environment'], {installed:[], named:devProduction}), /EXACT_PROFILE \(Push\) does not allow it/);
 });
 
-test('a HealthKit grant signs with its entitlement, tvOS drops it, and a device build takes only a profile that allows it', async () => {
+test('HealthKit grants sign with their entitlements, tvOS drops them, and a device build takes only a profile that allows them', async () => {
   // LLP 1069.008.000 D2, D4, D5.
   const {entitlements, tvReach} = await import('../host/apple/build.mjs');
   const {allows} = await import('../host/apple/devices.mjs');
   const app = {id:'com.exact.test',manifest:{host:{ios:{}}}};
-  const health = 'com.apple.developer.healthkit';
-  const reach = {base:'en', locales:['en'], entitlements:[health], tvOmits:['NSHealthShareUsageDescription','NSHealthUpdateUsageDescription',health],
+  const health = 'com.apple.developer.healthkit', background = `${health}.background-delivery`;
+  const reach = {base:'en', locales:['en'], entitlements:[health, background], tvOmits:['NSHealthShareUsageDescription','NSHealthUpdateUsageDescription',health, background],
     usage:{NSHealthShareUsageDescription:{en:'Reads.'}, NSHealthUpdateUsageDescription:{en:'Reads.'}, NSMicrophoneUsageDescription:{en:'Hears.'}}};
-  for (const plist of [entitlements(app, null, true, reach, {simulator:true}), entitlements(app, 'TEAM', true, reach)]) assert.match(plist, /<key>com.apple.developer.healthkit<\/key><true\/>/);
+  for (const plist of [entitlements(app, null, true, reach, {simulator:true}), entitlements(app, 'TEAM', true, reach)]) assert.match(plist, /<key>com\.apple\.developer\.healthkit<\/key><true\/>.*<key>com\.apple\.developer\.healthkit\.background-delivery<\/key><true\/>/s);
   const tv = tvReach(reach);
   assert.deepEqual(tv.entitlements, []);
   assert.deepEqual(Object.keys(tv.usage), ['NSMicrophoneUsageDescription']);
@@ -1106,7 +1106,7 @@ test('a HealthKit grant signs with its entitlement, tvOS drops it, and a device 
   assert.equal(tvReach({usage:{A:{en:'x'}}}).usage.A.en, 'x', 'nothing to omit leaves reach alone');
   const wildcard = {entitlements:['application-identifier','get-task-allow','keychain-access-groups']}, explicit = {entitlements:[...wildcard.entitlements, health]};
   assert.ok(allows(wildcard, []) && allows(explicit, [health]));
-  assert.ok(!allows(wildcard, [health]) && !allows(null, []));
+  assert.ok(!allows(wildcard, [health]) && !allows(null, []) && !allows(explicit, [health, background]) && allows({entitlements:[...explicit.entitlements, background]}, [health, background]));
 });
 
 test('Swift under modules/apple is the app module even when it has no views', async () => {

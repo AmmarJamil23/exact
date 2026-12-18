@@ -2,6 +2,7 @@
 //! delivery waits for the authored deadline. Replacing a rule cannot alter a
 //! reply already selected for a ticket.
 
+use super::super::faults::counts_as_failure;
 use super::super::*;
 use crate::{CompletionTiming, FailureKind, Outcome, Response};
 use std::sync::Arc;
@@ -107,6 +108,10 @@ impl<D: DataSource> Runner<D> {
         let Some(i) = self.clock.fixtures.iter().position(|f| f.ticket == ticket) else {
             return Some((outcome, timing));
         };
+        if !self.holds(ticket) {
+            self.clock.fixtures.remove(i);
+            return Some((outcome, timing));
+        }
         // An explicit abort, grant refusal or failed body read wins immediately;
         // a delayed `exactBodyTo` fixture whose timeout beat `after_ms` returns
         // Timeout early to avoid writing the file and still waits until `f.due`.
@@ -138,12 +143,7 @@ impl<D: DataSource> Runner<D> {
         if f.due <= self.now_ms {
             let f = self.clock.fixtures.remove(i);
             if let Some(credit) = f.fetch_credit {
-                self.faults.count_fetch_delivery(
-                    &credit.prefix,
-                    &credit.fixture,
-                    timed_out,
-                    &credit.url,
-                );
+                self.credit_fetch_fixture(ticket, credit, timed_out);
             }
             return Some((outcome, timing));
         }
@@ -153,7 +153,17 @@ impl<D: DataSource> Runner<D> {
         None
     }
 
-    pub(super) fn prune_fixture_replies(&mut self) {
+    /// Counts a delayed fixture's delivery to `ticket` in the fault table,
+    /// and marks its ask when the fixture failed it.
+    fn credit_fetch_fixture(&mut self, ticket: u64, credit: FetchCredit, timed_out: bool) {
+        self.faults
+            .count_fetch_delivery(&credit.prefix, &credit.fixture, timed_out, &credit.url);
+        if timed_out || counts_as_failure(Some(&credit.fixture)) {
+            self.fault_failed(ticket);
+        }
+    }
+
+    pub(in crate::runner) fn prune_fixture_replies(&mut self) {
         if !self.clock.fixtures.is_empty() {
             let mut fixtures = std::mem::take(&mut self.clock.fixtures);
             fixtures.retain(|f| self.holds(f.ticket));
@@ -166,7 +176,10 @@ impl<D: DataSource> Runner<D> {
             .fixtures
             .iter()
             .filter(|f| {
-                f.reply.is_some() && ticket.is_none_or(|t| t == f.ticket) && self.holds(f.ticket)
+                f.reply.is_some()
+                    && ticket.is_none_or(|t| t == f.ticket)
+                    && self.holds(f.ticket)
+                    && !self.is_superseded(f.ticket)
             })
             .map(|f| f.due)
             .reduce(f64::min)
@@ -182,7 +195,7 @@ impl<D: DataSource> Runner<D> {
             .fixtures
             .iter()
             .enumerate()
-            .filter(|(_, f)| f.reply.is_some() && f.due <= at)
+            .filter(|(_, f)| f.reply.is_some() && f.due <= at && !self.is_superseded(f.ticket))
             .min_by(|(_, a), (_, b)| a.due.total_cmp(&b.due))
         {
             let f = self.clock.fixtures.remove(i);
@@ -190,12 +203,7 @@ impl<D: DataSource> Runner<D> {
                 continue;
             }
             if let Some(credit) = f.fetch_credit {
-                self.faults.count_fetch_delivery(
-                    &credit.prefix,
-                    &credit.fixture,
-                    f.timeout.is_some(),
-                    &credit.url,
-                );
+                self.credit_fetch_fixture(f.ticket, credit, f.timeout.is_some());
             }
             if let Some(credit) = f.stream_credit {
                 self.record_stream_credit(

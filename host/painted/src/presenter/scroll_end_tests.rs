@@ -1,17 +1,10 @@
 use super::*;
+use crate::presenter::fixtures::Rows;
 use exact_runner::{DataError, Value};
 
 mod reader_model_tests;
 
-#[derive(Default)]
-struct NoData;
-impl DataSource for NoData {
-    fn query(&mut self, name: &str, _: &[Value]) -> Result<Value, DataError> {
-        Err(DataError::UnknownSource(name.into()))
-    }
-}
-
-fn boot(scroll: bool) -> Presenter<NoData> {
+fn boot(scroll: bool) -> Presenter<()> {
     let source = format!(
         r#"component App
   state top = 0
@@ -44,10 +37,10 @@ fn boot(scroll: bool) -> Presenter<NoData> {
     boot_source(&source)
 }
 
-fn boot_source(source: &str) -> Presenter<NoData> {
+fn boot_source(source: &str) -> Presenter<()> {
     let (p, error) = Presenter::boot_with(
         &contract::compile(source).unwrap().encode(),
-        NoData,
+        (),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -91,7 +84,7 @@ fn discrete_notches_complete_at_their_sample_times() {
     }
 }
 
-fn text(p: &Presenter<NoData>, name: &str) -> String {
+fn text(p: &Presenter<()>, name: &str) -> String {
     p.host
         .runner()
         .slot(name)
@@ -100,13 +93,13 @@ fn text(p: &Presenter<NoData>, name: &str) -> String {
         .unwrap()
         .to_string()
 }
-fn press(p: &mut Presenter<NoData>, name: &str, at: f64) {
+fn press(p: &mut Presenter<()>, name: &str, at: f64) {
     let id = named(p, name);
     assert_eq!(p.host.dispatch_at(id, Event::Press, at), None);
     assert_eq!(p.after_commit(), None);
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
 }
-fn reader(p: &mut Presenter<NoData>, at: f64, dy: f32) {
+fn reader(p: &mut Presenter<()>, at: f64, dy: f32) {
     assert_eq!(p.clock(at), (at, None));
     let port = named(p, "port");
     let b = p.box_of(port).unwrap();
@@ -117,7 +110,7 @@ fn reader(p: &mut Presenter<NoData>, at: f64, dy: f32) {
         Some((0., dy))
     );
 }
-fn settled(p: &mut Presenter<NoData>) -> serde_json::Value {
+fn settled(p: &mut Presenter<()>) -> serde_json::Value {
     serde_json::from_str(&crate::agent::handle(p, r#"{"op":"clock","settle":true}"#)).unwrap()
 }
 
@@ -418,7 +411,7 @@ fn keyboard_command_completes_after_its_scroll() {
     p.tap(named(&p, "key")).unwrap();
     p.clock(5000.);
     p.hardware_key("ArrowDown", "ArrowDown", true, false);
-    p.run_commands(NoData::default);
+    p.run_commands(|| ());
     p.pump(5000.);
     assert_eq!(text(&p, "order"), "se");
     assert_eq!(number(&p, "endedAt"), 5000.);
@@ -650,14 +643,6 @@ fn recursive_end_commands_stop_at_the_agent_bound() {
 
 #[test]
 fn row_recycling_retires_the_previous_items_completion() {
-    struct Rows;
-    impl DataSource for Rows {
-        fn query(&mut self, _: &str, _: &[Value]) -> Result<Value, DataError> {
-            Ok(Value::list(
-                (0..200).map(|i| Value::Number(i as f64)).collect(),
-            ))
-        }
-    }
     let source = r#"component App
   resource rows = rows() as shape number[]
   state ends = 0
@@ -671,7 +656,7 @@ fn row_recycling_retires_the_previous_items_completion() {
 "#;
     let (mut p, error) = Presenter::boot_with(
         &contract::compile(source).unwrap().encode(),
-        Rows,
+        Rows::Fixed(200),
         (400., 500.),
         1.,
         PathBuf::new(),
@@ -764,7 +749,7 @@ fn bundle_activation_cancels_old_debt_even_when_node_ids_repeat() {
     let old = named(&p, "port");
     let plan = p.host.runner().plan().encode();
     p.set_updates(Some(Box::new(StagedPlan(plan.into()))));
-    assert!(p.activate_update(NoData).unwrap());
+    assert!(p.activate_update(()).unwrap());
     assert_eq!(named(&p, "port"), old);
     assert_eq!(
         p.scroll_of(old).1,
@@ -906,7 +891,7 @@ fn ordinary_follow_completes_growth_but_not_opening_resize_or_clamp() {
         box width=200 height=height
 "#,
         );
-        let acknowledge = |p: &mut Presenter<NoData>| {
+        let acknowledge = |p: &mut Presenter<()>| {
             if displayed {
                 let frame = p.display_frame().unwrap();
                 assert!(p.display_complete(&frame));
@@ -1060,7 +1045,7 @@ fn safe_area_adjustments_preserve_scroll_completion() {
                 ..Window::default()
             };
             assert_eq!(p.set_window(window), None);
-            let acknowledge = |p: &mut Presenter<NoData>| {
+            let acknowledge = |p: &mut Presenter<()>| {
                 if displayed {
                     let frame = p.display_frame().unwrap();
                     assert!(p.display_complete(&frame));
@@ -1121,7 +1106,7 @@ fn enabling_end_follow_completes_an_established_scroller() {
         box height=500
 "#,
             ));
-            let acknowledge = |p: &mut Presenter<NoData>| {
+            let acknowledge = |p: &mut Presenter<()>| {
                 if displayed {
                     let frame = p.display_frame().unwrap();
                     assert!(p.display_complete(&frame));

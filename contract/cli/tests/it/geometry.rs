@@ -615,27 +615,27 @@ fn query_selector_all_excludes_closed_top_layer_and_native_split_list() {
     .unwrap();
     r.set_viewport(1000.0, 800.0).unwrap();
     let root = r.kernel().roots()[0];
-    r.kernel_mut()
-        .compute_layout(root, Offer::definite(1000.0, 800.0))
-        .unwrap();
-    r.act("probe", vec![]).unwrap();
-    assert_eq!(
-        r.slot("hits"),
-        Some(&Value::list(vec![Value::str("detail")]))
-    );
-    assert_eq!(
-        r.slot("point"),
-        Some(&Value::list(vec![Value::str("detail")]))
-    );
     let menu = r.kernel().find_by_id("menu")[0];
     let dialog = r.kernel().find_by_id("closed-dialog")[0];
     let open = [menu, dialog].map(|key| r.kernel().arena().local_id(key.index));
-    r.top_layer(&open);
-    r.act("probe", vec![]).unwrap();
-    assert_eq!(
-        r.slot("hits"),
-        Some(&Value::list(vec![Value::str("closed-dialog-item")]))
-    );
+    for shown in [false, true, false] {
+        r.kernel_mut().measure_dialog(open[1], shown);
+        r.kernel_mut()
+            .compute_layout(root, Offer::definite(1000.0, 800.0))
+            .unwrap();
+        r.top_layer(if shown { &open } else { &[] });
+        r.act("probe", vec![]).unwrap();
+        let item = if shown {
+            "closed-dialog-item"
+        } else {
+            "detail"
+        };
+        let expected = Value::list(vec![Value::str(item)]);
+        assert_eq!(r.slot("hits"), Some(&expected));
+        if !shown {
+            assert_eq!(r.slot("point"), Some(&expected));
+        }
+    }
 }
 
 #[test]

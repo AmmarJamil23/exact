@@ -82,3 +82,70 @@ fn quoted_strings_preserve_unicode_and_escape_boundaries() {
     quote("é\u{0}🦀\u{8}\u{c}\u{1f}\u{7f}", &mut json);
     assert_eq!(json, "\"é\\u0000🦀\\u0008\\u000c\\u001f\u{7f}\"");
 }
+
+#[test]
+fn source_hold_wire_reads_first_faults_and_validates_args() {
+    let p = contract::compile("component App\n  view\n    text \"x\"\n").unwrap();
+    let mut l = crate::time::Launch::NONE;
+    l.faults = Some(String::new());
+    let (k, d) = (exact_kernel::Kernel::with_monospace(), Default::default());
+    let mut r = crate::time::launching_with(l, || Runner::boot(p, (), k, d, "/")).unwrap();
+    let q = |f: &str| format!(r#"{{"op":"prefer","faults":{{{f}}}}}"#);
+    assert!(handle(&r, &q(r#""hold\u0053ource":"feed""#)).contains("holdSource"));
+    assert!(!handle(&r, r#"{"op":"prefer","faults":{"\u0066ail":"/y"}}"#).contains("/y"));
+    assert!(!handle(&r, r#"{"op":"prefer","f\u0061ults":{"fail":"/z"}}"#).contains("/z"));
+    let b = r#"{"op":"prefer","faults":{},"x":{"releaseSource":"feed"}}"#;
+    assert!(source_hold_refusal(b).is_none() && source_hold_refusal(r#"{"\u006fp"#).is_none());
+    let ext = r#"{"op":"prefer","\u0065xtension":{},"faults":{"releaseSource":"feed"}}"#;
+    let cut = r#"{"op":"prefer","faults":{"releaseSource":"feed"}"#;
+    assert!(handle(&r, ext).contains("combined") && release_source(&mut r, cut).unwrap().is_err());
+    assert!(handle(&r, &q(r#""holdSource":1"#)).contains("needs a source name"));
+    assert!(handle(&r, &q(r#""holdSource":"f","times":1"#)).contains("count"));
+    assert!(handle(&r, &q(r#""holdSource":"f","method":"GET""#)).contains("method"));
+    let mix = q(r#""holdSource":"feed","drop\u0053tream":"/absent","release":"/slow""#);
+    assert!(handle(&r, &mix).contains("combined") && release_fetch(&mut r, &mix).is_none());
+    let d = r#"{"op":"prefer","faults":{"releaseSource":"feed"},"faults":{"dropStream":"/a"}}"#;
+    let esc = r#"{"\u006fp":"pr\u0065fer","f\u0061ults":{"release\u0053ource":"feed"}}"#;
+    assert!(drop_stream(&mut r, d).is_none() && release_source(&mut r, esc).unwrap().is_ok());
+    assert!(!r.faults().json().contains("holdSource"));
+    let sib = r#"{"op":"prefer","faults":{},"other":{"release":"/old"}}"#;
+    assert!(release_fetch(&mut r, sib).is_none() && !handle(&r, sib).contains("error"));
+}
+
+#[test]
+fn tree_reports_open_for_popovers_and_dialogs_and_omits_it_elsewhere() {
+    let p = contract::compile(
+        "component App\n  view\n    column testId=\"page\"\n      column id=\"menu\" popover=\"manual\" testId=\"menu\"\n        text \"item\" testId=\"item\"\n      dialog id=\"dlg\" testId=\"dlg\"\n        text \"hi\"\n",
+    )
+    .unwrap();
+    let (k, d) = (exact_kernel::Kernel::with_monospace(), Default::default());
+    let mut r = Runner::boot(p, (), k, d, "/").unwrap();
+    let open_of = |r: &Runner<()>, tid: &str| -> Option<bool> {
+        let tree: serde_json::Value = serde_json::from_str(&handle(r, r#"{"op":"tree"}"#)).unwrap();
+        let node = tree["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["props"]["testId"] == tid)
+            .unwrap();
+        node.get("open").and_then(serde_json::Value::as_bool)
+    };
+    assert_eq!(open_of(&r, "page"), None);
+    assert_eq!(open_of(&r, "item"), None);
+    assert_eq!(open_of(&r, "menu"), Some(false));
+    assert_eq!(open_of(&r, "dlg"), Some(false));
+    let id_of = |r: &Runner<()>, tid: &str| {
+        let k = r.kernel();
+        k.node_by_key(k.find_by_test_id(tid)[0]).unwrap().id
+    };
+    let (menu, dlg) = (id_of(&r, "menu"), id_of(&r, "dlg"));
+    r.top_layer(&[menu]);
+    assert_eq!(open_of(&r, "menu"), Some(true));
+    assert_eq!(open_of(&r, "dlg"), Some(false));
+    r.top_layer(&[menu, dlg]);
+    assert_eq!(open_of(&r, "menu"), Some(true));
+    assert_eq!(open_of(&r, "dlg"), Some(true));
+    r.top_layer(&[]);
+    assert_eq!(open_of(&r, "menu"), Some(false));
+    assert_eq!(open_of(&r, "dlg"), Some(false));
+}

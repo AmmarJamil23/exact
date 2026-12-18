@@ -212,6 +212,37 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
     pub fn render_hooks(&self) -> &H {
         &self.hooks
     }
+    pub(super) fn reset_device(&mut self) -> bool {
+        self.hooks.device_lost();
+        self.hook_clock.reset();
+        self.gpu_timing = None;
+        self.look.retiered();
+        for child in &mut self.placed.children {
+            child.texture = None;
+        }
+        self.device = false;
+        self.render = None;
+        self.ready_work = None;
+        self.output_opaque = false;
+        // The replacement device's textures are delivered again.
+        self.waiting.clear();
+        self.held_back = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.uploads = None;
+        }
+        self.format = None;
+        self.storage_limit = 0;
+        if ASSETS && !self.device_assets_invalidated {
+            if let Some(sim) = &mut self.sim {
+                sim.invalidate_device_assets();
+                self.device_assets_invalidated = true;
+            }
+        }
+        self.assets_dirty = true;
+        self.dirty = true;
+        true
+    }
     fn ensure_renderer(
         &mut self,
         device: &wgpu::Device,
@@ -693,11 +724,6 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
             rung.clamp(&mut input, authored);
             renderer.set_water_effects(rung.water_effects());
         }
-        // Every pixel the renderer stores has alpha one: each clear of the
-        // output stores one, opaque draws write one, and every blend composes
-        // alpha OVER, which keeps a destination alpha of one at one (tests
-        // `every_output_pixel_stores_alpha_one`). Hooks can write any alpha.
-        self.output_opaque = !H::ENABLED;
         self.perf.lights(input.lights.len(), input.lights_dropped);
         input.headroom = frame.headroom;
         // Armed perf adds asynchronous pass timings and per-view culling counts.
@@ -780,6 +806,9 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
                 return false;
             }
         };
+        // Every pixel the stock renderer stores has alpha one (tests
+        // `every_output_pixel_stores_alpha_one`). Hooks opt in explicitly.
+        self.output_opaque = !H::ENABLED || self.hooks.opaque_output();
         self.hook_poses.track(self.hooks.entities(), sim.world());
         let pipeline = if measure {
             self.perf
@@ -1013,14 +1042,15 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
     /// `frame` and feed them, as the next `render_frame` would. At 256,000
     /// moving cubes on a Pixel 5 a tick and its upload take 8 ms, so a frame
     /// that waited for the GPU and then ran two missed its display frame too.
-    /// Only for a plain live frame with nothing pending first: a frame to
-    /// seed, assets, hooks.
+    /// Not while dirty, resting (a wake runs first), seeking, before the first
+    /// ready frame (assets and hooks), or while hooks cannot draw.
     pub(super) fn advance_frame(&mut self, frame: &Frame) {
-        if H::ENABLED
-            || self.dirty
+        if self.dirty
+            || self.resting
             || self.error.is_some()
             || frame.seekable
             || self.render.is_none()
+            || (H::ENABLED && !self.hooks.drawable())
         {
             return;
         }
@@ -1029,7 +1059,7 @@ impl<G: Game, P: Executor, const ASSETS: bool, H: crate::Hooks> WorldSurface<G, 
         };
         if !frame.now_ms.is_finite()
             || sim.is_loading()
-            || (ASSETS && self.ready_work.is_none())
+            || ((ASSETS || H::ENABLED) && self.ready_work.is_none())
             || self.generation != sim.world().presentation_generation()
         {
             return;
