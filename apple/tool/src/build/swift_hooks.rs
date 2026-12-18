@@ -626,6 +626,15 @@ impl SwiftHooks {
             &self.route_splits,
             &self.route_detents,
         );
+        let shape_flags = if self.hover {
+            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline"
+        } else {
+            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline"
+        };
+        let _ = writeln!(
+            out,
+            "  @inline(__always) func viewShapeFlags() -> UInt32 {{ {shape_flags} }}"
+        );
         self.emit_row_recycle_hooks(out);
         if !(self.scroll && self.viewport) {
             out.push_str("  @inline(__always) func locateScrollInset(_ id: UInt32, under parent: UIView) {}\n");
@@ -1368,15 +1377,6 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func takePooledLayer() -> CALayer? { nil }\n");
             return;
         }
-        let shape_flags = if self.hover {
-            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline"
-        } else {
-            "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline"
-        };
-        let _ = writeln!(
-            out,
-            "  @inline(__always) func rowRecycleShapeFlags() -> UInt32 {{ {shape_flags} }}"
-        );
         let poolable_label = if self.typography {
             "PlainTypographyLabel.self"
         } else {

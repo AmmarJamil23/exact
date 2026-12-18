@@ -284,6 +284,31 @@ the previous start. Ctrl+Down moves to the next start or document end.
 Use the [rope line index](../host/windows/editor/tests/words.rs) even
 during layout. Include empty paragraphs and treat CRLF as one break.
 
+Share the [paragraph index](../host/windows/editor/src/tsf/span.rs)
+with UI Automation. For a paragraph request, convert the starting
+position to a hard line number and look up the destination directly.
+For a line request, stop at the first laid-out paragraph in the
+direction of travel. Count its visual rows before continuing. This
+keeps jumps across distant paragraphs independent of the number of
+unpainted lines. No request starts layout.
+
+Return the actual signed distance for a
+[range endpoint](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-moveendpointbyunit).
+A final newline and the end of the document are one stop. Leave room
+for the last unit when [moving a nonempty range](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-move).
+[Compare with Ctrl+Up and Ctrl+Down](../host/windows/editor/tests/words.rs)
+from inside CRLF, at an empty paragraph and at both document edges.
+
+[Put a two-row paragraph](../host/windows/tests/multiline.rs) between
+8,192 short paragraphs on each side. End with a newline. Before paint,
+count 16,385 steps. After paint, count 16,386 and reach the wrap on
+step 8,193 from either end. Time five warm round trips in the editor
+at 96 DPI. Require the median for two bulk requests to be less than
+a quarter of a forward walk in individual steps. In an optimized
+Windows 11 x64 build, the round trip fell from 8.72 ms to 4.4 µs and
+the individual forward walk from 7.68 to 5.66 ms. The times exclude
+layout, painting and calls across processes.
+
 Page Up and Page Down move by the number of complete visual rows less
 one, with a minimum step of one row. Keep the preferred column and the
 caret's position on screen when space permits. Clamp at the document

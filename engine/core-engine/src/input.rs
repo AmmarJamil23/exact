@@ -255,27 +255,26 @@ where
             return None;
         }
         if self.view.status.dirty() && self.plan.router.is_some() {
-            let tables = self.view.sites.project::<EDITS>(
+            // A timer or reply can require settlement without changing any scene row.
+            // Input sees the latest snapshot, including a revision awaiting its receipt.
+            let base = s.core().scene_base();
+            if !self.view.status.routed() && base.head == base.frozen.unwrap_or(base.acknowledged) {
+                return Some(id);
+            }
+            let projection = self.view.sites.project::<EDITS>(
                 &s.style_reader(),
                 &self.view.entries,
                 &mut self.view.numbers.clone(),
             );
+            let tables = projection.ok()?.tables;
+            let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
             #[cfg(exact_native)]
-            {
-                let mut producer =
-                    Producer::new(self.view.scene.session(), self.view.generation).ok()?;
-                producer.walked(tables.ok()?.tables).ok()?;
-                target.revision = producer.snapshot().header.revision;
-                return accepts(producer.snapshot(), &target).then_some(id);
-            }
+            fresh.walked(tables).ok()?;
             #[cfg(not(exact_native))]
-            {
-                let mut fresh = Scene::new(self.view.scene.session(), self.view.generation).ok()?;
-                fresh.make(None, &tables.ok()?.tables).ok()?;
-                let shown = fresh.snapshot();
-                target.revision = shown.header.revision;
-                return accepts(&shown, &target).then_some(id);
-            }
+            fresh.make(None, &tables).ok()?;
+            let shown = fresh.snapshot();
+            target.revision = shown.header.revision;
+            return accepts(&shown, &target).then_some(id);
         }
         Some(id)
     }
@@ -1021,7 +1020,7 @@ where
             }
         }
         let (did_reset, opened_windows) =
-            Self::collect_window_commit(session, self.window.webpage_origin.as_deref());
+            Self::collect_window_commit(session, &mut self.view, &self.window);
         self.view.status.changed(false);
         #[cfg(not(exact_core_no_std))]
         self.collect_host_commands(Some(id));
@@ -1152,7 +1151,8 @@ where
     /// Collect and deliver any host commands on action turns.
     pub(super) fn collect_window_commit(
         session: &mut exact_core_plan::Session<DATA, SELECT>,
-        webpage_origin: Option<&str>,
+        view: &mut PublicationState<SELECT>,
+        window: &WindowState,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
         if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS } {
             for (_, args) in
@@ -1160,6 +1160,7 @@ where
             {
                 if let [id, key, _, _, _, _, _] = args.as_slice() {
                     let Some(list_id) = id.as_str() else { continue };
+                    view.forget_frames();
                     let _ = session.seek_window_by_id(list_id, key);
                 }
             }
@@ -1177,7 +1178,7 @@ where
                     .route()
                     .map(|(routes, _)| {
                         let key = routes
-                            .entity_key(url, reuse_override, webpage_origin)
+                            .entity_key(url, reuse_override, window.webpage_origin.as_deref())
                             .ok()
                             .flatten();
                         let reuse = reuse_override.unwrap_or_else(|| key.is_some());

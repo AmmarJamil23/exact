@@ -946,20 +946,12 @@ pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
         })
 }
 
+pub(crate) mod symbols;
+pub use symbols::SymbolIndex;
+
 /// Optional native image roots are absent from an app that selects no image.
-pub fn image_roots(symbols: &str) -> Vec<&'static str> {
-    [
-        "SceneImageView",
-        "ImageLoader",
-        "ImageDecodeScheduler",
-        "ImageDiskCache",
-        "ImagePixels",
-        "exact_images_clock_shown_create",
-        "exact_images_snapshot_source",
-    ]
-    .into_iter()
-    .filter(|name| symbols.contains(name))
-    .collect()
+pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
+    Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
 /// An accessibility role or state selects the accessibility presenter and the reader of state
