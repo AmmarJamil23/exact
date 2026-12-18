@@ -112,11 +112,12 @@ fn a_region_makes_nothing_of_a_row_with_no_unit() {
     };
     let regions = DYNAMIC.regions.unwrap();
     let work = |p: &exact_plan::Plan| {
+        let styles = (DYNAMIC.styles, DYNAMIC.style_column);
         let shape = state::work_tests::allocations(|| {
-            (regions.shape)(p, DYNAMIC.styles, DYNAMIC.columns).unwrap();
+            (regions.shape)(p, styles, DYNAMIC.columns).unwrap();
         });
         let lower = state::work_tests::allocations(|| {
-            (regions.lower)(p, DYNAMIC.body.lower, DYNAMIC.styles, DYNAMIC.columns, None).unwrap();
+            (regions.lower)(p, DYNAMIC.body.lower, styles, DYNAMIC.columns, None).unwrap();
         });
         (shape, lower)
     };

@@ -72,7 +72,7 @@ pub struct StyleUnit {
 #[derive(Clone, Copy)]
 pub struct LineHeights {
     pub(crate) open: Option<StyleLink>,
-    prepare: fn(&StyleUnit, &Plan, &BindingsRow) -> Option<Binding>,
+    prepare: fn(&StyleUnit, &Plan, &BindingsRow, Option<crate::StyleColumn>) -> Option<Binding>,
 }
 
 impl LineHeights {
@@ -143,11 +143,17 @@ impl StyleUnit {
         }
     }
 
-    pub(crate) fn prepare(&self, p: &Plan, b: &BindingsRow, paint: bool) -> Option<Binding> {
+    pub(crate) fn prepare(
+        &self,
+        p: &Plan,
+        b: &BindingsRow,
+        paint: bool,
+        column: Option<crate::StyleColumn>,
+    ) -> Option<Binding> {
         let bind = (if paint { self.paint?.bind } else { self.bind })?;
         if !paint && b.id == crate::vocab::StyleId::LineHeight as u16 {
             if let Some(readers) = self.line_height {
-                return (readers.prepare)(self, p, b);
+                return (readers.prepare)(self, p, b, column);
             }
         }
         bind(p, b, self.parse)
@@ -157,31 +163,36 @@ impl StyleUnit {
         &self,
         p: &Plan,
         b: &BindingsRow,
+        column: Option<crate::StyleColumn>,
     ) -> Option<Binding> {
         if guarded_values::<{ crate::GUARD_CALLS }>(p, b, |_| Some(())).is_some() {
             return self.bind?(p, b, self.parse);
         }
-        let open_height = if let Some(value) = crate::fixed_template(p, b) {
-            match (self.parse)(p, b, &value)? {
-                Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {
-                    None
-                }
-                Declaration::Clear => None,
+        if let Some(value) = crate::fixed_template(p, b) {
+            let declaration = column
+                .and_then(|c| self.metric?(p, b, &value, c))
+                .or_else(|| (self.parse)(p, b, &value))?;
+            match declaration {
+                Declaration::Set(v) if self.missing_environment(P::LINE_HEIGHT, v).is_none() => {}
+                Declaration::Clear => {}
                 _ => return None,
             }
-        } else {
-            if !OPEN
-                || (!THEMED && LineHeights::needs_theme(p))
-                || (self.named.is_none() && may_return_unit(p, b, "rem"))
-            {
-                return None;
-            }
-            self.line_height?.open
-        };
+            let mut forms = Alternatives::default();
+            forms
+                .strings
+                .insert(value.as_str()?.to_owned(), declaration);
+            return Some(Box::new(forms));
+        }
+        if !OPEN
+            || (!THEMED && LineHeights::needs_theme(p))
+            || (self.named.is_none() && may_return_unit(p, b, "rem"))
+        {
+            return None;
+        }
         Some(Box::new(DynamicStyle {
             binding: *b,
             parse: self.parse,
-            open_height,
+            open_height: self.line_height?.open,
             tracked: None,
         }))
     }

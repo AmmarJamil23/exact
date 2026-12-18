@@ -584,7 +584,13 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         } else {
             None
         };
-        let program = (link.lower)(p, lower, links.styles, columns, template)?;
+        let program = (link.lower)(
+            p,
+            lower,
+            (links.styles, links.style_column),
+            columns,
+            template,
+        )?;
         let (link, program) =
             if SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
                 crate::lists::cells::select(p, links.style_column.unwrap(), link, program)
@@ -755,7 +761,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     links
                         .styles
                         .ok_or("link the computed style")?
-                        .prepare(p, &b, paint)
+                        .prepare(p, &b, paint, links.style_column)
                         .ok_or_else(|| {
                             format!(
                                 "unrepresented style alternative for {}",

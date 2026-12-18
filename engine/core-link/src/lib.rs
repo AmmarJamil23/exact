@@ -1125,9 +1125,11 @@ fn style_entries(
         scale_origin |= id == StyleId::TransformOrigin;
         borders |= style_operand(id).is_some_and(|p| p.border_style_side().is_some());
         let paint = paint::field(id.name()).is_some() || id == StyleId::PlaceholderColor;
-        // A literal a metric column decides has an answer for each column that gives it
-        // one, and none from the column this process shows.
-        if let Some(v) = literal.as_ref() {
+        // A straight-line helper can name a base length even without a literal sibling.
+        let fixed = (id == StyleId::LineHeight && literal.is_none())
+            .then(|| exact_core_plan::fixed_template(p, &b))
+            .flatten();
+        if let Some(v) = literal.as_ref().or(fixed.as_ref()) {
             let mut decided = false;
             for &col in metric_cols {
                 if let Some(decl) = metric(p, &b, v, col) {
@@ -1149,6 +1151,10 @@ fn style_entries(
                 }
             }
             if decided {
+                if fixed.is_some() {
+                    computed = true;
+                    line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
+                }
                 baked = true;
                 continue;
             }
@@ -1222,7 +1228,7 @@ fn style_entries(
                     }
                     if id == StyleId::LineHeight {
                         table_choices.insert(binding);
-                        if let Some(v) = exact_core_plan::fixed_template(p, &b) {
+                        if let Some(v) = fixed {
                             arm(&v, parse_fn(p, &b, &v)?)?;
                             line_height.get_or_insert("Some(exact_core_plan::LineHeights::FIXED)");
                         } else {

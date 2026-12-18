@@ -236,6 +236,27 @@ component App:
         "",
     ),
     (
+        "base-helper-leading",
+        r#"fn named(s: string) -> string = `space.${s}`
+fn offset(s: string) -> string = `calc(2rem + space.${s})`
+component App:
+  state visible = false
+  action show:
+    visible = true
+  view:
+    column font-size=20:
+      button "Go" press=show testId="go"
+      text "Literal" testId="literal" line-height="space.md"
+      text "Direct" testId="direct" line-height=named("md")
+      text "Calculated" testId="calculated" line-height=offset("md")
+      if visible:
+        text "First" testId="mounted" line-height=named("md")
+        text "Second" testId="more" line-height=offset("md")
+"#,
+        "md",
+        "sm",
+    ),
+    (
         "metric-leading",
         r#"component App:
   state h = "26px"

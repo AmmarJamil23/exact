@@ -765,3 +765,68 @@ fn restored_line_height_is_open_before_mount_and_on_reveal() {
         },
     );
 }
+
+#[test]
+fn fixed_line_height_helpers_read_base_lengths_in_the_host_column() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/base-helper-leading.with.rs"));
+    const OLD: Links = include!(concat!(env!("OUT_DIR"), "/base-helper-leading.without.rs"));
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/base-helper-leading.plan"
+    )))
+    .unwrap();
+    fn verify(mut engine: impl Engine, base: f32) {
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        drain_scene(&mut engine, &mut scene);
+        let go = find(&mut engine, "go");
+        assert_eq!(engine.post(Event::Press { node: go }), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        drain_scene(&mut engine, &mut scene);
+        for (id, height) in [
+            ("literal", base),
+            ("direct", base),
+            ("mounted", base),
+            ("calculated", 2. * VIEWPORT.font + base),
+            ("more", 2. * VIEWPORT.font + base),
+        ] {
+            let node = find(&mut engine, id);
+            assert_eq!(scene.item(node).unwrap().node.height, height, "{id}");
+        }
+    }
+    for (column, base) in [(StyleColumn::Ios, 16.), (StyleColumn::Mac, 10.)] {
+        let inputs = || HostInputs { column, ..host() };
+        verify(CoreEngine::new(&plan, 7, inputs()).unwrap(), base);
+        let product = CoreEngine::<
+            false,
+            { edits(&LINKS) },
+            { routes(&LINKS) },
+            { LINKS.selection() },
+        >::product(&plan, 7, inputs(), LINKS.in_column(column))
+        .unwrap();
+        verify(product, base);
+    }
+    assert!(LINKS.styles.unwrap().font_math.is_some());
+    for styles in [
+        &const {
+            exact_core_plan::StyleUnit {
+                metric: OLD.styles.unwrap().metric,
+                ..*LINKS.styles.unwrap()
+            }
+        },
+        &const {
+            exact_core_plan::StyleUnit {
+                font_math: None,
+                ..*LINKS.styles.unwrap()
+            }
+        },
+    ] {
+        refuses_incomplete::<{ LINKS.selection() }>(
+            &plan,
+            Links {
+                styles: Some(styles),
+                ..LINKS
+            },
+        );
+    }
+}

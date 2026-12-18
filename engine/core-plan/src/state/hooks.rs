@@ -669,7 +669,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         && self.core.declaration(*slot).is_none()
                     {
                         let paint = matches!(field, Field::HostStyle(_));
-                        links.styles.and_then(|u| u.prepare(p, &b, paint))
+                        links
+                            .styles
+                            .and_then(|u| u.prepare(p, &b, paint, links.style_column))
                     } else {
                         None
                     };

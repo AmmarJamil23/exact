@@ -419,7 +419,10 @@ impl Sole for Holes<'_, '_> {
 fn lower<const ROWS: u32, const WINDOWS: bool>(
     p: &Plan,
     body: crate::BodyLink,
-    styles: Option<&'static crate::StyleUnit>,
+    styles: (
+        Option<&'static crate::StyleUnit>,
+        Option<crate::StyleColumn>,
+    ),
     columns: Option<&'static crate::ColumnLink>,
     template: Option<crate::regions::RegionTemplate>,
 ) -> Result<Box<dyn Any>, String> {
