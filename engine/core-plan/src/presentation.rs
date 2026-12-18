@@ -106,7 +106,7 @@ fn paired_rotations(
     let mut axes = fields(StyleId::RotateAxis);
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
         axes.next()
-            .is_some_and(|axis| p.code(axis.expr) == p.code(angle.expr))
+            .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
             && accepts(index, &angle)
     }) && axes.next().is_none()
 }
@@ -284,7 +284,7 @@ impl Presentation {
             return Some(());
         }
         if matches!(id, StyleId::Transition | StyleId::LayoutTransition)
-            && crate::direct(plan.code(b.expr), Opcode::Str).is_none()
+            && crate::direct(&plan.code_at(b.expr), Opcode::Str).is_none()
         {
             // Compile one timing list per declaration. Each mounted instance
             // chooses between the list and none without parsing on a drag.
@@ -311,7 +311,7 @@ impl Presentation {
             })?;
             return self.transition(list.as_ref().map_or("none", |(text, _)| text), layout);
         }
-        let text = plan.str(StrId(crate::direct(plan.code(b.expr), Opcode::Str)?));
+        let text = plan.str(StrId(crate::direct(&plan.code_at(b.expr), Opcode::Str)?));
         match id {
             StyleId::TouchAction => {
                 self.touch = match text {
@@ -344,8 +344,8 @@ fn rotation_choices<const CHOICES: bool>(
     b: &BindingsRow,
     planar: bool,
 ) -> Option<bool> {
-    let ty =
-        crate::direct(plan.code(b.expr), Opcode::LoadDerive).map(|id| plan.derives[id as usize].ty);
+    let ty = crate::direct(&plan.code_at(b.expr), Opcode::LoadDerive)
+        .map(|id| plan.derives[id as usize].ty);
     let mut moves = false;
     let mut check = |value: exact_plan::Value| {
         if ty.is_some_and(|ty| !value.conforms(plan, ty)) {
@@ -360,7 +360,7 @@ fn rotation_choices<const CHOICES: bool>(
     } else if CHOICES {
         // Persisted or host-supplied state can select an angle but cannot bound its values.
         let expr = crate::code::value_expr(plan, b)?;
-        if crate::direct(plan.code(expr), Opcode::LoadSlot).is_some() {
+        if crate::direct(&plan.code_at(expr), Opcode::LoadSlot).is_some() {
             return None;
         }
         crate::code::guarded_values::<0>(plan, b, check)?;
@@ -658,7 +658,7 @@ pub fn resolve(plan: &Plan) -> Policies {
 pub fn scale_origin(plan: &Plan, node: &NodesRow, b: &BindingsRow) -> bool {
     b.kind == BindingKind::Style
         && b.id == StyleId::TransformOrigin as u16
-        && crate::direct(plan.code(b.expr), Opcode::Str).is_some()
+        && crate::direct(&plan.code_at(b.expr), Opcode::Str).is_some()
         && !may_have_gesture(plan, node)
         && !node
             .bindings
@@ -738,7 +738,7 @@ fn gesture_owner<const PRESENCE: bool>(plan: &Plan, node: &NodesRow) -> Option<G
     if datasets.next().is_some() {
         return None;
     }
-    if let Some(id) = crate::direct(plan.code(dataset.expr), Opcode::Str) {
+    if let Some(id) = crate::direct(&plan.code_at(dataset.expr), Opcode::Str) {
         return Some(if gesture_spec(plan.str(StrId(id))).is_some() {
             Gesture::Present
         } else {
@@ -768,7 +768,7 @@ fn gesture_dataset<const PRESENCE: bool>(
     arm: Option<exact_plan::ArmsId>,
     code: exact_plan::Code,
 ) -> Option<Gesture> {
-    use exact_plan::{bytecode::instructions, Opcode as Op, Stdlib, TypeKind, TypesId};
+    use exact_plan::{bytecode::instructions_of, Opcode as Op, Stdlib, TypeKind, TypesId};
     #[derive(Clone, Copy, PartialEq)]
     enum Input {
         Literal(bool),
@@ -796,7 +796,7 @@ fn gesture_dataset<const PRESENCE: bool>(
     let mut joins: BTreeMap<usize, Vec<Input>> = BTreeMap::new();
     let mut callback_end = 0;
     let mut falls_through = true;
-    let mut ops = instructions(plan.code(code));
+    let mut ops = instructions_of(plan.code_at(code));
     while let Some(instruction) = ops.next() {
         let op = instruction.ok()?;
         if op.pc < callback_end {

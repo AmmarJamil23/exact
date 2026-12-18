@@ -26,7 +26,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Prop
                 && b.id == PropId::AccessibilityRole as u16
-                && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+                && match exact_core_plan::direct(&p.code_at(b.expr), exact_plan::Opcode::Str) {
                     Some(s) => p.str(exact_plan::StrId(s)) == expected,
                     None => true,
                 }
@@ -37,7 +37,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == BindingKind::Style
                 && b.id == StyleId::Appearance as u16
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                && exact_core_plan::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "none")
         })
     };
@@ -58,9 +58,10 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
                 && child.node_type == NodeType::Image as u8
                 && child.bindings.iter().any(|id| {
                     let b = p.binding(id);
+                    let expr = &p.code_at(b.expr);
                     b.kind == BindingKind::Prop
                         && b.id == PropId::ImageSource as u16
-                        && match exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str) {
+                        && match exact_core_plan::direct(expr, exact_plan::Opcode::Str) {
                             Some(s) => {
                                 let src = p.str(exact_plan::StrId(s));
                                 src.starts_with("symbol:")
@@ -108,7 +109,7 @@ pub fn plan_uses_material(p: &Plan) -> bool {
             && !t.eq_ignore_ascii_case("initial")
     };
     let is_literal_none = |b: &exact_plan::BindingsRow| {
-        p.code(b.expr)
+        p.code_at(b.expr)
             == [
                 exact_plan::Opcode::None as u8,
                 exact_plan::Opcode::Return as u8,
@@ -573,7 +574,7 @@ pub fn plan_uses_video(p: &Plan) -> bool {
             let b = p.binding(id);
             b.kind == exact_plan::BindingKind::Prop
                 && b.id == semantic_tag
-                && exact_core_plan::direct(p.code(b.expr), exact_plan::Opcode::Str)
+                && exact_core_plan::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
                     .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
         });
         !is_audio
@@ -625,7 +626,7 @@ pub fn plan_uses_hrefs(p: &Plan) -> bool {
 /// additional properties require a host that can rebind the whole program.
 pub fn literal_gesture<'a>(p: &'a Plan, b: &exact_plan::BindingsRow) -> Option<&'a str> {
     use exact_plan::Opcode;
-    let mut ops = exact_plan::bytecode::instructions(p.read_code(p.code(b.expr)).0);
+    let mut ops = exact_plan::bytecode::instructions_of(p.read_code_at(b.expr).0);
     let key = ops.next()?.ok()?;
     let value = ops.next()?.ok()?;
     let build = ops.next()?.ok()?;
@@ -675,7 +676,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
             {
                 return false;
             }
-            if p.code(b.expr) == none_code {
+            if p.code_at(b.expr) == none_code {
                 return false;
             }
             if let Some(val) = exact_core_plan::literal_value(p, &b) {

@@ -160,14 +160,14 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
     if session {
         p.each_code(&mut |row| {
             if row.len > 0 {
-                bodies.insert(p.code(row));
+                bodies.insert(p.code_at(row));
             }
         });
     }
     let mut out = String::from("{\n");
     if session && development {
         for bytes in bodies {
-            exact_core_eval::lower(bytes)?;
+            exact_core_eval::lower(&bytes)?;
         }
         // Plan validation checks jumps. The census checks handlers and Send operands.
         out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
@@ -184,7 +184,8 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
                 Some(run)
             })?;
         }
-        let (directory, index) = exact_core::vm::bodies::encode(&bodies)?;
+        let body_refs: std::collections::BTreeSet<&[u8]> = bodies.iter().map(|b| &**b).collect();
+        let (directory, index) = exact_core::vm::bodies::encode(&body_refs)?;
         writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains(&{directory:?}, b\"{}\", wire)\n    }}", index.escape_ascii()).unwrap();
         out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n        if admits_body(wire) {\n            return exact_core_eval::lower_selected(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {\n");
         for (key, name) in handlers {
@@ -207,9 +208,9 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
                 )
                 .unwrap();
             } else {
-                write!(out, "        {bytes:?} => Some(").unwrap();
+                write!(out, "        {:?} => Some(", &*bytes).unwrap();
             }
-            exact_core_eval::write_linked_body(bytes, &mut out)?;
+            exact_core_eval::write_linked_body(&bytes, &mut out)?;
             out.push_str("),\n");
         }
         out.push_str("        _ => None,\n        }\n    }\n    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }\nexact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }\n");

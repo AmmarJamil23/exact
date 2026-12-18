@@ -7,7 +7,8 @@ pub fn fixed(plan: &exact_plan::Plan) -> bool {
         b.kind != exact_plan::BindingKind::Prop
             || b.id != exact_schema::PropId::TestId as u16
             || (plan.regions.is_empty()
-                && exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str).is_some())
+                && exact_core_plan::direct(&plan.code_at(b.expr), exact_plan::Opcode::Str)
+                    .is_some())
     })
 }
 

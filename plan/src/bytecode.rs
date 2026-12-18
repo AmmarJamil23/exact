@@ -87,6 +87,28 @@ pub fn instructions(code: &[u8]) -> impl Iterator<Item = Result<Instruction, Dec
     })
 }
 
+/// Every instruction of an owned [`crate::CodeSlice`] in order without
+/// materializing a paged bytecode pool.
+pub fn instructions_of<'a>(
+    code: crate::CodeSlice<'a>,
+) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
+    let mut pos = 0usize;
+    let mut failed = false;
+    core::iter::from_fn(move || {
+        if failed || pos >= code.len() {
+            return None;
+        }
+        let mut r = Reader::new(&code[pos..]);
+        let next = decode(&mut r).map(|mut ins| {
+            ins.pc += pos;
+            ins
+        });
+        pos += r.position();
+        failed = next.is_err();
+        Some(next)
+    })
+}
+
 /// The field concatenated by a complete `resource.map(page => page.items).flat()` expression.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PageProjection {
@@ -139,7 +161,7 @@ pub fn page_derive(p: &Plan, index: usize) -> Option<PageProjection> {
     if row.unsettled || row.owner.is_some() {
         return None;
     }
-    let view = page_projection(p, p.code(row.body))?;
+    let view = page_projection(p, &p.code_at(row.body))?;
     let result = p.type_(row.ty);
     (result.kind == TypeKind::List && result.elem == Some(view.item)).then_some(view)
 }
@@ -150,16 +172,16 @@ pub fn transitive_instructions<'a>(
     plan: &'a Plan,
     code: &'a [u8],
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
-    let mut bodies = vec![code];
+    let mut bodies = vec![crate::CodeSlice::borrowed(code)];
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     while let Some(body) = bodies.pop() {
-        for i in instructions(body) {
+        for i in instructions(&body) {
             if let Ok(i) = &i {
                 if i.op == Opcode::LoadDerive {
                     if let Some(row) = plan.unsettled_body(i.args[0] as u32) {
                         if seen.insert(i.args[0]) {
-                            bodies.push(plan.code(row.body));
+                            bodies.push(plan.code_at(row.body));
                         }
                     }
                 }
@@ -178,6 +200,15 @@ pub fn page_query_key(
     resource: crate::ResourcesId,
     next: crate::Code,
 ) -> Result<crate::asm::Asm, &'static str> {
+    page_query_key_in(plan, None, resource, next)
+}
+
+pub(crate) fn page_query_key_in(
+    plan: &Plan,
+    code_override: Option<&[u8]>,
+    resource: crate::ResourcesId,
+    next: crate::Code,
+) -> Result<crate::asm::Asm, &'static str> {
     use crate::asm::{Arg, Asm};
     use Opcode::*;
 
@@ -191,7 +222,7 @@ pub fn page_query_key(
         // Derives have no page parameters. Only their values enter the key.
         let mut bodies = vec![(code, true)];
         while let Option::Some((body, direct)) = bodies.pop() {
-            for step in instructions(plan.code(body)) {
+            for step in instructions(&plan.code_in(code_override, body)) {
                 let step = step.map_err(|_| field)?;
                 let index = step.args[0] as u32;
                 match step.op {

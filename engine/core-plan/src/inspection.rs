@@ -177,7 +177,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut code_counts = exact_core::vm::KeyTable::<usize>::new();
     p.each_code(&mut |body| code_counts.bump_pair(body.offset, body.len));
     for (offset, len, count) in code_counts.iter_pairs() {
-        scan.walk(p.code(exact_plan::Code { offset, len }), |i| {
+        scan.walk(&p.code_at(exact_plan::Code { offset, len }), |i| {
             opcodes[i.op as usize] += count;
             if let Some(f) = i.function {
                 calls[f as usize] += count;
@@ -331,9 +331,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     record("nodes.empty-revision", usize::from(nodes == 0));
     record("nodes.boot-budget", nodes.saturating_sub(limit));
     for row in &p.derives {
-        let alias = state::direct(p.code(row.body), Opcode::LoadSlot).map(SlotsId);
+        let alias = state::direct(&p.code_at(row.body), Opcode::LoadSlot).map(SlotsId);
         if row.unsettled && row.owner.is_none() {
-            scan.walk(p.code(row.body), |i| {
+            scan.walk(&p.code_at(row.body), |i| {
                 if matches!(
                     i.op,
                     Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
@@ -381,7 +381,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // Only the kind and ordinal select a lowering. Values and ownership
     // still need checking at each use, including implied declarations.
     let rule_key = |kind: BindingKind, id: u16| (u128::from(kind as u8) << 16) | u128::from(id);
-    let mut rules = exact_core::vm::KeyTable::<(String, Option<Lower>, usize, Cell<[u16; 4]>)>::new();
+    let mut rules =
+        exact_core::vm::KeyTable::<(String, Option<Lower>, usize, Cell<[u16; 4]>)>::new();
     #[derive(Default, PartialEq)]
     struct CheckedBinding {
         rule_idx: u32,
@@ -549,7 +550,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             } else {
                 emit(reason);
             }
-            if controls_need_style && scan.literal(p.code(b.expr)).is_err() {
+            if controls_need_style && scan.literal(&p.code_at(b.expr)).is_err() {
                 site(AdmissionSite::Binding(id), "style-binding.computed");
                 refused_layout += 1;
                 c.refused_layout = true;
@@ -557,7 +558,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else if host != AdmissionHost::UIKit && key == "style.press_haptic" {
             c.check_press_target = crate::active_press_cue(p, &b);
         } else if let Some(rule) = rule {
-            match scan.literal(p.code(b.expr)) {
+            match scan.literal(&p.code_at(b.expr)) {
                 Ok(value) => {
                     c.literal = translate::binding::<SELECT>(p, &b, rule, value, links);
                     let word = match value {
@@ -636,8 +637,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             )
                         )
                     {
-                        let initial = state::direct(p.code(b.expr), Opcode::LoadSlot)
-                            .and_then(|id| scan.literal(p.code(p.slot(SlotsId(id)).init)).ok());
+                        let initial = state::direct(&p.code_at(b.expr), Opcode::LoadSlot)
+                            .and_then(|id| scan.literal(&p.code_at(p.slot(SlotsId(id)).init)).ok());
                         if let Some(code::Value::Str(word)) = initial {
                             if !translate::first_word(rule, p.str(word)) {
                                 emit(&format!("value.{key}"));
@@ -948,7 +949,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let b = p.binding(id);
                 b.kind == BindingKind::Prop
                     && b.id == vocab::PropId::SemanticTag as u16
-                    && direct(p.code(b.expr), Opcode::Str).is_none()
+                    && direct(&p.code_at(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
             })
@@ -978,7 +979,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     continue;
                 }
                 if b.id == vocab::PropId::SemanticTag as u16
-                    && direct(p.code(b.expr), Opcode::Str)
+                    && direct(&p.code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
                 {
                     a.count_str("node.Audio", 1, true);
@@ -1046,7 +1047,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
                                 b.kind == BindingKind::Prop
                                     && b.id == vocab::PropId::SemanticTag as u16
-                                    && direct(p.code(b.expr), Opcode::Str)
+                                    && direct(&p.code_at(b.expr), Opcode::Str)
                                         .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
                             })) =>
                 {
@@ -1271,7 +1272,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
                 if grid {
                     // A wire binding may be shared by nodes in different arms.
-                    scan.walk(p.code(b.expr), |step| {
+                    scan.walk(&p.code_at(b.expr), |step| {
                         if step.op == Opcode::LoadSlot {
                             let owner = p.slot(SlotsId(step.operand as u32)).owner;
                             if owner.is_some_and(|id| {
@@ -1422,7 +1423,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             a.count_str("evaluator.unlinked", 1, false);
         } else if let Some(admits) = check.filter(|_| a.missing.is_empty()) {
             for (offset, len, count) in code_counts.iter_pairs() {
-                if len != 0 && !admits(p.code(exact_plan::Code { offset, len })) {
+                if len != 0 && !admits(&p.code_at(exact_plan::Code { offset, len })) {
                     a.count_str("evaluator.body-unlinked", count, false);
                 }
             }

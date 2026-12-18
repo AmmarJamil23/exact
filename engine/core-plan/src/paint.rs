@@ -1214,6 +1214,8 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     column: Option<crate::StyleColumn>,
 ) -> Option<PaintRows> {
     let mut shared = BTreeMap::new();
+    let mut code_ids = exact_plan::code_pool::CodeInterner::default();
+    let mut next_code = 0u32;
     let mut key = Vec::new();
     let mut rows = Vec::new();
     let mut starts = Vec::new();
@@ -1243,7 +1245,12 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                     Some(crate::support::Lower::Style(_))
                 )
             {
-                key.push((b.id, b.written, p.code(b.expr)));
+                let Ok(cid) = code_ids.get_or_try_insert(p, b.expr, |_| {
+                    let id = next_code;
+                    next_code += 1;
+                    Ok::<_, core::convert::Infallible>(id)
+                });
+                key.push((b.id, b.written, cid));
             }
         }
         if key.is_empty() {

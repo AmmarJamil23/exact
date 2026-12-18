@@ -500,7 +500,7 @@ impl Links {
     pub fn check_code(self, p: &Plan, code: exact_plan::Code) -> Result<(), String> {
         let mut admission = Admission::default();
         let lookup = self.lookup::<{ u32::MAX }>();
-        code::Scan::default().walk(p.code(code), |i| {
+        code::Scan::default().walk(&p.code_at(code), |i| {
             let name = alloc::format!("{:?}", i.op);
             if !(self.opcodes)(&name) {
                 *admission

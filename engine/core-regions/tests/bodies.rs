@@ -1,7 +1,7 @@
 //! Event arguments and action bodies are checked at boot and kept only once they run.
 use exact_core_eval::{lower, Step};
 use exact_core_regions::mounted::Bodies;
-use exact_plan::Opcode;
+use exact_plan::{Code, Opcode, Plan};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -59,11 +59,28 @@ fn same(a: &[Step], b: &[Step]) -> bool {
             .all(|(a, b)| a.pc == b.pc && a.operand == b.operand)
 }
 
+fn pack(bodies: &[Vec<u8>]) -> (Plan, Vec<Code>) {
+    let mut bytes = Vec::new();
+    let mut codes = Vec::with_capacity(bodies.len());
+    for b in bodies {
+        let offset = bytes.len() as u32;
+        bytes.extend_from_slice(b);
+        codes.push(Code {
+            offset,
+            len: b.len() as u32,
+        });
+    }
+    let mut plan = Plan::default();
+    plan.code = bytes.into();
+    (plan, codes)
+}
+
 #[test]
 fn a_body_is_kept_only_after_its_first_use_and_then_reused() {
     let code: Vec<_> = (0..1000).map(|i| body(i, i % 7)).collect();
+    let (plan, ranges) = pack(&code);
     let live = counted().1;
-    let bodies = Bodies::new(lower, code.iter().map(Vec::as_slice)).unwrap();
+    let bodies = Bodies::new(&plan, lower, ranges.iter().copied()).unwrap();
     assert_eq!(counted().1 - live, 0, "boot keeps no steps");
     let first = bodies.get(41, &code[41]).unwrap();
     assert!(same(&first, &lower(&code[41]).unwrap()));
@@ -79,9 +96,11 @@ fn a_body_is_kept_only_after_its_first_use_and_then_reused() {
 fn a_malformed_body_that_never_runs_is_still_refused_at_boot() {
     let mut code: Vec<_> = (0..100).map(|i| body(i, 1)).collect();
     code[99] = vec![0xff];
-    assert!(Bodies::new(lower, code.iter().map(Vec::as_slice)).is_err());
+    let (plan, ranges) = pack(&code);
+    assert!(Bodies::new(&plan, lower, ranges.iter().copied()).is_err());
     code[99] = vec![Opcode::Jump as u8, 0, 0, 0, 0];
-    assert!(Bodies::new(lower, code.iter().map(Vec::as_slice)).is_err());
+    let (plan, ranges) = pack(&code);
+    assert!(Bodies::new(&plan, lower, ranges.iter().copied()).is_err());
     assert!(Bodies::default().get(0, &code[0]).is_err());
 }
 
@@ -89,6 +108,8 @@ fn a_malformed_body_that_never_runs_is_still_refused_at_boot() {
 fn boot_of_fifty_thousand_arguments_and_a_thousand_actions_keeps_no_steps() {
     let args: Vec<_> = (0..50_000).map(|i| body(i, i % 5)).collect();
     let actions: Vec<_> = (0..1000).map(|i| body(i, 40)).collect();
+    let (arg_plan, arg_ranges) = pack(&args);
+    let (act_plan, act_ranges) = pack(&actions);
     let all = || args.iter().chain(&actions).map(Vec::as_slice);
     let ((calls, live), at) = (counted(), Instant::now());
     let eager = all().map(lower).collect::<Result<Vec<_>, _>>().unwrap();
@@ -96,8 +117,8 @@ fn boot_of_fifty_thousand_arguments_and_a_thousand_actions_keeps_no_steps() {
     drop(eager);
     let ((calls, live), at) = (counted(), Instant::now());
     let lazy = (
-        Bodies::new(lower, args.iter().map(Vec::as_slice)).unwrap(),
-        Bodies::new(lower, actions.iter().map(Vec::as_slice)).unwrap(),
+        Bodies::new(&arg_plan, lower, arg_ranges.iter().copied()).unwrap(),
+        Bodies::new(&act_plan, lower, act_ranges.iter().copied()).unwrap(),
     );
     let lazy_cost = (counted().0 - calls, counted().1 - live, at.elapsed());
     eprintln!("eager (allocations, retained bytes, time): {eager_cost:?}");
@@ -115,11 +136,10 @@ fn counting(bytes: &[u8]) -> Result<Vec<Step>, String> {
 
 #[test]
 fn rows_sharing_one_code_range_check_it_once_and_a_bad_one_is_still_refused() {
-    let (shared, other, bad) = (body(7, 3), body(8, 1), vec![0xff]);
-    let rows = (0..1000)
-        .map(|_| shared.as_slice())
-        .chain([other.as_slice()]);
-    Bodies::new(counting, rows.clone()).unwrap();
+    let (plan, ranges) = pack(&[body(7, 3), body(8, 1), vec![0xff]]);
+    let (shared, other, bad) = (ranges[0], ranges[1], ranges[2]);
+    let rows = (0..1000).map(|_| shared).chain([other]);
+    Bodies::new(&plan, counting, rows.clone()).unwrap();
     assert_eq!(LOWERED.load(std::sync::atomic::Ordering::Relaxed), 2);
-    assert!(Bodies::new(counting, rows.chain((0..1000).map(|_| bad.as_slice()))).is_err());
+    assert!(Bodies::new(&plan, counting, rows.chain((0..1000).map(|_| bad))).is_err());
 }

@@ -91,9 +91,10 @@ impl Receiver {
 
 #[cfg(exact_native)]
 fn is_literal(plan: &Plan, code: &[u8]) -> bool {
-    let mut bodies = vec![code];
+    let mut bodies = vec![exact_plan::CodeSlice::borrowed(code)];
     let mut seen = std::collections::BTreeSet::new();
-    while let Some(mut body) = bodies.pop() {
+    while let Some(slice) = bodies.pop() {
+        let mut body: &[u8] = &slice;
         while !body.is_empty() {
             let Some((&tag, rest)) = body.split_first() else {
                 return false;
@@ -131,7 +132,7 @@ fn is_literal(plan: &Plan, code: &[u8]) -> bool {
                         return false;
                     };
                     if seen.insert(arg0) {
-                        bodies.push(plan.code(row.body));
+                        bodies.push(plan.code_at(row.body));
                     }
                 }
                 _ => return false,
@@ -216,7 +217,7 @@ pub(super) fn field_flags(
         .map(|id| plan.binding(id))
         .find(|b| b.kind == BindingKind::Prop && b.id == PropId::Value as u16)
     {
-        flags |= if is_literal(plan, plan.code(b.expr)) {
+        flags |= if is_literal(plan, &plan.code_at(b.expr)) {
             flag::FIELDLITERAL
         } else {
             flag::FIELDCOMPUTED

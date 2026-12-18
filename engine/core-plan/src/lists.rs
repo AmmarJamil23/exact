@@ -66,7 +66,7 @@ fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static st
     let (expected, gap) = if b.kind == BindingKind::Style && b.id == StyleId::Display as u16 {
         ("block", "list.window-axis")
     } else if option(b, PropId::ScrollStart) {
-        return match Scan::default().literal(p.code(b.expr)) {
+        return match Scan::default().literal(&p.code_at(b.expr)) {
             Ok(Literal::Str(id)) if p.str(id) == "start" || (end && p.str(id) == "end") => None,
             _ => Some("list.window-policy"),
         };
@@ -78,7 +78,7 @@ fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static st
     } else {
         return None;
     };
-    match Scan::default().literal(p.code(b.expr)) {
+    match Scan::default().literal(&p.code_at(b.expr)) {
         Ok(Literal::Str(id)) if p.str(id) == expected => None,
         _ => Some(gap),
     }
@@ -118,7 +118,7 @@ fn unsupported_window_inset(p: &Plan, b: &BindingsRow) -> bool {
         Some(PaddingTop | PaddingBottom | RowGap | ColumnGap) => false,
         _ => return false,
     };
-    match Scan::default().literal(p.code(b.expr)) {
+    match Scan::default().literal(&p.code_at(b.expr)) {
         Ok(Literal::Number(n)) => n != 0.,
         Ok(Literal::Str(id)) => match p.str(id) {
             "0" | "0px" | "normal" => false,
@@ -163,7 +163,7 @@ pub(crate) struct Options {
 }
 
 fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &'static str> {
-    let Some(id) = crate::direct(p.code(expr), exact_plan::Opcode::LoadDerive) else {
+    let Some(id) = crate::direct(&p.code_at(expr), exact_plan::Opcode::LoadDerive) else {
         return Ok(expr);
     };
     let row = p.derives.get(id as usize).ok_or("list.estimate")?;
@@ -195,7 +195,7 @@ impl Options {
                 InitialItemCount | ReachMargin | ScrollFollowEnd | ScrollStart => b.expr,
                 _ => continue,
             };
-            match (prop, Scan::default().literal(p.code(expr))) {
+            match (prop, Scan::default().literal(&p.code_at(expr))) {
                 (EstimatedItemHeight, Ok(Literal::Number(n))) if n.is_finite() && n > 0.0 => {
                     let units = n * 64.;
                     if !crate::vocab::f64_fract_is_zero(units) || units > f64::from(i32::MAX) {
@@ -221,7 +221,7 @@ impl Options {
                         && crate::code::boolean_choice(p, p.node(id).arm, &b) =>
                 {
                     let body =
-                        exact_core_eval::lower(p.code(expr)).map_err(|_| "list.follow-end")?;
+                        exact_core_eval::lower(&p.code_at(expr)).map_err(|_| "list.follow-end")?;
                     follow_reader = Some(Rc::new(FollowReader {
                         body: body.into(),
                         reads: BTreeSet::new(),
@@ -450,10 +450,10 @@ fn local_values<const COMPONENTS: bool>(
     if let Some(value) = crate::literal_value(p, b) {
         return accepted(&value);
     }
-    let code = p.code(b.expr);
-    let direct = crate::direct(code, Opcode::LoadSlot).is_some();
+    let code = p.code_at(b.expr);
+    let direct = crate::direct(&code, Opcode::LoadSlot).is_some();
     let mut scoped = true;
-    Scan::default().walk(code, |i| match i.op {
+    Scan::default().walk(&code, |i| match i.op {
         // A derive can hide a caller's argument or alias a slot supplied by the host.
         Opcode::LoadDerive
         | Opcode::LoadParam
@@ -713,7 +713,7 @@ fn row_geometry<const COMPONENTS: bool>(
                 }
                 !window
                     || matches!(key, StyleId::PaddingTop | StyleId::PaddingBottom)
-                        && crate::direct(p.code(b.expr), exact_plan::Opcode::Str).is_some()
+                        && crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str).is_some()
                         && crate::theme::any_token(p, "0%").is_none()
             };
             let nonnegative = |v: &Value| {

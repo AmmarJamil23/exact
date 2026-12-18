@@ -1046,7 +1046,8 @@ pub(super) fn guards(
 // could skip the last instruction and return a different unit.
 pub(super) fn may_return_percent(plan: &Plan, binding: &BindingsRow) -> bool {
     use exact_plan::{Opcode::*, SlotsId, StrId, TypeKind};
-    let mut reader = exact_plan::bytes::Reader::new(plan.code(binding.expr));
+    let bytes = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&bytes);
     let mut possible = true;
     let mut fixed_suffix = false;
     while !reader.is_empty() {
@@ -1097,8 +1098,8 @@ pub(super) fn open_lengths<'a>(
     {
         return Some(out);
     }
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut prefix = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
@@ -1117,7 +1118,7 @@ pub(super) fn open_lengths<'a>(
             continue;
         };
         if exact_core_eval::instruction(&mut tail).ok()?.0 != Opcode::Concat
-            || !returns(code, reader.position() + tail.position())
+            || !returns(&code, reader.position() + tail.position())
         {
             continue;
         }
@@ -1203,8 +1204,8 @@ pub(super) fn open_padding(
     {
         return Some(());
     }
-    let code = plan.code(binding.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = plan.code_at(binding.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut word = None;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
@@ -1243,8 +1244,8 @@ pub(super) fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
             None
         }
     }
-    let code = p.code(b.expr);
-    let mut reader = exact_plan::bytes::Reader::new(code);
+    let code = p.code_at(b.expr);
+    let mut reader = exact_plan::bytes::Reader::new(&code);
     let mut joined = false;
     while !reader.is_empty() {
         let (op, args) = exact_core_eval::instruction(&mut reader).ok()?;
@@ -1264,7 +1265,7 @@ pub(super) fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
     if !joined {
         return None;
     }
-    exact_core_eval::run(&exact_core_eval::lower(code).ok()?, p, &mut Closed).ok()
+    exact_core_eval::run(&exact_core_eval::lower(&code).ok()?, p, &mut Closed).ok()
 }
 
 #[cfg(test)]

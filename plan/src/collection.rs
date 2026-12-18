@@ -790,13 +790,13 @@ impl Declaration {
             if binding.kind != BindingKind::Prop {
                 continue;
             }
-            let code = plan.code(binding.expr);
+            let code = plan.code_at(binding.expr);
             match binding.id {
                 VIRTUALIZED_PROP => {
                     virtualized = code == [Opcode::Bool as u8, 1, Opcode::Return as u8];
                 }
                 ESTIMATED_ITEM_HEIGHT_PROP => {
-                    matching_pitch = matches!(code, [op, bytes @ .., ret]
+                    matching_pitch = matches!(&*code, [op, bytes @ .., ret]
                         if *op == Opcode::Number as u8 && *ret == Opcode::Return as u8
                             && bytes == self.pitch.to_le_bytes());
                 }
@@ -838,7 +838,9 @@ impl Declaration {
         }
         let mut subject = crate::asm::Asm::new();
         subject.list(0);
-        if plan.code(repeat.subject) != subject.finish() || plan.code(repeat.key) != key.finish() {
+        if plan.code_at(repeat.subject) != subject.finish()
+            || plan.code_at(repeat.key) != key.finish()
+        {
             return Err(region());
         }
 
@@ -850,7 +852,8 @@ impl Declaration {
                 return Err(statement());
             }
             previous = Some(action.0);
-            let mut code = Reader::new(plan.code(plan.action(action).body));
+            let body = plan.code_at(plan.action(action).body);
+            let mut code = Reader::new(&body);
             // A marker inside an inline callback body would run with the callback in
             // progress; one at the body's end runs after it.
             let mut callback_end = 0;
@@ -965,7 +968,15 @@ impl Declaration {
         }
         // The arguments whose value is decided as a scalar.
         let mut scalars = HashMap::new();
-        let mut pool = Reader::new(&plan.code);
+        let code_end = plan.code_len();
+        let whole_pool = plan.code_get_in(
+            None,
+            Code {
+                offset: 0,
+                len: code_end as u32,
+            },
+        );
+        let mut pool = Reader::new(whole_pool.as_deref().unwrap_or(&[]));
         while !args.is_empty() && pool.position() <= last as usize {
             let expected = args.remove(&(pool.position() as u32));
             let before = instructions;
@@ -1031,12 +1042,8 @@ impl Declaration {
     ) -> Result<Vec<u32>, Error> {
         let bad = || named(&self.name, Refusal::SetFields);
         // A site from another plan can name code outside this one.
-        let Code { offset, len } = site.argument;
-        let end = (offset as usize)
-            .checked_add(len as usize)
-            .ok_or_else(bad)?;
-        let code = plan.code.get(offset as usize..end).ok_or_else(bad)?;
-        let ty = built_record(code, visits).ok_or_else(bad)?;
+        let code = plan.code_get_in(None, site.argument).ok_or_else(bad)?;
+        let ty = built_record(&code, visits).ok_or_else(bad)?;
         let draft = plan
             .types
             .get(ty.0 as usize)
@@ -1175,14 +1182,14 @@ fn is_bool_slot(plan: &Plan, id: SlotsId, initial: bool) -> bool {
     !slot.persist
         && !slot.late
         && plan.type_(slot.ty).kind == TypeKind::Bool
-        && plan.code(slot.init) == [Opcode::Bool as u8, u8::from(initial), Opcode::Return as u8]
+        && plan.code_at(slot.init) == [Opcode::Bool as u8, u8::from(initial), Opcode::Return as u8]
 }
 
 fn is_outcome_slot(plan: &Plan, id: SlotsId) -> bool {
     let slot = plan.slot(id);
     if slot.persist
         || slot.late
-        || plan.code(slot.init) != [Opcode::None as u8, Opcode::Return as u8]
+        || plan.code_at(slot.init) != [Opcode::None as u8, Opcode::Return as u8]
     {
         return false;
     }

@@ -281,7 +281,7 @@ pub fn linked_declaration(
     let rule @ Lower::Style(_) = crate::rule_of(b, None)? else {
         return None;
     };
-    let v = code::Scan::scalar(p.code(b.expr))?;
+    let v = code::Scan::scalar(&p.code_at(b.expr))?;
     match binding::<{ crate::STYLED }>(p, b, rule, v, links)? {
         // Scalar parsing handles rem spacing, but a root font change still needs the body reader.
         Binding::Style(StylePropId::LETTER_SPACING, v @ StyleValue::Rem(_))
@@ -299,7 +299,7 @@ pub fn names_text_style(p: &Plan, b: &exact_plan::BindingsRow, links: crate::Lin
         return false;
     }
     let rule = Lower::Style(StylePropId::FONT_SIZE);
-    match code::Scan::default().literal(p.code(b.expr)) {
+    match code::Scan::default().literal(&p.code_at(b.expr)) {
         Ok(v) => {
             // Every link is held here: this decides whether the product links the names.
             let names = Some(exact_core::style_ir::named::NAMED_STYLES);
@@ -414,7 +414,7 @@ pub(super) fn scene<const SELECT: u32>(
                 continue;
             }
             let key = binding_name(&b);
-            let v = scan.literal(p.code(b.expr)).map_err(|e| match e {
+            let v = scan.literal(&p.code_at(b.expr)).map_err(|e| match e {
                 code::ExpressionError::Opcode(op) => format!("translation lacks opcode.{op:?}"),
                 code::ExpressionError::Shape => format!("invalid literal expression for {key}"),
             })?;

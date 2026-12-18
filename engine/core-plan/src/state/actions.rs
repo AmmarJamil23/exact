@@ -38,7 +38,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         #[cfg(exact_localized)]
         let mut locale_override = None;
         let writes = |plan: &Plan, state: &State| {
-            let body = state.actions.get(id.0, plan.code(row.body));
+            let body = state.actions.get(id.0, &plan.code_at(row.body));
             let body = &*body.map_err(ActionError::Trap)?;
             let snapshot = BTreeMap::new();
             let mut scope = Image::<DATA>::new(state, &snapshot);

@@ -258,6 +258,10 @@ impl Writer {
         self.buf.extend_from_slice(b);
     }
 
+    pub(crate) fn extend_with(&mut self, f: impl FnOnce(&mut Vec<u8>)) {
+        f(&mut self.buf);
+    }
+
     /// One byte.
     pub fn u8(&mut self, v: u8) {
         self.buf.push(v);

@@ -48,7 +48,7 @@ impl Forest {
             if !matches!(field, Field::Style(..) | Field::HostStyle(_)) {
                 return None;
             }
-            if !Self::invariant(p.code(p.binding(*bid).expr)) {
+            if !Self::invariant(&p.code_at(p.binding(*bid).expr)) {
                 layout |= matches!(field, Field::Style(..));
                 dynamic.push(i);
             }
@@ -71,7 +71,7 @@ impl Styles<'_> {
             .filter_map(|&i| {
                 let (id, body) = &self.fields[i].1;
                 let number = exact_core_eval::row_number(
-                    p.code(p.binding(*id).expr),
+                    &p.code_at(p.binding(*id).expr),
                     &self.programs.steps(*body, p).ok()?,
                 )?;
                 Some((*id, number))
@@ -203,7 +203,7 @@ impl Forest {
                 Site::Node(id) if id == declaration => break,
                 Site::Branch(branch_region) => {
                     let r = &p.regions[branch_region as usize];
-                    if r.kind != RegionKind::When || code_reads_external(p.code(r.subject)) {
+                    if r.kind != RegionKind::When || code_reads_external(&p.code_at(r.subject)) {
                         return None;
                     }
                     let next = r
@@ -232,7 +232,7 @@ impl Forest {
             }
             let field_index = stored_len;
             stored_len += usize::from(is_stored);
-            if is_literal_code(p.code(expr)) {
+            if is_literal_code(&p.code_at(expr)) {
                 continue;
             }
             if !matches!(field, Field::HostStyle(_)) {

@@ -65,7 +65,7 @@ impl Programs {
         if let Some(steps) = entry.steps.get() {
             return Ok(Steps::Shared(steps));
         }
-        let steps = (self.lower)(p.code(entry.code)).map_err(|_| Trap::Malformed { pc: 0 })?;
+        let steps = (self.lower)(&p.code_at(entry.code)).map_err(|_| Trap::Malformed { pc: 0 })?;
         Ok(Steps::Shared(
             entry.steps.get_or_init(|| steps.into_boxed_slice()),
         ))
@@ -304,7 +304,7 @@ impl SoleSite {
         derive
             .checked_sub(p.component_def(caller.def).props.start)
             .and_then(|i| caller.args.iter().nth(i as usize))
-            .is_some_and(|arg| is_literal_code(p.code(p.arg(arg).expr)))
+            .is_some_and(|arg| is_literal_code(&p.code_at(p.arg(arg).expr)))
     }
 }
 /// Renders a keyed region that is a node's only content, so that its caller can keep it:
@@ -691,36 +691,30 @@ impl Template {
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
         // Equal bytes can occupy different ranges. Validate each body even when its
         // arm is closed, then retain only the plan range until its first use.
-        use alloc::collections::btree_map::{BTreeMap, Entry};
-        let mut bodies = BTreeMap::new();
+        let mut bodies = exact_plan::code_pool::CodeInterner::default();
         let mut entries = Vec::new();
         let mut string = None;
         let mut compile = |code| {
-            let bytes = p.code(code);
-            let slot = match bodies.entry(bytes) {
-                Entry::Occupied(e) => return Ok::<_, String>(*e.get()),
-                Entry::Vacant(e) => e,
-            };
-            let selected = lower(bytes)?;
-            if let ([op, _, _, _, _, end], [load, ret]) = (bytes, selected.as_slice()) {
-                if *op == Opcode::Str as u8
-                    && *end == Opcode::Return as u8
-                    && load.operand < u64::from(STRING)
-                {
-                    string.get_or_insert_with(|| [load.clone(), ret.clone()]);
-                    let id = ProgramId(STRING | load.operand as u32);
-                    slot.insert(id);
-                    return Ok(id);
+            bodies.get_or_try_insert(p, code, |bytes| {
+                let selected = lower(bytes)?;
+                if let ([op, _, _, _, _, end], [load, ret]) = (bytes, selected.as_slice()) {
+                    if *op == Opcode::Str as u8
+                        && *end == Opcode::Return as u8
+                        && load.operand < u64::from(STRING)
+                    {
+                        string.get_or_insert_with(|| [load.clone(), ret.clone()]);
+                        return Ok::<_, String>(ProgramId(STRING | load.operand as u32));
+                    }
                 }
-            }
-            let id =
-                ProgramId(i32::try_from(entries.len()).map_err(|_| "regions.arm-bindings")? as u32);
-            entries.push(Program {
-                code,
-                steps: Default::default(),
-            });
-            slot.insert(id);
-            Ok(id)
+                let id = ProgramId(
+                    i32::try_from(entries.len()).map_err(|_| "regions.arm-bindings")? as u32,
+                );
+                entries.push(Program {
+                    code,
+                    steps: Default::default(),
+                });
+                Ok(id)
+            })
         };
         let nodes = self
             .nodes
@@ -730,7 +724,7 @@ impl Template {
             .iter()
             .map(|r| {
                 // A settled slot or derive, read whole, holds no number that is not finite.
-                let held = match *p.code(r.subject) {
+                let held = match *p.code_at(r.subject) {
                     [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
                         let id = u32::from_le_bytes([a, b, c, d]);
                         load == Opcode::LoadSlot as u8
@@ -1025,7 +1019,7 @@ impl Forest {
         let Some(key) = program.key.as_deref() else {
             return Ok(None);
         };
-        if !delivered::own(p.code(p.regions[region as usize].key)) {
+        if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
             return Ok(None);
         }
         program

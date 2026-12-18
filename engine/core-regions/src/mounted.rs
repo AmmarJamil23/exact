@@ -6,7 +6,7 @@ use alloc::{collections::BTreeMap, rc::Rc};
 use core::cell::RefCell;
 use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
-use exact_plan::{ActionsId, EventKind, NodesId, Plan, StrId, Value};
+use exact_plan::{ActionsId, Code, EventKind, NodesId, Plan, StrId, Value};
 
 #[derive(Default)]
 pub struct Sites {
@@ -27,15 +27,16 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    pub fn new<'p>(lower: Lower, all: impl Iterator<Item = &'p [u8]>) -> Result<Self, String> {
-        let mut seen = BTreeMap::new();
+    pub fn new(p: &Plan, lower: Lower, all: impl Iterator<Item = Code>) -> Result<Self, String> {
+        let mut seen = exact_plan::code_pool::CodeInterner::default();
         let mut aliases = Vec::new();
-        for (i, bytes) in all.enumerate() {
+        for (i, code) in all.enumerate() {
             let id = i as u32;
-            let first = *seen.entry(bytes).or_insert(id);
-            if first == id {
+            let first = seen.get_or_try_insert(p, code, |bytes| {
                 lower(bytes)?;
-            } else if aliases.is_empty() {
+                Ok::<_, String>(id)
+            })?;
+            if first != id && aliases.is_empty() {
                 // A table of distinct programs retains no index at boot.
                 aliases.extend(0..id);
             }
@@ -72,7 +73,7 @@ pub enum EventError {
 impl Sites {
     pub fn new(p: &Plan, lower: fn(&[u8]) -> Result<Vec<Step>, String>) -> Result<Self, String> {
         Ok(Self {
-            arguments: Bodies::new(lower, p.args.iter().map(|a| p.code(a.expr)))?,
+            arguments: Bodies::new(p, lower, p.args.iter().map(|a| a.expr))?,
             ..Self::default()
         })
     }
@@ -147,8 +148,8 @@ impl Sites {
         let mut params = handler
             .args
             .iter()
-            .map(|id| (id.0, p.code(p.args[id.0 as usize].expr)))
-            .map(|(i, code)| run(&self.arguments.get(i, code)?, p, scope))
+            .map(|id| (id.0, p.code_at(p.args[id.0 as usize].expr)))
+            .map(|(i, code)| run(&self.arguments.get(i, &code)?, p, scope))
             .collect::<Result<Vec<_>, _>>()
             .map_err(EventError::Argument)?;
         // Only append optional host records when the action takes another argument.
@@ -208,13 +209,11 @@ fn named_event(p: &Plan, site: NodesId, text: &str) -> Result<(ActionsId, Vec<Va
 #[test]
 fn repeated_bodies_share_steps_without_merging_distinct_programs() {
     use exact_plan::Opcode::{Bool, Return};
-    let yes = [Bool as u8, 1, Return as u8];
-    let no = [Bool as u8, 0, Return as u8];
-    let bodies = Bodies::new(
-        exact_core_eval::lower,
-        [&yes[..], &no[..], &yes[..]].into_iter(),
-    )
-    .unwrap();
+    let (yes, no) = ([Bool as u8, 1, Return as u8], [Bool as u8, 0, Return as u8]);
+    let mut plan = Plan::default();
+    plan.code = [yes, no, yes].concat().into();
+    let codes = [0, 3, 6].map(|offset| Code { offset, len: 3 });
+    let bodies = Bodies::new(&plan, exact_core_eval::lower, codes.into_iter()).unwrap();
     assert!(!Rc::ptr_eq(
         &bodies.get(0, &yes).unwrap(),
         &bodies.get(1, &no).unwrap()

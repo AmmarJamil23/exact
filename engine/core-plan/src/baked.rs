@@ -107,7 +107,7 @@ pub(crate) fn mount_operands(
                 let key = (prop, b.written);
                 if crate::computed::open_style_supported(prop)
                     && !map.contains_key(&key)
-                    && crate::code::Scan::scalar(p.code(b.expr)).is_none()
+                    && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none()
                     && (links.product.is_none() || unit.prepare(p, &b, false).is_some())
                 {
                     map.insert(key, b);
@@ -338,7 +338,7 @@ pub fn prepare_with<const SELECT: u32>(
                         }
                     }
                 }
-            } else if forest && crate::code::Scan::scalar(p.code(b.expr)).is_none() {
+            } else if forest && crate::code::Scan::scalar(&p.code_at(b.expr)).is_none() {
                 let unit = links.styles?;
                 // A closed set of scalar numbers needs no mounted declarations.
                 if crate::code::guarded_values::<SELECT>(p, &b, |v| match v {

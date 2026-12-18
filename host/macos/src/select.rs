@@ -542,7 +542,7 @@ pub(crate) fn select_with_modules(
                         && (prop != PropId::Markup
                             || selection::literal_string(plan, b.expr) != Some("none"))
                         && (prop != PropId::Multiple
-                            || plan.read_code(plan.code(b.expr)).0
+                            || &*plan.read_code_at(b.expr).0
                                 != [Opcode::Bool as u8, 0, Opcode::Return as u8])
                 })
         })
