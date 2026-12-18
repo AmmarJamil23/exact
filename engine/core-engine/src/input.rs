@@ -250,23 +250,20 @@ where
             return None;
         }
         if self.view.status.dirty() && self.plan.router.is_some() {
-            // A timer or reply can leave the scene we already checked unchanged,
-            // including a revision awaiting its receipt.
-            let base = s.core().scene_base();
-            if self.view.last.is_some()
-                && !self.view.status.routed()
-                && base.head == base.frozen.unwrap_or(base.acknowledged)
-            {
-                return Some(id);
-            }
-            #[cfg(exact_native)]
+            // A design replacement discards the base and requires a fresh walk.
             if self.view.last.is_some() {
+                let base = s.core().scene_base();
+                if !self.view.status.routed()
+                    && base.head == base.frozen.unwrap_or(base.acknowledged)
+                {
+                    return Some(id);
+                }
+                #[cfg(exact_native)]
                 return self.with_input_scene(|scene| {
                     target.revision = scene.header.revision;
                     accepts(scene, &target).then_some(id)
                 })?;
             }
-            // A design replacement can discard the base. Do not cache that transition.
             let projection = self.view.sites.project::<EDITS>(
                 &s.style_reader(),
                 &self.view.entries,
