@@ -568,25 +568,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             Vec::new()
         };
-        let mut mounted_slots: Vec<(SlotId, exact_plan::NodesId, Option<Context<Value>>)> =
-            Vec::new();
+        let mut mounted_slots = Vec::new();
         {
             let reader = self.core.reader();
             let mut stack: Vec<SlotId> = roots.iter().copied().rev().collect();
             while let Some(slot) = stack.pop() {
-                if let Some((id, ctx)) = self.occurrence(slot) {
-                    mounted_slots.push((slot, exact_plan::NodesId(*id), Some(ctx.clone())));
-                } else if let Some(id) = self.mounted.node(slot) {
-                    mounted_slots.push((slot, id, None));
-                } else if let Some(id) = self
-                    .core
-                    .declaration(slot)
-                    .filter(|&id| id != crate::lists::VIEW)
-                {
-                    mounted_slots.push((slot, exact_plan::NodesId(id), None));
+                if let Some(id) = self.node_site(slot) {
+                    if id.0 != crate::lists::VIEW {
+                        mounted_slots.push((slot, id));
+                    }
                 } else if !stateful && slot.generation == 0 {
                     if let Some(id) = order.get(slot.slot as usize) {
-                        mounted_slots.push((slot, *id, None));
+                        mounted_slots.push((slot, *id));
                     }
                 }
                 let order = reader.child_order(slot);
@@ -609,7 +602,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let mut dynamic = Vec::new();
         let mut prepared = BTreeMap::new();
         let mut labels = Vec::new();
-        for (slot, node_id, ctx) in &mounted_slots {
+        for (slot, node_id) in &mounted_slots {
             let node = p.node(*node_id);
             for b_id in node.bindings.iter() {
                 let b = p.binding(b_id);
@@ -657,9 +650,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if let (Some(field), Some(eval), Some(state)) =
                     (rule.field(b.written), run, self.state.as_ref())
                 {
+                    // Handler-free rows have no saved item scope. Their cached line
+                    // heights keep the raw token for the replacement style table.
+                    if matches!(field, Field::Style(P::LINE_HEIGHT, _)) {
+                        if let Some((_, value)) = state.region.as_ref().and_then(|region| {
+                            self.instances(region, *slot)
+                                .fields(*slot)
+                                .iter()
+                                .rfind(|(f, _)| *f == field)
+                        }) {
+                            dynamic.push((*slot, field, value.clone(), b_id));
+                            continue;
+                        }
+                    }
                     let body = lower(p.code(b.expr))?;
                     let mut image = Image::<DATA>::new(state, &changes);
-                    if let Some(ctx) = ctx {
+                    if let Some((_, ctx)) = self.occurrence(*slot) {
                         image.context = ctx.clone();
                     }
                     let value = match eval(&body, p, &mut image) {
@@ -689,7 +695,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .turn(|turn| {
                 turn.with_baked_styles(baked, |turn| {
                     if next_styles.is_some() {
-                        for (slot, id, _) in &mounted_slots {
+                        for (slot, id) in &mounted_slots {
                             turn.set_body_paint(
                                 *slot,
                                 next_paint.is_some_and(|p| p.reads_body(id.0)),
