@@ -10,15 +10,8 @@ impl swift_hooks::SwiftHooks {
             "@inline(__always) func isScrollLabel(_ type: UIView.Type) -> Bool { type == PlatformLabel.self }\n"
         });
         if self.scroll && self.native_hints {
+            out.push_str(include_str!("../../../swift/ScrollPositionAxes.swift"));
             out.push_str(include_str!("../../../swift/ScrollPosition.swift"));
-            out.push_str(
-                "extension ScrollPositionWrites {
-  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {
-    self.init(revision.scroll_positions, replacing: ids) { snapshot.row($0, .scrollposition) }
-  }
-}
-",
-            );
         } else {
             out.push_str(
                 "struct ScrollPositionWrites {
@@ -649,7 +642,10 @@ pub(super) fn compile_and_link(
             (ctx.hrefs, "HREFS"),
             (ctx.viewport, "VIEWPORT"),
             // This flag links didMoveToWindow even without navigation or a canvas.
-            (ctx.document_head || ctx.own.wakelock, "DOCUMENT_HEAD"),
+            (
+                ctx.document_head || ctx.own.wakelock || ctx.own.orientationlock,
+                "DOCUMENT_HEAD",
+            ),
             (ctx.landmarks, "LANDMARKS"),
             (ctx.status_announcements, "STATUS_ANNOUNCEMENTS"),
             (ctx.authored_inert, "AUTHORED_INERT"),

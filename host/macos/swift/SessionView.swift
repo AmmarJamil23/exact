@@ -41,6 +41,7 @@ final class SessionView: NSView {
   let routeRoots = AppRouteRoots()
   var routeOwners = AppRouteOwners()
   let scrollGeometry = MacScrollGeometry()
+  var deferredWrites = MacDeferredWrites()
   let routeSheets = AppRouteSheets()
   var windowUpdates = AppWindowUpdates()
   var openingKeys = AppOpeningKeys()
@@ -108,6 +109,7 @@ final class SessionView: NSView {
   deinit { teardownForTermination() }
 
   private func retirePointerAndSheets() {
+    viewport.stop()
     if let area = rootTrackingArea {
       pointerRoot.removeTrackingArea(area)
       rootTrackingArea = nil
@@ -288,7 +290,7 @@ final class SessionView: NSView {
     // Opening can arm mount timers. Anchor them to the live host clock.
     installAppClock(self, raw)
     attachAppTransport(self, raw)
-    if appHandle == nil || macCoreOffMain {
+    if appHandle == nil || !macWindowOpensAtCreation {
       guard openAppSession(self, raw, startURL) else { return presentRefusal(sessionError()) }
     } else {
       _ = exact_session_run(raw)

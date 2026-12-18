@@ -79,6 +79,14 @@ routes nav:
   docsReferenceDiagnosticsSessions "/docs/reference/diagnostics/sessions" render=build
   docsReferenceDiagnosticsStudioBoards "/docs/reference/diagnostics/studio-boards" render=build
   docsReferenceDiagnosticsDevelopmentAndDelivery "/docs/reference/diagnostics/development-and-delivery" render=build
+  compilerDiagnostics "/docs/reference/compiler-diagnostics" render=build
+  docsReferenceCompilerDiagnosticsSyntax "/docs/reference/compiler-diagnostics/syntax" render=build
+  docsReferenceCompilerDiagnosticsTypes "/docs/reference/compiler-diagnostics/types" render=build
+  docsReferenceCompilerDiagnosticsAnalysis "/docs/reference/compiler-diagnostics/analysis" render=build
+  docsReferenceCompilerDiagnosticsRoutes "/docs/reference/compiler-diagnostics/routes" render=build
+  docsReferenceCompilerDiagnosticsLowering "/docs/reference/compiler-diagnostics/lowering" render=build
+  docsReferenceCompilerDiagnosticsImportsAndBlocks "/docs/reference/compiler-diagnostics/imports-and-blocks" render=build
+  docsReferenceCompilerDiagnosticsFirstFrame "/docs/reference/compiler-diagnostics/first-frame" render=build
   contractFunctions "/docs/reference/contract-functions" render=build
   elements "/docs/reference/elements" render=build
   controls "/docs/reference/controls" render=build
