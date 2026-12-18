@@ -68,13 +68,7 @@ function ensureSymlink(linkPath, target) {
   symlinkSync(target, linkPath);
 }
 
-/**
- * Captures a consistent snapshot of `game.dir` into the fixed-path `snapshotDir` strictly
- * outside `game/`. Unchanged source files retain their mtime so Cargo's incremental cache stays warm;
- * deleted files are removed; `engine` is kept as a symlink; and workspace-member games
- * (`!game.own`) have their standalone `Cargo.toml`, `rust-toolchain.toml`, and `Cargo.lock`
- * prepared as for a new game so both forms share one locked build path.
- */
+// Preserve mtimes for Cargo. Turn workspace members into standalone games for the same locked build.
 export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
@@ -148,6 +142,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   if (expected && digest !== expected) throw new Error('game inputs changed during the build; write generated files under OUT_DIR or target');
   return {
     snapshotDir: dstDir,
+    engineRoot,
     manifestPath: join(dstDir, 'Cargo.toml'),
     digest,
     fileCount: game.own ? files.size : files.size + 1,
@@ -157,20 +152,15 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   };
 }
 
-/**
- * Copies built generation outputs into an immutable `genDir` (`LLP 1183.009 O11`), keeping
- * previous generations readable for `back` rollback and post-commit `O9` witness execution.
- * `entries` is an array of `{ from, to }` where `to` is relative to `genDir`.
- */
+// Keep generations immutable for rollback and witness runs.
 export function copyGenerationArtifacts(entries, genDir) {
   const outDir = resolve(genDir);
   mkdirSync(outDir, { recursive: true });
-  const copied = [];
-  for (const { from, to } of entries) {
+  const copied = entries.map(({ from, to }) => {
     const dest = join(outDir, to);
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(from, dest);
-    copied.push(dest);
-  }
+    return dest;
+  });
   return { genDir: outDir, files: copied };
 }

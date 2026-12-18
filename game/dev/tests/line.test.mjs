@@ -448,6 +448,27 @@ describe('the launcher and the engine command', () => {
     assert.notEqual(read(engine, guide), before);
   });
 
+  test('the Mac build checks both private engine links before publishing', async () => {
+    const { freezeMac, checkMacPin } = await import('../ship.mjs');
+    const { captureSnapshot } = await import('../snapshot.mjs');
+    const { game, engine, at } = fresh();
+    const { engineRoot } = await freezeMac(readGame(game), join(at, 'checked'), at);
+    const checked = readGame(join(at, 'checked'));
+    const player = join(at, 'player');
+    captureSnapshot(checked, player, { delivery: true });
+    const source = readGame(player);
+    const verify = () => checkMacPin(engineRoot, checked, source);
+    verify();
+    for (const { engine: link } of [source, checked]) {
+      rmSync(link);
+      symlinkSync(engine, link);
+      assert.throws(verify, /engine link changed/);
+      rmSync(link);
+      symlinkSync(join(at, 'pin'), link);
+      verify();
+    }
+  });
+
   test('a second Mac delivery preserves the first builder’s source and output', async () => {
     const { shipMac } = await import('../ship.mjs');
     const game = readGame(fresh().game);

@@ -50,16 +50,16 @@ export function macResult({ exitCode, stderr, stdout }, image) {
 /** Freeze one source for both builds. Only the copy opts out of the host's fallback screen. */
 export async function macSnapshot(game, dir, testedDigest) {
   const { captureSnapshot } = await import('./snapshot.mjs');
-  const { manifestPath } = captureSnapshot(game, dir, { delivery: true, expected: testedDigest });
-  const manifest = readGame(dir).manifest;
-  const native = manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
-    ?? manifest.dependencies?.['exact-game-native'];
+  captureSnapshot(game, dir, { delivery: true, expected: testedDigest });
+  const source = readGame(dir);
+  const native = source.manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
+    ?? source.manifest.dependencies?.['exact-game-native'];
   if (!native?.path || native.features?.includes('wgpu')) {
     throw new Refusal('the Mac player needs the starter’s exact-game-native path dependency', 'use the starter’s native dependency without explicit wgpu features');
   }
   native['default-features'] = false;
-  writeFileSync(manifestPath, Bun.TOML.stringify(manifest));
-  return readGame(dir);
+  writeFileSync(source.file, Bun.TOML.stringify(source.manifest));
+  return source;
 }
 
 export function macPackages(game, engine) {
@@ -103,6 +103,10 @@ export async function freezeMac(game, cwd, work) {
   return (await import('./snapshot.mjs')).captureSnapshot({ ...game, engine }, cwd, { delivery: true });
 }
 
+export function checkMacPin(pin, ...games) {
+  if (games.some(game => realpathSync(game.engine) !== pin)) throw new Error('engine link changed during Mac delivery');
+}
+
 export async function shipMac(game, seams = {}) {
   const { cargoArtifact } = await import('../scripts/artifact.mjs');
   const { decodePng } = await import('./inspect.mjs');
@@ -120,8 +124,9 @@ export async function shipMac(game, seams = {}) {
     throw new Refusal(`another Mac build holds ${work}`, 'retry after it finishes, or move that directory aside if the build was interrupted');
   }
   try {
-    const { digest } = await freezeMac(game, cwd, work);
+    const { digest, engineRoot: pin } = await freezeMac(game, cwd, work);
     const checked = readGame(cwd);
+    checkMacPin(pin, checked);
     await test(checked, [], seams);
     await prove(checked, [], seams);
     const out = join(work, 'product');
@@ -131,10 +136,14 @@ export async function shipMac(game, seams = {}) {
       { name, kind: 'bin', executable: true }, { cwd, env, inherit: false });
     mkdirSync(join(contents, 'MacOS'), { recursive: true });
     mkdirSync(join(contents, 'Resources'));
+    checkMacPin(pin, checked);
     const source = await macSnapshot(checked, join(work, 'source'), digest);
     const pins = macLock(checked, source.dir, env);
     const { captureSnapshot } = await import('./snapshot.mjs');
-    const check = expected => captureSnapshot(source, join(work, 'check'), { delivery: true, expected });
+    const check = expected => {
+      checkMacPin(pin, checked, source);
+      return captureSnapshot(source, join(work, 'check'), { delivery: true, expected });
+    };
     const frozen = check().digest;
     const tools = join(work, 'baker');
     mkdirSync(tools);
@@ -173,6 +182,7 @@ export async function shipMac(game, seams = {}) {
     const hash = macResult({ exitCode, stdout, stderr }, image.width === 640 && image.height === 360);
     const zip = name + '-Mac.zip';
     await run(['/usr/bin/ditto', '-c', '-k', '--keepParent', '--norsrc', '--noextattr', app, join(out, zip)], { cwd, env });
+    checkMacPin(pin, checked, source);
     holds(checked);
     const release = publishMac(game, out, base);
     console.log(`ship: direct Metal, tick 2, hash ${hash}, preview ${join(release, 'first.png')}`);
