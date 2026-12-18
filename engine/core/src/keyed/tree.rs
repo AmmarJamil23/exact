@@ -231,7 +231,7 @@ pub fn place_with<V: Clone>(
                 let unchanged = turn
                     .collection(parent)
                     .and_then(|c| c.row(id))
-                    .is_some_and(|r| r.fields() == fields.as_slice());
+                    .is_some_and(|r| r.equals_fields(fields.as_slice()));
                 if !unchanged {
                     keyed.push(KeyedEdit::Update { id, fields });
                 }
@@ -333,6 +333,9 @@ fn publish_from<V: Clone>(
             turn.with_style_run(id, peer, apply)?;
         } else {
             apply(turn)?;
+            if style(run[0].0) {
+                turn.share_inline_style(id, peer);
+            }
         }
         start += run.len();
     }
@@ -408,23 +411,16 @@ pub fn reconcile_with<V: Clone>(
 
 // Check the same seven fields as scalars without constructing owned strings.
 // A matching child still needs its bindings, ownership and descendants visited.
-fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> Option<bool> {
-    let [Scalar::Utf8(key), Scalar::Utf8(value), Scalar::Bool(has_id), Scalar::Utf8(id), Scalar::Bool(has_text), Scalar::U32(declaration), Scalar::U32(kind)] =
-        held
-    else {
-        return None;
-    };
+fn matches_row<V>(held: &KeyedRow, node: &Node<V>, text: fn(&V) -> &str) -> Option<bool> {
     let row = &node.row;
-    if *key != row.key {
-        return None;
-    }
-    Some(
-        *declaration == node.declaration
-            && *kind == node.kind as u32
-            && *has_id == row.test_id.is_some()
-            && *has_text == row.text.is_some()
-            && value == row.text.as_ref().map_or("", text)
-            && id == row.test_id.as_ref().map_or("", text),
+    held.matches_declared(
+        &row.key,
+        row.text.as_ref().map_or("", text),
+        row.test_id.is_some(),
+        row.test_id.as_ref().map_or("", text),
+        row.text.is_some(),
+        node.declaration,
+        node.kind as u32,
     )
 }
 
@@ -464,7 +460,7 @@ fn descend<V: Clone>(
         if !parts.is_empty() {
             ids = replaced.place(parts, turn, parent, &mut nodes, previous, text)?;
         } else {
-            let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
+            let compare = |held: &KeyedRow, node: &Node<V>, _| matches_row(held, node, text);
             let take = |node: &mut Node<V>| take_fields(node, text);
             if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
                 let rows = nodes.iter_mut().map(take).collect();
@@ -535,10 +531,7 @@ impl CoreSession {
         self.collection(parent)?.row(id)
     }
     pub fn declaration(&self, id: SlotId) -> Option<u32> {
-        match self.repeated_row(id)?.fields().get(5)? {
-            Scalar::U32(site) => Some(*site),
-            _ => None,
-        }
+        self.repeated_row(id)?.declaration()
     }
 }
 
