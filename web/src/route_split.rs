@@ -161,30 +161,17 @@ pub(crate) fn unwitnessed(
 }
 
 pub(crate) fn owns_property(plan: &Plan, site: usize, property: PropId) -> bool {
-    match property {
-        PropId::NavigationSplit => {
-            width(plan, site).is_some()
-                || bound_width(plan, site)
-                || is_placeholder(plan, site)
-                || pane(plan, site) && literal(plan, site, property) == Some("none")
-        }
-        _ => false,
-    }
+    property == PropId::NavigationSplit
+        && (width(plan, site).is_some()
+            || bound_width(plan, site)
+            || is_placeholder(plan, site)
+            || pane(plan, site) && literal(plan, site, property) == Some("none"))
 }
 
 /// True when `site` is a route pane carrying a `navigationPresentation` binding (literal or
 /// conditional, e.g. `navigationPresentation="modal"` or `navigationPresentation=(e.name=="add"?"modal":"")`).
 pub(crate) fn owns_modal_presentation(plan: &Plan, site: usize) -> bool {
-    pane(plan, site)
-        && plan
-            .node(exact_plan::NodesId(site as u32))
-            .bindings
-            .iter()
-            .any(|id| {
-                let b = plan.binding(id);
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == PropId::NavigationPresentation as u16
-            })
+    pane(plan, site) && props::has_prop(plan, site, PropId::NavigationPresentation)
 }
 
 /// True when any route pane in `plan` authors `navigationPresentation`.
