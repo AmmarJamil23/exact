@@ -156,10 +156,13 @@ and case-equivalent destinations. A failed build leaves the last published bundl
 For ordinary plans, both builders store `plan.bin` as raw `EXPL` bytes or, when smaller,
 `EXACTZ1\0` followed by the original byte count as a little-endian 64-bit unsigned integer
 and an LZFSE stream. The plan digest identifies the original bytes. The delivery manifest
-identifies the stored bytes. Keep the embedded file mapped when safe. Delivery releases
-its last borrowed launch reply when the primary window reports first pixel. For each session,
-shared app or call worker, expand a framed plan only for the duration of the native call.
-Reject empty output, lengths above 512 MiB and any mismatch with the declared size.
+identifies the stored bytes. Keep the embedded file mapped when safe; expand a bundled
+`EXACTZ1` plan once into a read-only cache file keyed by its compressed digest and keep
+that file mapped for the process lifetime so `exact_mac_bundled_plan` exposes clean
+file-backed `EXPL` pages on cold and warm launches. Delivery releases its last borrowed
+launch reply when the primary window reports first pixel. For non-bundled inputs, expand a
+framed plan only for the duration of the native call. Reject empty output, lengths above
+512 MiB and any mismatch with the declared size.
 
 ### D2. `scene/` ABI Fix, Explicit `exact_scene_colours` Control, and Host Admission (`P11`, `P13`, `P15`)
 
@@ -1580,16 +1583,16 @@ prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main.
 
 The host keeps one immutable mapping of the bundled plan for the process
-lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder lends its bytecode, data
-and pre-validated string spans so a lookup does no extra decoding, while
-keeping decoded rows owned. Other inputs, including delivered plans and
-decoded compressed bundles, retain their own bytes: large owned string
-pools are stored in lazily materialized LZ4 pages, and when an owned
-bytecode pool exceeds 64 KiB and compresses meaningfully, it is stored in
-16 KiB LZ4-framed pages behind a bounded 16-page LRU cache after validating
-against the input buffer. Both paths validate the same tables before
-admission.
+lifetime, expanding a bundled `EXACTZ1` plan once into a read-only cache
+file before mapping it. When the base address and length both match, the
+worker can borrow that mapping across startup. The decoder lends its
+bytecode, data and pre-validated string spans so a lookup does no extra
+decoding, while keeping decoded rows owned. Other inputs, including
+delivered plans, retain their own bytes: owned string pools stay in a flat
+text pool, and when an owned bytecode pool exceeds 64 KiB and compresses
+meaningfully, it is stored in 16 KiB LZ4-framed pages behind a bounded
+16-page LRU cache after validating against the input buffer. Both paths
+validate the same tables before admission.
 
 The workspace uses its own window worker for input, layout and app
 replies. AppKit owns the split view, table, panels and native editors.

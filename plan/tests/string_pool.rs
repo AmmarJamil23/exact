@@ -56,41 +56,26 @@ fn mapped_plan_borrows_prevalidated_string_spans_across_length_boundaries() {
         assert_eq!(s, plan.str(StrId(id as u32)));
         assert!(range.contains(&s.as_ptr()), "string {id} not borrowed");
     }
-    assert_eq!(decoded.encode(), bytes);
-    assert!(decoded.strings.contains("k.01234"));
-    assert!(!decoded.strings.contains("missing.key"));
-}
-
-#[test]
-fn owned_large_plan_validates_localized_texts_without_pinning_string_pages() {
-    let plan = build_large_localized_plan();
-    let bytes = plan.encode();
-
-    let input = PlanInput::decode::<ALL_MASK>(&bytes).unwrap();
-    let decoded = input.plan();
-    let (is_paged, pages, materialized, retained) = decoded.strings.storage_stats();
-    assert!(is_paged && pages >= 4);
-    assert_eq!(
-        materialized, 0,
-        "decode and validate_texts must not pin cold pages"
-    );
-    let raw_text: usize = plan.strings.iter().map(str::len).sum();
-    assert!(
-        retained < raw_text / 2,
-        "retained={retained} raw={raw_text}"
-    );
-
-    assert!(decoded.strings.contains("k.02499"));
-    assert!(!decoded.strings.contains("copyText"));
-    assert_eq!(decoded.encode(), bytes);
-    assert_eq!(decoded.strings.storage_stats().2, 0);
-
     assert_eq!(
         decoded.localized("en", "k.01234"),
         plan.localized("en", "k.01234")
     );
-    assert!(decoded.strings.storage_stats().2 > 0);
-    assert!(decoded.strings.storage_stats().2 < pages);
+    assert_eq!(decoded.encode(), bytes);
+    assert!(!decoded.is_code_paged());
+    assert_eq!(decoded.code_owned_bytes(), 0);
+
+    // Owned non-mapped plans keep strings in a flat validated text pool (no paged strings).
+    let owned = PlanInput::decode::<ALL_MASK>(bytes).unwrap();
+    let owned_plan = owned.plan();
+    assert!(!owned_plan.strings.is_lent());
+    assert_eq!(owned_plan.strings, decoded.strings);
+    for id in 1..owned_plan.strings.len() {
+        assert_eq!(
+            owned_plan.strings[id - 1].as_bytes().as_ptr_range().end,
+            owned_plan.strings[id].as_ptr(),
+            "owned string pool must remain flat and contiguous at id {id}"
+        );
+    }
 }
 
 #[test]

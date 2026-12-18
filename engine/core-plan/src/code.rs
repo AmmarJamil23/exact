@@ -161,7 +161,7 @@ pub fn clipboard_writer_required(plan: &exact_plan::Plan) -> bool {
 }
 
 fn clipboard_required_for<const PACKAGES: bool>(plan: &exact_plan::Plan) -> bool {
-    if plan.modules.is_empty() && !plan.strings.contains("copyText") {
+    if plan.modules.is_empty() && !plan.strings.iter().any(|s| s == "copyText") {
         return false;
     }
     let mut scan = Scan::default();

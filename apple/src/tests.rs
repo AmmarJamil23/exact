@@ -1220,18 +1220,76 @@ fn non_ibex_session_keeps_zero_uptime_anchor() {
     assert_eq!(session.uptime_at_zero(), 0.);
 }
 
-static BUNDLE: &[u8] = b"immutable plan";
+fn test_bundle() -> &'static [u8] {
+    use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    static PTR: AtomicPtr<u8> = AtomicPtr::new(ptr::null_mut());
+    static LEN: AtomicUsize = AtomicUsize::new(0);
+    let current = PTR.load(Ordering::Acquire);
+    if !current.is_null() {
+        // SAFETY: `PTR` is published after storing `LEN` with release ordering.
+        return unsafe { slice::from_raw_parts(current, LEN.load(Ordering::Relaxed)) };
+    }
+    let mut src = String::from("component Bundled\n  state count = 0\n");
+    for i in 0..80 {
+        src.push_str(&format!("  action bump{i}:\n    count = count + {i} + 1\n"));
+    }
+    src.push_str("  view\n    column:\n");
+    for i in 0..80 {
+        src.push_str(&format!(
+            "      text \"bundled-entry-{i:03}-payload-for-zero-copy-mapped-check\"\n"
+        ));
+    }
+    let bytes = contract::compile(&src).unwrap().encode().into_boxed_slice();
+    let len = bytes.len();
+    let leaked = Box::into_raw(bytes) as *mut u8;
+    LEN.store(len, Ordering::Relaxed);
+    match PTR.compare_exchange(ptr::null_mut(), leaked, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => unsafe { slice::from_raw_parts(leaked, len) },
+        Err(existing) => {
+            // SAFETY: `leaked` came from `Box::into_raw` with length `len` and was never published.
+            unsafe { drop(Box::from_raw(ptr::slice_from_raw_parts_mut(leaked, len))) };
+            unsafe { slice::from_raw_parts(existing, LEN.load(Ordering::Relaxed)) }
+        }
+    }
+}
 
 #[no_mangle]
 extern "C" fn exact_mac_bundled_plan(count: &mut usize) -> *const u8 {
-    *count = BUNDLE.len();
-    BUNDLE.as_ptr()
+    let bytes = test_bundle();
+    *count = bytes.len();
+    bytes.as_ptr()
 }
 
 #[test]
 fn only_the_complete_bundle_can_outlive_a_constructor() {
-    let bytes = bundled_plan(BUNDLE).unwrap();
-    assert!(core::ptr::eq(bytes, BUNDLE));
-    assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
-    assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
+    let bundle = test_bundle();
+    let bytes = bundled_plan(bundle).unwrap();
+    assert!(core::ptr::eq(bytes, bundle));
+    assert!(bundled_plan(&bundle[..bundle.len() - 1]).is_none());
+    assert!(bundled_plan(&bundle.to_vec()).is_none());
+}
+
+#[test]
+fn bundled_plan_decodes_mapped_with_zero_owned_code_and_strings() {
+    let bundle = test_bundle();
+    let mapped_input =
+        crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(bundle).unwrap();
+    let mapped = mapped_input.plan();
+    let range = bundle.as_ptr_range();
+    assert!(!mapped.is_code_paged());
+    assert_eq!(mapped.code_owned_bytes(), 0);
+    assert!(range.contains(&mapped.code.as_ptr()));
+    assert!(mapped.strings.is_lent());
+    assert!(mapped.strings.iter().all(|s| range.contains(&s.as_ptr())));
+    if !mapped.data.is_empty() {
+        assert!(range.contains(&mapped.data.as_ptr()));
+    }
+
+    let owned_copy = bundle.to_vec();
+    assert!(bundled_plan(&owned_copy).is_none());
+    let owned_input =
+        crate::core_product::decode::<{ exact_plan::table_id::ALL_MASK }>(&owned_copy).unwrap();
+    let owned = owned_input.plan();
+    assert!(!owned.strings.is_lent());
+    assert_eq!(owned.strings, mapped.strings);
 }

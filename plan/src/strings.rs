@@ -239,15 +239,10 @@ impl Plan {
         }
         // The format slot comes with format data in every row, as the
         // compiler bakes it (LLP 1054.000.003 D6).
-        let mut reader = self.strings.reader();
         let formats = self
             .locales
             .iter()
-            .filter(|row| {
-                reader
-                    .get(row.format.0 as usize)
-                    .is_some_and(|s| !s.is_empty())
-            })
+            .filter(|row| !self.str(row.format).is_empty())
             .count();
         match self.format {
             Some(id) => {
@@ -266,38 +261,27 @@ impl Plan {
             None if formats > 0 => return Err(bad("locales", 0, "format")),
             None => {}
         }
-        let mut seen_locales: Vec<String> = Vec::with_capacity(self.locales.len());
         for (i, row) in self.locales.iter().enumerate() {
-            let name = reader.get(row.name.0 as usize).unwrap_or("").to_owned();
+            let name = self.str(row.name);
             if name.is_empty()
-                || seen_locales
+                || self.locales[..i]
                     .iter()
-                    .any(|other| other.eq_ignore_ascii_case(&name))
+                    .any(|other| self.str(other.name).eq_ignore_ascii_case(name))
             {
                 return Err(bad("locales", i, "name"));
             }
-            seen_locales.push(name);
             let texts = &self.texts[row.texts.start as usize..][..row.texts.len as usize];
-            if texts.iter().any(|text| {
-                reader
-                    .get(text.text.0 as usize)
-                    .is_none_or(|msg| validate_message(msg).is_err())
-            }) {
+            if texts
+                .iter()
+                .any(|text| validate_message(self.str(text.text)).is_err())
+            {
                 return Err(bad("locales", i, "texts"));
             }
-            let mut prev_key: Option<String> = None;
-            for text in texts {
-                let key = reader.get(text.key.0 as usize).unwrap_or("");
-                if prev_key.as_deref().is_some_and(|prev| prev >= key) {
-                    return Err(bad("locales", i, "texts"));
-                }
-                match &mut prev_key {
-                    Some(buf) => {
-                        buf.clear();
-                        buf.push_str(key);
-                    }
-                    None => prev_key = Some(key.to_owned()),
-                }
+            if texts
+                .windows(2)
+                .any(|pair| self.str(pair[0].key) >= self.str(pair[1].key))
+            {
+                return Err(bad("locales", i, "texts"));
             }
         }
         Ok(())

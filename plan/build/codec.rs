@@ -255,10 +255,7 @@ pub(super) fn write_encode_and_structure(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        let pool_mask = (!self.strings.is_empty() as u8) | ((!self.code_is_empty() as u8) << 1) | ((!self.data.is_empty() as u8) << 2);");
     let _ = writeln!(w, "        w.u8(pool_mask);");
-    let _ = writeln!(
-        w,
-        "        if !self.strings.is_empty() {{ self.strings.encode_into(&mut w); }}"
-    );
+    let _ = writeln!(w, "        if !self.strings.is_empty() {{ w.u32(self.strings.len() as u32); for s in &self.strings {{ w.string(s); }} }}");
     let _ = writeln!(w, "        if !self.code_is_empty() {{ w.u32(self.code_len() as u32); match &self.code_pages {{ Some(paged) => w.extend_with(|buf| paged.write_all(buf)), None => w.bytes(&self.code) }} }}");
     let _ = writeln!(w, "        if !self.data.is_empty() {{ w.u32(self.data.len() as u32); w.bytes(&self.data); }}");
     let _ = writeln!(w, "        let mut table_count = 0u8;");
