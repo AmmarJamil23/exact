@@ -1045,6 +1045,8 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
     assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
     assert!(menus.contains("final class MacMainMenuController"));
     assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
+    assert!(menus.contains("func syncMountedProjection(on mainMenu: NSMenu)"));
+    assert!(input.contains("var resigningKey = false"));
     assert!(input.contains("activateAppWindowMenus(sessionView)"));
     assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
     assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
