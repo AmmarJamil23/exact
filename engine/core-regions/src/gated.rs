@@ -176,7 +176,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             return Ok(());
         };
         let prefix = format!("{path}:{}:{key}", key.len());
-        self.outer(prefix.len(), self.forest.region(region).subject)?;
+        self.outer(prefix.len(), &self.forest.region(region, self.p)?.subject)?;
         let next = arm.0 as usize;
         let inner = if self.forest.scoped(next) {
             let (p, previous, writes) = (self.p, self.previous, self.writes);
@@ -263,8 +263,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                         forest
                             .nodes
                             .evaluate(*id, path.clone(), |field, (id, body)| {
-                                let mut local = None;
-                                let body = body.steps(&forest.steps, &mut local);
+                                let body = &forest.programs.steps(*body, p)?;
                                 let value = if field.unsets_on_refusal() {
                                     crate::text(body, p, scope, &mut self.budget)
                                         .and_then(|v| super::charge_binding(&mut self.keep, p, v))
@@ -362,8 +361,8 @@ impl<G: Gate> Walk<'_, '_, G> {
         rows: &mut Vec<Node<Value>>,
         slots: ScopePath<'_>,
     ) -> Result<(), Trap> {
-        let row = self.forest.region(region);
-        if let Some(key) = row.key {
+        let row = self.forest.region(region, self.p)?;
+        if let Some(key) = row.key.as_deref() {
             // Every key is charged to the shared budget before any item renders, as
             // `Region::visit` charges them.
             let (forest, p) = (self.forest, self.p);
@@ -382,7 +381,7 @@ impl<G: Gate> Walk<'_, '_, G> {
             }
             return Ok(());
         }
-        let subject = run(row.subject, self.p, scope)?;
+        let subject = run(&row.subject, self.p, scope)?;
         let mismatch = Trap::TypeMismatch {
             pc: row.subject.last().map_or(0, |s| s.pc),
             op: Opcode::Return,

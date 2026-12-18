@@ -82,6 +82,15 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     unit: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
+    describe::<LISTS, ROWS>(p, unit, columns, true)
+}
+
+fn describe<const LISTS: bool, const ROWS: u32>(
+    p: &Plan,
+    unit: Option<&crate::StyleUnit>,
+    columns: Option<&'static crate::ColumnLink>,
+    keep_fields: bool,
+) -> Result<Template, &'static str> {
     Template::declared(
         p,
         if const { ROWS & crate::COMPONENTS != 0 } {
@@ -128,7 +137,7 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
                         .ok_or("regions.style-binding.computed")
                 }
                 Some(rule) => {
-                    let Some(f) = rule.field(b.written) else {
+                    let Some(mut f) = rule.field(b.written) else {
                         if ROWS & crate::CONTROLS != 0 {
                             return Ok(None);
                         }
@@ -146,7 +155,7 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
                             {
                                 return Err("regions.style-binding.computed");
                             }
-                            return Ok(Some(Field::border(b.id, property, b.written).unwrap_or(f)));
+                            f = Field::border(b.id, property, b.written).unwrap_or(f);
                         }
                     }
                     Ok(Some(f))
@@ -182,6 +191,7 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
                 }
                 None => Err("regions.arm-bindings"),
             }
+            .map(|field| field.filter(|_| keep_fields))
         },
     )
 }
@@ -191,7 +201,8 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     styles: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
-    shape::<LISTS, ROWS>(p, styles, columns).map(drop)
+    // Inspection checks every field but never mounts the resulting declarations.
+    describe::<LISTS, ROWS>(p, styles, columns, false).map(drop)
 }
 
 pub(super) fn lower<const ROWS: u32>(

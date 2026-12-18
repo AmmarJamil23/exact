@@ -109,47 +109,53 @@ pub fn component_fills(
         .filter_map(|(frame, caller)| Some((caller, frame.slot_arm?)))
 }
 
-/// Lowered once per call site and shared by the frames a window keeps.
+struct Arguments {
+    programs: Programs,
+    ids: Box<[ProgramId]>,
+}
+
+#[derive(Clone)]
 pub struct Call {
     scope: ComponentScope,
     start: u32,
-    args: Vec<Rc<[Step]>>,
+    span: core::ops::Range<u32>,
+    shared: Rc<Arguments>,
 }
 
 pub(super) fn lower_calls(
     p: &Plan,
     scopes: &[ComponentScope],
-    lower: impl Fn(&[u8]) -> Result<Rc<[Step]>, String>,
-) -> Result<Vec<Rc<Call>>, String> {
-    // A lazy call can outlive the forest borrow. Give each argument body one owner.
-    let mut shared = alloc::collections::BTreeMap::new();
+    args: Vec<ProgramId>,
+    programs: &Programs,
+) -> Result<Vec<Call>, String> {
+    let shared = Rc::new(Arguments {
+        programs: programs.clone(),
+        ids: args.into_boxed_slice(),
+    });
+    let mut end = 0u32;
     p.component_uses
         .iter()
         .zip(scopes)
         .map(|(u, &scope)| {
-            let args = u
-                .args
-                .iter()
-                .map(|id| {
-                    let bytes = p.code(p.arg(id).expr);
-                    if let Some(body) = shared.get(bytes) {
-                        return Ok::<_, String>(Rc::clone(body));
-                    }
-                    let body = lower(bytes)?;
-                    shared.insert(bytes, Rc::clone(&body));
-                    Ok(body)
-                })
-                .collect::<Result<_, _>>()?;
-            Ok(Rc::new(Call {
+            let start = end;
+            end = start
+                .checked_add(u.args.len)
+                .ok_or("regions.arm-bindings")?;
+            Ok(Call {
                 scope,
                 start: p.component_def(u.def).props.start,
-                args,
-            }))
+                span: start..end,
+                shared: shared.clone(),
+            })
         })
         .collect()
 }
 
 impl Call {
+    fn args(&self) -> &[ProgramId] {
+        &self.shared.ids[self.span.start as usize..self.span.end as usize]
+    }
+
     pub(super) fn frame<'a>(
         &'a self,
         region: u32,
@@ -164,8 +170,9 @@ impl Call {
             props: match captured {
                 Some(values) => crate::Props::Captured(values),
                 None => crate::Props::Lazy {
-                    args: &self.args,
-                    cache: vec![None; self.args.len()],
+                    args: self.args(),
+                    programs: &self.shared.programs,
+                    cache: vec![None; self.args().len()],
                 },
             },
             context: context.clone(),
@@ -196,9 +203,9 @@ impl Forest {
         let captured = scope
             .captured
             .then(|| {
-                call.args
+                call.args()
                     .iter()
-                    .map(|body| run(body, p, caller.base))
+                    .map(|body| run(&self.programs.steps(*body, p)?, p, caller.base))
                     .collect::<Result<Rc<[Value]>, _>>()
             })
             .transpose()?;
@@ -228,7 +235,7 @@ impl Forest {
                 },
             )?;
         }
-        let lazy = !scope.captured && !call.args.is_empty();
+        let lazy = !scope.captured && !call.span.is_empty();
         let link = ComponentLink {
             frame: Link {
                 frame: Enclosing {
