@@ -297,6 +297,13 @@ check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
 
+Try the same steps with “école”. Here the e and its accent are
+separate characters. Right moves over both. Shift+Left selects both.
+Typing X should give “Xcole”. Undo should restore the letter with
+its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
+and Shift+Right. Check that replacing or restoring the letter also
+replaces or restores its vowel mark.
+
 Repeat with a separate first paragraph containing a direction
 override. The edit can still go through while the word wraps.
 If the override is in the same paragraph as the word, the arrows
@@ -815,6 +822,16 @@ layout and paint.
 ```powershell
 cargo test -p exact-windows-editor --test words -- --nocapture
 cargo test --release -p exact-windows-editor --test words repeated_word_movement_cost -- --ignored --nocapture
+```
+
+Compare one request to move across a Japanese note with pressing
+Ctrl+Right or Ctrl+Left one word at a time. Check both directions.
+Windows can supply different word counts depending on the installed
+dictionary. Each grouped move must reach the same word as the
+individual steps on that machine.
+
+```powershell
+cargo test --release -p exact-windows-editor --test words japanese_word_movement_cost -- --ignored --nocapture
 ```
 
 On an interactive Windows desktop, check composition, readback and the

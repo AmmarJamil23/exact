@@ -1447,6 +1447,7 @@ grow = [
   [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
   [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
   [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
+  [29, "Validate and install stored root settings before an authored test first opens its app (LLP 1172.025.000 §1.1)."],
 ]
 
 [[piece]]
@@ -1456,6 +1457,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [61, "Share mounted focus listeners across native responders, shown fields and companion actions (LLP 1231.000 D27)."],
   [119, "Sequence displayed dialog commands and preserve accepted writes through cancellation and close (LLP 1231.000 D23)."],
   [29, "Check the shown file declaration and decode its Picked list in the collection turn (LLP 1231.000 D22)."],
   [159, "Record shown form edits and recheck the live choice before change in the same turn (LLP 1231.000 D22)."],
@@ -3720,6 +3722,8 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [7, "Verify a desktop package with the selected presenter without opening a display (LLP 1231.000 D27)."],
+  [129, "Open the account provider on the worker and withhold paint receipts while GTK shows the opening status (LLP 1231.000 D23 and D24)."],
   [9, "Write inset borders straight to GTK CSS to keep the desktop within its size budget (LLP 1231.000 D3)."],
   [15, "Give GTK the replacement bounds before unmapping a hovered control (LLP 1231.000 D3)."],
   [197, "Retry a refused device collection start after its writer releases the directory (LLP 1231.000 D10)."],
@@ -3932,6 +3936,7 @@ seeded = "cargo test -p exact-linux --test desktop seeded_"
 interface = "host/linux/api/src/lib.rs"
 ceiling = 3084
 grow = [
+  [16, "Mark packages with field group listeners and admit them in collections (LLP 1231.000 D10)."],
   [8, "Select the collection command editor for Markdown textareas and reject markup on single-line inputs (LLP 1231.000 D10, D15)."],
   [32, "Check collection link destinations and select the link presenter (LLP 1231.000 D10, D15)."],
   [14, "Select the collection command presenter for dialog buttons and handlers (LLP 1231.000 D15)."],
@@ -4007,6 +4012,9 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [31, "Link AppKit document translation only for eligible scroll plans to keep unused row metadata out of text-only apps (LLP 1253.000 D1)."],
+  [49, "Move direct AppKit rows together through the document bounds and place later updates in that coordinate system (LLP 1253.000 D1)."],
+  [34, "Carry a scroll column through a top inset change in one AppKit view and recheck its mount when siblings change (LLP 1253.000 D1)."],
   [4, "Preserve the scene frame when AppKit lays out a material backdrop (LLP 1253.000 D7)."],
   [-2, "Use the pane size comparison for AppKit placement and inspector scroll recovery (LLP 1263.001 D1)."],
   [14, "Apply a primary AppKit scroll inset with its replacement document padding (LLP 1252 D3)."],

@@ -35,7 +35,7 @@ pub(crate) struct CoreLeaf {
     intrinsic: Cell<Option<(Measurement, Measurement)>>,
     /// The first line's baseline from the content top as the host last measured it,
     /// which the box's own baseline (held inside its height) does not state.
-    pub(crate) first_line: Rc<Cell<i32>>,
+    pub(crate) first_line: Cell<i32>,
 }
 
 impl CoreLeaf {
@@ -78,7 +78,7 @@ impl CoreLeaf {
             asked,
             at_width: Cell::new(None),
             intrinsic: Cell::new(None),
-            first_line: Rc::default(),
+            first_line: Cell::default(),
         }
     }
 
@@ -366,6 +366,10 @@ pub(super) fn text_at_width(
 }
 
 impl MeasureLeaf for CoreLeaf {
+    fn first_line(&self) -> i32 {
+        self.first_line.get()
+    }
+
     fn natural_block_is_final(&self) -> bool {
         !matches!(
             self.kind,
@@ -430,7 +434,7 @@ impl super::CoreLayoutDriver {
         style: &ComputedStyle,
         text: &DriverText,
         markdown: bool,
-    ) -> (Rc<dyn MeasureLeaf>, Rc<Cell<i32>>) {
+    ) -> Rc<dyn MeasureLeaf> {
         let natural = self.intrinsic.get(&id).copied();
         let reservation = self.reservations.get(&id).cloned();
         #[cfg(exact_select_control)]
@@ -473,8 +477,7 @@ impl super::CoreLayoutDriver {
             self.measurer.clone(),
             self.asked.clone(),
         );
-        let first_line = leaf.first_line.clone();
-        let leaf: Rc<dyn MeasureLeaf> = if let Some(runs) = self
+        if let Some(runs) = self
             .text_runs
             .get(&id)
             .filter(|_| matches!(kind, LayoutKind::Text | LayoutKind::AbsentText))
@@ -494,8 +497,7 @@ impl super::CoreLayoutDriver {
                 Some(attach) => attach(leaf, style),
                 None => Rc::new(leaf),
             }
-        };
-        (leaf, first_line)
+        }
     }
 
     #[cfg(any(exact_host_appkit, exact_button_metrics))]
@@ -531,10 +533,9 @@ impl super::CoreLayoutDriver {
     pub(crate) fn refresh_leaf(&mut self, id: SlotId, key: NodeKey) {
         self.save_meta(id);
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
-        let (leaf, cell) = self.make_leaf(id, meta.kind, &meta.style, &meta.text, meta.markdown);
+        let leaf = self.make_leaf(id, meta.kind, &meta.style, &meta.text, meta.markdown);
         self.job.txn_set_leaf(key, Some(leaf));
         let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
-        meta.first_line = Some(cell);
         meta.leaf_stale = false;
         self.releafed.push(id);
     }
@@ -677,22 +678,17 @@ impl super::CoreLayoutDriver {
                     | exact_core::style_ir::StyleValue::Points(_)
             )
         };
-        // shortcut: checks direct parent baseline alignment; multi-level/contents/table baseline
-        // inheritance still uses the initial leaf's baseline, which only differs on fallback fonts.
-        let parent_baseline = meta
-            .parent
-            .and_then(|p| self.nodes.find(&super::slot_key(p)))
-            .is_some_and(|pm| pm.style.align == exact_core::style_ir::Align::Baseline);
         !had_runs
             && meta.kind == LayoutKind::Text
-            && !meta.is_caption
+            && meta.key.is_some()
             && definite(meta.style.width)
             && definite(meta.style.height)
             && meta.style.shrink() == 0.0
             && meta.style.flex_basis == exact_core::style_ir::StyleValue::Auto
             && meta.style.align_self == 0
-            && !parent_baseline
-            && meta.first_line.is_some()
+            // A baseline-aligned parent can read a different baseline at the same size.
+            && !meta.parent.and_then(|p| self.nodes.find(&super::slot_key(p)))
+                .is_some_and(|pm| pm.style.align == exact_core::style_ir::Align::Baseline)
             && !meta.text.is_empty()
             && !changed.is_empty()
             && !meta.text.contains('\n')
@@ -706,26 +702,25 @@ impl super::CoreLayoutDriver {
         had_runs: bool,
     ) -> Result<(), CoreFault> {
         let meta = self.nodes.find(&super::slot_key(id)).unwrap();
-        let fixed_text = self.is_fixed_text(meta, &changed, had_runs);
-        let leaf =
-            if !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style) && !fixed_text {
-                let key = meta.key.ok_or(CoreFault::StaleSlot)?;
-                Some((
-                    key,
-                    self.make_leaf(id, meta.kind, &meta.style, &changed, meta.markdown),
-                ))
-            } else {
-                None
-            };
+        let measured = !meta.is_caption && self.uses_measured_leaf(meta.kind, &meta.style);
+        let fixed_text = measured && self.is_fixed_text(meta, &changed, had_runs);
+        let leaf = if measured && !fixed_text {
+            let key = meta.key.ok_or(CoreFault::StaleSlot)?;
+            Some((
+                key,
+                self.make_leaf(id, meta.kind, &meta.style, &changed, meta.markdown),
+            ))
+        } else {
+            None
+        };
         if meta.is_caption {
             self.mark_button_dirty(id);
         }
         self.save_meta(id);
         let meta = self.nodes.find_mut(&super::slot_key(id)).unwrap();
         meta.text = changed;
-        if let Some((key, (leaf, cell))) = leaf {
+        if let Some((key, leaf)) = leaf {
             self.job.txn_set_leaf(key, Some(leaf));
-            meta.first_line = Some(cell);
             meta.leaf_stale = false;
             self.releafed.push(id);
         } else if fixed_text {

@@ -68,6 +68,9 @@ pub(super) struct TypographicLeaf {
 }
 
 impl MeasureLeaf for TypographicLeaf {
+    fn first_line(&self) -> i32 {
+        self.base.first_line()
+    }
     fn natural_block_is_final(&self) -> bool {
         self.base.natural_block_is_final()
     }
@@ -86,6 +89,9 @@ pub(super) struct MultiRunLeaf {
 }
 
 impl MeasureLeaf for MultiRunLeaf {
+    fn first_line(&self) -> i32 {
+        self.base.first_line()
+    }
     fn natural_block_is_final(&self) -> bool {
         self.base.natural_block_is_final()
     }
