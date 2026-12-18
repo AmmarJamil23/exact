@@ -589,3 +589,86 @@ component App
         assert_eq!((work.nodes_measured, work.containers_laid_out), (0, 0));
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn viewport_fit_belongs_to_the_first_window_root() {
+    for (root, child, expected) in [
+        ("", "cover", false),
+        ("auto", "cover", false),
+        ("cover", "auto", true),
+        ("contain", "cover", false),
+    ] {
+        let fit = if root.is_empty() {
+            String::new()
+        } else {
+            format!(r#"viewport-fit="{root}""#)
+        };
+        let plan = compile(&format!(
+            r#"
+component App
+  view
+    main {fit} width="100%" height="100%" testId="document"
+      column viewport-fit="{child}" testId="child"
+        text "Notes"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        let opening = engine.viewport_cover();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            scene.roots().first().copied(),
+            Some(node_id(&mut engine, "document"))
+        );
+        assert_eq!(
+            (opening, engine.viewport_cover()),
+            (expected, expected),
+            "{root:?} child {child}"
+        );
+    }
+}
+
+#[cfg(exact_native)]
+#[test]
+fn viewport_fit_changes_only_with_the_document() {
+    for (root, expected) in [
+        ("", [false, false, false]),
+        (
+            r#"viewport-fit=(covered ? "cover" : "auto")"#,
+            [false, true, false],
+        ),
+    ] {
+        let plan = compile(&format!(
+            r#"
+component App
+  state covered = false
+  action toggle
+    covered = !covered
+  view
+    main {root} width="100%" height="100%"
+      column viewport-fit=(covered ? "auto" : "cover")
+        button testId="toggle" press=toggle
+          text "Change fit"
+"#
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 844.).viewport())).unwrap();
+        assert!(!engine.viewport_cover());
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let mut observed = [engine.viewport_cover(); 3];
+        for value in &mut observed[1..] {
+            let node = node_id(&mut engine, "toggle");
+            assert_eq!(
+                engine.post(exact_engine_api::Event::Press { node }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            *value = engine.viewport_cover();
+        }
+        assert_eq!(observed, expected, "{root:?}");
+    }
+}
