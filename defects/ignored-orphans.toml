@@ -389,7 +389,6 @@ web = [
     "web/tests/bar-product.test.mjs",
     "web/tests/bar-record.test.mjs",
     "web/tests/bar-tasks.test.mjs",
-    "web/tests/browser-support.test.mjs",
     "web/tests/caltrain-home/attachment.test.mjs",
     "web/tests/caltrain-home/browser.test.mjs",
     "web/tests/caltrain-home/clock-cost.test.mjs",

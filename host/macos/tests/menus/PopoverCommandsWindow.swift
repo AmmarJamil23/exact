@@ -67,6 +67,7 @@ extension ExactMacAppDelegate {
     check("1/1/1", open: false)
     press("plain")
     check("2/1/1", open: true)
+    precondition(dialogs.presentedCount == 3)
     precondition(host.views[popover]!.superview!.frame != anchored)
     let escape = NSEvent.keyEvent(
       with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,

@@ -27,6 +27,22 @@ fn compile_with_sites(
     contract_lower::lower_all(&checked, &analysis, None, mapped, Profile::Web, None)
 }
 
+#[test]
+fn omitted_style_prop_costs_no_plan_bytes() {
+    let plan = |props: &str, styles: &str| {
+        let source = format!(
+            "component App:\n  view:\n    Label()\ncomponent Label({props}):\n  view:\n    text \"Ready\" {styles}\n"
+        );
+        compile(&source, false).unwrap().encode()
+    };
+    let fixed = plan("", r#"color="-exact-label" color-scheme="dark""#);
+    let optional = plan(
+        "ink: string? = none",
+        r#"color=(ink ?? "-exact-label") color-scheme=(match ink { case some(_) => none, case none => "dark" })"#,
+    );
+    assert!(fixed == optional, "an omitted ink changed the plan");
+}
+
 const SVG: &str = "svg width=32 height=32\n      ";
 const FILTER: &str = "svg width=32 height=32\n      defs\n        filter id=\"effect\"\n          ";
 const SVG_WORDS: &[(&str, &str, &str, &str)] = &[
@@ -394,6 +410,40 @@ fn a_lists_projection_is_its_list_style() {
             "{errors:?}"
         );
     }
+}
+
+#[test]
+fn grouped_reorder_advice_offers_two_forms_that_compile() {
+    let source = r#"component App
+  state rows = ["a", "b"]
+  state moved = ""
+  action drop(item: string, before: option<string>)
+    moved = item
+  view
+    list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop
+      section
+        for item in rows key=item
+          row reorderFor="items"
+            text item
+"#;
+    let errors = compile(source, false).unwrap_err();
+    let error = &errors[0];
+    assert_eq!(error.id, "lower-reorder-collection");
+    for hint in [
+        "remove `reorderdrop` and `reorderFor`",
+        "flat `list virtualized=true` without `listStyle` or `section`",
+        "one direct `for` keyed by a string",
+    ] {
+        assert!(error.message.contains(hint), "{error}");
+    }
+    let grouped = source
+        .replace(" reorderdrop=drop", "")
+        .replace(r#" reorderFor="items""#, "");
+    compile(&grouped, false).unwrap();
+    let flat = source
+        .replace(r#"listStyle="inset-grouped""#, "virtualized=true")
+        .replace("      section\n", "");
+    compile(&flat, false).unwrap();
 }
 
 /// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,

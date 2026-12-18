@@ -16,6 +16,7 @@ fn window_with_role(command: &str, role: &str) -> Host {
       button id="trigger" press=run testId="trigger":
         text "Open"
       row id="anchor" width=80 height=38 testId="anchor"
+      row id="inert" inert=true width=80 height=38 testId="inert"
       column id="choices" popover="auto" testId="choices":
         text "Item"
       button id="shared" testId="first":
@@ -224,4 +225,75 @@ fn changing_an_alert_to_a_sheet_allows_the_popover_to_reopen() {
         "showPopover",
         DialogAction::Show,
     );
+}
+
+#[test]
+fn a_new_editor_anchors_a_popover_and_receives_its_edit_in_one_revision() {
+    let plan = contract::compile(
+        r#"component App:
+  state visible = false
+  state draft = "Note"
+  action show:
+    visible = true
+    setRangeText("editor", "!")
+    showPopover("choices", source="editor")
+  view:
+    column:
+      button "Show" press=show testId="show"
+      if visible:
+        textarea id="editor" testId="editor" bind=draft aria-label="Note"
+        column id="choices" popover="auto" testId="choices":
+          text "Item"
+"#,
+    )
+    .unwrap();
+    let mut host = Host::new(&plan);
+    assert!(host.engine.select_dialog_commands().unwrap());
+    host.apply(&Op::Open("/"));
+    host.apply(&Op::Present);
+    host.apply(&Op::Press("show"));
+    assert!(host.apply(&Op::Take).starts_with("taken"));
+    let ack = host.last.unwrap();
+    let target = host.node("choices");
+    let editor = host.node("editor");
+    let generation = |node| host.scene.item(node).unwrap().node.generation;
+    assert_eq!(
+        host.engine.acknowledge_dialogs(ack).unwrap(),
+        [DialogCommand {
+            target,
+            action: DialogAction::Show,
+            popover: Some(PopoverTarget {
+                generation: generation(target),
+                source: Some((editor, generation(editor))),
+            }),
+        }]
+    );
+    assert!(matches!(
+        host.engine.take_acknowledged_host_commands(ack).as_slice(),
+        [HostCommand::ReplaceText(node, edit)] if *node == editor && edit.text == "!"
+    ));
+}
+
+#[test]
+fn a_window_show_survives_an_anchor_the_host_may_refuse() {
+    for (name, inert) in [("inert", true), ("anchor", false)] {
+        let mut host = window(&format!(
+            r#"showPopover("choices", source="{name}")
+    showPopover("choices")"#
+        ));
+        let source = host.node(name);
+        assert_eq!(host.scene.inert(source), inert);
+        host.apply(&Op::Press("trigger"));
+        let h = host.engine.take_revision().unwrap().unwrap().header;
+        let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+        let commands = host.engine.acknowledge_dialogs(ack).unwrap();
+        let anchor = (source, host.scene.item(source).unwrap().node.generation);
+        assert_eq!(
+            commands
+                .iter()
+                .map(|c| c.popover.unwrap().source)
+                .collect::<Vec<_>>(),
+            [Some(anchor), None]
+        );
+    }
 }

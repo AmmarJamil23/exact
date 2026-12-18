@@ -7,9 +7,11 @@ component App:
   state focusPair = ""
   action show:
     showPopover("options", source="source")
+    showPopover("options")
   action reopen:
     showPopover("options", source="invoker")
   action plain:
+    showPopover("options", source="inert")
     showPopover("options")
   action hide:
     hidePopover("options")
@@ -48,6 +50,7 @@ component App:
         text "Cycle"
       button press=remove testId="remove":
         text "Remove"
+      row id="inert" width=40 height=12 inert=true
       row id="anchor" testId="layoutBox" width=80 height=38
       button press=layout testId="layout":
         text "Anchor to row"

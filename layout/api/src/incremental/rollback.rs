@@ -8,7 +8,9 @@ use crate::{style::AncestorUndo, *};
 impl TxnUndo {
     fn edited_node(&self) -> Option<NodeKey> {
         match self {
-            Self::Fields { key, .. } | Self::Epoch { key, .. } => Some(*key),
+            Self::Fields { key, .. } | Self::Epoch { key, .. } | Self::Leaf { key, .. } => {
+                Some(*key)
+            }
             _ => None,
         }
     }
@@ -271,6 +273,11 @@ impl LayoutJob {
                 if let Some((p, ep)) = parent_epoch {
                     self.restore_epoch_if_live(p, ep);
                 }
+            }
+            TxnUndo::Leaf { key, epoch } => {
+                self.state.leaf_memos.remove(&key);
+                self.tree.leaves.as_mut().unwrap().restore(key, true);
+                self.tree.set_epoch(key, epoch);
             }
             TxnUndo::Epoch { key, old_epoch } => self.restore_epoch_if_live(key, old_epoch),
             TxnUndo::Reparent {

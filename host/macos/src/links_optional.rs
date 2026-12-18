@@ -39,7 +39,7 @@ struct MacScrollGeometry {
     }
     if selected.scroll {
         if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
-            let prefix = selected.input_prefix();
+            let prefix = selected.session_prefix();
             header.push_str(&format!(
                 "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
             ));
@@ -119,7 +119,7 @@ struct MacScrollGeometry {
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
         if selected.window_content_insets || selected.screen_insets {
-            let prefix = selected.input_prefix();
+            let prefix = selected.session_prefix();
             header.push_str(
                 "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
                  typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"

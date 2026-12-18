@@ -205,6 +205,11 @@ pub enum Event {
         node: Node,
         action: FieldAction,
     },
+    /// Plain text supplied by an authored test for insertion at the end of a field.
+    Paste {
+        node: Node,
+        text: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -217,6 +222,8 @@ pub enum FieldAction {
     Choose(Box<FieldChoice>),
     Files(Box<FileSelection>),
     Dialog(Box<DialogInput>),
+    /// A pointer crossing on a shown control, including a non-pressable group.
+    Hover(bool),
 }
 
 /// A displayed command button, or a dismissal request addressed to the
@@ -793,6 +800,15 @@ pub struct Deadline {
     /// How late a wake may come: the timers' declared tolerance.
     pub tolerance_ms: f64,
 }
+
+/// An authored seek keeps its cutoff and fire count across fixture deliveries.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TestClock {
+    Advance(f64),
+    Resume { until_ms: f64, fired: usize },
+    RealSlice(f64),
+}
+
 /// The issuing engine checked by the reply, clock and shown-input doors.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

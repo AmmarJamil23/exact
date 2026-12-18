@@ -89,9 +89,9 @@ pub use exact_scroll_placement::{
 pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
-    geometry_view, is_carryable_root_slot, mouse_record, needs_session, types_compatible,
-    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
-    TerminalCarry, WindowFeedback, MAX_CLOCK,
+    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
+    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
+    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -137,7 +137,7 @@ pub use links::{
     HOST_COMMANDS, HTTP_SENDS, IMAGES, KEYED_REGIONS, LAUNCH_ROOTED, LISTS, LITERAL_COLOURS,
     MOUNTED_STYLE, NATIVE_BAR, OPTIONAL_DISPLAY, PAGINATED, PAINT_ORDER, PROPERTY_WORDS, READS,
     REGIONS, ROOT_FONT, ROUTES, SCHEDULED, SCHEDULED_HTTP_SENDS, SCROLL_ACTIONS, SOURCES, STATEFUL,
-    STYLED, TABS, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
+    STYLED, TABS, TEXT_ROOT, THEME, TIMERS, UNREAD_ROWS, VIEWPORT_MINIMA, WAKELOCK, WINDOWS,
 };
 pub(crate) use links::{forest, held};
 pub use regions::{DescriptionMargins, RegionLinks, RegionTree};
@@ -329,6 +329,15 @@ impl Links {
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
         move |key| {
+            // Only the authored runner installs UIKIT_TEST. A native presenter
+            // still needs its own source of resize events.
+            #[cfg(not(exact_native))]
+            if host == AdmissionHost::UIKit
+                && key == "handlers.event.resize"
+                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+            {
+                return Some(Lower::Metadata);
+            }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
@@ -364,7 +373,7 @@ impl Links {
                 .or_else(|| {
                     (selected & HOST_COMMANDS != 0
                         && ((matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit) && key == "command.share")
-                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText"))
+                            || ((appkit || uikit) && matches!(key, "command.scrollIntoView" | "command.scrollBy" | "command.openURL" | "command.selectText" | "command.setRangeText"))
                             || (appkit && key.strip_prefix("command.").is_some_and(appkit_command))))
                     .then_some(Lower::Metadata)
                 })
@@ -381,11 +390,9 @@ impl Links {
 
     /// A target admits a wake holder only alongside its selected consumer (LLP 1172.008.001).
     fn wake_lookup(self, host: AdmissionHost, key: &str) -> Option<Lower> {
+        use AdmissionHost as H;
         (support::WAKE_ROWS
-            && matches!(
-                host,
-                AdmissionHost::UIKit | AdmissionHost::AndroidCanvas | AdmissionHost::Portable
-            )
+            && matches!(host, H::UIKit | H::AppKit | H::AndroidCanvas | H::Portable)
             && self.property_mask & WAKELOCK != 0
             && key == support::WAKELOCK_KEY)
             .then_some(support::WAKELOCK_COLUMN)

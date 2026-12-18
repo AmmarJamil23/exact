@@ -67,7 +67,7 @@ Remove the earned badge from the first landmark in a copy of the data. Opening t
 
 Running the 31 original tests individually on the migrated app gives eighteen hostless passes. The menu cases each aim at one landmark, choose Favorite by name and check the appended ID in the committed collection (LLP 1172.025.000 §1.5). The search scenario checks filtering, the empty state, pushing a result, Back and clearing the field. The inspector scenario selects Activities, dismisses Info and delivers the next location to the navigation root (LLP 1172.025.000 §1.4).
 
-The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. The complete file parses, including the eight transfer scenarios. A single hostless run passes eighteen cases and reports the required hosts for the other thirteen. R79 and R80 cover all eight cases that name iOS. Of the remaining five, four name only web and one names web and macOS.
+The keyboard case checks that results are absent at launch and present after focus and a resting overlap of 300 points with an empty query. It then releases the measurement (LLP 1172.025.000 §1.6). Native presentation and timing need a separate host replay. The complete file parses, including the eight transfer scenarios. A single hostless run passes eighteen cases and reports the required hosts for the other thirteen. R79 and R80 cover all eight cases that name iOS. R81 covers all seven that name macOS. Six also name iOS. Four web-only scenarios still lack a passing replay. A pass on one host leaves the other named hosts to check separately.
 
 ### R8. A visible label can outlive a wrong edit
 
@@ -545,6 +545,14 @@ At (195, 273), the gap opened before 1021. Its origin was (238, 203) and it meas
 On both the phone and the 951 by 669 point open Duo simulator, collection 1003 highlighted on entry, cleared on drop and offered a JPEG after receiving 1016. A duplicate and plain text were refused and left membership unchanged. Dropping 1016 on the collection page mounted its tile. The three scenarios with a fixed size ran only on the phone. Changing one expectation in each of the five cases failed the corresponding step.
 
 Check gesture recognition separately on the standard build. Scroll Favorites to the end, drag 1012 onto collection 1003 twice and open it. The last card ended at x = 376 on the phone and 853 on the open Duo, 14 points inside the visible edge in both cases. The reference and port each showed one tile at (26, 275) on the phone and (346, 228) on the Duo. A tile count alone cannot establish a refusal.
+
+### R81. Keep Home reachable while search owns the editor
+
+Replay the seven original cases that name macOS in separate AppKit windows. At 390 by 844 points the compact launch mounted Landmarks and Featured. At 900 by 700 points enter `fuji` through the Home field editor. The centers of the three ordinary rows and the matching result all hit their controls. Press Map at its center. The map route appeared with the committed query and the field both still reading `fuji`.
+
+Use the five transfer schedules from R80. Read the committed collection order both immediately after inserting 1018 and after the data settles. The same 1001, 1018, 1021 prefix appeared both times. Leaving Favorites closed its gap. Moving 1012 put it between 1001 and 1021. Collection 1003 cleared its highlight after receiving 1016, offered a JPEG file promise and refused a duplicate. Dropping on its page mounted the tile.
+
+All seven cases passed and each rejected one changed expectation at the intended line. The diagnostic build used the same resources as the standard build. It supplied items to the destination callbacks and read committed state. With no pasteboard server, the two text refusals used a local `NSPasteboardItem` at the host insertion boundary. Neither changed state. These checks leave system pasteboard delivery, gesture recognition and map imagery unmeasured.
 
 ## Confidence and exit criteria
 

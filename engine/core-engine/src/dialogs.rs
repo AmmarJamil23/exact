@@ -79,15 +79,20 @@ where
         }
         // Pin both mounts before a later input can reuse an authored name.
         let reader = session.reader();
-        let styles = session.style_reader();
         let mut by_id = std::collections::BTreeMap::new();
-        for (name, row) in reader.named_nodes(&self.view.sites.roots) {
-            let generation = styles
-                .list_generation(row.id)
-                .unwrap_or(row.mount_generation);
-            by_id.entry(name).or_insert((row.number, generation));
+        for (name, node, slot) in self.command_targets(&reader, &self.view.numbers) {
+            by_id.entry(name).or_insert((node, slot));
         }
-        let resolve = |arg: &exact_plan::Value| by_id.get(arg.as_str()?).copied();
+        let resolve = |arg: &exact_plan::Value| {
+            let &(node, slot) = by_id.get(arg.as_str()?)?;
+            let generation = self
+                .session
+                .as_ref()?
+                .style_reader()
+                .list_generation(slot)
+                .or_else(|| reader.get(slot).map(|row| row.mount_generation))?;
+            Some((node, generation))
+        };
         self.view
             .dialogs
             .pending
@@ -132,7 +137,9 @@ where
                     .is_some_and(|(row, _)| row.kind == 1)
         };
         let dialogs = &mut self.view.dialogs;
-        let mut open = dialogs.presented.clone();
+        // Only the host can tell whether a named anchor is visible and attached.
+        // Keep a distinct fallback until a window show or a confirmed presentation.
+        let mut open: Vec<_> = dialogs.presented.iter().map(|&id| (id, None)).collect();
         dialogs.pending.retain(|command| {
             let id = command.target;
             if let Some(p) = command.popover {
@@ -140,9 +147,19 @@ where
                     return false;
                 }
             }
-            match (command.action, open.iter().position(|&node| node == id)) {
-                (Close | Hide, None) | (Show, Some(_)) => return false,
-                (_, None) => open.push(id),
+            let source = command.popover.and_then(|p| p.source);
+            match (
+                command.action,
+                open.iter().position(|&(node, _)| node == id),
+            ) {
+                (Close | Hide, None) => return false,
+                (Show, Some(i)) => {
+                    if open[i].1.is_none() || open[i].1 == source {
+                        return false;
+                    }
+                    open[i].1 = source;
+                }
+                (_, None) => open.push((id, source)),
                 // AppKit dismisses every presentation above a closing sheet.
                 (Close, Some(i)) if is_sheet(id) => open.truncate(i),
                 (Close | Hide, Some(i)) => {

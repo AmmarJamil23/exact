@@ -4,7 +4,7 @@
 mod updates;
 
 use crate::build::SelectedPlan;
-use exact_apple_tool::build::{LinkSelection, TIER2_TEXT_C_HEADER};
+use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
@@ -424,7 +424,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
     }
 
     if selected.field && selected.native_hints && shown {
-        let prefix = selected.input_prefix();
+        let prefix = selected.session_prefix();
         header.push_str(&format!(
             "bool {prefix}submit(void *, const ExactSceneTarget *, const ExactShownIdentity *, bool *);\n"
         ));
@@ -459,7 +459,7 @@ func setAppScrollInteractive(_ session: UnsafeMutableRawPointer, _ active: Bool)
         && selected.native_hints
         && (selected.field || selected.hover || selected.field_keys)
     {
-        let prefix = selected.input_prefix();
+        let prefix = selected.session_prefix();
         let mut calls = Vec::new();
         let submit = selected.field && selected.archive_plan.piece == "inputs";
         for (enabled, name) in [
@@ -521,8 +521,7 @@ fn emit_transport_and_clock_links(
 ) {
     if selected.transport {
         if selected.captured.is_some() {
-            let prefix = selected.input_prefix();
-            let (declarations, aliases) = exact_apple_tool::build::carrier_bindings(prefix);
+            let (declarations, aliases) = carrier_bindings(selected.session_prefix());
             header.push_str(&declarations);
             swift.push_str(&aliases);
         }
@@ -672,6 +671,23 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosUsesOrigin", selected.origin),
     ] {
         swift.push_str(&format!("let {name}: Bool = {enabled}\n"));
+    }
+
+    if selected.scroll && !selected.transform && !selected.pinned_headers {
+        swift.push_str(include_str!("../swift/DocumentMotion.swift"));
+    } else {
+        swift.push_str(
+            r#"extension PixelGrid {
+  @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
+    snapRect(frame, origin: origin)
+  }
+}
+struct MacDocumentMotion {
+  @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode, _ grid: PixelGrid) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>) {}
+}
+"#,
+        );
     }
 
     if selected.native_hints {
@@ -1200,10 +1216,8 @@ fn emit_media_and_vector_links(selected: &SelectedPlan, header: &mut String, swi
         } else {
             let prefix = if selected.origin {
                 "exact_origin_view_"
-            } else if let Some(captured) = selected.captured {
-                captured.prefix()
             } else {
-                "exact_session_"
+                selected.session_prefix()
             };
             (format!("{prefix}image_sizes"), "bool", " ? 1 : 0")
         };
