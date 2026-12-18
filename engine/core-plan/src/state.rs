@@ -6,22 +6,25 @@ use crate::vocab::no_std_prelude::*;
 use crate::{support, translate};
 use exact_core::demand::bindings::{Binding, Bindings, Candidate, Source};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
+use exact_core::keyed::text::named_except;
+use exact_core::keyed::tree::{Siblings, Subscriptions};
 use exact_core::scene_names::RegionPosition;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::{
-    demand::{CellId, Expr, RootKind},
+    demand::{Expr, RootKind},
     layout_seam::Constraints,
     vm::{text_opcode_table, PlanLoader, VmBudget},
     CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
 };
 use exact_core_eval::{check_value, Demand, ReadSite, Scope, Step, Trap};
-use exact_core_regions::mounted::{EventError, Sites};
+use exact_core_regions::mounted::{Bodies, EventError, Sites};
 use exact_plan::{ActionsId, DerivesId, EventKind, Opcode, Plan, SlotsId, Value};
 use support::Field;
 
 mod append;
 mod list;
+use list::forest::Payload;
 pub use list::WindowFeedback;
 pub(crate) use list::{WindowReader, Windows};
 pub use list::{PLACEMENT_PIXEL, PLACES};
@@ -40,15 +43,8 @@ struct Derived {
 }
 #[derive(Clone, Copy)]
 enum Alias {
-    Slot(CellId),
-    Projection(CellId),
-}
-impl Derived {
-    fn alias_cell(&self) -> Option<CellId> {
-        match self.alias? {
-            Alias::Slot(cell) | Alias::Projection(cell) => Some(cell),
-        }
-    }
+    Slot,
+    Projection,
 }
 enum Destination {
     Resource(usize),
@@ -66,8 +62,9 @@ struct MountedRegion {
     links: crate::RegionLinks,
     live: Instances<Value>,
     position: RegionPosition,
+    row_names: core::cell::OnceCell<bool>,
     program: Box<dyn core::any::Any>,
-    reads: BTreeSet<usize>,
+    reads: Subscriptions,
     /// The kept occurrences, when the region is the root's only content, behind the link
     /// that keeps them.
     rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
@@ -76,7 +73,7 @@ struct MountedRegion {
 /// A turn's change to the mounted region, installed when the turn commits.
 enum RegionChange {
     Whole {
-        reads: BTreeSet<usize>,
+        reads: Subscriptions,
         live: Instances<Value>,
         rows: Option<(crate::KeptLinks, Box<dyn core::any::Any>)>,
     },
@@ -109,8 +106,10 @@ struct State {
     change_key: Option<f64>,
     graph: Bindings<Value, Vec<Step>, Destination>,
     derives: Vec<Option<Derived>>,
+    #[cfg(test)]
+    alias_cells: Vec<exact_core::demand::CellId>,
     executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
-    actions: Vec<Vec<Step>>,
+    actions: Bodies,
     route_guards: Vec<guards::RouteGuardSpec>,
     settled_guard_resources: BTreeSet<usize>,
     open_modals: Vec<String>,
@@ -359,17 +358,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(state) = self.state.as_mut() else {
             return Vec::new();
         };
-        let mut matched = Vec::new();
-        let mut kept = Vec::with_capacity(state.commands.len());
-        for (name, args) in core::mem::take(&mut state.commands) {
-            if pred(&name, args.len()) {
-                matched.push((name, args));
-            } else {
-                kept.push((name, args));
-            }
-        }
-        state.commands = kept;
-        matched
+        state
+            .commands
+            .extract_if(.., |(name, args)| pred(name, args.len()))
+            .collect()
     }
 
     /// Re-prepend previously drained host commands ahead of any commands enqueued later.
@@ -382,20 +374,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Drain only pending host commands matching `target`, preserving all other commands
     /// (such as `close`) for the host to consume.
     pub fn drain_named_commands(&mut self, target: &str) -> Vec<Vec<Value>> {
-        let Some(state) = self.state.as_mut() else {
-            return Vec::new();
-        };
-        let mut matched = Vec::new();
-        let mut kept = Vec::new();
-        for (name, args) in core::mem::take(&mut state.commands) {
-            if name == target {
-                matched.push(args);
-            } else {
-                kept.push((name, args));
-            }
-        }
-        state.commands = kept;
-        matched
+        self.drain_matching_commands(|name| name == target)
+            .into_iter()
+            .map(|(_, args)| args)
+            .collect()
     }
     /// Refuse `showModal` / `close` commands whose target is absent or not a dialog/popover.
     pub fn set_validate_dialog_commands(&mut self, enabled: bool) {
@@ -517,7 +499,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             f(id, name);
         }
         if let Some(region) = self.position() {
-            for (id, name, _) in exact_core::keyed::text::named(&self.core, region.parent) {
+            let skip = self.unnamed_windows();
+            let omit = |id| skip.is_some_and(|w| w.total_count(id).is_some());
+            for (id, name, _) in named_except(&self.core, region.parent, omit) {
                 f(id, name);
             }
         }
@@ -822,17 +806,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
 impl MountedRegion {
     fn windows(&self) -> Option<&Windows> {
-        Some(
-            &self
-                .program
-                .downcast_ref::<list::forest::Payload>()?
-                .windows,
-        )
+        self.program.downcast_ref::<Payload>().map(|p| &p.windows)
     }
 
     fn program<const SELECT: u32>(&self) -> &dyn core::any::Any {
         if const { SELECT & crate::WINDOWS != 0 } {
-            if let Some(payload) = self.program.downcast_ref::<list::forest::Payload>() {
+            if let Some(payload) = self.program.downcast_ref::<Payload>() {
                 return payload.program.as_ref();
             }
         }
@@ -919,9 +898,14 @@ impl MountedRegion {
         #[cfg(not(test))]
         let rendered = 0;
         if let Some(sites) = sites {
-            sites
-                .borrow_mut()
-                .place(turn, self.position.parent, nodes, &self.live, &mut live)?;
+            sites.borrow_mut().place(
+                turn,
+                self.position.parent,
+                nodes,
+                &self.live,
+                &mut live,
+                image.siblings.as_deref(),
+            )?;
         } else {
             (self.links.tree.reconcile)(
                 turn,
@@ -929,6 +913,7 @@ impl MountedRegion {
                 nodes,
                 &self.live,
                 &mut live,
+                image.siblings.as_deref(),
                 publish,
             )?;
         }
@@ -938,7 +923,7 @@ impl MountedRegion {
         });
         Ok((
             RegionChange::Whole {
-                reads: core::mem::take(&mut image.reads),
+                reads: Subscriptions::new(core::mem::take(&mut image.reads), image.siblings.take()),
                 live,
                 rows,
             },
@@ -1096,7 +1081,7 @@ fn install<const DATA: bool, const SELECT: u32>(
                 .as_mut()
                 .unwrap()
                 .program
-                .downcast_mut::<list::forest::Payload>()
+                .downcast_mut::<Payload>()
                 .expect("mounted windows");
             change.install(&mut payload.windows);
             region_reads = outer;
@@ -1118,6 +1103,7 @@ struct Image<'a, const DATA: bool> {
     journal: Vec<String>,
     context: Context<Value>,
     state: &'a State,
+    siblings: Option<Box<Siblings>>,
     deriving: u32,
     questions: Option<&'a BTreeMap<usize, exact_core_data::Question>>,
     changes: &'a BTreeMap<usize, Value>,
@@ -1135,6 +1121,7 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
         Self {
             state,
             context: Default::default(),
+            siblings: None,
             deriving: u32::MAX,
             questions: None,
             journal: Vec::new(),
@@ -1151,6 +1138,9 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
     }
 }
 impl<const DATA: bool> Scope for Image<'_, DATA> {
+    fn siblings(&mut self) -> Option<(&mut Siblings, &mut BTreeSet<usize>)> {
+        Some((self.siblings.as_deref_mut()?, &mut self.reads))
+    }
     fn note_route_reset(&mut self) {
         self.did_reset = true;
     }
@@ -1161,6 +1151,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         args: &[Value],
         pc: usize,
     ) -> Result<Value, Trap> {
+        if let Some(parts) = &mut self.siblings {
+            parts.invalidate();
+        }
         hooks::eval_geometry(&self.state.geometry_frames, op, args, pc)
     }
     fn reads(&mut self) -> Option<&mut BTreeSet<usize>> {
@@ -1267,6 +1260,9 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         Ok(())
     }
     fn refuse(&mut self, intent: &str, message: &str) {
+        if let Some(parts) = &mut self.siblings {
+            parts.invalidate();
+        }
         self.journal
             .push(format!("router {intent} refused: {message}"));
     }
@@ -1368,7 +1364,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             // slot, leaving the last reserved source free to record this wait.
             self.reads.insert(self.state.graph.clock_source() - 1);
         }
-        if DATA && matches!(derived.alias, Some(Alias::Projection(_))) {
+        if DATA && matches!(derived.alias, Some(Alias::Projection)) {
             let cell = derived.slot.0 as usize;
             if let Some(value) = self
                 .state
@@ -1476,6 +1472,8 @@ mod component_work_tests;
 mod landed_tests;
 #[cfg(test)]
 mod remount_tests;
+#[cfg(test)]
+mod sibling_tests;
 
 #[cfg(all(test, not(exact_core_no_std)))]
 mod settings_tests;

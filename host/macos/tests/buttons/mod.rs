@@ -388,6 +388,15 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
     applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
     guard let window, let host = sessionView else { fatalError("no window") }
     window.layoutIfNeeded()
+    var reads = 0
+    func named() -> Bool {
+      reads += 1
+      return false
+    }
+    precondition(mapAppKitRole(.button, pressable: true, named: named).0 == .button)
+    precondition(reads == 0, "a button role must not request its caption")
+    precondition(mapAppKitRole(.region, pressable: false, named: named).1 == nil && reads == 1)
+    precondition(mapAppKitRole(.region, pressable: false).1?.rawValue == "AXLandmarkRegion")
     let expected: [(String, NSAccessibility.Role, String?)] = [
       ("main", .group, "AXLandmarkMain"), ("navigation", .group, "AXLandmarkNavigation"),
       ("complementary", .group, "AXLandmarkComplementary"), ("search", .group, "AXLandmarkSearch"),
@@ -410,6 +419,29 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
   }
 }
 "#,
+        false,
+    );
+}
+
+#[test]
+#[ignore = "mounts and retires native views in a release AppKit window"]
+fn retired_scene_leaves_reuse_only_clean_views() {
+    let app = tempfile::tempdir().unwrap();
+    fs::write(
+        app.path().join("app.json"),
+        r#"{"app":{"name":"Leaves","id":"org.example.leaves"},"host":{"macos":{"workerEngine":false}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.path().join("app.contract"),
+        include_str!("Leaves.contract"),
+    )
+    .unwrap();
+    exercise_window(
+        app.path(),
+        &workspace_root().join("target/macos-leaves"),
+        "Leaves",
+        include_str!("Leaves.swift"),
         false,
     );
 }

@@ -674,8 +674,8 @@ pub(crate) fn file_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: b
     !canvas && (all_controls || native(plan, "File"))
 }
 
-/// Whether this UIKit product links the shared date and time picker.
-pub(crate) fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
+/// Whether this Apple product links the date and time picker.
+pub fn date_picker(plan: &exact_plan::Plan, canvas: bool, all_controls: bool) -> bool {
     !canvas && (all_controls || native(plan, "Date") || native(plan, "Time"))
 }
 
@@ -946,20 +946,12 @@ pub(crate) fn image_control_hit(plan: &exact_plan::Plan) -> bool {
         })
 }
 
+pub(crate) mod symbols;
+pub use symbols::SymbolIndex;
+
 /// Optional native image roots are absent from an app that selects no image.
-pub fn image_roots(symbols: &str) -> Vec<&'static str> {
-    [
-        "SceneImageView",
-        "ImageLoader",
-        "ImageDecodeScheduler",
-        "ImageDiskCache",
-        "ImagePixels",
-        "exact_images_clock_shown_create",
-        "exact_images_snapshot_source",
-    ]
-    .into_iter()
-    .filter(|name| symbols.contains(name))
-    .collect()
+pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
+    Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
 /// An accessibility role or state selects the accessibility presenter and the reader of state
@@ -995,6 +987,15 @@ pub(crate) fn separator_keys(plan: &exact_plan::Plan) -> bool {
 
 pub(crate) fn status_announcements(plan: &exact_plan::Plan) -> bool {
     accessibility_rows(plan, Some("STATUS_ANNOUNCEMENTS"))
+}
+
+pub fn status_role(plan: &exact_plan::Plan) -> bool {
+    let roles = ["status".to_owned()];
+    plan.bindings.iter().any(|b| {
+        b.kind == exact_plan::BindingKind::Prop
+            && b.id == exact_schema::PropId::AccessibilityRole as u16
+            && names_role(plan, b.expr, &roles)
+    })
 }
 
 fn accessibility_rows(plan: &exact_plan::Plan, flag: Option<&str>) -> bool {
@@ -1312,7 +1313,17 @@ pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
 }
 
 pub fn viewport(plan: &exact_plan::Plan) -> bool {
-    native_property(plan, &[PropId::ViewportFit]) || geometry_observations(plan, false)
+    native_property(plan, &[PropId::ViewportFit])
+        || geometry_observations(plan, false)
+        || reads_viewport(
+            plan,
+            &[
+                "safeAreaTop",
+                "safeAreaRight",
+                "safeAreaBottom",
+                "safeAreaLeft",
+            ],
+        )
 }
 
 pub(crate) fn reads_local_safe_area(text: &str) -> bool {
@@ -1395,10 +1406,6 @@ pub fn fold_env(plan: &exact_plan::Plan) -> bool {
             "horizontalViewportSegments",
             "verticalViewportSegments",
             "segments",
-            "safeAreaTop",
-            "safeAreaRight",
-            "safeAreaBottom",
-            "safeAreaLeft",
             "keyboardHeight",
         ],
     ) {

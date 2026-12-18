@@ -7,6 +7,9 @@ use gtk4::{
 };
 use std::fmt::Write;
 
+#[cfg(feature = "glass-trial")]
+mod glass;
+
 pub(super) fn wheel_step(
     shift: i32,
     mut events: impl Iterator<Item = (gdk::ScrollUnit, bool)>,
@@ -216,6 +219,8 @@ pub(super) struct Native {
     #[cfg(feature = "commands")]
     pub select: Option<forms::Select>,
     #[cfg(feature = "commands")]
+    picker: Option<forms::picker::Field>,
+    #[cfg(feature = "commands")]
     markdown: Option<markdown::Editor>,
     #[cfg(feature = "reader-trial")]
     reader: Option<reader::Mount>,
@@ -233,6 +238,7 @@ pub(super) struct Native {
     kind: Kind,
     role: Role,
     pressed_state: bool,
+    expanded_state: bool,
     applying: Rc<Cell<bool>>,
     edit: Option<Rc<FieldEdit>>,
     tint: Option<gtk4::CssProvider>,
@@ -293,6 +299,103 @@ fn captioned_symbol(button: &Button, c: &Control) {
     text::apply(&text, c);
 }
 
+// A semantic container must leave its empty space available to controls
+// underneath it. Disabling targeting on the whole widget also blocks children.
+glib::wrapper! {
+    struct Group(ObjectSubclass<GroupData>)
+        @extends Fixed, Widget,
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+#[derive(Default)]
+struct GroupData {
+    #[cfg(feature = "glass-trial")]
+    surface: Cell<glass::Surface>,
+    passive: Cell<bool>,
+}
+
+#[glib::object_subclass]
+impl ObjectSubclass for GroupData {
+    const NAME: &'static str = "ExactDesktopGroup";
+    type Type = Group;
+    type ParentType = Fixed;
+}
+
+impl ObjectImpl for GroupData {}
+impl FixedImpl for GroupData {}
+impl WidgetImpl for GroupData {
+    #[cfg(feature = "glass-trial")]
+    fn snapshot(&self, frame: &gtk4::Snapshot) {
+        if glass::snapshot(&self.obj(), frame).is_none() {
+            self.parent_snapshot(frame);
+        }
+    }
+
+    fn contains(&self, x: f64, y: f64) -> bool {
+        !self.passive.get() && self.parent_contains(x, y)
+    }
+}
+
+pub(super) fn structure(role: Role) -> Option<Ar> {
+    Some(match role {
+        Role::Alert => Ar::Alert,
+        Role::Alertdialog => Ar::AlertDialog,
+        Role::Application => Ar::Application,
+        Role::Article => Ar::Article,
+        Role::Banner => Ar::Banner,
+        Role::Blockquote => Ar::BlockQuote,
+        Role::Caption => Ar::Caption,
+        Role::Cell => Ar::Cell,
+        Role::Columnheader => Ar::ColumnHeader,
+        Role::Comment => Ar::Comment,
+        Role::Dialog => Ar::Dialog,
+        Role::Document => Ar::Document,
+        Role::Feed => Ar::Feed,
+        Role::Form => Ar::Form,
+        Role::Grid => Ar::Grid,
+        Role::Gridcell => Ar::GridCell,
+        Role::Group => Ar::Group,
+        Role::Heading => Ar::Heading,
+        Role::List => Ar::List,
+        Role::Listbox => Ar::ListBox,
+        Role::Listitem => Ar::ListItem,
+        Role::Log => Ar::Log,
+        Role::Main => Ar::Main,
+        Role::Marquee => Ar::Marquee,
+        Role::Math => Ar::Math,
+        Role::Menu => Ar::Menu,
+        Role::Menubar => Ar::MenuBar,
+        Role::Navigation => Ar::Navigation,
+        Role::Note => Ar::Note,
+        Role::Option => Ar::Option,
+        Role::Paragraph => Ar::Paragraph,
+        Role::Radiogroup => Ar::RadioGroup,
+        Role::Row => Ar::Row,
+        Role::Rowgroup => Ar::RowGroup,
+        Role::Rowheader => Ar::RowHeader,
+        Role::Search => Ar::Search,
+        Role::Separator => Ar::Separator,
+        Role::Status => Ar::Status,
+        Role::Table => Ar::Table,
+        Role::Tablist => Ar::TabList,
+        Role::Tabpanel => Ar::TabPanel,
+        Role::Time => Ar::Time,
+        Role::Timer => Ar::Timer,
+        Role::Toolbar => Ar::Toolbar,
+        Role::Tooltip => Ar::Tooltip,
+        Role::Tree => Ar::Tree,
+        Role::Treegrid => Ar::TreeGrid,
+        Role::Treeitem => Ar::TreeItem,
+        Role::Complementary
+        | Role::Code
+        | Role::Contentinfo
+        | Role::Region
+        | Role::Searchbox
+        | Role::Meter => Ar::Group,
+        _ => return None,
+    })
+}
+
 fn role(c: &Control) -> Option<Ar> {
     #[cfg(feature = "canvas-trial")]
     if c.kind == Kind::Canvas {
@@ -305,17 +408,15 @@ fn role(c: &Control) -> Option<Ar> {
     }
     Some(match c.role {
         Role::Tab => Ar::Tab,
-        Role::Tablist => Ar::TabList,
-        Role::Tabpanel => Ar::TabPanel,
-        Role::Menu => Ar::Menu,
         Role::Menuitem => Ar::MenuItem,
+        Role::Menuitemcheckbox => Ar::MenuItemCheckbox,
         Role::Menuitemradio => Ar::MenuItemRadio,
         Role::Radio => Ar::Radio,
-        Role::Radiogroup => Ar::RadioGroup,
-        Role::Group => Ar::Group,
         Role::Link => Ar::Link,
-        Role::Alertdialog => Ar::AlertDialog,
-        Role::Heading => Ar::Heading,
+        Role::Searchbox if c.kind == Kind::Field && !c.multiline => Ar::SearchBox,
+        Role::Meter if c.kind == Kind::Progress && c.state & state::VALUED != 0 => Ar::Meter,
+        Role::Treeitem | Role::Option => return structure(c.role),
+        role if matches!(c.kind, Kind::Box | Kind::Text | Kind::Scroll) => return structure(role),
         _ => return None,
     })
 }
@@ -411,6 +512,29 @@ fn field_hints(meta: &exact_core_engine::TerminalNodeMeta) -> (InputPurpose, Inp
         }
     }
     (purpose, hints)
+}
+
+// Input methods can use the surface's unmap notification to dismiss their
+// popups. Keep the editor realized until those handlers have returned.
+pub(super) async fn destroy(window: &Window) {
+    if let Some(surface) = window.surface() {
+        let (send, unmapped) = futures_channel::oneshot::channel();
+        let send = Cell::new(Some(send));
+        let handler = surface.connect_mapped_notify(move |surface| {
+            if !surface.is_mapped() {
+                if let Some(send) = send.take() {
+                    let _ = send.send(());
+                }
+            }
+        });
+        // Closing before the first map can cancel both notifications.
+        let limit = if surface.is_mapped() { 250 } else { 0 };
+        window.set_visible(false);
+        let timeout = glib::timeout_future(std::time::Duration::from_millis(limit));
+        let _ = select(unmapped, timeout).await;
+        surface.disconnect(handler);
+    }
+    window.destroy();
 }
 
 pub(super) fn editor(w: &Widget) -> Option<TextView> {
@@ -514,10 +638,17 @@ impl FieldEdit {
         })
     }
 
-    fn observe(self: &Rc<Self>, input: Sender<Action>) -> impl Fn(&str) + 'static {
+    fn observe(
+        self: &Rc<Self>,
+        input: Sender<Action>,
+        field: &Widget,
+        applying: Rc<Cell<bool>>,
+    ) -> impl Fn(&str) + 'static {
+        let preedit = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
+            preedit(!text.is_empty());
             let ended = edit.marked.replace(!text.is_empty()) && text.is_empty();
             if !ended || edit.settling.replace(true) {
                 return;
@@ -584,12 +715,17 @@ impl Editors {
 
     pub fn watch(window: &Window, input: Sender<Action>) -> Rc<Self> {
         let editors = Rc::new(Self::default());
+        // The first Tab after a click can move focus on press and show
+        // the keyboard indicator only on release.
         let weak = Rc::downgrade(&editors);
-        window.connect_focus_widget_notify(move |window| {
+        let changed = move |window: &Window| {
             let Some(editors) = weak.upgrade() else {
                 return;
             };
             let next = editors.focused(window).map(|edit| edit.target);
+            if next.is_none() && window.gets_focus_visible() {
+                scroll::reveal_keyboard_focus(window);
+            }
             if editors.active.get().map(|(t, _)| t) == next {
                 return;
             }
@@ -602,7 +738,9 @@ impl Editors {
                 editors.active.set(Some((target, n)));
                 let _ = input.send(Action::Editor(target, n, true));
             }
-        });
+        };
+        window.connect_focus_widget_notify(changed.clone());
+        window.connect_focus_visible_notify(changed);
         editors
     }
 
@@ -687,6 +825,11 @@ impl Native {
         #[cfg(feature = "reader-trial")]
         let reader = (c.kind == Kind::WebView).then(|| reader::Mount::new(tx.clone()));
         #[cfg(feature = "commands")]
+        let picker = c
+            .picker
+            .as_ref()
+            .map(|_| forms::picker::Field::new(target, tx.clone()));
+        #[cfg(feature = "commands")]
         let select = (c.kind == Kind::Select).then(|| forms::Select::new(target, tx.clone()));
         #[cfg(feature = "providers")]
         let mut child = None;
@@ -715,6 +858,10 @@ impl Native {
                 widget
             }
             #[cfg(feature = "commands")]
+            Kind::Date | Kind::Time | Kind::File => {
+                picker.as_ref().unwrap().button.clone().upcast()
+            }
+            #[cfg(feature = "commands")]
             Kind::Select => select.as_ref().unwrap().widget.clone().upcast(),
             #[cfg(feature = "commands")]
             Kind::Checkbox | Kind::Switch | Kind::Range => {
@@ -736,7 +883,11 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
+                let observe = edit.as_ref().unwrap().observe(
+                    tx.clone(),
+                    field.upcast_ref(),
+                    applying.clone(),
+                );
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -751,11 +902,17 @@ impl Native {
             Kind::Field => {
                 let field = Entry::new();
                 field.set_width_chars(1);
-                let observe = edit.as_ref().unwrap().observe(tx.clone());
                 let text = field
                     .delegate()
                     .and_downcast::<gtk4::Text>()
                     .ok_or("GTK entry needs its text delegate")?;
+                // GTK 4.14 uses the single-line drop length for its accessibility range.
+                #[cfg(feature = "transfers")]
+                text.set_truncate_multiline(true);
+                let observe =
+                    edit.as_ref()
+                        .unwrap()
+                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
@@ -783,7 +940,7 @@ impl Native {
                 spinner.upcast()
             }
             _ if c.group && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
-                Fixed::new().upcast()
+                glib::Object::new::<Group>().upcast()
             }
             _ if c.symbol.is_some() && !matches!(c.kind, Kind::Pressable | Kind::Button) => {
                 gtk4::Image::from_icon_name(c.symbol.unwrap()).upcast()
@@ -855,6 +1012,8 @@ impl Native {
             #[cfg(feature = "commands")]
             select,
             #[cfg(feature = "commands")]
+            picker,
+            #[cfg(feature = "commands")]
             markdown: None,
             handle: c
                 .handle
@@ -879,6 +1038,7 @@ impl Native {
             menu: c.menu.clone(),
             role: c.role,
             pressed_state: false,
+            expanded_state: false,
             applying,
             edit,
             tint: None,
@@ -892,7 +1052,17 @@ impl Native {
         if let (Some(mount), Some(handle)) = (&self.handle, &c.handle) {
             mount.displayed.set((handle.height, handle.deliveries));
         }
-        if c.meta.height_owner {
+        if let Some(group) = w.downcast_ref::<Group>() {
+            #[cfg(feature = "glass-trial")]
+            glass::apply(group, c);
+            group.imp().passive.set(c.passive);
+            // Fixed clips by default, including a child's shadow and focus ring.
+            w.set_overflow(if c.passive && !c.meta.height_owner {
+                gtk4::Overflow::Visible
+            } else {
+                gtk4::Overflow::Hidden
+            });
+        } else if c.meta.height_owner {
             w.set_overflow(gtk4::Overflow::Hidden);
         }
         if let (Some(scroll), Some(port)) = (&self.scroll, &c.port) {
@@ -1013,14 +1183,46 @@ impl Native {
             State::Hidden(c.hidden),
             State::Busy(c.state & state::BUSY != 0),
         ]);
-        let selected = c.state & (state::SELECTED | state::CHECKED | state::PRESSED) != 0;
-        let tri = if selected { Tri::True } else { Tri::False };
+        // GTK 4.14 collapses several distinct roles in the AT-SPI bridge.
+        // Changing a region's name must not replace the editors it contains.
         match c.role {
-            Role::Tab => w.update_state(&[State::Selected(Some(selected))]),
-            Role::Radio | Role::Menuitemradio => w.update_state(&[State::Checked(tri)]),
-            _ if c.meta.toggle || c.state & state::PRESSED != 0 => {
+            Role::Region if name.trim().is_empty() => {
+                w.reset_property(gtk4::AccessibleProperty::Description)
+            }
+            Role::Columnheader => w.update_property(&[Property::Description("column header")]),
+            Role::Contentinfo => w.update_property(&[Property::Description("content info")]),
+            Role::Main
+            | Role::Navigation
+            | Role::Banner
+            | Role::Complementary
+            | Role::Code
+            | Role::Region
+            | Role::Feed => {
+                w.update_property(&[Property::Description(c.role.name())]);
+            }
+            _ => {}
+        }
+        let selected = c.state & state::SELECTED != 0;
+        let checked = c.state & state::CHECKED != 0;
+        let pressed = c.state & state::PRESSED != 0;
+        let tri = |yes| if yes { Tri::True } else { Tri::False };
+        if c.state & (state::EXPANDED | state::COLLAPSED) != 0 {
+            self.expanded_state = true;
+            w.update_state(&[State::Expanded(Some(c.state & state::EXPANDED != 0))]);
+        } else if self.expanded_state {
+            w.reset_state(gtk4::AccessibleState::Expanded);
+            self.expanded_state = false;
+        }
+        match c.role {
+            Role::Tab | Role::Treeitem | Role::Option => {
+                w.update_state(&[State::Selected(Some(selected))])
+            }
+            Role::Radio | Role::Menuitemradio | Role::Menuitemcheckbox => {
+                w.update_state(&[State::Checked(tri(checked))])
+            }
+            _ if c.meta.toggle || pressed => {
                 self.pressed_state = true;
-                w.update_state(&[State::Pressed(tri)]);
+                w.update_state(&[State::Pressed(tri(pressed))]);
             }
             _ if self.pressed_state => {
                 // An unpressed toggle still has a state. An ordinary button has none.
@@ -1030,7 +1232,7 @@ impl Native {
             _ => {}
         }
         for (class, on) in [
-            ("suggested-action", selected),
+            ("suggested-action", selected || checked || pressed),
             ("destructive-action", c.meta.destructive),
         ] {
             if on {
@@ -1038,6 +1240,11 @@ impl Native {
             } else {
                 w.remove_css_class(class)
             }
+        }
+        #[cfg(feature = "commands")]
+        if let (Some(picker), Some(field)) = (&self.picker, &c.picker) {
+            picker.update(c, field);
+            return;
         }
         #[cfg(feature = "commands")]
         if let Some(form) = c.form.as_deref() {
@@ -1057,7 +1264,7 @@ impl Native {
         } else if let Some(photo) = &c.photo {
             // A button can replace its child. Only a direct drawing area keeps its callback.
             if !w.is::<DrawingArea>() || self.drawing.changed(photo) {
-                photo.apply(w, c.palette.dark, sources);
+                photo.apply(w, c, sources);
             }
         } else if let Some(graphic) = &c.graphic {
             self.drawing = raster::Drawing::default();

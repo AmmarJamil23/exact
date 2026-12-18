@@ -162,7 +162,7 @@ fn seeded_distant_text_never_computes_pixels_outside_the_clip() {
     let mut paper = Frame::new(80, 48, 0xffffffff);
     let clip = Clip::to(paper.bounds().inset([5, 5, 5, 5]));
     let blank = paper.clone();
-    for (x, y) in [(0, i32::MAX), (i32::MAX, 6), (i32::MAX, -48)] {
+    for (x, y) in [(0, i32::MAX), (i32::MAX, 6), (i32::MAX, -48), (i32::MIN, 6)] {
         paper.text("Ticket 9", x, y, 2, clip, 0x123456ff);
         assert_eq!(paper, blank);
     }
@@ -211,7 +211,8 @@ fn seeded_opaque_text_agrees_with_individual_clipped_dots() {
     let text = "Guest 718 gJy AZ! ?";
     for round in [None, Some((area, [(14, 14); 4]))] {
         let clip = Clip { rect: area, round };
-        for (x, y) in [(3, 1), (4, 11), (-5, -4), (60, 3)] {
+        // At -16 the G is hidden, but the last column of the e reaches the clip.
+        for (x, y) in [(3, 1), (4, 11), (-5, -4), (60, 3), (-16, 1)] {
             for ink in [0x445566ff, 0x12345680] {
                 let mut expected = Frame::new(147, 32, 0xbaf011ff);
                 let mut actual = expected.clone();
@@ -361,4 +362,104 @@ fn seeded_compact_fill_matches_full_pixels_on_read_and_partial_paint() {
     compact.invert(sub, round, all);
     full.invert(sub, round, all);
     assert_eq!(compact, full);
+}
+
+#[test]
+fn seeded_projected_circles_fit_before_clipping_and_preserve_empty_scrollers() {
+    for (w, h, radius, fitted) in [(31, 18, 40, 9), (17, 30, 19, 8), (15, 19, 4, 4)] {
+        let source = format!(
+            r##"component App:
+  view:
+    column(width=32, height=56):
+      column(width=29, height=32, position="relative", overflow="hidden"):
+        box(position="absolute", left=-4, top=2, width={w}, height={h}, border-radius={radius}, background-color="#117799")
+      scroll(width=22, height=18)
+"##
+        );
+        let plan = contract::compile(&source).unwrap();
+        let host = Host::boot(plan, "/", (), (), (32, 56)).unwrap();
+        let expected = host.stage();
+        let mut batch = Vec::new();
+        let mut output = host.stage_static_layers::<true>(Vec::new(), &mut batch);
+        assert_eq!(expected.scrollers.len(), 1);
+        assert_eq!(output.scrollers, expected.scrollers);
+        assert_eq!(batch.len(), 1);
+        let mut fill = batch[0];
+        assert_eq!(fill.radius, fitted);
+        assert!(fill.clip.w < fill.rect.w);
+        let mut square = output.frame.clone();
+        fill.rasterize(&mut output.frame);
+        fill.radius = 0;
+        fill.rasterize(&mut square);
+        assert!(square != expected.frame);
+        assert!(output.frame == expected.frame);
+    }
+}
+
+#[test]
+fn seeded_sparse_fills_follow_their_nodes_across_a_rank_change() {
+    let source = r##"component App:
+  view:
+    column width=64 height=64:
+      box width=8 height=8 background-color="#102030"
+      box width=8 height=8
+      box width=8 height=8 position="relative" z-index=1 background-color="#203040"
+      box width=8 height=8 background-color="#304050"
+      view color-scheme="dark":
+        box width=8 height=8 background-color="light-dark(#ffffff, #405060)"
+      box width=8 height=8 background-color="#506070"
+"##;
+    let host: Host = Host::boot(contract::compile(source).unwrap(), "/", (), (), (64, 64)).unwrap();
+    let mut quads = Vec::new();
+    for _ in 0..2 {
+        host.stage_layers::<true>(Vec::new(), &mut quads, |_| Default::default());
+        let fills: Vec<_> = quads.iter().map(|q| q.rgba).collect();
+        assert_eq!(
+            fills,
+            [0x102030ff, 0x304050ff, 0x405060ff, 0x506070ff, 0x203040ff]
+        );
+    }
+}
+
+#[test]
+fn seeded_pixel_snap_preserves_half_steps_and_saturates() {
+    use exact_linux::Rect;
+
+    let below = f32::from_bits(0.5_f32.to_bits() - 1);
+    // Adding half a pixel in single precision puts this value on the wrong side.
+    assert_eq!((below + 0.5) as i32, 1);
+    let check = |x: f32, y: f32, w: f32, h: f32| {
+        let (left, top) = (x.round() as i32, y.round() as i32);
+        let (right, bottom) = ((x + w).round() as i32, (y + h).round() as i32);
+        assert_eq!(
+            Rect::snap(x, y, w, h),
+            Rect {
+                x: left,
+                y: top,
+                w: right.saturating_sub(left).max(0),
+                h: bottom.saturating_sub(top).max(0),
+            },
+            "{x:?} {y:?} {w:?} {h:?}"
+        );
+    };
+    for value in [
+        below,
+        0.0,
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        0.5,
+        f32::from_bits(0.5_f32.to_bits() + 1),
+        1.5,
+        2.5,
+        8_388_607.5,
+        16_777_216.0,
+        i32::MAX as f32,
+        f32::MAX,
+        f32::INFINITY,
+        f32::NAN,
+    ] {
+        check(value, -value, 0.5, 1.0);
+        check(-value, value, value + value, -value);
+        check(0.0, 0.0, value, -value);
+    }
 }

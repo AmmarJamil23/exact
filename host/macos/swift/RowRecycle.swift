@@ -24,10 +24,6 @@ private struct MacRowShape: Hashable {
 }
 
 extension SessionView {
-  var rowRecycleAllowed: Bool {
-    !NSWorkspace.shared.isVoiceOverEnabled && !NSWorkspace.shared.isSwitchControlEnabled
-  }
-
   func prepareMacRowRecycle(_ snapshot: Snapshot, _ revision: Revision, _ removed: [UInt32])
     -> MacRowRecyclePlan
   {
@@ -142,7 +138,7 @@ extension SessionView {
     } else if let text = view as? SceneTextView {
       text.resetForRecycle()
     } else if isMacGlyphTextView(view) {
-      resetRecycledMacGlyphText(view)
+      resetRecycledMacGlyphText(view, snapshot, newId)
     } else if isMacImageView(view) {
       resetRecycledMacImage(view, newId: newId, in: snapshot)
     } else if isMacVectorView(view) {

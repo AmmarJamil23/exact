@@ -37,7 +37,7 @@ fn seeded_source_follows_the_new_context_without_converting_again() {
         height: 1,
         rgba: vec![255, 0, 0, 128, 0, 0, 255, 255],
     });
-    let source = std::cell::OnceCell::new();
+    let source = Pattern::default();
     let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 6, 1).unwrap();
     let draw = |left, scale| {
         let cr = cairo::Context::new(&surface).unwrap();
@@ -85,7 +85,7 @@ fn seeded_cairo_pixels_match_the_native_conversion_at_every_alpha() {
             cr.set_source_pixbuf(&original, 0., 0.);
             cr.paint().unwrap();
         } else {
-            image.paint(&cr, &std::cell::OnceCell::new()).unwrap();
+            image.paint(&cr, &Pattern::default()).unwrap();
         }
         drop(cr);
         let result = surface.data().unwrap().to_vec();
@@ -123,7 +123,7 @@ fn seeded_shared_pixels_are_handed_off_once_and_retired_with_the_image() {
         image.paint(&cr, source).unwrap();
     };
     draw(&image, &left, 0.);
-    assert!(image.rgba.lock().unwrap().is_none());
+    assert!(image.pixels.lock().unwrap().is_none());
     assert_eq!(image.bytes, 8);
     drop(image);
     drop(left);
@@ -146,23 +146,23 @@ fn seeded_shared_pixels_are_handed_off_once_and_retired_with_the_image() {
 fn seeded_handing_pixels_to_the_window_keeps_the_session_charge() {
     let mut cache = Cache::new(api::Images::default(), mpsc::channel().0);
     for i in 0..4 {
-        let state = cache.decoded(Some(api::Raster {
+        let state = cache.decoded(Some(Decoded::new(api::Raster {
             width: 2048,
             height: 2048,
             rgba: vec![0; 2048 * 2048 * 4],
-        }));
+        })));
         let State::Ready(Asset::Pixels(image)) = &state else {
             panic!("four 16 MiB images fit");
         };
-        image.rgba.lock().unwrap().take().unwrap();
+        image.pixels.lock().unwrap().take().unwrap();
         cache.current.insert(i.to_string(), state);
     }
     let more = |cache: &Cache| {
-        cache.decoded(Some(api::Raster {
+        cache.decoded(Some(Decoded::new(api::Raster {
             width: 1,
             height: 1,
             rgba: vec![0; 4],
-        }))
+        })))
     };
     assert!(matches!(more(&cache), State::Failed));
     cache.current.remove("1");
@@ -182,7 +182,10 @@ fn seeded_canvas_backings_keep_their_own_identity_and_pixels() {
     assert!(!drawn.changed(&Photo::canvas(Some(image.clone()))));
     let mut target = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1).unwrap();
     let cr = cairo::Context::new(&target).unwrap();
-    paint_pixels(&cr, &Pattern::new(), 1, 1, || image.rgba.clone()).unwrap();
+    paint_pixels(&cr, &Pattern::default(), 1, 1, || {
+        prepare(image.rgba.clone())
+    })
+    .unwrap();
     drop(cr);
     assert_eq!(image.rgba, [200, 0, 100, 128]);
     assert_eq!(*target.data().unwrap(), 0x80640032u32.to_ne_bytes());
@@ -242,4 +245,111 @@ fn seeded_equal_files_share_pixels_but_keep_their_sources() {
         panic!("missing alias")
     };
     assert!(Arc::ptr_eq(pixels(0), remaining));
+}
+
+#[test]
+fn seeded_thumbnail_reuses_only_an_exact_reduction_of_shared_pixels() {
+    thumbnail(true);
+}
+
+#[test]
+fn seeded_thumbnail_keeps_the_original_for_a_single_view_resize() {
+    thumbnail(false);
+}
+
+fn thumbnail(shared: bool) {
+    let image = Decoded::new(api::Raster {
+        width: 48,
+        height: 32,
+        rgba: (0..48 * 32)
+            .flat_map(|i| [i as u8, 117, 213, (i / 7) as u8])
+            .collect(),
+    });
+    let mut sources = Sources::default();
+    let pattern = sources.for_image(&image);
+    let size = (8, 6);
+    let full = [0., 0., 8., 6.];
+    let mut actual = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
+    let cr = cairo::Context::new(&actual).unwrap();
+    let other = shared.then(|| sources.for_image(&image));
+    assert!(!image.thumbnail(&pattern, &cr, size, [0., -1., 8., 8.]));
+    assert!(!image.thumbnail(&pattern, &cr, (16, 6), [0., 0., 16., 6.]));
+    cr.scale(2., 2.);
+    assert!(!image.thumbnail(&pattern, &cr, size, full));
+    cr.identity_matrix();
+    actual.set_device_scale(2., 2.);
+    assert!(!image.thumbnail(&pattern, &cr, size, full));
+    actual.set_device_scale(1., 1.);
+    assert!(pattern.small.get().is_none());
+    assert!(image.thumbnail(&pattern, &cr, size, full));
+    let first = pattern.small.get().unwrap().as_ref().unwrap().to_raw_none();
+    let original = || {
+        pattern
+            .original
+            .get()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .to_raw_none()
+    };
+    let before = original();
+    let other = other.as_ref().unwrap_or(&pattern);
+    assert!(!image.thumbnail(other, &cr, (7, 6), [0., 0., 7., 6.]));
+    cr.set_operator(cairo::Operator::Source);
+    assert!(image.thumbnail(other, &cr, size, full));
+    assert_eq!(
+        first,
+        other.small.get().unwrap().as_ref().unwrap().to_raw_none()
+    );
+    drop(cr);
+
+    let mut direct = cairo::ImageSurface::create(cairo::Format::ARgb32, 8, 6).unwrap();
+    let cr = cairo::Context::new(&direct).unwrap();
+    cr.scale(8. / 48., 6. / 32.);
+    image.paint(&cr, &pattern).unwrap();
+    assert_eq!(original(), before);
+    drop(cr);
+    assert_eq!(&*actual.data().unwrap(), &*direct.data().unwrap());
+}
+
+#[test]
+fn seeded_installed_pixels_reach_the_window_in_native_order() {
+    use png::ColorType::*;
+    for (color, bytes, expected) in [
+        (Rgb, &[17, 31, 89][..], 0xff111f59u32),
+        (Rgba, &[200, 0, 100, 128], 0x80640032),
+        (Grayscale, &[41], 0xff292929),
+        (GrayscaleAlpha, &[200, 128], 0x80646464),
+    ] {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, 1, 2);
+        encoder.set_color(color);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&bytes.repeat(2)).unwrap();
+        writer.finish().unwrap();
+        let mut inputs = api::Images::default();
+        let path = "assets/a.png";
+        inputs.files.insert(path.into(), data.clone());
+        let mut cache = Cache::new(inputs, mpsc::channel().0);
+        cache.start(&(), path);
+        let State::Ready(Asset::Pixels(image)) = &cache.current[path] else {
+            panic!("missing {color:?}")
+        };
+        let native = expected.to_ne_bytes().repeat(2);
+        assert_eq!(
+            image.pixels.lock().unwrap().as_ref(),
+            Some(&native),
+            "{color:?}"
+        );
+        let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 2).unwrap();
+        image
+            .paint(&cairo::Context::new(&surface).unwrap(), &Pattern::default())
+            .unwrap();
+        assert_eq!(&surface.data().unwrap()[..], native);
+        cache.current.clear();
+        data.truncate(data.len() - 12);
+        cache.inputs.files.insert(path.into(), data);
+        cache.start(&(), path);
+        assert!(matches!(cache.current[path], State::Failed));
+    }
 }

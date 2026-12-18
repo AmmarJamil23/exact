@@ -424,6 +424,15 @@ where
             Some(at) => Some(at.ms()),
             None => self.read_live_now(),
         };
+        let width_changed = ROUTES
+            && (routing::width_class(next) != routing::width_class(self.window.viewport)
+                || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
+        // An inspector uses the column rectangle even within one width class.
+        #[cfg(exact_host_appkit)]
+        let width_changed = width_changed
+            || (ROUTES
+                && next.width != self.window.viewport.width
+                && self.inspector_column().is_some());
         if let Some(session) = &mut self.session {
             #[cfg(not(exact_core_no_std))]
             if let Some(now) = live_now {
@@ -471,9 +480,6 @@ where
             }
             published = epoch != session.reader().epoch()
                 || (insets.is_some() && session.reads_safe_geometry());
-            let width_changed = ROUTES
-                && (routing::width_class(next) != routing::width_class(self.window.viewport)
-                    || routing::split_thresholds_crossed(&self.plan, self.window.viewport, next));
             if width_changed {
                 routing::reproject::<DATA, ROUTES, SELECT>(
                     &self.plan,
@@ -771,6 +777,7 @@ where
             || core_env.window_content.is_some()
             || core_env.screen.is_some()
             || core_env.regions.present
+            || (self.window.points.is_some() && sample_in.safe_area != inset_points(next_insets))
             || core_env.fold != default_fold
             || core_env.keyboard_height != 0.0
             || sample_in.preferences != 0
@@ -816,9 +823,7 @@ where
         &self,
     ) -> Vec<(u32, exact_engine_api::NavigationClearance)> {
         let snapshot = self.view.scene.snapshot();
-        if snapshot.rows::<exact_scene::ViewportFit>().is_empty() {
-            return Vec::new();
-        }
+        // A named scroll also needs its local clearance with the default window fit.
         snapshot
             .rows::<exact_scene::Chrome>()
             .values()
@@ -835,26 +840,18 @@ where
             .collect()
     }
 
-    /// Whether the plan declares `viewport-fit="cover"`.
+    /// The document root owns the window fit, even when a nested route declares its own.
     #[cfg(exact_native)]
     pub fn viewport_cover(&self) -> bool {
-        if self.view.scene.snapshot().header.revision > 0 {
-            let snapshot = self.view.scene.snapshot();
-            let fits = snapshot.rows::<exact_scene::ViewportFit>();
-            if fits.len() <= 1 {
-                return fits.values().next().is_some_and(|(row, _)| row.cover != 0);
-            }
-            for node in snapshot.all_reading_order() {
-                if let Some((row, _)) = snapshot.row::<exact_scene::ViewportFit>(node) {
-                    return row.cover != 0;
-                }
-            }
-            return false;
+        let snapshot = self.view.scene.snapshot();
+        if snapshot.header.revision == 0 {
+            return exact_core_plan::native_tables::opening_viewport_cover(&self.plan);
         }
-        self.plan
-            .bindings
-            .iter()
-            .any(|b| exact_core_plan::native_tables::literal_viewport_cover(&self.plan, &b))
+        snapshot
+            .roots()
+            .first()
+            .and_then(|&root| snapshot.row::<exact_scene::ViewportFit>(root))
+            .is_some_and(|(row, _)| row.cover != 0)
     }
 
     /// Monotonic layout pass stamp for host diagnostics.
@@ -1335,6 +1332,7 @@ mod tests {
 /// On each overflowing axis the document fills the owner. Only travel beyond the inner
 /// clip adds travel. The host adjusts its own safe area separately.
 pub(super) fn publish_overflow<const SELECT: u32>(
+    core: &exact_core_plan::paint::Reader<'_>,
     sides: &mut exact_scene::Sides,
     host: &exact_core::scene_names::HostRow,
     clips: bool,
@@ -1387,11 +1385,25 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         0
     };
+    // A native offset is scalar. Send the same axis that will interpret it,
+    // even when all travel comes from insets and the layout has no overflow.
+    let report_axis = if SELECT & exact_core_plan::SCROLL_ACTIONS == 0
+        || item.flags & (exact_scene::flag::SCROLLCHANGES | exact_scene::flag::SCROLLCOMPLETION)
+            == 0
+    {
+        0
+    } else if extended.is_some_and(|e| e.horizontal_scroll())
+        && (SELECT & exact_core_plan::WINDOWS == 0 || core.list_total_count(row.id).is_none())
+    {
+        1
+    } else {
+        2
+    };
     if !clips || host.children.is_empty() {
-        if dismissal != 0 {
+        if dismissal != 0 || report_axis != 0 {
             side(
                 sides,
-                exact_scene::ScrollExtent::new(node, 0., 0., dismissal),
+                exact_scene::ScrollExtent::new(node, 0., 0., dismissal, report_axis),
             );
         }
         return Ok(());
@@ -1426,10 +1438,16 @@ pub(super) fn publish_overflow<const SELECT: u32>(
     } else {
         span(height, p.maximum)
     };
-    if dismissal != 0 || content_width > 0. || content_height > 0. {
+    if dismissal != 0 || report_axis != 0 || content_width > 0. || content_height > 0. {
         side(
             sides,
-            exact_scene::ScrollExtent::new(node, content_width, content_height, dismissal),
+            exact_scene::ScrollExtent::new(
+                node,
+                content_width,
+                content_height,
+                dismissal,
+                report_axis,
+            ),
         );
     }
     Ok(())
