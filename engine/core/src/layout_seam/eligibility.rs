@@ -155,12 +155,69 @@ impl BoxStyle {
             && min.iter().all(|v| matches!(v, V::Auto | V::Length(0)))
             && self.fills_viewport()
     }
+
+    /// The remaining checks compare nodes. Keep only the answers they read.
+    #[inline]
+    pub fn for_tree(self, zero_minima: bool) -> BoxFacts {
+        let style = &self.style;
+        let current_border = style
+            .painted_border()
+            .iter()
+            .zip(style.border_style)
+            .enumerate()
+            .any(|(side, (&width, kind))| {
+                width > 0. && kind != 3 && self.fixed_border_colours & (1 << side) == 0
+            });
+        BoxFacts {
+            text: self.text,
+            plain_text: self.plain_text,
+            button: self.button,
+            leaf: self.leaf,
+            literal_colour: self.literal_colour,
+            captioned: self.captioned,
+            directed: self.directed,
+            aligned: self.aligned,
+            computed_block_offset: self.computed_block_offset,
+            relative: style.relative,
+            position: style.position,
+            display: style.display,
+            auto_height: style.height == V::Auto,
+            align_self: style.align_self,
+            constrained: self.computed_limit
+                || self.computed_root_edge
+                || style.limits != [[V::Auto; 2]; 2],
+            fills_viewport: self.fills_viewport(),
+            viewport_with_zero_minima: zero_minima && self.viewport_with_zero_minima(),
+            current_border,
+        }
+    }
+}
+
+pub struct BoxFacts {
+    pub text: bool,
+    plain_text: bool,
+    pub button: bool,
+    leaf: bool,
+    literal_colour: Option<bool>,
+    captioned: bool,
+    directed: bool,
+    aligned: bool,
+    computed_block_offset: bool,
+    relative: bool,
+    position: u8,
+    display: crate::style_ir::Display,
+    auto_height: bool,
+    align_self: u16,
+    constrained: bool,
+    fills_viewport: bool,
+    pub viewport_with_zero_minima: bool,
+    current_border: bool,
 }
 
 /// Report the button and its first text child when inherited direction could
 /// resolve the caption to start instead of the host's default centre.
 pub fn caption_gaps(
-    boxes: &[BoxStyle],
+    boxes: &[BoxFacts],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(usize, usize),
 ) {
@@ -194,12 +251,12 @@ pub enum PositionedGap {
 }
 
 pub fn paint_gaps(
-    boxes: &[BoxStyle],
+    boxes: &[BoxFacts],
     layout_parent: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(usize, PositionedGap),
 ) {
     for (node, b) in boxes.iter().enumerate() {
-        if !b.style.relative {
+        if !b.relative {
             continue;
         }
         let geometry = viewport_containing_block(boxes, node, &layout_parent);
@@ -207,7 +264,7 @@ pub fn paint_gaps(
             geometry,
             Some(PositionedGap::ViewportGeometry { constrained: true })
         ) || layout_parent(node)
-            .is_some_and(|p| layout_parent(p).is_some() && !boxes[p].style.relative)
+            .is_some_and(|p| layout_parent(p).is_some() && !boxes[p].relative)
         {
             gap(node, geometry.unwrap_or(PositionedGap::PaintOrder));
         }
@@ -227,28 +284,26 @@ pub fn viewport_edge(p: P) -> bool {
 /// The current engine uses the document root. This gap is geometry, independent
 /// of the ranks the scene can express for either layout.
 fn viewport_containing_block(
-    boxes: &[BoxStyle],
+    boxes: &[BoxFacts],
     node: usize,
     parent: impl Fn(usize) -> Option<usize>,
 ) -> Option<PositionedGap> {
-    if boxes[node].style.position != 2 {
+    if boxes[node].position != 2 {
         return None;
     }
     let mut at = parent(node);
     for _ in 0..=super::MAX_LAYOUT_DEPTH {
         let id = at?;
         let root = &boxes[id];
-        let style = &root.style;
-        if style.relative {
+        if root.relative {
             return None;
         }
         at = parent(id);
         if at.is_none() {
             // An edge or limit that can change after mount cannot be proven to keep
             // the viewport's geometry, even along a chain of only children.
-            let constrained =
-                root.computed_limit || root.computed_root_edge || style.limits != [[V::Auto; 2]; 2];
-            let viewport = !constrained && root.fills_viewport();
+            let constrained = root.constrained;
+            let viewport = !constrained && root.fills_viewport;
             return (!viewport).then_some(PositionedGap::ViewportGeometry { constrained });
         }
     }
@@ -261,7 +316,7 @@ fn viewport_containing_block(
 /// block-axis alignment in a block, which no block frame aligns. Children a region
 /// repeats are counted when they are made, by the solver.
 pub fn solver_gaps(
-    boxes: &[BoxStyle],
+    boxes: &[BoxFacts],
     layout_parent: impl Fn(usize) -> Option<usize>,
     grid_columns: impl Fn(usize) -> Option<usize>,
     mut gap: impl FnMut(&'static str),
@@ -271,25 +326,25 @@ pub fn solver_gaps(
     let mut in_flow = alloc::vec![0usize; boxes.len()];
     for (node, b) in boxes.iter().enumerate() {
         let parent = layout_parent(node);
-        let absolute = b.style.position == 2;
-        if b.style.position == 1
+        let absolute = b.position == 2;
+        if b.position == 1
             && b.computed_block_offset
-            && parent.is_some_and(|p| boxes[p].style.height == V::Auto)
+            && parent.is_some_and(|p| boxes[p].auto_height)
         {
             gap("layout.positioned-percent-block-offset");
         }
-        if let Some(p) = parent.filter(|_| !absolute && b.style.display != Display::None) {
+        if let Some(p) = parent.filter(|_| !absolute && b.display != Display::None) {
             in_flow[p] += 1;
         }
         // Automatic, normal and stretch ask for no alignment.
-        let aligned = !matches!(b.style.align_self, 0 | 1 | 7);
-        let in_block = parent.is_none_or(|p| boxes[p].style.display == Display::Block);
+        let aligned = !matches!(b.align_self, 0 | 1 | 7);
+        let in_block = parent.is_none_or(|p| boxes[p].display == Display::Block);
         if absolute && aligned && in_block {
             gap(Key::PositionedBlockAlignment.key());
         }
     }
     for (node, b) in boxes.iter().enumerate() {
-        if b.style.display == Display::Grid {
+        if b.display == Display::Grid {
             // The admitted grid subset auto-flows in rows and can declare columns.
             let columns = grid_columns(node).unwrap_or(0);
             if grid_track_limit(in_flow[node], [columns, 0], 0) {
@@ -311,7 +366,7 @@ fn grid_track_limit(children: usize, mut tracks: [usize; 2], minor: usize) -> bo
 
 /// Check a validated acyclic tree, including parents with repeated children.
 pub fn tree_gaps(
-    boxes: &[BoxStyle],
+    boxes: &[BoxFacts],
     parent: impl Fn(usize) -> Option<usize>,
     repeated_parents: impl Iterator<Item = usize>,
     role_paint: bool,
@@ -354,18 +409,7 @@ pub fn tree_gaps(
                     .unwrap_or_else(|| parent(j).is_some_and(|p| colours[p]));
             }
         }
-        if !role_paint
-            && !colours[i]
-            && style
-                .style
-                .painted_border()
-                .iter()
-                .zip(style.style.border_style)
-                .enumerate()
-                .any(|(side, (&width, kind))| {
-                    width > 0. && kind != 3 && style.fixed_border_colours & (1 << side) == 0
-                })
-        {
+        if !role_paint && !colours[i] && style.current_border {
             gap("paint.border-current-colour");
         }
         if depths[i] > MAX_LAYOUT_DEPTH {
@@ -404,7 +448,7 @@ mod tests {
     }
 
     fn solver_keys(
-        boxes: &[BoxStyle],
+        boxes: &[BoxFacts],
         parent: impl Fn(usize) -> Option<usize>,
     ) -> Vec<&'static str> {
         let mut keys = Vec::new();
@@ -412,10 +456,10 @@ mod tests {
         keys
     }
 
-    fn boxed(declared: &[(P, V)]) -> BoxStyle {
+    fn boxed(declared: &[(P, V)]) -> BoxFacts {
         let mut b = BoxStyle::default();
         declared.iter().for_each(|&(p, v)| b.apply(p, v));
-        b
+        b.for_tree(true)
     }
 
     #[test]

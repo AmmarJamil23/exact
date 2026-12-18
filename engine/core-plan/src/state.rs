@@ -12,7 +12,7 @@ use exact_core::scene_names::RegionPosition;
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::{
-    demand::{CellId, Expr, RootKind},
+    demand::{Expr, RootKind},
     layout_seam::Constraints,
     vm::{text_opcode_table, PlanLoader, VmBudget},
     CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
@@ -43,15 +43,8 @@ struct Derived {
 }
 #[derive(Clone, Copy)]
 enum Alias {
-    Slot(CellId),
-    Projection(CellId),
-}
-impl Derived {
-    fn alias_cell(&self) -> Option<CellId> {
-        match self.alias? {
-            Alias::Slot(cell) | Alias::Projection(cell) => Some(cell),
-        }
-    }
+    Slot,
+    Projection,
 }
 enum Destination {
     Resource(usize),
@@ -113,6 +106,8 @@ struct State {
     change_key: Option<f64>,
     graph: Bindings<Value, Vec<Step>, Destination>,
     derives: Vec<Option<Derived>>,
+    #[cfg(test)]
+    alias_cells: Vec<exact_core::demand::CellId>,
     executable: BTreeMap<u32, alloc::rc::Rc<[Step]>>,
     actions: Bodies,
     route_guards: Vec<guards::RouteGuardSpec>,
@@ -1369,7 +1364,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
             // slot, leaving the last reserved source free to record this wait.
             self.reads.insert(self.state.graph.clock_source() - 1);
         }
-        if DATA && matches!(derived.alias, Some(Alias::Projection(_))) {
+        if DATA && matches!(derived.alias, Some(Alias::Projection)) {
             let cell = derived.slot.0 as usize;
             if let Some(value) = self
                 .state

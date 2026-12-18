@@ -1212,3 +1212,19 @@ fn non_ibex_session_keeps_zero_uptime_anchor() {
     session.commit_uptime_anchor(123.);
     assert_eq!(session.uptime_at_zero(), 0.);
 }
+
+static BUNDLE: &[u8] = b"immutable plan";
+
+#[no_mangle]
+extern "C" fn exact_mac_bundled_plan(count: &mut usize) -> *const u8 {
+    *count = BUNDLE.len();
+    BUNDLE.as_ptr()
+}
+
+#[test]
+fn only_the_complete_bundle_can_outlive_a_constructor() {
+    let bytes = bundled_plan(BUNDLE).unwrap();
+    assert!(core::ptr::eq(bytes, BUNDLE));
+    assert!(bundled_plan(&BUNDLE[..BUNDLE.len() - 1]).is_none());
+    assert!(bundled_plan(&BUNDLE.to_vec()).is_none());
+}

@@ -1242,6 +1242,56 @@ fn clip_rule_needs_a_literal_on_a_vector_node() {
 }
 
 #[test]
+fn bundled_actions_borrow_the_validated_pool_through_dispatch() {
+    use exact_plan::{ActionsId, SlotsId};
+    const TABLES: u128 = DYNAMIC.inspection_tables::<{ u32::MAX }>();
+    let mut plan = contract::compile(
+        r#"component App
+  state n = 0
+  action add
+    n = n + 1
+  action reset
+    n = 0
+  view
+    text "Ready"
+"#,
+    )
+    .unwrap();
+    plan.data.to_mut().extend(Value::Number(7.).to_bytes());
+    let bytes: &'static [u8] = plan.encode().leak();
+    let input = PlanInput::decode_mapped::<TABLES>(bytes).unwrap();
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, DYNAMIC).unwrap();
+    let decoded = admitted.plan();
+    assert!(bytes.as_ptr_range().contains(&decoded.code.as_ptr()));
+    assert!(bytes.as_ptr_range().contains(&decoded.data.as_ptr()));
+    assert!(!decoded.nodes.is_lent() && !decoded.bindings.is_lent());
+    assert_eq!(decoded.encode(), bytes);
+    plan.each_code(&mut |range| {
+        assert_eq!(decoded.code(range), plan.code(range));
+    });
+    let mut session = admitted
+        .boot(1, Constraints::new(20480, 40960), "/", 0.)
+        .unwrap();
+    drop(admitted);
+    for (id, expected) in [(0, 1.), (0, 2.), (1, 0.), (0, 1.)] {
+        session.action(ActionsId(id), &[]).unwrap();
+        assert_eq!(session.slot(SlotsId(0)), Some(&Value::Number(expected)));
+    }
+
+    let pc = plan.actions[1].body.offset as usize;
+    plan.code.to_mut()[pc] = u8::MAX;
+    for offset in [pc as u32, plan.code.len() as u32, u32::MAX] {
+        plan.actions[1].body.offset = offset;
+        let bad: &'static [u8] = plan.encode().leak();
+        let expected = PlanInput::decode::<TABLES>(bad).err().unwrap();
+        assert_eq!(
+            PlanInput::decode_mapped::<TABLES>(bad).err(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
 fn decoded_input_rechecks_the_selected_mask_and_any_detached_plan() {
     use exact_plan::table_id::ALL_MASK;
     type Product = Admitted<true, { u32::MAX }>;

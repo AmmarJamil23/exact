@@ -1438,6 +1438,8 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [4, "Publish named scroll clearance with the default fit and reproject the active inspector at its current width (LLP 1245.000 S3, LLP 1263.001 D1)."],
+  [5, "Close a collection dialog on hosts without dialog event handlers (LLP 1231.000 D23)."],
   [35, "Deliver ordered file selections through the live form control in Core (LLP 1231.000 D22)."],
   [74, "Use the active split projection for AppKit and order inspector attachment and column samples with input (LLP 1263.001 D1)."],
   [66, "Share civil date and wall time validation with the desktop form reader (LLP 1231.000 D22)."],
@@ -3639,6 +3641,8 @@ grow = [
   [29, "Share indexed paragraph jumps between Windows keyboard selection and UI Automation while counting measured wraps (LLP 1197 D2)."],
   [49, "Keep visible Windows glyphs and strikethroughs in draw order and distinguish styled font requests and brushes during edits (LLP 1197 D2)."],
   [5, "Recognize five more scripts when sampling repeated Windows font requests (LLP 1197 D2)."],
+  [8, "Schedule Windows layout for Nko and Mandaic even in shorter paragraphs (LLP 1197 D2)."],
+  [9, "Keep the previous window size beside the original during a Windows resize within the shared editing budget (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3679,6 +3683,7 @@ seeded = "cargo test -p exact-linux seeded_"
 interface = "host/linux/src/lib.rs"
 ceiling = 2890
 grow = [
+  [31, "Wait for account rows, bind Back to the displayed visit and dismiss its dialog first (LLP 1231.000 D23)."],
   [551, "Import bounded private copies from the GTK file chooser and preview them in the owning session (LLP 1231.000 D22)."],
   [423, "Keep date and time drafts local to GTK and check each confirmation on the session worker (LLP 1231.000 D22)."],
   [184, "Freeze the visible Linux link under the grab point and refresh its lift style between drags (LLP 1231.000 D21)."],
@@ -3934,6 +3939,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [15, "Keep the inspector reading position through changes in safe-area padding (LLP 1263.001 D1)."],
+  [5, "Select AppKit automatic inset handling for a named scroll without a document observer (LLP 1252 D3)."],
   [67, "Keep the named list’s reading position across AppKit inspector placement (LLP 1263.001 D1)."],
   [12, "Share native column reports across session modes and wait for the worker to release stale pane bounds before presenting a sheet (LLP 1263.001 D1)."],
   [237, "Mount a native inspector beside the detail and report each pane’s local safe area and hierarchy (LLP 1263.001 D1)."],

@@ -527,12 +527,12 @@ pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
 }
 
 impl Template {
-    pub fn declared(
+    pub fn declared<const MOUNT: bool>(
         p: &Plan,
         scopes: Vec<ComponentScope>,
         kind: impl Fn(&exact_plan::NodesRow) -> Option<LayoutKind>,
         field: impl Fn(&exact_plan::BindingsRow) -> Result<Option<Field>, &'static str>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Option<Self>, &'static str> {
         if scopes.len() != p.component_uses.len() {
             return Err("components.unlinked");
         }
@@ -567,27 +567,19 @@ impl Template {
             parent: parent.map(|id| id.0),
             order,
         };
-        let places = p
-            .nodes
-            .iter()
-            .map(|row| place(row.arm, row.parent, row.order))
-            .collect::<Vec<_>>();
-        let regions = p
-            .regions
-            .iter()
-            .map(|row| place(row.arm, row.parent, row.order))
-            .collect::<Vec<_>>();
-        let uses = p
-            .component_uses
-            .iter()
-            .map(|row| place(row.arm, row.parent, row.order))
-            .collect::<Vec<_>>();
-        let slots = p
-            .component_slots
-            .iter()
-            .map(|row| place(row.arm, row.parent, row.order))
-            .collect::<Vec<_>>();
-        let tree = Topology::with_uses(span, &places, &regions, &uses, &slots, &skip_regions)?;
+        let tree = Topology::from_places(
+            span,
+            p.nodes.iter().map(|n| place(n.arm, n.parent, n.order)),
+            |id| p.node(NodesId(id)).arm.map(|a| a.0),
+            p.regions.iter().map(|r| place(r.arm, r.parent, r.order)),
+            p.component_uses
+                .iter()
+                .map(|u| place(u.arm, u.parent, u.order)),
+            p.component_slots
+                .iter()
+                .map(|s| place(s.arm, s.parent, s.order)),
+            &skip_regions,
+        )?;
         if p.regions.iter().enumerate().any(|(i, r)| {
             !skip_regions[i]
                 && !matches!(
@@ -603,30 +595,35 @@ impl Template {
                 a.start..a.start + a.len
             },
             |use_idx| {
-                let Some(u) = p.component_uses.get(use_idx as usize) else {
-                    return (None, None);
-                };
+                let u = &p.component_uses[use_idx as usize];
                 let def_arm = Some(p.component_def(u.def).arm.0);
                 let slot_arm = scopes[use_idx as usize].slot_arm.map(|a| a.0);
                 (def_arm, slot_arm)
             },
         )?;
-        let nodes = Declarations::new(sites, |id| {
+        let read = |id| {
             let n = p.node(NodesId(id));
             let kind = kind(&n).ok_or("regions.arm-shape")?;
-            let mut fields = Vec::new();
+            let mut fields = Vec::with_capacity(if MOUNT { n.bindings.len as usize } else { 0 });
             for b in n.bindings.iter() {
-                if let Some(f) = field(&p.binding(b))? {
+                if let Some(f) = field(&p.binding(b))?.filter(|_| MOUNT) {
                     f.push_binding(&mut fields, (f, b));
                 }
             }
             Ok::<_, &'static str>((kind, fields))
-        })?;
-        Ok(Self {
+        };
+        if !MOUNT {
+            for id in sites {
+                read(id)?;
+            }
+            return Ok(None);
+        }
+        let nodes = Declarations::new(sites, read)?;
+        Ok(Some(Self {
             tree,
             nodes,
             scopes,
-        })
+        }))
     }
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
         let nodes = self

@@ -58,12 +58,20 @@ fn ascii_letter(c: u16) -> bool {
     matches!(c, 0x41..=0x5a | 0x61..=0x7a)
 }
 
-// Frequent font changes can stall input even when every label is different.
-// Count switches during the density scan without changing which searches shorten.
+// Nko and Mandaic can stall input even in a single run. Count their
+// units independently of font changes and eligibility for shorter searches.
 pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> bool {
+    const SCRIPT_THRESHOLD: usize = 256;
+    let nko_or_mandaic = |c: u16| matches!(c, 0x07c0..=0x07ff | 0x0840..=0x085f);
+    if units < DENSE_PARAGRAPH {
+        return units >= SCRIPT_THRESHOLD
+            && text.filter(|&c| nko_or_mandaic(c)).count() >= SCRIPT_THRESHOLD;
+    }
     let mut after_ascii = false;
     let mut switches = 0;
+    let mut script_units = 0;
     let counted = text.inspect(|&c| {
+        script_units += usize::from(nko_or_mandaic(c));
         if ascii_letter(c) || matches!(c, 0x30..=0x39) {
             after_ascii = true;
         } else if after_ascii && han_or_hangul(c) {
@@ -71,7 +79,7 @@ pub(super) fn defer_layout(units: usize, text: impl Iterator<Item = u16>) -> boo
             after_ascii = false;
         }
     });
-    dense_fallback(units, counted) || (units >= DENSE_PARAGRAPH && switches * 32 >= units)
+    dense_fallback(units, counted) || switches * 32 >= units || script_units >= SCRIPT_THRESHOLD
 }
 
 fn dense_fallback(units: usize, text: impl Iterator<Item = u16>) -> bool {

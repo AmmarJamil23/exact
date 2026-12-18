@@ -239,7 +239,9 @@ the caret stays beside the letters you enter.
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
-alternate with Han or Hangul. Try a few hundred copies of
+alternate with Han or Hangul. Even shorter paragraphs use the worker
+when they contain at least 256 units of Nko or Mandaic in total.
+Try 128 copies of `ߞߊ߲ ` or a few hundred copies of `City ࡌࡀࡍࡃࡀ `,
 `A 東京駅 B 新宿駅 C 品川駅 `, `第1区 第2区 第3区 第4区 ` or
 `1호선 2호선 3호선 4호선 `. Type two letters at the end, select
 across languages and check the selection after delete and undo.
@@ -916,9 +918,10 @@ cargo test --profile host-dev -p exact-windows --features directwrite --test mul
 
 The [resize tests](tests/multiline/reflow.rs) restore a wrapped note
 after several widths and two scales. Check the caret, text service hit
-and sampled ink on each return. Then type, resize, restore and undo.
-The previous size can use the spare layout only while Undo and Redo
-leave it free.
+and sampled ink on each return. Reverse the drag by one step, then go
+back to the starting width. The field can remember both sizes when
+they fit and Undo and Redo leave both slots free. Then type, resize,
+restore and undo.
 
 The decorated text measurement uses a 704 × 440 pixel area at 96 DPI with two decorated
 spans per paragraph. With history enabled, it times 200 local edits

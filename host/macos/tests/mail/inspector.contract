@@ -44,7 +44,7 @@ component App:
               h2 "Detail"
             button "Inspect" press=inspect testId="inspect"
         if e.name == "info":
-          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true navigationScroll="info-list" testId="panel" position="absolute" inset=0:
+          column navigationKey=`${e.id}` navigationPresentation="modal" navigationInspector=true -exact-safe-area-ignore="container bottom" navigationScroll="info-list" testId="panel" position="absolute" inset=0:
             button "Append" press=extend testId="append"
             button "Select" press=change testId="choose"
             text selection testId="selection"

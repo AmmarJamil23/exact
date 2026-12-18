@@ -571,6 +571,19 @@ mod local {
         let defer = |text: &[u16]| defer_layout(text.len(), text.iter().copied());
         assert!(!defer(&units[..1023]));
         assert!(defer(&units[..1024]));
+        for letter in ['ߞ', 'ࡌ'] {
+            let mut text = [u16::from(b' '); 1024];
+            text[..255].fill(letter as u16);
+            assert!(!defer(&text));
+            text[255] = letter as u16;
+            assert!(!defer(&text[..255]));
+            assert!(defer(&text[..256]));
+            assert!(defer(&text));
+            assert!(!dense_fallback(text.len(), text.iter().copied()));
+        }
+        let mixed: Vec<_> = "ߞ ࡌ ".repeat(128).encode_utf16().collect();
+        assert!(defer(&mixed));
+        assert!(!defer(&['ܫ' as u16; 4095]));
         for source in [65, 97, 48, 57] {
             for syllable in [0x4e00, 0xac00] {
                 let mut text = [source; 1024];
