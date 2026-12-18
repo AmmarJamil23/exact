@@ -186,7 +186,7 @@ const EXPO = {
   '@id': 'https://expo.dev/#organization',
   name: 'Expo',
   legalName: '650 Industries, Inc.',
-  description: 'Expo is an open-source platform for making universal native apps for Android, iOS, and the web with JavaScript and React.',
+  description: 'Expo builds open-source tools for creating apps for Android, iOS and the web.',
   url: 'https://expo.dev',
   contactPoint: { '@type': 'ContactPoint', contactType: 'customer support', url: 'https://expo.dev/contact' },
   address: {

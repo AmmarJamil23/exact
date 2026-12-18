@@ -28,7 +28,7 @@ Each trial reset favourite state and used a fresh browser context with its HTTP 
 
 Largest Contentful Paint (LCP) uses the final browser entry after content readiness and four stable post-render task turns. Its timestamp is unchanged by the observation wait. Cumulative Layout Shift (CLS) uses the maximum unexpected-shift session window, with gaps below one second and duration below five seconds. Both cover only the page load.
 
-Interaction time starts at a trusted pointerdown and ends after the expected content changes and two animation-frame callbacks. Favourite waits for the server-confirmed count to change from 3 to 4. Article navigation waits for the body and comments. This procedure bounds the observed update time. It does not measure compositor presentation or Interaction to Next Paint (INP).
+Interaction time starts at a trusted pointerdown and ends after the expected content changes and two animation-frame callbacks. Favourite waits for the server-confirmed count to change from 3 to 4. Article navigation waits for the body and comments. These times bound the observed updates. They do not measure compositor presentation or INP.
 
 Each heap trial loads home, then follows five article/home cycles for ten route transitions through the same article. It forces garbage collection before reading the JavaScript isolate heap. It does not measure total browser memory, ten distinct articles or leak growth.
 
