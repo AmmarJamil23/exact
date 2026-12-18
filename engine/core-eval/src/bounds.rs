@@ -38,12 +38,25 @@ impl Size {
         Ok(())
     }
 }
+fn scalar(v: &Value) -> Size {
+    Size {
+        nodes: 1,
+        bytes: v.text_len(),
+        depth: 0,
+    }
+}
 pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
+    if !matches!(
+        value,
+        Value::Option(Some(_)) | Value::List(_) | Value::Record(_)
+    ) {
+        return Ok(scalar(value));
+    }
     fn measure(
         v: &Value,
         level: usize,
         through_option: bool,
-        seen: &mut HashMap<usize, Size>,
+        seen: &mut Option<HashMap<usize, Size>>,
         pc: usize,
     ) -> Result<Size, Trap> {
         if level > MAX_VALUE_DEPTH as usize {
@@ -56,11 +69,20 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
                 out.add(measure(inner, level + 1, true, seen, pc)?, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
-                if let Some(size) = seen.get(&xs.addr()) {
+                if let Some(size) = seen.as_ref().and_then(|s| s.get(&xs.addr())) {
                     return Ok(*size);
                 }
+                if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
+                    return Err(Trap::ValueTooDeep { pc });
+                }
                 for item in xs.iter() {
-                    out.add(measure(item, level + 1, false, seen, pc)?, pc)?
+                    let child = match item {
+                        Value::Option(Some(_)) | Value::List(_) | Value::Record(_) => {
+                            measure(item, level + 1, false, seen, pc)?
+                        }
+                        v => scalar(v),
+                    };
+                    out.add(child, pc)?;
                 }
                 // A repeated parent reuses its own size. An option can share
                 // its contents without increasing the child's reference count.
@@ -68,14 +90,14 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
                     && out.nodes >= 64
                     && (through_option || exact_plan::Items::strong_count(xs) > 1)
                 {
-                    seen.insert(xs.addr(), out);
+                    seen.get_or_insert_with(HashMap::new).insert(xs.addr(), out);
                 }
             }
             v => out.bytes = v.text_len(),
         }
         Ok(out)
     }
-    measure(value, 0, false, &mut HashMap::new(), pc)
+    measure(value, 0, false, &mut None, pc)
 }
 pub(crate) fn check(value: &Value, pc: usize) -> Result<(), Trap> {
     size(value, pc).map(|_| ())
