@@ -98,8 +98,8 @@ impl<C> Call<C> {
             .then_some(record)
     }
 
-    fn follows_scroll(&self, previous: Option<&Observation>) -> bool {
-        let (Some(next), Some(held)) = (self.changed_scroll(), previous) else {
+    fn follows_scroll(&self, held: &Observation) -> bool {
+        let Some(next) = self.changed_scroll() else {
             return false;
         };
         held.session == next.session
@@ -142,6 +142,33 @@ impl<C> Call<C> {
         Some((*target, *kind, value))
     }
 
+    fn motion_tail(queue: &mut VecDeque<(Sequence, Self)>, scroll: &Observation) -> bool {
+        #[cfg(exact_native)]
+        let mut run = WheelRun::default();
+        (0..queue.len()).all(|i| {
+            let call = &mut queue[i].1;
+            #[cfg(exact_native)]
+            if let Some((target, _, _)) = call.pointer(&mut run) {
+                if target.revision < scroll.revision {
+                    return false;
+                }
+                if target.node == scroll.node {
+                    return target.generation == scroll.node_generation;
+                }
+                // Other listeners have independent node generations. Compare
+                // only occurrences of the same listener, without allocating.
+                return queue.range(..i).all(|(_, earlier)| {
+                    let Self::Post(Event::Shown { generation, input, .. }, _) = earlier else {
+                        return true;
+                    };
+                    *generation == target.generation
+                        || !matches!(input.as_ref(), Event::Native { target: t, .. } if t.node == target.node)
+                });
+            }
+            call.follows_scroll(scroll)
+        })
+    }
+
     // The first non-motion call or incompatible wheel ends the search.
     // A stale sample must never reach past a newer one for the same node.
     fn replacement(
@@ -154,6 +181,12 @@ impl<C> Call<C> {
         #[cfg(exact_native)]
         let mut pointer = None;
         let scroll = match admission {
+            #[cfg(exact_host_appkit)]
+            Admission::ReserveSettlement => {
+                let viewport =
+                    |call: &Self| matches!(call, Self::Window(WindowEvent::ResizeWithInsets(..)));
+                return (viewport(self) && viewport(&queue.back()?.1)).then(|| queue.len() - 1);
+            }
             Admission::CoalesceScroll | Admission::ReserveOrWake => {
                 Some(self.changed_scroll()?.node)
             }
@@ -167,7 +200,7 @@ impl<C> Call<C> {
         for (i, (_, held)) in queue.iter_mut().enumerate().rev() {
             if let Some(record) = held.changed_scroll() {
                 if scroll == Some(record.node) {
-                    return self.follows_scroll(Some(record)).then_some(i);
+                    return self.follows_scroll(record).then_some(i);
                 }
                 continue;
             }
@@ -783,11 +816,11 @@ fn publish<E: Engine>(
     let take = {
         let mut s = shared.state.lock().unwrap();
         // Live AppKit motion can keep the queue nonempty indefinitely.
-        // Only the active sample belongs to this frame. The queued sample
-        // keeps its sequence and can still coalesce before its turn.
+        // Only the finished sample belongs to this frame. Queued motion
+        // keeps its sequences and can still coalesce before execution.
         let through = if s.queue.is_empty() {
             Some(s.next)
-        } else if motion.is_some() && s.queue.len() == 1 && s.queue[0].1.follows_scroll(motion) {
+        } else if motion.is_some_and(|scroll| Call::motion_tail(&mut s.queue, scroll)) {
             s.active
         } else {
             None

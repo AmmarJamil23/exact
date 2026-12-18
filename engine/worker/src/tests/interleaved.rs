@@ -94,3 +94,215 @@ fn wheel_boundaries_on_another_listener_end_the_motion_tail() {
     release.send(()).unwrap();
     barrier(&worker);
 }
+
+const TICK: &str = "1,2,0,-3,0,0,changed,0";
+
+fn listener(node: u32) -> Event {
+    wheel(Target::new(4, node, 1), 3, TICK)
+}
+
+fn stepped_worker() -> (
+    Worker<Probe>,
+    mpsc::Sender<()>,
+    Receiver<String>,
+    mpsc::Sender<Revision>,
+) {
+    let (log_tx, log) = channel();
+    let (release, wait) = channel();
+    let (frames, revisions) = channel();
+    let worker = Worker::start_with_clock(
+        64,
+        move || Probe {
+            log: log_tx,
+            _log_rx: None,
+            entered: channel().0,
+            release: wait,
+            slow: false,
+            retry_due: false,
+            queued: None,
+            revisions,
+            _local: std::rc::Rc::new(()),
+        },
+        || {},
+        || 1.,
+        |probe, event, _| {
+            probe.record(format!("{event:?}"));
+            probe.release.recv_timeout(Duration::from_secs(5)).unwrap();
+            Verdict::Accepted
+        },
+    )
+    .unwrap();
+    (worker, release, log, frames)
+}
+
+#[test]
+fn scroll_coalesce_publishes_each_refill_before_the_next_wheel_pair() {
+    let (worker, release, log, frames) = stepped_worker();
+    let entered = |event: Event| {
+        assert_eq!(
+            log.recv_timeout(Duration::from_secs(5)).unwrap(),
+            format!("{event:?}")
+        );
+    };
+    let scroll = |i: u8| motion(1, 4, f64::from(i));
+    assert_eq!(worker.post_scroll_or_wake(scroll(0)), Ok(1));
+    entered(scroll(0));
+    for i in 0..96u8 {
+        let active = 1 + 3 * u64::from(i);
+        for repeat in [false, true] {
+            for node in [7, 8] {
+                let sequence = active + u64::from(node - 6);
+                assert_eq!(
+                    worker.post_pointer_coalesced(listener(node)),
+                    Ok((sequence, repeat))
+                );
+            }
+        }
+        let post_next = || assert_eq!(worker.post_scroll_or_wake(scroll(i + 1)), Ok(active + 3));
+        if i % 2 == 0 {
+            post_next();
+        }
+        frames
+            .send(Revision {
+                utf8: vec![i],
+                ..Revision::default()
+            })
+            .unwrap();
+        release.send(()).unwrap();
+        for node in [7, 8] {
+            entered(wheel(
+                Target::new(4, node, 1),
+                3,
+                "1.0,2.0,0.0,-6.0,0,0,changed,0",
+            ));
+            if node == 7 {
+                let frame = worker.drain();
+                assert_eq!(frame.revision_through, active);
+                assert_eq!(frame.revision.unwrap().unwrap().utf8, [i]);
+                if i % 2 != 0 {
+                    post_next();
+                }
+            }
+            release.send(()).unwrap();
+        }
+        entered(scroll(i + 1));
+    }
+    frames.send(Revision::default()).unwrap();
+    release.send(()).unwrap();
+    barrier(&worker);
+    let last = worker.drain();
+    assert_eq!(last.revision_through, 289);
+    assert!(last.revision.unwrap().is_some());
+    assert!(log.try_recv().is_err());
+}
+
+#[test]
+fn scroll_coalesce_checks_the_entire_tail_before_publication() {
+    let target = Target::new(4, 7, 1);
+    let (record, value) = scroll_observation(1, 1, target, 20., 900., true);
+    for edge in [
+        Event::Press { node: 7 },
+        Event::Observed { record, value },
+        wheel(target, 4, TICK),
+        wheel(target, 3, "1,2,0,0,0,0,ended,0"),
+        wheel(Target::new(4, 7, 2), 3, TICK),
+        wheel(Target::new(4, 8, 2), 3, TICK),
+        native(target, NativeEvent::Key, 1, "a"),
+        wheel(target, 3, "1,2,0,-3,0,0,changed,1"),
+        wheel(Target::new(3, 7, 1), 3, TICK),
+        motion(2, 4, 20.),
+    ] {
+        let (worker, release, log, frames) = stepped_worker();
+        worker.post_scroll_or_wake(motion(1, 4, 10.)).unwrap();
+        log.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.post_pointer_coalesced(listener(8)).unwrap();
+        worker.post_pointer_coalesced(edge).unwrap();
+        worker.post_pointer_coalesced(moved(8, 42)).unwrap();
+        frames.send(Revision::default()).unwrap();
+        release.send(()).unwrap();
+        log.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(worker.drain().revision.unwrap().is_none());
+        for _ in 0..3 {
+            release.send(()).unwrap();
+        }
+        barrier(&worker);
+        assert!(worker.drain().revision.unwrap().is_some());
+    }
+}
+
+#[test]
+fn live_resize_leaves_room_for_motion_and_clicks_without_crossing_them() {
+    let h = harness(64, true, Seed::None);
+    h.worker.post(Event::Back).unwrap();
+    h.entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    let resize = |width| {
+        h.worker
+            .resize_with_insets(viewport(width), SafeAreaInsets::default())
+    };
+    for width in 1..=62 {
+        resize(width).unwrap();
+    }
+    let (wheel, _) = h.worker.post_pointer_coalesced(listener(7)).unwrap();
+    assert_eq!(wheel, 3);
+    let press = Event::Press { node: 7 };
+    assert_eq!(
+        h.worker.post_pointer_coalesced(press.clone()),
+        Ok((wheel + 1, false))
+    );
+    assert_eq!(resize(63), Ok(wheel + 2));
+    h.release.send(()).unwrap();
+    barrier(&h.worker);
+    assert_eq!(
+        h.log.try_iter().collect::<Vec<_>>(),
+        [
+            "Back".to_owned(),
+            "insets 62 0".to_owned(),
+            format!("{:?}", listener(7)),
+            format!("{press:?}"),
+            "insets 63 0".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn scroll_coalesce_unread_refill_survives_interleaved_moves_and_wheels() {
+    let (worker, release, log, frames) = stepped_worker();
+    let entered = || log.recv_timeout(Duration::from_secs(2)).unwrap();
+    worker.post_scroll_or_wake(motion(1, 4, 10.)).unwrap();
+    entered();
+    for (offset, sequence) in [(20., 4), (30., 7)] {
+        assert_eq!(
+            worker.post_pointer_coalesced(moved(8, 1)),
+            Ok((sequence - 2, false))
+        );
+        assert_eq!(
+            worker.post_pointer_coalesced(listener(8)),
+            Ok((sequence - 1, false))
+        );
+        assert_eq!(
+            worker.post_scroll_or_wake(motion(1, 4, offset)),
+            Ok(sequence)
+        );
+        assert_eq!(
+            worker.post_pointer_coalesced(moved(8, 2)),
+            Ok((sequence - 2, true))
+        );
+        frames.send(Revision::default()).unwrap();
+        release.send(()).unwrap();
+        assert_eq!(entered(), format!("{:?}", moved(8, 2)));
+        if sequence == 7 {
+            let first = worker.drain();
+            assert_eq!(first.revision_through, 1);
+            assert!(first.revision.unwrap().is_some());
+        }
+        release.send(()).unwrap();
+        assert_eq!(entered(), format!("{:?}", listener(8)));
+        release.send(()).unwrap();
+        assert_eq!(entered(), format!("{:?}", motion(1, 4, offset)));
+    }
+    release.send(()).unwrap();
+    barrier(&worker);
+    let last = worker.drain();
+    assert_eq!(last.revision_through, 7);
+    assert!(last.revision.unwrap().is_some());
+}
