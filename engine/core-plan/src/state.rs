@@ -119,7 +119,7 @@ struct State {
     commands: Vec<(String, Vec<Value>)>,
     validate_dialog_commands: bool,
     last_turn_reset: bool,
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     stopped_key: bool,
     timers: Vec<timers::TimerSlot>,
     split_geometry: Option<exact_core_eval::routes::ViewportGeometry>,
@@ -329,7 +329,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Some(&self.state.as_ref()?.open_modals)
     }
     /// Belongs to the last committed action, never to the host command queue.
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     pub fn stopped_key(&self) -> bool {
         self.state.as_ref().is_some_and(|state| state.stopped_key)
     }
@@ -530,7 +530,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
         let r = self.state.as_ref()?.region.as_ref()?;
-        let key = self.core.repeated_row(id)?.fields().first()?;
+        let key = self.core.repeated_row(id)?.key(0)?;
         let exact_core::keyed::Scalar::Utf8(key) = key else {
             return None;
         };
@@ -726,8 +726,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             snapshot.context = caller_context;
             let mut combined = Vec::with_capacity(ua.curried.len as usize + args.len());
             for arg_id in ua.curried.iter() {
-                let code = self.plan.code(self.plan.arg(arg_id).expr);
-                let steps = exact_core_eval::lower(code).map_err(|_| {
+                let expr = self.plan.arg(arg_id).expr;
+                let steps = state.bodies.resolve(&self.plan, expr).map_err(|_| {
                     ActionError::Event(EventError::Argument(Trap::Malformed { pc: 0 }))
                 })?;
                 let val = eval(state.run, &steps, &self.plan, &mut snapshot)
@@ -1038,12 +1038,12 @@ fn install<const DATA: bool, const SELECT: u32>(
         Some(effects) => (effects.commands, effects.timer_updates, effects.live_times),
         None => (Vec::new(), Vec::new(), None),
     };
-    #[cfg(exact_host_appkit)]
+    #[cfg(any(exact_host_appkit, exact_key_routes))]
     {
         state.stopped_key = false;
     }
     for (name, args) in commands {
-        #[cfg(exact_host_appkit)]
+        #[cfg(any(exact_host_appkit, exact_key_routes))]
         if name == "stopPropagation" {
             state.stopped_key = true;
             continue;

@@ -1,9 +1,8 @@
 use crate::{bundle_error, BuildError, BuildRequest};
-use exact_js_admit::GrantedCapabilities;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, CallExpression, Declaration, ExportAllDeclaration, ExportFromDeclaration, Expression,
-    ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, Statement, StringLiteral,
+    Argument, CallExpression, ExportAllDeclaration, ExportFromDeclaration, Expression,
+    ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, StringLiteral,
     TSImportEqualsDeclaration, TSImportType, TSModuleReference, TSType,
 };
 use oxc_ast_visit::{walk, Visit};
@@ -23,6 +22,7 @@ pub(super) struct Snapshot {
 #[derive(Debug, Default)]
 pub(super) struct CheckerWork {
     pub(super) allow_ts_extensions: bool,
+    pub(super) env_reads: BTreeSet<String>,
     pub(super) mounts: SourceMounts,
     bytes: u64,
     expands_types: bool,
@@ -139,7 +139,7 @@ pub(super) fn dependency_directory(root: &Path) -> PathBuf {
     }
 }
 
-fn stage(
+pub(super) fn stage(
     app: &Path,
     entry: &str,
     deps: Option<&Path>,
@@ -341,6 +341,9 @@ impl Stager<'_> {
 
     fn drain(&mut self) -> Result<(), BuildError> {
         while let Some((rel, refs)) = self.queue.pop_front() {
+            if !rel.starts_with("node_modules") {
+                self.work.env_reads.extend(refs.env_reads);
+            }
             let dir = rel.parent().unwrap_or_else(|| Path::new(""));
             for path_ref in refs.reference_paths {
                 self.resolve_relative(dir, &path_ref)?;
@@ -892,6 +895,7 @@ fn collect_types_versions_targets(types_versions: &Value, subpath: Option<&str>)
 #[derive(Default)]
 struct ModuleRefs {
     expands_types: bool,
+    env_reads: BTreeSet<String>,
     specifiers: Vec<String>,
     runtime_locals: BTreeSet<String>,
     reference_paths: Vec<String>,
@@ -919,6 +923,20 @@ impl<'a> Visit<'a> for ModuleRefs {
                 | TSType::TSIntersectionType(_)
         );
         walk::walk_ts_type(self, it);
+    }
+
+    fn visit_static_member_expression(&mut self, it: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        if let Expression::StaticMemberExpression(env) = &it.object {
+            if env.property.name == "env" && matches!(env.object, Expression::ImportMeta(_)) {
+                self.env_reads.insert(it.property.name.to_string());
+                return;
+            }
+        }
+        if it.property.name == "env" && matches!(it.object, Expression::ImportMeta(_)) {
+            // A bare env object cannot be replaced by a public literal.
+            self.env_reads.insert(String::new());
+        }
+        walk::walk_static_member_expression(self, it);
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
@@ -1060,64 +1078,4 @@ pub fn input(stage: &Path, path: &str) -> Result<PathBuf, BuildError> {
     Err(bundle_error(format!(
         "input {path:?} is outside the staged sources"
     )))
-}
-
-/// Esbuild composes input source maps when emitting its own. Disable just the
-/// comment directive in the snapshot so the output map describes immediate inputs.
-/// The app's grant record is metadata. Keep its local value available to app
-/// code while removing it from the named source exports.
-pub fn entry_source(
-    path: &Path,
-    text: &str,
-    mut grants: GrantedCapabilities,
-) -> Result<(String, GrantedCapabilities), BuildError> {
-    let arena = Allocator::default();
-    let ty = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
-    let parsed = Parser::new(&arena, text, ty).parse();
-    for stmt in &parsed.program.body {
-        let Statement::ExportDeclaration(export) = stmt else {
-            continue;
-        };
-        let Declaration::VariableDeclaration(var) = &export.declaration else {
-            continue;
-        };
-        if !var
-            .declarations
-            .iter()
-            .any(|d| d.id.get_identifier_name().is_some_and(|id| id == "grants"))
-        {
-            continue;
-        }
-        let literal = match var.declarations.as_slice() {
-            [d] if var.kind.is_const() => match &d.init {
-                Some(Expression::StringLiteral(s)) => s.value.as_str(),
-                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => t
-                    .quasis
-                    .first()
-                    .and_then(|q| q.value.cooked.as_ref())
-                    .and_then(|s| s.as_str()),
-                _ => None,
-            },
-            _ => None,
-        }
-        .ok_or_else(|| {
-            BuildError::new(
-                "contract-ts-grants",
-                "declare grants as a standalone export const grants = '…'",
-            )
-        })?;
-        for line in literal.lines().map(str::trim) {
-            match line {
-                "clock" => grants.clock = true,
-                "timers" => grants.timers = true,
-                "crypto.random" => grants.crypto_random = true,
-                _ => {}
-            }
-        }
-        let start = export.span.start as usize;
-        let mut source = text.to_owned();
-        source.replace_range(start..start + "export".len(), "      ");
-        return Ok((source, grants));
-    }
-    Ok((text.to_owned(), grants))
 }

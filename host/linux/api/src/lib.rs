@@ -172,7 +172,7 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
     use PropId::*;
     let mut motion = false;
     let mut collection_commands = false;
-    let mut other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
+    let other_commands = exact_core_link::plan_uses_open_window(plan) || reads_page(plan);
     for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
         match PropId::from_wire(b.id) {
             Some(Dataset) => motion |= exact_core_link::literal_gesture(plan, &b).is_some(),
@@ -184,17 +184,13 @@ fn interactions(plan: &Plan, drawing: bool) -> Interactions {
                     exact_core_plan::direct(plan.code(b.expr), exact_plan::Opcode::Str)
                 {
                     let name = plan.str(exact_plan::StrId(id));
-                    if name == "file" {
-                        other_commands |= cfg!(feature = "commands");
-                    } else {
-                        collection_commands |= command_control(name);
-                    }
+                    collection_commands |= command_control(name);
                 }
             }
             _ => {}
         }
     }
-    other_commands |= plan.nodes.iter().any(|n| {
+    collection_commands |= plan.nodes.iter().any(|n| {
         NodeType::from_wire(n.node_type) == Some(NodeType::TextInput)
             && n.bindings
                 .iter()
@@ -753,19 +749,22 @@ fn admit<const MOTION: bool, const DATA: bool>(app: &mut App, p: &Plan) -> Resul
             .find(|b| b.kind == BindingKind::Style && b.id == StyleId::PositionArea as u16);
         let button = kind == NodeType::Pressable
             || (kind == NodeType::Control && literal(PropId::Type, "button"));
-        if presenter.collection()
-            && (prop_value(PropId::MenuPlacement).is_some()
+        if presenter.collection() {
+            let command = prop_value(PropId::Command).is_some();
+            if command != prop_value(PropId::Commandfor).is_some() || (command && !button) {
+                return Err("A collection dialog command needs a button and commandfor".into());
+            }
+            if (prop_value(PropId::MenuPlacement).is_some()
                 || prop_value(PropId::AccessibilityKeyShortcuts).is_some())
-            && (!button
-                || !n
-                    .handlers
-                    .iter()
-                    .any(|i| p.handler(i).event == exact_plan::EventKind::Press))
-        {
-            return Err(
-                "A Linux collection menu item or shortcut needs a button with a press action"
-                    .into(),
-            );
+                && (!button
+                    || (!command
+                        && !n
+                            .handlers
+                            .iter()
+                            .any(|i| p.handler(i).event == exact_plan::EventKind::Press)))
+            {
+                return Err("A collection menu item or shortcut needs a button with a press action or dialog command".into());
+            }
         }
         if root || target || action || popup || area.is_some() {
             if presenter.collection()

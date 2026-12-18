@@ -14,12 +14,8 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
     });
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
-    if let Some(captured) = selected.captured.filter(|_| selected.route_inspectors) {
-        let source = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            captured.prefix()
-        };
+    if selected.captured.is_some() && selected.route_inspectors {
+        let source = selected.input_prefix();
         header.push_str(&format!(
             "ExactColumnRect {source}inspector_column(void *);\n"
         ));
@@ -58,11 +54,7 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
         });
     }
     if selected.archive_plan.clipboard_writer {
-        let prefix = if selected.worker_engine {
-            "exact_worker_"
-        } else {
-            selected.captured.map_or("exact_session_", |c| c.prefix())
-        };
+        let prefix = selected.input_prefix();
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
@@ -78,13 +70,18 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_box_shadow_links(selected, swift);
     if selected.inline_paragraphs || selected.origin {
         swift.push_str(include_str!("../swift/InlineRuns.swift"));
+        if selected.archive_plan.mac_markdown {
+            swift.push_str(include_str!("../swift/MarkdownRuns.swift"));
+        } else {
+            swift.push_str("@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n");
+        }
     } else {
         swift.push_str(r#"
 struct MacInlineRuns: Hashable {
   static let enabled = false
   var joined: String? { nil }
   init() {}
-  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ fonts: inout MacUpdateFonts) {}
+  init(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ text: String, _ fonts: inout MacUpdateFonts) {}
   func attributed(_ style: NSParagraphStyle, _ fallback: Any, _ dark: Bool) -> NSAttributedString? { nil }
 }
 "#);

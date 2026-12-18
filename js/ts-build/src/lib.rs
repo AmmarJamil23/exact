@@ -8,11 +8,13 @@ mod collected;
 mod define;
 mod local;
 mod snapshot;
+mod web;
 pub use admit::{admit_bundle_with_origins, BundleSource, ExportClause};
 pub use collected::check_collected;
 pub use define::{define_args, PublicEnv};
 pub use local::bundle_local_esm;
 pub use snapshot::watch_hoisted_inputs;
+pub use web::bundle_app_sources;
 
 use exact_js_admit::GrantedCapabilities;
 use serde::{Deserialize, Serialize};
@@ -176,6 +178,7 @@ pub struct AdmitCounts {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBundle {
+    grants: GrantedCapabilities,
     pub bundle_mjs: BundleSource,
     pub manifest: BundleManifest,
     pub manifest_json: String,
@@ -311,7 +314,8 @@ fn build_snapshot(
     let stage = snapshot.path().canonicalize()?;
     let entry = snapshot::input(&stage, req.entry_file)?;
     let source = fs::read_to_string(&entry)?;
-    let (mut source, grants) = snapshot::entry_source(&entry, &source, req.grants)?;
+    let (mut source, grants) = exact_js_admit::entry_source(&entry, &source, req.grants)
+        .map_err(|message| BuildError::new("contract-ts-grants", message))?;
     if local::enabled(&stage) {
         source.push_str(local::REEXPORT);
     }
@@ -359,7 +363,11 @@ pub fn compile_to_ibc(built: &BuiltBundle) -> Result<Vec<u8>, BuildError> {
         exact_js_ibex_compile::compile_module(BUNDLE_FILENAME, &built.bundle_mjs)
     };
     compiled
-        .map(|module| module.bytes)
+        .map(|module| {
+            module
+                .with_grants(exact_js_prelude::stateless_grants(built.grants))
+                .bytes
+        })
         .map_err(|e| BuildError::new("contract-ts-bytecode", e.to_string()))
 }
 
@@ -385,6 +393,15 @@ struct Import {
 #[serde(rename_all = "camelCase")]
 struct Contribution {
     bytes_in_output: u64,
+}
+
+fn checked_metafile(stage: &Path) -> Result<Metafile, BuildError> {
+    let meta: Metafile = serde_json::from_slice(&fs::read(stage.join("meta.json"))?)
+        .map_err(|e| bundle_error(format!("invalid metafile: {e}")))?;
+    for path in meta.inputs.keys() {
+        snapshot::input(stage, path)?;
+    }
+    Ok(meta)
 }
 
 fn run_bundler(
@@ -421,16 +438,12 @@ fn run_bundler(
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let mut meta: Metafile = serde_json::from_slice(&fs::read(stage.join("meta.json"))?)
-        .map_err(|e| bundle_error(format!("invalid metafile: {e}")))?;
+    let mut meta = checked_metafile(stage)?;
     let output_names: Vec<_> = meta.outputs.keys().map(String::as_str).collect();
     if output_names != [BUNDLE_FILENAME, MAP] {
         return Err(bundle_error(format!(
             "expected only {BUNDLE_FILENAME} and its source map, got {output_names:?}"
         )));
-    }
-    for path in meta.inputs.keys() {
-        snapshot::input(stage, path)?;
     }
     let out: Output = serde_json::from_value(meta.outputs.remove(BUNDLE_FILENAME).unwrap())
         .map_err(|e| bundle_error(format!("invalid bundle metadata: {e}")))?;
@@ -538,6 +551,7 @@ fn bundle(
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| bundle_error(e.to_string()))?;
     Ok(BuiltBundle {
+        grants,
         bundle_mjs,
         manifest,
         manifest_json: format!("{json}\n"),

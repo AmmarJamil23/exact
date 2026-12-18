@@ -329,7 +329,7 @@ extension SessionView {
     fades.retire(self, snapshot, removed, whole) { appRowRecycleContainsOld(recyclePlan, $0) }
     let changedRoots = routeRoots.update(self, snapshot, revision)
     refreshShownAuthority(session!, snapshot)
-    if macosHasDialogs { syncAppDialogs(self, snapshot) }
+    if macosHasDialogs { syncAppDialogs(self, snapshot, revision) }
 
     if let session, macosHasTestIdentifiers {
       collectTestIdentifiers(session, &identifierCursor, &testIdSlots, &testIds)
@@ -943,8 +943,8 @@ extension SessionView {
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       let rawText = snapshot.text(id)
       let runs =
-        linkText == nil && rawText.isEmpty
-        ? MacInlineRuns(self, snapshot, id, &fonts) : MacInlineRuns()
+        linkText != nil && rawText.isEmpty
+        ? MacInlineRuns() : MacInlineRuns(self, snapshot, id, rawText, &fonts)
       let isInsideLink: Bool = {
         if linkText != nil { return true }
         if ink != nil { return false }

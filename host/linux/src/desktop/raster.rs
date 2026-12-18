@@ -47,7 +47,70 @@ pub(super) fn deliver(
     Ok(())
 }
 
+pub(super) struct Opening {
+    fixed_tree: bool,
+    pub(super) inputs: api::Images,
+    items: HashMap<String, Arc<Decoded>>,
+}
+
+impl From<api::Images> for Opening {
+    fn from(images: api::Images) -> Self {
+        Self {
+            fixed_tree: false,
+            inputs: images,
+            items: HashMap::new(),
+        }
+    }
+}
+
+impl Opening {
+    pub(super) fn prepare(images: api::Images, plan: &exact_plan::Plan, scale: i32) -> Self {
+        use exact_plan::{BindingKind, Opcode, Value};
+        use exact_schema::{PropId, StyleId};
+
+        let mut opening = Self::from(images);
+        // Admission already excludes routes and component instances.
+        // A command window can revoke its entire cache and restart.
+        opening.fixed_tree = !cfg!(feature = "commands") && plan.regions.is_empty();
+        if scale != 1 || !opening.inputs.has_initial() {
+            return opening;
+        }
+        // Literal dimensions are hints. The paint can still get a different
+        // allocation, device scale, transform or fit.
+        for node in plan.nodes.iter().filter(|n| n.arm.is_none()) {
+            let bindings = || node.bindings.iter().map(|id| plan.binding(id));
+            let Some(id) = bindings()
+                .find(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)
+                .and_then(|b| exact_core_plan::direct(plan.code(b.expr), Opcode::Str))
+            else {
+                continue;
+            };
+            let side = |key: StyleId| {
+                let b = bindings().find(|b| b.kind == BindingKind::Style && b.id == key as u16)?;
+                let Value::Number(n) = exact_core_plan::literal_value(plan, &b)? else {
+                    return None;
+                };
+                (n > 0. && n.fract() == 0.).then_some(n as u32)
+            };
+            let (Some(w), Some(h)) = (side(StyleId::Width), side(StyleId::Height)) else {
+                continue;
+            };
+            let path = plan.str(exact_plan::StrId(id));
+            if let Some(image) = opening
+                .inputs
+                .take_initial_pixels(path, Some((w, h)), prepare)
+                .and_then(|p| Decoded::reduced(p, w as i32, h as i32))
+            {
+                opening.items.insert(path.to_owned(), image);
+            }
+        }
+        opening
+    }
+}
+
 pub(super) struct Cache {
+    fixed_tree: bool,
+    prepared: HashMap<String, Arc<Decoded>>,
     notified: HashMap<u32, Outcome>,
     #[cfg(feature = "commands")]
     imports: forms::files::Store,
@@ -72,7 +135,12 @@ fn raster_key<'a>(aliases: &'a HashMap<String, String>, source: &'a str) -> &'a 
 }
 
 impl Cache {
-    pub fn new(mut inputs: api::Images, events: Sender<Action>) -> Self {
+    pub fn new(inputs: impl Into<Opening>, events: Sender<Action>) -> Self {
+        let Opening {
+            fixed_tree,
+            mut inputs,
+            items: prepared,
+        } = inputs.into();
         let mut aliases = HashMap::new();
         if inputs.files.len() > 1 {
             let mut originals = std::collections::BTreeMap::new();
@@ -92,6 +160,8 @@ impl Cache {
         Self {
             #[cfg(feature = "commands")]
             imports: Default::default(),
+            fixed_tree,
+            prepared,
             aliases,
             inputs,
             notified: HashMap::new(),
@@ -115,7 +185,7 @@ impl Cache {
 
     #[cfg(feature = "commands")]
     pub fn revoke(&mut self) {
-        self.imports = Default::default();
+        self.imports.revoke();
         // Keep serials and the in-flight count until old callbacks retire.
         self.current.clear();
         self.notified.clear();
@@ -198,8 +268,17 @@ impl Cache {
         if self.current.contains_key(url) {
             return;
         }
-        let state = if let Some(image) = self.inputs.take_initial(url) {
-            self.decoded(Some(Decoded::new(image)))
+        let initial = self.prepared.remove(url).or_else(|| {
+            self.inputs
+                .take_initial_pixels(url, None, prepare)
+                .map(Decoded::native)
+        });
+        let state = if let Some(image) = initial {
+            let state = self.decoded(Some(image));
+            if self.fixed_tree && matches!(state, State::Ready(_)) {
+                self.inputs.files.remove(url);
+            }
+            state
         } else if let Some(data) = self.inputs.files.get(url) {
             if url.ends_with(".svg") {
                 match api::illustration(data) {
@@ -210,7 +289,7 @@ impl Cache {
                     Err(_) => State::Failed,
                 }
             } else {
-                let pixels = api::png_pixels(data, opaque, prepare);
+                let pixels = api::png_pixels(data, api::Raster::opaque_pixel, prepare);
                 self.decoded(pixels.ok().map(Decoded::native))
             }
         } else if self.permits(url) {
@@ -318,13 +397,10 @@ impl Cache {
             });
         }
         self.inputs.finish_initial();
+        self.prepared = HashMap::new();
         self.displayed = displayed;
         (photos, sizes)
     }
-}
-
-fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
-    u32::from_be_bytes([255, r, g, b]).to_ne_bytes()
 }
 
 fn prepare(mut data: Vec<u8>) -> Vec<u8> {
@@ -334,7 +410,7 @@ fn prepare(mut data: Vec<u8>) -> Vec<u8> {
         if block.iter().all(|p| p[3] == 255) {
             for pixel in block {
                 let [r, g, b, _] = *pixel;
-                *pixel = opaque([r, g, b]);
+                *pixel = api::Raster::opaque_pixel([r, g, b]);
             }
         } else {
             for pixel in block {
@@ -356,10 +432,12 @@ struct Decoded {
     height: u32,
     bytes: usize,
     pixels: Mutex<Option<Vec<u8>>>,
+    ready: Mutex<Option<(cairo::ImageSurfaceDataOwned, cairo::ImageSurfaceDataOwned)>>,
 }
 
 #[derive(Default)]
 struct Pattern {
+    preview: Cell<Option<cairo::ImageSurface>>,
     original: OnceCell<Result<cairo::SurfacePattern, cairo::Error>>,
     small: OnceCell<Result<cairo::ImageSurface, cairo::Error>>,
 }
@@ -375,7 +453,51 @@ impl Decoded {
             height,
             bytes: data.len(),
             pixels: Mutex::new(Some(data)),
+            ready: Mutex::new(None),
         })
+    }
+
+    // Only exclusively owned buffers cross threads. A failed preparation leaves
+    // the encoded file in the catalogue for normal decoding.
+    fn reduced(p: (u32, u32, Vec<u8>), w: i32, h: i32) -> Option<Arc<Self>> {
+        let image = Self::native(p);
+        let source = Pattern::default();
+        let small = image.reduce(&source, w, h).ok()?;
+        let full: cairo::ImageSurface = source
+            .original
+            .into_inner()?
+            .ok()?
+            .surface()
+            .ok()?
+            .try_into()
+            .ok()?;
+        *image.ready.lock().unwrap() = Some((full.take_data().ok()?, small.take_data().ok()?));
+        Some(image)
+    }
+
+    fn pattern(&self) -> Rc<Pattern> {
+        let source = Rc::new(Pattern::default());
+        if let Some((full, small)) = self.ready.lock().unwrap().take() {
+            let _ = source.original.set(padded(&full.into_inner()));
+            source.preview.set(Some(small.into_inner()));
+        }
+        source
+    }
+
+    fn reduce(
+        &self,
+        source: &Pattern,
+        w: i32,
+        h: i32,
+    ) -> Result<cairo::ImageSurface, cairo::Error> {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h)?;
+        let scaled = cairo::Context::new(&surface)?;
+        scaled.scale(
+            f64::from(w) / f64::from(self.width),
+            f64::from(h) / f64::from(self.height),
+        );
+        self.paint(&scaled, source)?;
+        Ok(surface)
     }
 
     fn thumbnail(
@@ -396,14 +518,12 @@ impl Decoded {
             return false;
         }
         let Ok(small) = source.small.get_or_init(|| {
-            let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h)?;
-            let scaled = cairo::Context::new(&surface)?;
-            scaled.scale(
-                f64::from(w) / f64::from(self.width),
-                f64::from(h) / f64::from(self.height),
-            );
-            self.paint(&scaled, source)?;
-            Ok(surface)
+            if let Some(preview) = source.preview.take() {
+                if (preview.width(), preview.height()) == (w, h) {
+                    return Ok(preview);
+                }
+            }
+            self.reduce(source, w, h)
         }) else {
             return false;
         };
@@ -433,7 +553,7 @@ impl Sources {
     fn for_image(&mut self, image: &Arc<Decoded>) -> Rc<Pattern> {
         self.0
             .entry(Arc::as_ptr(image))
-            .or_insert_with(|| (Arc::downgrade(image), Rc::default()))
+            .or_insert_with(|| (Arc::downgrade(image), image.pattern()))
             .1
             .clone()
     }
@@ -441,6 +561,13 @@ impl Sources {
     pub(super) fn retire(&mut self) {
         self.0.retain(|_, (image, _)| image.strong_count() != 0);
     }
+}
+
+fn padded(surface: &cairo::ImageSurface) -> Result<cairo::SurfacePattern, cairo::Error> {
+    let pattern = cairo::SurfacePattern::create(surface);
+    pattern.set_extend(cairo::Extend::Pad);
+    pattern.status()?;
+    Ok(pattern)
 }
 
 fn paint_pixels(
@@ -459,10 +586,7 @@ fn paint_pixels(
             height as i32,
             (4 * width) as i32,
         )?;
-        let pattern = cairo::SurfacePattern::create(&surface);
-        pattern.set_extend(cairo::Extend::Pad);
-        pattern.status()?;
-        Ok(pattern)
+        padded(&surface)
     });
     cr.set_source(pattern.as_ref().map_err(|e| *e)?)?;
     cr.paint()
@@ -505,12 +629,12 @@ impl Photo {
             let (iw, ih) = (f64::from(iw), f64::from(ih));
             let bounds = crate::frame::image_box(fit, w, h, iw, ih);
             if let Asset::Pixels(p) = image {
-                if !can_zoom
-                    && area.scale_factor() == 1
-                    && p.thumbnail(source.as_ref().unwrap(), cr, (w, h), bounds)
+                let source = source.as_ref().unwrap();
+                if !can_zoom && area.scale_factor() == 1 && p.thumbnail(source, cr, (w, h), bounds)
                 {
                     return;
                 }
+                source.preview.take();
             }
             let [left, top, width, height] = bounds;
             cr.translate(left, top);

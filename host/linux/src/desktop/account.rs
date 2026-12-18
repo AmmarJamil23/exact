@@ -219,6 +219,17 @@ impl<B: LeasedBackend + 'static> Backend for Session<'_, B> {
         self.view.take_change(target, serial)
     }
 
+    #[cfg(feature = "commands")]
+    fn pick_files(&mut self, target: Target, wire: &str) -> Result<bool, String> {
+        let screen = self.screen();
+        let Some(engine) = self.door.engine() else {
+            return Ok(false);
+        };
+        let accepted = origin::timed(self.zero, || self.view.pick_files(engine, target, wire))??;
+        self.settle()?;
+        Ok(accepted && !screen.expired())
+    }
+
     fn input(&mut self, action: Action) -> Result<(), String> {
         if let Some(engine) = self.door.engine() {
             self.view.input(engine, &mut self.size, action)?;
@@ -338,7 +349,7 @@ fn run<B: LeasedBackend + 'static>(
         session,
         Default::default(),
         Default::default(),
-        Default::default(),
+        api::Images::default(),
         row,
         zero,
         channels,

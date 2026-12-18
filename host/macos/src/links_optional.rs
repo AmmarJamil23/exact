@@ -38,15 +38,8 @@ struct MacScrollGeometry {
         );
     }
     if selected.scroll {
-        if let Some(captured) = selected
-            .captured
-            .filter(|_| selected.virtual_lists && !selected.origin)
-        {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                captured.prefix()
-            };
+        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
+            let prefix = selected.input_prefix();
             header.push_str(&format!(
                 "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
             ));
@@ -126,11 +119,7 @@ struct MacScrollGeometry {
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
         if selected.window_content_insets || selected.screen_insets {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                selected.captured.map_or("exact_session_", |c| c.prefix())
-            };
+            let prefix = selected.input_prefix();
             header.push_str(
                 "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
                  typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"
@@ -829,14 +818,6 @@ func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> B
     }
 }
 
-pub(crate) fn emit_worker_dialogs(header: &mut String, swift: &mut String) {
-    header.push_str(
-        r#"int32_t exact_worker_set_presented_dialogs(void *, const uint32_t *, size_t);
-"#,
-    );
-    swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
-}
-
 fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {
     if selected.status_items {
         swift.push_str(include_str!("../swift/StatusItems.swift"));
@@ -1014,8 +995,8 @@ func requestCloseTopmostAppDialog(_ host: SessionView) {
 func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Snapshot) -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.containsDescendant(nodeId, in: snapshot) ?? false
 }
-func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot) {
-  (host.dialogHostStorage as? MacDialogHost)?.syncDialogs(in: snapshot)
+func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
+  (host.dialogHostStorage as? MacDialogHost)?.syncDialogs(in: snapshot, revision: revision)
 }
 func applyAppDialogCommands(_ host: SessionView, _ commands: [MacDialogCommand]) {
   (host.dialogHostStorage as? MacDialogHost)?.applyDialogCommands(commands)
@@ -1039,10 +1020,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
   guard let row: ExactSceneDialog = snapshot.row(id, .dialog), row.commanded != 0,
     let node = snapshot.node(id)
   else { return nil }
-  let sideTitle = stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.dialog.rawValue, UInt64(id), $0)
-  }
-  let title = sideTitle.isEmpty ? snapshot.name(id) : sideTitle
+  let (title, detents) = snapshot.dialogAttributes(row)
   var msgParts: [String] = []
   var actions: [MacDialogActionSpec] = []
   for sub in snapshot.subtree([id]) where sub != id {
@@ -1063,9 +1041,10 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
     }
   }
   return MacDialogSpec(
-    node: id, kind: row.kind, closedBy: row.closedby, title: title,
+    kind: row.kind, closedBy: row.closedby, title: title,
+    detents: detents,
     message: msgParts.joined(separator: "\n"),
-    width: CGFloat(node.width), height: CGFloat(node.height), actions: actions)
+    size: node.frame.size, actions: actions)
 }
 "#,
         );
@@ -1093,7 +1072,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
 @inline(__always) func requestCloseAppDialog(_ host: SessionView, _ dialogId: UInt32) {}
 @inline(__always) func requestCloseTopmostAppDialog(_ host: SessionView) {}
 @inline(__always) func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Snapshot) -> Bool { false }
-@inline(__always) func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot) {}
+@inline(__always) func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func applyAppDialogCommands<T>(_ host: SessionView, _ commands: [T]) {}
 @inline(__always) func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool { false }
 @inline(__always) func handleAppDialogPress(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ mouseValue: String = "") -> Bool { false }

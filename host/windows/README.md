@@ -245,6 +245,11 @@ undo. Repeat with halfwidth katakana, or with a mix of English and
 Ethiopic labels. A zero-width space can affect wrapping. Check that
 the caret stays beside the letters you enter.
 
+Try 55 copies of `불🔥떡🍡호랑이🐯콩🌱` in Notes. Press **Ctrl+End** and
+type W, then X. Check that both letters appear after the last sprout.
+From 512 UTF-16 units, the editor can shorten [font searches](editor/src/tsf/fallback.rs)
+in paragraphs with many emoji while keeping layout on the window thread.
+
 Ordinary fields lay out a paragraph in the background from 4,096
 UTF-16 units. This can start at 1,024 units when Han characters
 or emoji fill most of the paragraph or ASCII letters or digits often
@@ -291,6 +296,11 @@ and then Right. Hold Shift and press Left to select the d. Type X and
 check for “Xraft”. With “שלום” at the end, use Ctrl+Left,
 Left and Shift+Right to select the first letter. Undo after typing
 should restore the word in either case.
+
+Repeat with a separate first paragraph containing a direction
+override. The edit can still go through while the word wraps.
+If the override is in the same paragraph as the word, the arrows
+wait for Windows to place the letters.
 
 In Notes, paste a long paragraph starting with a word in English.
 Press Ctrl+A, then Right and type X. The field can append X while
@@ -435,7 +445,10 @@ Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** for plain text. Windows line
 endings become line breaks in Notes. The other fields strip line breaks
 on paste. The private code allows paste and suppresses copy, cut and
 history. Text you copy from the ordinary fields goes to the system
-clipboard and can outlive the app.
+clipboard and can outlive the app. Copy and Cut allow up to 16 MiB
+of Windows text, including both units of each line break and the final
+zero. If the selection is too large, Cut leaves the draft and previous
+clipboard contents intact.
 
 The private trial uses Windows text services for the name and notes and
 DirectWrite for all three fields and the form labels. Enter an emoji
@@ -455,6 +468,12 @@ to show the email range. The page should reveal the email field
 while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
+
+In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
+end. Ask UI Automation for **🦊oak** with case ignored. Check that
+forward search returns the first spelling and backward search returns
+the second. Replace the first match and search again. Both directions
+should now find the second match. Undo should restore both spellings.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
@@ -615,6 +634,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin 
 
 ## Check the editor
 
+In Letter, type W after “Week” in the subject. Have a UI Automation
+client call `SetValue` with the current text. Type X at the new caret.
+Undo should remove X, then W. A text range over “plan” should still
+read “plan” after each step. Check [Undo and Redo](editor/tests/tsf.rs)
+and [vertical movement](tests/multiline/reflow/composition.rs)
+in a signed-in Windows session.
+
+```powershell
+cargo test -p exact-windows-editor --test tsf seeded_same_value_separates_backspaces
+cargo test -p exact-windows --test multiline seeded_unchanged_service_text_moves_the_caret -- --ignored
+```
+
 Run the [submission test](form/tests/desktop/actions.rs) alone in a
 signed-in Windows session. It checks the submitted value, Undo, tab
 order and button activation. A second process checks the button’s
@@ -701,8 +732,9 @@ cargo test --release -p exact-windows-form --bin exact-windows-form seeded_servi
 The clipboard test needs a runner that can create a new noninteractive
 [window station](https://learn.microsoft.com/en-us/windows/win32/winstation/window-stations).
 It fails before touching a clipboard if it cannot isolate the test.
-Run it separately from the interactive checks. The history tests need
-only the native Windows build.
+Run it separately from the interactive checks. It covers the 16 MiB
+limit, padded allocations, invalid UTF-16 and the memory used to
+convert a selection. The history tests need only the native Windows build.
 
 ```powershell
 cargo test -p exact-windows-form --test clipboard -- --ignored --test-threads=1

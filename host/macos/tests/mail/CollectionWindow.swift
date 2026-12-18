@@ -543,12 +543,28 @@ extension ExactMacAppDelegate {
           && slide.animation(forKey: "exact.transform.translation.x") == nil
           && color.layer?.animation(forKey: background) == nil
       }
+      guard let medal = view("medal") else { fatalError("missing medal") }
+      func checkMedal(_ glass: Bool) {
+        window.layoutIfNeeded()
+        let size = CGSize(width: 76, height: 76)
+        guard medal === view("medal"), medal.frame.size == size else {
+          FileHandle.standardError.write(
+            Data("Expected the same 76 by 76 medal with glass=\(glass), got \(medal.frame)\n".utf8))
+          fatalError("medal geometry")
+        }
+        if #available(macOS 26.0, *) {
+          precondition((medal.subviews.first?.subviews.first is NSGlassEffectView) == glass)
+        }
+      }
+      checkMedal(false)
       precondition(host.performAccessiblePress(fade.key))
       wait("immediate badge") { view("badge")?.layer != nil }
+      checkMedal(true)
       present()
       precondition(view("badge")?.layer?.animation(forKey: opacityKey) == nil)
       precondition(host.performAccessiblePress(fade.key))
       wait("immediate removal") { view("badge") == nil }
+      checkMedal(false)
       present()
       precondition(ghost() == nil)
       precondition(park.bounds.width == 60 && card.animation(forKey: layoutKey) == nil)

@@ -248,9 +248,12 @@ where
             }
         }
         use exact_engine_api::FieldAction::*;
-        if matches!(action, Control(_) | Choose(_)) {
+        if matches!(action, Control(_) | Choose(_) | Files(_) | Dialog(_)) {
             #[cfg(feature = "form-controls")]
-            return self.dispatch_shown_control(node, id, action, writes);
+            return match action {
+                Dialog(input) => self.dispatch_dialog(id, input, writes),
+                _ => self.dispatch_shown_control(node, id, action, writes),
+            };
             #[cfg(not(feature = "form-controls"))]
             return Verdict::AppRefused;
         }
@@ -269,6 +272,105 @@ where
             _ => None,
         };
         self.deliver_action(id, kind, value, writes)
+    }
+
+    #[cfg(all(
+        feature = "form-controls",
+        not(any(exact_core_no_std, exact_native, exact_core_product))
+    ))]
+    fn dispatch_dialog(
+        &mut self,
+        invoker: exact_core::SlotId,
+        input: &exact_engine_api::DialogInput,
+        writes: &mut Vec<exact_engine_api::Write>,
+    ) -> exact_engine_api::Verdict {
+        use exact_core::scene_delta::StringProperty::{Id, SemanticTag};
+        use exact_engine_api::Verdict::{Accepted, Dropped};
+        use exact_plan::EventKind::{Cancel, Close, Press};
+        let command = input.command.as_deref().unwrap_or("request-close");
+        let show = command == "show-modal";
+        if !show
+            && (input.top.as_ref() != Some(&input.name)
+                || !matches!(command, "request-close" | "close"))
+        {
+            return Dropped;
+        }
+        // The button and its target can be replaced independently. A command can
+        // also reopen the same dialog without changing its node or revision.
+        let current = |engine: &Self| {
+            let s = engine.session.as_ref()?;
+            let dialog = s.shown_target(&engine.view.numbers, input.dialog, input.generation)?;
+            let reader = s.reader();
+            let props = reader.get(dialog)?.properties;
+            if engine.view.status.routed()
+                || s.open_modals()?.last() != input.top.as_ref()
+                || s.commands()
+                    .iter()
+                    .any(|(k, _)| matches!(k.as_str(), "close" | "showModal"))
+                || !props.string(SemanticTag).is_some_and(|v| v == "dialog")
+                || !props.string(Id).is_some_and(|v| v == input.name.as_str())
+                || engine.view.slot_inert(&reader, invoker)
+                || engine.view.slot_disabled(&reader, invoker)
+            {
+                return None;
+            }
+            if let Some(expected) = &input.command {
+                let (action, name) = crate::carried::dialog_command_of(s, invoker)?;
+                if &action != expected || name != input.name {
+                    return None;
+                }
+            } else if invoker != dialog {
+                return None;
+            }
+            Some(dialog)
+        };
+        let Some(dialog) = current(self) else {
+            return Dropped;
+        };
+        let mut committed = false;
+        for (enabled, target, event) in [
+            (input.command.is_some(), invoker, Press),
+            (command == "request-close", dialog, Cancel),
+            (!show, dialog, Close),
+        ] {
+            if !enabled {
+                continue;
+            }
+            if event == Close {
+                self.close_terminal_modal_silently(&input.name);
+                committed = true;
+            }
+            let session = self.session.as_mut().unwrap();
+            if session.handler(target, event).is_none() {
+                continue;
+            }
+            session.drain_named_commands("preventDefault");
+            let before = self.log.refused.len();
+            let verdict = self.deliver_action(target, event, None, writes);
+            if verdict != Accepted {
+                // Match two-handler controls. Refusing a later handler cannot
+                // roll back the preceding write or put a dismissed dialog back.
+                if !committed {
+                    return verdict;
+                }
+                self.log.refused.truncate(before);
+                return Accepted;
+            }
+            committed = true;
+            let prevented = !self
+                .session
+                .as_mut()
+                .unwrap()
+                .drain_named_commands("preventDefault")
+                .is_empty();
+            if prevented || event == Close || current(self) != Some(dialog) {
+                return Accepted;
+            }
+        }
+        if show {
+            self.show_terminal_modal(&input.name);
+        }
+        Accepted
     }
 
     /// Deliver `Event::Text` to a `date` or `time` control, matching UIKit's `input` then
@@ -336,6 +438,7 @@ where
         let Some(target) = self.form_target(node) else {
             return Verdict::Dropped;
         };
+        let mut picker = None;
         let (value, commit) = match action {
             Control(edit) => match self.control_edit(node, *edit) {
                 Some(value) => value,
@@ -344,6 +447,18 @@ where
             Choose(choice) if self.choice_target(node, choice) == Ok(Some(target)) => {
                 (choice.value.clone(), true)
             }
+            Files(selection) => {
+                picker = self.picker(node);
+                if !picker.as_ref().is_some_and(|p| {
+                    !p.read_only
+                        && p.file.as_ref().is_some_and(|file| {
+                            file.accept == selection.accept && file.multiple == selection.multiple
+                        })
+                }) {
+                    return Verdict::Dropped;
+                }
+                (selection.wire.clone(), true)
+            }
             _ => return Verdict::Dropped,
         };
         let session = self.session.as_ref().expect("mounted target");
@@ -351,12 +466,17 @@ where
             session.handler(id, Input).is_some(),
             commit && session.handler(id, Change).is_some(),
         );
-        let Some((payload, record)) = self
-            .control_value(id, &value)
-            .filter(|_| events != (false, false))
-        else {
+        let Some((payload, record)) = self.control_value(id, &value) else {
             return Verdict::Dropped;
         };
+        if events == (false, false) {
+            // A file button also owns a caption when the app has no handler.
+            return if picker.is_some() {
+                Verdict::Accepted
+            } else {
+                Verdict::Dropped
+            };
+        }
         self.deliver_input_then_change(
             id,
             events,
@@ -364,6 +484,7 @@ where
                 engine.live_native_slot(target, true) == Some(id)
                     && match action {
                         Choose(choice) => engine.choice_target(node, choice) == Ok(Some(target)),
+                        Files(_) => engine.picker(node) == picker,
                         _ => true,
                     }
             },

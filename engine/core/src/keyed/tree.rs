@@ -9,74 +9,79 @@ use crate::scene_delta::Field;
 mod siblings;
 pub use siblings::{Siblings, Subscriptions};
 
-/// A node's bindings before and after its selected bodies have been lowered.
+/// The fields of one declaration before they enter the shared field table.
 pub struct Declaration<T> {
+    id: u32,
     kind: LayoutKind,
     fields: Vec<(Field, T)>,
+}
+struct FieldRun {
+    id: u32,
+    kind: LayoutKind,
+    start: usize,
     stored: usize,
 }
-pub struct Declarations<T>(Vec<(u32, Declaration<T>)>);
+pub struct Declarations<T> {
+    rows: Vec<FieldRun>,
+    fields: Vec<(Field, T)>,
+}
 impl<T> Declarations<T> {
     pub fn new<E>(
         sites: Vec<u32>,
         mut read: impl FnMut(u32) -> Result<(LayoutKind, Vec<(Field, T)>), E>,
     ) -> Result<Self, E> {
-        let mut nodes = Vec::with_capacity(sites.len());
+        // Admission visits in tree order. Lowering visits each id once in plan order.
+        let mut pending = Vec::with_capacity(sites.len());
         for id in sites {
             let (kind, fields) = read(id)?;
-            let stored = fields
-                .iter()
-                .filter(|(field, _)| {
-                    !matches!(
-                        field,
-                        Field::Text | Field::String(crate::scene_delta::StringProperty::TestId)
-                    )
-                })
-                .count();
-            nodes.push((
-                id,
-                Declaration {
-                    kind,
-                    fields,
-                    stored,
-                },
-            ));
+            pending.push(Declaration { id, kind, fields });
         }
-        // Read in traversal order, then lower in id order. A repeated site
-        // keeps its last declaration.
-        nodes.reverse();
-        nodes.sort_by_key(|(id, _)| *id);
-        nodes.dedup_by_key(|(id, _)| *id);
-        Ok(Self(nodes))
+        // A repeated id keeps the last declaration, as keyed insertion does.
+        pending.reverse();
+        pending.sort_by_key(|row| row.id);
+        pending.dedup_by_key(|row| row.id);
+        let mut rows = Vec::with_capacity(pending.len());
+        let mut fields = Vec::with_capacity(pending.iter().map(|row| row.fields.len()).sum());
+        for row in pending {
+            let stored = row
+                .fields
+                .iter()
+                .filter(|(field, _)| !field.unsets_on_refusal())
+                .count();
+            rows.push(FieldRun {
+                id: row.id,
+                kind: row.kind,
+                start: fields.len(),
+                stored,
+            });
+            fields.extend(row.fields);
+        }
+        Ok(Self { rows, fields })
     }
     pub fn compile<B, E>(
         self,
         mut lower: impl FnMut(T) -> Result<B, E>,
     ) -> Result<Declarations<B>, E> {
-        let mut nodes = Vec::with_capacity(self.0.len());
-        for (id, n) in self.0 {
-            let fields = n
-                .fields
-                .into_iter()
-                .map(|(f, arg)| Ok((f, lower(arg)?)))
-                .collect::<Result<_, E>>()?;
-            nodes.push((
-                id,
-                Declaration {
-                    kind: n.kind,
-                    fields,
-                    stored: n.stored,
-                },
-            ));
+        let mut fields = Vec::with_capacity(self.fields.len());
+        for (field, arg) in self.fields {
+            fields.push((field, lower(arg)?));
         }
-        Ok(Declarations(nodes))
+        Ok(Declarations {
+            rows: self.rows,
+            fields,
+        })
     }
-    fn declaration(&self, id: u32) -> Option<&Declaration<T>> {
-        let i = self.0.binary_search_by_key(&id, |(key, _)| *key).ok()?;
-        Some(&self.0[i].1)
+    fn declaration(&self, id: u32) -> Option<(&FieldRun, &[(Field, T)])> {
+        let i = self.rows.binary_search_by_key(&id, |row| row.id).ok()?;
+        let row = &self.rows[i];
+        let end = self
+            .rows
+            .get(i + 1)
+            .map_or(self.fields.len(), |next| next.start);
+        Some((row, &self.fields[row.start..end]))
     }
     pub fn fields(&self, id: u32) -> Option<&[(Field, T)]> {
-        self.declaration(id).map(|n| n.fields.as_slice())
+        self.declaration(id).map(|(_, fields)| fields)
     }
     pub fn evaluate<V, E>(
         &self,
@@ -84,14 +89,14 @@ impl<T> Declarations<T> {
         key: String,
         mut evaluate: impl FnMut(Field, &T) -> Result<Option<V>, E>,
     ) -> Result<Node<V>, E> {
-        let n = self.declaration(id).expect("declared node");
+        let (n, bindings) = self.declaration(id).expect("declared node");
         let mut row = Row {
             key,
             text: None,
             test_id: None,
         };
         let mut fields = Vec::with_capacity(n.stored);
-        for (f, body) in &n.fields {
+        for (f, body) in bindings {
             let value = evaluate(*f, body)?;
             match f {
                 Field::Text => row.text = value,
@@ -163,9 +168,6 @@ fn take_fields<V>(node: &mut Node<V>, text: fn(&V) -> &str) -> Vec<Scalar> {
         [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
     )
 }
-fn scalars<V>(mut node: Node<V>, text: fn(&V) -> &str) -> (Vec<Scalar>, Fields<V>, Vec<Node<V>>) {
-    (take_fields(&mut node, text), node.fields, node.children)
-}
 type Fields<V> = Vec<(Field, Option<V>)>;
 /// Whether a field's value as a row's cache holds it is the value rendered again, as the
 /// retained bytes compare: a number that is not one is the same number where its bits are.
@@ -200,7 +202,7 @@ pub fn place<V: Clone>(
 pub fn place_with<V: Clone>(
     turn: &mut Turn<'_>,
     parent: SlotId,
-    edits: Vec<Placed<V>>,
+    mut edits: Vec<Placed<V>>,
     previous: &Instances<V>,
     next: &mut Instances<V>,
     text: fn(&V) -> &str,
@@ -211,31 +213,32 @@ pub fn place_with<V: Clone>(
     turn.table_work()
         .count(|c| c.rows_reconciled += edits.len() as u64);
     let mut keyed = Vec::with_capacity(edits.len());
-    let mut rendered = Vec::new();
     let mut inserted = Vec::new();
-    for edit in edits {
+    // Take only receipt fields. Keep the bindings and children in the
+    // edits until the receipt has placed every row.
+    for edit in &mut edits {
         match edit {
-            Placed::Delete(id) => keyed.push(KeyedEdit::Delete(id)),
+            Placed::Delete(id) => keyed.push(KeyedEdit::Delete(*id)),
             Placed::Move { id, to } => keyed.push(KeyedEdit::Move {
-                id,
-                dest_after_removal: to,
+                id: *id,
+                dest_after_removal: *to,
             }),
             Placed::Insert { at, node } => {
-                let (fields, bindings, children) = scalars(node, text);
-                keyed.push(KeyedEdit::Insert { at, fields });
-                inserted.push(at);
-                rendered.push((None, Some(at), bindings, children));
+                keyed.push(KeyedEdit::Insert {
+                    at: *at,
+                    fields: take_fields(node, text),
+                });
+                inserted.push(*at);
             }
             Placed::Update { id, node } => {
-                let (fields, bindings, children) = scalars(node, text);
+                let fields = take_fields(node, text);
                 let unchanged = turn
                     .collection(parent)
-                    .and_then(|c| c.row(id))
-                    .is_some_and(|r| r.fields() == fields.as_slice());
+                    .and_then(|c| c.row(*id))
+                    .is_some_and(|r| r.equals_fields(fields.as_slice()));
                 if !unchanged {
-                    keyed.push(KeyedEdit::Update { id, fields });
+                    keyed.push(KeyedEdit::Update { id: *id, fields });
                 }
-                rendered.push((Some(id), None, bindings, children));
             }
         }
     }
@@ -259,11 +262,15 @@ pub fn place_with<V: Clone>(
     let mut fresh = slots.iter();
     let mut pending = Vec::new();
     let mut peer = None;
-    for (id, _, fields, children) in rendered {
-        let id = match id {
-            Some(id) => id,
-            None => *fresh.next().ok_or(CoreFault::InvalidPlan)?,
+    for edit in edits {
+        let (id, node) = match edit {
+            Placed::Delete(_) | Placed::Move { .. } => continue,
+            Placed::Insert { node, .. } => (*fresh.next().ok_or(CoreFault::InvalidPlan)?, node),
+            Placed::Update { id, node } => (id, node),
         };
+        let Node {
+            fields, children, ..
+        } = node;
         publish_from(turn, id, peer, fields, previous, next, same, publish)?;
         peer = Some(id);
         if let Some(owned) = &mut owned {
@@ -335,6 +342,9 @@ fn publish_from<V: Clone>(
             turn.with_style_run(id, peer, apply)?;
         } else {
             apply(turn)?;
+            if style(run[0].0) {
+                turn.share_inline_style(id, peer);
+            }
         }
         start += run.len();
     }
@@ -410,23 +420,16 @@ pub fn reconcile_with<V: Clone>(
 
 // Check the same seven fields as scalars without constructing owned strings.
 // A matching child still needs its bindings, ownership and descendants visited.
-fn matches_row<V>(held: &[Scalar], node: &Node<V>, text: fn(&V) -> &str) -> Option<bool> {
-    let [Scalar::Utf8(key), Scalar::Utf8(value), Scalar::Bool(has_id), Scalar::Utf8(id), Scalar::Bool(has_text), Scalar::U32(declaration), Scalar::U32(kind)] =
-        held
-    else {
-        return None;
-    };
+fn matches_row<V>(held: &KeyedRow, node: &Node<V>, text: fn(&V) -> &str) -> Option<bool> {
     let row = &node.row;
-    if *key != row.key {
-        return None;
-    }
-    Some(
-        *declaration == node.declaration
-            && *kind == node.kind as u32
-            && *has_id == row.test_id.is_some()
-            && *has_text == row.text.is_some()
-            && value == row.text.as_ref().map_or("", text)
-            && id == row.test_id.as_ref().map_or("", text),
+    held.matches_declared(
+        &row.key,
+        row.text.as_ref().map_or("", text),
+        row.test_id.is_some(),
+        row.test_id.as_ref().map_or("", text),
+        row.text.is_some(),
+        node.declaration,
+        node.kind as u32,
     )
 }
 
@@ -466,7 +469,7 @@ fn descend<V: Clone>(
         if !parts.is_empty() {
             ids = replaced.place(parts, turn, parent, &mut nodes, previous, text)?;
         } else {
-            let compare = |held: &[Scalar], node: &Node<V>, _| matches_row(held, node, text);
+            let compare = |held: &KeyedRow, node: &Node<V>, _| matches_row(held, node, text);
             let take = |node: &mut Node<V>| take_fields(node, text);
             if fresh || !turn.update_matching(parent, &mut nodes, compare, take)? {
                 let rows = nodes.iter_mut().map(take).collect();
@@ -519,7 +522,7 @@ fn owns(
 ) -> Result<bool, CoreFault> {
     let collection = turn.collection(parent).ok_or(CoreFault::InvalidPlan)?;
     let row = collection.row(id).ok_or(CoreFault::StaleSlot)?;
-    let Scalar::Utf8(key) = &row.fields()[0] else {
+    let Some(Scalar::Utf8(key)) = row.key(0) else {
         return Err(CoreFault::TypeMismatch);
     };
     Ok(owned(key, id))
@@ -537,10 +540,7 @@ impl CoreSession {
         self.collection(parent)?.row(id)
     }
     pub fn declaration(&self, id: SlotId) -> Option<u32> {
-        match self.repeated_row(id)?.fields().get(5)? {
-            Scalar::U32(site) => Some(*site),
-            _ => None,
-        }
+        self.repeated_row(id)?.declaration()
     }
 }
 

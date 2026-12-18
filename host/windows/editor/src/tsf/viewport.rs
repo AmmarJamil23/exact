@@ -727,7 +727,7 @@ impl Layout {
             }
             doc.adjacent(row.start, false).map_err(super::position)?
         };
-        if inward(&doc, at, start, true).is_none() || !store.implicit(&doc) {
+        if inward(&doc, at, start, true).is_none() || !store.implicit(&doc, at) {
             return Err(TS_E_NOLAYOUT.into());
         }
         Ok(Hit {
@@ -1166,7 +1166,7 @@ impl Store {
             if at.abs_diff(next) == c.len_utf16()
                 && super::edge::letter_rtl(c) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
-                && self.implicit(&doc)
+                && self.implicit(&doc, at)
             {
                 return Some(Hit {
                     at: next,
@@ -1176,7 +1176,7 @@ impl Store {
         }
         if self.multiline {
             let next = inward(&doc, at, right, false)?;
-            return self.implicit(&doc).then_some(Hit {
+            return self.implicit(&doc, at).then_some(Hit {
                 at: next,
                 trailing: right,
             });
@@ -1198,7 +1198,7 @@ impl Store {
         };
         let (before, rtl) = neighbor(false)?;
         let (after, next_rtl) = neighbor(true)?;
-        if rtl != next_rtl || !self.implicit(&doc) {
+        if rtl != next_rtl || !self.implicit(&doc, at) {
             return None;
         }
         let forward = right != rtl;
@@ -1208,15 +1208,15 @@ impl Store {
         })
     }
 
-    fn implicit(&self, doc: &crate::Document) -> bool {
-        if self.implicit_direction.get() != Some(doc.revision()) {
-            if doc.text.chunks().any(|s| {
-                s.chars()
-                    .any(|c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-            }) {
+    fn implicit(&self, doc: &crate::Document, at: usize) -> bool {
+        let line = doc.text.char_to_line(doc.text.utf16_cu_to_char(at));
+        let key = (doc.revision(), line);
+        if self.implicit_direction.get() != Some(key) {
+            let explicit = |c| matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            if doc.text.line(line).chunks().any(|s| s.contains(explicit)) {
                 return false;
             }
-            self.implicit_direction.set(Some(doc.revision()));
+            self.implicit_direction.set(Some(key));
         }
         true
     }
@@ -1252,7 +1252,7 @@ impl Store {
                     if !inside_break
                         && (super::edge::base_letter(text.char(start))
                             || super::edge::base_letter(last))
-                        && self.implicit(&doc)
+                        && self.implicit(&doc, at)
                     {
                         return Ok(Hit {
                             trailing: right,

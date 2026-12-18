@@ -451,7 +451,7 @@ struct MacInlineRuns {
   static let enabled = false
   var joined: String? = nil
   init() {}
-  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ f: inout MacUpdateFonts) {}
+  init(_ h: SessionView, _ s: Snapshot, _ id: UInt32, _ text: String, _ f: inout MacUpdateFonts) {}
 }
 
 enum MacImageResults {
@@ -565,7 +565,7 @@ func macTabRanksChanged(_ r: Revision) -> Bool { false }
 func restoreMacCovers(_ h: SessionView, _ s: Snapshot, _ r: Revision, _ i: inout [UInt32]) {}
 func restoreMacScaleVisibility(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func refreshShownAuthority(_ s: UnsafeMutableRawPointer, _ snap: Snapshot) {}
-func syncAppDialogs(_ h: SessionView, _ s: Snapshot) {}
+func syncAppDialogs(_ h: SessionView, _ s: Snapshot, _ r: Revision) {}
 func collectTestIdentifiers(
   _ s: UnsafeMutableRawPointer, _ c: inout UInt64, _ sl: inout [UInt32: UInt64],
   _ ids: inout [UInt32: String]
