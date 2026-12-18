@@ -295,29 +295,6 @@ fn gesture_bridge_hooks_are_empty_stubs_until_opted_in() {
 }
 
 #[test]
-fn tier2_hooks_keep_standalone_glyph_text_interactive_and_control_labels_non_interactive() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(
-        plain.contains(
-            "@inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }"
-        ),
-        "{plain}"
-    );
-
-    let mut tier2 = String::new();
-    SwiftHooks {
-        tier2_text: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut tier2);
-    assert!(tier2.contains("guard view is GlyphTextView else { return false }"));
-    assert!(tier2.contains("if ancestor is UIControl { return true }"));
-    assert!(tier2.contains("if ancestor === self { return false }"));
-    assert!(!tier2.contains("view is UILabel || view is GlyphTextView"));
-}
-
-#[test]
 fn sdui_hooks_are_void_without_surfaces_and_bind_session_bridge_when_selected() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);

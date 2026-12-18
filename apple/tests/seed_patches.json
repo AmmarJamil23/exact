@@ -1858,8 +1858,8 @@
         "css-disabled-dims"
       ],
       "infrastructure": false,
-      "find": "        if let button = view as? SceneButton {\n          let styled = r?.disabled_styled == 1\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n",
-      "replace": "        if let button = view as? SceneButton {\n          let styled = r?.disabled_styled == 1 && !seeded(\"css-disabled-dims\")\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n"
+      "find": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n",
+      "replace": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1 && !seeded(\"css-disabled-dims\")\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n"
     },
     {
       "file": "NativeInput.swift",

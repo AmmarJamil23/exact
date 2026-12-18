@@ -19,6 +19,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "navigation/bar_title_arrangement.rs"]
+mod bar_title_arrangement;
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -1018,19 +1021,24 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
 
     fs::write(&harness_path, CHROME_BAR_ITEMS_HARNESS).unwrap();
     let badge_path = repo_root().join("apple/swift/ChromeBadge.swift");
+    let arr_bar_path = repo_root().join("apple/swift/ArrangementBar.swift");
     let control_path = repo_root().join("apple/swift/Control.swift");
     let identifiers = repo_root().join("apple/swift/NoTestIdentifiers.swift");
-    compile_swift(
-        &[
-            &chrome_path,
-            &badge_path,
-            &control_path,
-            &identifiers,
-            &harness_path,
-        ],
-        &["TEXT_STYLES", "BUTTON"],
-        &bin,
-    );
+    let compile_chrome = |a: &Path, b: &Path, out: &Path| {
+        compile_swift(
+            &[
+                a,
+                b,
+                &arr_bar_path,
+                &control_path,
+                &identifiers,
+                &harness_path,
+            ],
+            &["TEXT_STYLES", "BUTTON"],
+            out,
+        );
+    };
+    compile_chrome(&chrome_path, &badge_path, &bin);
 
     let seeded_chrome = chrome_src.replacen(
         "applyChromeBarItems(c, routeNode: entry.node, chrome: r, in: s)",
@@ -1041,17 +1049,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
     let seed = tmp.path().join("ChromeSeed.swift");
     let mutant = tmp.path().join("chrome_bar_items_seed");
     fs::write(&seed, &seeded_chrome).unwrap();
-    compile_swift(
-        &[
-            &seed,
-            &badge_path,
-            &control_path,
-            &identifiers,
-            &harness_path,
-        ],
-        &["TEXT_STYLES", "BUTTON"],
-        &mutant,
-    );
+    compile_chrome(&seed, &badge_path, &mutant);
 
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
@@ -1201,11 +1199,7 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
         };
         assert_eq!(source.matches(from).count(), 1, "{from}");
         fs::write(&seed, source.replace(from, to)).unwrap();
-        compile_swift(
-            &[&seed, other, &control_path, &identifiers, &harness_path],
-            &["TEXT_STYLES", "BUTTON"],
-            &mutant,
-        );
+        compile_chrome(&seed, other, &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1213,6 +1207,23 @@ fn chrome_projects_header_bar_buttons_and_refuses_drop_seed() {
             "bar seed {from:?} should fail at {failure}: {error}"
         );
     }
+    let sources = [
+        chrome_path.as_path(),
+        badge_path.as_path(),
+        arr_bar_path.as_path(),
+        control_path.as_path(),
+        identifiers.as_path(),
+    ];
+    bar_title_arrangement::verify(
+        &repo_root(),
+        tmp.path(),
+        &stdout,
+        CHROME_BAR_ITEMS_HARNESS,
+        &sources,
+        &mutant,
+        compile_swift,
+        |bin| run_on_sim(&sim, bin),
+    );
 }
 
 #[test]

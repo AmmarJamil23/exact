@@ -1166,3 +1166,7 @@ pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf>
 #[cfg(test)]
 #[path = "core_product_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "menu_hooks_tests.rs"]
+mod menu_hooks_tests;

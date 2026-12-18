@@ -108,6 +108,28 @@ impl SwiftHooks {
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         self.window_split_acceptance = navigation && development && self.route_split;
+        self.menu_interactions |= dynamic_core;
+    }
+
+    pub(super) fn uses_menu_interactions(&self) -> bool {
+        self.menu_interactions
+            || self.native_views
+            || self.app_modules
+            || self.worlds
+            || self.resident
+    }
+
+    pub(super) fn select_menus(
+        &mut self,
+        out: &mut String,
+        sources: &mut Vec<std::path::PathBuf>,
+        chrome: bool,
+        menus: bool,
+        contexts: bool,
+        images: bool,
+    ) {
+        self.menu_interactions |= menus && contexts;
+        window_hooks::select_menus(out, sources, chrome, menus, contexts, images);
     }
 }
 
@@ -188,6 +210,7 @@ pub(super) struct SwiftHooks {
     pub video: bool,
     pub native_views: bool,
     pub app_modules: bool,
+    pub menu_interactions: bool,
     pub select_control: bool,
     pub slider: bool,
     pub switch_control: bool,
@@ -476,13 +499,18 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func mountOrder(_ roots: [UInt32]) -> [UInt32] { snapshot?.subtree(roots) ?? [] }\n");
         }
         super::world::emit_view_hooks(out, self);
+        let menu_interactions = self.uses_menu_interactions();
         if self.tier2_text {
             out.push_str("  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { (snapshot?.row(id, .glyphlines) as ExactSceneGlyphLines?) != nil ? GlyphTextView.self : nil }\n");
             out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool {\n");
             if self.inline_controls {
                 out.push_str("    if view is InlineLabel { return false }\n");
             }
-            out.push_str("    if view is UILabel { return true }\n");
+            if menu_interactions {
+                out.push_str("    if view is UILabel { return !hasMenuInteraction(view) }\n");
+            } else {
+                out.push_str("    if view is UILabel { return true }\n");
+            }
             out.push_str("    guard view is GlyphTextView else { return false }\n");
             out.push_str("    var cur = view.superview\n");
             out.push_str("    while let ancestor = cur {\n");
@@ -505,10 +533,19 @@ impl SwiftHooks {
             }
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
-            if self.inline_controls {
-                out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !(view is InlineLabel) }\n");
-            } else {
-                out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }\n");
+            match (self.inline_controls, menu_interactions) {
+                (true, true) => {
+                    out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !(view is InlineLabel) && !hasMenuInteraction(view) }\n");
+                }
+                (true, false) => {
+                    out.push_str("  func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !(view is InlineLabel) }\n");
+                }
+                (false, true) => {
+                    out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel && !hasMenuInteraction(view) }\n");
+                }
+                (false, false) => {
+                    out.push_str("  @inline(__always) func isNonInteractiveTextView(_ view: UIView) -> Bool { view is UILabel }\n");
+                }
             }
             out.push_str("  @inline(__always) func glyphTextFace(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) {}\n");
@@ -869,6 +906,11 @@ impl SwiftHooks {
 
     fn emit_host_hooks(&self, out: &mut String) {
         gesture_hooks::emit_shadow(out, self);
+        if self.uses_menu_interactions() {
+            out.push_str("@MainActor func hasMenuInteraction(_ view: UIView) -> Bool { view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction } }\n");
+        } else {
+            out.push_str("@MainActor @inline(__always) func hasMenuInteraction(_ view: UIView) -> Bool { false }\n");
+        }
         if self.colour_scopes {
             let content = if self.window_host {
                 "host.controllers[visit]?.viewIfLoaded"

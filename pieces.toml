@@ -1356,6 +1356,7 @@ grow = [
   [51, "Anchor live monotonic uptime at session creation with IEEE-754 deadline rounding guards across captured, worker, and canvas Apple Ibex sessions."],
   [333, "Derive linked Apple app bundle, executable, and Swift module names from the manifest, classify Mach-O nm symbols via swift-demangle without module-prefix false hits, preserve dotted dSYM paths, preserve rerun argv on linked findings, and attribute confirmed Swift objects in link-map ledgers."],
   [205, "Sort declared sheet detents for UIKit, keep bar refresh (via selected hook) and readout animations off frame acknowledgments, and share container autoresizing masks between NativeMount and TabBarHost."],
+  [157, "Keep UIKit configured button state, disabled fills, blank large titles across chrome and arranged panes, and selected context or edit menu hit targets sound."],
 ]
 
 [[piece]]
