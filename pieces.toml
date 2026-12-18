@@ -1444,6 +1444,8 @@ grow = [
   [138, "Report refused turns and unexpected request failures across authored reloads (LLP 1172.025.000)."],
   [64, "Resolve the authored epoch and time zone once for ordinary and collection tests, including reloads (LLP 1172.025.000 §1.1)."],
   [119, "Compare lists and options in one committed read and report the first differing item in authored tests (LLP 1172.025.000 §1.3)."],
+  [36, "Share host requirements between authored replay and verification and report unavailable pointer input separately from a failed assertion."],
+  [3, "Retain host-dependent declarations without request assertions in the verification receipt."],
 ]
 
 [[piece]]

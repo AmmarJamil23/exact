@@ -111,9 +111,7 @@ fn large_plans_cap_static_body_tables_and_still_validate_at_build() {
 }
 
 fn assert_capped(links: &str) {
-    assert!(links.contains("exact_core::vm::bodies::contains"));
-    assert!(links.contains("exact_core_eval::lower_linked"));
-    assert!(!links.contains("static BODIES:"));
+    assert!(links.contains("exact_core::vm::bodies::contains::<false>"));
     assert!(!links.contains("exact_core_eval::lower("));
     assert_eq!(links.matches("exact_core_eval::op::number").count(), 1);
     assert!(!links.contains("exact_core_eval::calls::"));

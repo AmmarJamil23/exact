@@ -86,11 +86,10 @@ fn indexed_release_bodies_match_lowering_and_refuse_foreign_wires() {
 fn indexed_release_bodies_above_the_step_cap_lower_only_admitted_wires() {
     const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/capped.links.rs"));
     let source = include_str!(concat!(env!("OUT_DIR"), "/capped.links.rs"));
-    assert!(source.contains("exact_core::vm::bodies::contains"));
-    assert!(source.contains("exact_core_eval::lower_linked"));
     assert!(!source.contains("exact_core_eval::lower("));
     assert_eq!(source.matches("exact_core_eval::op::").count(), 10);
     assert_eq!(source.matches("exact_core_eval::calls::").count(), 3);
+    assert!(source.contains("exact_core_eval::op::jump"));
     assert!(source.contains("exact_core_eval::calls::to_string"));
     assert!(source.contains("exact_core_eval::calls::floor"));
     assert!(source.contains("exact_core_eval::calls::round"));
@@ -101,6 +100,7 @@ fn indexed_release_bodies_above_the_step_cap_lower_only_admitted_wires() {
         include_bytes!(concat!(env!("OUT_DIR"), "/capped.plan")),
     );
     assert!(wires > 4_096);
+    assert!(source.contains("exact_core::vm::bodies::contains::<true>"));
 }
 
 #[test]
@@ -121,16 +121,21 @@ fn indexed_release_bodies_share_long_prefixes_and_suffixes_without_aliasing() {
     // Include proper prefixes and lengths with a single body.
     wires.extend([vec![1; 256], vec![1; 512], vec![3; 1024]]);
     let set: BTreeSet<_> = wires.iter().map(Vec::as_slice).collect();
-    let (directory, bytes) = bodies::encode(&set).unwrap();
-    let total = bytes.len() + std::mem::size_of_val(directory.as_slice());
+    let bodies::Index {
+        directory,
+        data,
+        hashed,
+    } = bodies::encode(&set).unwrap();
+    assert!(hashed);
+    let total = data.len() + std::mem::size_of_val(directory.as_slice());
     assert!(total < wires.iter().map(Vec::len).sum::<usize>() / 8);
     for wire in &wires {
-        assert!(bodies::contains(&directory, &bytes, wire));
+        assert!(bodies::contains::<true>(&directory, &data, wire));
         for i in [0, 255, wire.len() - 1] {
             let mut other = wire.clone();
             other[i] ^= 0x80;
             assert_eq!(
-                bodies::contains(&directory, &bytes, &other),
+                bodies::contains::<true>(&directory, &data, &other),
                 set.contains(other.as_slice())
             );
         }

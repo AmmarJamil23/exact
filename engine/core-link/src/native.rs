@@ -155,6 +155,7 @@ pub fn emit_module_development(p: &Plan, images: bool, tier2: bool) -> Result<St
 }
 
 pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<String, String> {
+    let mut out = String::from("{\n");
     let mut bodies = BTreeSet::new();
     if session {
         p.each_code(&mut |row| {
@@ -163,12 +164,12 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
             }
         });
     }
-    let mut out = String::from("{\n");
+    // Local packages can relocate every string operand without changing a host feature.
+    // Validate the same code as a release, then resolve it from the current plan on boot.
     if session && development {
         for bytes in bodies {
             exact_core_eval::lower(bytes)?;
         }
-        // Plan validation checks jumps. The census checks handlers and Send operands.
         out.push_str("exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: None, lower: exact_core_eval::lower },\n    opcodes: exact_core_eval::supports,\n");
         return Ok(out);
     }
@@ -176,10 +177,15 @@ pub(super) fn body_links(p: &Plan, session: bool, development: bool) -> Result<S
         capped_bodies(&mut out, bodies)?;
     } else {
         static_bodies(&mut out, bodies)?;
+        out.push_str("    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }\n");
+        out.push_str(BODY_LINK);
+        out.push_str("        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }\n");
     }
     out.push_str("        Err(\"unlinked Contract body; regenerate the evaluator links\".into())\n    } },\n    opcodes: |_| true,\n");
     Ok(out)
 }
+
+const BODY_LINK: &str = "exact_core_plan::Links {\n    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {\n";
 
 fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String> {
     // Thousands of overlapping patterns exhaust rustc's pattern checker.
@@ -209,20 +215,12 @@ fn static_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String
     }
     out.push_str(if indexed {
         r#"        ];
-        let i = BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)).ok()?;
-        Some(BODIES[i].1)
+        BODIES.binary_search_by(|(bytes, _)| (*bytes).cmp(wire)).ok().map(|i| BODIES[i].1)
+    }
 "#
     } else {
-        "        _ => None,\n        }\n"
+        "        _ => None,\n        }\n    }\n"
     });
-    out.push_str(
-        r#"    }
-    fn admits_body(wire: &[u8]) -> bool { linked(wire).is_some() }
-exact_core_plan::Links {
-    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
-        if let Some(steps) = linked(wire) { return Ok(steps.to_vec()); }
-"#,
-    );
     Ok(())
 }
 
@@ -235,13 +233,18 @@ fn capped_bodies(out: &mut String, bodies: BTreeSet<&[u8]>) -> Result<(), String
             handlers.insert((op as u8, call.map(|f| f as u8), name));
         })?;
     }
-    let (directory, index) = exact_core::vm::bodies::encode(&bodies)?;
-    writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains(&{directory:?}, b\"{}\", wire)\n    }}", index.escape_ascii()).unwrap();
-    out.push_str(r#"exact_core_plan::Links {
-    body: exact_core_plan::Bodies { admits: Some(admits_body), lower: |wire| {
-        if admits_body(wire) {
+    let exact_core::vm::bodies::Index {
+        directory,
+        data,
+        hashed,
+    } = exact_core::vm::bodies::encode(&bodies)?;
+    writeln!(out, "    fn admits_body(wire: &[u8]) -> bool {{\n        exact_core::vm::bodies::contains::<{hashed}>(&{directory:?}, b\"{}\", wire)\n    }}", data.escape_ascii()).unwrap();
+    out.push_str(BODY_LINK);
+    out.push_str(
+        r#"        if admits_body(wire) {
             return exact_core_eval::lower_linked(wire, |op, call| match (op as u8, call.map(|f| f as u8)) {
-"#);
+"#,
+    );
     for (op, call, name) in handlers {
         writeln!(
             out,

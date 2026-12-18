@@ -184,8 +184,8 @@ pub struct ThemeLink {
 pub const THEME: ThemeLink = ThemeLink {
     batch: None,
     colour: theme::colour,
-    rows: theme::rows,
-    themed: theme::themed,
+    rows: theme::rows::<false>,
+    themed: theme::themed::<false>,
     contextual: false,
 };
 

@@ -218,17 +218,20 @@ fn indexed_repeated_bindings_keep_exact_counts_sites_and_fail_closed_verdicts() 
         buttons: true,
         bound_edges: &[],
     };
+    fn admit_without_load_slot(code: &[u8]) -> bool {
+        code.first() != Some(&(Opcode::LoadSlot as u8))
+    }
     fn reject_load_slot(code: &[u8]) -> Result<Vec<exact_core_eval::Step>, String> {
-        if code.first() == Some(&(Opcode::LoadSlot as u8)) {
-            Err("unlinked".into())
-        } else {
+        if admit_without_load_slot(code) {
             exact_core_eval::lower(code)
+        } else {
+            Err("unlinked".into())
         }
     }
     let unlinked_product = Links {
         product: Some(&PROD),
         body: Bodies {
-            admits: Some(|code| reject_load_slot(code).is_ok()),
+            admits: Some(admit_without_load_slot),
             lower: reject_load_slot,
         },
         ..DYNAMIC

@@ -387,6 +387,11 @@ position of the cluster at the upper left of the field. If wrapping,
 scale or fonts change, put the row containing that position at the
 top when space permits. Keep the original position through successive
 resizes to avoid drifting backward by part of a row each time.
+[Move the window](../host/windows/tests/multiline/reflow.rs) after
+scrolling away from the caret. Narrow the field and change scale.
+Check that the reading position still has a text service hit while
+the caret is clipped. Select the caret again and compare its rectangle
+with a fresh layout at each scale.
 
 Keep wheel turns in order while waiting for new rows, including across
 a font change. Apply each turn once at the new line height. Limit each
@@ -1476,6 +1481,10 @@ while its paragraph is still wrapping. From its leading edge, move
 forward over the letter. From its trailing edge, move backward.
 Both edges belong to the same letter even where its neighbor wraps.
 Moving away from the letter can enter a different row or run.
+[While the next paragraph wraps](../host/windows/tests/multiline/reflow.rs),
+move Right over a Latin letter and require Down to wait for the rows.
+Replace the document before the measurement returns. Its late arrival
+must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
 grapheme boundaries on both sides and require one scalar. For Latin,

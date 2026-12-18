@@ -563,7 +563,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             continue;
         }
         if host != AdmissionHost::UIKit && key == "style.press_haptic" {
-            c.check_press_target = crate::active_press_cue(p, &b);
+            c.check_press_target = code::selected_press_cue::<SELECT>(p, &b, links.property_mask);
         } else if let Some(rule) = rule {
             match scan.literal(p.code(b.expr)) {
                 Ok(value) => {
@@ -661,7 +661,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         });
                     // The entry's own selection reads the guard, whatever binder its links name.
                     let unchecked_environment = style.zip(styles).filter(|(prop, unit)| {
-                        unit.insets.is_none() || (prop.font_math() && unit.font_math.is_none())
+                        unit.insets.is_none()
+                            || (prop.font_math() && unit.font_math.is_none())
+                            || (*prop == P::LINE_HEIGHT && unit.named.is_none())
                     });
                     let mut environment_gap = None;
                     // Explicit lines and spans can leave holes in an automatic row.

@@ -1,75 +1,38 @@
 //! Exact release body membership (LLP 1172.008.002 D1).
-use alloc::{collections::BTreeSet, vec, vec::Vec};
-
-const BLOCK_WIRES: usize = 16;
-const MAX_DICT: usize = 65_536;
-const MAX_DIST: usize = 65_536;
-const HASH_BUCKETS: usize = 32_768;
-const COMPRESSED_KEY: u32 = u32::MAX;
-const FLAG_REV: u8 = 1;
+use alloc::{collections::BTreeSet, vec::Vec};
 
 fn offset(data: &[u8]) -> Result<u32, &'static str> {
     u32::try_from(data.len()).map_err(|_| "linked body index exceeds 4 GiB")
 }
 
-#[inline(always)]
-fn read_u32(bytes: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+fn key(wire: &[u8]) -> [u8; 16] {
+    crate::sha256(wire)[..16].try_into().unwrap()
 }
 
 fn number(bytes: &mut &[u8]) -> usize {
     u32::from_le_bytes(bytes.split_off(..4).unwrap().try_into().unwrap()) as usize
 }
 
-fn put_varint(out: &mut Vec<u8>, mut n: usize) {
-    while n >= 0x80 {
-        out.push((n as u8 & 0x7f) | 0x80);
-        n >>= 7;
-    }
-    out.push(n as u8);
+pub struct Index {
+    pub directory: Vec<[u32; 2]>,
+    pub data: Vec<u8>,
+    pub hashed: bool,
 }
 
-#[inline(always)]
-fn get_varint(bytes: &mut &[u8]) -> usize {
-    let b = bytes[0];
-    *bytes = &bytes[1..];
-    if b < 0x80 {
-        return b as usize;
-    }
-    let mut val = (b & 0x7f) as usize;
-    let mut shift = 7u32;
-    loop {
-        let b = bytes[0];
-        *bytes = &bytes[1..];
-        val |= ((b & 0x7f) as usize) << shift;
-        if b < 0x80 {
-            return val;
-        }
-        shift += 7;
-    }
-}
-
-/// Encode distinct release bodies for exact byte-for-byte membership checks.
-///
-/// Short single-wire groups and narrow-span equal-length groups keep direct
-/// slice lookup. All wider groups share one sorted, front-and-suffix coded
-/// block index compressed with a byte-aligned shared-dictionary LZ77 stream.
-pub fn encode(bodies: &BTreeSet<&[u8]>) -> Result<(Vec<[u32; 2]>, Vec<u8>), &'static str> {
+/// Equal-length bodies often vary only in one operand. Store that window
+/// directly when it is no wider than a digest. Keep the common ends once.
+pub fn encode(bodies: &BTreeSet<&[u8]>) -> Result<Index, &'static str> {
+    // A stable sort keeps the binary-search order within each length.
     let mut sorted: Vec<_> = bodies.iter().copied().collect();
     sorted.sort_by_key(|w| w.len());
+    let mut hashed = false;
     let mut directory = Vec::new();
     let mut data = Vec::new();
-    let mut wide: Vec<&[u8]> = Vec::new();
-
     for group in sorted.chunk_by(|a, b| a.len() == b.len()) {
         let first = group[0];
+        directory.push([offset(first)?, offset(&data)?]);
         if group.len() == 1 {
-            if first.len() <= 24 {
-                directory.push([offset(first)?, offset(&data)?]);
-                data.extend_from_slice(first);
-            } else {
-                wide.push(first);
-            }
+            data.extend_from_slice(first);
             continue;
         }
         let mut lo = first.len();
@@ -78,576 +41,209 @@ pub fn encode(bodies: &BTreeSet<&[u8]>) -> Result<(Vec<[u32; 2]>, Vec<u8>), &'st
             let mut pairs = first.iter().zip(*wire);
             lo = lo.min(pairs.position(|(a, b)| a != b).unwrap());
             hi = hi.max(first.iter().zip(*wire).rposition(|(a, b)| a != b).unwrap() + 1);
-            if hi - lo > 16 {
+            if lo == 0 && hi == first.len() {
                 break;
             }
         }
-        if hi - lo <= 16 && (first.len() <= 64 || group.len() >= 8) {
-            directory.push([offset(first)?, offset(&data)?]);
-            data.extend_from_slice(&(lo as u32).to_le_bytes());
-            data.extend_from_slice(&(hi as u32).to_le_bytes());
-            data.extend_from_slice(&first[..lo]);
-            data.extend_from_slice(&first[hi..]);
-            for wire in group {
-                data.extend_from_slice(&wire[lo..hi]);
+        let width = hi - lo;
+        if width > 16 {
+            let start = data.len();
+            data.extend_from_slice(&u32::MAX.to_le_bytes());
+            // Both formats have an eight-byte header. Compare the actual payloads.
+            let literal = (first.len() - width).saturating_add(width.saturating_mul(group.len()));
+            if indexed(group, &mut data, literal)? {
+                hashed = true;
+                continue;
             }
-        } else {
-            wide.extend_from_slice(group);
+            data.truncate(start);
         }
-    }
-
-    if !wide.is_empty() {
-        let at = offset(&data)?;
-        encode_compressed(&wide, &mut data)?;
-        directory.push([COMPRESSED_KEY, at]);
+        data.extend_from_slice(&(lo as u32).to_le_bytes());
+        data.extend_from_slice(&(hi as u32).to_le_bytes());
+        data.extend_from_slice(&first[..lo]);
+        data.extend_from_slice(&first[hi..]);
+        for wire in group {
+            data.extend_from_slice(&wire[lo..hi]);
+        }
     }
     offset(&data)?;
-    Ok((directory, data))
+    Ok(Index {
+        directory,
+        data,
+        hashed,
+    })
 }
 
-fn front_suffix_len(wires: &[Vec<u8>]) -> usize {
-    let mut total = 0usize;
-    for chunk in wires.chunks(BLOCK_WIRES) {
-        total += chunk[0].len() + 2;
-        for pair in chunk.windows(2) {
-            let (prev, cur) = (&pair[0], &pair[1]);
-            let lcp = prev.iter().zip(cur).take_while(|(a, b)| a == b).count();
-            let max_lcs = (prev.len() - lcp).min(cur.len() - lcp);
-            let lcs = prev[prev.len() - max_lcs..]
+// A digest selects a row. Even a colliding candidate must match every byte.
+// A row stores a template offset and the runs where it differs from that template.
+fn indexed(group: &[&[u8]], data: &mut Vec<u8>, literal: usize) -> Result<bool, &'static str> {
+    data.extend_from_slice(
+        &u32::try_from(group.len())
+            .map_err(|_| "too many linked bodies")?
+            .to_le_bytes(),
+    );
+
+    let start = data.len();
+    let (mut rows, templates) = template_rows(group, data, usize::MAX)?;
+    // Each row also needs a four-byte offset and a 16-byte key.
+    if (data.len() - start).saturating_add(group.len().saturating_mul(4 + 16)) >= literal {
+        return Ok(false);
+    }
+    // Leading operands can separate wires that share a long tail. Try suffix
+    // order only once the group already warrants linking the digest lookup.
+    if templates > 1 {
+        let mut by_suffix = group.to_vec();
+        by_suffix.sort_unstable_by(|a, b| a.iter().rev().cmp(b.iter().rev()));
+        let end = data.len();
+        let forward = data.split_off(start);
+        match template_rows(&by_suffix, data, end) {
+            Ok((candidate, _)) if data.len() - start < forward.len() => rows = candidate,
+            _ => {
+                data.truncate(start);
+                data.extend_from_slice(&forward);
+            }
+        }
+    }
+    let mut rows: Vec<_> = rows.into_iter().map(|(wire, at)| (key(wire), at)).collect();
+    rows.sort_unstable();
+    for (_, at) in &rows {
+        data.extend_from_slice(&at.to_le_bytes());
+    }
+    for (digest, _) in rows {
+        data.extend_from_slice(&digest);
+    }
+    Ok(true)
+}
+
+fn template_rows<'a>(
+    group: &[&'a [u8]],
+    data: &mut Vec<u8>,
+    end: usize,
+) -> Result<(Vec<(&'a [u8], u32)>, usize), &'static str> {
+    let mut rows = Vec::with_capacity(group.len());
+    let mut templates = 0;
+    let mut template = &[][..];
+    let mut base = 0u32;
+    for &wire in group {
+        if data.len() >= end {
+            return Err("template rows reached the forward encoding size");
+        }
+        let at = offset(data)?;
+        data.extend_from_slice(&base.to_le_bytes());
+        let mut i = 0;
+        while i < template.len() {
+            let same = wire[i..]
                 .iter()
-                .rev()
-                .zip(cur[cur.len() - max_lcs..].iter().rev())
+                .zip(&template[i..])
                 .take_while(|(a, b)| a == b)
                 .count();
-            total += 3 + (cur.len() - lcp - lcs);
+            i += same;
+            let diff = wire[i..]
+                .iter()
+                .zip(&template[i..])
+                .take_while(|(a, b)| a != b)
+                .count();
+            put(data, same);
+            put(data, diff);
+            data.extend_from_slice(&wire[i..i + diff]);
+            i += diff;
         }
+        if template.is_empty() || data.len() - at as usize >= wire.len() / 2 {
+            data.truncate(at as usize);
+            base = at.checked_add(4).ok_or("linked body index exceeds 4 GiB")?;
+            template = wire;
+            templates += 1;
+            data.extend_from_slice(&base.to_le_bytes());
+            data.extend_from_slice(wire);
+        }
+        rows.push((wire, at));
     }
-    total
+    Ok((rows, templates))
 }
 
-fn encode_front_suffix_block(chunk: &[Vec<u8>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    put_varint(&mut out, chunk[0].len());
-    out.extend_from_slice(&chunk[0]);
-    for pair in chunk.windows(2) {
-        let (prev, cur) = (&pair[0], &pair[1]);
-        let lcp = prev.iter().zip(cur).take_while(|(a, b)| a == b).count();
-        let max_lcs = (prev.len() - lcp).min(cur.len() - lcp);
-        let lcs = prev[prev.len() - max_lcs..]
-            .iter()
-            .rev()
-            .zip(cur[cur.len() - max_lcs..].iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let mid_len = cur.len() - lcp - lcs;
-        put_varint(&mut out, lcp);
-        put_varint(&mut out, lcs);
-        put_varint(&mut out, mid_len);
-        out.extend_from_slice(&cur[lcp..lcp + mid_len]);
-    }
-    out
-}
-
-fn build_template_dict(ordered: &[Vec<u8>], raw_total: usize) -> Vec<u8> {
-    if ordered.len() < 128 || raw_total < 16_384 {
-        return Vec::new();
-    }
-    let budget = MAX_DICT.min(raw_total / 4);
-    let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
-    let mut dict = Vec::with_capacity(budget);
-    let nb = ordered.len().div_ceil(BLOCK_WIRES);
-    let step = (nb / 800).max(1);
-    for b in (0..nb).step_by(step) {
-        let w = &ordered[b * BLOCK_WIRES];
-        if w.len() < 16 || w.len() > 2048 {
-            continue;
-        }
-        let start = w.len() / 4;
-        let sig = &w[start..(start + 16).min(w.len())];
-        if seen.insert(sig) {
-            if dict.len() + w.len() > budget {
-                break;
-            }
-            dict.extend_from_slice(w);
-        }
-    }
-    dict
-}
-
-#[inline(always)]
-fn hash3(b: &[u8]) -> usize {
-    let v = (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16);
-    (v.wrapping_mul(0x1e35_a7bd) >> 17) as usize
-}
-
-// Byte-aligned LZ77 token byte `t`:
-//   0x00..=0x3F: literal run of `(t + 1)` bytes (`1..=64`)
-//   0x40..=0x5F: zero run of `((t & 0x1F) + 2)` bytes (`2..=33`)
-//   0x60..=0x7F: repeat last match distance, len `((t & 0x1F) + 3)` (`3..=34`)
-//   0x80..=0xBF: short match dist `1..=256` (1B `d - 1`), len `((t & 0x3F) + 3)` (`3..=66`)
-//   0xC0..=0xFE: long match dist `1..=65536` (2B LE `d - 1`), len `((t & 0x3F) + 4)` (`4..=66`)
-//   0xFF: extra-long match: next byte `ex` -> len `67 + ex` (`67..=322`), 2B LE `d - 1`
-fn lz_encode(src: &[u8], dict: &[u8], dict_head: &[u32], dict_prev: &[u32], out: &mut Vec<u8>) {
-    put_varint(out, src.len());
-    let base = dict.len();
-    let mut buf = Vec::with_capacity(base + src.len());
-    buf.extend_from_slice(dict);
-    buf.extend_from_slice(src);
-    let n = buf.len();
-    let mut head = dict_head.to_vec();
-    let mut prev = Vec::with_capacity(n);
-    prev.extend_from_slice(dict_prev);
-    prev.resize(n, u32::MAX);
-
-    let mut lit_start = base;
-    let mut last_dist = 0usize;
-    let mut i = base;
-    let flush_lits = |out: &mut Vec<u8>, lits: &[u8]| {
-        for chunk in lits.chunks(64) {
-            out.push((chunk.len() - 1) as u8);
-            out.extend_from_slice(chunk);
-        }
-    };
-    while i < n {
-        let mut zlen = 0;
-        while i + zlen < n && buf[i + zlen] == 0 && zlen < 33 {
-            zlen += 1;
-        }
-        let mut best_len = 0usize;
-        let mut best_dist = 0usize;
-        let mut best_saving = 0isize;
-        if last_dist > 0 && i >= last_dist {
-            let p = i - last_dist;
-            let lim = (n - i).min(34);
-            let mut ml = 0;
-            while ml < lim && buf[p + ml] == buf[i + ml] {
-                ml += 1;
-            }
-            if ml >= 3 {
-                best_len = ml;
-                best_dist = last_dist;
-                best_saving = ml as isize - 1;
-            }
-        }
-        if i + 3 <= n {
-            let h = hash3(&buf[i..i + 3]);
-            let mut pos = head[h];
-            let mut tries = 0usize;
-            while pos != u32::MAX && tries < 12 {
-                let p = pos as usize;
-                let dist = i - p;
-                if dist > MAX_DIST {
-                    break;
-                }
-                if buf[p] == buf[i] && buf[p + 1] == buf[i + 1] && buf[p + 2] == buf[i + 2] {
-                    let lim = (n - i).min(322);
-                    let mut ml = 3;
-                    while ml < lim && buf[p + ml] == buf[i + ml] {
-                        ml += 1;
-                    }
-                    let cost = if dist == last_dist && ml <= 34 {
-                        1isize
-                    } else if dist <= 256 && ml <= 66 {
-                        2isize
-                    } else if ml >= 4 && ml < 67 {
-                        3isize
-                    } else if ml >= 67 {
-                        4isize
-                    } else {
-                        999isize
-                    };
-                    let saving = ml as isize - cost;
-                    if saving > best_saving {
-                        best_saving = saving;
-                        best_len = ml;
-                        best_dist = dist;
-                    }
-                }
-                pos = prev[p];
-                tries += 1;
-            }
-            prev[i] = head[h];
-            head[h] = i as u32;
-        }
-        let z_saving = if zlen >= 2 { zlen as isize - 1 } else { 0 };
-        let lit_penalty = if i > lit_start { 1isize } else { 0 };
-        if z_saving >= best_saving && z_saving > lit_penalty {
-            if i > lit_start {
-                flush_lits(out, &buf[lit_start..i]);
-            }
-            out.push(0x40 | ((zlen - 2) as u8));
-            for k in 1..zlen {
-                if i + k + 3 <= n {
-                    let h = hash3(&buf[i + k..i + k + 3]);
-                    prev[i + k] = head[h];
-                    head[h] = (i + k) as u32;
-                }
-            }
-            i += zlen;
-            lit_start = i;
-        } else if best_saving > lit_penalty {
-            if i > lit_start {
-                flush_lits(out, &buf[lit_start..i]);
-            }
-            if best_dist == last_dist && best_len <= 34 {
-                out.push(0x60 | ((best_len - 3) as u8));
-            } else if best_dist <= 256 && best_len <= 66 {
-                out.push(0x80 | ((best_len - 3) as u8));
-                out.push((best_dist - 1) as u8);
-            } else {
-                let d = (best_dist - 1) as u16;
-                if best_len < 67 {
-                    out.push(0xc0 | ((best_len - 4) as u8));
-                } else {
-                    out.push(0xff);
-                    out.push((best_len - 67) as u8);
-                }
-                out.extend_from_slice(&d.to_le_bytes());
-            }
-            last_dist = best_dist;
-            for k in 1..best_len {
-                if i + k + 3 <= n {
-                    let h = hash3(&buf[i + k..i + k + 3]);
-                    prev[i + k] = head[h];
-                    head[h] = (i + k) as u32;
-                }
-            }
-            i += best_len;
-            lit_start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if n > lit_start {
-        flush_lits(out, &buf[lit_start..n]);
-    }
-}
-
-fn encode_compressed(wires: &[&[u8]], data: &mut Vec<u8>) -> Result<(), &'static str> {
-    let mut fwd: Vec<Vec<u8>> = wires.iter().map(|w| w.to_vec()).collect();
-    fwd.sort();
-    let mut rev_wires: Vec<Vec<u8>> = wires
-        .iter()
-        .map(|w| w.iter().copied().rev().collect())
-        .collect();
-    rev_wires.sort();
-    let use_rev = front_suffix_len(&rev_wires) < front_suffix_len(&fwd);
-    let ordered = if use_rev { rev_wires } else { fwd };
-
-    let raw_blocks: Vec<Vec<u8>> = ordered
-        .chunks(BLOCK_WIRES)
-        .map(encode_front_suffix_block)
-        .collect();
-    let raw_total: usize = raw_blocks.iter().map(Vec::len).sum();
-    let dict = build_template_dict(&ordered, raw_total);
-
-    let num_blocks = raw_blocks.len();
-    let mut sep_bytes = Vec::new();
-    let mut sep_offsets = Vec::with_capacity(num_blocks);
-    sep_offsets.push(0u32);
-    for b in 1..num_blocks {
-        let prev_last = &ordered[b * BLOCK_WIRES - 1];
-        let cur_first = &ordered[b * BLOCK_WIRES];
-        let lcp = prev_last
-            .iter()
-            .zip(cur_first)
-            .take_while(|(x, y)| x == y)
-            .count();
-        let sep_len = (lcp + 1).min(cur_first.len());
-        sep_bytes.extend_from_slice(&cur_first[..sep_len]);
-        sep_offsets.push(offset(&sep_bytes)?);
-    }
-
-    let mut dict_head = vec![u32::MAX; HASH_BUCKETS];
-    let mut dict_prev = vec![u32::MAX; dict.len()];
-    if dict.len() >= 3 {
-        for i in 0..=dict.len() - 3 {
-            let h = hash3(&dict[i..i + 3]);
-            dict_prev[i] = dict_head[h];
-            dict_head[h] = i as u32;
-        }
-    }
-
-    let mut block_payloads = Vec::new();
-    let mut block_offsets = Vec::with_capacity(num_blocks + 1);
-    block_offsets.push(0u32);
-    for blk in &raw_blocks {
-        lz_encode(blk, &dict, &dict_head, &dict_prev, &mut block_payloads);
-        block_offsets.push(offset(&block_payloads)?);
-    }
-
-    let flags = if use_rev { FLAG_REV } else { 0 };
-    data.extend_from_slice(&[flags, 0, 0, 0]);
-    data.extend_from_slice(&(num_blocks as u32).to_le_bytes());
-    data.extend_from_slice(&(dict.len() as u32).to_le_bytes());
-    data.extend_from_slice(&(sep_bytes.len() as u32).to_le_bytes());
-    data.extend_from_slice(&dict);
-    for off in sep_offsets {
-        data.extend_from_slice(&off.to_le_bytes());
-    }
-    data.extend_from_slice(&sep_bytes);
-    for off in block_offsets {
-        data.extend_from_slice(&off.to_le_bytes());
-    }
-    data.extend_from_slice(&block_payloads);
-    Ok(())
-}
-
-#[inline(always)]
-fn lz_decode_into(mut src: &[u8], dict: &[u8], out: &mut [u8]) -> usize {
-    let mut olen = 0usize;
-    let dlen = dict.len();
-    let mut last_dist = 0usize;
-    while !src.is_empty() {
-        let t = src[0];
-        src = &src[1..];
-        if t < 0x40 {
-            let n = t as usize + 1;
-            out[olen..olen + n].copy_from_slice(&src[..n]);
-            olen += n;
-            src = &src[n..];
-        } else if t < 0x60 {
-            let n = (t & 0x1f) as usize + 2;
-            out[olen..olen + n].fill(0);
-            olen += n;
-        } else {
-            let (mlen, dist) = if t < 0x80 {
-                ((t & 0x1f) as usize + 3, last_dist)
-            } else if t < 0xc0 {
-                let m = (t & 0x3f) as usize + 3;
-                let d = src[0] as usize + 1;
-                src = &src[1..];
-                last_dist = d;
-                (m, d)
-            } else {
-                let m = if t < 0xff {
-                    (t & 0x3f) as usize + 4
-                } else {
-                    let ex = src[0] as usize;
-                    src = &src[1..];
-                    67 + ex
-                };
-                let d = u16::from_le_bytes([src[0], src[1]]) as usize + 1;
-                src = &src[2..];
-                last_dist = d;
-                (m, d)
-            };
-            if dist <= olen {
-                let start = olen - dist;
-                if dist >= mlen {
-                    out.copy_within(start..start + mlen, olen);
-                    olen += mlen;
-                } else {
-                    for k in 0..mlen {
-                        out[olen + k] = out[start + k];
-                    }
-                    olen += mlen;
-                }
-            } else {
-                let dict_back = dist - olen;
-                let dict_start = dlen - dict_back;
-                let from_dict = mlen.min(dict_back);
-                out[olen..olen + from_dict]
-                    .copy_from_slice(&dict[dict_start..dict_start + from_dict]);
-                olen += from_dict;
-                for k in 0..(mlen - from_dict) {
-                    out[olen] = out[k];
-                    olen += 1;
-                }
-            }
-        }
-    }
-    olen
-}
-
-#[inline(always)]
-fn scan_front_suffix_block(mut stream: &[u8], query: &[u8]) -> bool {
-    if stream.is_empty() {
-        return false;
-    }
-    let first_len = get_varint(&mut stream);
-    let first = &stream[..first_len];
-    stream = &stream[first_len..];
-
-    let mut stack_cur = [0u8; 256];
-    let mut heap_cur: Vec<u8> = Vec::new();
-    let mut cur_len = first_len;
-    if first_len <= stack_cur.len() {
-        stack_cur[..first_len].copy_from_slice(first);
+fn put(data: &mut Vec<u8>, n: usize) {
+    if n < 255 {
+        data.push(n as u8);
     } else {
-        heap_cur.extend_from_slice(first);
-    }
-
-    let cur_slice: &[u8] = if heap_cur.is_empty() {
-        &stack_cur[..cur_len]
-    } else {
-        &heap_cur[..cur_len]
-    };
-    let mut matched = cur_slice
-        .iter()
-        .zip(query)
-        .take_while(|(a, b)| a == b)
-        .count();
-    if matched == cur_len && matched == query.len() {
-        return true;
-    }
-    if matched < cur_len && (matched == query.len() || cur_slice[matched] > query[matched]) {
-        return false;
-    }
-
-    while !stream.is_empty() {
-        let lcp = get_varint(&mut stream);
-        let lcs = get_varint(&mut stream);
-        let mid_len = get_varint(&mut stream);
-        let mid = &stream[..mid_len];
-        stream = &stream[mid_len..];
-        if lcp < matched {
-            return false;
-        }
-        let prev_len = cur_len;
-        let new_len = lcp + mid_len + lcs;
-        if heap_cur.is_empty() && new_len <= stack_cur.len() {
-            if lcs > 0 && lcp + mid_len != prev_len - lcs {
-                stack_cur.copy_within(prev_len - lcs..prev_len, lcp + mid_len);
-            }
-            stack_cur[lcp..lcp + mid_len].copy_from_slice(mid);
-        } else {
-            if heap_cur.is_empty() {
-                heap_cur.reserve(new_len.max(prev_len));
-                heap_cur.extend_from_slice(&stack_cur[..prev_len]);
-            }
-            if new_len > heap_cur.len() {
-                heap_cur.resize(new_len, 0);
-            }
-            if lcs > 0 && lcp + mid_len != prev_len - lcs {
-                heap_cur.copy_within(prev_len - lcs..prev_len, lcp + mid_len);
-            }
-            heap_cur[lcp..lcp + mid_len].copy_from_slice(mid);
-            heap_cur.truncate(new_len);
-        }
-        cur_len = new_len;
-
-        if lcp == matched {
-            let cur: &[u8] = if heap_cur.is_empty() {
-                &stack_cur[..cur_len]
-            } else {
-                &heap_cur[..cur_len]
-            };
-            while matched < cur_len && matched < query.len() && cur[matched] == query[matched] {
-                matched += 1;
-            }
-            if matched == cur_len && matched == query.len() {
-                return true;
-            }
-            if matched < cur_len && (matched == query.len() || cur[matched] > query[matched]) {
-                return false;
-            }
-        }
-    }
-    false
-}
-
-fn contains_compressed(section: &[u8], wire: &[u8]) -> bool {
-    let flags = section[0];
-    let num_blocks = read_u32(section, 4) as usize;
-    let dict_len = read_u32(section, 8) as usize;
-    let sep_len = read_u32(section, 12) as usize;
-    let mut at = 16;
-    let dict = &section[at..at + dict_len];
-    at += dict_len;
-    let sep_offs = &section[at..at + num_blocks * 4];
-    at += num_blocks * 4;
-    let sep_data = &section[at..at + sep_len];
-    at += sep_len;
-    let blk_offs = &section[at..at + (num_blocks + 1) * 4];
-    at += (num_blocks + 1) * 4;
-    let blk_data = &section[at..];
-
-    let mut rev_stack = [0u8; 256];
-    let rev_vec;
-    let query: &[u8] = if (flags & FLAG_REV) != 0 {
-        if wire.len() <= rev_stack.len() {
-            for (dst, &src) in rev_stack[..wire.len()].iter_mut().zip(wire.iter().rev()) {
-                *dst = src;
-            }
-            &rev_stack[..wire.len()]
-        } else {
-            rev_vec = wire.iter().copied().rev().collect::<Vec<u8>>();
-            &rev_vec
-        }
-    } else {
-        wire
-    };
-
-    let mut lo = 0usize;
-    let mut hi = num_blocks - 1;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let s_start = read_u32(sep_offs, mid * 4) as usize;
-        let s_end = read_u32(sep_offs, (mid + 1) * 4) as usize;
-        if &sep_data[s_start..s_end] <= query {
-            lo = mid + 1;
-        } else {
-            hi = mid;
-        }
-    }
-
-    let b_start = read_u32(blk_offs, lo * 4) as usize;
-    let b_end = read_u32(blk_offs, (lo + 1) * 4) as usize;
-    let mut payload = &blk_data[b_start..b_end];
-    let raw_len = get_varint(&mut payload);
-
-    let mut stack_dec = [0u8; 2048];
-    if raw_len <= stack_dec.len() {
-        let decoded = lz_decode_into(payload, dict, &mut stack_dec[..raw_len]);
-        scan_front_suffix_block(&stack_dec[..decoded], query)
-    } else {
-        let mut heap_dec = vec![0u8; raw_len];
-        let decoded = lz_decode_into(payload, dict, &mut heap_dec);
-        scan_front_suffix_block(&heap_dec[..decoded], query)
+        data.push(255);
+        data.extend_from_slice(&(n as u32).to_le_bytes());
     }
 }
 
-// All offsets and lengths come from the linked index. Only the wire is untrusted.
-pub fn contains(groups: &[[u32; 2]], data: &[u8], wire: &[u8]) -> bool {
-    let has_compressed = groups.last().is_some_and(|g| g[0] == COMPRESSED_KEY);
-    let direct_len = if has_compressed {
-        groups.len() - 1
-    } else {
-        groups.len()
-    };
-    let direct = &groups[..direct_len];
+fn size(bytes: &mut &[u8]) -> usize {
+    match *bytes.split_off_first().unwrap() {
+        255 => number(bytes),
+        n => n as usize,
+    }
+}
 
-    if let Ok(i) = direct.binary_search_by_key(&wire.len(), |g| g[0] as usize) {
-        let end = groups.get(i + 1).map_or(data.len(), |g| g[1] as usize);
-        let mut bytes = &data[groups[i][1] as usize..end];
-        if bytes.len() == wire.len() {
-            return bytes == wire;
-        }
-        let lo = number(&mut bytes);
-        let hi = number(&mut bytes);
-        if !wire.starts_with(bytes.split_off(..lo).unwrap())
-            || !wire.ends_with(bytes.split_off(..wire.len() - hi).unwrap())
+fn matches(data: &[u8], at: usize, mut wire: &[u8]) -> bool {
+    let mut row = &data[at..];
+    let base = number(&mut row);
+    let mut template = &data[base..][..wire.len()];
+    if base == at + 4 {
+        return template == wire;
+    }
+    while !wire.is_empty() {
+        let same = size(&mut row);
+        let diff = size(&mut row);
+        if wire[..same] != template[..same]
+            || &wire[same..same + diff] != row.split_off(..diff).unwrap()
         {
             return false;
         }
-        let width = hi - lo;
-        let mut start = 0;
-        let mut end = bytes.len() / width;
-        while start < end {
-            let mid = (start + end) / 2;
-            match bytes[mid * width..][..width].cmp(&wire[lo..hi]) {
-                core::cmp::Ordering::Less => start = mid + 1,
-                core::cmp::Ordering::Greater => end = mid,
-                core::cmp::Ordering::Equal => return true,
-            }
+        wire = &wire[same + diff..];
+        template = &template[same + diff..];
+    }
+    true
+}
+
+// All offsets and lengths come from the linked index. Only the wire is untrusted.
+pub fn contains<const HASHED: bool>(groups: &[[u32; 2]], data: &[u8], wire: &[u8]) -> bool {
+    let Ok(i) = groups.binary_search_by_key(&wire.len(), |g| g[0] as usize) else {
+        return false;
+    };
+    let end = groups.get(i + 1).map_or(data.len(), |g| g[1] as usize);
+    let mut bytes = &data[groups[i][1] as usize..end];
+    if bytes.len() == wire.len() {
+        return bytes == wire;
+    }
+    let lo = number(&mut bytes);
+    if lo == u32::MAX as usize {
+        if !HASHED {
+            return false;
         }
+        let count = number(&mut bytes);
+        let (rows, keys) = bytes.split_at(bytes.len() - count * 16);
+        let offsets = &rows[rows.len() - count * 4..];
+        let (keys, _) = keys.as_chunks::<16>();
+        let digest = key(wire);
+        let first = keys.partition_point(|k| k < &digest);
+        return keys[first..]
+            .iter()
+            .take_while(|k| **k == digest)
+            .enumerate()
+            .any(|(i, _)| {
+                let at = number(&mut &offsets[(first + i) * 4..]);
+                matches(data, at, wire)
+            });
+    }
+    let hi = number(&mut bytes);
+    if !wire.starts_with(bytes.split_off(..lo).unwrap())
+        || !wire.ends_with(bytes.split_off(..wire.len() - hi).unwrap())
+    {
         return false;
     }
+    let width = hi - lo;
 
-    if has_compressed {
-        let start = groups[direct_len][1] as usize;
-        return contains_compressed(&data[start..], wire);
+    let mut start = 0;
+    let mut end = bytes.len() / width;
+    while start < end {
+        let mid = (start + end) / 2;
+        match bytes[mid * width..][..width].cmp(&wire[lo..hi]) {
+            core::cmp::Ordering::Less => start = mid + 1,
+            core::cmp::Ordering::Greater => end = mid,
+            core::cmp::Ordering::Equal => return true,
+        }
     }
     false
 }
@@ -657,140 +253,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compressed_blocks_verify_exact_wire_membership_across_boundaries() {
-        let mut wires = Vec::new();
-        for n in 0..320u32 {
-            let mut w = vec![6u8; 96];
-            w[0] = (n & 0xff) as u8;
-            w[1] = ((n >> 8) & 0xff) as u8;
-            w[48] = ((n * 7) & 0xff) as u8;
-            w[95] = ((n * 13) & 0xff) as u8;
-            wires.push(w);
-        }
-        // Prefix chains, varied lengths, and long singletons across block boundaries.
-        wires.push(vec![1u8; 300]);
-        wires.push(vec![1u8; 299]);
-        wires.push(vec![2u8; 400]);
-        wires.push(vec![0u8; 1024]);
-        let set: BTreeSet<&[u8]> = wires.iter().map(Vec::as_slice).collect();
-        let (groups, data) = encode(&set).unwrap();
-        assert_eq!(groups.last().map(|g| g[0]), Some(COMPRESSED_KEY));
-        assert!(data.len() < wires.iter().map(Vec::len).sum::<usize>() / 3);
-
-        for wire in &wires {
-            assert!(contains(&groups, &data, wire));
-            for pos in [0, 1, wire.len() / 2, wire.len() - 1] {
-                let mut mutated = wire.clone();
-                mutated[pos] ^= 1;
-                assert_eq!(
-                    contains(&groups, &data, &mutated),
-                    set.contains(mutated.as_slice())
-                );
+    fn interleaved_templates_share_either_end_without_aliasing() {
+        for reverse in [false, true] {
+            let mut wires = [[0; 128]; 32];
+            for (i, wire) in wires.iter_mut().enumerate() {
+                // Two operands interleave bodies with two different shared tails.
+                wire.fill((i / 2 % 2) as u8);
+                wire[0] = (i / 2) as u8;
+                wire[1] = (i % 2) as u8;
+                if reverse {
+                    wire.reverse();
+                }
             }
-            let truncated = &wire[..wire.len() - 1];
-            assert_eq!(contains(&groups, &data, truncated), set.contains(truncated));
-            let mut extended = wire.clone();
-            extended.push(0);
+            let mut set: BTreeSet<_> = wires.iter().map(|w| w.as_slice()).collect();
+            set.insert(&[42]);
+            let Index {
+                directory,
+                data,
+                hashed,
+            } = encode(&set).unwrap();
+            assert!(hashed);
+            assert!(
+                data.len() < core::mem::size_of_val(&wires) / 3,
+                "{} bytes",
+                data.len()
+            );
+            for mut wire in wires {
+                assert!(contains::<true>(&directory, &data, &wire));
+                wire[64] ^= 1;
+                assert!(!contains::<true>(&directory, &data, &wire));
+            }
+        }
+    }
+
+    #[test]
+    fn suffix_order_alone_does_not_link_the_digest_lookup() {
+        let mut wires = [[0; 128]; 32];
+        for (i, wire) in wires.iter_mut().enumerate() {
+            wire.fill((i % 2) as u8);
+            wire[0] = i as u8;
+        }
+        let set = wires.iter().map(|w| w.as_slice()).collect();
+        let index = encode(&set).unwrap();
+        assert!(!index.hashed);
+        for wire in &wires {
+            assert!(contains::<false>(&index.directory, &index.data, wire));
+        }
+    }
+
+    #[test]
+    fn wide_operands_keep_literals_when_templates_would_grow_the_index() {
+        let wires = [[1; 64], [2; 64], [3; 64]];
+        let set = wires.iter().map(|w| w.as_slice()).collect();
+        let Index {
+            directory,
+            data,
+            hashed,
+        } = encode(&set).unwrap();
+        assert!(!hashed);
+        assert!(
+            data.len() <= core::mem::size_of_val(&wires) + 8,
+            "{} bytes",
+            data.len()
+        );
+        for wire in &wires {
+            assert!(contains::<false>(&directory, &data, wire));
+        }
+        assert!(!contains::<false>(&directory, &data, &[4; 64]));
+    }
+
+    #[test]
+    fn colliding_keys_still_require_the_entire_wire() {
+        let mut wires = [[0; 1024]; 3];
+        wires[1][0] = 1;
+        wires[1][800] = 1;
+        wires[2][300..600].fill(2);
+        let set = wires.iter().map(|w| w.as_slice()).collect();
+        let Index {
+            directory,
+            mut data,
+            hashed,
+        } = encode(&set).unwrap();
+        assert!(hashed);
+        let start = data.len() - wires.len() * 16;
+        let mut foreign = wires[1];
+        foreign[799] ^= 1;
+        // Force one search range for every query, including the foreign wire.
+        for wire in wires.iter().chain([&foreign]) {
+            for digest in data[start..].chunks_exact_mut(16) {
+                digest.copy_from_slice(&key(wire));
+            }
             assert_eq!(
-                contains(&groups, &data, &extended),
-                set.contains(extended.as_slice())
+                contains::<true>(&directory, &data, wire),
+                set.contains(wire.as_slice())
             );
         }
-        assert!(!contains(&groups, &data, &[]));
-    }
-
-    #[test]
-    fn narrow_and_compressed_groups_coexist_without_aliasing() {
-        let mut wires = Vec::new();
-        for i in 0..40u8 {
-            let mut w = vec![9u8; 20];
-            w[10] = i;
-            wires.push(w);
-        }
-        for i in 0..80u8 {
-            let mut w = vec![5u8; 40];
-            w[0] = i;
-            w[39] = i.wrapping_mul(3);
-            wires.push(w);
-        }
-        wires.push(vec![7u8; 10]);
-        wires.push(vec![8u8; 100]);
-
-        let set: BTreeSet<&[u8]> = wires.iter().map(Vec::as_slice).collect();
-        let (groups, data) = encode(&set).unwrap();
-        for wire in &wires {
-            assert!(contains(&groups, &data, wire));
-            for i in [0, wire.len() / 2, wire.len() - 1] {
-                let mut f = wire.clone();
-                f[i] ^= 0x80;
-                assert_eq!(contains(&groups, &data, &f), set.contains(f.as_slice()));
-            }
-        }
-        assert!(!contains(&groups, &data, &[7u8; 11]));
-        assert!(!contains(&groups, &data, &[8u8; 99]));
-        let mut outside_narrow = [9u8; 20];
-        outside_narrow[10] = 200;
-        assert!(!contains(&groups, &data, &outside_narrow));
-    }
-
-    #[test]
-    fn forward_and_reverse_orders_huge_wires_and_zero_runs_verify_exactly() {
-        // Case 1: Varying suffix favors forward order, plus huge wires > stack buffers.
-        let mut fwd_wires = Vec::new();
-        for i in 0..200u16 {
-            let mut w = vec![0u8; 80];
-            w[0] = 6;
-            w[1] = (i % 5) as u8;
-            w[78] = (i & 0xff) as u8;
-            w[79] = (i >> 8) as u8;
-            fwd_wires.push(w);
-        }
-        // Huge wires exceeding both stack_cur (512) and stack_dec (4096).
-        for i in 0..3u8 {
-            let mut big = vec![0u8; 5000];
-            big[0] = 1;
-            big[2500] = i + 1;
-            big[4999] = 40;
-            fwd_wires.push(big);
-        }
-        let fwd_set: BTreeSet<&[u8]> = fwd_wires.iter().map(Vec::as_slice).collect();
-        let (groups, data) = encode(&fwd_set).unwrap();
-        for wire in &fwd_wires {
-            assert!(contains(&groups, &data, wire));
-            let mut f = wire.clone();
-            let last = f.len() - 1;
-            f[last] ^= 1;
-            assert_eq!(contains(&groups, &data, &f), fwd_set.contains(f.as_slice()));
-        }
-
-        // Case 2: Varying prefix with shared suffix favors reverse order and dictionary.
-        let mut rev_wires = Vec::new();
-        for tmpl in 0..10u8 {
-            for i in 0..60u16 {
-                let mut w = vec![tmpl + 10; 90];
-                w[0] = (i & 0xff) as u8;
-                w[1] = (i >> 8) as u8;
-                w[10..40].fill(0);
-                w[89] = 40;
-                rev_wires.push(w);
-            }
-        }
-        let rev_set: BTreeSet<&[u8]> = rev_wires.iter().map(Vec::as_slice).collect();
-        let (rgroups, rdata) = encode(&rev_set).unwrap();
-        for wire in &rev_wires {
-            assert!(contains(&rgroups, &rdata, wire));
-            for pos in [0, 20, 89] {
-                let mut f = wire.clone();
-                f[pos] ^= 1;
-                assert_eq!(
-                    contains(&rgroups, &rdata, &f),
-                    rev_set.contains(f.as_slice())
-                );
-            }
-        }
-        // Empty set and single-block compressed set.
-        let (eg, ed) = encode(&BTreeSet::new()).unwrap();
-        assert!(!contains(&eg, &ed, &[1, 2, 3]));
-        assert!(!contains(&eg, &ed, &[]));
     }
 }
