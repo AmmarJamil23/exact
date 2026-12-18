@@ -1170,11 +1170,11 @@ func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapsho
     lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
     darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
     hasInk: ink != nil || isInsideLink, host: host)
-  glyphView.setAccessibilityIdentifier(testId ?? "")
+  glyphView.syncMacIdentifier(testId ?? "")
   return true
 }
-func resetRecycledMacGlyphText(_ view: NSView) {
-  (view as? MacGlyphTextView)?.resetForRecycle()
+func resetRecycledMacGlyphText(_ view: NSView, _ snapshot: Snapshot?, _ id: UInt32) {
+  (view as? MacGlyphTextView)?.resetForRecycle(keeping: snapshot.map { readGlyphLinesWire($0, id) })
 }
 "#,
         );
@@ -1187,7 +1187,7 @@ func resetRecycledMacGlyphText(_ view: NSView) {
 @inline(__always) func makeMacGlyphTextView() -> NSView { SceneTextView(frame: .zero) }
 @inline(__always) func isMacGlyphTextView(_ view: NSView) -> Bool { false }
 @inline(__always) func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool { false }
-@inline(__always) func resetRecycledMacGlyphText(_ view: NSView) {}
+@inline(__always) func resetRecycledMacGlyphText(_ view: NSView, _ snapshot: Snapshot?, _ id: UInt32) {}
 "#,
         );
     }
@@ -1378,7 +1378,7 @@ func configureMacVectorView(
   guard let vecView = view as? SceneVectorView,
     let row: ExactSceneVectorPaint = snapshot.row(id, .vectorpaint)
   else { return false }
-  let subValues: [UInt32: ExactSceneVectorPaint] = Dictionary(
+  lazy var subValues: [UInt32: ExactSceneVectorPaint] = Dictionary(
     uniqueKeysWithValues: snapshot.subtree([id]).compactMap { n in
       (snapshot.row(n, .vectorpaint) as ExactSceneVectorPaint?).map { ($0.site - row.site, $0) }
     })
@@ -1405,7 +1405,7 @@ func configureMacVectorView(
     default: return nil
     }
   }
-  vecView.setAccessibilityIdentifier(testId ?? "")
+  vecView.syncMacIdentifier(testId ?? "")
   return true
 }
 func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot: Snapshot) {

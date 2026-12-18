@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 
 /// AppKit gestures, ink and accessibility for Tier-2 glyphs (LLP 1186.003 D4).
-final class MacGlyphTextView: NSView, MacAccessibilityLeaf {
+final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   weak var host: SessionView?
   private var wireString: String = ""
   private var lightInk: UInt32 = 0
@@ -51,28 +51,30 @@ final class MacGlyphTextView: NSView, MacAccessibilityLeaf {
     return super.hitTest(point)
   }
 
-  func resetForRecycle() {
+  func resetForRecycle(keeping wire: String? = nil) {
     selectedRange = nil
     selectionAnchor = nil
-    wireString = ""
-    document = .empty
-    needsDisplay = true
+    // The wire includes font, positions and run paint. Only the selection belongs to the old row.
+    if wire != wireString {
+      wireString = ""
+      document = .empty
+      needsDisplay = true
+    }
     axHidden = false
-    setAccessibilityIdentifier("")
-    appearance = nil
+    if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
+    if appearance != nil { appearance = nil }
   }
 
   func apply(wire: String, lightInk: UInt32, darkInk: UInt32, hasInk: Bool, host: SessionView) {
+    let sameGlyphs = wire == wireString
+    let sameInk =
+      self.hasAuthoredInk == hasInk && self.lightInk == lightInk && self.darkInk == darkInk
+    if sameGlyphs && sameInk && self.host === host { return }
     self.host = host
-    if wire == wireString && self.lightInk == lightInk && self.darkInk == darkInk
-      && self.hasAuthoredInk == hasInk
-    {
-      return
-    }
     self.lightInk = lightInk
     self.darkInk = darkInk
     self.hasAuthoredInk = hasInk
-    if wire != wireString {
+    if !sameGlyphs {
       let old = sourceText
       wireString = wire
       document = ExglWire.decodeWire(wire) ?? .empty
@@ -144,13 +146,10 @@ final class MacGlyphTextView: NSView, MacAccessibilityLeaf {
         ctx.restoreGState()
       }
     }
-    let dark = macViewIsDark(self)
-    var inkCG: CGColor = NSColor.labelColor.cgColor
-    effectiveAppearance.performAsCurrentDrawingAppearance {
-      inkCG =
-        hasAuthoredInk
-        ? packedNSColor(dark ? darkInk : lightInk).cgColor : NSColor.labelColor.cgColor
-    }
+    let inkCG =
+      hasAuthoredInk
+      ? packedNSColor(macViewIsDark(self) ? darkInk : lightInk).cgColor
+      : macLabelInk(effectiveAppearance)
     ExglWire.draw(
       decodedLines, in: ctx, origin: .zero, height: bounds.height,
       font: { macTier2FontRef(session, $0, $1) },

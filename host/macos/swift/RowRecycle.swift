@@ -142,7 +142,7 @@ extension SessionView {
     } else if let text = view as? SceneTextView {
       text.resetForRecycle()
     } else if isMacGlyphTextView(view) {
-      resetRecycledMacGlyphText(view)
+      resetRecycledMacGlyphText(view, snapshot, newId)
     } else if isMacImageView(view) {
       resetRecycledMacImage(view, newId: newId, in: snapshot)
     } else if isMacVectorView(view) {
