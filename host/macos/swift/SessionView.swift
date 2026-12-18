@@ -18,14 +18,14 @@ final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
+  var resolvedFonts = MacUpdateFonts()
   var views: [UInt32: NSView] = [:]
   var retiredViews = MacRetiredViews()
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
   var keyViewLoopDirty = true
-  weak var firstContentStop: NSView?
-  weak var lastContentStop: NSView?
+  weak var firstContentStop, lastContentStop: NSView?
   var fieldFocus: (node: UInt32, generation: UInt32, ending: Bool)?
   var hoveredNode: UInt32?
   var currentCursor: NSCursor = .arrow
@@ -36,28 +36,19 @@ final class SessionView: NSView {
   var originStartupStorage, toolbarHostStorage, controlServerStorage: AnyObject?
   var menuHostStorage, dialogHostStorage, dragDropHostStorage: AnyObject?
   var workspaceStorage, boxShadowHostStorage: AnyObject?
-  var glassBackdrops = MacGlassBackdrops()
-  var fieldMaterials = MacFieldMaterials()
-  let routeRoots = AppRouteRoots()
-  var routeOwners = AppRouteOwners()
-  let scrollGeometry = MacScrollGeometry()
-  var deferredWrites = MacDeferredWrites()
-  let routeSheets = AppRouteSheets()
-  var windowUpdates = AppWindowUpdates()
-  var openingKeys = AppOpeningKeys()
-  var shortcutInput = AppShortcutInput()
-  let readerPreparation = AppReaderPreparation()
-  var externalLinks = AppExternalLinks()
+  var glassBackdrops = MacGlassBackdrops(), fieldMaterials = MacFieldMaterials()
+  let routeRoots = AppRouteRoots(), scrollGeometry = MacScrollGeometry()
+  let routeSheets = AppRouteSheets(), readerPreparation = AppReaderPreparation()
+  var routeOwners = AppRouteOwners(), windowUpdates = AppWindowUpdates()
+  var openingKeys = AppOpeningKeys(), shortcutInput = AppShortcutInput()
+  var deferredWrites = MacDeferredWrites(), externalLinks = AppExternalLinks()
   var installedColourScopes: Set<UInt32> = []
   var lastContextMenuItems:
     [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
   let appHandle: UnsafeMutableRawPointer?
   let sessionId: UInt64
-  let isPrimaryWindow: Bool
-  let rootedWindow: Bool
-  var keyListeners = MacKeyListeners()
-  var editorKeys = MacEditorKeys()
-  var editorIdle = AppEditorIdle()
+  let isPrimaryWindow, rootedWindow: Bool
+  var keyListeners = MacKeyListeners(), editorKeys = MacEditorKeys(), editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
       if !isWindowKey {
@@ -145,6 +136,7 @@ final class SessionView: NSView {
     cancelAppScrollReports(self)
     fieldStorage = nil
     retiredViews = MacRetiredViews()
+    resolvedFonts = MacUpdateFonts()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)
@@ -341,10 +333,8 @@ final class SessionView: NSView {
   }
 
   private(set) var textScale: CGFloat = 1
-  let sharing = MacShare()
-  let fades = MacFades()
-  var layoutViewport = MacLayoutViewport()
-  var placementScale: CGFloat = 1
+  let sharing = MacShare(), fades = MacFades()
+  var layoutViewport = MacLayoutViewport(), placementScale: CGFloat = 1
 
   private func updateWindowTextScale() {
     guard let window, let macSetTextScale else { return }
@@ -774,7 +764,9 @@ final class SessionView: NSView {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if v.wantsUpdateLayer && v.layer != nil && (v is SceneTextView || v is SceneBoxView) {
+      if v.wantsUpdateLayer && v.layer != nil
+        && (v is SceneTextView || v is SceneBoxView || isMacVectorView(v))
+      {
         v.updateLayer()
       }
       materials.prepare(v)
@@ -864,6 +856,12 @@ final class SessionView: NSView {
         func withTarget(_ body: (UInt32) -> Void) {
           if let id = targetId() { body(id) } else { missedSteps.append(rawStep) }
         }
+        func onTarget(_ body: (UInt32) -> Void) {
+          withTarget {
+            body($0)
+            stepsRun += 1
+          }
+        }
         switch op {
         case "wait":
           if parts.count >= 2, let ms = Double(parts[1]), ms > 0 {
@@ -892,7 +890,7 @@ final class SessionView: NSView {
               revision: snapshot.header.revision, node: id, generation: node.generation)
             timed { if postAppText(session, target, val, snapshot) { take() } }
           } else {
-            missedSteps.append(rawStep)
+            record(false)
           }
         case "resize":
           if parts.count >= 3, let w = Double(parts[1]), let h = Double(parts[2]), w > 0, h > 0,
@@ -909,7 +907,7 @@ final class SessionView: NSView {
             stepsRun += 1
           }
         case "scroll":
-          if parts.count >= 3, let id = nodeByTestId(parts[1]), let y = Double(parts[2]) {
+          if parts.count >= 3, let id = targetId(), let y = Double(parts[2]) {
             let t0 = CFAbsoluteTimeGetCurrent()
             if scriptAppScroll(self, id, y) {
               timingsMs.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
@@ -938,29 +936,25 @@ final class SessionView: NSView {
         case "submit":
           withTarget { id in timed { deliverAppFieldSubmit(self, id) } }
         case "focus":
-          withTarget {
-            focusMacNodeById($0, notifyEngine: true)
-            stepsRun += 1
-          }
+          onTarget { focusMacNodeById($0, notifyEngine: true) }
         case "blur":
-          withTarget {
+          onTarget {
             _ = window?.makeFirstResponder(self)
             deliverMacNodeFocus($0, focused: false)
-            stepsRun += 1
           }
         case "select":
           record(
             parts.count >= 3
-              && nodeByTestId(parts[1]).flatMap { views[$0] }
-                .map { scriptMacSelectControl($0, parts[2]) } == true
+              && targetId().flatMap { views[$0] }.map { scriptMacSelectControl($0, parts[2]) }
+                == true
           )
         case "toggle":
-          record(targetId().flatMap { views[$0] }.map { scriptMacToggleControl($0) } == true)
+          record(targetId().flatMap { views[$0] }.map(scriptMacToggleControl) == true)
         case "range":
           record(
             parts.count >= 3
-              && nodeByTestId(parts[1]).flatMap { views[$0] }
-                .map { scriptMacRangeControl($0, parts[2]) } == true
+              && targetId().flatMap { views[$0] }.map { scriptMacRangeControl($0, parts[2]) }
+                == true
           )
         case "contextmenu":
           if let id = targetId(), let v = views[id] {
@@ -972,10 +966,7 @@ final class SessionView: NSView {
           }
         case "shortcut": record(parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]))
         case "request-close":
-          withTarget {
-            requestCloseAppDialog(self, $0)
-            stepsRun += 1
-          }
+          onTarget { requestCloseAppDialog(self, $0) }
         case "tab":
           window?.selectNextKeyView(nil)
           stepsRun += 1
