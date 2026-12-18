@@ -28,12 +28,13 @@ impl Geometry {
         args: &[Value],
         pc: usize,
     ) -> Result<Value, Trap> {
+        let mismatch = Trap::TypeMismatch {
+            pc,
+            op: Opcode::Call,
+        };
         let rect = match (op, args) {
             (Stdlib::Frame | Stdlib::Measure, [id]) => {
-                let id = id.as_str().ok_or(Trap::TypeMismatch {
-                    pc,
-                    op: Opcode::Call,
-                })?;
+                let id = id.as_str().ok_or(mismatch)?;
                 let visible = matches!(op, Stdlib::Frame).then(|| self.transformed.get(id));
                 visible.flatten().or_else(|| self.frames.get(id)).copied()
             }
@@ -48,27 +49,16 @@ impl Geometry {
                         && b.trunc() == f64::from(*end))
                     .then_some(*rect)
                 }),
-            _ => {
-                return Err(Trap::TypeMismatch {
-                    pc,
-                    op: Opcode::Call,
-                })
-            }
+            _ => return Err(mismatch),
         };
         Ok(geometry_record(rect))
     }
 }
 
 pub fn geometry_record(rect: Option<Rect>) -> Value {
-    let [x, y, w, h] = rect.unwrap_or_default();
-    Value::record(vec![
-        Value::Number(x),
-        Value::Number(y),
-        Value::Number(w),
-        Value::Number(h),
-        Value::Bool(false),
-        Value::Bool(rect.is_none()),
-    ])
+    let [x, y, w, h] = rect.unwrap_or_default().map(Value::Number);
+    let unavailable = Value::Bool(rect.is_none());
+    Value::record(vec![x, y, w, h, Value::Bool(false), unavailable])
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {

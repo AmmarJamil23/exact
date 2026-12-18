@@ -5,6 +5,7 @@ use exact_plan::EventKind;
 
 struct Selection<'a> {
     text: &'a str,
+    replacement: Option<&'a str>,
     offsets: [u32; 2],
     direction: &'a str,
     notify: bool,
@@ -13,7 +14,14 @@ struct Selection<'a> {
 
 impl<'a> Selection<'a> {
     // Only the header is delimited. The remainder can contain any field text.
-    fn decode(raw: &'a str) -> Option<Self> {
+    fn decode(raw: &'a str, event: exact_scene::NativeEvent) -> Option<Self> {
+        let (replacement, raw) = if event == exact_scene::NativeEvent::RangeReplacement {
+            let (size, text) = raw.split_once('\n')?;
+            let (data, record) = text.split_at_checked(size.parse().ok()?)?;
+            (Some(data), record)
+        } else {
+            (None, raw)
+        };
         let (header, text) = raw.split_once('\n')?;
         let mut words = header.split_ascii_whitespace();
         let start = words.next()?.parse::<u32>().ok()?;
@@ -42,6 +50,7 @@ impl<'a> Selection<'a> {
         }
         Some(Self {
             text,
+            replacement,
             offsets: [start, end],
             direction,
             notify,
@@ -64,10 +73,10 @@ impl<'a> Selection<'a> {
             })
     }
 
-    fn payload(&self, field: bool, replacement: Option<&str>) -> Value {
+    fn payload(&self, field: bool) -> Value {
         let text = Value::str(self.text);
         if field {
-            field_input(text, self.offsets, self.direction, replacement)
+            field_input(text, self.offsets, self.direction, self.replacement)
         } else {
             let [start, end] = self.offsets.map(|v| Value::Number(v.into()));
             let rects = self
@@ -88,18 +97,13 @@ pub(super) fn field_input(
     replacement: Option<&str>,
 ) -> Value {
     let [start, end] = offsets.map(|v| Value::Number(v.into()));
-    let kind = if replacement.is_some() {
-        "insertReplacementText"
-    } else {
-        ""
-    };
     Value::record(vec![
         text,
         Value::Bool(false),
         start,
         end,
         Value::str(direction),
-        Value::str(kind),
+        Value::str(replacement.map_or("", |_| "insertReplacementText")),
         Value::Option(replacement.map(|data| Value::str(data).into())),
         Value::Bool(false),
         Value::Bool(false),
@@ -114,9 +118,9 @@ where
     pub(super) fn dispatch_selection(
         &mut self,
         target: Target,
+        event: exact_scene::NativeEvent,
         revision: u64,
         raw: &str,
-        replacing: bool,
         writes: &mut Vec<Write>,
     ) -> Verdict {
         if target.revision != self.view.scene.snapshot().header.revision {
@@ -131,20 +135,10 @@ where
         else {
             return Verdict::Dropped;
         };
-        let (data, raw) = if replacing {
-            let Some((data, record)) = raw
-                .split_once('\n')
-                .and_then(|(size, text)| text.split_at_checked(size.parse().ok()?))
-            else {
-                return Verdict::AppRefused;
-            };
-            (Some(data), record)
-        } else {
-            (None, raw)
-        };
-        let Some(sample) = Selection::decode(raw) else {
+        let Some(sample) = Selection::decode(raw, event) else {
             return Verdict::AppRefused;
         };
+        let replacing = sample.replacement.is_some();
         let field = kind == Kind::Field;
         let secure = field && self.is_secure_slot(session, slot, site);
         let [start, end] = sample.offsets;
@@ -173,7 +167,7 @@ where
                 slot,
                 EventKind::Input,
                 Value::str(sample.text),
-                sample.payload(true, data),
+                sample.payload(true),
                 writes,
             );
         }
@@ -185,7 +179,7 @@ where
         self.deliver_action(
             slot,
             event,
-            wants_record.then(|| sample.payload(field, None)),
+            wants_record.then(|| sample.payload(field)),
             writes,
         )
     }

@@ -175,11 +175,9 @@ struct WindowState {
     layers: layers::Display,
     editors: Rc<native::Editors>,
     body: gtk4::ScrolledWindow,
-    card: gtk4::Frame,
+    card: Rc<native::DialogSlot>,
     card_background: native::Background,
     button_focus: std::cell::OnceCell<gtk4::CssProvider>,
-    card_content: gtk4::Overlay,
-    popup: Fixed,
     return_to: Option<glib::WeakRef<Widget>>,
     back: Option<Button>,
     visit: Rc<Cell<Option<u64>>>,
@@ -301,7 +299,7 @@ impl WindowState {
             #[cfg(feature = "commands")]
             Some(t) if let Some(pane) = self.workspace.as_ref().and_then(|w| w.pane(t)) => pane,
             Some(t) => self.widgets[&t].container(),
-            None if modal => &self.popup,
+            None if modal => self.card.popup(),
             None => &self.fixed,
         }
     }
@@ -354,7 +352,7 @@ impl WindowState {
         if let Some(back) = &self.back {
             back.set_visible(frame.back.is_some());
         }
-        let modal_changed = frame.dialog.is_some() != self.card.is_visible();
+        let modal_changed = frame.dialog.is_some() != self.card.is_open();
         if modal_changed && frame.dialog.is_some() {
             // Entries and scrollable editors give focus to an inner widget.
             self.return_to = gtk4::prelude::GtkWindowExt::focus(&self.window)
@@ -362,29 +360,28 @@ impl WindowState {
                 .map(|widget| widget.downgrade());
             gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&Widget>);
         }
-        self.card.set_visible(frame.dialog.is_some());
-        self.body.set_sensitive(frame.dialog.is_none());
-        self.body
-            .update_state(&[gtk4::accessible::State::Hidden(frame.dialog.is_some())]);
-        if let Some(modal) = frame.dialog.as_ref() {
+        if let Some((dialog, modal)) = self
+            .card
+            .display(&self.body, frame.dialog.is_some())
+            .zip(frame.dialog.as_ref())
+        {
+            let card = &dialog.card;
             if modal.alert {
-                self.card.add_css_class("alert")
+                card.add_css_class("alert")
             } else {
-                self.card.remove_css_class("alert")
+                card.remove_css_class("alert")
             }
             let css = modal.material.map_or_else(String::new, |colour| format!(
                 "background: linear-gradient(#{colour:08x}, #ffffff44), #fafafaf9; border-radius: {}px; box-shadow: 0 12px 36px #13192738;",
                 modal.radius
             ));
-            self.card_background.apply(&self.card, css);
-            self.card.set_label(
+            self.card_background.apply(card, css);
+            card.set_label(
                 (!modal.title.is_empty() && modal.material.is_none())
                     .then_some(modal.title.as_str()),
             );
-            self.card
-                .update_property(&[Property::Modal(true), Property::Label(&modal.title)]);
-            self.card_content
-                .set_size_request(modal.rect.w, modal.rect.h);
+            card.update_property(&[Property::Modal(true), Property::Label(&modal.title)]);
+            dialog.content.set_size_request(modal.rect.w, modal.rect.h);
         }
         let mut extent = (320, 360);
         let mut mounts = Vec::new();
@@ -903,6 +900,7 @@ struct Options {
     photos: api::photos::Photos,
     entry: LaunchUrl,
     system_titlebar: bool,
+    boxes_only: bool,
     #[cfg(feature = "signed-updates")]
     witness: Option<updates::Witness>,
     #[cfg(feature = "signed-live")]
@@ -972,6 +970,13 @@ impl Options {
             #[cfg(feature = "transfers")]
             photos: app.images.photos.clone(),
             system_titlebar: entry::system_titlebar(plan),
+            boxes_only: plan.nodes.iter().all(|node| {
+                use exact_schema::NodeType;
+                matches!(
+                    NodeType::from_wire(node.node_type),
+                    Some(NodeType::View | NodeType::ScrollView)
+                )
+            }),
             drain_on_close: cfg!(feature = "local") && app.binding.is_some(),
             #[cfg(feature = "commands")]
             commands: (provider.base() == api::Provider::Commands || provider.data_commands())
@@ -997,6 +1002,7 @@ async fn session(
         photos,
         entry,
         system_titlebar,
+        boxes_only,
         #[cfg(feature = "signed-updates")]
         witness,
         #[cfg(feature = "signed-live")]
@@ -1073,19 +1079,9 @@ async fn session(
         .map(|(mode, _)| world::Output::new(mode, &overlay));
     overlay.add_overlay(&fixed);
     let scroll = gtk4::ScrolledWindow::builder().child(&overlay).build();
-    let popup = Fixed::new();
-    let card_content = native::dialog_content(&popup);
-    let card = gtk4::Frame::builder()
-        .accessible_role(gtk4::AccessibleRole::Dialog)
-        .child(&card_content)
-        .visible(false)
-        .halign(gtk4::Align::Center)
-        .valign(gtk4::Align::Center)
-        .build();
-    card.add_css_class("background");
     let root = gtk4::Overlay::new();
     root.set_child(Some(&scroll));
-    root.add_overlay(&card);
+    let card = Rc::new(native::DialogSlot::new(&root));
     #[cfg(feature = "showcase")]
     if let Some(signal) = sample_failure {
         regions::warn(&root, signal);
@@ -1121,7 +1117,7 @@ async fn session(
     let focused = editors.clone();
     let weak = window.downgrade();
     keys.connect_key_pressed(move |_, key, _, mods| {
-        if (key == gdk::Key::Escape && modal.is_visible())
+        if (key == gdk::Key::Escape && modal.is_open())
             || key == gdk::Key::Left
                 && (mods & gtk4::accelerator_get_default_mod_mask()) == gdk::ModifierType::ALT_MASK
         {
@@ -1185,13 +1181,8 @@ async fn session(
         let _ = close.unbounded_send(Ok(()));
         glib::Propagation::Stop
     });
-    let vertical = gtk4::Orientation::Vertical;
-    let row = Button::with_label("M")
-        .measure(vertical, -1)
-        .0
-        .max(Entry::new().measure(vertical, -1).0);
     let font = text::Font {
-        row: row as f32,
+        row: text::theme_row(boxes_only),
         round: window.pango_context().is_round_glyph_positions(),
         description: window
             .pango_context()
@@ -1251,8 +1242,6 @@ async fn session(
         card,
         card_background: native::Background::default(),
         button_focus: Default::default(),
-        card_content,
-        popup,
         return_to: None,
         back,
         visit,
@@ -1338,6 +1327,8 @@ async fn session(
             }
         }
     });
+    #[cfg(feature = "origin")]
+    let mut dismissed = None;
     let mut result = loop {
         let next = select(closed.next(), frames.next());
         #[cfg(feature = "providers")]
@@ -1347,6 +1338,22 @@ async fn session(
         };
         #[cfg(not(feature = "providers"))]
         let event = next.await;
+        #[cfg(feature = "origin")]
+        if let Either::Right((
+            Some(Ok(Frame {
+                refusal: Some(prompt),
+                ..
+            })),
+            closing,
+        )) = event
+        {
+            if !prompt.retry(&window, closing).await {
+                dismissed = Some(prompt.message);
+                break Ok(());
+            }
+            let _ = state.input.send(Action::Retry(prompt.id));
+            continue;
+        }
         // The worker needs its viewport before it can accept preference changes.
         if matches!(&event, Either::Right((Some(Ok(_)), _))) {
             observer.get_or_init(|| appearance::Watch::start(&window, &state.input, system));
@@ -1446,6 +1453,10 @@ async fn session(
         return result;
     }
     worker.join().map_err(|_| "desktop worker failed")?;
+    #[cfg(feature = "origin")]
+    if let Some(message) = dismissed {
+        return Err(message);
+    }
     result
 }
 

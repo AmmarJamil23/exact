@@ -571,15 +571,15 @@ pub(super) fn prebuilt_info(
 }
 
 #[inline]
-pub(super) fn non_scrolling_overflow(s: &BoxStyle) -> bool {
-    matches!(
-        s.overflow[0],
-        Overflow::Visible | Overflow::Clip | Overflow::Hidden
-    ) && matches!(
-        s.overflow[1],
-        Overflow::Visible | Overflow::Clip | Overflow::Hidden
-    ) && s.gutter_extent(0) == ZERO
-        && s.gutter_extent(1) == ZERO
+pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
+    root_container_is_simple(tree, node, s)
+        && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
+}
+
+#[inline]
+pub(super) fn needs_general_sizing(s: &BoxStyle) -> bool {
+    // An intrinsic block limit can depend on the distributed main size.
+    s.has_stretch_size() || s.has_intrinsic_bounds(1)
 }
 
 #[inline]
@@ -590,12 +590,6 @@ pub(super) fn zero_gutter_overflow(s: &BoxStyle) -> bool {
 }
 
 #[inline]
-pub(super) fn container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
-    root_container_is_simple(tree, node, s)
-        && (s.aspect_ratio.is_none() || block_has_only_abs_children(tree, tree.children(node)))
-}
-
-#[inline]
 pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: &BoxStyle) -> bool {
     s.display == Display::Flex
         && s.writing == Writing::default()
@@ -603,9 +597,8 @@ pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: 
         && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
         && zero_gutter_overflow(s)
         && s.columns.is_none()
-        && !s.size[0].is_intrinsic_keyword()
-        && !s.min_size[0].is_intrinsic_keyword()
-        && !s.max_size[0].is_intrinsic_keyword()
+        && !s.uses_intrinsic_keyword(0)
+        && !needs_general_sizing(s)
         && tree.text(node).is_empty()
 }
 
@@ -628,8 +621,7 @@ fn nested_child_unsolvable(
     cs.flex_grow > 0.
         && cs.size[a] == LengthValue::Auto
         && cs.flex_basis == LengthValue::Auto
-        && cs.min_size[a] == LengthValue::Auto
-        && matches!(cs.overflow[a], Overflow::Visible | Overflow::Clip)
+        && cs.automatic_content_minimum(a)
         && !(cs.display == Display::Block && block_has_only_abs_children(tree, kids))
 }
 
@@ -675,6 +667,7 @@ pub(super) fn child_is_simple_inner(
         || cs.writing != Writing::default()
         || cs.columns.is_some()
         || crate::item::has_item_keywords(cs)
+        || needs_general_sizing(cs)
         || cinfo.has_text
         || cinfo.deps.nan_lengths != 0
         || matches!(
@@ -1043,7 +1036,8 @@ pub(super) fn validate_flex_children(
             abs_count += 1;
             continue;
         }
-        if s.aspect_ratio.is_some() {
+        // A clean previous child can skip recursive validation above us.
+        if s.aspect_ratio.is_some() || validated && needs_general_sizing(cs) {
             return None;
         }
         let inflow_idx = visible_kids;
@@ -1099,8 +1093,7 @@ pub(super) fn leaf_layout_space(
         && !(a == 0
             && (!single_line || m.c_inner[b].is_none())
             && cross == it.cross_used
-            && (it.has_ratio()
-                || crate::item::natural_height_item(ctx.tree, ctx.arena, it.node, style)));
+            && (it.has_ratio() || natural_height_item(ctx.tree, ctx.arena, it.node, style)));
     let natural = !it.basis_definite()
         && it.target == it.base
         && (it.grow == 0. || m.c_inner[a].is_none())
@@ -1113,7 +1106,7 @@ pub(super) fn leaf_layout_space(
                 && it.stretch()
                 && m.c_definite[0]
                 && !it.size[0].is_some()
-                && crate::item::natural_height_item(ctx.tree, ctx.arena, it.node, style)
+                && natural_height_item(ctx.tree, ctx.arena, it.node, style)
         };
     let fitted = a == 1 && !it.stretch() && !it.has_ratio() && m.c_inner[0].is_some();
     child_layout_space(
@@ -1289,3 +1282,7 @@ pub(super) fn measure_leaf_cross(
     }
     Some(())
 }
+
+#[cfg(test)]
+#[path = "support_tests.rs"]
+mod tests;

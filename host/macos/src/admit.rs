@@ -6,7 +6,7 @@
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
 use exact_core_plan::AdmissionSite;
-use exact_plan::{BindingsRow, Plan};
+use exact_plan::{BindingsRow, EventKind, NodesId, Plan};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -65,18 +65,13 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
     report(
         (0..)
             .zip(plan.nodes.iter())
-            .filter(|&(index, node)| {
-                node.node_type != exact_schema::NodeType::TextInput as u8
-                    && node
-                        .handlers
-                        .iter()
-                        .any(|h| plan.handler(h).event == exact_plan::EventKind::Selectionchange)
-                    && !exact_core_plan::selectable_text::<{ u32::MAX }>(
-                        plan,
-                        exact_plan::NodesId(index),
-                    )
+            .filter_map(|(index, node)| {
+                let id = NodesId(index);
+                (node.node_type != exact_schema::NodeType::TextInput as u8
+                    && crate::select::handles_event(plan, &node, EventKind::Selectionchange)
+                    && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, id))
+                .then_some(AdmissionSite::Node(id))
             })
-            .map(|(index, _)| AdmissionSite::Node(exact_plan::NodesId(index)))
             .collect(),
         "handlers.event.selectionchange",
         "selectionchange needs a text field or a selectable paragraph on macOS",

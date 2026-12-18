@@ -9,22 +9,6 @@ pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerV
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
     if selected.field_selection || selected.document_selection {
         swift.push_str(include_str!("../swift/SelectionEvents.swift"));
-        if selected.field {
-            swift.push_str("extension SessionView { var selections: MacSelections { fieldViews.selections } }\n");
-        } else {
-            swift.push_str(
-                r#"
-extension SessionView {
-  var selections: MacSelections {
-    if let state = fieldStorage as? MacSelections { return state }
-    let state = MacSelections()
-    fieldStorage = state
-    return state
-  }
-}
-"#,
-            );
-        }
         let measures = selected.range_frame;
         swift.push_str(&format!("let macMeasuresRanges = {measures}\n"));
     } else {

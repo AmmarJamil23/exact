@@ -81,6 +81,8 @@ const webmcpHash = createHash('sha256').update(webmcpSource).digest('hex').slice
 const webmcpFile = `webmcp-${webmcpHash}.js`;
 writeFileSync(join(DIST, webmcpFile), webmcpSource);
 
+const landingHead = `<style>${readFileSync(join(SITE, 'assets/landing.css'), 'utf8')}</style>`;
+
 const archivedById = new Map<string, ArchivedVersion>(archivedVersions.map(v => [v.id, v]));
 const versionOf = (p: Page) => p.version ?? LATEST_VERSION;
 const isArchived = (p: Page) => versionOf(p) !== LATEST_VERSION;
@@ -289,7 +291,7 @@ function headFor(p: Page | undefined): string {
   const forward = moved
     ? `<script>if(${json(moved.hashes)}.includes(location.hash))location.replace(${json(moved.path)}+location.search+location.hash)</script>`
     : '';
-  return `${forward}${INLINE_SITE_STYLE}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
+  return `${forward}${INLINE_SITE_STYLE}${p.path === '/' ? landingHead : ''}${share}<link rel="alternate" type="text/markdown" href="${esc(markdown)}">${robotsTag}${SITE_TAGS}<script type="application/ld+json">${jsonLd}</script>${webmcpTag}`;
 }
 
 for (const p of pages) {
@@ -346,10 +348,12 @@ checkSitemapSectionTypes(latestPages.map(p => p.section));
 const parentOf = (p: Page) => latestPages.filter(q => q.path !== '/' && q.path !== '/docs' && p.path.startsWith(`${q.path}/`)).sort((a, b) => b.path.length - a.path.length)[0];
 const start = latestPages.find(p => p.path === '/docs/start');
 const startSite = latestPages.find(p => p.path === '/docs/start-site');
-const WEB_GUIDE_PAGES = new Set(['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web']);
+const game = latestPages.find(p => p.path === '/docs/learn/games');
+const WEB_GUIDE_PAGES = new Set(['/docs/learn/data-on-the-web', '/docs/learn/browser-interactions', '/docs/reference/elements', '/docs/reference/web', '/docs/reference/game-input']);
 function prerequisites(p: Page): string {
   const parent = parentOf(p);
   if (parent) return `[${parent.title}](${mdUrl(parent)})`;
+  if (game && (p.path === '/docs/learn/games-3d' || p.path === '/docs/learn/aseprite')) return `[${game.title}](${mdUrl(game)})`;
   if (startSite && WEB_GUIDE_PAGES.has(p.path)) return `[${startSite.title}](${mdUrl(startSite)})`;
   if (!start || ['Home', 'Get started', 'For AI agents'].includes(p.section)) return 'None';
   return `[${start.title}](${mdUrl(start)})`;

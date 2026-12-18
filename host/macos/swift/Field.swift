@@ -399,7 +399,6 @@ extension MacSingleLine {
 }
 
 @MainActor final class MacFieldViews {
-  let selections = MacSelections()
   var scroll: SceneTextAreaScroll?
   var recipients: AnyObject?
 }

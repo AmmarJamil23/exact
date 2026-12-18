@@ -237,7 +237,6 @@ pub(crate) struct TxnState {
     pub(crate) isolated: crate::pages::Pages<(FragmentId, u64)>,
     scratch_heap: BinaryHeap<(usize, NodeKey)>,
     scratch_queued: NodeMarks,
-    scratch_solved: NodeMarks,
     /// Transient partial multi-question prefix matches during one revalidation pass.
     pub(crate) pending_obs: crate::no_std_collections::HashMap<NodeKey, (Epoch, u64, u8)>,
 }
@@ -300,7 +299,6 @@ impl TxnState {
     pub(crate) fn reclaim_marks(&mut self, arena: &FragmentArena) {
         for marks in [
             &mut self.scratch_queued,
-            &mut self.scratch_solved,
             &mut self.dirty_set,
             &mut self.recycled,
             &mut self.observed_saved,
