@@ -2,7 +2,9 @@
 use super::*;
 use exact_core::SlotId;
 use exact_plan::{EventKind, NodesId};
-use exact_scene::{NativeEvent, Site};
+#[cfg(test)]
+use exact_scene::NativeEvent;
+use exact_scene::Site;
 
 fn measure(
     core: &exact_core::CoreSession,
@@ -90,9 +92,9 @@ pub(crate) fn project(
     }
 }
 
-fn arguments(kind: NativeEvent, site: Site, value: &str) -> Option<(EventKind, Vec<Value>)> {
+fn arguments(kind: EventKind, site: Site, value: &str) -> Option<Vec<Value>> {
     match kind {
-        NativeEvent::Resize if site.resize != 0 && value.is_empty() => {
+        EventKind::Resize if site.resize != 0 && value.is_empty() => {
             let [x, y, w, h] = [
                 site.content_x,
                 site.content_y,
@@ -101,12 +103,9 @@ fn arguments(kind: NativeEvent, site: Site, value: &str) -> Option<(EventKind, V
             ]
             .map(f64::from);
             let rect = Value::record([x, y, w, h, y, x + w, y + h, x].map(Value::Number).into());
-            Some((
-                EventKind::Resize,
-                vec![Value::Number(w), Value::Number(h), rect],
-            ))
+            Some(vec![Value::Number(w), Value::Number(h), rect])
         }
-        NativeEvent::Intersect if site.intersect != 0 && value.len() <= 32 => {
+        EventKind::Intersect if site.intersect != 0 && value.len() <= 32 => {
             let (inside, number) = value.split_once(',')?;
             let ratio = number.parse::<f64>().ok()?;
             let inside = match inside {
@@ -115,13 +114,10 @@ fn arguments(kind: NativeEvent, site: Site, value: &str) -> Option<(EventKind, V
                 _ => return None,
             };
             (0.0..=1.0).contains(&ratio).then(|| {
-                (
-                    EventKind::Intersect,
-                    vec![Value::record(vec![
-                        Value::Bool(inside),
-                        Value::Number(ratio),
-                    ])],
-                )
+                vec![Value::record(vec![
+                    Value::Bool(inside),
+                    Value::Number(ratio),
+                ])]
             })
         }
         _ => None,
@@ -132,7 +128,7 @@ fn arguments(kind: NativeEvent, site: Site, value: &str) -> Option<(EventKind, V
 pub(crate) struct Readings {
     revision: u64,
     resized: std::collections::BTreeSet<u32>,
-    feedback: std::collections::BTreeMap<u32, (u64, u32, f32, f32)>,
+    feedback: std::collections::BTreeMap<u32, (u64, u32, (f32, f32))>,
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -143,7 +139,7 @@ where
     pub(super) fn observe(
         &mut self,
         target: Target,
-        kind: NativeEvent,
+        event: EventKind,
         request: u64,
         value: &str,
         writes: &mut Vec<Write>,
@@ -171,7 +167,7 @@ where
             };
             *site
         };
-        let Some((event, args)) = arguments(kind, site, value) else {
+        let Some(args) = arguments(event, site, value) else {
             return Verdict::AppRefused;
         };
         if request != 0 || session.handler(id, event).is_none() {
@@ -187,15 +183,10 @@ where
         };
         let result = self.deliver_action_args(id, event, &args, writes);
         if let Some(before) = before.filter(|_| result == Verdict::Accepted) {
-            if let Some((width, height)) = self.live_size(id).filter(|size| *size != before) {
+            if let Some(size) = self.live_size(id).filter(|size| *size != before) {
                 self.receiver.readings.feedback.insert(
                     target.node,
-                    (
-                        target.revision.wrapping_add(1),
-                        target.generation,
-                        width,
-                        height,
-                    ),
+                    (target.revision.wrapping_add(1), target.generation, size),
                 );
             }
         }
@@ -219,14 +210,10 @@ impl Readings {
             self.feedback.retain(|_, value| value.0 == target.revision);
             self.revision = target.revision;
         }
+        let size = (site.content_width, site.content_height);
         self.resized.insert(target.node)
             && self.feedback.remove(&target.node)
-                != Some((
-                    target.revision,
-                    target.generation,
-                    site.content_width,
-                    site.content_height,
-                ))
+                != Some((target.revision, target.generation, size))
     }
 }
 

@@ -313,11 +313,11 @@ pub(crate) fn select_with_modules(
     let tab_indices = plan_uses_prop(plan, PropId::TabIndex);
     let return_presses = plan_uses_prop(plan, PropId::ReturnPresses);
     let retain_focus = plan_uses_prop(plan, PropId::RetainFocus);
-    let menus = plan_uses_prop(plan, PropId::MenuPlacement)
-        || plan_uses_prop(plan, PropId::MenuRemove)
-        || plan_uses_prop(plan, PropId::MenuKeys)
-        || plan_uses_prop(plan, PropId::AccessibilityKeyShortcuts);
     let shortcuts = plan_uses_prop(plan, PropId::AccessibilityKeyShortcuts);
+    let menus = shortcuts
+        || plan_uses_prop(plan, PropId::MenuPlacement)
+        || plan_uses_prop(plan, PropId::MenuRemove)
+        || plan_uses_prop(plan, PropId::MenuKeys);
     let dialogs = selection::alerts(plan) || dialog_commands || context_popover;
     let form_controls = plan_uses_form_controls(plan);
     let nav_chrome = selection::navigation_chrome(plan);
@@ -342,7 +342,7 @@ pub(crate) fn select_with_modules(
         handles(&[Pan, Pointerdown, Pointermove, Pointerup]) || has_style(StyleId::Cursor);
     let hover = handles(&[Hover]);
     let key_capture = handles(&[Keycapture]);
-    let field_keys = key_capture || handles(&[Key, Focus, Blur]);
+    let field_keys = key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
     let text_input_has = |prop| node_has(plan, NodeType::TextInput, prop);
     let markdown_reader = node_has(plan, NodeType::Text, PropId::Markup);
     let markdown_editor = text_input_has(PropId::Markup);
@@ -378,7 +378,6 @@ pub(crate) fn select_with_modules(
         || scene_admission
         || dialogs
         || form_controls
-        || shortcuts
         || context_menus
         || host_commands
         || visual_effects

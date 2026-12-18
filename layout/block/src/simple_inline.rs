@@ -18,17 +18,6 @@ fn simple_pos(s: &BoxStyle) -> bool {
 }
 
 #[inline]
-fn child_solver_for(cs: &BoxStyle) -> Solver {
-    match cs.display {
-        Display::Flex | Display::InlineFlex => Solver::Flex,
-        Display::Grid | Display::InlineGrid | Display::GridLanes | Display::InlineGridLanes => {
-            Solver::Grid
-        }
-        _ => Solver::Block,
-    }
-}
-
-#[inline]
 fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
     simple_pos(cs)
         && cs.float == FloatSide::None
@@ -43,24 +32,6 @@ fn reusable_child_style_ok(cs: &BoxStyle, info: &NodeInfo<'_>) -> bool {
             cs.display,
             Display::Block | Display::Flex | Display::Grid | Display::GridLanes
         )
-}
-
-#[inline]
-fn include_overflow(acc: &mut LayoutRect, r: LayoutRect, offset: LayoutPoint) {
-    if !has_scrollable_area(r) {
-        return;
-    }
-    let left = offset.x + r.x;
-    let top = offset.y + r.y;
-    let before = *acc;
-    let x = before.x.min(left);
-    let y = before.y.min(top);
-    *acc = LayoutRect {
-        x,
-        y,
-        width: (before.x + before.width).max(left + r.width) - x,
-        height: (before.y + before.height).max(top + r.height) - y,
-    };
 }
 
 #[inline]
@@ -82,9 +53,7 @@ fn simple_child_ok(
         || !plain_align(cs.grid_item.justify_self)
         || info.has_text
         || cs.margin.iter().any(|m| *m == LengthValue::Auto)
-        || cs.size[0].is_intrinsic_keyword()
-        || cs.min_size[0].is_intrinsic_keyword()
-        || cs.max_size[0].is_intrinsic_keyword()
+        || cs.uses_intrinsic_keyword(0)
         || info.deps.nan_lengths != 0
     {
         return false;
@@ -186,9 +155,7 @@ fn try_answer_cold_block_inner(
         || s.writing != Writing::default()
         || s.aspect_ratio.is_some()
         || s.columns.is_some()
-        || s.size[0].is_intrinsic_keyword()
-        || s.min_size[0].is_intrinsic_keyword()
-        || s.max_size[0].is_intrinsic_keyword()
+        || s.uses_intrinsic_keyword(0)
         || s.is_scroll_container()
         || !matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
         || !matches!(s.overflow[1], Overflow::Visible | Overflow::Clip)
@@ -403,6 +370,9 @@ fn try_answer_cold_block_inner(
             env: sp.env,
             ..Default::default()
         };
+        if !separate && cs.uses_stretch(1) {
+            child_space.stretch_fit[1] = metrics.flow_block_fit(inner_h, m.top, m.bottom);
+        }
         if !child_bfc {
             child_space.margin_strut = strut;
         }
@@ -428,7 +398,7 @@ fn try_answer_cold_block_inner(
                 )
             })
         };
-        let csolver = child_solver_for(cs);
+        let csolver = cs.display.child_solver();
         let reused_id = reused_prev.or_else(|| {
             cold.lookup_cached(
                 ctx.arena,
@@ -481,7 +451,6 @@ fn try_answer_cold_block_inner(
                 ch,
                 &cinfo,
                 &child_space,
-                basis,
                 child_bfc,
                 child_prev,
                 ctx,
@@ -562,7 +531,9 @@ fn try_answer_cold_block_inner(
         } else {
             placed.push_retained(ctx.arena, item);
         }
-        include_overflow(&mut overflow, child_ov, offset);
+        if has_scrollable_area(child_ov) {
+            extend_overflow(&mut overflow, child_ov, offset);
+        }
         if baselines.first.is_none() {
             baselines.first = child_bl.first.map(|n| offset.y + n);
         }
@@ -587,7 +558,7 @@ fn try_answer_cold_block_inner(
     }
 
     let mut end_cursor = cursor;
-    if (separate || !metrics.can_collapse_end()) && !adjoins {
+    if (separate || metrics.measures_end_margin()) && !adjoins {
         end_cursor = end_cursor.add_unit(sum(pending));
     }
     let height = metrics.used(1, end_cursor.sub_unit(metrics.start.y).saturate_to_unit());
@@ -606,7 +577,7 @@ fn try_answer_cold_block_inner(
     } else {
         MarginStrut::default()
     };
-    include_overflow(
+    extend_overflow(
         &mut overflow,
         LayoutRect {
             width: size.width,
@@ -689,7 +660,7 @@ fn solve_abs_only_block(
     if metrics.grows[0] {
         return None;
     }
-    let height = metrics.size[1].unwrap_or_else(|| metrics.clamp(1, metrics.edges[1]));
+    let height = metrics.used(1, Z);
     let may_self_collapse = !sp.new_formatting_context
         && metrics.size[1].is_none()
         && metrics.min[1] == Z
@@ -759,14 +730,10 @@ fn solve_abs_only_block(
         if cs.display == Display::None {
             continue;
         }
-        if cs.position != Position::Absolute
+        if !cs.has_simple_absolute_sizing()
             || cinfo.children.is_empty()
             || cinfo.has_leaf
             || cinfo.has_text
-            || cs.writing != Writing::default()
-            || cs.aspect_ratio.is_some()
-            || cs.columns.is_some()
-            || cs.margin.iter().any(|m| *m == LengthValue::Auto)
             || cinfo.deps.nan_lengths != 0
             || !matches!(
                 cs.display,
@@ -817,54 +784,34 @@ fn solve_abs_only_block(
             pad.left + pad.right + cs.border.left + cs.border.right,
             pad.top + pad.bottom + cs.border.top + cs.border.bottom,
         ];
+        let room = simple_positioned_room(
+            cb,
+            insets,
+            [margin.top, margin.right, margin.bottom, margin.left],
+        );
         let mut child_space = ConstraintSpace {
-            available: [
-                Available::Definite(cb.width),
-                Available::Definite(cb.height),
-            ],
+            available: room.map(Available::Definite),
             percent_basis: basis,
             new_formatting_context: true,
             env: sp.env,
             writing: Writing::default(),
             ..Default::default()
         };
-        let mut has_w = cs.size[0] != LengthValue::Auto;
-        if let (LengthValue::Auto, Some(lo), Some(hi)) = (cs.size[0], insets[3], insets[1]) {
-            let fill = (cb.width - lo - hi - margin.left - margin.right).max(Z);
-            let Ok(min_opt) = resolve_length(cs.min_size[0], basis[0], calc) else {
+        for (axis, [lo, hi]) in [[3, 1], [0, 2]].into_iter().enumerate() {
+            if cs.size[axis] != LengthValue::Auto || insets[lo].is_none() || insets[hi].is_none() {
+                continue;
+            }
+            let Ok([min, max]) = child_space.border_limits(cs, axis, edges[axis], calc) else {
                 cold.truncate_obs(obs_mark);
                 return None;
             };
-            let Ok(max_opt) = resolve_length(cs.max_size[0], basis[0], calc) else {
-                cold.truncate_obs(obs_mark);
-                return None;
-            };
-            let min = min_opt.map_or(edges[0], |v| cs.specified_border_size(v, 0, edges[0]));
-            let max = max_opt.map_or(U::MAX, |v| cs.specified_border_size(v, 0, edges[0]));
-            child_space.available[0] = Available::Definite(fill);
-            child_space.fixed[0] = Some((fill.min(max).max(min), Definite(true)));
-            has_w = true;
+            child_space.fixed[axis] = Some((room[axis].min(max).max(min), Definite(true)));
         }
-        if !has_w {
+        if cs.size[0] == LengthValue::Auto && child_space.fixed[0].is_none() {
             cold.truncate_obs(obs_mark);
             return None;
         }
-        if let (LengthValue::Auto, Some(lo), Some(hi)) = (cs.size[1], insets[0], insets[2]) {
-            let fill = (cb.height - lo - hi - margin.top - margin.bottom).max(Z);
-            let Ok(min_opt) = resolve_length(cs.min_size[1], basis[1], calc) else {
-                cold.truncate_obs(obs_mark);
-                return None;
-            };
-            let Ok(max_opt) = resolve_length(cs.max_size[1], basis[1], calc) else {
-                cold.truncate_obs(obs_mark);
-                return None;
-            };
-            let min = min_opt.map_or(edges[1], |v| cs.specified_border_size(v, 1, edges[1]));
-            let max = max_opt.map_or(U::MAX, |v| cs.specified_border_size(v, 1, edges[1]));
-            child_space.available[1] = Available::Definite(fill);
-            child_space.fixed[1] = Some((fill.min(max).max(min), Definite(true)));
-        }
-        let solver = child_solver_for(cs);
+        let solver = cs.display.child_solver();
         let reused_prev = if cold.has_patched(ch) {
             None
         } else {
@@ -967,7 +914,9 @@ fn solve_abs_only_block(
                 intrinsic_sizes: None,
             });
         }
-        include_overflow(&mut overflow, f_ov, offset);
+        if has_scrollable_area(f_ov) {
+            extend_overflow(&mut overflow, f_ov, offset);
+        }
         let item = PlacedChild {
             offset,
             fragment: cid,
@@ -1020,7 +969,6 @@ fn solve_simple_child(
     ch: NodeKey,
     cinfo: &NodeInfo<'_>,
     child_space: &ConstraintSpace,
-    basis: [Option<U>; 2],
     child_bfc: bool,
     child_prev: Option<FragmentId>,
     ctx: &StepContext<'_>,
@@ -1120,132 +1068,20 @@ fn solve_simple_child(
             .filter(|&s| s != 0);
         Some((cid, sz, ov, bl, sc, es, bo, crun))
     } else if is_leaf {
-        let cpad = sides(cs.padding, basis[0], calc).ok()?;
+        let cpad = sides(cs.padding, child_space.padding_basis(), calc).ok()?;
         let cborder = cs.padding_edge_inset();
         let cedges = [
             cpad.left + cpad.right + cborder.left + cborder.right,
             cpad.top + cpad.bottom + cborder.top + cborder.bottom,
         ];
-        let mut cmin = [Z; 2];
-        let mut cmax = [U::MAX; 2];
-        let mut cspec = [None; 2];
-        for a in 0..2 {
-            let to_content = |v: U| match cs.box_sizing {
-                BoxSizing::ContentBox => v.max(Z),
-                BoxSizing::BorderBox => (v - cedges[a]).max(Z),
-            };
-            if cs.min_size[a] != LengthValue::Auto && !cs.min_size[a].is_zero_px() {
-                if let Some(v) = resolve_length(cs.min_size[a], basis[a], calc).ok()? {
-                    cmin[a] = to_content(v);
-                }
-            }
-            if cs.max_size[a] != LengthValue::Auto {
-                if let Some(v) = resolve_length(cs.max_size[a], basis[a], calc).ok()? {
-                    cmax[a] = to_content(v);
-                }
-            }
-            if cs.size[a] != LengthValue::Auto {
-                if let Some(v) = resolve_length(cs.size[a], basis[a], calc).ok()? {
-                    cspec[a] = Some(to_content(v));
-                }
-            }
-        }
-        let cclamp = |a: usize, v: U| v.min(cmax[a]).max(cmin[a]);
-        let known_w = child_space.fixed[0]
-            .map(|(v, _)| cclamp(0, (v - cedges[0]).max(Z)))
-            .or_else(|| cspec[0].map(|v| cclamp(0, v)));
-        let known_h = cspec[1].map(|v| cclamp(1, v));
         let src = tree.leaf_source(ch).flatten()?;
-        let (w_c, h_c, bl) = if let Some(kw) = known_w {
-            let (_, _, nat_h, bl) = measure_leaf_cached(
-                tree,
-                ch,
-                src.as_ref(),
-                child_space.env,
-                [Some(kw), known_h],
-                cold.leaf_memos,
-            )?;
-            let h_c = known_h.unwrap_or_else(|| cclamp(1, nat_h));
-            let bl = if known_h.is_none() && h_c != nat_h {
-                measure_leaf_cached(
-                    tree,
-                    ch,
-                    src.as_ref(),
-                    child_space.env,
-                    [Some(kw), Some(h_c)],
-                    cold.leaf_memos,
-                )?
-                .3
-            } else {
-                bl
-            };
-            (kw, h_c, bl)
-        } else {
-            let (_, max_w, nat_h, bl) = measure_leaf_cached(
-                tree,
-                ch,
-                src.as_ref(),
-                child_space.env,
-                [None, known_h],
-                cold.leaf_memos,
-            )?;
-            let w_c = cclamp(0, max_w);
-            let (h_c, bl) = if w_c != max_w {
-                let (_, _, h2, bl2) = measure_leaf_cached(
-                    tree,
-                    ch,
-                    src.as_ref(),
-                    child_space.env,
-                    [Some(w_c), known_h],
-                    cold.leaf_memos,
-                )?;
-                let h_c = known_h.unwrap_or_else(|| cclamp(1, h2));
-                let bl = if known_h.is_none() && h_c != h2 {
-                    measure_leaf_cached(
-                        tree,
-                        ch,
-                        src.as_ref(),
-                        child_space.env,
-                        [Some(w_c), Some(h_c)],
-                        cold.leaf_memos,
-                    )?
-                    .3
-                } else {
-                    bl2
-                };
-                (h_c, bl)
-            } else {
-                let h_c = known_h.unwrap_or_else(|| cclamp(1, nat_h));
-                let bl = if known_h.is_none() && h_c != nat_h {
-                    measure_leaf_cached(
-                        tree,
-                        ch,
-                        src.as_ref(),
-                        child_space.env,
-                        [Some(w_c), Some(h_c)],
-                        cold.leaf_memos,
-                    )?
-                    .3
-                } else {
-                    bl
-                };
-                (h_c, bl)
-            };
-            (w_c, h_c, bl)
-        };
-        let size = LayoutSize {
-            width: w_c + cedges[0],
-            height: h_c + cedges[1],
-        };
+        let ([width, height], bl, cproof) =
+            measure_simple_leaf(tree, ch, src.as_ref(), child_space, cedges, cold.leaf_memos)?;
+        let size = LayoutSize { width, height };
         let child_bl = bl.map(|b| b + cpad.top + cborder.top);
         let bls = Baselines {
             first: child_bl,
             last: child_bl,
-        };
-        let cproof = if known_h.is_some() {
-            HeightProof::Definite
-        } else {
-            HeightProof::Measured
         };
         let cid = ctx.arena.insert_leaf_in_space(
             child_space,
