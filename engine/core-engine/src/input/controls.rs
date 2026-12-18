@@ -294,18 +294,7 @@ where
                 .unwrap_or_else(|| "on".to_owned());
             (events, !checked, raw_value)
         };
-        // Match `InputEvent` field order in `contract/types/src/selection.rs`.
-        let record = Value::record(vec![
-            Value::str(&raw_value),
-            Value::Bool(next),
-            Value::Number(0.0),
-            Value::Number(0.0),
-            Value::str("none"),
-            Value::str(""),
-            Value::Option(None),
-            Value::Bool(false),
-            Value::Bool(false),
-        ]);
+        let record = exact_core_plan::input_record(Value::str(&raw_value), next);
         Some(self.deliver_input_then_change(id, events, false, Value::Bool(next), record, writes))
     }
 }

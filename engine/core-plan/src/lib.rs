@@ -98,6 +98,23 @@ pub use state::{
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
 
+/// Contract `InputEvent` in field order for hosts that supply only the control's state.
+/// A value alone gives neither a selection nor the edit that produced it.
+pub fn input_record(value: exact_plan::Value, checked: bool) -> exact_plan::Value {
+    use exact_plan::Value;
+    Value::record(vec![
+        value,
+        Value::Bool(checked),
+        Value::Number(0.),
+        Value::Number(0.),
+        Value::str("none"),
+        Value::str(""),
+        Value::Option(None),
+        Value::Bool(false),
+        Value::Bool(false),
+    ])
+}
+
 /// Validate a geometry declaration and project it before a native view is mounted.
 pub fn unmounted_geometry(
     plan: &exact_plan::Plan,

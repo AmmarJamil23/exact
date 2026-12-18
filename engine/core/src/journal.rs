@@ -542,15 +542,7 @@ impl TurnScratch {
         self.journal.layout_preimages.truncate(w.layout_preimages);
         // An emptied scratch list keeps what an ordinary turn uses, so a recurring turn
         // reuses it. Return the excess from a bulk turn and reserve fallibly on the next.
-        let j = &mut self.journal;
-        trim(&mut j.records);
-        trim(&mut j.cells);
-        trim(&mut j.layout_rows);
-        trim(&mut self.touched);
-        trim(&mut self.writes);
-        trim(&mut self.text_memos);
-        trim(&mut self.effects);
-        trim(&mut self.splices);
+        self.trim(RETAINED);
     }
     /// Return bulk-turn mark pages and excess scratch capacity once a turn is idle.
     pub(crate) fn release_idle(&mut self) {
@@ -560,14 +552,18 @@ impl TurnScratch {
             j.meta_marks.release_if_bulk();
             j.node_marks.release_if_bulk();
         }
-        trim_to(&mut j.records, IDLE_RETAINED);
-        trim_to(&mut j.cells, IDLE_RETAINED);
-        trim_to(&mut j.layout_rows, IDLE_RETAINED);
-        trim_to(&mut self.touched, IDLE_RETAINED);
-        trim_to(&mut self.writes, IDLE_RETAINED);
-        trim_to(&mut self.text_memos, IDLE_RETAINED);
-        trim_to(&mut self.effects, IDLE_RETAINED);
-        trim_to(&mut self.splices, IDLE_RETAINED);
+        self.trim(IDLE_RETAINED);
+    }
+    fn trim(&mut self, limit: usize) {
+        let j = &mut self.journal;
+        trim_to(&mut j.records, limit);
+        trim_to(&mut j.cells, limit);
+        trim_to(&mut j.layout_rows, limit);
+        trim_to(&mut self.touched, limit);
+        trim_to(&mut self.writes, limit);
+        trim_to(&mut self.text_memos, limit);
+        trim_to(&mut self.effects, limit);
+        trim_to(&mut self.splices, limit);
     }
 }
 
@@ -575,9 +571,6 @@ impl TurnScratch {
 const RETAINED: usize = 64 * 1024;
 /// The bytes of capacity kept per scratch list after a published bulk revision settles.
 const IDLE_RETAINED: usize = 8 * 1024;
-fn trim<T>(v: &mut Vec<T>) {
-    trim_to(v, RETAINED);
-}
 fn trim_to<T>(v: &mut Vec<T>, limit: usize) {
     let keep = limit / core::mem::size_of::<T>().max(1);
     if v.is_empty() && v.capacity() > keep {
@@ -722,7 +715,7 @@ mod tests {
             let before = rows.capacity();
             rows.extend((0..65).map(|_| [0; 816]));
             rows.clear();
-            trim(&mut rows);
+            trim_to(&mut rows, RETAINED);
             assert!(rows.capacity() >= 65, "kept {}", rows.capacity());
             if before > 0 {
                 assert_eq!(rows.capacity(), before, "the second turn grows nothing");
@@ -730,7 +723,7 @@ mod tests {
         }
         rows.extend((0..10_000).map(|_| [0; 816]));
         rows.clear();
-        trim(&mut rows);
+        trim_to(&mut rows, RETAINED);
         assert!(
             rows.capacity() * 816 <= RETAINED,
             "kept {}",

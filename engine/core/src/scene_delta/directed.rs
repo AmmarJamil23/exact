@@ -72,6 +72,7 @@ impl DirectedSet {
         found
     }
 
+    /// The caller checked that membership changes.
     pub(super) fn set(&mut self, slot: u32, present: bool) -> Result<(), CoreFault> {
         if slot >= SLOT_LIMIT {
             return Err(CoreFault::OutOfBounds);
@@ -80,64 +81,40 @@ impl DirectedSet {
         let bit = (slot % DIRECTED_PAGE_SLOTS) as usize;
         let w = bit / 64;
         let mask = 1u64 << (bit % 64);
-        let existing = self.root.as_ref().and_then(|r| r.read(|d| d.0[p].clone()));
-        let next_page = if present {
-            match existing {
-                Some(handle) if handle.sole() && self.root.as_ref().is_some_and(Handle::sole) => {
-                    handle.write(|pg| {
-                        if pg.words[w] & mask == 0 {
-                            pg.words[w] |= mask;
-                            pg.count += 1;
-                        }
-                    });
-                    return Ok(());
-                }
-                Some(handle) => {
-                    let mut copy = handle.read(Clone::clone);
-                    if copy.words[w] & mask != 0 {
-                        return Ok(());
-                    }
-                    copy.words[w] |= mask;
-                    copy.count += 1;
-                    Some(self.pages.put(copy)?)
-                }
-                None => {
-                    let mut pg = DirectedPage::default();
+        // Borrow through the directory. Retaining its handle would make even a
+        // private page look shared for the duration of the edit.
+        let next_page = {
+            let dir = self.root.as_ref().map(Handle::get);
+            let page = dir.as_ref().and_then(|d| d.0[p].as_ref());
+            debug_assert_ne!(
+                page.is_some_and(|h| h.read(|pg| pg.words[w] & mask != 0)),
+                present
+            );
+            let update = |pg: &mut DirectedPage| {
+                if present {
                     pg.words[w] |= mask;
-                    pg.count = 1;
-                    Some(self.pages.put(pg)?)
-                }
-            }
-        } else {
-            let Some(handle) = existing else {
-                return Ok(());
-            };
-            let (has, count) = handle.read(|pg| (pg.words[w] & mask != 0, pg.count));
-            if !has {
-                return Ok(());
-            }
-            if count == 1 {
-                None
-            } else if handle.sole() && self.root.as_ref().is_some_and(Handle::sole) {
-                handle.write(|pg| {
+                    pg.count += 1;
+                } else {
                     pg.words[w] &= !mask;
                     pg.count -= 1;
-                });
-                return Ok(());
-            } else {
-                let mut copy = handle.read(Clone::clone);
-                copy.words[w] &= !mask;
-                copy.count -= 1;
-                Some(self.pages.put(copy)?)
+                }
+            };
+            match page {
+                Some(h) if !present && h.read(|pg| pg.count == 1) => None,
+                Some(h) if self.root.as_ref().is_some_and(Handle::sole) && h.sole() => {
+                    h.write(update);
+                    return Ok(());
+                }
+                _ => {
+                    let mut next = page.map(|h| h.read(Clone::clone)).unwrap_or_default();
+                    update(&mut next);
+                    Some(self.pages.put(next)?)
+                }
             }
         };
         match &self.root {
             Some(root) if root.sole() => {
-                let mut dropped = None;
-                root.write(|d| {
-                    dropped = core::mem::replace(&mut d.0[p], next_page);
-                });
-                drop(dropped);
+                root.write(|d| d.0[p] = next_page);
             }
             Some(root) => {
                 let mut copy = root.read(Clone::clone);
@@ -180,5 +157,29 @@ impl DirectedSet {
             }
             total
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_change_to_a_shared_page_copies_it() {
+        let mut set = DirectedSet::default();
+        for slot in [0, 63, 64, 4095, 4096, SLOT_LIMIT - 1] {
+            set.set(slot, true).unwrap();
+        }
+        assert_eq!(set.pages.allocated_slots(), 3);
+        let held = set.clone();
+        set.set(63, false).unwrap();
+        set.set(128, true).unwrap();
+        set.set(4095, false).unwrap();
+        assert_eq!(set.pages.allocated_slots(), 4);
+        assert_eq!(set.rank(4096), 3);
+        assert_eq!(held.rank(4096), 4);
+        assert_eq!(set.rank(SLOT_LIMIT), 5);
+        assert!(held.contains(63) && !set.contains(63));
+        assert!(!held.contains(128) && set.contains(128));
     }
 }

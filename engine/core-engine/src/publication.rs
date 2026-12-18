@@ -329,6 +329,7 @@ impl<const SELECT: u32> Sites<SELECT> {
     ) -> Result<Projection, String> {
         let reader = core.reader();
         let mut tables = Tables {
+            items: Vec::with_capacity(reader.len() as usize),
             roots: numbers
                 .numbers(&reader, self.roots.iter().copied())
                 .map_err(fault)?,
@@ -476,7 +477,6 @@ impl<const SELECT: u32> Sites<SELECT> {
         if tables.items.len() != reader.len() as usize {
             return Err("publish every core node in a rooted scene tree".into());
         }
-        tables.items.shrink_to_fit();
         Ok(Projection {
             tables,
             rows,

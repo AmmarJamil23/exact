@@ -706,8 +706,6 @@ fn an_open_a_solver_refuses_names_the_refusal() {
     assert_eq!(host.engine.refusal(turn), Some("layout.grid-track-limit"));
 }
 
-/// Open, incremental edits, structural keyed insert/reorder/delete, scroll, and teardown
-/// produce bit-identical scene tables against a cold build after idle record reclamation.
 #[test]
 fn compact_core_and_scene_match_cold_projection_across_open_edit_scroll_and_teardown() {
     let source = r##"
@@ -740,8 +738,10 @@ component ListApp
 "##;
     let plan = contract::compile(source).unwrap();
     let mut host = booted(&plan);
-    assert_eq!(shown_agrees(&mut host), None, "initial open");
+    assert_eq!(shown_agrees(&host), None, "initial open");
 
+    #[cfg(debug_assertions)]
+    crate::work_tests::in_place_equals_rebuild(&mut host.engine);
     for op in [
         Op::Press("bump"),
         Op::Press("bump"),
@@ -752,6 +752,8 @@ component ListApp
     ] {
         assert!(host.apply(&op).contains("Accepted"), "{op:?}");
         settle(&mut host).unwrap();
-        assert_eq!(shown_agrees(&mut host), None, "{op:?}");
+        #[cfg(debug_assertions)]
+        crate::work_tests::in_place_equals_rebuild(&mut host.engine);
+        assert_eq!(shown_agrees(&host), None, "{op:?}");
     }
 }

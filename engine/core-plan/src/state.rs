@@ -480,7 +480,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     fn occurrence(&self, id: SlotId) -> Option<&(u32, Context<Value>)> {
         let r = self.state.as_ref()?.region.as_ref()?;
-        let key = self.core.repeated_row(id)?.fields().first()?;
+        let key = self.core.repeated_row(id)?.key(0)?;
         let exact_core::keyed::Scalar::Utf8(key) = key else {
             return None;
         };
@@ -515,15 +515,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             // A component can bind more arguments on the way to its caller.
-            // Only the resolved action determines whether a press takes a record.
+            // Only the resolved action determines whether it takes a trailing record.
             let (bound, mouse) = if kind == EventKind::Press {
                 (None, payload)
             } else {
                 (payload, None)
             };
+            let input = bound.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = s.invocation(target, kind, bound)?;
             if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
                 args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0.)));
+            } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
+                if let Some(value) = args.last().filter(|v| v.is_str()) {
+                    args.push(crate::input_record(value.clone(), false));
+                }
             }
             s.invoke(action, &args, context, |_, _| Ok(()))
         })

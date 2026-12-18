@@ -14,11 +14,31 @@ fn row_storage_reserves_the_declared_fields_together() {
         children: Vec::new(),
     };
     let (fields, _, _) = scalars(node.clone(), String::as_str);
-    assert_eq!(
-        matches_row(&KeyedRow::from_test_generic(&fields), &node, String::as_str),
-        Some(true)
-    );
     assert_eq!(fields.capacity(), 7);
+    let mut session = CoreSession::new(1);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let parent = session
+        .turn(|turn| {
+            let p = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, p)?;
+            turn.replace_keyed(p, vec![fields.clone()])?;
+            Ok(p)
+        })
+        .unwrap();
+    let rows = session.collection(parent).unwrap();
+    let row = rows.row(rows.iter().next().unwrap()).unwrap();
+    assert_eq!(matches_row(row, &node, String::as_str), Some(true));
+    assert_eq!(row.key(0), fields.first());
+    assert!(matches!(&row.fields, RowFields::Declared(d) if d.expanded.get().is_none()));
+    assert_eq!(row.fields(), fields);
 }
 
 #[test]

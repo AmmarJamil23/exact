@@ -520,7 +520,7 @@ fn owns(
 ) -> Result<bool, CoreFault> {
     let collection = turn.collection(parent).ok_or(CoreFault::InvalidPlan)?;
     let row = collection.row(id).ok_or(CoreFault::StaleSlot)?;
-    let Scalar::Utf8(key) = &row.fields()[0] else {
+    let Some(Scalar::Utf8(key)) = row.key(0) else {
         return Err(CoreFault::TypeMismatch);
     };
     Ok(owned(key, id))

@@ -482,13 +482,18 @@ impl ReaderProjection {
         &mut self,
         id: SlotId,
         directed: bool,
-        #[cfg(debug_assertions)] _counts: &mut CoreCounters,
+        #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Result<(), CoreFault> {
-        let current = self.directed.as_ref().is_some_and(|d| d.contains(id.slot));
-        if directed != current {
-            self.directed
-                .get_or_insert_with(Default::default)
-                .set(id.slot, directed)?;
+        if self.directed.as_ref().is_some_and(|d| d.contains(id.slot)) == directed {
+            return Ok(());
+        }
+        self.directed
+            .get_or_insert_with(Default::default)
+            .set(id.slot, directed)?;
+        #[cfg(debug_assertions)]
+        {
+            counts.directory_visits += 1;
+            counts.pages_prepared += 1;
         }
         Ok(())
     }
@@ -1290,12 +1295,16 @@ impl crate::CoreSession {
     /// mounts rows after boot publishes such a revision, and only its product calls this.
     pub fn release_records(&mut self) {
         let pending = &self.scene.pending;
-        (
-            pending.edits.values.give_back(),
-            pending.edits.pool.give_back(),
-        );
-        if let Some(children) = &pending.children {
-            (children.values.give_back(), children.pool.give_back());
+        let edits = pending.edits.values.give_back();
+        let pages = pending.edits.pool.give_back();
+        let children = pending.children.as_ref().is_some_and(|children| {
+            let values = children.values.give_back();
+            let pages = children.pool.give_back();
+            values || pages
+        });
+        // A sparse edit at a high slot needs its page again on the next turn.
+        if !(edits || pages || children) {
+            return;
         }
         self.scratch.release_idle();
         if self.scratch.writes.is_empty() {
