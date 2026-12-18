@@ -249,6 +249,11 @@ extension SessionView {
     // A layout-only node can own keydown without mounting an AppKit view.
     syncMacKeyListeners(self, snapshot, revision, touched, removed, !reorderedParents.isEmpty)
     var newlyMountedIds: [UInt32] = []
+    var demoted: [NSView] = []
+    func detachDemotedViews() {
+      while let view = demoted.popLast() { detachView(view) }
+    }
+    defer { detachDemotedViews() }
 
     var fonts = MacUpdateFonts()
     for id in updates {
@@ -263,7 +268,8 @@ extension SessionView {
           if let oldParent = old.superview {
             dirtyParentViews[ObjectIdentifier(oldParent)] = oldParent
           }
-          retireView(id)
+          retireView(id, detach: false)
+          demoted.append(old)
           focusTopologyChanged = true
         }
         continue
@@ -297,7 +303,10 @@ extension SessionView {
         if views[child] == nil && movedParents.insert(child).inserted { parents.append(child) }
       }
     }
-    let placementIds = whole ? updates : Array(placementSet)
+    // AppKit keeps the responder only when both parents are in the same window.
+    // Attach new containers before moving retained children, then detach old containers.
+    placementSet.subtract(newlyMountedIds)
+    let placementIds = whole ? updates : newlyMountedIds + placementSet
 
     // Mount and frame strictly `placementIds` (`O(changed)` on incremental revisions; `LLP 1253.000` D1).
     var placedCount = 0
@@ -337,6 +346,7 @@ extension SessionView {
         applyAppBoxShadow(box, id, snapshot, self)
       }
     }
+    detachDemotedViews()
     placementScale = grid.scale
     applyMacGroupedLines(self, snapshot, placementIds, grid)
     applyMacSectionHeaders(
@@ -402,12 +412,16 @@ extension SessionView {
     }
   }
 
-  private func retireView(_ id: UInt32) {
+  private func retireView(_ id: UInt32, detach: Bool = true) {
     MacImageResults.reset(self, id: id)
     guard let view = views.removeValue(forKey: id) else { return }
     fieldMaterials.remove(id)
     retireMacNativeView(view)
     retireMacVideo(view)
+    if detach { detachView(view) }
+  }
+
+  private func detachView(_ view: NSView) {
     if macosHasMaterial, let box = view as? SceneBoxView {
       removeAppMaterialFromBox(box, savingFor: self)
     }

@@ -378,6 +378,23 @@ extension ExactMacAppDelegate {
     guard let draft = (host.views[find("notes")!] as? SceneTextAreaScroll)?.textArea,
       window.makeFirstResponder(draft)
     else { fatalError("cannot focus composer") }
+    let layerID = find("draft-layer")!
+    let draftSelection = NSRange(location: 1, length: 2)
+    draft.setSelectedRange(draftSelection)
+    guard host.views[layerID] == nil else { fatalError("draft layer already mounted") }
+    press("pause", "enabled", "Resume")
+    guard let layer = host.views[layerID], draft.isDescendant(of: layer) else {
+      fatalError("raising the draft did not mount its stacking context")
+    }
+    guard window.firstResponder === draft && draft.selectedRange() == draftSelection else {
+      fatalError("raising draft lost focus or selection")
+    }
+    press("pause", "enabled", "Pause")
+    precondition(host.views[layerID] == nil && !draft.isDescendant(of: layer))
+    guard window.firstResponder === draft && draft.selectedRange() == draftSelection else {
+      fatalError("lowering draft lost focus or selection")
+    }
+    draft.setSelectedRange(NSRange(location: 4, length: 0))
     func delivered(_ result: String) {
       until("composer \(result)") {
         text("deliveries").count >= result.count

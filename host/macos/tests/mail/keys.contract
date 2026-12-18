@@ -141,7 +141,8 @@ component App:
         input(type="checkbox", checked=false, aria-label="Read", width=22, height=22, testId="mark")
         input type="checkbox" switch checked=false aria-label="Flag" testId="flag" width=50 height=28
         input(type="range", value=10, min=0, max=100, aria-label="Size", testId="size", width=88, height=24)
-        textarea(bind=draft, keydown=draftKey, aria-label="Notes", testId="notes", width=86, height=30)
+        column z-index=(paused ? "20" : "auto") testId="draft-layer":
+          textarea(bind=draft, keydown=draftKey, aria-label="Notes", testId="notes", width=86, height=30)
         button press=flip testId="details":
           text "Details"
         column:
