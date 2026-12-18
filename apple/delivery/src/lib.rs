@@ -262,89 +262,60 @@ pub unsafe extern "C" fn exact_delivery_open_asset(
     }
 }
 
-/// # Safety
-/// `raw` is live and exclusive (or null).
-#[no_mangle]
-pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
+unsafe fn mark_session<E: std::fmt::Display>(
+    raw: *mut c_void,
+    clear_reply: bool,
+    op: impl FnOnce(&mut HostSession) -> Result<(), E>,
+) -> bool {
     if raw.is_null() {
         return false;
     }
     let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    // AppKit has copied the launch assets and keeps the embedded plan mapped.
-    // The last borrowed reply can otherwise hold the entire plan until an update.
-    if cfg!(target_os = "macos") {
+    if clear_reply {
         holder.reply = Vec::new();
     }
     let Some(session) = holder.session.as_mut() else {
         return false;
     };
-    match session.mark_first_pixel(now_ms) {
+    match op(session) {
         Ok(()) => {
             holder.error.clear();
             true
         }
         Err(err) => holder.fail(err.to_string(), None, None),
     }
+}
+
+/// # Safety
+/// `raw` is live and exclusive (or null).
+#[no_mangle]
+pub unsafe extern "C" fn exact_delivery_mark_first_pixel(raw: *mut c_void, now_ms: u64) -> bool {
+    // AppKit has copied the launch assets and keeps the embedded plan mapped.
+    // The last borrowed reply can otherwise hold the entire plan until an update.
+    mark_session(raw, cfg!(target_os = "macos"), |s| {
+        s.mark_first_pixel(now_ms)
+    })
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_healthy(raw: *mut c_void, now_ms: u64) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.mark_healthy(now_ms) {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    mark_session(raw, false, |s| s.mark_healthy(now_ms))
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_abnormal_exit(raw: *mut c_void, now_ms: u64) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.mark_abnormal_exit(now_ms) {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    mark_session(raw, false, |s| s.mark_abnormal_exit(now_ms))
 }
 
 /// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_mark_clean_exit(raw: *mut c_void) -> bool {
-    if raw.is_null() {
-        return false;
-    }
-    let holder = &mut *raw.cast::<AppleDeliveryHost>();
-    let Some(session) = holder.session.as_mut() else {
-        return false;
-    };
-    match session.mark_clean_exit() {
-        Ok(()) => {
-            holder.error.clear();
-            true
-        }
-        Err(err) => holder.fail(err.to_string(), None, None),
-    }
+    mark_session(raw, false, |s| s.mark_clean_exit())
 }
 
 /// Returns a crash-marker handle sharing this session's marker slot, or null. The handle never
@@ -717,15 +688,5 @@ pub unsafe extern "C" fn exact_delivery_close(raw: *mut c_void) {
     }
 }
 
-#[cfg(target_os = "macos")]
-#[test]
-fn first_pixel_releases_the_launch_reply_even_on_refusal() {
-    let mut host = AppleDeliveryHost {
-        session: None,
-        reply: vec![0; 4096],
-        error: String::new(),
-    };
-    // SAFETY: The host is exclusively borrowed and its reply has no readers.
-    assert!(!unsafe { exact_delivery_mark_first_pixel(std::ptr::from_mut(&mut host).cast(), 0) });
-    assert_eq!(host.reply.capacity(), 0);
-}
+#[cfg(test)]
+mod tests;

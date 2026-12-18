@@ -201,7 +201,7 @@ fn seeded_swift_bundle_plan_decoder() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("decoder");
     let (raw, frame) = compiled_plan();
-    fs::write(dir.path().join("plain"), raw).unwrap();
+    fs::write(dir.path().join("plain"), &raw).unwrap();
     fs::write(dir.path().join("plan.bin"), frame).unwrap();
     assert!(Command::new("xcrun")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -220,4 +220,26 @@ fn seeded_swift_bundle_plan_decoder() {
         .status()
         .unwrap()
         .success());
+    let cached: Vec<_> = fs::read_dir(dir.path().join("plan-cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(cached.len(), 1);
+    let cached_bytes: &'static [u8] = fs::read(&cached[0]).unwrap().leak();
+    assert_eq!(cached_bytes, raw.as_slice());
+    let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
+        cached_bytes,
+    )
+    .unwrap();
+    let decoded = mapped.plan();
+    let range = cached_bytes.as_ptr_range();
+    assert!(decoded.strings.is_lent());
+    assert!(decoded.strings.iter().all(|s| range.contains(&s.as_ptr())));
+    assert!(matches!(decoded.code, std::borrow::Cow::Borrowed(_)));
+    if !decoded.code.is_empty() {
+        assert!(range.contains(&decoded.code.as_ptr()));
+    }
+    if !decoded.data.is_empty() {
+        assert!(range.contains(&decoded.data.as_ptr()));
+    }
 }

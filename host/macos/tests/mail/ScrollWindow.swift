@@ -129,6 +129,11 @@ private final class RecycledBox: SceneBoxView {
     ],
     [(12, 21), (13, 23), (14, 24)])
 
+  // The container and sibling text move together. The module must unmount.
+  check(
+    [row(10, .nativeview), row(11, .text)],
+    [row(20, .nativeview), row(21, .text)], [(10, 20), (11, 21)])
+
   var replacement = row(10, .text)
   replacement.generation = 2
   check(
@@ -159,7 +164,6 @@ private final class LabelLayer: CALayer {
   var paint = ExactScenePaint()
   paint.background_light = 0xff00_00ff
   paint.background_dark = paint.background_light
-  box.hasAuthoredPaint = true
   box.paint = paint
   // Configuration precedes placement, including on a recycled row.
   box.applyClip(ExactSceneClipRect(node: 1, x: 4, y: 0, width: 68, height: 24))
@@ -385,6 +389,13 @@ private final class LabelLayer: CALayer {
   let old = UInt32.max
   let box = RecycledBox(nodeId: old)
   precondition(host.views[old] == nil)
+  box.syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
+  guard box.accessibilityWrites.isEmpty else {
+    fatalError("wrote defaults \(box.accessibilityWrites)")
+  }
+  precondition(box.accessibilityRole() == .group && box.accessibilitySubrole() == nil)
+  precondition(box.isAccessibilityEnabled() && !box.isAccessibilityElement())
+  precondition(box.accessibilityLabel() == nil && box.accessibilityIdentifier() == "")
   func recycle(_ view: NSView) {
     host.views[old] = view
     let removed = host.detachMacRecycledViews([(old, old - 1)])
@@ -403,6 +414,8 @@ private final class LabelLayer: CALayer {
     )
   }
   box.syncAccessibility(role: .button, label: "Prior", identifier: "before", enabled: false)
+  precondition(box.accessibilityRole() == .button && !box.isAccessibilityEnabled())
+  precondition(box.accessibilityLabel() == "Prior" && box.accessibilityIdentifier() == "before")
   recycle(box)
   guard box.accessibilityRole() == .group, box.accessibilityLabel()?.isEmpty != false,
     box.isAccessibilityEnabled(), !box.isAccessibilityElement()
@@ -455,7 +468,11 @@ private final class LabelLayer: CALayer {
   }
   recycle(box)
   box.setAccessibilityIdentifier("external")
+  box.setAccessibilityRole(.link)
+  box.setAccessibilityEnabled(false)
+  precondition(box.accessibilityRole() == .link && !box.isAccessibilityEnabled())
   recycle(box)
+  precondition(box.accessibilityRole() == .group && box.isAccessibilityEnabled())
   for view in [SceneTextView(frame: .zero), NSView(frame: .zero)] {
     view.appearance = NSAppearance(named: .aqua)
     view.setAccessibilityIdentifier("prior")
