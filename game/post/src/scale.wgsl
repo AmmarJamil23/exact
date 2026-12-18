@@ -1,4 +1,3 @@
-@group(1) @binding(1) var scene_filter: sampler;
 @group(2) @binding(0) var scene: texture_2d<f32>;
 
 @vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {

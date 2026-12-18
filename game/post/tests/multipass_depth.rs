@@ -741,3 +741,57 @@ fn multipass_depth_bilateral_silhouettes_fallbacks_and_variance() {
         "depth-reading multi-pass effect must produce a distinct shader selection key"
     );
 }
+
+#[test]
+fn scaled_depth_passes_do_not_inherit_the_resize_sampler() {
+    use exact_gpu_device::BindingKind;
+
+    let args = Args {
+        mode: EffectMode::Combined,
+        ..Args::default()
+    };
+    let mut sim = Sim::new::<MultiPassGame>(args, 1, Identity::default()).unwrap();
+    let mut view = View::new(
+        ViewId(0),
+        Size {
+            width: 64.,
+            height: 64.,
+        },
+        1.,
+    )
+    .lit();
+    let mut meshes = Meshes::new().linear();
+    meshes.model(box_model([255; 4]));
+    let mut renderer = Renderer::for_post(Capabilities::default(), 1, 24);
+    renderer.add(meshes);
+    renderer.add(
+        exact_game_post::post!(lit; builtins, AmbientOcclusion, ContactShadows, Bloom).scaled(50),
+    );
+    renderer.light(ViewId(0));
+    renderer.advance(&mut sim, &mut [&mut view], 1, &Settings::default());
+    let frame = crate::lit_scene::draw(&sim, &view, &mut renderer, true);
+    let mut layouts = Vec::new();
+    let mut depth = false;
+    for command in &frame.commands {
+        match command {
+            Command::CreateBindGroupLayout(handle, entries) => layouts.push((handle, entries)),
+            Command::CreatePipelineLayout(_, groups) => {
+                let binds = |kind| {
+                    groups.iter().any(|group| {
+                        let (_, bindings) = layouts.iter().find(|(id, _)| *id == group).unwrap();
+                        bindings.iter().any(|binding| binding.kind == kind)
+                    })
+                };
+                if binds(BindingKind::DepthTexture) {
+                    depth = true;
+                    assert!(
+                        !binds(BindingKind::Sampler),
+                        "depth loads must work without depth filtering"
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(depth, "exercise a depth-reading layout");
+}
