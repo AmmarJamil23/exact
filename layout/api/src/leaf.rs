@@ -527,7 +527,12 @@ fn read_memoized_miss(
 ) -> Result<LeafMetrics, LayoutRefusal> {
     let m = read(source, ctx, known)?;
     let invariant_from = known[0].and_then(|_| source.and_then(|s| s.width_invariant_from()));
-    record_memo(memos.current(ctx.node, epoch, env), known, &m, invariant_from);
+    record_memo(
+        memos.current(ctx.node, epoch, env),
+        known,
+        &m,
+        invariant_from,
+    );
     Ok(m)
 }
 
