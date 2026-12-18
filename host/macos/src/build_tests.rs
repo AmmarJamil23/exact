@@ -194,7 +194,12 @@ fn compiled_plan() -> (Vec<u8>, Vec<u8>) {
     let dedicated = super::select_for_plan(&compiled.plan, &config, true);
     for host in [dedicated, dynamic_dev_selection(&config.minimum_os)] {
         let (_, links) = super::emit_links(&host);
-        assert_eq!(links.matches(super::delivery::MACOS_PLAN_READER).count(), 1);
+        assert_eq!(
+            links
+                .matches(crate::links::updates::MACOS_PLAN_READER)
+                .count(),
+            1
+        );
     }
     (raw, compiled.plan_bytes)
 }
@@ -212,7 +217,7 @@ fn seeded_swift_bundle_plan_decoder() {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "swiftc",
-            "../../apple/delivery/swift/BundlePlan.swift",
+            "swift/BundlePlan.swift",
             "tests/BundlePlanTests.swift",
             "-o"
         ])
@@ -247,6 +252,13 @@ fn seeded_swift_bundle_plan_decoder() {
     if !decoded.data.is_empty() {
         assert!(range.contains(&decoded.data.as_ptr()));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_keeps_the_raw_plan_when_framing_would_grow_it() {
+    let tiny: Vec<u8> = (0..32).collect();
+    assert_eq!(super::delivery::bundle_plan(tiny.clone()), tiny);
 }
 
 #[test]

@@ -1068,7 +1068,7 @@ pub fn dev_host_cache_key(minimum_os: &str, swift_dir: &Path) -> Result<String, 
     }
     crate::links::hash_shared_images(&mut hash);
     hash.update(crate::links_desktop::PICKER_VALUE);
-    hash.update(delivery::MACOS_PLAN_READER);
+    hash.update(crate::links::updates::MACOS_PLAN_READER);
     let apple = root().join("apple");
     for source in [
         "swift/Clock.c",

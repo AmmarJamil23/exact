@@ -1,6 +1,8 @@
 //! The delegate pins one generation for all windows, including the embedded fallback.
+pub(crate) const MACOS_PLAN_READER: &str = include_str!("../swift/BundlePlan.swift");
+
 pub(super) fn hooks(delivery: bool, ibex: bool) -> String {
-    let mut swift = String::from(exact_apple_tool::build::delivery::MACOS_PLAN_READER);
+    let mut swift = String::from(MACOS_PLAN_READER);
     if ibex {
         swift.push_str(
             r#"
