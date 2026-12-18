@@ -903,9 +903,14 @@ impl MountedRegion {
         #[cfg(not(test))]
         let rendered = 0;
         if let Some(sites) = sites {
-            sites
-                .borrow_mut()
-                .place(turn, self.position.parent, nodes, &self.live, &mut live)?;
+            sites.borrow_mut().place(
+                turn,
+                self.position.parent,
+                nodes,
+                &self.live,
+                &mut live,
+                image.siblings.as_deref(),
+            )?;
         } else {
             (self.links.tree.reconcile)(
                 turn,

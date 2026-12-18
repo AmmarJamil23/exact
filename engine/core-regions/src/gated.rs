@@ -271,12 +271,16 @@ impl<G: Gate> Walk<'_, '_, G> {
     ) -> Result<(), Trap> {
         let forest = self.forest;
         let children = forest.tree.children(group);
-        let split = prefix.is_empty() && children.len() > 1;
+        let split = !children.is_empty() && scope.siblings().is_some();
         for (position, (_, site)) in children.iter().enumerate() {
-            if split && self.budget.reuse(scope, position, rows.len()) {
+            let path = format!("{prefix}/{position}");
+            if split
+                && self
+                    .budget
+                    .reuse(scope, position, &path, rows.len(), &mut self.keep)
+            {
                 continue;
             }
-            let path = format!("{prefix}/{position}");
             match site {
                 Site::Node(id) => {
                     if !self.p.node(NodesId(*id)).handlers.is_empty() {
@@ -369,9 +373,7 @@ impl<G: Gate> Walk<'_, '_, G> {
                 }
             }
             if split {
-                if let Some((parts, reads)) = scope.siblings() {
-                    parts.finish(position, reads, rows.len(), self.budget.0);
-                }
+                self.budget.finish(scope, position, rows.len(), &self.keep);
             }
         }
         Ok(())

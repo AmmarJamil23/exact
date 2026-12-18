@@ -428,7 +428,7 @@ pub trait Scope {
     }
     /// Journal a refused intent; the caller keeps it only when its turn commits.
     fn refuse(&mut self, _intent: &str, _message: &str) {}
-    /// Whole renders may isolate each root site's reads from its siblings.
+    /// Whole renders may isolate each static site's reads from its siblings.
     fn siblings(
         &mut self,
     ) -> Option<(

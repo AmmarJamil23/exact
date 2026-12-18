@@ -336,16 +336,50 @@ impl Scope for ComponentFrame<'_> {
 /// The bytes every row of one candidate materializes, together.
 struct Budget(usize);
 impl Budget {
-    fn reuse(&mut self, scope: &mut dyn Scope, position: usize, rows: usize) -> bool {
-        scope.siblings().is_some_and(|(parts, reads)| {
-            parts.begin(
-                position,
-                reads,
-                rows,
-                &mut self.0,
-                exact_plan::strings::MAX_STRING,
-            )
-        })
+    fn usage(
+        &self,
+        rows: usize,
+        hook: &Option<&mut (dyn template::Sole + '_)>,
+    ) -> (usize, usize, usize) {
+        (
+            rows,
+            self.0,
+            hook.as_deref().map_or(0, template::Sole::outer_bytes),
+        )
+    }
+
+    fn reuse(
+        &mut self,
+        scope: &mut dyn Scope,
+        position: usize,
+        path: &str,
+        rows: usize,
+        hook: &mut Option<&mut (dyn template::Sole + '_)>,
+    ) -> bool {
+        let (parts, reads) = scope.siblings().unwrap();
+        let bytes = parts.begin(
+            position,
+            path,
+            reads,
+            self.usage(rows, hook),
+            exact_plan::strings::MAX_STRING - self.0,
+            |outer| hook.as_deref_mut().is_none_or(|h| h.retain(path, outer)),
+        );
+        if let Some(bytes) = bytes {
+            self.0 += bytes;
+        }
+        bytes.is_some()
+    }
+
+    fn finish(
+        &self,
+        scope: &mut dyn Scope,
+        position: usize,
+        rows: usize,
+        hook: &Option<&mut (dyn template::Sole + '_)>,
+    ) {
+        let (parts, reads) = scope.siblings().unwrap();
+        parts.finish(position, reads, self.usage(rows, hook));
     }
 
     fn charge(&mut self, bytes: usize, body: &[Step]) -> Result<(), Trap> {

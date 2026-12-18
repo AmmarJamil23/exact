@@ -1,200 +1,220 @@
-//! A forest's root sites have independent lexical scopes. Keep their direct
-//! row counts and dependencies in declaration order. The mounted collections
-//! already hold the rows, so a clean site needs no second copy of its tree.
+//! A static container's children have independent lexical scopes. Keep their
+//! direct row counts and dependencies in declaration order. Mounted collections
+//! hold the rows, so a clean site needs no second copy of its tree.
 use super::*;
 use alloc::{boxed::Box, collections::BTreeSet};
 
-/// A whole render's subscriptions. Window and panel selection reads can
-/// fall outside the independent sites. Keep those cells separately.
 pub struct Subscriptions {
-    cells: Box<[usize]>,
-    siblings: Option<Box<Siblings>>,
+    cells: Box<BTreeSet<usize>>,
+    parts: Box<[Part]>,
 }
 
 impl Subscriptions {
-    pub fn new(reads: BTreeSet<usize>, siblings: Option<Box<Siblings>>) -> Self {
+    pub fn new(cells: BTreeSet<usize>, siblings: Option<Box<Siblings>>) -> Self {
         Self {
-            cells: reads.into_iter().collect(),
-            siblings: siblings.filter(|s| !s.parts.is_empty()),
+            cells: Box::new(cells),
+            parts: siblings
+                .map_or_else(Vec::new, |s| s.parts)
+                .into_boxed_slice(),
         }
     }
 
     pub fn reads_any(&self, changed: &BTreeSet<usize>) -> bool {
-        if changed.is_empty() {
-            return false;
-        }
-        changed
-            .iter()
-            .any(|cell| self.cells.binary_search(cell).is_ok())
-            || self
-                .siblings
-                .as_ref()
-                .is_some_and(|s| s.parts.iter().any(|part| !changed.is_disjoint(&part.reads)))
+        !changed.is_disjoint(&self.cells)
     }
 
-    /// Stage reads and frame writes together. Even an unread local must
-    /// reach its owner so the next event sees the new value.
+    /// Even an unread local must reach its owner for the next event.
     pub fn candidate<V>(
         &self,
         changed: &BTreeSet<usize>,
         writes: &instances::LocalWrites<V>,
     ) -> Box<Siblings> {
-        let Some(siblings) = &self.siblings else {
-            return Box::default();
-        };
-        let mut parts = siblings.parts.clone();
-        for part in &mut parts {
-            part.old_rows = part.rows;
-            part.reuse = !part.volatile && changed.is_disjoint(&part.reads);
-        }
-        // Root sites start with an empty context. All descendants, including
-        // slot fills, share their first /position, before any keyed payload.
-        for address in writes.keys() {
-            let owner = address
-                .strip_prefix('/')
-                .and_then(|path| path.split_once(['/', ':']))
-                .and_then(|(position, _)| position.parse::<usize>().ok());
-            let Some(part) = owner.and_then(|i| parts.get_mut(i)) else {
-                return Box::default();
-            };
-            part.reuse = false;
-        }
-        if !parts.iter().any(|p| p.reuse && p.rows != 0) {
-            return Box::default();
-        }
         Box::new(Siblings {
-            parts,
+            parts: self.parts.to_vec(),
+            changed: changed.clone(),
+            writes: writes.keys().cloned().collect(),
             ..Siblings::default()
         })
     }
 
     /// A design change can replace bindings without a graph write.
     pub fn invalidate(&mut self) {
-        if self.siblings.is_some() {
-            *self = Self::new(self.all(), None);
-        }
-    }
-
-    fn all(&self) -> BTreeSet<usize> {
-        let mut cells: BTreeSet<_> = self.cells.iter().copied().collect();
-        if let Some(siblings) = &self.siblings {
-            siblings.restore(&mut cells);
-        }
-        cells
+        self.parts = Box::default();
     }
 }
 
 impl core::fmt::Debug for Subscriptions {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.all().fmt(f)
+        self.cells.fmt(f)
     }
 }
 
 #[derive(Default)]
 pub struct Siblings {
     parts: Vec<Part>,
-    earlier: BTreeSet<usize>,
-    start: (usize, usize),
+    stack: Vec<Frame>,
+    changed: BTreeSet<usize>,
+    writes: Vec<String>,
     disabled: bool,
+    reused: bool,
+}
+
+struct Frame {
+    parents: Vec<Part>,
+    earlier: BTreeSet<usize>,
+    start: (usize, usize, usize),
     volatile: bool,
 }
 
 #[derive(Clone, Default)]
-struct Part {
+pub(super) struct Part {
+    path: Rc<str>,
     reads: Rc<BTreeSet<usize>>,
+    pub(super) children: Rc<[Part]>,
     bytes: usize,
-    rows: usize,
+    outer: usize,
+    pub(super) rows: usize,
     old_rows: usize,
-    reuse: bool,
+    pub(super) reuse: bool,
     volatile: bool,
 }
 
 impl Siblings {
     /// A non-cell input or journal entry must be replayed on the next render.
     pub fn invalidate(&mut self) {
-        self.volatile = true;
-    }
-
-    fn restore(&self, reads: &mut BTreeSet<usize>) {
-        for part in &self.parts {
-            reads.extend(part.reads.iter().copied());
+        if let Some(frame) = self.stack.last_mut() {
+            frame.volatile = true;
         }
     }
 
-    /// Panel selection needs every node. A pass that skipped any site must
-    /// start again, and a pass with waiting panels cannot seed reuse.
-    pub fn require_complete(&mut self, reads: &mut BTreeSet<usize>) -> bool {
-        self.restore(reads);
-        let retry = self.reused();
+    /// Panel selection needs every node. Retry a partial pass and prevent
+    /// a pass with waiting panels from seeding reuse.
+    pub fn require_complete(&mut self) -> bool {
         self.parts.clear();
         self.disabled = true;
-        retry
+        core::mem::take(&mut self.reused)
     }
 
-    pub(super) fn reused(&self) -> bool {
-        self.parts.iter().any(|part| part.reuse)
+    pub(super) fn retained(&self) -> &[Part] {
+        if self.reused {
+            &self.parts
+        } else {
+            &[]
+        }
     }
 
     pub fn begin(
         &mut self,
         index: usize,
+        path: &str,
         reads: &mut BTreeSet<usize>,
-        rows: usize,
-        bytes: &mut usize,
-        limit: usize,
-    ) -> bool {
+        start: (usize, usize, usize),
+        remaining: usize,
+        retain: impl FnOnce(usize) -> bool,
+    ) -> Option<usize> {
         if self.disabled {
-            return false;
+            return None;
         }
-        if index == self.parts.len() {
-            self.parts.push(Part::default());
+        let fresh = index == self.parts.len();
+        if fresh {
+            self.parts.push(Part {
+                path: path.into(),
+                ..Part::default()
+            });
         }
         let part = &mut self.parts[index];
-        // If the old charge no longer fits, execute normally to report the
-        // exact binding and PC of the first charge that crosses the limit.
-        if part.reuse && part.bytes <= limit.saturating_sub(*bytes) {
-            *bytes += part.bytes;
-            return true;
+        part.old_rows = part.rows;
+        // Only static paths split. Stop at the first arm or call, before a
+        // key can contain separators. Replay on overflow for the exact trap.
+        part.reuse = !fresh
+            && !part.volatile
+            && part.bytes <= remaining
+            && self.changed.is_disjoint(&part.reads)
+            && !self.writes.iter().any(|w| {
+                w.strip_prefix(path)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
+            })
+            && retain(part.outer);
+        if part.reuse {
+            self.reused = true;
+            reads.extend(part.reads.iter().copied());
+            return Some(part.bytes);
         }
-        part.reuse = false;
-        self.earlier = core::mem::take(reads);
-        self.start = (rows, *bytes);
-        false
+        let children = part.children.to_vec();
+        self.stack.push(Frame {
+            parents: core::mem::replace(&mut self.parts, children),
+            earlier: core::mem::take(reads),
+            start,
+            volatile: false,
+        });
+        None
     }
 
-    pub fn finish(&mut self, index: usize, reads: &mut BTreeSet<usize>, rows: usize, bytes: usize) {
-        if self.disabled {
+    pub fn finish(
+        &mut self,
+        index: usize,
+        reads: &mut BTreeSet<usize>,
+        end: (usize, usize, usize),
+    ) {
+        let Some(frame) = self.stack.pop() else {
             return;
-        }
+        };
+        let children = core::mem::replace(&mut self.parts, frame.parents);
         let part = &mut self.parts[index];
-        core::mem::swap(reads, &mut self.earlier);
-        part.reads = Rc::new(core::mem::take(&mut self.earlier));
-        part.rows = rows - self.start.0;
-        part.bytes = bytes - self.start.1;
-        part.volatile = core::mem::take(&mut self.volatile);
+        part.children = children.into();
+        part.reads = Rc::new(core::mem::replace(reads, frame.earlier));
+        reads.extend(part.reads.iter().copied());
+        part.rows = end.0 - frame.start.0;
+        part.bytes = end.1 - frame.start.1;
+        part.outer = end.2 - frame.start.2;
+        part.volatile = frame.volatile;
+        if frame.volatile {
+            self.invalidate();
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Replaced {
+    pub paths: Vec<String>,
+    pub fields: Vec<SlotId>,
+}
+
+impl Replaced {
+    /// A call can own local state even when it emits no mounted rows.
+    pub(super) fn record(&mut self, parts: &[Part]) {
+        self.paths.extend(
+            parts
+                .iter()
+                .filter(|p| !p.reuse && p.children.is_empty())
+                .map(|p| String::from(&*p.path)),
+        );
     }
 
-    /// The old and new offsets include retained spans. Only slots in
-    /// rendered spans need to be looked up or have their fields replaced.
+    /// Only rendered spans need new fields. A split static wrapper stays
+    /// mounted, so leave its descendants to their own collection.
     pub(super) fn place<V: Clone>(
-        &self,
+        &mut self,
+        parts: &[Part],
         turn: &mut Turn<'_>,
         parent: SlotId,
         nodes: &mut [Node<V>],
         previous: &Instances<V>,
-        next: &mut Instances<V>,
         text: fn(&V) -> &str,
     ) -> Result<Vec<SlotId>, CoreFault> {
         let current = turn.collection(parent).ok_or(CoreFault::InvalidPlan)?;
         let (mut before, mut after) = (0usize, 0usize);
-        let mut replaced = Vec::new();
         let mut dropped = Vec::new();
         let mut positions = Vec::with_capacity(nodes.len());
-        for (index, part) in self.parts.iter().enumerate() {
+        let mut at = self.fields.len();
+        for part in parts {
             if !part.reuse {
-                replaced.push(alloc::format!("/{index}"));
+                let first = dropped.len();
                 for at in before..before + part.old_rows {
                     dropped.push(current.order().select_logical(at as u32)?);
+                }
+                if part.children.is_empty() && previous.has_fields() {
+                    self.fields.extend_from_slice(&dropped[first..]);
                 }
                 for at in after..after + part.rows {
                     positions.push(u32::try_from(at).map_err(|_| CoreFault::IntegerOverflow)?);
@@ -206,11 +226,9 @@ impl Siblings {
         if before != current.order().len() as usize || positions.len() != nodes.len() {
             return Err(CoreFault::InvalidPlan);
         }
-        let roots = dropped.len();
-        let mut at = 0;
-        while previous.has_fields() && at < dropped.len() {
-            if let Some(children) = turn.collection(dropped[at]) {
-                dropped.extend(children.iter());
+        while at < self.fields.len() {
+            if let Some(children) = turn.collection(self.fields[at]) {
+                self.fields.extend(children.iter());
             }
             at += 1;
         }
@@ -218,8 +236,7 @@ impl Siblings {
             .iter_mut()
             .map(|node| take_fields(node, text))
             .collect();
-        turn.replace_sites(parent, rows, Some((&dropped[..roots], &positions)))?;
-        *next = previous.staged_roots(&replaced, &dropped, core::mem::take(next));
+        turn.replace_sites(parent, rows, Some((&dropped, &positions)))?;
         let placed = turn.collection(parent).ok_or(CoreFault::InvalidPlan)?;
         positions
             .into_iter()
