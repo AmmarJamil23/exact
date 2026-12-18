@@ -815,6 +815,12 @@ impl<'a, R> Entry<'a, R> {
     }
 }
 
+impl<'a, R: Default> Entry<'a, R> {
+    pub fn or_default(self) -> &'a mut (R, String) {
+        self.or_insert_with(Default::default)
+    }
+}
+
 impl<R: Clone> Clone for Rows<R> {
     fn clone(&self) -> Self {
         #[cfg(test)]
