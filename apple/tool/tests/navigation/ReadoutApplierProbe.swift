@@ -16,6 +16,7 @@ enum SceneTable: UInt32 {
   case entry = 6
   case label = 7
   case authored = 8
+  case nativeviewdata = 9
 }
 enum SceneKind: UInt32 {
   case box = 0
@@ -50,6 +51,7 @@ enum SceneRole: UInt32 {
   case alert = 5
   case separator = 6
   case button = 7
+  case group = 8
   var control: Bool { self == .button }
   var traits: UIAccessibilityTraits {
     switch self {
@@ -299,7 +301,9 @@ final class Snapshot {
       case SceneTable.node.rawValue:
         nodes.removeValue(forKey: id)
         kids.removeValue(forKey: id)
-        parents.removeValue(forKey: id)
+        if let parent = parents.removeValue(forKey: id), parent >= 0 {
+          kids[UInt32(parent)]?.removeAll { $0 == id }
+        }
         chromeItems.removeValue(forKey: id)
         authoredRows.removeValue(forKey: id)
       case SceneTable.entry.rawValue:
@@ -372,6 +376,7 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func applyTextSelection(
   _ host: SessionView, _ id: UInt32, _ view: UIView, _ enabled: Bool
 ) {}
+@MainActor func settleFoldDisplay(_ host: SessionView) {}
 @MainActor func refreshFitDetents(_ host: SessionView, _ geometry: [UInt32]) {}
 @MainActor func addVectorTouched(_ touched: inout Set<UInt32>, _ rev: Revision, _ snap: Snapshot) {}
 @MainActor func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ rev: Revision) {}
@@ -454,6 +459,7 @@ final class SessionView: UIView {
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func style(_ id: UInt32) {}
   func applyLabel(_ label: UILabel, _ id: UInt32) { label.text = snapshot?.text(id) }
+  func viewShapeFlags() -> UInt32 { 0 }
   func controlFace(_ id: UInt32) {}
   func vectorFace(_ id: UInt32) {}
   func hrefFace(_ id: UInt32) {}
@@ -756,8 +762,7 @@ struct ReadoutApplierProbeMain {
     let r7b = SceneRevision()
     r7b.header = ExactSceneHeader(revision: 9, whole: 0, roots: 1)
     r7b.children = [20]
-    r7b.nodes = [ExactSceneNode(node: 21, kind: SceneKind.box.rawValue, width: 390, height: 44)]
-    r7b.nodeChildren = [21: [27, 23]]
+    // A header reorder refreshes the same route and masks a missed node removal.
     r7b.removals = [ExactSceneRemoval(table: SceneTable.node.rawValue, key: 28)]
     _ = try! host.apply(r7b)
     check(
@@ -811,6 +816,7 @@ struct ReadoutApplierProbeMain {
     let vc2 = UIViewController()
     let vc3 = UIViewController()
     host.controllers[2] = vc2
+    nav.setViewControllers([vc2], animated: false)
     let r8b1 = SceneRevision()
     r8b1.header = ExactSceneHeader(revision: 12, whole: 0, roots: 1)
     r8b1.children = [20]
@@ -822,21 +828,24 @@ struct ReadoutApplierProbeMain {
         node: 27, route: 20, header: 21, ordinal: 0, flags: 1 | chromeReadoutFlag)
     ]
     _ = try! host.apply(r8b1)
+    checkPresentedInBar(progressView, "controller 2 progress")
     check(
       vc2.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
         == true,
       "Frame 8b setup must attach progressView to vc2 bar")
     host.controllers.removeValue(forKey: 2)
     host.controllers[3] = vc3
+    nav.setViewControllers([vc3], animated: false)
     let r8b2 = SceneRevision()
     r8b2.header = ExactSceneHeader(revision: 13, whole: 0, roots: 1)
     r8b2.children = [20]
     r8b2.removals = [ExactSceneRemoval(table: SceneTable.entry.rawValue, key: 2)]
     r8b2.entries = [ExactSceneEntry(visit: 3, node: 20, outlet: 1)]
     _ = try! host.apply(r8b2)
+    checkPresentedInBar(progressView, "controller 3 progress")
     check(
       vc3.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
-        == true && progressView.superview !== headerView,
+        == true && chromeOwnsReadoutView(host, 27, progressView),
       "replacement controller claiming surviving readout must keep it in the bar")
 
     if failures.isEmpty {

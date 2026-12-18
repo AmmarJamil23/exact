@@ -92,10 +92,10 @@ fn readout_applier_lifecycle_and_refuses_seeds() -> Result<()> {
         ),
         (
             "drop-replacement-reproject",
+            1,
             0,
-            0,
-            "var itemRoutes = removedChromeItemRoutes.union(readoutRoutes)",
-            "var itemRoutes = removedChromeItemRoutes",
+            "lhs.view === rhs.view",
+            "true",
             "in-place readout view replacement did not re-project bar item",
         ),
         (
