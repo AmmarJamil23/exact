@@ -594,6 +594,26 @@ pub fn plan_uses_vectors(p: &Plan) -> bool {
     p.nodes.iter().any(|n| n.node_type == svg)
 }
 
+/// Internal routes and explicit link roles need the same accessibility label as external URLs.
+pub fn plan_uses_link_role(p: &Plan) -> bool {
+    use exact_kernel_style::generated::PropId;
+    p.bindings.iter().any(|b| {
+        if b.kind != exact_plan::BindingKind::Prop {
+            return false;
+        }
+        let matches: fn(&str) -> bool = match PropId::from_wire(b.id) {
+            Some(PropId::Href) => |word| !word.is_empty(),
+            Some(PropId::AccessibilityRole) => |word| {
+                word.split_ascii_whitespace()
+                    .any(|token| token.eq_ignore_ascii_case("link"))
+            },
+            _ => return false,
+        };
+        let mut found = false;
+        !exact_core_plan::closed_words(p, &b, |word| found |= matches(word)) || found
+    })
+}
+
 /// Whether `p` declares any `href` property binding that can resolve to an external URL
 /// (matching `core-engine` `publication.rs`: non-empty and not a single-leading-slash app path).
 pub fn plan_uses_hrefs(p: &Plan) -> bool {

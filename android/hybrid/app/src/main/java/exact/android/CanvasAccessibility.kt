@@ -916,12 +916,6 @@ internal class CanvasAccessibility(
         return createAccessibilityNodeInfo(id)
     }
 
-    // Keep the system ID only. The view resolves its label again when the app language changes.
-    private object LinkRole {
-        const val KEY = "AccessibilityNodeInfo.roleDescription"
-        val id = android.content.res.Resources.getSystem().getIdentifier("granularity_label_link", "string", "android")
-    }
-
     override fun createAccessibilityNodeInfo(virtualViewId: Int): AccessibilityNodeInfo? {
         if (!isSurfaceExposed()) {
             if (virtualViewId != HOST_VIEW_ID) return null
@@ -985,9 +979,7 @@ internal class CanvasAccessibility(
         if (DATE_PICKERS && node.kind == KIND_BUTTON && node.isFieldReadonly) info.isClickable = false
         info.isScrollable = node.canScrollX || node.canScrollY
         applyAccessibilityNodeRoleAndRange(info, node)
-        if (node.role == ROLE_LINK) {
-            info.extras.putCharSequence(LinkRole.KEY, view.resources.getText(LinkRole.id, "link"))
-        }
+        applyLinkRole(info, node, view)
         val focused = axFocusedId == virtualViewId && axFocusedGeneration == node.generation
         info.isAccessibilityFocused = focused
         info.addAction(

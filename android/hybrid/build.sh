@@ -326,10 +326,10 @@ fi
 echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profile)..."
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
-    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
+    --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-link-role --has-vectors --has-fonts \
     --has-font-typography --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
     "$stage/assets/app.plan" > "$stage/plan-flags"
-read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
+read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_layout_motion has_clipboard has_hrefs has_link_role has_vectors has_fonts \
     has_font_typography has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
 rm -f "$stage/assets/app.plan.map.json" "$stage/assets/app.bundle.json" "$stage/assets/app.bundle.mjs" "$stage/assets"/.app.*.exact-publication.lock
 if [ "$has_ibc" = "1" ]; then
@@ -708,6 +708,9 @@ echo "[3/6] Compiling Kotlin/Java sources..."
 set --
 for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     base=$(basename "$f")
+    if [ "$base" = LinkRoleStub.kt ] && [ "$has_link_role" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/links/LinkRole.kt"
+    fi
     if [ "$base" = ExactPickerHostStub.kt ] && [ "$has_date_picker" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/pickers/ExactPickerHost.kt"
     fi
@@ -1025,6 +1028,9 @@ compile_host() {
     rm -f "$stage/classes/exact/android/SettingsStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    if [ "$has_link_role" = 0 ]; then
+        rm -f "$stage/classes/exact/android/LinkRoleStubKt.class"
+    fi
     if [ "$has_date_picker" = 0 ]; then
         rm -f "$stage/classes/exact/android/ExactPickerHostStubKt.class"
     fi

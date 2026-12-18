@@ -1,0 +1,17 @@
+package exact.android
+
+import android.content.res.Resources
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+
+// Resolve the ID on the first link. The label follows the view's current language.
+private object LinkRole {
+    val id = Resources.getSystem().getIdentifier("granularity_label_link", "string", "android")
+}
+
+internal fun applyLinkRole(info: AccessibilityNodeInfo, node: SceneNode, view: View) {
+    if (node.role == ROLE_LINK) {
+        val label = view.resources.getText(LinkRole.id, "link")
+        info.extras.putCharSequence("AccessibilityNodeInfo.roleDescription", label)
+    }
+}
