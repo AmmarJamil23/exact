@@ -108,7 +108,7 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
     super.layout()
     if bounds.width <= 0.5 || bounds.height <= 0.5 {
       clearBitmap()
-    } else if cachedImage == nil || cachedSize != bounds.size {
+    } else if cachedImage == nil || cachedSize != bounds.size || cachedScale != rasterScale {
       needsDisplay = true
     }
   }
@@ -133,12 +133,12 @@ final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
   }
 
   override func updateLayer() {
-    guard let layer else { return }
+    guard layer != nil else { return }
     guard !isHiddenOrHasHiddenAncestor, !decodedLines.isEmpty, host?.session != nil,
       bounds.width > 0.5, bounds.height > 0.5
     else { return clearBitmap() }
     let drawing = macViewAppearance(self)
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let scale = rasterScale
     let space = macOutputColorSpace(window)
     if matchesBitmap(size: bounds.size, scale: scale, appearance: drawing, space: space) { return }
     var pw = max(1, Int(ceil(bounds.width * scale)))

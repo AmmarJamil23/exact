@@ -692,7 +692,8 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
       edgeLayers?.layout(self)
       return
     }
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let scale = macRasterScale(
+      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
     if cachedImage == nil || cachedSize != bounds.size || cachedScale != scale {
       needsDisplay = true
     }
@@ -717,7 +718,7 @@ final class SceneTextView: SceneTextLayerView, MacBorderSurface {
     guard !isHiddenOrHasHiddenAncestor, let label, !label.text.isEmpty, bounds.width > 0.5,
       bounds.height > 0.5
     else { return clearBitmap() }
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let scale = rasterScale
     let space = macOutputColorSpace(window)
     if matchesBitmap(size: bounds.size, scale: scale, appearance: drawing, space: space) { return }
     let ink =
@@ -935,12 +936,17 @@ class SceneTextLayerView: SceneIdentifiedView {
 
   override init(frame: NSRect) {
     super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
     wantsLayer = true
     layerContentsRedrawPolicy = .onSetNeedsDisplay
   }
 
   required init?(coder: NSCoder) {
     preconditionFailure("create text view programmatically")
+  }
+
+  var rasterScale: CGFloat {
+    macRasterScale(self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
   }
 
   override var isFlipped: Bool { true }
@@ -1002,7 +1008,7 @@ class SceneTextLayerView: SceneIdentifiedView {
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    let next = window?.backingScaleFactor ?? 2.0
+    let next = macRasterScale(self, window?.backingScaleFactor ?? 2.0)
     if next != cachedScale { layer?.contentsScale = next }
     if next != cachedScale || cachedImage?.colorSpace != macOutputColorSpace(window) {
       invalidateBitmap()

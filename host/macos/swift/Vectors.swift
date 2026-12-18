@@ -263,13 +263,17 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     }
   }
 
+  private var rasterScale: CGFloat {
+    window.map { macRasterScale(self, $0.backingScaleFactor) } ?? layer?.contentsScale ?? 2.0
+  }
+
   override func updateLayer() { repaint() }
 
   func repaint() {
     guard let store, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty, let layer else { return }
     let appearance = macViewAppearance(self)
     let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    let scale = window?.backingScaleFactor ?? layer.contentsScale
+    let scale = rasterScale
     let tint = current.map { dark ? $0.1 : $0.0 }
     let rows = rowColors.isEmpty ? [] : rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } }
     let key = VectorDrawing(
@@ -362,7 +366,11 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   }
   override func layout() {
     super.layout()
-    if drawing?.size != bounds.size { needsDisplay = true }
+    if let drawing, drawing.scale != rasterScale {
+      repaint()
+    } else if drawing?.size != bounds.size {
+      needsDisplay = true
+    }
   }
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()

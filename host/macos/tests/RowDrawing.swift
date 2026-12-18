@@ -1,5 +1,7 @@
 import AppKit
 
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
+
 protocol MacAccessibilityLeaf: AnyObject {
   var axHidden: Bool { get set }
 }

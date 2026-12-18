@@ -170,7 +170,7 @@ final class MacDialogHost {
     let invoker: UInt32?
     let invokerGeneration: UInt32?
   }
-  private let nativePopovers = MacPopoverHost()
+  let nativePopovers = MacPopoverHost()
   private var openPopovers: [UInt32: Popover] = [:]
   private var lastDismissal: (popover: Popover, time: TimeInterval)?
   private var stack: [MacDialogOpening] = []
@@ -256,7 +256,7 @@ final class MacDialogHost {
   // A covering content view extends under the title bar. Native sheets start below it.
   private func availableHeight(in surface: NSView) -> CGFloat {
     guard !background, let window = surface.window else { return surface.bounds.height }
-    return min(surface.bounds.height, window.contentLayoutRect.height)
+    return min(surface.frame.height, window.contentLayoutRect.height)
   }
 
   /// Release the old container before the applier configures or reuses its view.
@@ -457,10 +457,13 @@ final class MacDialogHost {
         // A status item's source view stays hidden even when its button is visible.
         let anchor = invoker.flatMap { macStatusButton(host, $0) } ?? anchorView
         content.setFrameSize(spec.size)
-        nativePopovers.show(dialogId, content: content, anchor: anchor) { [weak self] closedId in
+        nativePopovers.show(
+          dialogId, content: macPopoverContent(host, content, anchor), anchor: anchor
+        ) { [weak self] closedId in
           self?.popoverClosedByPlatform(closedId)
         }
       }
+      host.resnapDescendants(dialogId, in: snapshot)
       focusInitialField()
       return
     }
@@ -522,6 +525,7 @@ final class MacDialogHost {
     content.autoresizingMask = [.width, .height]
     container.addSubview(content)
     sheetWin.contentView = container
+    host.resnapDescendants(dialogId, in: snapshot)
     refreshSheetSubtreeDisplay(content)
     focusInitialField()
     if background { return }
@@ -594,8 +598,9 @@ final class MacDialogHost {
     } else if alert == nil, let host, let content = host.views[dialogId] {
       content.removeFromSuperview()
       content.isHidden = true
-      let parent = host.snapshot.map { host.placement(dialogId, in: $0).0 } ?? host
+      let parent = host.snapshot.map { host.placement(dialogId, in: $0).parent } ?? host
       parent.addSubview(content)
+      if let scene = host.snapshot { host.resnapDescendants(dialogId, in: scene) }
     }
     openBackgroundOverlays.removeValue(forKey: dialogId)?.removeFromSuperview()
     reportPresentedStack()

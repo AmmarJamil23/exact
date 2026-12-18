@@ -136,6 +136,23 @@ func workerTextFrame(
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
+    if selected.page_zoom && !selected.origin {
+        swift.push_str(include_str!("../swift/PageZoom.swift"));
+        if selected.dialogs && selected.native_hints {
+            swift.push_str(include_str!("../swift/PagePopovers.swift"));
+        } else {
+            swift.push_str("@inline(__always) func zoomMacPresentations(_: SessionView) {}\n");
+        }
+    } else {
+        swift.push_str(
+            r#"struct MacPageZoom {
+  @inline(__always) var factor: CGFloat { 1 }
+  @inline(__always) func insets(_ safe: NSEdgeInsets) -> NSEdgeInsets { safe }
+}
+@inline(__always) func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
+"#,
+        );
+    }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)
@@ -627,8 +644,8 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
   }
 }
 struct MacDocumentMotion {
-  @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode, _ grid: PixelGrid) {}
-  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>) {}
+  @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode) {}
+  @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>, _ sharedGrid: PixelGrid?) {}
 }
 "#
     });
@@ -718,9 +735,8 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
     } else {
         swift.push_str("  return \"\"\n}\n");
     }
-    if selected.test_identifiers {
-        swift.push_str(
-            r#"func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {
+    swift.push_str(if selected.test_identifiers {
+        r#"func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {
   class Box {
     var slots: [UInt32: UInt32]
     var map: [UInt32: String]
@@ -743,13 +759,10 @@ func macWhitespaceWraps(_ raw: UInt32) -> Bool {
 func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
   if let cursor { exact_identifier_cursor_free(cursor) }
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(
-            "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n",
-        );
-    }
+        "@inline(__always) func collectTestIdentifiers(_ session: UnsafeMutableRawPointer, _ cursor: inout OpaquePointer?, _ slots: inout [UInt32: UInt32], _ out: inout [UInt32: String]) {}\n@inline(__always) func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {}\n"
+    });
     if selected.scroll && selected.scroll_positions {
         swift.push_str(include_str!(
             "../../../apple/swift/ScrollPositionAxes.swift"
@@ -1181,7 +1194,7 @@ func postMacImageSizes(
     source: source, kind: row?.kind ?? 0, fit: style?.fit ?? 0, tint: tint, drawing: drawing, generation: gen,
     label: snapshot.name(id), symbolPointSize: row?.kind == 2 ? snapshot.font(id).map {{ CGFloat($0) }} : nil,
     symbolWeight: row?.kind == 2 ? macSymbolWeight(snapshot, id) : .regular,
-    hintSize: node.frame.size, scale: host.window?.backingScaleFactor ?? host.textScale,
+    hintSize: node.frame.size, scale: host.textScale,
     loader: macWindowImages(host).loader
   ) {{ [weak host{capture}] size in
     {outcome}

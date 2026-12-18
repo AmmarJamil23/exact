@@ -72,6 +72,7 @@ final class SessionView: NSView {
   var firstFrameTime: Double?
   private var localEventMonitor: Any?
   private var rootTrackingArea: NSTrackingArea?
+  var pageZoom = MacPageZoom()
   private var viewport = AppViewport()
   private enum ViewportLayout { case ready, applying, pending }
   private var viewportLayout = ViewportLayout.ready
@@ -338,9 +339,9 @@ final class SessionView: NSView {
   let sharing = MacShare(), fades = MacFades()
   var layoutViewport = MacLayoutViewport(), placementScale: CGFloat = 1
 
-  private func updateWindowTextScale() {
+  func updateWindowTextScale() {
     guard let window, let macSetTextScale else { return }
-    let scale = window.backingScaleFactor
+    let scale = window.backingScaleFactor * pageZoom.factor
     guard let session, !retired, scale.isFinite, scale > 0, scale != textScale else { return }
     switch macSetTextScale(session, Float(scale)) {
     case 1:

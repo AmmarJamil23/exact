@@ -24,6 +24,8 @@ struct PixelGrid {
   }
 }
 
+typealias MacPlacement = (parent: NSView, frame: CGRect, origin: CGPoint, grid: PixelGrid)
+
 // Changes to a caption or option can affect its control. Refresh scroll
 // extents even when the container's own geometry did not change.
 func includeMacOwners(
@@ -242,6 +244,7 @@ extension SessionView {
     var scrollExtentDirty = Set<UInt32>()
     let grid = PixelGrid(scale: textScale)
     let newScale = grid.scale != placementScale
+    let hasSurfaces = routeOwners.hasMounts || (macosHasDialogs && appOpenDialogsCount(self) > 0)
     var resnapRoots: [UInt32] = []
     func markScrollAncestors(_ ids: some Sequence<UInt32>) {
       var seen = Set<UInt32>()
@@ -327,7 +330,8 @@ extension SessionView {
           }
           if before?.generation != row.generation { movedParents.insert(row.node) }
           if let before, before.x != row.x || before.y != row.y {
-            if grid.changesAlignment(from: before, to: row) {
+            let surface = hasSurfaces ? placement(row.node, in: snapshot).grid : grid
+            if surface.changesAlignment(from: before, to: row) {
               resnapRoots.append(row.node)
             } else if views[row.node] == nil {
               movedParents.insert(row.node)
@@ -337,7 +341,7 @@ extension SessionView {
         guard let before else { continue }
         if before.generation != row.generation { transitions.placing(self, snapshot, row.node) }
         if !newScale && sameChildren && before.y != row.y {
-          motion.collect(self, snapshot, before, row, grid)
+          motion.collect(self, snapshot, before, row)
         }
         let changed = before.flags ^ row.flags
         if changed & SceneFlag.authoredInert != 0 { inertRoots.append(row.node) }
@@ -419,7 +423,7 @@ extension SessionView {
       updates = snapshot.all
     } else {
       var set = Set(revision.nodes.map(\.node))
-      if resnapRoots.isEmpty { motion.apply(self, snapshot, &set) }
+      if resnapRoots.isEmpty { motion.apply(self, snapshot, &set, hasSurfaces ? nil : grid) }
       set.formUnion(changedRoots)
       for id in changedColumns where snapshot.node(id) != nil { set.insert(id) }
       set.formUnion(revision.presented)
@@ -548,23 +552,23 @@ extension SessionView {
 
     // Mount and frame strictly `placementIds` (`O(changed)` on incremental revisions; `LLP 1253.000` D1).
     var parentCache: [UInt32: (NSView, CGPoint, CGPoint)] = [:]
-    func cachedPlacement(_ id: UInt32) -> (NSView, CGRect, CGPoint) {
+    func cachedPlacement(_ id: UInt32) -> MacPlacement {
       let up = snapshot.parent(id)
-      guard !routeOwners.hasMounts, up >= 0, let node = snapshot.node(id) else {
+      guard !hasSurfaces, up >= 0, let node = snapshot.node(id) else {
         return placement(id, in: snapshot)
       }
       let pid = UInt32(up)
       let (parent, local, abs) =
         parentCache[pid]
         ?? {
-          let (p, f, a) = placement(pid, in: snapshot)
+          let (p, f, a, _) = placement(pid, in: snapshot)
           let v = views[pid].map { (containerView($0), CGPoint.zero, a) } ?? (p, f.origin, a)
           parentCache[pid] = v
           return v
         }()
       return (
         parent, node.frame.offsetBy(dx: local.x, dy: local.y),
-        CGPoint(x: CGFloat(node.x) + abs.x, y: CGFloat(node.y) + abs.y)
+        CGPoint(x: CGFloat(node.x) + abs.x, y: CGFloat(node.y) + abs.y), grid
       )
     }
     var placedCount = 0
@@ -592,8 +596,8 @@ extension SessionView {
           view, snapshot.scrollExtent(id), revision: revision, extentDirty: extentDirty)
         continue
       }
-      let (targetParent, frame, absOrigin) = cachedPlacement(id)
-      let snapped = grid.snapRect(frame, origin: absOrigin, in: targetParent)
+      let (targetParent, frame, absOrigin, surface) = cachedPlacement(id)
+      let snapped = surface.snapRect(frame, origin: absOrigin, in: targetParent)
       if !whole { transitions.placing(self, snapshot, id) }
       var attachedOrMoved = false
       var placedBeforeAttachment = false
@@ -662,9 +666,9 @@ extension SessionView {
     pool.detachUnclaimed { self.detachView($0, recycle: recycle && $1, unlink: $1) }
     detachDemotedViews()
     placementScale = grid.scale
-    applyMacGroupedLines(self, snapshot, placementIds, grid)
+    applyMacGroupedLines(self, snapshot, placementIds)
     applyMacSectionHeaders(
-      self, snapshot, placementIds, grid, changed: whole || newScale ? nil : touched)
+      self, snapshot, placementIds, changed: whole || newScale ? nil : touched)
     lastApplyPlacementCount = placedCount
 
     // Keyed siblings can trade places without changing their frames, superview or z-index.
@@ -1147,15 +1151,20 @@ extension SessionView {
     macScrollDocumentContainer(v) ?? macGlassContent(v) ?? v
   }
 
-  func placement(_ id: UInt32, in snapshot: Snapshot) -> (NSView, CGRect, CGPoint) {
-    guard let node = snapshot.node(id) else { return (self, .zero, .zero) }
+  func placement(_ id: UInt32, in snapshot: Snapshot) -> MacPlacement {
+    let grid = PixelGrid(scale: textScale)
+    func surface(_ pane: NSView) -> PixelGrid {
+      guard let owner = pane.window, owner !== window else { return grid }
+      return PixelGrid(scale: macRasterScale(pane, owner.backingScaleFactor))
+    }
+    guard let node = snapshot.node(id) else { return (self, .zero, .zero, grid) }
     var frame = node.frame
     let sheets = routeOwners.hasMounts
     if sheets, let pane = routeOwners.pane(id, node.generation) {
       frame.origin = routeOwners.localOrigin(id, node.generation, frame.origin)
-      return (pane, frame, frame.origin)
+      return (pane, frame, frame.origin, surface(pane))
     }
-    var absOrigin = CGPoint(x: frame.minX, y: frame.minY)
+    var absOrigin = frame.origin
     var at = snapshot.parent(id)
     var parent: NSView?
     while at >= 0 {
@@ -1168,19 +1177,33 @@ extension SessionView {
         frame.origin.y += CGFloat(pn.y)
       }
       if let pn {
-        // The sheet's own reserved edges participate in pixel snapping.
-        if sheets, routeOwners.pane(pid, pn.generation) != nil {
+        // New containers mount bottom-up. Their window may still be nil.
+        if sheets, let pane = routeOwners.pane(pid, pn.generation) {
           let local = routeOwners.localOrigin(pid, pn.generation, pn.frame.origin)
           absOrigin.x += local.x
           absOrigin.y += local.y
-          break
+          return (parent ?? pane, frame, absOrigin, surface(pane))
+        }
+        if macosHasDialogs, isExternallyHostedAppDialog(self, pid), let content = views[pid] {
+          return (parent ?? content, frame, absOrigin, surface(content))
         }
         absOrigin.x += CGFloat(pn.x)
         absOrigin.y += CGFloat(pn.y)
       }
       at = snapshot.parent(pid)
     }
-    return (parent ?? self, frame, absOrigin)
+    return (parent ?? self, frame, absOrigin, grid)
+  }
+
+  func resnapDescendants(_ id: UInt32, in snapshot: Snapshot) {
+    let ids = snapshot.subtree(snapshot.children(id))
+    for child in ids {
+      guard let view = views[child], !isExternallyHostedAppDialog(self, child) else { continue }
+      let (target, frame, origin, grid) = placement(child, in: snapshot)
+      _ = placeMacView(view, grid.snapRect(frame, origin: origin, in: target), child, snapshot)
+    }
+    applyMacGroupedLines(self, snapshot, ids)
+    applyMacSectionHeaders(self, snapshot, ids, changed: nil)
   }
 
   @discardableResult

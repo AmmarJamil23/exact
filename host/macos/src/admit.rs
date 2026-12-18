@@ -42,7 +42,7 @@ fn admitted_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
         .is_some_and(|forms| forms.iter().all(|(_, d)| supported(d)))
 }
 
-fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
+fn presentation_refusals(plan: &Plan, origin: bool) -> (Vec<MacosAdmissionRefusal>, bool) {
     let mut out = Vec::new();
     let mut report = |sites: BTreeSet<_>, key: &str, message: &str, repair: &str| {
         if sites.is_empty() {
@@ -92,6 +92,14 @@ fn presentation_refusals(plan: &Plan) -> (Vec<MacosAdmissionRefusal>, bool) {
                 guidance: Some(issue.fix),
             });
         }
+    }
+    if origin && crate::select::uses_page_zoom(plan) {
+        out.push(MacosAdmissionRefusal {
+            key: Some(format!("command.{}", exact_core_plan::PAGE_ZOOM_COMMAND)),
+            sites: BTreeSet::new(),
+            message: "Page zoom requires a standalone AppKit session with window commands".into(),
+            guidance: None,
+        });
     }
     (out, presses || animations)
 }
@@ -170,7 +178,7 @@ pub(super) fn plan_refusals(
             );
         }
     }
-    let (mut out, has_motion) = presentation_refusals(plan);
+    let (mut out, has_motion) = presentation_refusals(plan, is_origin);
     out.extend(refusals.into_values());
     if exact_core_plan::clipboard_writer_required(plan) {
         use exact_apple_tool::build::clipboard::clipboard_writer;
