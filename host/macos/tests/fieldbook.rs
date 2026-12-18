@@ -882,6 +882,7 @@ fn glass_link_covers_each_native_button_style_and_leaves_plain_boxes_alone() {
     );
     assert!(!plain.contains("NSGlassEffectView"));
     assert!(!plain.contains("ExactSceneMaterial"));
+    assert!(!plain.contains("SceneTable.dialog"));
     assert!(!plain.contains("view is MacMaterialView"));
     assert!(!plain.contains("NSGlassEffectContainerView"));
     let dialog = r#"component App:
@@ -902,7 +903,9 @@ fn glass_link_covers_each_native_button_style_and_leaves_plain_boxes_alone() {
     assert!(emit(field).contains(field_effect));
     assert!(!emit(&field.replace("chrome", "none")).contains(field_effect));
     let panel = "class MacGlassPanel: NSPanel";
-    assert!(emit(dialog).contains(panel));
+    let sheet = emit(dialog);
+    assert!(sheet.contains(panel));
+    assert!(sheet.contains("row.table == SceneTable.dialog.rawValue"));
     assert!(!emit(&dialog.replace(r#" backgroundMaterial="glass""#, "")).contains(panel));
     for (name, clear, prominent) in [
         ("glass", false, false),

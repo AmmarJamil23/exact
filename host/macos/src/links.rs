@@ -855,6 +855,9 @@ func freeTestIdentifierCursor(_ cursor: OpaquePointer?) {
 }
 
 fn emit_dialog_and_origin_links(selected: &SelectedPlan, swift: &mut String) {
+    if selected.dialogs || selected.origin {
+        swift.push_str("struct MacDialogCommand { let target, action, generation, source, sourceGeneration: UInt32 }\n");
+    }
     if selected.origin {
         swift.push_str(
             r#"@MainActor func startAppOriginSession(_ host: SessionView) {

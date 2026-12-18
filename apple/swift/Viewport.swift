@@ -1,5 +1,10 @@
 import UIKit
 
+// Folding can turn the interface while switching to a different display.
+func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTransform) -> Bool {
+  !transform.isIdentity && old.width == size.height && old.height == size.width
+}
+
 #if SCROLL && VIEWPORT
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
@@ -25,7 +30,22 @@ import UIKit
         let leavingFit =
           stripReader?.expected == 0 && stripInsets == .zero
           && bounds.width == contentSize.width && newValue.width < bounds.width
+        #if NAV_CHROME
+          let previousTop = super.frame.minY
+        #endif
         super.frame = newValue
+        #if NAV_CHROME
+          // UIKit can host a large title inside its list while it extends under the bar.
+          // Let the bar place the title again when the list moves below it.
+          if previousTop != newValue.minY, let host = insetOwner, let id = UInt32(exactly: tag),
+            let route = host.scrollInsets.routes[id] ?? nil, let entry = host.entryByNode[route],
+            let controller = host.controllers[entry.visit],
+            let bar = controller.navigationController?.navigationBar,
+            bar.prefersLargeTitles, controller.contentScrollView(for: .top) === self
+          {
+            bar.setNeedsLayout()
+          }
+        #endif
         if leavingFit && canRestoreStrip {
           stripReader?.expected = contentOffset.x + adjustedContentInset.left
         }
@@ -464,6 +484,9 @@ import UIKit
               top: CGFloat($0.padding.top), left: CGFloat($0.padding.left),
               bottom: CGFloat($0.padding.bottom), right: CGFloat($0.padding.right))
           } ?? .zero
+        let marginChanged = (policy?.content ?? .zero) != (old.policy?.content ?? .zero)
+        let leadingChanged = padding.left != old.padding.left || padding.top != old.padding.top
+        let beforeExchange = marginChanged && leadingChanged ? scroll.adjustedContentInset : nil
         // A reported band can transfer to UIKit in the same pass. Resolve
         // the origin only once, after the final contribution is known.
         var returning =
@@ -476,7 +499,7 @@ import UIKit
             returning = target
           }
         #endif
-        if (policy?.content ?? .zero) != (old.policy?.content ?? .zero), returning == nil {
+        if marginChanged, returning == nil {
           returning = positions[id] ?? .init(scroll)
         }
         if owner != nil && updatePolicy { scrollInsets.mounted[id] = nil }
@@ -633,7 +656,9 @@ import UIKit
             shift.y += position.leading.y - before.top
           }
         }
-        restoreScrollOrigin(scroll, position, rebase: rebase, shift: shift, searchY: searchY)
+        restoreScrollOrigin(
+          scroll, position, rebase: rebase, shift: shift, searchY: searchY,
+          beforeExchange: beforeExchange)
       }
       if owner == nil { scrollInsets.mounted.removeAll(keepingCapacity: true) }
     }
@@ -715,15 +740,19 @@ import UIKit
     }
     private func restoreScrollOrigin(
       _ scroll: UIScrollView, _ position: ViewportScrollInsets.Position,
-      rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil
+      rebase: Bool, shift: CGPoint = .zero, searchY: CGFloat? = nil,
+      beforeExchange: UIEdgeInsets? = nil
     ) {
       // Leave a live pull or momentum with UIKit, including elastic offsets.
       guard !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating else { return }
       let after = scroll.adjustedContentInset
       var offset = position.offset
       if rebase {
-        offset.x += position.leading.x - after.left
-        offset.y += position.leading.y - after.top
+        // Where padding moves the document, keep only UIKit’s movement
+        // before the exchange. Elsewhere keep the distance from rest.
+        let before = beforeExchange ?? after
+        offset.x += position.leading.x - (shift.x == 0 ? after.left : before.left)
+        offset.y += position.leading.y - (shift.y == 0 ? after.top : before.top)
       }
       // Moving clearance into the document shifts every row. Keep the
       // reading position independent of that shift on both axes.
