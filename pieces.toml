@@ -3654,6 +3654,7 @@ grow = [
   [21, "Withdraw the active Linux drag when its window receives Escape (LLP 1231.000 D21)."],
   [134, "Soften the opaque section behind a native sticky heading in the Linux GTK trial (LLP 1231.000 D3)."],
   [153, "Reveal a Linux entry or active text line below its section heading on focus, navigation and preedit (LLP 1231.000 D3)."],
+  [18, "Use the displayed row offset to reveal the Linux insertion point through nested scroll views (LLP 1231.000 D3)."],
   [253, "Observe drag hover, open live Linux links and refresh stationary drops after navigation (LLP 1231.000 D21)."],
   [576, "Deliver HTML and named photos on request and keep completed Linux exports readable after exit (LLP 1231.000 D21)."],
   [84, "Ship the Linux transfer presenter, recheck stationary previews and expire unclaimed releases (LLP 1231.000 D21)."],

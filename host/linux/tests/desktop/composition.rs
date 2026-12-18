@@ -375,3 +375,113 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
         window.close();
     }
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
+    let mut frames = replies(note(), [Action::End]);
+    let c = frames[0]
+        .controls
+        .iter_mut()
+        .find(|c| c.kind == Kind::Field && !c.multiline)
+        .unwrap();
+    let (tx, _) = mpsc::channel();
+    let mut native = Native::create(
+        c,
+        tx.clone(),
+        Rc::new(Cell::new(0)),
+        &Default::default(),
+        #[cfg(feature = "providers")]
+        &views::Registry::default(),
+    )
+    .unwrap();
+    native.apply(c, 0, &mut Default::default());
+    native.widget.set_size_request(150, 44);
+    let editor = native
+        .widget
+        .first_child()
+        .unwrap()
+        .downcast::<gtk4::Text>()
+        .unwrap();
+    let port = |rows| Port {
+        extent: (960, 1200),
+        hide_bars: true,
+        quiet: None,
+        rows,
+        snap: Default::default(),
+    };
+    let outer = scroll::Scroll::new(c.target, tx.clone());
+    outer.apply(&port(None));
+    let list = scroll::Scroll::new(c.target, tx);
+    list.apply(&port(Some((400, 800))));
+    list.window.set_size_request(240, 140);
+    list.content.put(&native.widget, 420., 550.);
+    outer.content.put(&list.window, 320., 300.);
+    let window = Window::builder().child(&outer.window).build();
+    window.set_default_size(300, 180);
+    window.present();
+    editor.grab_focus();
+    let layout = || {
+        settle_composition();
+        outer.window.allocate(300, 180, -1, None);
+        settle_composition();
+    };
+    layout();
+    let axis = list.window.vadjustment();
+    let page = outer.window.vadjustment();
+    let cover = |requested| {
+        page.set_value(0.);
+        outer.window.hadjustment().set_value(0.);
+        list.window.hadjustment().set_value(0.);
+        axis.set_value(requested);
+        layout();
+        assert_eq!(axis.value(), requested);
+        assert_eq!(page.value(), 0.);
+    };
+    let check = || {
+        let (caret, _) = editor.compute_cursor_extents(editor.position() as usize);
+        for viewport in [&list.window, &outer.window] {
+            let p = editor
+                .compute_point(viewport, &graphene::Point::new(caret.x(), caret.y()))
+                .unwrap();
+            assert!(
+                p.y() >= 0. && p.y() + caret.height() <= viewport.height() as f32,
+                "caret outside viewport at {p:?}, requested {}, page {}",
+                axis.value(),
+                page.value()
+            );
+            assert!(
+                p.x() >= 6. && p.x() < viewport.width() as f32 - 6.,
+                "horizontal caret at {p:?}"
+            );
+        }
+    };
+    // A pending jump displays the end of the mounted rows. Moving the
+    // insertion point must reveal the same row in both enclosing ports.
+    cover(970.);
+    editor.set_position(2);
+    layout();
+    check();
+    assert!((549.0..=551.0).contains(&axis.value()));
+    assert!((163.0..=166.0).contains(&page.value()));
+
+    cover(0.);
+    c.title = "a".into();
+    native.apply(c, 0, &mut Default::default());
+    layout();
+    assert_eq!(editor.text(), "a");
+    assert_eq!(axis.value(), 0.);
+    assert_eq!(page.value(), 0.);
+    editor.emit_by_name::<()>("preedit-changed", &[&"日"]);
+    layout();
+    check();
+    editor.emit_by_name::<()>("preedit-changed", &[&""]);
+
+    native.widget.set_size_request(540, 44);
+    cover(970.);
+    assert!(editor.width() > list.window.width());
+    editor.set_position(0);
+    layout();
+    check();
+    window.close();
+}

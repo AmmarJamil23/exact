@@ -295,7 +295,7 @@ fn layers(field: &Widget) -> impl Iterator<Item = Layer> {
     })
 }
 
-pub(super) fn watch_caret(field: &Widget) -> impl Fn() + Clone {
+pub(super) fn watch_caret(field: &Widget, applying: Rc<Cell<bool>>) -> impl Fn() + Clone {
     let weak = field.downgrade();
     let pending = Rc::new(Cell::new(false));
     let request = move || {
@@ -303,8 +303,9 @@ pub(super) fn watch_caret(field: &Widget) -> impl Fn() + Clone {
         // A focus notification can precede the window's change of logical
         // focus. Check the settled owner again before moving any port.
         if pending.get()
+            || applying.get()
             || !(field.is_focus() || field.has_focus())
-            || !layers(&field).any(|layer| !layer.imp().rows.pins.borrow().is_empty())
+            || field.ancestor(Layer::static_type()).is_none()
         {
             return;
         }
@@ -359,45 +360,60 @@ fn reveal_caret(field: &Widget) {
     } else {
         return;
     };
-    let mut delta = 0.;
+    let (mut dx, mut dy) = (0., 0.);
     for layer in layers(field) {
         let rows = &layer.imp().rows;
-        if rows.shift.get() != 0 {
-            return;
-        }
         let Some(point) = field.compute_point(&layer, &at) else {
             return;
         };
-        let y = point.y() + delta;
+        let x = point.x() + dx;
+        let y = point.y() + dy;
         let inset = rows
             .pins
             .borrow()
             .iter()
-            .filter_map(|pin| pin.inset(field, &layer, point.x(), y))
+            .filter_map(|pin| pin.inset(field, &layer, x, y))
             .fold(0., f32::max);
-        if inset == 0. {
-            continue;
-        }
         let Some(port) = layer
             .ancestor(Viewport::static_type())
             .and_downcast::<Viewport>()
         else {
             return;
         };
-        let Some(axis) = port.vadjustment() else {
-            return;
-        };
-        let top = f64::from(y - inset).floor();
-        let bottom = f64::from(y + height).ceil();
-        let scroll = axis.value();
-        if top < scroll || bottom > scroll + axis.page_size() {
-            stop_kinetic(&port);
-            // Setting the value cancels the viewport's focus animation.
-            // Clamping the page lets its next tick hide the caret again.
-            axis.set_value(scroll.min(top).max(bottom - axis.page_size()));
-            // An outer port sees the old transform until GTK allocates again.
-            delta += (scroll - axis.value()) as f32;
+        // Until GTK allocates again an enclosing port sees the old
+        // transform. Account for the distance the displayed rows moved,
+        // even while a pending list refill holds them at a spacer.
+        if let Some(axis) = port.vadjustment() {
+            let before = rows.visible(&axis);
+            fit(&port, &axis, y - inset, y + height);
+            dy += (before - rows.visible(&axis)) as f32;
         }
+        if let Some(axis) = port.hadjustment() {
+            let before = axis.value();
+            let left = x - at.x();
+            let width = field.width() as f32;
+            if f64::from(width) <= axis.page_size() {
+                fit(&port, &axis, left, left + width);
+            } else {
+                // Leave room on both sides of the caret at fractional scales.
+                let pad = (axis.page_size() as f32 / 4.).min(8.);
+                fit(&port, &axis, x - pad, x + 1. + pad);
+            }
+            dx += (before - axis.value()) as f32;
+        }
+    }
+}
+
+fn fit(port: &Viewport, axis: &Adjustment, start: f32, end: f32) {
+    let scroll = axis.value();
+    let next = scroll
+        .min(f64::from(start).floor())
+        .max(f64::from(end).ceil() - axis.page_size());
+    if next != scroll {
+        stop_kinetic(port);
+        // Setting the value cancels the viewport's focus animation.
+        // Clamping the page lets its next tick hide the caret again.
+        axis.set_value(next);
     }
 }
 

@@ -636,8 +636,13 @@ impl FieldEdit {
         })
     }
 
-    fn observe(self: &Rc<Self>, input: Sender<Action>, field: &Widget) -> impl Fn(&str) + 'static {
-        let reveal = scroll::watch_caret(field);
+    fn observe(
+        self: &Rc<Self>,
+        input: Sender<Action>,
+        field: &Widget,
+        applying: Rc<Cell<bool>>,
+    ) -> impl Fn(&str) + 'static {
+        let reveal = scroll::watch_caret(field, applying);
         let weak = Rc::downgrade(self);
         move |text| {
             let Some(edit) = weak.upgrade() else { return };
@@ -862,10 +867,11 @@ impl Native {
                     .left_margin(8)
                     .right_margin(8)
                     .build();
-                let observe = edit
-                    .as_ref()
-                    .unwrap()
-                    .observe(tx.clone(), field.upcast_ref());
+                let observe = edit.as_ref().unwrap().observe(
+                    tx.clone(),
+                    field.upcast_ref(),
+                    applying.clone(),
+                );
                 field.connect_preedit_changed(move |_, text| observe(text));
                 field.buffer().connect_changed(move |b| {
                     let (start, end) = b.bounds();
@@ -887,10 +893,10 @@ impl Native {
                 // GTK 4.14 uses the single-line drop length for its accessibility range.
                 #[cfg(feature = "transfers")]
                 text.set_truncate_multiline(true);
-                let observe = edit
-                    .as_ref()
-                    .unwrap()
-                    .observe(tx.clone(), text.upcast_ref());
+                let observe =
+                    edit.as_ref()
+                        .unwrap()
+                        .observe(tx.clone(), text.upcast_ref(), applying.clone());
                 text.connect_preedit_changed(move |_, text| observe(text));
                 field.connect_changed(move |v| changed(v.text().into()));
                 let submit = tx.clone();
