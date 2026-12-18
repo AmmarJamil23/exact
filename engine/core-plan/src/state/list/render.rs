@@ -61,6 +61,14 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
 }
 
 impl RowFacts {
+    // A style that owns every read already keeps the full subscription set.
+    pub(super) fn reads(&self) -> &BTreeSet<usize> {
+        match &self.style {
+            Some((_, style)) if self.reads.is_empty() => &style.reads,
+            _ => &self.reads,
+        }
+    }
+
     pub(super) fn changed(
         &self,
         list: &List,
@@ -73,7 +81,7 @@ impl RowFacts {
         let Some((only, style)) = &self.style else {
             return !self.reads.is_disjoint(changed);
         };
-        let mut dirty = self.reads.intersection(changed);
+        let mut dirty = self.reads().intersection(changed);
         let Some(&cell) = dirty.next() else {
             return false;
         };
@@ -156,9 +164,10 @@ impl List {
             let cell = if reads.is_empty() {
                 Some(usize::MAX)
             } else {
-                style.reads.difference(&reads).next().copied()
+                let cell = style.reads.difference(&reads).next().copied();
+                reads.extend(&style.reads);
+                cell
             };
-            reads.extend(&style.reads);
             cell.map(|cell| (cell, Rc::new(style)))
         });
         Ok(RenderedChild {

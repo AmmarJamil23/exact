@@ -176,6 +176,11 @@ Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
 
+Window measurements read the committed frame of each live wrapper.
+A frame or membership query checks the slot generation and borrows
+the reader row without retaining its text or properties
+(`resolving_a_reused_slot_leaves_the_text_pool_alone`).
+
 The reader stores membership in a non-root child order as one bit per
 slot. Each page covers 4,096 slots. A snapshot shares the directory.
 The first edit copies the shared directory and the affected page.
@@ -251,6 +256,10 @@ edit can put another row at the same index. Publish bindings and children
 against the slots in edit order, even for two insertions at the front
 (`a_second_insert_at_the_front_keeps_each_binding_with_its_row`). A new
 collection also uses these slots for its first walk, in insertion order.
+Creation starts with empty properties, so a row born without a test
+identifier needs no clear. Keep an explicit empty string distinct from
+absence, and clear the identifier when a retained row loses it
+(`an_unnamed_row_only_needs_a_clear_after_a_name`).
 When updates change only the text of
 declared rows without test identifiers, validate the shape and identity
 of every row before projecting any labels. Borrow the labels through
@@ -331,6 +340,11 @@ keeps its own slot. An edit under a surviving parent still checks the
 individual handle. A refusal restores the declared and rendered orders
 together.
 
+Stage consecutive insertions at the end of the same parent's last insertion
+as a single splice. This saves a separate buffer per handle. An insertion
+at the front starts a new splice and keeps its own bindings
+(`a_second_insert_at_the_front_keeps_each_binding_with_its_row`).
+
 Stage leading deletions in the mixed child order before retiring the
 subtrees. This keeps the surviving parent's edits together when nested
 rows have children of their own. Removing a row exposes its successor
@@ -338,6 +352,15 @@ at the same rendered index. Check each handle at its offset in the
 uncut run, then remove the run in one splice. A different index starts
 a new run. Stop grouping at another edit kind or a different parent.
 Logical order, position bindings and retirement follow receipt order.
+The collection’s binding is fixed at mount. Read whether it uses position
+from the parent already opened for the edit. Recompute shifted labels only
+for such a binding (`only_real_position_readers_run_on_head_insert`).
+
+A removal records the entry for each ancestor during the rank walk.
+If the leaf still meets its minimum size, subtract the removed row's logical
+and rendered counts along that path. A leaf below the minimum still needs
+rebalancing, which recomputes counts after children change parents
+(`a_removal_that_keeps_its_leaf_full_enough_walks_only_the_rank_path`).
 
 Rank, select and anchor lookup take O(log N). Inserting or deleting an occurrence updates its path. A move edit supplies its destination index **after** removal of the moved span (including handles that exist only in the unsent suffix), removing and reinserting the same handle at that post-removal index. Prefix sums of **rendered** counts yield the exact LLP 1185.000 D2 `(parent, index, remove_count, inserted_slice)` at each step. Hidden occurrences can change logical order without emitting a child splice. No operation walks predecessors or shifts a suffix of stored ranks. The cost of materializing the inserted slice, notifying real position readers or returning changed geometry is counted separately from index lookup.
 
@@ -490,7 +513,10 @@ open values. A reversed row or column can sit inside the port.
 
 The driver publishes a leaf's first-line baseline even if its box baseline
 stays fixed. It reads the current source's measurement at flush and rolls
-back its published copy with the box (LLP 1186 §3.1).
+back its published copy with the box (LLP 1186 §3.1). A plain platform
+label keeps its unwrapped measurement and, when requested, the minimum
+width. A partial answer rules out reuse as a single fixed-width offer.
+Reservations, styled runs and custom measurers take the full query.
 
 The layout driver table in `exact-core-layout` defines each pair of measured and inline constructors and the names the link generator emits. A plan selects its flex mode (none, rows or full), grid and button support at build time. The product links only the selected constructor.
 
@@ -1099,17 +1125,25 @@ the signed 16-bit range, every field and computed style must agree with
 ordinary publication on this turn and the next
 (`projected_single_axis_restores_every_row_on_a_late_overflow`).
 
+A window records the cells each measured row reads. Adjacent rows
+with equal sets can share that storage. Each measurement contributes
+its own subscription until that row's measurement expires
+(`equal_row_measurements_share_reads_but_retire_independently`).
+
 A window may separate the reads of a direct style binding from the
 other reads of its row. Choose at most one such binding per mounted row,
 before any other cell is read and outside arms with local initializers.
-Keep the union for subscriptions and measured heights. If one changed
-cell belongs to that binding alone, evaluate it again in the row's frame.
+Use the union for subscriptions and measured heights. When the style
+supplies every read, borrow its set for both uses
+(`a_row_read_only_by_its_style_holds_one_set_of_readers`).
+If one changed cell belongs to that binding alone, evaluate it again
+in the row's frame.
 Both the value before theme resolution and the set of cells must match.
 An equal result from a different branch can need a new subscription.
 
 A keyed region that is a node's only content inside an occurrence is kept the same way, with the frames that enclose it from the outermost, its context and the slot of the node it fills. Its cells are its own, not its occurrence's: a change it alone reads, or a local write under its site, turns it inside its rebuilt frames, and only an occurrence whose own reads change renders whole, keeping its nested regions afresh. One level is kept.
 
-Outside a native catalogue the engine adapter builds each revision itself, numbered as the scene producer numbers it. A pending delta that only updates rows rebuilds each updated node's record and side rows beside the last projection, without changing it, and publishes exactly the records and side rows that differ against the acknowledged revision, in the order the comparison of whole projections gives them: records in preorder, side rows by table and key, removals by table and then key. A record is compared without its child list, which an update keeps; a changed record is published with its children, as the wire carries them. The rebuilt rows enter the last projection only once their revision is published, so a publication refused partway or by the scene leaves the projection, its origins and the host numbers as they were, and the retry equals a clean control's. A delta that creates, removes or moves nodes, or a route change, is published from its records the same way: each created subtree is projected from the reader, each parent whose child order changed is published with its new child list, each updated row as above, and the projection's items, kept in preorder, take each parent's changed children as splices, the rows after each moving by its length. A parent's children on the heaviest increasing run of their old places stay where they are, a child holding another changed parent outweighing all its siblings, and each gap between two that stay is one splice, so a child that stays, and what changes inside it, is outside every splice of its parent; every splice takes its held rows before any splice moves them, so a child can leave one gap of its parent for another. Of two splices at one place, the first is an insertion at the end of a deeper parent's children, whose subtree ends where the other begins. Each created record is numbered when it is staged, in the order a walk of the whole projection issues numbers (a node's children when the node is visited in the new preorder), and the numbers are recorded only when the revision is published; the installation visits each run and, while the runs before them change the length, the rows after it, and no row between runs that keep it. The runs from one that changes the length to the next place where the length is as it was are installed as one region by one splice, so an item moves once however many gaps a parent's children split into, and the count of places visited is at least the items moved. A navigation key adds a node to one published row: the entry of the visit whose id the key is names the first node in preorder carrying that key below a back action, and that back action's node as its outlet; the navigation root has an implied back action, so in Notes every visit's column is its entry's node and the root its outlet. The projection keeps the nodes with a back action and the keyed nodes below one, by node and by key, so a push, a pop or a route change recomputes the entries from the router's rows and those nodes alone, in the new preorder. Five changes still publish from the projection compared with the acknowledged tables, which are held once and never copied: a back action added to or removed from a node that stays, which moves the outlet of every keyed node below it; a node moved to another parent; a node joining or leaving the root list; two splices that overlap, or at one place where the first is not an insertion at the end of a deeper parent's children, which only a walk orders; and a parent whose children change while another parent's splice moves or removes it, whose own splice's place is among the moved rows: two children holding changed parents whose order changes. A row that has, or is held as having, a navigation key or back action is the structural builder's even when its update only clears one, so the kept nodes stay those a walk finds. `table_work` counts each such revision, and no measured turn makes one. Acknowledging retires the revision in flight in constant work; the core's reader then releases the pages the revision replaced, which is the size of the revision. The snapshot that input acceptance reads holds each published revision's node records, tree and navigation entries, which are all a shown target's acceptance reads (its generation and flags, its ancestors and the entries that cover it), and no other side table, so applying a change to it costs the change and the entries; it applies the published deltas when it is read, at most 64 behind. One delta behind is applied as it is. Several are applied one by one in a product whose deltas only update rows, which links no fold, and otherwise, where a plan can create, remove or move a node after boot or change its route, as the one change they make: for each node and each navigation entry the last record or removal that names it, and the last roots, so that a node or an entry made and removed again is not named, one removed is removed at the generation held, and one at another generation replaces the one held. A development build applies the deltas one by one beside the folded change and holds it to them. A read after a press, its reply and Back applies one change where it applied three revisions: 42,000 instructions against 87,000 at 1,000 notes, and 25,000 on the current engine. A native catalogue holds composition text in the tables it publishes and keeps the whole-table producer and its full snapshot.
+Outside a native catalogue the engine adapter builds each revision itself, numbered as the scene producer numbers it. A pending delta that only updates rows rebuilds each updated node's record and side rows beside the last projection, without changing it, and publishes exactly the records and side rows that differ against the acknowledged revision, in the order the comparison of whole projections gives them: records in preorder, side rows by table and key, removals by table and then key. A record is compared without its child list, which an update keeps; a changed record is published with its children, as the wire carries them. The rebuilt rows enter the last projection only once their revision is published, so a publication refused partway or by the scene leaves the projection, its origins and the host numbers as they were, and the retry equals a clean control's. A delta that creates, removes or moves nodes, or a route change, is published from its records the same way: each created subtree is projected from the reader, each parent whose child order changed is published with its new child list, each updated row as above, and the projection's items, kept in preorder, take each parent's changed children as splices, the rows after each moving by its length. A parent's children on the heaviest increasing run of their old places stay where they are, a child holding another changed parent outweighing all its siblings, and each gap between two that stay is one splice, so a child that stays, and what changes inside it, is outside every splice of its parent; every splice takes its held rows before any splice moves them, so a child can leave one gap of its parent for another. Of two splices at one place, the first is an insertion at the end of a deeper parent's children, whose subtree ends where the other begins. Each created record is numbered when it is staged, in the order a walk of the whole projection issues numbers (a node's children when the node is visited in the new preorder), and the numbers are recorded only when the revision is published; the installation visits each run and, while the runs before them change the length, the rows after it, and no row between runs that keep it. A region ends where the changes in length cancel. If they never cancel, the last region includes the shifted tail. Size each region first and collect its replacement rows directly in one buffer. Read every source before installing any region because a moved child can come from another region. Install each region in one splice and visit its new range once to index the moved rows. Check with `splice_regions_preserve_moves_and_visit_only_displaced_rows`. A navigation key adds a node to one published row: the entry of the visit whose id the key is names the first node in preorder carrying that key below a back action, and that back action's node as its outlet; the navigation root has an implied back action, so in Notes every visit's column is its entry's node and the root its outlet. The projection keeps the nodes with a back action and the keyed nodes below one, by node and by key, so a push, a pop or a route change recomputes the entries from the router's rows and those nodes alone, in the new preorder. Five changes still publish from the projection compared with the acknowledged tables, which are held once and never copied: a back action added to or removed from a node that stays, which moves the outlet of every keyed node below it; a node moved to another parent; a node joining or leaving the root list; two splices that overlap, or at one place where the first is not an insertion at the end of a deeper parent's children, which only a walk orders; and a parent whose children change while another parent's splice moves or removes it, whose own splice's place is among the moved rows: two children holding changed parents whose order changes. A row that has, or is held as having, a navigation key or back action is the structural builder's even when its update only clears one, so the kept nodes stay those a walk finds. `table_work` counts each such revision, and no measured turn makes one. Acknowledging retires the revision in flight in constant work; the core's reader then releases the pages the revision replaced, which is the size of the revision. The snapshot that input acceptance reads holds each published revision's node records, tree and navigation entries, which are all a shown target's acceptance reads (its generation and flags, its ancestors and the entries that cover it), and no other side table, so applying a change to it costs the change and the entries; it applies the published deltas when it is read, at most 64 behind. One delta behind is applied as it is. Several are applied one by one in a product whose deltas only update rows, which links no fold, and otherwise, where a plan can create, remove or move a node after boot or change its route, as the one change they make: for each node and each navigation entry the last record or removal that names it, and the last roots, so that a node or an entry made and removed again is not named, one removed is removed at the generation held, and one at another generation replaces the one held. A development build applies the deltas one by one beside the folded change and holds it to them. A read after a press, its reply and Back applies one change where it applied three revisions: 42,000 instructions against 87,000 at 1,000 notes, and 25,000 on the current engine. A native catalogue holds composition text in the tables it publishes and keeps the whole-table producer and its full snapshot.
 
 When the scene computes sibling ranks, rebuild a rank only as part of
 stacking the siblings. An update in place that preserves every stacking

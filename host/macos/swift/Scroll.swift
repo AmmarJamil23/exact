@@ -127,6 +127,7 @@ final class SceneScrollView: NSScrollView {
   var snapAxis: UInt32 = 0
   var isLiveScrolling = false {
     didSet {
+      rowImages?.active = isLiveScrolling
       if isLiveScrolling {
         inspectorReader = MacInspectorReader()
       } else {

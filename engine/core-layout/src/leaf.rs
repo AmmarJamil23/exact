@@ -33,7 +33,8 @@ pub(crate) struct CoreLeaf {
     asked: Rc<Cell<u64>>,
     at_width: Cell<Option<(i32, Measurement)>>,
     multiple_widths: Cell<bool>,
-    intrinsic: Cell<Option<(Measurement, Measurement)>>,
+    // A natural size can be known before the first minimum-width question.
+    intrinsic: Cell<Option<(Measurement, Option<i32>)>>,
     /// The first line's baseline from the content top as the host last measured it,
     /// which the box's own baseline (held inside its height) does not state.
     pub(crate) first_line: Cell<i32>,
@@ -82,6 +83,35 @@ impl CoreLeaf {
             intrinsic: Cell::new(None),
             first_line: Cell::default(),
         }
+    }
+
+    fn unwrapped(
+        &self,
+        measurer: &TextSource,
+        font: MeasureFont<'_>,
+    ) -> Result<Measurement, LeafFailure> {
+        if let Some((nat, _)) = self.intrinsic.get() {
+            return Ok(nat);
+        }
+        self.asked.set(self.asked.get() + 1);
+        let (mut nat, pts) = font
+            .runs
+            .is_none()
+            .then(|| self.text.measure(measurer, font, i32::MAX))
+            .flatten()
+            .map(|r| r.map(|m| (m, None)))
+            .unwrap_or_else(|| measurer.unwrapped(&self.text, font, i32::MAX))
+            .map_err(|_| LeafFailure::InvalidReply)?;
+        if let Some(p) = pts {
+            // Ceil float unwrapped width onto the 1/64 px grid so a fit-content
+            // container never offers a rounded-down width that forces an extra wrap.
+            if p[0] >= 0. {
+                if let Ok(u) = LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil) {
+                    nat.width = nat.width.max(u.raw());
+                }
+            }
+        }
+        Ok(nat)
     }
 
     fn measure_with(
@@ -248,7 +278,7 @@ impl CoreLeaf {
                         return Err(LeafFailure::InvalidReply);
                     }
                     match known[0] {
-                        None => self.intrinsic.set(Some((m, m))),
+                        None => self.intrinsic.set(Some((m, None))),
                         Some(_) => self.at_width.set(Some((w, m))),
                     }
                     m
@@ -291,31 +321,16 @@ impl CoreLeaf {
             return Ok(with_baseline(w, u(m.height), u(m.baseline)));
         }
 
-        // Unconstrained / intrinsic query: measure unwrapped + min_content once and cache.
-        let (nat, min) = if let Some(pair) = self.intrinsic.get() {
-            pair
+        let (nat, min_w) = if let Some((nat, Some(min))) = self.intrinsic.get() {
+            (nat, min)
         } else {
-            self.asked.set(self.asked.get() + 2);
             let measurer = self.measurer.borrow();
-            let summary = |width| {
-                runs.is_none()
-                    .then(|| self.text.measure(&measurer, font, width))
-                    .flatten()
-            };
-            let (mut nat, pts) = summary(i32::MAX)
-                .map(|r| r.map(|m| (m, None)))
-                .unwrap_or_else(|| measurer.unwrapped(&self.text, font, i32::MAX))
-                .map_err(|_| LeafFailure::InvalidReply)?;
-            if let Some(p) = pts {
-                // Ceil float unwrapped width onto the 1/64 px grid so a fit-content
-                // container never offers a rounded-down width that forces an extra wrap.
-                if p[0] >= 0. {
-                    if let Ok(u) = LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil) {
-                        nat.width = nat.width.max(u.raw());
-                    }
-                }
-            }
-            let mut min = summary(0)
+            let mut nat = self.unwrapped(&measurer, font)?;
+            self.asked.set(self.asked.get() + 1);
+            let mut min = runs
+                .is_none()
+                .then(|| self.text.measure(&measurer, font, 0))
+                .flatten()
                 .unwrap_or_else(|| measurer.min_content(&self.text, font))
                 .map_err(|_| LeafFailure::InvalidReply)?;
             if let Some((res_w, res_h)) = self.reservation_bounds(&measurer, font)? {
@@ -333,12 +348,13 @@ impl CoreLeaf {
             {
                 return Err(LeafFailure::InvalidReply);
             }
-            self.intrinsic.set(Some((nat, min)));
-            (nat, min)
+            let min_w = min.width.min(nat.width);
+            self.intrinsic.set(Some((nat, Some(min_w))));
+            (nat, min_w)
         };
         self.first_line.set(nat.baseline);
         let mut out = with_baseline(u(nat.width), u(nat.height), u(nat.baseline));
-        out.contributions[0].min_content = u(min.width.min(nat.width));
+        out.contributions[0].min_content = u(min_w);
         Ok(out)
     }
 }
@@ -370,6 +386,33 @@ pub(super) fn text_at_width(
 }
 
 impl MeasureLeaf for CoreLeaf {
+    fn unwrapped_text(&self) -> Result<Option<[LayoutUnit; 3]>, LeafFailure> {
+        let measurer = self.measurer.borrow();
+        if self.kind != LayoutKind::Text
+            || self.extras.is_some()
+            || measurer.uses_custom_measurer()
+            || !measurer.point_geometry()
+        {
+            return Ok(None);
+        }
+        let font = MeasureFont {
+            size: self.font,
+            typography: None,
+            runs: None,
+        };
+        let m = self.unwrapped(&measurer, font)?;
+        if m.width < 0 || m.baseline < 0 || m.baseline > m.height {
+            return Err(LeafFailure::InvalidReply);
+        }
+        if self.intrinsic.get().is_none() {
+            self.intrinsic.set(Some((m, None)));
+        }
+        self.first_line.set(m.baseline);
+        Ok(Some(
+            [m.width, m.height, m.baseline].map(LayoutUnit::from_raw),
+        ))
+    }
+
     fn text_offer(
         &self,
         width: Option<LayoutUnit>,

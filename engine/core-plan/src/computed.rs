@@ -20,6 +20,8 @@ pub enum Declaration {
     Shadows(crate::paint::ShadowList),
     Gradient(Option<crate::paint::Gradient>),
     EmptyAnim(bool),
+    #[cfg(not(exact_core_no_std))]
+    Transition(crate::presentation::CssList),
     KeyframeAnims(crate::paint::AnimList),
     Paint(crate::paint::PaintOp),
     PlaceholderColour([u32; 2]),

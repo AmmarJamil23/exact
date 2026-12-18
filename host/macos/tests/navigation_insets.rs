@@ -44,12 +44,20 @@ fn vector_sources() -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
+    let recycle = include_str!("../swift/RowRecycle.swift");
+    let cache = &recycle[recycle.find("@MainActor final class MacRowImages").unwrap()..];
     run_appkit(&[
-        &vector_sources(),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Text.swift"),
+        cache,
+        include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
+        include_str!("../swift/Vectors.swift"),
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
         include_str!("RowDrawing.swift"),
+        include_str!("RowCacheIdle.swift"),
     ]);
 }
 

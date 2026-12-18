@@ -405,3 +405,139 @@ fn seeded_single_child_keeps_sibling_storage_inline() {
         Some(label.upcast_ref::<Widget>())
     );
 }
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_desktop_roles_republish_a_retained_label() {
+    let mut controls = directory();
+    let item = controls.iter_mut().find(|c| c.name == "Express").unwrap();
+    let mut native = mount(item);
+    let label = gtk4::AccessibleProperty::Label;
+    let has_label = |w: &Widget| gtk4::test_accessible_has_property(w, label);
+    for title in ["Express", "Décembre 🚆", "عودة"] {
+        native.widget.reset_property(label);
+        assert!(!has_label(&native.widget));
+        item.name = title.to_owned();
+        item.meta.destructive = title == "Express";
+        item.state = if title == "عودة" {
+            state::SELECTED
+        } else {
+            0
+        };
+        assert!(native.reusable(item));
+        native.apply(item, 0, &mut Default::default());
+        assert!(has_label(&native.widget));
+        assert_eq!(native.widget.accessible_role(), Ar::TreeItem);
+        assert_eq!(
+            native.widget.has_css_class("destructive-action"),
+            title == "Express"
+        );
+        assert_eq!(
+            native.widget.has_css_class("suggested-action"),
+            title == "عودة"
+        );
+    }
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_bare_caption_repaints_the_same_title_for_new_runs() {
+    let plan = contract::compile(
+        r##"component App:
+  state picked = 0
+  action pick:
+    picked = picked + 1
+  view:
+    column:
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Ready", color="#ab0000", font-size=16)
+      button(appearance="none", display="flex", press=pick, width=240, height=40):
+        text("Ready", color="#006400", font-size=16)
+"##,
+    )
+    .unwrap();
+    let host: Host = Host::boot(plan, "/", (), (), (260, 160)).unwrap();
+    let mut controls = replies(host, [Action::End])
+        .remove(0)
+        .controls
+        .into_iter()
+        .filter(|c| c.kind == Kind::Pressable);
+    let mut item = controls.next().unwrap();
+    let green = controls.next().unwrap();
+    assert_eq!((item.runs.len(), green.runs.len()), (1, 1));
+    assert_eq!(item.title, "Ready");
+    let mut native = mount(&item);
+    let window = gtk4::Window::builder().child(&native.widget).build();
+    window.present();
+    let mut pixels = |item: &Control| {
+        assert!(native.reusable(item));
+        native.apply(item, 0, &mut Default::default());
+        let button = native.widget.downcast_ref::<Button>().unwrap();
+        assert!(button.child().is_none());
+        button.allocate(240, 40, -1, None);
+        let snapshot = gtk4::Snapshot::new();
+        window.snapshot_child(button, &snapshot);
+        let mut image = cairo::ImageSurface::create(cairo::Format::ARgb32, 240, 40).unwrap();
+        snapshot
+            .to_node()
+            .unwrap()
+            .draw(&cairo::Context::new(&image).unwrap());
+        let data = image.data().unwrap();
+        data.to_vec()
+    };
+    let red = pixels(&item);
+    assert!(pixels(&item) == red);
+    let original = std::mem::replace(&mut item.runs, green.runs);
+    let changed = pixels(&item);
+    assert!(changed != red);
+    assert!(pixels(&item) == changed);
+    item.runs.insert(0, text::Run::default());
+    assert!(pixels(&item) == changed);
+    item.runs = original;
+    item.runs.insert(0, text::Run::default());
+    assert!(pixels(&item) == red);
+    item.runs.remove(0);
+    assert!(pixels(&item) == red);
+    item.name = "Today".into();
+    item.title = "Today".into();
+    assert!(pixels(&item) != red);
+    item.role = exact_scene::Role::Link;
+    assert!(!native.reusable(&item));
+    assert_eq!(mount(&item).widget.accessible_role(), Ar::Link);
+    window.destroy();
+}
+
+#[gtk4::test]
+#[ignore = "requires a GTK display"]
+fn seeded_desktop_roles_restore_both_flags_before_naming_a_button() {
+    use gtk4::{
+        AccessibleProperty::Label,
+        AccessibleState::{Busy, Hidden},
+    };
+    let mut controls = directory();
+    let item = controls.iter_mut().find(|c| c.name == "Express").unwrap();
+    item.kind = Kind::Pressable;
+    item.role = exact_scene::Role::Button;
+    item.group = false;
+    item.state = state::BUSY;
+    item.hidden = true;
+    item.title = item.name.clone();
+    item.runs.clear();
+    let mut native = mount(item);
+    let button = native.widget.clone().downcast::<Button>().unwrap();
+    for (name, child) in [("Express", false), ("Fast train", true), ("Express", false)] {
+        for key in [Hidden, Busy] {
+            button.reset_state(key);
+            assert!(!gtk4::test_accessible_has_state(&button, key));
+        }
+        button.reset_property(Label);
+        item.name = name.into();
+        assert!(native.reusable(item));
+        native.apply(item, 0, &mut Default::default());
+        assert_eq!(button.child().is_some(), child);
+        assert!(gtk4::test_accessible_has_property(&button, Label));
+        for key in [Hidden, Busy] {
+            assert!(gtk4::test_accessible_has_state(&button, key), "{key:?}");
+        }
+    }
+}

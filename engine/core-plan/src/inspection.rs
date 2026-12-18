@@ -533,7 +533,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(not(exact_core_no_std))]
         if apple
             && matches!(key.as_str(), "style.transition" | "style.layout_transition")
-            && !presentation::transition_supported(p, &b, host)
+            && styles.is_none_or(|s| !presentation::transition_supported(p, &b, host, s.parse))
         {
             emit(&format!("value.{key}"));
         }
@@ -1198,8 +1198,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             #[cfg(not(exact_core_no_std))]
             if (apple || android_motion)
                 && presentation::rotates(&b)
-                && rotations.is_some_and(|check| {
-                    !*rotation.get_or_insert_with(|| (check.node)(p, &n, host))
+                && rotations.zip(styles).is_some_and(|(check, unit)| {
+                    !*rotation.get_or_insert_with(|| (check.node)(p, &n, host, unit.parse))
                 })
             {
                 mark(location, &format!("value.{bname}"), true);

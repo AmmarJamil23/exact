@@ -153,6 +153,8 @@ struct WorkerCore {
     pending_signals: Arc<Mutex<VecDeque<WorkerSignal>>>,
     pending_shown: PendingShown,
     pending_kept_seed: Arc<Mutex<Option<Vec<u8>>>>,
+    #[cfg(target_os = "macos")]
+    idle_relief: boot::IdleRelief,
     #[cfg(all(exact_host_appkit, exact_native))]
     requests: mac::WindowRequests,
     #[cfg(any(exact_host_appkit, test))]
@@ -164,26 +166,6 @@ struct WorkerCore {
     live_scroll_nodes: BTreeSet<u32>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
     delivery_pending: bool,
-}
-
-// Ask Darwin to return free boot pages on a background queue. The callback
-// owns no session data and may outlive the worker.
-#[cfg(target_os = "macos")]
-fn release_boot_pages() {
-    extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
-        fn dispatch_get_global_queue(priority: isize, flags: usize) -> *mut c_void;
-        fn dispatch_async_f(q: *mut c_void, ctx: *mut c_void, f: extern "C" fn(*mut c_void));
-    }
-    extern "C" fn relieve(_: *mut c_void) {
-        // SAFETY: null selects all zones and zero requests maximal relief.
-        unsafe { malloc_zone_pressure_relief(ptr::null_mut(), 0) };
-    }
-    // SAFETY: the global background queue has process lifetime and relieve ignores its context.
-    unsafe {
-        let queue = dispatch_get_global_queue(i16::MIN as isize, 0);
-        dispatch_async_f(queue, ptr::null_mut(), relieve);
-    }
 }
 
 fn parse_faults(bytes: &[u8]) -> Option<Faults> {
@@ -202,6 +184,8 @@ impl WorkerCore {
     fn new_input(&mut self) {
         #[cfg(any(exact_host_appkit, test))]
         self.recovery.resume();
+        #[cfg(target_os = "macos")]
+        self.idle_relief.postpone();
     }
 
     fn quiet_intervals(&self) -> BTreeMap<u32, (f64, f64)> {
@@ -423,15 +407,27 @@ impl Engine for WorkerCore {
         }
         #[cfg(exact_mac_modules)]
         if let Some(answer) = capability.module {
-            return self.deliver_module(answer, reply);
+            let v = self.deliver_module(answer, reply);
+            #[cfg(target_os = "macos")]
+            if v != Verdict::Dropped {
+                self.idle_relief.arm();
+            }
+            return v;
         }
         #[cfg(exact_mac_calls)]
         if let Some(ticket) = &capability.app_call {
-            return self.loaded.engine.deliver(ticket, reply);
+            let verdict = self.loaded.engine.deliver(ticket, reply);
+            #[cfg(target_os = "macos")]
+            if verdict != Verdict::Dropped {
+                self.idle_relief.arm();
+            }
+            return verdict;
         }
         let Some(exchange) = self.live_exchanges.remove(&capability.ticket) else {
             return Verdict::Dropped;
         };
+        #[cfg(target_os = "macos")]
+        self.idle_relief.arm();
         self.loaded.deliver(&exchange, reply)
     }
 
@@ -442,6 +438,10 @@ impl Engine for WorkerCore {
         self.requests.geometry(v);
         self.loaded.settle(self.loaded.now());
         self.refresh_meta();
+        #[cfg(target_os = "macos")]
+        if matches!(v, Verdict::Accepted | Verdict::Queued) {
+            self.idle_relief.arm();
+        }
         v
     }
 
@@ -451,6 +451,8 @@ impl Engine for WorkerCore {
         #[cfg(not(all(exact_host_appkit, exact_native)))]
         let v = self.loaded.acknowledge(a);
         self.refresh_meta();
+        #[cfg(target_os = "macos")]
+        self.idle_relief.postpone();
         v
     }
 
@@ -472,9 +474,13 @@ impl Engine for WorkerCore {
         if res.is_ok() {
             self.settle_and_forget(self.loaded.now());
             #[cfg(target_os = "macos")]
-            self.boot_relief.call_once(release_boot_pages);
+            self.boot_relief.call_once(boot::release_boot_pages);
         }
         self.refresh_meta();
+        #[cfg(target_os = "macos")]
+        if res.is_ok() {
+            self.idle_relief.arm();
+        }
         res
     }
 
@@ -493,6 +499,8 @@ impl Engine for WorkerCore {
             .map_err(|v| format!("initial list measurement: {v:?}"))?;
         let rev = self.loaded.take_revision()?;
         if let Some(ref r) = rev {
+            #[cfg(target_os = "macos")]
+            self.idle_relief.arm();
             let _scrolls_changed = Self::record_scroll_nodes_from(&mut self.live_scroll_nodes, r);
             #[cfg(any(exact_host_appkit, test))]
             self.prepare_frame(r, _scrolls_changed);
@@ -664,6 +672,8 @@ impl WorkerSession {
                     pending_signals: signals_construct,
                     pending_shown: shown_construct,
                     pending_kept_seed: kept_construct,
+                    #[cfg(target_os = "macos")]
+                    idle_relief: boot::IdleRelief::new(),
                     #[cfg(all(exact_host_appkit, exact_native))]
                     requests: mac::WindowRequests::default(),
                     #[cfg(any(exact_host_appkit, test))]
@@ -681,10 +691,12 @@ impl WorkerSession {
                     core.settle_and_forget(0);
                     #[cfg(target_os = "macos")]
                     if _opened.is_ok() {
-                        core.boot_relief.call_once(release_boot_pages);
+                        core.boot_relief.call_once(boot::release_boot_pages);
                     }
                 }
                 core.refresh_meta();
+                #[cfg(target_os = "macos")]
+                core.idle_relief.arm();
                 {
                     let mut m = meta_construct.0.lock().unwrap();
                     m.ready_cond = true;
@@ -1434,6 +1446,9 @@ pub unsafe extern "C" fn exact_worker_button_metrics(
         .is_ok()
 }
 
+#[cfg(target_os = "macos")]
+#[path = "worker_boot.rs"]
+mod boot;
 #[path = "worker_commands.rs"]
 mod commands;
 #[cfg(any(test, feature = "worker-haptics"))]

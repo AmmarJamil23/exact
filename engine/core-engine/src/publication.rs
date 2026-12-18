@@ -158,7 +158,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             presentation: links
                 .native
                 .and_then(|n| n.presentation)
-                .map(|resolve| resolve(plan))
+                .map(|resolve| resolve(plan, links.styles.map(|s| s.parse)))
                 .unwrap_or_default(),
             authored,
             hidden_text,
