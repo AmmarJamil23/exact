@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 
 /// AppKit gestures, ink and accessibility for Tier-2 glyphs (LLP 1186.003 D4).
-final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
+final class MacGlyphTextView: SceneTextLayerView, MacAccessibilityLeaf {
   weak var host: SessionView?
   private var wireString: String = ""
   private var ink: (UInt32, UInt32)?
@@ -11,24 +11,11 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   var decodedLines: [ExglWire.DecodedLine] { document.lines }
   private var sourceText: String { document.sourceText }
   private(set) var selectedRange: Range<Int>? {
-    didSet { if oldValue != selectedRange { needsDisplay = true } }
+    didSet { if oldValue != selectedRange { invalidateBitmap() } }
   }
   private var selectionAnchor: Int?
   var axHidden: Bool = false
 
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create MacGlyphTextView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
-  override var isOpaque: Bool { false }
   /// Static text never enters the Tab key-view loop (`LLP 1252` D3.1).
   override var acceptsFirstResponder: Bool { false }
 
@@ -56,6 +43,7 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
     if wire != wireString {
       wireString = ""
       document = .empty
+      clearBitmap(resetMetrics: true)
       needsDisplay = true
     }
     axHidden = false
@@ -78,7 +66,7 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
         selectionAnchor = nil
       }
     }
-    needsDisplay = true
+    invalidateBitmap()
   }
 
   override func mouseDown(with event: NSEvent) {
@@ -116,21 +104,17 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
     if !sourceText.isEmpty { selectedRange = 0..<sourceText.utf8.count }
   }
 
-  override func viewDidChangeEffectiveAppearance() {
-    super.viewDidChangeEffectiveAppearance()
-    needsDisplay = true
+  override func layout() {
+    super.layout()
+    if bounds.width <= 0.5 || bounds.height <= 0.5 {
+      clearBitmap()
+    } else if cachedImage == nil || cachedSize != bounds.size {
+      needsDisplay = true
+    }
   }
 
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    if let scale = window?.backingScaleFactor { layer?.contentsScale = scale }
-    needsDisplay = true
-  }
-
-  override func draw(_ dirtyRect: NSRect) {
-    guard !decodedLines.isEmpty, let session = host?.session,
-      let ctx = NSGraphicsContext.current?.cgContext
-    else { return }
+  private func renderGlyphs(in ctx: CGContext, drawing: NSAppearance) {
+    guard !decodedLines.isEmpty, let session = host?.session else { return }
     if let sel = selectedRange {
       let rects = document.selectionRects(for: sel)
       if !rects.isEmpty {
@@ -140,13 +124,50 @@ final class MacGlyphTextView: SceneIdentifiedView, MacAccessibilityLeaf {
         ctx.restoreGState()
       }
     }
-    let inkCG =
-      ink.map { packedNSColor(macViewIsDark(self) ? $0.1 : $0.0).cgColor }
-      ?? macLabelInk(effectiveAppearance)
+    let dark = drawing.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let inkCG = ink.map { packedNSColor(dark ? $0.1 : $0.0).cgColor } ?? macLabelInk(drawing)
     ExglWire.draw(
       decodedLines, in: ctx, origin: .zero, height: bounds.height,
       font: { macTier2FontRef(session, $0, $1) },
       ink: { $0 == 0 ? inkCG : packedNSColor($0).cgColor })
+  }
+
+  override func updateLayer() {
+    guard let layer else { return }
+    guard !isHiddenOrHasHiddenAncestor, !decodedLines.isEmpty, host?.session != nil,
+      bounds.width > 0.5, bounds.height > 0.5
+    else { return clearBitmap() }
+    let drawing = macViewAppearance(self)
+    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let space = macOutputColorSpace(window)
+    if matchesBitmap(size: bounds.size, scale: scale, appearance: drawing, space: space) { return }
+    var pw = max(1, Int(ceil(bounds.width * scale)))
+    let ph = max(1, Int(ceil(bounds.height * scale)))
+    if selectedRange == nil {
+      var right: CGFloat = 0
+      for line in decodedLines {
+        var pad: CGFloat = 4
+        for run in line.runs {
+          pad = max(pad, CGFloat(Float(bitPattern: run.sizeBits)) * 0.5 + 4)
+          for (p, adv) in zip(run.positions, run.advances) {
+            right = max(right, p.x + max(0, adv) + pad)
+          }
+        }
+        right = max(right, line.originX + line.used + pad)
+      }
+      if right > 0 && right < bounds.width { pw = max(1, min(pw, Int(ceil(right * scale)) + 2)) }
+    }
+    guard let ctx = macTextBitmap(width: pw, height: ph, space: space) else { return clearBitmap() }
+    ctx.translateBy(x: 0, y: CGFloat(ph))
+    ctx.scaleBy(x: scale, y: -scale)
+    renderGlyphs(in: ctx, drawing: drawing)
+    guard let img = ctx.makeImage() else { return clearBitmap() }
+    storeBitmap(img, size: bounds.size, scale: scale, appearance: drawing)
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    renderGlyphs(in: ctx, drawing: macViewAppearance(self))
   }
 
   override func isAccessibilityElement() -> Bool { !axHidden }

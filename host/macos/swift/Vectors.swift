@@ -156,7 +156,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   override func updateLayer() { repaint() }
 
   func repaint() {
-    guard let store, !bounds.isEmpty, let layer else { return }
+    guard let store, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty, let layer else { return }
     let appearance = macViewAppearance(self)
     let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     let scale = window?.backingScaleFactor ?? layer.contentsScale
@@ -233,6 +233,23 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     rootLayer?.removeFromSuperlayer()
     rootLayer = nil
     shapeLayers.removeAll(keepingCapacity: true)
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    drawing = nil
+    layer?.contents = nil
+    rootLayer?.contents = nil
+    rootLayer?.sublayers = nil
+    rootLayer?.removeFromSuperlayer()
+    rootLayer = nil
+    shapeLayers.removeAll(keepingCapacity: false)
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    repaint()
+    if drawing == nil { needsDisplay = true }
   }
 
   override func viewDidMoveToWindow() {
