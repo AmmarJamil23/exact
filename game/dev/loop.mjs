@@ -872,7 +872,7 @@ export function createWebBuildLoop({
   let currentRun = null;
   let pending = false;
   let published = null;
-  let starting = !singleBuild;
+  let firstCompile = !singleBuild;
   const capture = () => captureSnapshot(game, snapshotDir, { engineCommit, env });
 
   async function runOnce() {
@@ -918,9 +918,11 @@ export function createWebBuildLoop({
         }
         built = wasm.value;
       } else {
+        const reconcile = firstCompile;
+        firstCompile = false;
         built = await timed(compileWasm, 'compileMs').catch(error => {
           // A repair can reach disk before the first watcher notification.
-          if (starting && !pending && !signal?.aborted) {
+          if (reconcile && !pending && !signal?.aborted) {
             stage = 'snapshot';
             pending = capture().digest !== digest;
             stage = 'build';
@@ -960,8 +962,6 @@ export function createWebBuildLoop({
       console.error(`game dev: ${message}`);
       webServer.broadcast('diagnostic', { stage, message, ...timings });
       return { ok: false, stage, message, ...timings };
-    } finally {
-      starting = false;
     }
   }
 

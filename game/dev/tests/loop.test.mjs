@@ -925,7 +925,7 @@ for await (const chunk of Bun.stdin.stream()) {
   });
 
   test('a failed first web build picks up a repair before any watcher notification', async () => {
-    for (const edit of ['fixed', 'unchanged', 'still broken']) {
+    for (const [edit, missingEngine] of [['fixed', false], ['fixed', true], ['unchanged', false], ['still broken', false]]) {
       const game = makeFakeGame();
       const cacheRoot = makeTemp('exact-startup-repair-');
       const file = join(game.dir, 'src/lib.rs');
@@ -948,6 +948,12 @@ for await (const chunk of Bun.stdin.stream()) {
         },
         generateSchema: async () => ({ ok: true, schemaSource: '' }),
       });
+      if (missingEngine) {
+        game.engine = join(cacheRoot, 'missing');
+        expect(await loop.trigger()).toMatchObject({ ok: false, stage: 'snapshot' });
+        expect(events.splice(0)).toEqual(['diagnostic']);
+        game.engine = ENGINE;
+      }
       const result = await loop.trigger();
       expect(builds).toEqual(edit === 'unchanged' ? ['broken'] : ['broken', edit]);
       expect(result.ok).toBe(edit === 'fixed');
