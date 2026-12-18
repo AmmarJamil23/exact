@@ -7,6 +7,7 @@ final class AppRouteSheets {
   var toolbar: AnyObject? { windows.last?.toolbarStorage }
   private var pending: [[ExactSceneEntry]]?
   private var ending: MacRouteSheet?
+  @MainActor private lazy var inspector = MacInspector()
   private var applying = false
   private var takeAgain = false
   private var chromeChanged = false
@@ -14,6 +15,7 @@ final class AppRouteSheets {
 
   // A change in fit can leave every sheet's native bounds and safe area unchanged.
   @MainActor func fitChanged() {
+    inspector.measure()
     for sheet in windows { sheet.measure() }
   }
 
@@ -21,7 +23,7 @@ final class AppRouteSheets {
 
   // AppKit can finish presentation before the page receives its first local allocation.
   @MainActor var probePending: Bool {
-    transitioning || windows.contains { $0.measuring }
+    transitioning || inspector.measuring || windows.contains { $0.measuring }
   }
 
   func deferTake() -> Bool {
@@ -56,7 +58,8 @@ final class AppRouteSheets {
   // AppKit can synchronously move focus while beginning or ending a sheet.
   // Only reconcile acknowledged entries. Leave a reentrant take in the engine.
   @MainActor func settle(_ host: SessionView) {
-    guard pending != nil || chromeChanged, !applying, ending == nil, !host.retired,
+    guard !applying, ending == nil, !host.retired,
+      pending != nil || chromeChanged || inspector.resized(host),
       let snapshot = host.snapshot, let document = host.window
     else { return }
     if pending != nil && waitingForDialog(host) { return }
@@ -70,6 +73,13 @@ final class AppRouteSheets {
         DispatchQueue.main.async { [weak host] in host?.take() }
       }
     }
+    if inspector.reconcile(host, snapshot, changed: pending != nil) {
+      pending = nil
+      takeAgain = true
+      return
+    }
+    // A released column still has its old width in this snapshot.
+    if takeAgain, pending?.isEmpty == false { return }
     if let stacks = pending {
       var kept = 0
       while kept < windows.count, kept < stacks.count,
@@ -130,6 +140,7 @@ final class AppRouteSheets {
 
   @MainActor func retire() {
     pending = nil
+    inspector.retire()
     let closing = ending
     ending = nil
     while let sheet = windows.popLast() {
@@ -212,26 +223,13 @@ final class MacRouteSheet: NSWindow {
       guard let host = self.host, !host.retired, let id = self.pages.last,
         host.routeOwners.pane(id.node, id.generation) === self.pane
       else { return }
-      self.report(host, id, content: self.pane)
-    }
-  }
-
-  private func report(
-    _ host: SessionView, _ id: ExactContentOwnerId, content: AppRoutePane?
-  ) {
-    guard let status = host.routeOwners.update(host, id, content: content),
-      !macCoreOffMain
-    else { return }
-    if status > 0 {
-      host.take()
-    } else if status == 0 {
-      refreshNavigationInsets(host, route: id.node)
+      host.reportRoute(id, content: self.pane)
     }
   }
 
   private func releasePage(_ host: SessionView, _ id: ExactContentOwnerId) {
     if host.detachRoute(id, from: pane) {
-      report(host, id, content: nil)
+      host.reportRoute(id, content: nil)
     }
   }
 

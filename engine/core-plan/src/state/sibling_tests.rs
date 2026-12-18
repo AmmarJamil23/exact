@@ -441,7 +441,7 @@ component App:
         assert_eq!(state.region.as_ref().unwrap().rows.is_some(), sole);
         assert!(matches!(
             state.derives[0].unwrap().alias,
-            Some(Alias::Projection(_))
+            Some(Alias::Projection)
         ));
         for n in 1..=3 {
             if n > 1 {

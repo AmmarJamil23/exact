@@ -3636,6 +3636,7 @@ grow = [
   [43, "Keep Windows Markdown list items and their continuations local and recheck changed item boundaries (LLP 1197 D2)."],
   [65, "Reuse Windows wrap offsets with their layout and move text ranges across a paragraph in one lookup (LLP 1197 D2)."],
   [29, "Share indexed paragraph jumps between Windows keyboard selection and UI Automation while counting measured wraps (LLP 1197 D2)."],
+  [49, "Keep visible Windows glyphs and strikethroughs in draw order and distinguish styled font requests and brushes during edits (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3929,6 +3930,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [237, "Mount a native inspector beside the detail and report each pane’s local safe area and hierarchy (LLP 1263.001 D1)."],
   [10, "Keep the AppKit reading row through appends that replace header padding during a gesture (LLP 1252 D3)."],
   [21, "Distinguish content growth from each axis’s padding and credit during AppKit layout (LLP 1252 D3)."],
   [-11, "Use Core’s opening fit check for both AppKit session modes (LLP 1252 D3)."],

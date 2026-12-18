@@ -20,20 +20,41 @@ type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 /// Code rows checked at boot and kept only once run: an untrusted plan is refused at
 /// open as before, but a body costs no retained memory until its first evaluation (P9).
 #[derive(Default)]
-pub struct Bodies(Option<Lower>, RefCell<BTreeMap<u32, Rc<[Step]>>>);
+pub struct Bodies {
+    lower: Option<Lower>,
+    aliases: Vec<u32>,
+    kept: RefCell<BTreeMap<u32, Rc<[Step]>>>,
+}
 
 impl Bodies {
     pub fn new<'p>(lower: Lower, all: impl Iterator<Item = &'p [u8]>) -> Result<Self, String> {
-        let mut seen = alloc::collections::BTreeSet::new(); // A shared code range is checked once.
-        let mut fresh = all.filter(|bytes| seen.insert((bytes.as_ptr(), bytes.len())));
-        fresh.try_for_each(|bytes| lower(bytes).map(drop))?;
-        Ok(Self(Some(lower), RefCell::default()))
+        let mut seen = BTreeMap::new();
+        let mut aliases = Vec::new();
+        for (i, bytes) in all.enumerate() {
+            let id = i as u32;
+            let first = *seen.entry(bytes).or_insert(id);
+            if first == id {
+                lower(bytes)?;
+            } else if aliases.is_empty() {
+                // A table of distinct programs retains no index at boot.
+                aliases.extend(0..id);
+            }
+            if first != id || !aliases.is_empty() {
+                aliases.push(first);
+            }
+        }
+        Ok(Self {
+            lower: Some(lower),
+            aliases,
+            kept: RefCell::default(),
+        })
     }
     /// The steps of row `i`, whose code is `bytes`, lowered on first use.
     pub fn get(&self, i: u32, bytes: &[u8]) -> Result<Rc<[Step]>, Trap> {
-        let mut kept = self.1.borrow_mut();
+        let i = self.aliases.get(i as usize).copied().unwrap_or(i);
+        let mut kept = self.kept.borrow_mut();
         if !kept.contains_key(&i) {
-            let steps = self.0.and_then(|lower| lower(bytes).ok());
+            let steps = self.lower.and_then(|lower| lower(bytes).ok());
             kept.insert(i, steps.ok_or(Trap::Malformed { pc: 0 })?.into());
         }
         Ok(kept[&i].clone())

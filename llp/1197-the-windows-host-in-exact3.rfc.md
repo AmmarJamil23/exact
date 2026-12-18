@@ -687,13 +687,16 @@ Compare incremental and fresh paint in mixed-direction paragraphs of
 2,048, 16,384 and 65,536 UTF-16 units. Time initial layout, five unchanged
 redraws and one edit separately. Keep full context until D3 proves safe cuts.
 
-While measuring a plain interactive paragraph, preserve the full source,
+While measuring an interactive paragraph, preserve the full source,
 offsets and [variable axis requests](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_3/nn-dwrite_3-idwritefontfallback1).
 Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) until GetMetrics returns.
 
 - From 512 UTF-16 units, reuse up to 1,024 whole sources of 1–16 units
   at offset zero. Match text, locale, direction, number substitution,
-  collection, family, weight, style and stretch. Try reuse with at least
+  collection, family, weight, style and stretch. Keep separate entries
+  for weight and style under the same 1,024-entry limit. A bold word
+  at the start of a Markdown paragraph must leave later regular text
+  eligible for reuse. Try reuse with at least
   floor(length / 8) transitions into or out of kana or Khmer blocks.
   Also try it for [recurring labels](../host/windows/editor/tests/shaping/reference.rs)
   separated by other scripts or tabs. Distinct names can change scripts
@@ -746,12 +749,17 @@ Apply these [font lookup rules](../host/windows/editor/src/tsf/fallback.rs) unti
 [Compare](../host/windows/editor/tests/shaping/reference.rs) face, length, scale and carets
 with full requests. Check pixels at four scales and after font changes.
 
-For plain paragraphs taller than the field or scrolled sideways
+For interactive paragraphs taller than the field or scrolled sideways
 by more than its width, [draw runs](../host/windows/editor/src/tsf/line/visible.rs)
 from the full layout with [color](https://learn.microsoft.com/en-us/windows/win32/api/d2d1_3/nf-d2d1_3-id2d1devicecontext7-drawglyphrunwithcolorsupport) on both layers.
 Expand the [font box](https://learn.microsoft.com/en-us/windows/win32/api/dwrite_1/ns-dwrite_1-dwrite_font_metrics1) by glyph offsets and two pixels.
 Sum leftward and rightward advances separately using the [run direction](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/ns-dwrite-dwrite_glyph_run).
-Skip runs wholly outside the clip. On error clear and retry with `DrawTextLayout`.
+Skip runs wholly outside the clip. Apply each [brush](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextlayout-setdrawingeffect)
+after setting its normal or selected color. Draw a
+[strikethrough](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextrenderer-drawstrikethrough)
+from the left edge DirectWrite supplies in either reading direction.
+Use the baseline plus the offset, width and thickness from the callback.
+On error clear and retry with `DrawTextLayout`.
 
 If a wrapped color paragraph exceeds the field height both before
 and after an edit, [compare visible runs](../host/windows/editor/src/tsf/line/visible.rs) in paint order.
@@ -764,7 +772,11 @@ suffix. This keeps a repeated run from matching twice.
 the exposed strip and every remaining run in both samples. Round the
 expanded font bounds outward on all sides. Repaint all ink that reaches
 the rectangle in the original draw order, including runs that matched.
-Sample at most 256 runs and 2,048 glyphs per layout. Drop samples
+Include brush identity and strikethrough rectangles in the comparison.
+A new decoration gets its own brush. Equal letters can have different
+colors after opening a Markdown code fence. Compare the brushes by
+identity because a selection can temporarily change their colors.
+Sample at most 256 runs including strikes and 2,048 glyphs per layout. Drop samples
 immediately. Repaint on error, incomplete samples, selection,
 composition, new fonts, other movement, resize or scale change.
 [Compare pixels](../host/windows/tests/multiline.rs) at four scales with and without wrapping, scroll, undo, stacked
@@ -2153,6 +2165,41 @@ dismissal against the picker window itself.
     improved in every pair. The mixed paragraph still took 98.63 ms
     at p95 through flush. Keyboard hardware and presentation are
     outside both intervals.
+
+  - In [formatted paragraphs](../host/windows/editor/tests/shaping/worker.rs)
+    compare the worker with fresh DirectWrite layout. Check visual
+    draw order, glyphs, faces, advances, offsets and both caret sides
+    at each UTF-16 position. Start in bold, switch to italic, return
+    to regular and end in bold. Include Japanese text, joined emoji
+    and mixed Hebrew, Arabic and Latin letters.
+  - On the [desktop](../host/windows/form/tests/desktop/device.rs)
+    open and undo a code fence while layout is pending. Compare the
+    first accepted pixels and selection at four scales. Append WX,
+    wrap the last words onto another row and remove the inserted text.
+    Ignoring brush identity left the wrong colors at 96 DPI.
+  - Repeat the two-letter measurement above with and without the
+    interactive font lookup and visible-run painter for styled text.
+    Keep the same four build pairs and discard one warmup per sample
+    and process. Take the median of the next four trials pooled
+    across processes, 16 per build and sample. For the delayed edit,
+    submit W for layout, request an 8 ms delay and type X. Include
+    the delay in both times. All times end at the local GDI flush.
+
+    | Repeated text | Copies | Full paint, ms | Visible runs, ms |
+    |---|---:|---:|---:|
+    | `👍👍🏾👍🏻❤️🎶🤝` | 352 | 879.18 | 23.61 |
+    | `東京🦊大阪👩‍💻` | 448 | 766.89 | 28.40 |
+    | `東京の電車と駅 ` | 640 | 42.09 | 15.80 |
+    | Same, with `**駅** ` before the digit | 640 | 41.86 | 16.04 |
+    | `A 東京駅 B 新宿駅 C 品川駅 ` | 320 | 20.85 | 11.97 |
+    | `Latin עברית كتب ` | 4,096 | 97.05 | 93.98 |
+    | Same, delayed | 4,096 | 181.81 | 128.27 |
+    | `Walking through the park with friends. ` | 1,680 | 14.82 | 13.44 |
+    | `**Bold** and *italic*, ~~gone~~. ` | 240 | 16.59 | 16.13 |
+
+    Every paired emoji and Japanese trial improved. The last row
+    improved in ten of sixteen trials. Long mixed paragraphs remain
+    above the 16 ms target even before display refresh.
 
   - The [index](../host/windows/editor/src/markdown.rs) records a restart
     after each empty line outside fenced code. Record the shared

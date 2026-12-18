@@ -738,15 +738,21 @@ mod local {
                 .by_text
                 .lock()
                 .unwrap()
-                .get_mut(&[65u16][..])
+                .get_mut(&Lookup {
+                    text: Box::new([65]),
+                    weight: normal.0,
+                    style: DWRITE_FONT_STYLE_NORMAL.0,
+                })
                 .unwrap()
                 .scale = marker;
             assert_eq!(call("A", 0, 1, normal)?.2, marker);
             assert_ne!(call("A", 0, 1, DWRITE_FONT_WEIGHT_BOLD)?.2, marker);
+            assert_eq!(count(), 2, "bold and regular must both stay reusable");
+            assert_eq!(call("A", 0, 1, normal)?.2, marker);
             assert_ne!(call("AB", 0, 1, normal)?.2, marker);
             assert_ne!(call("BA", 1, 1, normal)?.2, marker);
             assert_ne!(call("き", 0, 1, normal)?.2, marker);
-            assert_eq!(count(), 2);
+            assert_eq!(count(), 3);
             for i in 0..1050 {
                 call(&i.to_string(), 0, i.to_string().len() as u32, normal)?;
             }

@@ -399,6 +399,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         }
         Ok(())
     };
+    let mut alias_cells = Vec::new();
     let mut eval_root_derive = |index: usize,
                                 state: &mut State,
                                 questions: &BTreeMap<usize, exact_core_data::Question>|
@@ -424,13 +425,14 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                         .ok_or("root derive reads an owned slot")?,
                 ))
                 .map_err(|e| format!("{e:?}"))?;
+            alias_cells.push(cell);
             Derived {
                 slot,
                 alias: Some(
                     if SELECT & crate::PAGINATED != 0 && slot.0 as usize >= p.slots.len() {
-                        Alias::Projection(cell)
+                        Alias::Projection
                     } else {
-                        Alias::Slot(cell)
+                        Alias::Slot
                     },
                 ),
             }
@@ -777,12 +779,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     }
     let mut boot_trap = None;
     let publish = |turn: &mut Turn<'_>| {
-        for cell in state
-            .derives
-            .iter()
-            .flatten()
-            .filter_map(Derived::alias_cell)
-        {
+        for &cell in &alias_cells {
             turn.retain(cell, RootKind::Settlement)?;
         }
         turn.execute_mounted(&layout, &table, VmBudget::default(), |turn, index, site| {
@@ -969,6 +966,10 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     }
     if DATA && SELECT & delivered::DELIVERED != 0 {
         delivered::named(&mut state, p, links.property_mask);
+    }
+    #[cfg(test)]
+    {
+        state.alias_cells = alias_cells;
     }
     session.state = if const { SELECT & crate::ROOT_FONT != 0 } {
         let forward = links.property_mask & crate::CONTROLS != 0;

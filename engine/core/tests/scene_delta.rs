@@ -630,7 +630,15 @@ fn an_acknowledgement_reclaims_no_projection_rows_or_pages() {
         )
     }
     // A leaf holds 16 slots. Only a larger projection needs branch pages.
-    for (n, pages) in [(1, 1), (16, 1), (17, 3), (256, 17), (257, 20), (1024, 69)] {
+    for (n, pages) in [
+        (1, 1),
+        (16, 1),
+        (17, 3),
+        (256, 17),
+        (257, 20),
+        (1024, 69),
+        (4097, 277),
+    ] {
         assert_eq!(reading(n), (n + pages, 0), "{n} removals");
     }
 }

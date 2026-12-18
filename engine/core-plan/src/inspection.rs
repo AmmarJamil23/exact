@@ -440,7 +440,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         lowering: &'a (String, Option<Lower>),
         literal: Option<translate::Binding>,
         computed: bool,
-        refused_axis: Cell<Option<AxisGap>>,
         themed_display: bool,
         block_choice: Option<bool>,
         check_press_target: bool,
@@ -449,7 +448,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // Each property remembers a few candidates. Even across a page boundary,
     // only a full match can reuse a result.
     const PAGE: usize = 4096;
-    let mut pages = Vec::with_capacity(p.bindings.len().div_ceil(PAGE));
+    let (count, slot) = p.bindings.fact_slots();
+    let mut pages = Vec::with_capacity(count.div_ceil(PAGE));
+    let mut next = 0;
+    let mut refused_axes = alloc::collections::BTreeMap::new();
     let bound_styles = styles.filter(|_| SELECT & BOUND_STYLE != 0);
     let block_guard = bound_styles.and_then(|unit| unit.block);
     let (mut has_block, mut has_computed) = (false, false);
@@ -780,26 +782,33 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
         }
+        if let Some(gap) = refused_axis {
+            refused_axes.insert(id, gap);
+        }
+        // Count every wire position, but page only distinct dictionary entries.
+        let index = slot(id);
+        if index < next {
+            continue;
+        }
+        next += 1;
         let checked = CheckedBinding {
             lowering,
             literal: constant,
             computed: computed_style,
-            refused_axis: Cell::new(refused_axis),
             themed_display,
             block_choice,
             check_press_target,
         };
         if index % PAGE == 0 {
-            let len = PAGE.min(p.bindings.len() - index);
+            let len = PAGE.min(count - index);
             pages.push((Vec::with_capacity(len), Vec::new()));
         }
         let (ids, rows) = pages.last_mut().unwrap();
-        // A deferred axis refusal is consumed once per wire id.
         let mut slots = recent.get();
         let known = slots
             .iter()
             .find(|&&i| rows.get(i as usize) == Some(&checked));
-        if let Some(&slot) = known.filter(|_| refused_axis.is_none()) {
+        if let Some(&slot) = known {
             ids.push(slot);
         } else {
             slots.rotate_right(1);
@@ -810,7 +819,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     }
     let binding = |id: exact_plan::BindingsId| {
-        let i = id.0 as usize;
+        let i = slot(id);
         let (ids, rows) = &pages[i / PAGE];
         &rows[ids[i % PAGE] as usize]
     };
@@ -1205,7 +1214,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 refuse(location, format!("value.{key}"));
             }
             // Several nodes can share a binding. Report its missing link once.
-            if let Some(gap) = checked.refused_axis.take() {
+            if let Some(gap) = refused_axes.remove(&id) {
                 if controls() {
                     site(AdmissionSite::Binding(id), "style-binding.computed");
                     refused_layout += 1;

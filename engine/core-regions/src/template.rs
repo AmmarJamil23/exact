@@ -572,12 +572,12 @@ pub fn layout_parent(p: &Plan, n: &exact_plan::NodesRow) -> Option<NodesId> {
 }
 
 impl Template {
-    pub fn declared(
+    pub fn declared<const MOUNT: bool>(
         p: &Plan,
         scopes: Vec<ComponentScope>,
         kind: impl Fn(&exact_plan::NodesRow) -> Option<LayoutKind>,
         field: impl Fn(&exact_plan::BindingsRow) -> Result<Option<Field>, &'static str>,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<Option<Self>, &'static str> {
         if scopes.len() != p.component_uses.len() {
             return Err("components.unlinked");
         }
@@ -648,22 +648,29 @@ impl Template {
                 (def_arm, slot_arm)
             },
         )?;
-        let nodes = Declarations::new(sites, |id| {
+        let read = |id| {
             let n = p.node(NodesId(id));
             let kind = kind(&n).ok_or("regions.arm-shape")?;
-            let mut fields = Vec::new();
+            let mut fields = Vec::with_capacity(if MOUNT { n.bindings.len as usize } else { 0 });
             for b in n.bindings.iter() {
-                if let Some(f) = field(&p.binding(b))? {
+                if let Some(f) = field(&p.binding(b))?.filter(|_| MOUNT) {
                     f.push_binding(&mut fields, (f, b));
                 }
             }
             Ok::<_, &'static str>((kind, fields))
-        })?;
-        Ok(Self {
+        };
+        if !MOUNT {
+            for id in sites {
+                read(id)?;
+            }
+            return Ok(None);
+        }
+        let nodes = Declarations::new(sites, read)?;
+        Ok(Some(Self {
             tree,
             nodes,
             scopes,
-        })
+        }))
     }
     pub fn lower_forest(self, p: &Plan, lower: Lower) -> Result<Forest, String> {
         // Equal bytes can occupy different ranges. Validate each body even when its
@@ -1329,12 +1336,13 @@ mod tests {
         };
         b.node(0, None, Some(arms[0]), 0, &[field], &[], None);
         let p = b.finish().unwrap();
-        let forest = Template::declared(
+        let forest = Template::declared::<true>(
             &p,
             Vec::new(),
             |_| Some(LayoutKind::Container),
             |_| Ok(Some(Field::HostStyle(0))),
         )
+        .unwrap()
         .unwrap()
         .lower_forest(&p, exact_core_eval::lower)
         .unwrap();

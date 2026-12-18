@@ -132,6 +132,7 @@ selected_plan! {
     test_identifiers: true,
     router: true,
     route_sheets: true,
+    route_inspectors: false,
     menus: true,
     dock: true,
     status_items: true,
@@ -582,6 +583,7 @@ pub(crate) fn select_with_modules(
         .any(|&key| plan_uses_prop(plan, key));
     let scroll_geometry = selection::geometry_scroll(plan);
     let native_hints = shown_input
+        || !plan.route_inspectors.is_empty()
         || scroll_geometry
         || scroll_policy
         || image_events.any()
@@ -803,6 +805,7 @@ pub(crate) fn select_with_modules(
         heading,
         test_identifiers,
         router,
+        route_inspectors: !plan.route_inspectors.is_empty(),
         route_sheets: router
             && plan.routes.iter().any(|row| {
                 matches!(

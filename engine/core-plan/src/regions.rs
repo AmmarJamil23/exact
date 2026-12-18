@@ -83,16 +83,15 @@ pub(crate) fn shape<const LISTS: bool, const ROWS: u32>(
     unit: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<Template, &'static str> {
-    describe::<LISTS, ROWS>(p, unit, columns, true)
+    describe::<LISTS, ROWS, true>(p, unit, columns)?.ok_or("regions.arm-shape")
 }
 
-fn describe<const LISTS: bool, const ROWS: u32>(
+fn describe<const LISTS: bool, const ROWS: u32, const MOUNT: bool>(
     p: &Plan,
     unit: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
-    keep_fields: bool,
-) -> Result<Template, &'static str> {
-    Template::declared(
+) -> Result<Option<Template>, &'static str> {
+    Template::declared::<MOUNT>(
         p,
         if const { ROWS & crate::COMPONENTS != 0 } {
             component_scopes(p)
@@ -192,7 +191,6 @@ fn describe<const LISTS: bool, const ROWS: u32>(
                 }
                 None => Err("regions.arm-bindings"),
             }
-            .map(|field| field.filter(|_| keep_fields))
         },
     )
 }
@@ -202,8 +200,7 @@ pub(super) fn check<const LISTS: bool, const ROWS: u32>(
     styles: Option<&crate::StyleUnit>,
     columns: Option<&'static crate::ColumnLink>,
 ) -> Result<(), &'static str> {
-    // Inspection checks every field but never mounts the resulting declarations.
-    describe::<LISTS, ROWS>(p, styles, columns, false).map(drop)
+    describe::<LISTS, ROWS, false>(p, styles, columns).map(drop)
 }
 
 pub(super) fn lower<const ROWS: u32>(

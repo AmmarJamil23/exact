@@ -134,20 +134,32 @@ fn seeded_device_field_preserves_selection_geometry_and_ink() -> Result<()> {
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
-    use exact_windows_editor::tsf::Binding;
-    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
-
     let _desktop = isolated::enter()?;
     let window = desktop::window()?;
     let hwnd = window.0;
     desktop::show(hwnd)?;
+    for paragraph in [
+        "Latin עברית كتب ".repeat(384),
+        "Latin עברית كتب ".repeat(1024),
+        "東京の電車と駅 ".repeat(512),
+        "春🌱夏🌞秋🍁冬❄️".repeat(96),
+    ] {
+        check_fence(hwnd, &paragraph)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+fn check_fence(hwnd: HWND, paragraph: &str) -> Result<()> {
+    use exact_windows_editor::tsf::Binding;
+    use windows::Win32::UI::TextServices::TS_E_NOLAYOUT;
+
     let field = Field {
         session: 1,
         generation: 1,
         node: 2,
     };
-    let source =
-        "~~\n\n".to_owned() + &"Latin עברית كتب ".repeat(384) + "**bold** *italic* ~~gone~~ 🦊";
+    let source = format!("~~\n\n{paragraph}**bold** *italic* ~~gone עברית~~ 🦊");
     let end = source.encode_utf16().count();
     let create =
         |text: &str| Store::multiline(hwnd, Document::new(field, 1, text).unwrap().with_markdown());
@@ -166,8 +178,7 @@ fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
         }
         store.select_span(2..2)?;
         store.insert("~")?;
-        for fenced in [true, false, true] {
-            let at = end + usize::from(fenced);
+        let compare = |at: usize| -> Result<()> {
             store.select_span(at..at)?;
             let deadline = Instant::now() + Duration::from_secs(10);
             while let Err(e) = request() {
@@ -200,15 +211,31 @@ fn seeded_long_markdown_keeps_fresh_pixels_across_a_fence() -> Result<()> {
                 let (cursor, expected, pixels) = sample(hwnd, &fresh, &full, dpi)?;
                 assert_eq!(caret, cursor);
                 assert_eq!(bounds, expected);
-                assert!(ink == pixels, "{dpi} DPI, fenced={fenced}");
+                assert!(ink == pixels, "{dpi} DPI, caret at {at}");
                 assert_eq!(store.visible_spans()?, fresh.visible_spans()?);
             }
+            Ok(())
+        };
+        for fenced in [true, false, true] {
+            let at = end + usize::from(fenced);
+            compare(at)?;
             if fenced {
                 assert!(store.undo()?);
             } else {
                 assert!(store.redo()?);
             }
         }
+        assert_eq!(store.value()?, source);
+        store.select_span(end..end)?;
+        store.insert("WX")?;
+        compare(end + 2)?;
+        // Scroll the strikethrough up as the last words wrap.
+        let extra = " a walk by the river in the rain";
+        store.insert(extra)?;
+        compare(end + 2 + extra.len())?;
+        store.select_span(end..end + 2 + extra.len())?;
+        store.insert("")?;
+        compare(end)?;
         assert_eq!(store.value()?, source);
     }
     Ok(())
