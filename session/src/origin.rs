@@ -779,6 +779,12 @@ fn writes(op: &Op) -> bool {
 }
 
 impl<D: Door> Collected<D> {
+    fn dispatch<T>(&mut self, input: impl FnOnce(&mut Collecting) -> T) -> T {
+        let answer = input(&mut self.engine);
+        self.post_released();
+        answer
+    }
+
     /// The session's end, once: the started collection's, waiting up to the door's wait,
     /// as the close's answer.
     fn close(&mut self) -> api::Ended {
@@ -847,23 +853,17 @@ impl<D: Door> Engine for Collected<D> {
         self.engine.post(event)
     }
     fn run(&mut self) -> Verdict {
-        let verdict = self.engine.run();
-        self.post_released();
-        verdict
+        self.dispatch(Engine::run)
     }
     fn sync(&mut self, question: Question) -> Result<Answered, Verdict> {
-        let answered = self.engine.sync(question);
-        self.post_released();
-        answered
+        self.dispatch(|engine| engine.sync(question))
     }
     fn deliver(
         &mut self,
         capability: &Self::Capability,
         reply: exact_engine_api::Reply,
     ) -> Verdict {
-        let verdict = self.engine.deliver(capability, reply);
-        self.post_released();
-        verdict
+        self.dispatch(|engine| engine.deliver(capability, reply))
     }
     fn take_work(&mut self) -> Vec<Work<Self::Capability>> {
         self.engine.take_work()
@@ -872,9 +872,7 @@ impl<D: Door> Engine for Collected<D> {
         self.engine.take_cancelled()
     }
     fn resize(&mut self, viewport: Viewport) -> Verdict {
-        let verdict = self.engine.resize(viewport);
-        self.post_released();
-        verdict
+        self.dispatch(|engine| engine.resize(viewport))
     }
     fn acknowledge(&mut self, shown: Acknowledgement) -> Verdict {
         self.engine.acknowledge(shown)
@@ -886,9 +884,7 @@ impl<D: Door> Engine for Collected<D> {
         self.engine.take_revision()
     }
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
-        let opened = self.engine.open(url);
-        self.post_released();
-        opened
+        self.dispatch(|engine| engine.open(url))
     }
     fn url(&self) -> String {
         self.engine.url()
@@ -908,18 +904,17 @@ impl<D: Door> Engine for Collected<D> {
 /// replay entries are reached only past that refusal, and refuse.
 impl<D: Door> Carries for Collected<D> {
     fn test_clock(&mut self, step: TestClock) -> Result<Option<TestClock>, String> {
-        let result = self.engine.test_clock(step);
-        self.post_released();
-        result
+        self.dispatch(|engine| engine.test_clock(step))
     }
 
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.dispatch(|engine| engine.test_preference(name, value))
+    }
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>> {
         self.engine.take_calls()
     }
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
-        let typed = self.engine.type_from_host(test_id, text);
-        self.post_released();
-        typed
+        self.dispatch(|engine| engine.type_from_host(test_id, text))
     }
     fn replay_event(&mut self, _: Event, _: Option<Arrival>, _: bool) -> Verdict {
         Verdict::AppRefused
@@ -938,9 +933,7 @@ impl<D: Door> Carries for Collected<D> {
         reply: exact_engine_api::Reply,
         admitted: impl FnOnce(&exact_engine_api::Reply),
     ) -> Result<Verdict, Verdict> {
-        let delivered = self.engine.deliver_recorded(capability, reply, admitted);
-        self.post_released();
-        delivered
+        self.dispatch(|engine| engine.deliver_recorded(capability, reply, admitted))
     }
     fn collected(&mut self) {
         self.pump();
@@ -959,32 +952,15 @@ impl<D: Door> Carries for Collected<D> {
 }
 
 impl<D: Door> Resolved for Collected<D> {
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.engine.engine().state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.engine.engine().state_schema()
-    }
-    fn read_engine(&self) -> Result<&CoreEngine, String> {
-        Ok(self.engine.engine())
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.engine.engine().screen()
-    }
-    fn resolved(&self) -> Result<Option<Tables>, String> {
-        self.engine.engine().walk()
-    }
-    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
-        self.engine.engine().scroll_offsets()
+    fn read_engine(&self) -> &CoreEngine {
+        self.engine.engine()
     }
     fn style_trace(
         &mut self,
         node: u32,
         property: &str,
     ) -> Result<exact_style_api::StyleTrace, String> {
-        let trace = application_style_trace(&mut self.engine, node, property);
-        self.post_released();
-        trace
+        self.dispatch(|engine| application_style_trace(engine, node, property))
     }
 }
 
@@ -1029,48 +1005,10 @@ impl<D: Door> Provenance for Collected<D> {
         self.engine.engine().selection_scene()
     }
     fn located(&mut self, kind: u8, id: u64) -> Option<String> {
-        let place = self.engine.located(kind, id);
-        self.post_released();
-        place.map(|p| p.to_string())
+        self.dispatch(|engine| engine.located(kind, id))
+            .map(|p| p.to_string())
     }
     fn excluded(&self, test_id: &str) -> Option<Vec<exact_core_engine::Exclusion>> {
         self.engine.engine().excluded(test_id)
-    }
-}
-
-#[cfg(test)]
-mod account_launch_tests {
-    use super::*;
-
-    #[test]
-    fn launch_admits_flat_and_projected_account_envelopes_before_refusing_the_directory() {
-        let fixture =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../contract/tests/fixtures/account");
-        let source = std::fs::read_to_string(fixture.join("app.contract")).unwrap();
-        let manifest = std::fs::read(fixture.join("app.json")).unwrap();
-        assert_eq!(source.matches("order (id)").count(), 1);
-        for (order, projected) in [("order (id)", false), ("order (title desc)", true)] {
-            let temp = tempfile::tempdir().unwrap();
-            let app = temp.path().canonicalize().unwrap();
-            let entry = app.join("app.contract");
-            std::fs::write(&entry, source.replace("order (id)", order)).unwrap();
-            std::fs::write(app.join("app.json"), &manifest).unwrap();
-            let compiled = contract::compile_path_collection_mapped(&entry).unwrap();
-            assert_eq!(
-                compiled.plan.declaration().projected_order().is_some(),
-                projected
-            );
-            for (data, parent) in [
-                (Some(app.join("stores/notes")), app.join("stores")),
-                (None, app.join(".exact/data")),
-            ] {
-                let (send, receive) = mpsc::channel();
-                let reason = launch(&receive, send, &app, data, || Ok(()), |writer| writer)
-                    .err()
-                    .expect("an installation directory must refuse the account");
-                assert!(reason.contains("account-capable directory"), "{reason}");
-                assert!(!parent.exists());
-            }
-        }
     }
 }

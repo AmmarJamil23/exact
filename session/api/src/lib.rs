@@ -92,6 +92,12 @@ pub enum Op {
     State(exact_session_host::StateRead),
     /// Only available in an authored test session.
     TestValue(String),
+    TestPreference {
+        name: String,
+        value: String,
+    },
+    /// Set width and height without resetting the host's font size.
+    TestSize(f32, f32),
     /// Read the next deadline without advancing the authored test's clock.
     TestDeadline,
     /// Advance through the next release or the end of the authored interval.

@@ -753,6 +753,9 @@ impl exact_session::Carries for Stub {
         self.0.test_clock(step)
     }
 
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        self.0.test_preference(name, value)
+    }
     fn dispatch_type(
         &mut self,
         _: &str,
@@ -801,18 +804,8 @@ impl exact_session::Resolved for Stub {
     ) -> Result<exact_style_api::StyleTrace, String> {
         exact_session::Resolved::style_trace(&mut self.0, node, property)
     }
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        self.0.state(paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        self.0.state_schema()
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        self.0.screen()
-    }
-
-    fn resolved(&self) -> Result<Option<exact_scene::Tables>, String> {
-        self.0.walk()
+    fn read_engine(&self) -> &CoreEngine {
+        &self.0
     }
 }
 

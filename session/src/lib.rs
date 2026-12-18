@@ -108,39 +108,45 @@ pub fn copy_app(from: &Path, to: &Path) -> io::Result<()> {
 /// revision and no checkpoint. The session reads a style on its own engine from it, as a
 /// host reads one from the scene it presents (LLP 1172.025 A2a).
 pub trait Resolved {
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String>;
-    fn state_schema(&self) -> Result<String, String>;
     /// Ordinary and collection-backed sessions read the same committed engine state.
-    fn read_engine(&self) -> Result<&CoreEngine, String> {
-        Err("this session cannot read the core engine".into())
+    fn read_engine(&self) -> &CoreEngine;
+    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
+        self.read_engine().state(paths)
+    }
+    fn state_schema(&self) -> Result<String, String> {
+        self.read_engine().state_schema()
     }
     fn test_value(&self, path: &str) -> Result<api::TestValue, String> {
-        test_value::read(self.read_engine()?, path)
+        test_value::read(self.read_engine(), path)
     }
     fn test_matches(&self, path: &str, comparison: &api::TestComparison) -> Result<(), String> {
-        test_value::compare(self.read_engine()?, path, comparison)
+        test_value::compare(self.read_engine(), path, comparison)
     }
     fn test_failure(&self, work: &state::Seen) -> Result<Option<api::TestFailure>, String> {
-        Ok(test_value::failure(self.read_engine()?, work))
+        Ok(test_value::failure(self.read_engine(), work))
     }
-    fn screen(&self) -> Result<Vec<String>, String>;
+    fn screen(&self) -> Result<Vec<String>, String> {
+        self.read_engine().screen()
+    }
     fn test_focus(&self) -> Result<Option<u32>, String> {
-        Ok(self.read_engine()?.authored_focus())
+        Ok(self.read_engine().authored_focus())
     }
     /// Read a mounted drag source without initiating a gesture.
     fn drag_offer(&self, node: u32) -> Result<Vec<exact_core_engine::Offered>, String> {
-        self.read_engine()?.offered(node)
+        self.read_engine().offered(node)
     }
     /// The controls with this accessible name that a person could press now.
     fn named(&self, name: &str) -> Result<Vec<u32>, String> {
-        self.read_engine()?.named_controls(name)
+        self.read_engine().named_controls(name)
     }
     /// The scene as a whole snapshot would carry it; none before the app has a root.
-    fn resolved(&self) -> Result<Option<Tables>, String>;
+    fn resolved(&self) -> Result<Option<Tables>, String> {
+        self.read_engine().walk()
+    }
     /// How far each scrolled container's content has travelled across and down, by node.
     /// The scene holds no offset, and a hostless session has no platform to ask.
     fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
-        Vec::new()
+        self.read_engine().scroll_offsets()
     }
     fn style_trace(
         &mut self,
@@ -151,6 +157,8 @@ pub trait Resolved {
 
 /// An engine's app calls (LLP 1172.005 E20), which the session asks its carrier.
 pub trait Carries: Engine {
+    /// Change one host fact for an authored test.
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict;
     /// Drain the calls released since the last drain.
     fn take_calls(&mut self) -> Vec<Call<Self::Capability>>;
     /// Dispatch a development carrier's typing and report the accepting field's policy.
@@ -222,6 +230,9 @@ impl Carries for CoreEngine {
         CoreEngine::test_clock(self, step)
     }
 
+    fn test_preference(&mut self, name: &str, value: &str) -> Verdict {
+        CoreEngine::test_preference(self, name, value)
+    }
     fn dispatch_type(&mut self, test_id: &str, text: String) -> Result<Option<bool>, Verdict> {
         self.type_from_host(test_id, text)
     }
@@ -295,24 +306,8 @@ impl Resolved for CoreEngine {
     ) -> Result<exact_style_api::StyleTrace, String> {
         StyleRead::style_trace(self, node, property)
     }
-    fn state(&self, paths: &[String]) -> Result<Vec<String>, String> {
-        CoreEngine::state(self, paths)
-    }
-    fn state_schema(&self) -> Result<String, String> {
-        CoreEngine::state_schema(self)
-    }
-    fn read_engine(&self) -> Result<&CoreEngine, String> {
-        Ok(self)
-    }
-    fn screen(&self) -> Result<Vec<String>, String> {
-        CoreEngine::screen(self)
-    }
-
-    fn resolved(&self) -> Result<Option<Tables>, String> {
-        self.walk()
-    }
-    fn scroll_offsets(&self) -> Vec<(u32, [f64; 2])> {
-        CoreEngine::scroll_offsets(self)
+    fn read_engine(&self) -> &CoreEngine {
+        self
     }
 }
 

@@ -369,7 +369,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
-        use Op::{Acknowledge, Refuse, Resize, TakeRevision};
+        use Op::{Acknowledge, Refuse, TakeRevision};
         if let Op::Studio { op, bounds } = op {
             return self.studio(op, bounds);
         }
@@ -477,8 +477,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             }
             Op::State(read) => Answer::State(self.read_state(&read)),
             Op::TestValue(path) => return Ok(Answer::TestValue(self.read_test_value(&path))),
+            Op::TestPreference { .. } | Op::TestSize(..) => return Ok(self.configure_test(op)),
             Op::TestDeadline => {
-                let engine = self.require_test().and_then(|()| self.engine.read_engine());
+                let engine = self.require_test().map(|()| self.engine.read_engine());
                 return Ok(Answer::TestDeadline(engine.map(Deadlines::deadline)));
             }
             Op::TestClock(step) => Answer::TestClock(
@@ -510,15 +511,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 Ok(secure) => Answer::Typed(secure),
                 Err(verdict) => Answer::Verdict(verdict),
             },
-            Op::Resize(viewport) => {
-                let (verdict, arrival) = self.engine.resize_recorded(viewport, None);
-                self.absorb(None);
-                if verdict == Verdict::Accepted {
-                    let record = Between::Resize(Resize(viewport), arrival);
-                    self.between.push((self.journal.len(), record));
-                }
-                return Ok(Answer::Verdict(verdict));
-            }
+            Op::Resize(viewport) => return Ok(self.resize(viewport)),
             Op::Refuse(shown) => Answer::Verdict(self.engine.refuse(shown)),
             Op::Acknowledge(shown) => Answer::Verdict(self.engine.acknowledge(shown)),
             Op::Run => Answer::Verdict(self.engine.run()),
@@ -1238,6 +1231,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             ));
                         }
                     }
+                    Op::TestPreference { name, value } => {
+                        let verdict = engine.test_preference(name, value);
+                        if !matches!(verdict, Verdict::Accepted | Verdict::Idle) {
+                            return Err(format!(
+                                "preference {name} before turn {i} replays as {verdict:?}"
+                            ));
+                        }
+                    }
                     Op::Resize(v) => {
                         let Between::Resize(_, arrival) = record else {
                             unreachable!("a viewport record")
@@ -1289,7 +1290,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     }
                     // An edit candidate already includes the accepted source and design.
                     Op::Sync(_) | Op::SetStyle { .. } | Op::Studio { .. } => {}
-                    _ => unreachable!("only presentation operations and edits are recorded"),
+                    _ => unreachable!("only host operations and edits are recorded"),
                 }
                 books.take(&mut engine, None);
             }
