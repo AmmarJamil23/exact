@@ -266,6 +266,11 @@ final class SceneScrollView: NSScrollView {
     for token in observers { NotificationCenter.default.removeObserver(token) }
   }
 
+  override func viewDidHide() {
+    super.viewDidHide()
+    rowImages = nil
+  }
+
   override class var isCompatibleWithResponsiveScrolling: Bool { true }
 
   func syncAccessibility(label: String, identifier: String, hidden: Bool) {

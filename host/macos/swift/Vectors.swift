@@ -147,7 +147,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       record = rec
       pathWires.removeAll(keepingCapacity: true)
       metricValues.removeAll(keepingCapacity: true)
-      if !rec.boundShapes.isEmpty, let root = ensureRootLayer() {
+      if !rec.boundShapes.isEmpty, !isHiddenOrHasHiddenAncestor, let root = ensureRootLayer() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         rebuildLayers(for: rec, in: root)
@@ -201,9 +201,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   }
 
   private func setPath(_ node: Int, wire: String) {
-    guard shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
-      pathWires[node] != wire
-    else { return }
+    guard pathWires[node] != wire else { return }
     pathWires[node] = wire
     let path: CGPath
     if !wire.isEmpty, let data = Data(base64Encoded: wire),
@@ -215,37 +213,44 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       path = CGMutablePath()
     }
     record?.nodes[node].shape?.path = path
+    guard shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer
+    else { return }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     layer.path = path
     CATransaction.commit()
   }
 
+  private func applyRadius(_ value: CGFloat, to layer: CAShapeLayer, shape: VectorShape) {
+    let box = shape.path.boundingBoxOfPath
+    if value > 0 && max(abs(box.midX), abs(box.midY)) + value <= runtimeMaxCoord {
+      let rect = CGRect(
+        x: box.midX - value, y: box.midY - value, width: 2 * value, height: 2 * value)
+      layer.path = CGPath(ellipseIn: rect, transform: nil)
+    } else {
+      layer.path = CGMutablePath()
+    }
+  }
+
   private func setMetric(_ index: Int, node: Int, what: UInt8, value: CGFloat) {
-    guard shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
-      let shape = record?.nodes[node].shape
-    else { return }
+    guard let shape = record?.nodes[node].shape else { return }
     if let prev = metricValues[index], prev == value || (prev.isNaN && value.isNaN) {
       return
     }
     metricValues[index] = value
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
+    let layer = shapeLayers.indices.contains(node) ? shapeLayers[node] as? CAShapeLayer : nil
+    if layer != nil {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+    }
+    defer { if layer != nil { CATransaction.commit() } }
     switch what {
     case 4:
-      let box = shape.path.boundingBoxOfPath
-      if value > 0 && max(abs(box.midX), abs(box.midY)) + value <= runtimeMaxCoord {
-        let rect = CGRect(
-          x: box.midX - value, y: box.midY - value, width: 2 * value, height: 2 * value)
-        layer.path = CGPath(ellipseIn: rect, transform: nil)
-      } else {
-        layer.path = CGMutablePath()
-      }
+      if let layer { applyRadius(value, to: layer, shape: shape) }
     case 5:
       let width = value >= 0 && value <= runtimeMaxStrokeWidth ? value : 0
       record?.nodes[node].shape?.width = width
-      layer.lineWidth = width
+      layer?.lineWidth = width
     case 6:
       let opacity = value.isFinite ? min(1, max(0, value)) : 0
       record?.nodes[node].shape?.strokeOpacity = opacity
@@ -278,6 +283,14 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       (node.parent.map { shapeLayers[$0] } ?? root).addSublayer(l)
       shapeLayers.append(l)
     }
+    for (index, row) in rec.rows.enumerated() where row.what == 4 {
+      if let node = rec.boundShapes[index], let value = metricValues[index],
+        shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
+        let shape = rec.nodes[node].shape
+      {
+        applyRadius(value, to: layer, shape: shape)
+      }
+    }
   }
 
   private var rasterScale: CGFloat {
@@ -287,7 +300,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   override func updateLayer() { repaint() }
 
   func repaint() {
-    guard let store, !bounds.isEmpty, let layer else { return }
+    guard let store, !isHiddenOrHasHiddenAncestor, !bounds.isEmpty, let layer else { return }
     let appearance = macViewAppearance(self)
     let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     let key = VectorDrawing(
@@ -358,6 +371,23 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     rootLayer?.removeFromSuperlayer()
     rootLayer = nil
     shapeLayers.removeAll(keepingCapacity: true)
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    drawing = nil
+    layer?.contents = nil
+    rootLayer?.contents = nil
+    rootLayer?.sublayers = nil
+    rootLayer?.removeFromSuperlayer()
+    rootLayer = nil
+    shapeLayers.removeAll(keepingCapacity: false)
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    repaint()
+    if drawing == nil { needsDisplay = true }
   }
 
   override func viewDidMoveToWindow() {

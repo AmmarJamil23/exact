@@ -123,7 +123,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 
   static func clear(_ layers: inout [CALayer]) {
     for sub in layers { sub.removeFromSuperlayer() }
-    layers.removeAll(keepingCapacity: true)
+    layers.removeAll(keepingCapacity: false)
   }
 
   func draw(on layer: CALayer, bounds: CGRect, scale: CGFloat, layers borderLayers: inout [CALayer])

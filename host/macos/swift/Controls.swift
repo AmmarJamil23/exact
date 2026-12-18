@@ -221,7 +221,7 @@ class SceneBoxView: SceneIdentifiedView {
       MacBoxBorder.clear(&borderLayers)
       let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
       let bColor = t > 0 ? packedCGColor(border.sideRgba[0]) : nil
-      if clampedR > 0 && !clips {
+      if clampedR > 0 && !clips && (bgColor != nil || bColor != nil || hasLayerExtras) {
         MacBoxBorder.paintUniform(layer)
         MacBoxBorder.paintUniform(
           plainFill(in: layer, scale: scale), bg: bgColor, radius: clampedR, width: t,
