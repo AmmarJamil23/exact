@@ -623,12 +623,6 @@ assert_eq!(unique([3, 5].into_iter()), None);
 
 Check the sole’s height above ground midway through a swing. Seeking each tick with `Playing::set_rate(0)` holds the previous animation pose until phase one even as the owner moves. Keep gameplay contact checks in the simulation.
 
-## Ship a Mac game
-
-From a standalone game on macOS, run `./game ship --mac`. It tests and proves the game, verifies the Metal shaders and renders the signed app at tick 2. The last lines give the preview and zip paths. Each success creates a new directory so a failed edit leaves the previous game playable. The app is signed for local testing without notarization.
-
-Keep the starter’s `TheGame`, `SEED`, default arguments and `exact_game_native::run` entry. Use the same producers on the page and in the player. The command packages compiled game data and the registered shaders. Games that load external files or change producers after startup need their own packaging. Check later scenes by playing the extracted app or using its held inputs.
-
 ## Check the delivered pixels
 
 A scenario can check an entity's projected size with `Look::entity(entity, 0).inside_view().at_least(width, height)`. Attach the game's producers to its renderer as in [chapter 13 of Write a game](../GUIDE.md#13-testing-a-game). To check actual pixels as well, pass a normal held command to the native runner.
@@ -656,3 +650,9 @@ fn check_parcel<G: Game>(options: &Options<G>, input: &str, parcel: [u32; 2]) ->
 Choose a pixel inside the expected parcel at the held viewport size. The first return value gives access to the same simulation through `sim()`. Check the colour of the parcel and its carrier in a region around their destination, and the carrier's absence at its starting location. The runner returns the readback in memory. The CLI's separate write step writes the PNG.
 
 On Linux, “no adapter” can mean the Vulkan loader or driver is missing from the process's search path. An existing software Vulkan installation also works headlessly. Put its loader directory on `LD_LIBRARY_PATH` and point `VK_ICD_FILENAMES` at its ICD JSON for the run.
+
+## Ship a Mac game
+
+From a standalone game on macOS, run `./game ship --mac`. It tests and proves the game, verifies the Metal shaders and renders the signed app at tick 2. The last lines give the preview and zip paths. Each success creates a new directory so a failed edit leaves the previous game playable. The app is signed for local testing without notarization.
+
+Keep the starter’s `TheGame`, `SEED`, default arguments and `exact_game_native::run` entry. Use the same producers on the page and in the player. The command packages compiled game data and the registered shaders. Games that load external files or change producers after startup need their own packaging. Check later scenes by playing the extracted app or using its held inputs.
