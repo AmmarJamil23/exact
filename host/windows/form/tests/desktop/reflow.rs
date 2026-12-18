@@ -978,6 +978,9 @@ pub(super) unsafe fn check(
         ("", "كتب", VK_LEFT, VK_RIGHT),
         ("\u{202e}ABC\r\n", "hello", VK_RIGHT, VK_LEFT),
         ("\u{2067}ABC\n", "עברית", VK_LEFT, VK_RIGHT),
+        ("\u{2067}123\u{2069} ", "draft", VK_RIGHT, VK_LEFT),
+        ("\u{2066}", "ירושלים", VK_LEFT, VK_RIGHT),
+        ("\u{202b}", "draft", VK_RIGHT, VK_LEFT),
     ] {
         let text = format!("{prefix}{}{word}", "Latin עברית كتب ".repeat(256));
         let expected = text.encode_utf16().count() - word.encode_utf16().count();

@@ -388,6 +388,14 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
         ("a(", "א", true),
         ("A", "كتب", true),
         ("ب", "لا", true),
+        ("\u{2067}123\u{2069}", "draft", false),
+        ("\u{2066}🦊\u{2069} ", "שלום", true),
+        ("\u{2068}", "كتب\u{2069}", true),
+        ("\u{2067}", "AB!", false),
+        ("\u{2066}X\u{2067}", "𠮷い\u{2069}\u{2069}", false),
+        ("\u{2067}אב", "cd", false),
+        ("\u{202b}", "AB\u{202c}", false),
+        ("\u{202a}", "בית\u{202c}", true),
     ] {
         let text = format!("{body}{prefix}{word}");
         let start = body.encode_utf16().count() + prefix.encode_utf16().count();
@@ -441,6 +449,18 @@ fn seeded_pending_arrow_follows_the_caret_side() -> Result<()> {
                     assert_eq!(actual.selection_bounds().unwrap_err().code(), TS_E_NOLAYOUT);
                 }
                 assert_eq!(actual.selection(), start..start);
+                if word == "AB!" {
+                    // The cached answer for A cannot resolve ! or order AB.
+                    for range in [start + 3..start + 3, start..start + 2] {
+                        actual.select_span(range)?;
+                        let target = actual.edit_target();
+                        assert_eq!(
+                            actual.navigate(Motion::Left, false).unwrap_err().code(),
+                            TS_E_NOLAYOUT
+                        );
+                        assert!(actual.edit_target() == target);
+                    }
+                }
             }
         }
     }

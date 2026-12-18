@@ -59,6 +59,10 @@ pub(crate) enum TxnUndo {
         snapshot: Box<crate::style::NodeFieldsSnapshot>,
         parent_epoch: Option<(NodeKey, Epoch)>,
     },
+    Leaf {
+        key: NodeKey,
+        epoch: Epoch,
+    },
     Epoch {
         key: NodeKey,
         old_epoch: Epoch,
@@ -710,20 +714,28 @@ impl LayoutJob {
         self.state.bookmarks.remove(&self.state.arena, &key);
         self.state.leaf_memos.remove(&key);
         self.ensure_txn_turn();
-        self.save_fields(key, true);
         // Replacing a source can withdraw the guarantee under which flex reused
         // its natural answer as final. Its parent must establish a new contract.
         let contract_changed = self
             .tree
             .measured_leaf(key)
             .zip(source.as_ref())
-            .is_some_and(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+            .map(|(a, b)| a.natural_block_is_final() != b.natural_block_is_final());
+        // A posted replacement under the same contract changes only the source and epoch.
+        if contract_changed == Some(false) && self.state.txn.active && !self.state.txn.inserted(key)
+        {
+            let epoch = self.tree.epoch(key);
+            assert!(self.tree.leaves.as_mut().unwrap().save(key));
+            self.state.txn.undo.push(TxnUndo::Leaf { key, epoch });
+        } else {
+            self.save_fields(key, true);
+        }
         let added = source.is_some();
         let local_only = self.tree.replace_measured_leaf_local(key, source);
         self.state.txn.mark_dirty(key);
         if !local_only {
             self.changed_leaf_membership(key, added);
-        } else if contract_changed {
+        } else if contract_changed == Some(true) {
             if let Some(p) = self.tree.parent(key) {
                 self.state.bookmarks.remove(&self.state.arena, &p);
                 self.touch_local_with_undo(p);
