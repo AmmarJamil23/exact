@@ -108,11 +108,13 @@ pub(crate) fn mount_operands(
                 let Some(prop) = crate::rule_of(&b, None).and_then(|r| r.style()) else {
                     continue;
                 };
-                if crate::literal_value(p, &b).is_none()
-                    && crate::computed::open_style_supported(prop)
+                let key = (prop, b.written);
+                if crate::computed::open_style_supported(prop)
+                    && !map.contains_key(&key)
+                    && crate::literal_value(p, &b).is_none()
                     && (links.product.is_none() || unit.prepare(p, &b, false).is_some())
                 {
-                    map.entry((prop, b.written)).or_insert(b);
+                    map.insert(key, b);
                 }
             }
         }

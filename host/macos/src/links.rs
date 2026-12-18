@@ -285,12 +285,12 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
                     "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
                 );
                 swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
-                if selected.nav_chrome {
-                    header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                    swift.push_str(
-                        "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                    );
-                }
+            }
+            if selected.navigation_scroll {
+                header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
+                swift.push_str(
+                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
+                );
             }
         } else if selected.styled_measure {
             header.push_str(&format!(

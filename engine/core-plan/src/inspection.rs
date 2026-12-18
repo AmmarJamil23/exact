@@ -446,12 +446,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         rule: Option<Lower>,
         literal: Option<translate::Binding>,
         computed: bool,
-        refused_axis: Option<AxisGap>,
         themed_display: bool,
         block_choice: Option<bool>,
         check_press_target: bool,
     }
-    let mut bindings = Vec::with_capacity(p.bindings.len());
+    let (count, slot) = p.bindings.fact_slots();
+    let mut bindings = Vec::with_capacity(count);
+    let mut refused_axes = alloc::collections::BTreeMap::new();
     let block_guard = if SELECT & BOUND_STYLE != 0 {
         styles.and_then(|unit| unit.block)
     } else {
@@ -553,12 +554,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else {
             None
         };
-        // A wire binding may be unused. Report a missing link for a computed
-        // horizontal axis only when a node uses it.
-        let mut refused_axis = None;
+        // Count every wire position, but store identical inspection results once.
+        let mut remember = |checked| {
+            if slot(id) == bindings.len() {
+                bindings.push(checked);
+            }
+        };
         if let Some(reason) = unlinked {
             if bound_overflow(p, &b) {
-                refused_axis = Some(AxisGap::MissingStyles);
+                refused_axes.insert(id, AxisGap::MissingStyles);
             } else {
                 mapped(reason.into(), 1);
             }
@@ -566,12 +570,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 site(AdmissionSite::Binding(id), "style-binding.computed");
                 refused_layout += 1;
             }
-            bindings.push(CheckedBinding {
+            remember(CheckedBinding {
                 name: key,
                 rule,
                 literal: None,
                 computed: false,
-                refused_axis,
                 themed_display: false,
                 block_choice: None,
                 check_press_target: false,
@@ -760,11 +763,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if !computed_style
                         && style == Some(exact_core::style_ir::StylePropId::OVERFLOW_X)
                     {
-                        refused_axis = Some(if closed {
+                        let gap = if closed {
                             AxisGap::Closed
                         } else {
                             AxisGap::Open
-                        });
+                        };
+                        refused_axes.insert(id, gap);
                     } else if !computed_style && (masked || controls_need_style) {
                         site(AdmissionSite::Binding(id), "style-binding.computed");
                         refused_layout += 1;
@@ -795,12 +799,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
         }
-        bindings.push(CheckedBinding {
+        remember(CheckedBinding {
             name: key,
             rule,
             literal: constant,
             computed: computed_style,
-            refused_axis,
             themed_display,
             block_choice,
             check_press_target,
@@ -912,7 +915,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             && control_ancestors.contains(&(i as u32))
             && n.bindings.iter().any(|id| {
                 use exact_core::style_ir::StylePropId as P;
-                let b = &bindings[id.0 as usize];
+                let b = &bindings[slot(id)];
                 b.computed
                     && match b.rule.and_then(Lower::style) {
                         Some(P::DIRECTION) => true,
@@ -980,7 +983,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         #[cfg(exact_native)]
         if SELECT & PROPERTY_WORDS != 0 && name == Some("TextInput") {
             for id in n.bindings.iter() {
-                if bindings[id.0 as usize].literal.is_some()
+                if bindings[slot(id)].literal.is_some()
                     && native_tables::unsupported_field_type(p, &p.binding(id)).is_some()
                 {
                     mapped("value.prop.type".into(), 1);
@@ -1054,7 +1057,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             plain_text: name == Some("Text")
                 && n.bindings.iter().any(|id| {
                     matches!(
-                        bindings[id.0 as usize].literal,
+                        bindings[slot(id)].literal,
                         Some(translate::Binding::Text(_))
                     )
                 }),
@@ -1071,7 +1074,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
         let mut offset_basis = None;
         let declarations = n.bindings.iter().map(|id| {
-            let checked = &bindings[id.0 as usize];
+            let checked = &bindings[slot(id)];
             let binding = p.binding(id);
             let value = match &checked.literal {
                 Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => {
@@ -1135,12 +1138,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 refuse(location, "value.style.clip_rule".into());
             }
             if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
-                && bindings[id.0 as usize].rule.is_some()
+                && bindings[slot(id)].rule.is_some()
                 && !sites::editor_sizing(p, &n, &b)
             {
-                refuse(location, format!("value.{}", bindings[id.0 as usize].name));
+                refuse(location, format!("value.{}", bindings[slot(id)].name));
             }
-            if bindings[id.0 as usize].check_press_target
+            if bindings[slot(id)].check_press_target
                 && (name != Some("Text") || crate::has_press_action(p, &n))
             {
                 refuse(location, "value.style.press_haptic".into());
@@ -1187,7 +1190,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     !*rotation.get_or_insert_with(|| (check.node)(p, &n, host))
                 })
             {
-                refuse(location, format!("value.{}", bindings[id.0 as usize].name));
+                refuse(location, format!("value.{}", bindings[slot(id)].name));
             }
             #[cfg(not(exact_core_no_std))]
             if is_style(StyleId::TransformOrigin)
@@ -1202,10 +1205,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             if name != Some("Image")
                 && (is_style(StyleId::SymbolRendering) || is_style(StyleId::SymbolPalette))
             {
-                refuse(location, format!("value.{}", bindings[id.0 as usize].name));
+                refuse(location, format!("value.{}", bindings[slot(id)].name));
             }
             // Several nodes can share a binding. Report its missing link once.
-            if let Some(gap) = bindings[id.0 as usize].refused_axis.take() {
+            if let Some(gap) = refused_axes.remove(&id) {
                 if controls() {
                     site(AdmissionSite::Binding(id), "style-binding.computed");
                     refused_layout += 1;
@@ -1220,7 +1223,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             if SELECT & BOUND_STYLE != 0
-                && bindings[id.0 as usize].computed
+                && bindings[slot(id)].computed
                 && is_style(StyleId::OverflowX)
             {
                 // A scroll view can be a cell even when no list binds its own axis.
@@ -1245,7 +1248,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             if const { SELECT & support::PLAIN_TEXT_NONE != 0 }
-                && bindings[id.0 as usize].rule.is_some()
+                && bindings[slot(id)].rule.is_some()
                 && plain_text_style(p, &n, &b) == Some(false)
                 && !(native_tables::uikit_scene(host, links.style_column)
                     && selectable_group(p, exact_plan::NodesId(i as u32), &b))
@@ -1257,7 +1260,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     && is_leaf(i)
                     && sites::native_paragraph(p, exact_plan::NodesId(i as u32), &mut glyph_sites))
             {
-                let key = format!("value.{}", bindings[id.0 as usize].name);
+                let key = format!("value.{}", bindings[slot(id)].name);
                 site(location, &key);
                 mapped(key, 1);
             }
@@ -1266,7 +1269,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 themed_display,
                 block_choice,
                 ..
-            } = bindings[id.0 as usize];
+            } = bindings[slot(id)];
             if SELECT & BOUND_STYLE != 0 && computed && b.kind == BindingKind::Style {
                 let grid = b.id == StyleId::GridTemplateColumns as u16;
                 let display = b.id == StyleId::Display as u16;
@@ -1304,7 +1307,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             if let Some(translate::Binding::Paint(paint::PaintField::Border(side), is_current)) =
-                bindings[id.0 as usize].literal
+                bindings[slot(id)].literal
             {
                 if is_current {
                     box_style.fixed_border_colours &= !(1 << side);
@@ -1339,7 +1342,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
         }
-        boxes.push(box_style);
+        boxes.push(box_style.for_tree(SELECT & VIEWPORT_MINIMA != 0));
     }
     let layout_parent = |i: usize| {
         let n = p.node(exact_plan::NodesId(i as u32));
@@ -1392,7 +1395,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     }
     if let Some(check) = block_guard.filter(|_| has_block) {
-        let choice = |id: exact_plan::BindingsId| bindings[id.0 as usize].block_choice;
+        let choice = |id: exact_plan::BindingsId| bindings[slot(id)].block_choice;
         check(p, &choice, links.style_column, &mut |id| {
             site(AdmissionSite::Binding(id), "style-binding.computed");
             refused_layout += 1;
@@ -1431,7 +1434,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 && fixed_children(button, 1)
                 && is_leaf(text)
                 && style_selection::centered_caption(p, button, text, |id| {
-                    bindings[id.0 as usize].literal.as_ref()
+                    bindings[slot(id)].literal.as_ref()
                 });
             a.count("layout.button-text-direction".into(), 1, centered);
         });

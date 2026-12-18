@@ -997,7 +997,9 @@ wider than the port, changes to spacing and proximity.
 
 The primary vertical scroll in a covering route uses its local side padding (LLP 1245.000 S3). Keep automatic adjustment off while those sides read zero. The clip still clears the toolbar once. When a side expands, the grid can lose a column without gaining horizontal travel. The collection window tests move both sides independently while reading 103 points down the document, on the worker and on the main thread.
 
-Use the route’s published `navigationScroll` target as the primary scroll view. In a viewport session AppKit adjusts that view’s content insets automatically unless its padding reads a matching inset. Other scroll views keep their existing placement, including documents that pad a child explicitly. When the primary view itself pays part of an edge in document padding (LLP 1245.000 S3), use its current `safeAreaInsets` minus that part for content. Add the credited part to `scrollerInsets` so the scrollbar clears the entire band. Restore automatic adjustment when the matching read disappears. Revoke the binding on reuse or a change of target. A pinned section heading uses the document credit after padding scrolls away. Include the part of the safe band removed by a negative content margin and exclude authored track offsets (LLP 1263.000 D5.1 and LLP 1263.004 D2).
+Use the route’s published `navigationScroll` target as the primary scroll view. AppKit adjusts that view’s content insets automatically unless its padding reads a matching inset. Naming the scroll selects the clearance query even in a default window. A local adjustment alone needs no document viewport observer. Other scroll views keep their existing placement, including documents that pad a child explicitly. When the primary view itself pays part of an edge in document padding (LLP 1245.000 S3), use its current `safeAreaInsets` minus that part for content. Add the credited part to `scrollerInsets` so the scrollbar clears the entire band. Restore automatic adjustment when the matching read disappears. Revoke the binding on reuse or a change of target. A pinned section heading uses the document credit after padding scrolls away. Include the part of the safe band removed by a negative content margin and exclude authored track offsets (LLP 1263.000 D5.1 and LLP 1263.004 D2).
+
+In `mail::inspector_on_main` and `mail::inspector_on_worker`, extend the pane through the bottom safe area while the list keeps its normal edges. Change the bottom inset from 34 to 15 to zero in the sheet and in the column. The native clip gains exactly the inset in travel, the scroller needs no extra offset and the last row stops at the pane’s safe edge. Keep the reader fixed during each change.
 
 Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust the clip before the engine reports how much of the new safe area the document supplies. With 96 points of minimum top padding, changing the local top from 0 to 18, 46, 12 and back to 0 must leave a reader at y = 160 throughout. Check the row during native layout, on a repeated prior measurement and after the new credit arrives. At rest the scroller clears the entire top band.
 
@@ -1492,6 +1494,13 @@ in `app.json` to keep Core on main. Setting it to `true` preserves the
 capability checks in `host/macos/src/select.rs`. Development builds,
 prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main.
+
+The host keeps one immutable mapping of the bundled plan for the process
+lifetime. When the base address and length both match, the worker can
+borrow that mapping across startup. The decoder lends its bytecode and
+data pools. It keeps decoded rows and strings so a lookup does no extra
+decoding. Other inputs, including delivered plans, retain their own bytes.
+Both paths validate the same tables before admission.
 
 The workspace uses its own window worker for input, layout and app
 replies. AppKit owns the split view, table, panels and native editors.

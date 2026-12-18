@@ -152,6 +152,7 @@ class SceneNode(var id: Int) {
     var fontWeight: Int = 400
     var fontFamily: Int = 0
     var textFlags: Int = 0
+    var maxLines: Int = 0
     val isPointerNone: Boolean get() = (textFlags and 32) != 0
     val italic: Boolean get() = (textFlags and 2) != 0
     val singleLine: Boolean get() = (textFlags and 64) != 0
@@ -266,7 +267,7 @@ class SceneNode(var id: Int) {
         bgColor = 0; borderTop = 0f; borderRight = 0f; borderBottom = 0f; borderLeft = 0f
         borderColorTop = 0; borderColorRight = 0; borderColorBottom = 0; borderColorLeft = 0
         radiusTL = 0f; radiusTR = 0f; radiusBR = 0f; radiusBL = 0f
-        textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; lineHeight = 0f
+        textColor = 0; fontSize = 0f; fontWeight = 400; fontFamily = 0; textFlags = 0; maxLines = 0; lineHeight = 0f
         textAlign = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
         contentWidth = 0f; contentHeight = 0f
@@ -609,6 +610,7 @@ class SceneState : ExactPickerHost() {
             val oldFontWeight = node.fontWeight
             val oldFontFamily = node.fontFamily
             val oldTextFlags = node.textFlags
+            val oldMaxLines = node.maxLines
             val oldLineHeight = node.lineHeight
             val oldTextAlign = node.textAlign
             val oldOpacity = node.opacity
@@ -715,6 +717,11 @@ class SceneState : ExactPickerHost() {
                 node.opacity = buf.float
                 node.objectFit = buf.get().toInt() and 0xFF
                 node.fontFamily = buf.short.toInt() and 0xFFFF
+                node.maxLines = when {
+                    node.singleLine -> 1
+                    node.ellipsize -> buf.int.also { require(it > 1) }
+                    else -> 0
+                }
             }
 
             if ((mask and MASK_CLIP) != 0) {
@@ -896,15 +903,18 @@ class SceneState : ExactPickerHost() {
                 scrollableTopologyChanged = true
             }
 
-            if (isNew ||
-                (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||
-                oldText != node.text ||
+            val textStyleChanged =
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
                 oldFontFamily != node.fontFamily ||
                 oldTextFlags != node.textFlags ||
+                oldMaxLines != node.maxLines ||
                 oldLineHeight != node.lineHeight ||
-                oldTextAlign != node.textAlign ||
+                oldTextAlign != node.textAlign
+            if (isNew ||
+                (INLINE_PARAGRAPHS && childrenChanged && node.kind == KIND_TEXT) ||
+                oldText != node.text ||
+                textStyleChanged ||
                 oldTextColor != node.textColor ||
                 oldW != node.width
             ) {
@@ -949,12 +959,7 @@ class SceneState : ExactPickerHost() {
                 oldRBR != node.radiusBR ||
                 oldRBL != node.radiusBL ||
                 oldTextColor != node.textColor ||
-                oldFontSize != node.fontSize ||
-                oldFontWeight != node.fontWeight ||
-                oldFontFamily != node.fontFamily ||
-                oldTextFlags != node.textFlags ||
-                oldLineHeight != node.lineHeight ||
-                oldTextAlign != node.textAlign ||
+                textStyleChanged ||
                 oldOpacity != node.opacity ||
                 oldObjectFit != node.objectFit ||
                 oldClipEnabled != node.clipEnabled ||
