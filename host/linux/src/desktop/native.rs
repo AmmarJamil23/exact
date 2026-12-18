@@ -1,4 +1,5 @@
 //! Project the scene into GTK widgets. Signal closures are bound to one shown target.
+pub(super) mod aim;
 use super::*;
 use exact_scene::{state, Role};
 use gtk4::{
@@ -735,6 +736,8 @@ pub(super) fn replace_text(field: &TextView, source: &str) {
 
 struct FieldEdit {
     target: Target,
+    serial: Rc<Cell<u64>>,
+    input: Sender<Action>,
     focus_serial: Cell<u64>,
     sent: Cell<u64>,
     marked: Cell<bool>,
@@ -743,9 +746,11 @@ struct FieldEdit {
 }
 
 impl FieldEdit {
-    fn new(target: Target) -> Rc<Self> {
+    fn new(target: Target, serial: Rc<Cell<u64>>, input: Sender<Action>) -> Rc<Self> {
         Rc::new(Self {
             target,
+            serial,
+            input,
             focus_serial: Cell::default(),
             sent: Cell::default(),
             marked: Cell::default(),
@@ -781,6 +786,14 @@ impl FieldEdit {
                 }
             });
         }
+    }
+
+    fn publish(&self, text: String) {
+        let n = self.serial.get() + 1;
+        self.serial.set(n);
+        self.sent.set(n);
+        self.deferred.set(false);
+        let _ = self.input.send(Action::Edit(self.target, n, text));
     }
 
     fn ready(&self, ack: u64, differs: impl FnOnce() -> bool) -> bool {
@@ -920,24 +933,20 @@ impl Native {
         #[cfg(feature = "providers")] views: &views::Registry,
     ) -> Result<Self, String> {
         let applying = Rc::new(Cell::new(false));
-        let edit = (c.kind == Kind::Field).then(|| FieldEdit::new(c.target));
+        let edit =
+            (c.kind == Kind::Field).then(|| FieldEdit::new(c.target, serial.clone(), tx.clone()));
         let target = c.target;
         let motion = tx.clone();
         let advance = Rc::new(Cell::new(false));
         let guard = applying.clone();
         let weak = edit.as_ref().map(Rc::downgrade);
-        let input = tx.clone();
-        let drag = (tx.clone(), serial.clone());
+        let drag = (tx.clone(), serial);
         let changed = move |text| {
             if !guard.get() {
                 let Some(edit) = weak.as_ref().and_then(std::rc::Weak::upgrade) else {
                     return;
                 };
-                let n = serial.get() + 1;
-                serial.set(n);
-                edit.sent.set(n);
-                edit.deferred.set(false);
-                let _ = input.send(Action::Edit(target, n, text));
+                edit.publish(text);
             }
         };
         let scroll = c

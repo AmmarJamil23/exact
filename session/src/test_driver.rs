@@ -200,6 +200,7 @@ pub fn host_requirement(test: &TestDecl) -> Option<String> {
                 TapForm::Drop { .. } => "a drop",
                 _ => continue,
             },
+            Step::Key { .. } if !is_enter(step) => "keyboard input beyond a single Enter",
             Step::Drag { .. } => "a drag",
             _ => continue,
         };
@@ -787,6 +788,7 @@ fn run_lines(
                     Step::Tap { target, .. }
                     | Step::TapRefusal { target, .. }
                     | Step::Clipboard { target, .. }
+                    | Step::Key { target, .. }
                     | Step::Type { target, .. }
                     | Step::TypeRefusal { target, .. } => Some(target.as_str()),
                     _ => None,
@@ -875,6 +877,11 @@ fn resize(client: &Client, width: f64, height: f64) -> Result<(), String> {
     }
 }
 
+/// Only a complete Enter can stand for a field submission without a keyboard host.
+fn is_enter(step: &Step) -> bool {
+    matches!(step, Step::Key { key, phase: None, duration: None, .. } if key == "Enter")
+}
+
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
     let field = |target: &str| {
@@ -916,6 +923,9 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         } if edit == "paste" => Event::Paste {
             node: field(target)?,
             text: text.clone(),
+        },
+        Step::Key { target, .. } if is_enter(step) => Event::Enter {
+            node: field(target)?,
         },
         Step::Type {
             target,
@@ -964,6 +974,11 @@ pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
     let answer = call(client, Op::Input(event))?;
+    if let (Step::Key { target, .. }, Answer::Verdict(Verdict::Dropped)) = (step, &answer) {
+        return Err(format!(
+            "Enter was refused for {target:?}. Use a visible, enabled input with a submit handler and no keydown handler."
+        ));
+    }
     let expected_refusal = match step {
         Step::TapRefusal { .. } => Some("Tap"),
         Step::TypeRefusal { .. } => Some("Type"),

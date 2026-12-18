@@ -961,3 +961,43 @@ component Notebook:
     send(Action::End);
     other.join().unwrap().unwrap();
 }
+
+#[cfg(feature = "commands")]
+#[test]
+fn seeded_text_commands_reach_an_unchanged_device_frame() {
+    let project = tempfile::tempdir().unwrap();
+    let source = include_str!("../../../../apps/notes/fixtures/local/app.contract")
+        .replace(
+            "  action add:",
+            "  action choose:\n    selectText(\"note\")\n  action add:",
+        )
+        .replace("input value=draft", "input id=\"note\" value=draft")
+        .replace(
+            r#"button "Add note" press=add"#,
+            r#"button "Choose" press=choose"#,
+        );
+    device(
+        project.path(),
+        &source,
+        LaunchUrl::default(),
+        |input, pages| {
+            let first = wait_for(input, pages, |f| target(f, "Choose").is_some());
+            let button = target(&first, "Choose").unwrap();
+            let field = target(&first, "New note").unwrap();
+            input.send(Action::Presented(first.receipt.id)).unwrap();
+            input.send(Action::Press(button)).unwrap();
+            let command = page(pages);
+            assert_eq!(
+                command.aim,
+                [(
+                    field.node,
+                    crate::host::Aimed::Edit(exact_core_engine::EditorCommand::Select)
+                )]
+            );
+            input.send(Action::Presented(command.receipt.id)).unwrap();
+            input.send(Action::Size(522, 462)).unwrap();
+            let resized = wait_for(input, pages, |f| f.size == (522, 462));
+            assert!(resized.aim.is_empty());
+        },
+    );
+}

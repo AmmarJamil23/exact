@@ -336,6 +336,86 @@ marker and text with the same schedule on native and WebGPU. Run
 `cargo test --manifest-path game/Cargo.toml -p exact-game-post --test suite scale::`
 to check its pixels, resizes and target lifetimes.
 
+## Draw a ripple at a world position
+
+This post effect draws a ring that expands across visible surfaces for one
+second after an impact. Use it with a perspective lens. Dividing the near
+distance by `depth.x` gives the distance along the camera's forward axis.
+To measure along a unit ray, multiply by the length of the ray that advances
+one unit along that axis. The difference grows towards the edges of the view.
+
+```rust
+use exact_game_core::{components, Data};
+use exact_game_post::{Effect, ParameterKind, Parameters, Post, SnippetField};
+
+#[derive(Clone, Copy, Debug, PartialEq, Data)]
+struct Ripple {
+    seconds: f32,
+    impact: [f32; 4],
+}
+components! { looks: [Ripple], }
+
+impl Effect for Ripple {
+    const NAME: &'static str = "ripple";
+    const DEPTH: bool = true;
+    const GLOBALS: bool = true;
+    const FIELDS: &'static [SnippetField] = &[
+        SnippetField { name: "seconds", blend: ParameterKind::Blend },
+        SnippetField { name: "impact", blend: ParameterKind::Step },
+    ];
+    fn parameters(&self, out: &mut Parameters) {
+        out.f32(self.seconds);
+        out.vec4(self.impact);
+    }
+    const WGSL: &'static str = r#"
+struct Ray { eye: vec3f, direction: vec3f, distance: f32 }
+
+fn scene_ray(point: vec2f, depth: f32) -> Ray {
+    let m = transpose(exact_globals.view_proj);
+    let x = m[0].xyz;
+    let y = m[1].xyz;
+    let w = m[3].xyz;
+    let axes = mat3x3f(cross(y, w), cross(w, x), cross(x, y));
+    let basis = axes * (1.0 / dot(x, axes[0]));
+    let eye = basis * -vec3f(m[0].w, m[1].w, m[3].w);
+    let ndc = (point - 0.5) * vec2f(2.0, -2.0);
+    let ray = basis * vec3f(ndc, 1.0);
+    let scale = length(ray);
+    return Ray(eye, ray / scale, scale * m[2].w / depth);
+}
+
+fn effect(colour: vec4f, depth: vec4f, size: vec2f, point: vec2f, p: array<vec4f, 8>) -> vec4f {
+    let age = p[0].x - p[1].w;
+    if (depth.x == 0.0 || age < 0.0 || age >= 1.0) { return colour; }
+    let ray = scene_ray(point, depth.x);
+    let hit = ray.eye + ray.direction * ray.distance;
+    let offset = abs(distance(hit, p[1].xyz) - age * 2.0);
+    let ring = 1.0 - smoothstep(0.02, 0.08, offset);
+    return vec4f(colour.rgb + vec3f(ring * (1.0 - age)), colour.a);
+}
+"#;
+}
+
+let _ = Post::new().effect::<Ripple>();
+```
+
+Add the module's `list()` to the game's registration and `.effect::<Ripple>()`
+to its post producer. Import `exact_game_post::ViewPost` and call
+`view.post(Ripple { seconds, impact: [x, y, z, start] })` in `Game::view`.
+Pass the impact's world position and its start time in simulation seconds.
+Use `start = -1.0` for an empty slot.
+
+`scene_ray` inverts the clip X, Y and W rows together so it also works with
+`Lens::with_shift`. Skip sky pixels before dividing by depth. For an orthographic
+lens, follow the [aerial effect](../post/src/aerial.wgsl) and start each ray at
+its pixel on the near plane.
+
+When a new impact replaces an old one, `Step` keeps the old position and start
+time together until phase one. Blending that slot would draw a ring between
+the two hits. Keep the clock on `Blend` so each ring expands between ticks.
+For overlapping rings, use up to seven stepped fields alongside the clock
+in the eight available slots. Reuse an expired slot first.
+
 ## Share one mesh between near and distant views
 
 Two triangles form a wall. A third adds trim that's too small to see from far away. The trim comes between the wall triangles in draw order, so append the two wall triangles to the index list in their original order and winding. All seven vertices stay in one buffer. If the faces you want are already consecutive, use their range directly.
@@ -436,6 +516,51 @@ for part in [0, tick - 1] {
 The example uses a fade so the clips can run at different speeds. Each tick starts halfway through a long fade. The weights move by at most 1/65,536 between ticks and reset to 0.5 at the next tick. Keep the curves separate so this small change cannot move a joint.
 
 `Animate` samples each node’s translation, rotation and scale separately. If only one clip with positive weight supplies a curve, it has full influence. If none does, that channel keeps its rest value. For a transition where both clips should affect the same joint, let the fade advance normally. For example, to fade from a run to a stop, key the legs at rest in `idle`. If you omit those curves, the legs keep running until the run weight reaches zero.
+
+### Trace the clips on a joint and its parents
+
+A wrist can keep swinging during a reach because the run still keys the wrist or one of its parents. In a test, [find the model and baked node](#check-a-boot-between-ticks), then call `trace_clips(sim.looks(), owner, rig, node)` after `renderer.advance`.
+
+For a keyed instance, use the owner from `looks.instances::<ModelLook>()`. If you set the looks directly on an entity with `out.look`, pass `&Owner::Entity(entity)` as the second argument. Add `-- --show-output` to your `cargo test` command to see the trace when the test passes.
+
+```rust
+use exact_game_3d::Animate;
+use exact_game_asset::{animation::AnimatedModel, model::NONE};
+use exact_game_clips::ONE;
+use exact_game_core::{Looks, Owner};
+
+fn trace_clips(looks: &Looks, owner: &Owner, rig: AnimatedModel<'_>, mut node: u32) {
+    let (Animate(clips), _) = looks.row::<Animate>(owner).expect("owner needs Animate");
+    let mut active = Vec::new();
+    for frame in clips.at(0.0_f32) {
+        let clip = (0..rig.clip_count())
+            .map(|i| rig.clip(i).unwrap())
+            .find(|c| c.id == frame.id)
+            .expect("clip missing from this model");
+        assert_eq!(clip.length, frame.length, "clip length changed");
+        if frame.weight > 0.0 {
+            active.push((clip, frame.position as f64 / f64::from(ONE)));
+        }
+    }
+
+    while node != NONE {
+        let part = rig.node(node).unwrap();
+        eprintln!("{node} {}", part.name);
+        for (clip, tick) in &active {
+            for (i, channel) in ["translation", "rotation", "scale"].into_iter().enumerate() {
+                if !clip.curve(node, i as u32).unwrap().is_empty() {
+                    eprintln!("  {channel} {} at tick {tick}", clip.name);
+                }
+            }
+        }
+        node = part.parent;
+    }
+}
+```
+
+At frame phase one the renderer reads the current `Animate` at offset zero. The trace lists each local channel keyed by a clip with positive weight. A key at rest counts. A channel with no entry keeps its rest value.
+
+For example, if the wrist lists `rotation run at tick 8.25` and the shoulder lists `rotation reach at tick 3`, check whether the run should still turn the wrist. If the wrist should follow the shoulder alone, remove its rotation keys from the run.
 
 ## Make a 3D scene look great
 

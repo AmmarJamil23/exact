@@ -58,6 +58,23 @@ mod field;
 pub mod live_time;
 mod panels;
 pub use panels::{native_bar, tabs};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextMethod {
+    Select,
+    SelectionRange,
+    RangeText,
+}
+
+pub fn text_method(name: &str) -> Option<TextMethod> {
+    match name {
+        "selectText" => Some(TextMethod::Select),
+        "setSelectionRange" => Some(TextMethod::SelectionRange),
+        "setRangeText" => Some(TextMethod::RangeText),
+        _ => None,
+    }
+}
+
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
     matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
@@ -95,6 +112,27 @@ pub use state::{
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
+
+/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+pub fn input_record(
+    value: &Value,
+    checked: bool,
+    caret: usize,
+    kind: &str,
+    data: Option<&str>,
+) -> Value {
+    Value::record(vec![
+        value.clone(),
+        Value::Bool(checked),
+        Value::Number(caret as f64),
+        Value::Number(caret as f64),
+        Value::str("none"),
+        Value::str(kind),
+        data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
+        Value::Bool(false),
+        Value::Bool(false),
+    ])
+}
 
 /// Validate a geometry declaration and project it before a native view is mounted.
 pub fn unmounted_geometry(
@@ -361,6 +399,7 @@ impl Links {
                         .then_some(Lower::Metadata)
                 })
                 .or_else(|| ((uikit || appkit) && matches!(key, "handlers.event.pan" | "handlers.event.pancancel")).then_some(Lower::Metadata))
+                .or_else(|| metadata(host == AdmissionHost::Gtk && key.strip_prefix("command.").and_then(text_method).is_some()))
                 .or_else(|| self.wake_lookup(host, key))
                 .or_else(|| ((uikit || appkit || host == AdmissionHost::Gtk) && key == "handlers.event.error").then_some(Lower::Metadata))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
@@ -507,7 +546,7 @@ pub use tags::needs_conditional_descriptions;
 pub use translate::mount_order;
 
 use exact_core::layout_seam::Constraints;
-use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib};
+use exact_plan::{BindingKind, Opcode, Plan, SlotsId, Stdlib, Value};
 use support::Lower;
 
 pub use exact_core::vm::{Admission, Counts};

@@ -168,6 +168,42 @@ component App:
 }
 
 #[test]
+fn sign_in_publishes_only_the_selected_client_id() {
+    let package = format!("{}/sign-in", "@exact");
+    let apple = "dev.example.notes";
+    let google = "notes.apps.googleusercontent.com";
+    for (provider, selected, unused) in [("Apple", apple, google), ("Google", google, apple)] {
+        let (_temp, request) = fixture(&format!(
+            r#"use signInWith{provider}, SignInCredential from "{package}"
+component App:
+  mutation result as shape SignInCredential
+  action signIn:
+    send result = signInWith{provider}(nonce="sign-in-test-12345678")
+  view:
+    button "Sign in" press=signIn
+"#
+        ));
+        let manifest = serde_json::json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": [package],
+            "grants": [format!("signin.{}", provider.to_lowercase())],
+            "config": { (package.clone()): {
+                "apple.clientId": apple, "google.serverClientId": google
+            }},
+        });
+        std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
+        let result = build(&request);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        let html = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert!(html.contains(selected), "missing {provider} client ID");
+        assert!(
+            !html.contains(unused),
+            "published unused client ID {unused}"
+        );
+    }
+}
+
+#[test]
 fn sending_to_an_http_source_named_copy_text_keeps_the_declared_destination() {
     let (_temp, req) = fixture(
         r#"source copyText(value: string) -> bool:

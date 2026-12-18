@@ -262,6 +262,7 @@ impl Presentation {
         self.verdict(
             "post input against its displayed target",
             |engine| {
+                // Capturing the session retires direct posts, even for a targeted Activate.
                 #[cfg(exact_native)]
                 return engine.post_shown(identity, target.revision, target.generation, input);
                 #[cfg(not(exact_native))]

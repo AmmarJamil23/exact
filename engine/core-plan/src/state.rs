@@ -565,15 +565,21 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
             // A component can bind more arguments on the way to its caller.
-            // Only the resolved action determines whether a press takes a record.
+            // Only the resolved action determines whether it takes a trailing record.
             let (bound, mouse) = if kind == EventKind::Press {
                 (None, payload)
             } else {
                 (payload, None)
             };
+            let input = bound.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
             let (action, mut args, context) = s.invocation(target, kind, bound)?;
             if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
-                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0.)));
+                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
+            } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
+                if let Some(value) = args.last().filter(|v| v.is_str()) {
+                    // A full value alone supplies neither a caret nor an insertion.
+                    args.push(crate::input_record(value, false, 0, "", None));
+                }
             }
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
@@ -1467,7 +1473,7 @@ mod settings_tests;
 mod update_wait_tests;
 
 /// Contract MouseEvent fields in declaration order. A non-pointer press uses zeroes.
-pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
+pub fn mouse_record(flags: u8, x: f64, y: f64, detail: f64) -> Value {
     Value::record(vec![
         Value::Bool(flags & 1 != 0),
         Value::Bool(flags & 2 != 0),
@@ -1475,5 +1481,6 @@ pub fn mouse_record(flags: u8, x: f64, y: f64) -> Value {
         Value::Bool(flags & 8 != 0),
         Value::Number(x),
         Value::Number(y),
+        Value::Number(detail),
     ])
 }

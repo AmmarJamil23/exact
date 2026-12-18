@@ -633,7 +633,8 @@ fn build_compiled(
             selected.archive_plan.images,
             selected.archive_plan.literal_colours,
             options.release,
-            selected.archive_plan.appkit_host,
+            // Native Origin links use the AppKit dialog receiver, including mouse-only plans.
+            selected.native_hints,
         )
         .map_err(|e| format!("build macOS Origin staticlib: {e:?}"))?;
         (Archive::Built(arc), Some(rh), Some(rs))

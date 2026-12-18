@@ -1208,9 +1208,12 @@ AppKit admits a layout `pan` without a gesture program or pointer handler. The t
 A press may take a trailing `MouseEvent`. Resolve the mounted component
 action and its bound arguments before checking whether the action needs
 this record. Two uses of one row can have different signatures. Fill an
-unsupplied record with false modifiers and zero client coordinates for
-keyboard or assistive activation. An AppKit mouse activation carries
-finite client x and y followed by the four integral modifier bits. Check
+unsupplied record with false modifiers, zero client coordinates and a
+zero click count for keyboard or assistive activation without a pointer.
+On web and AppKit, `detail` is the platform click count. Refuse reads at
+check time on hosts that cannot distinguish these activations. An AppKit
+mouse activation carries finite client x and y, the four integral
+modifier bits and a positive integer click count, in that order. Check
 the payload before action delivery. Bind the fields in declaration order
 and retain the original input for replay.
 

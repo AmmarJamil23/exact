@@ -91,7 +91,8 @@ final class SceneRevision {
   var nodes: [ExactSceneNode] = []
   var children: [UInt32] = []
   var entries: [ExactSceneEntry] = []
-  var presented: [UInt32] = []
+  var labels: [UInt32: String] = [:]
+  var presented: [UInt32] { Array(labels.keys) }
   var glyphNodes: [UInt32] = []
   var removals: [ExactSceneRemoval] = []
   var texts: [ExactSceneText] = []
@@ -115,6 +116,7 @@ final class Snapshot {
   var entries: [ExactSceneEntry] = []
   var all: [UInt32] = []
   var order: [UInt32] { all }
+  var labels: [UInt32: String] = [:]
   var glyphNodes = Set<UInt32>()
   var nodes: [UInt32: ExactSceneNode] = [:]
   var kids: [UInt32: [UInt32]] = [:]
@@ -128,14 +130,16 @@ final class Snapshot {
     return parents[id] ?? -1
   }
   func parent(_ id: Int64) -> Int64 { id >= 0 ? (parents[UInt32(id)] ?? -1) : -1 }
-  func text(_ id: UInt32) -> String { "" }
-  func name(_ id: UInt32) -> String { "" }
+  func text(_ id: UInt32) -> String { role(id) == .text ? "Row \(id)" : "" }
+  func name(_ id: UInt32) -> String { labels[id] ?? text(id) }
   func scrollExtent(_ id: UInt32) -> CGSize {
     let bottom = children(id).compactMap { nodes[$0]?.frame.maxY }.max() ?? 0
     return CGSize(width: nodes[id]?.frame.width ?? 0, height: bottom)
   }
   func font(_ id: UInt32) -> Float? { nil }
-  func role(_ id: UInt32) -> SceneRole { .none }
+  func role(_ id: UInt32) -> SceneRole {
+    nodes[id]?.kind == SceneKind.text.rawValue ? .text : .none
+  }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect { box }
   func inert(_ id: UInt32) -> Bool { false }
@@ -152,14 +156,20 @@ final class Snapshot {
   func apply(_ rev: SceneRevision) throws {
     header = rev.header
     if rev.header.whole != 0 {
+      labels.removeAll()
       glyphNodes.removeAll()
       nodes.removeAll()
       kids.removeAll()
       parents.removeAll()
     }
+    labels.merge(rev.labels) { _, next in next }
+    for r in rev.removals where r.table == SceneTable.label.rawValue {
+      labels.removeValue(forKey: UInt32(r.key))
+    }
     glyphNodes.formUnion(rev.glyphNodes)
     for r in rev.removals where r.table == SceneTable.node.rawValue {
       let id = UInt32(truncatingIfNeeded: r.key)
+      labels.removeValue(forKey: id)
       nodes.removeValue(forKey: id)
       kids.removeValue(forKey: id)
       parents.removeValue(forKey: id)
@@ -292,7 +302,9 @@ final class SessionView: UIView {
     CATransaction.commit()
   }
   func needsTypographyDraw(_ id: UInt32) -> Bool { id % 4 == 3 }
-  func applyLabel(_ label: UILabel, _ id: UInt32) {}
+  func applyLabel(_ label: UILabel, _ id: UInt32) {
+    label.text = snapshot?.text(id)
+  }
   func viewShapeFlags() -> UInt32 { 0 }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
     if layer.superlayer !== parent { parent.insertSublayer(layer, below: upper) }
@@ -588,7 +600,7 @@ struct FoldApplierProbeMain {
     list.snapshot = Snapshot()
     let rows = Array(UInt32(100)..<614)
     // Insets can translate direct children without changing their content.
-    func flatRows(_ top: Float, _ rev: UInt64, edited: Bool = false) {
+    func flatRows(_ top: Float, _ rev: UInt64, edited: Bool = false, clearLabel: Bool = false) {
       let change = SceneRevision()
       change.header = ExactSceneHeader(revision: rev, whole: rev == 3 ? 1 : 0, roots: 1)
       change.children = [2] + rows
@@ -606,8 +618,10 @@ struct FoldApplierProbeMain {
             y: top + Float(index * 44), width: 390, height: edited && index == 0 ? 48 : 44))
       }
       if edited {
-        change.presented = [101]
+        change.labels[101] = "Selected landmark"
         change.glyphNodes = [103]
+      } else if clearLabel {
+        change.removals = [ExactSceneRemoval(table: SceneTable.label.rawValue, key: 101)]
       }
       list.updates.removeAll()
       _ = try! list.apply(change)
@@ -636,6 +650,15 @@ struct FoldApplierProbeMain {
     check(list.views[103] is GlyphLabel, "glyph data did not replace the styled label")
     flatRows(98, 6)
     check(list.updates == [100, 103], "resized box and specialized glyph view must update")
+    check(label.accessibilityLabel == "Selected landmark", "label override lost while moving")
+    flatRows(106, 7, clearLabel: true)
+    check(
+      list.views[101] === label && label.isAccessibilityElement
+        && label.text == "Row 101" && label.accessibilityLabel == label.text,
+      "clearing a label must restore the same row’s accessible name")
+    check(
+      list.updates == [101, 103],
+      "clearing one label reconfigured \(list.updates.count) direct rows")
     print("DIRECT_ROWS_PASSED")
   }
 }
