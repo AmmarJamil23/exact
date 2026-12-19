@@ -24,7 +24,7 @@ import {buildTreeFile, serveBuildTree, listPublicFiles, publicFileCards, readSta
 import {gameShells} from '../game/app/shells.mjs';
 import {formatProofError, proofFailureRow} from '../game/proof.mjs';
 import {pendingBuildInputs, readManifest} from './app.mjs';
-import {carriesWebView, desktopWindow, noWindowsHost, webViewArgs, webViewProduct} from '../host/windows/build.mjs';
+import {carriesWebView, desktopWindow, noWindowsHost, webViewArgs, webViewProduct, writePackagedReceipt} from '../host/windows/build.mjs';
 mkdirSync(resolve(import.meta.dir, '../target'), { recursive: true });
 
 test('TypeScript captures accept physical path aliases and reject declarations outside them', async () => {
@@ -983,7 +983,8 @@ test('ancestor source watches include ordinary native source changes', () => {
 test('private Windows tests share input reads across sessions and reloads only within the run', async () => {
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-windows-run-')));
   const target = resolve(dir, 'target'), output = resolve(target, 'windows'), bake = resolve(target, 'bake');
-  const input = resolve(dir, 'helper.rs'), source = resolve(dir, 'data.txt'), exe = resolve(output, 'Probe.exe');
+  const input = resolve(dir, 'helper.rs'), source = resolve(dir, 'data.txt');
+  const exe = resolve(output, 'Probe.exe'), web = resolve(output, 'exact_web.dll');
   const receipt = resolve(bake, 'windows-fixture.build.json'), old = new Date('2000-01-01T00:00:00Z');
   const write = (file, data) => { writeFileSync(file, data); utimesSync(file, old, old); };
   const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -1006,7 +1007,7 @@ test('private Windows tests share input reads across sessions and reloads only w
     write(resolve(target, '.exact-sweep.json'), JSON.stringify({ disabled: true }));
     write(resolve(dir, 'app.json'), JSON.stringify({ name: 'Probe', app: { id: 'test.probe', name: 'Probe' }, host: { windows: {} } }));
     write(resolve(dir, 'app.contract'), 'component App\n  text "Probe"\n');
-    for (const path of [input, source, exe]) write(path, 'one');
+    for (const path of [input, source, exe, web]) write(path, 'one');
     const env = {
       EXACT_WINDOWS_OUTPUT: output, EXACT_BAKE_OUTPUT: bake, LOCALAPPDATA: target, PROBE_ENDPOINT: 'launch',
       EXACT_WINDOWS_BIN: undefined, EXACT_PROOF_PRODUCTS: undefined, EXACT_NO_CACHE: '0',
@@ -1019,6 +1020,7 @@ test('private Windows tests share input reads across sessions and reloads only w
       products: [{ path: exe, sha256: digest(exe) }],
     };
     write(receipt, JSON.stringify(build));
+    writePackagedReceipt(apps.resolveApp(dir), build, output, [{ path: web, sha256: digest(web) }]);
     const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
     const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
     reads.mockClear();
@@ -1026,7 +1028,7 @@ test('private Windows tests share input reads across sessions and reloads only w
     expect(launch).toHaveBeenCalledTimes(3);
     expect([count(input), count(source)]).toEqual([1, 1]);
     expect(triple).toHaveBeenCalledTimes(1);
-    expect(count(exe)).toBeGreaterThanOrEqual(3);
+    expect([count(exe), count(web)]).toEqual([3, 3]);
     await expect(run(() => {
       expect([count(input), count(source)]).toEqual([2, 2]);
       write(input, 'two');
@@ -1037,8 +1039,10 @@ test('private Windows tests share input reads across sessions and reloads only w
     write(source, 'one');
     await expect(run(() => { delete env.PROBE_ENDPOINT; })).rejects.toThrow(/import\.meta\.env\.PROBE_ENDPOINT/);
     env.PROBE_ENDPOINT = 'launch';
-    await expect(run(() => write(exe, 'two'))).rejects.toThrow(/build is stale: .*Probe\.exe/);
-    write(exe, 'one');
+    for (const path of [exe, web]) {
+      await expect(run(() => write(path, 'two'))).rejects.toThrow(`build is stale: ${path}`);
+      write(path, 'one');
+    }
     await expect(run(() => write(receipt, '{}'))).rejects.toThrow(/invalid compiler build receipt/);
     write(receipt, JSON.stringify({ ...build, trust: 'production' }));
     reads.mockClear();
