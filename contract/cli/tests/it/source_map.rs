@@ -1240,53 +1240,44 @@ fn compiled_instances_keep_their_own_use_and_the_shared_declaration() {
     let app = App::new("compiled-sites");
     let entry = app.write(
         "app.contract",
-        "use Badge from \"./badge.contract\"\ncomponent App\n  view\n    column\n      Badge(label=\"a\")\n      Badge(label=\"b\")\n      Badge(label=\"c\")\n",
+        "use Badge from \"./badge.contract\"\ncomponent App\n  view\n    column\n      Badge(label=\"a\")\n      Card()\n        Badge(label=\"b\")\n      Card()\n        Badge(label=\"c\")\ncomponent Card\n  slot\n  view\n    row\n      children\n",
     );
     app.write(
         "badge.contract",
         "component Badge\n  props\n    label: string\n  view\n    text label\n",
     );
     let (plan, map) = contract::compile_path_mapped(&entry).unwrap();
-    assert_eq!(plan.component_defs.len(), 1);
-    assert_eq!(plan.component_uses.len(), 3);
+    assert_eq!(plan.component_defs.len(), 2);
+    assert_eq!(plan.component_uses.len(), 5);
     let bytes = plan.encode();
     let mapped = map.development_table(&bytes, &app.0).unwrap();
     let table = contract::SourceMap::read_development_table(&mapped, &bytes).unwrap();
-    let declared = |table: &contract::DevelopmentTable| {
-        (0..plan.nodes.len()).find_map(|id| {
-            let at = table.get(0, id as u64)?;
-            (at.path == "badge.contract").then_some(at.position)
-        })
-    };
-    assert_eq!(declared(&table), Some([5, 5, 5, 15]));
+    let declared = table
+        .node_locations()
+        .find(|(_, at)| at.path == "badge.contract");
+    assert_eq!(declared.unwrap().1.position, [5, 5, 5, 15]);
 
-    let valid = |use_site: &dyn Fn(u64) -> Option<contract::DevelopmentLocation>| {
-        (0..3).all(|id| {
-            let line = 5 + id as u32;
-            use_site(id)
-                .is_some_and(|at| at.path == "app.contract" && at.position == [line, 7, line, 23])
-        })
-    };
-    assert!(
-        valid(&|id| table
-            .component_use(exact_plan::ComponentUsesId(id as u32))
-            .cloned()),
-        "each retained use must name its own call site"
-    );
-    assert!(
-        !valid(&|_| table.component_use(exact_plan::ComponentUsesId(0)).cloned()),
-        "the first-use seed escaped"
-    );
-    // LLP 1243.002 D3: web publication retains compiled-once `component_defs` for ES factories;
-    // the inline-oracle path expands the uses.
+    let locations = map.component_locations().unwrap();
+    let expected = [
+        [5, 7, 5, 23],
+        [6, 7, 7, 25],
+        [7, 9, 7, 25],
+        [8, 7, 9, 25],
+        [9, 9, 9, 25],
+    ];
+    for (i, position) in expected.into_iter().enumerate() {
+        let id = exact_plan::ComponentUsesId(i as u32);
+        let at = table.component_use(id).unwrap();
+        assert_eq!(at.path, "app.contract");
+        assert_eq!(at.position, position);
+        assert_eq!(locations.get(id).unwrap().1, at.range);
+    }
+    // Web keeps shared bodies for its factories. The inline oracle expands them.
     let (web, _) = contract::compile_path_mapped_with_omissions(&entry, true).unwrap();
-    assert_eq!(web.component_defs.len(), 1);
-    assert_eq!(web.component_uses.len(), 3);
+    assert_eq!(web.component_defs.len(), 2);
+    assert_eq!(web.component_uses.len(), 5);
     let (web_inline, _) = contract::compile_path_mapped_inline(&entry, true).unwrap();
-    assert!(
-        web_inline.component_defs.is_empty(),
-        "inline web oracle expands the uses"
-    );
+    assert!(web_inline.component_defs.is_empty());
 }
 
 #[test]
