@@ -2,9 +2,9 @@
 //! `EXGL` v1-v3 codecs in Rust (`exact_scene::exgl`), compiled Swift (`ExglWire.swift`),
 //! and generated Kotlin (`ExglWire.kt`) (`LLP 1236.000` D2, W1, P15).
 use exact_scene::exgl::{
-    decode_base64, decode_raw, encode_base64, encode_v1, encode_v2, encode_v3, ExglDocument,
-    ExglGlyph, ExglLine, ExglRun, DECO_LINE_THROUGH, DECO_UNDERLINE, EXGL_MAGIC, FLAG_RTL,
-    GLYPH_TAIL_MAGIC, MAX_VERSION, MIN_VERSION,
+    decode_base64, decode_raw, encode_base64, encode_v1, encode_v2, encode_v3,
+    visit_run_fonts_base64, ExglDocument, ExglGlyph, ExglLine, ExglRun, DECO_LINE_THROUGH,
+    DECO_UNDERLINE, EXGL_MAGIC, FLAG_RTL, GLYPH_TAIL_MAGIC, MAX_VERSION, MIN_VERSION,
 };
 use std::path::Path;
 
@@ -420,4 +420,79 @@ print("SWIFT_EXGL_OK")
         String::from_utf8_lossy(&run.stdout).contains("SWIFT_EXGL_OK"),
         "expected SWIFT_EXGL_OK marker"
     );
+}
+
+#[test]
+fn exgl_visit_run_fonts_matches_decode_and_rejects_malformed() {
+    let mut v1_raw = Vec::new();
+    encode_v1(&sample_v1_lines(), &mut v1_raw);
+    let v2_raw = encode_v2(&sample_v2_doc());
+    let v3_raw = encode_v3(&sample_v3_doc());
+    // Cover all three base64 padding lengths (0, 1, 2 `=` bytes) across versions.
+    let mut v3_pad1 = sample_v3_doc();
+    v3_pad1.source_text.push('!');
+    let mut v3_pad2 = sample_v3_doc();
+    v3_pad2.source_text.push_str("!!");
+    let empty_raw = encode_v3(&ExglDocument {
+        version: 3,
+        rtl: false,
+        source_text: String::new(),
+        lines: vec![],
+    });
+    for raw in [v1_raw, v2_raw, v3_raw.clone(), encode_v3(&v3_pad1), encode_v3(&v3_pad2), empty_raw]
+    {
+        let wire = encode_base64(&raw);
+        let decoded = decode_base64(&wire).unwrap();
+        let expected: Vec<(u32, u32)> = decoded
+            .lines
+            .iter()
+            .flat_map(|l| l.runs.iter())
+            .map(|r| (r.face_index, r.size_bits))
+            .collect();
+        let mut visited = Vec::new();
+        visit_run_fonts_base64(&wire, |face, size| visited.push((face, size))).unwrap();
+        assert_eq!(visited, expected);
+    }
+
+    // Corrupt base64 characters inside skipped source_text and skipped glyph payloads must fail.
+    let v3_wire = encode_base64(&v3_raw);
+    for bad_wire in [
+        String::new(),
+        v3_wire[..v3_wire.len() - 1].to_owned(),
+        format!("{}!", &v3_wire[..v3_wire.len() - 1]),
+        {
+            let mut b = v3_wire.clone().into_bytes();
+            // Inside source_text skip span
+            b[24] = b'!';
+            String::from_utf8(b).unwrap()
+        },
+        {
+            let mut b = v3_wire.clone().into_bytes();
+            // Inside glyph skip span near the end
+            let at = b.len() - 8;
+            b[at] = b'=';
+            String::from_utf8(b).unwrap()
+        },
+        {
+            let mut extra = v3_raw.clone();
+            extra.push(0);
+            encode_base64(&extra)
+        },
+        {
+            let mut bad_magic = v3_raw.clone();
+            bad_magic[0] = b'X';
+            encode_base64(&bad_magic)
+        },
+        {
+            let mut bad_ver = v3_raw.clone();
+            bad_ver[4..6].copy_from_slice(&99u16.to_le_bytes());
+            encode_base64(&bad_ver)
+        },
+        encode_base64(&v3_raw[..v3_raw.len() - 4]),
+    ] {
+        assert!(
+            visit_run_fonts_base64(&bad_wire, |_, _| {}).is_err(),
+            "malformed wire should fail: {bad_wire}"
+        );
+    }
 }

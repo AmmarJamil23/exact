@@ -197,11 +197,7 @@ pub mod appkit {
             if revision.glyph_lines.is_empty() {
                 return;
             }
-            let state = engine
-                .tier2_host_handle()
-                .and_then(|host| host.downcast_ref::<Tier2HostState>())
-                .expect("shaped text requires a session font catalogue");
-            let mut shaper = state.shaper.borrow_mut();
+            let mut shaper = None;
             for row in &revision.glyph_lines {
                 let start = row.wire_offset as usize;
                 let bytes = &revision.utf8[start..start + row.wire_count as usize];
@@ -209,15 +205,23 @@ pub mod appkit {
                 if wire.is_empty() {
                     continue;
                 }
-                let doc = exact_scene::exgl::decode_base64(wire).expect("published glyph lines");
-                for run in doc.lines.iter().flat_map(|line| &line.runs) {
-                    let key = (run.face_index, run.size_bits);
+                exact_scene::exgl::visit_run_fonts_base64(wire, |face_index, size_bits| {
+                    let key = (face_index, size_bits);
                     if !self.0.contains_key(&key) {
+                        let shaper = shaper.get_or_insert_with(|| {
+                            engine
+                                .tier2_host_handle()
+                                .and_then(|host| host.downcast_ref::<Tier2HostState>())
+                                .expect("shaped text requires a session font catalogue")
+                                .shaper
+                                .borrow_mut()
+                        });
                         let id = FontId(key.0).at_size(f32::from_bits(key.1));
                         let font = shaper.fonts.font(id).clone();
                         Arc::make_mut(&mut self.0).insert(key, DrawFont(font));
                     }
-                }
+                })
+                .expect("published glyph lines");
             }
         }
 

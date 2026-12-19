@@ -332,49 +332,324 @@ pub fn encode_base64(input: &[u8]) -> String {{
     String::from_utf8(out).expect("ASCII base64 is valid UTF-8")
 }}
 
+const B64_INVALID: u8 = 0xFF;
+
+const B64_LUT: [u8; 256] = {{
+    let mut t = [B64_INVALID; 256];
+    let mut i = 0usize;
+    while i < 26 {{
+        t[b'A' as usize + i] = i as u8;
+        t[b'a' as usize + i] = (i + 26) as u8;
+        i += 1;
+    }}
+    let mut d = 0usize;
+    while d < 10 {{
+        t[b'0' as usize + d] = (d + 52) as u8;
+        d += 1;
+    }}
+    t[b'+' as usize] = 62;
+    t[b'/' as usize] = 63;
+    t
+}};
+
+#[inline]
+fn invalid_b64_quartet(chunk: &[u8]) -> &'static str {{
+    if B64_LUT[chunk[0] as usize] < 64 && B64_LUT[chunk[1] as usize] < 64 {{
+        if chunk[2] == b'=' || (B64_LUT[chunk[2] as usize] < 64 && chunk[3] == b'=') {{
+            return "invalid base64 padding";
+        }}
+    }}
+    "invalid base64 digit"
+}}
+
+#[inline]
+fn decode_last_quartet(chunk: &[u8], out: &mut [u8; 3]) -> Result<usize, &'static str> {{
+    let a = B64_LUT[chunk[0] as usize];
+    let b = B64_LUT[chunk[1] as usize];
+    if (a | b) >= 64 {{
+        return Err("invalid base64 digit");
+    }}
+    if chunk[2] == b'=' {{
+        if chunk[3] != b'=' || (b & 0x0F) != 0 {{
+            return Err("invalid base64 padding");
+        }}
+        out[0] = (a << 2) | (b >> 4);
+        Ok(1)
+    }} else {{
+        let c = B64_LUT[chunk[2] as usize];
+        if c >= 64 {{
+            return Err("invalid base64 digit");
+        }}
+        if chunk[3] == b'=' {{
+            if (c & 0x03) != 0 {{
+                return Err("invalid base64 padding");
+            }}
+            out[0] = (a << 2) | (b >> 4);
+            out[1] = (b << 4) | (c >> 2);
+            Ok(2)
+        }} else {{
+            let d = B64_LUT[chunk[3] as usize];
+            if d >= 64 {{
+                return Err("invalid base64 digit");
+            }}
+            out[0] = (a << 2) | (b >> 4);
+            out[1] = (b << 4) | (c >> 2);
+            out[2] = (c << 6) | d;
+            Ok(3)
+        }}
+    }}
+}}
+
 fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, &'static str> {{
     let bytes = input.as_bytes();
     if bytes.is_empty() || bytes.len() % 4 != 0 {{
         return Err("invalid base64 length");
     }}
-    let val = |b: u8| -> Option<u8> {{
-        match b {{
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }}
-    }};
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
     let last_chunk = bytes.len() - 4;
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {{
-        let at_end = idx * 4 == last_chunk;
-        let a = val(chunk[0]).ok_or("invalid base64 digit")?;
-        let b = val(chunk[1]).ok_or("invalid base64 digit")?;
-        if chunk[2] == b'=' {{
-            if !at_end || chunk[3] != b'=' || (b & 0x0F) != 0 {{
-                return Err("invalid base64 padding");
-            }}
-            out.push((a << 2) | (b >> 4));
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for chunk in bytes[..last_chunk].chunks_exact(4) {{
+        let a = B64_LUT[chunk[0] as usize];
+        let b = B64_LUT[chunk[1] as usize];
+        let c = B64_LUT[chunk[2] as usize];
+        let d = B64_LUT[chunk[3] as usize];
+        if (a | b | c | d) >= 64 {{
+            return Err(invalid_b64_quartet(chunk));
+        }}
+        out.push((a << 2) | (b >> 4));
+        out.push((b << 4) | (c >> 2));
+        out.push((c << 6) | d);
+    }}
+    let mut tail = [0u8; 3];
+    let n = decode_last_quartet(&bytes[last_chunk..], &mut tail)?;
+    out.extend_from_slice(&tail[..n]);
+    Ok(out)
+}}
+
+struct Base64Cursor<'a> {{
+    bytes: &'a [u8],
+    src_pos: usize,
+    buf: [u8; 3],
+    buf_pos: usize,
+    buf_len: usize,
+    raw_rem: usize,
+}}
+
+impl<'a> Base64Cursor<'a> {{
+    fn new(input: &'a str) -> Result<Self, &'static str> {{
+        let bytes = input.as_bytes();
+        if bytes.is_empty() || bytes.len() % 4 != 0 {{
+            return Err("invalid base64 length");
+        }}
+        let len = bytes.len();
+        let pad = if bytes[len - 1] == b'=' {{
+            if bytes[len - 2] == b'=' {{ 2 }} else {{ 1 }}
         }} else {{
-            let c = val(chunk[2]).ok_or("invalid base64 digit")?;
-            if chunk[3] == b'=' {{
-                if !at_end || (c & 0x03) != 0 {{
-                    return Err("invalid base64 padding");
-                }}
-                out.push((a << 2) | (b >> 4));
-                out.push((b << 4) | (c >> 2));
-            }} else {{
-                let d = val(chunk[3]).ok_or("invalid base64 digit")?;
-                out.push((a << 2) | (b >> 4));
-                out.push((b << 4) | (c >> 2));
-                out.push((c << 6) | d);
+            0
+        }};
+        let raw_rem = (len / 4) * 3 - pad;
+        Ok(Self {{
+            bytes,
+            src_pos: 0,
+            buf: [0; 3],
+            buf_pos: 0,
+            buf_len: 0,
+            raw_rem,
+        }})
+    }}
+
+    #[inline]
+    fn remaining(&self) -> usize {{
+        self.raw_rem
+    }}
+
+    #[inline]
+    fn refill(&mut self) -> Result<(), &'static str> {{
+        let end = self.src_pos + 4;
+        let chunk = &self.bytes[self.src_pos..end];
+        self.src_pos = end;
+        if end < self.bytes.len() {{
+            let a = B64_LUT[chunk[0] as usize];
+            let b = B64_LUT[chunk[1] as usize];
+            let c = B64_LUT[chunk[2] as usize];
+            let d = B64_LUT[chunk[3] as usize];
+            if (a | b | c | d) >= 64 {{
+                return Err(invalid_b64_quartet(chunk));
             }}
+            self.buf = [(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d];
+            self.buf_pos = 0;
+            self.buf_len = 3;
+            Ok(())
+        }} else {{
+            let n = decode_last_quartet(chunk, &mut self.buf)?;
+            self.buf_pos = 0;
+            self.buf_len = n;
+            Ok(())
         }}
     }}
-    Ok(out)
+
+    #[inline]
+    fn read_exact(&mut self, dst: &mut [u8], err: &'static str) -> Result<(), &'static str> {{
+        if self.raw_rem < dst.len() {{
+            return Err(err);
+        }}
+        let mut out = 0;
+        while out < dst.len() {{
+            if self.buf_pos == self.buf_len {{
+                self.refill()?;
+            }}
+            let avail = self.buf_len - self.buf_pos;
+            let take = (dst.len() - out).min(avail);
+            dst[out..out + take].copy_from_slice(&self.buf[self.buf_pos..self.buf_pos + take]);
+            self.buf_pos += take;
+            out += take;
+        }}
+        self.raw_rem -= dst.len();
+        Ok(())
+    }}
+
+    #[inline]
+    fn skip(&mut self, mut n: usize, err: &'static str) -> Result<(), &'static str> {{
+        if self.raw_rem < n {{
+            return Err(err);
+        }}
+        self.raw_rem -= n;
+        let buffered = self.buf_len - self.buf_pos;
+        if n <= buffered {{
+            self.buf_pos += n;
+            return Ok(());
+        }}
+        n -= buffered;
+        self.buf_pos = self.buf_len;
+        let full_triplets = n / 3;
+        let full_src_end = self.src_pos + full_triplets * 4;
+        let last_start = self.bytes.len() - 4;
+        if full_triplets > 0 {{
+            let fast_end = full_src_end.min(last_start);
+            let slice = &self.bytes[self.src_pos..fast_end];
+            let mut bad = 0u8;
+            for chunk in slice.chunks_exact(4) {{
+                bad |= B64_LUT[chunk[0] as usize]
+                    | B64_LUT[chunk[1] as usize]
+                    | B64_LUT[chunk[2] as usize]
+                    | B64_LUT[chunk[3] as usize];
+            }}
+            if bad >= 64 {{
+                for chunk in slice.chunks_exact(4) {{
+                    let a = B64_LUT[chunk[0] as usize];
+                    let b = B64_LUT[chunk[1] as usize];
+                    let c = B64_LUT[chunk[2] as usize];
+                    let d = B64_LUT[chunk[3] as usize];
+                    if (a | b | c | d) >= 64 {{
+                        return Err(invalid_b64_quartet(chunk));
+                    }}
+                }}
+            }}
+            self.src_pos = fast_end;
+            if full_src_end > last_start {{
+                self.refill()?;
+                self.buf_pos = self.buf_len;
+            }}
+            n -= full_triplets * 3;
+        }}
+        if n > 0 {{
+            self.refill()?;
+            self.buf_pos = n;
+        }}
+        Ok(())
+    }}
+
+    #[inline]
+    fn read_u16(&mut self) -> Result<u16, &'static str> {{
+        let mut b = [0u8; 2];
+        self.read_exact(&mut b, "truncated u16")?;
+        Ok(u16::from_le_bytes(b))
+    }}
+
+    #[inline]
+    fn read_u32(&mut self) -> Result<u32, &'static str> {{
+        let mut b = [0u8; 4];
+        self.read_exact(&mut b, "truncated u32")?;
+        Ok(u32::from_le_bytes(b))
+    }}
+
+    #[inline]
+    fn read_finite_f32(&mut self) -> Result<f32, &'static str> {{
+        let value = f32::from_bits(self.read_u32()?);
+        if !value.is_finite() {{
+            return Err("non-finite exgl float");
+        }}
+        Ok(value)
+    }}
+}}
+
+/// Stream `(face_index, size_bits)` for every run in a Base64-encoded EXGL v1-v3 wire
+/// without allocating decoded document, text, or glyph buffers.
+pub fn visit_run_fonts_base64(
+    wire: &str,
+    mut visit: impl FnMut(u32, u32),
+) -> Result<(), &'static str> {{
+    let mut cur = Base64Cursor::new(wire)?;
+    if cur.remaining() < HEADER_BASE_BYTES {{
+        return Err("truncated exgl header");
+    }}
+    let mut magic = [0u8; 4];
+    cur.read_exact(&mut magic, "truncated exgl header")?;
+    if magic != EXGL_MAGIC {{
+        return Err("bad exgl magic");
+    }}
+    let version = cur.read_u16()?;
+    if !(MIN_VERSION..=MAX_VERSION).contains(&version) {{
+        return Err("unsupported exgl version");
+    }}
+    let _flags = cur.read_u16()?;
+    let line_count = usize::try_from(cur.read_u32()?).map_err(|_| "line_count overflow")?;
+    let has_rich = version >= 2;
+    let has_v3 = version >= 3;
+    if has_rich {{
+        let text_len = usize::try_from(cur.read_u32()?).map_err(|_| "text_len overflow")?;
+        cur.skip(text_len, "truncated source_text")?;
+    }}
+    let min_lines_bytes = line_count.checked_mul(LINE_BYTES).ok_or("line_count overflow")?;
+    if cur.remaining() < min_lines_bytes {{
+        return Err("truncated exgl lines");
+    }}
+    let run_header_bytes = if has_v3 {{ RUN_V3_BYTES }} else {{ RUN_V1_BYTES }};
+    let glyph_bytes = if has_rich {{ GLYPH_V2_BYTES }} else {{ GLYPH_V1_BYTES }};
+    for _ in 0..line_count {{
+        let _ = cur.read_finite_f32()?;
+        let _ = cur.read_finite_f32()?;
+        let _ = cur.read_finite_f32()?;
+        let _ = cur.read_finite_f32()?;
+        let _ = cur.read_finite_f32()?;
+        let run_count = usize::try_from(cur.read_u32()?).map_err(|_| "run_count overflow")?;
+        let min_runs_bytes = run_count
+            .checked_mul(run_header_bytes)
+            .ok_or("run_count overflow")?;
+        if cur.remaining() < min_runs_bytes {{
+            return Err("truncated exgl runs");
+        }}
+        for _ in 0..run_count {{
+            let face_index = cur.read_u32()?;
+            let size_bits = cur.read_u32()?;
+            if !f32::from_bits(size_bits).is_finite() {{
+                return Err("non-finite exgl font size");
+            }}
+            if has_v3 {{
+                cur.skip(5, "truncated exgl runs")?;
+            }}
+            let glyph_count =
+                usize::try_from(cur.read_u32()?).map_err(|_| "glyph_count overflow")?;
+            let needed = glyph_count
+                .checked_mul(glyph_bytes)
+                .ok_or("glyph_count overflow")?;
+            cur.skip(needed, "truncated exgl glyphs")?;
+            visit(face_index, size_bits);
+        }}
+    }}
+    if cur.remaining() != 0 {{
+        return Err("trailing exgl bytes");
+    }}
+    Ok(())
 }}
 
 /// Strictly fail-closed EXGL v1-v3 binary decoder.
