@@ -155,6 +155,7 @@ fn resident_rust_flags_match_the_uikit_host() {
         let recipe = Recipe::new(kind);
         for development in [false, true] {
             let flags = recipe.rust_flags(development);
+            assert_eq!(flags.matches("exact_mac_markdown").count(), 1, "{flags}");
             assert_eq!(flags.contains("exact_ios_development"), development);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
             assert_eq!(
