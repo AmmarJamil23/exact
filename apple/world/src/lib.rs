@@ -465,6 +465,7 @@ impl WorldSession {
 
     /// Mounts a GPU-rendered world produced by a caller-supplied constructor
     /// closure (for example carrying a baked Metal shader bundle, LLP 1221.000 D4.2).
+    /// Create fresh `Sides` per mount and give its clone to the constructor.
     pub fn start_rendered<M>(
         surface_name: impl Into<String>,
         window: AppleWindow,
@@ -541,6 +542,7 @@ impl WorldSession {
         let initial_view_state = (initial_pixels, facts.scale, sanitize_safe_area(facts.safe));
         let clocks = AppleClocks::new();
         let status = sides.status;
+        status.claim(clocks)?;
         status.set_fault_sink(sides.fault_sink.clone());
         let (handle, notices) = channel::<AppleDeviceEvent, AppleWindow>();
         let shared = status.clone();
@@ -550,13 +552,23 @@ impl WorldSession {
         let seed = sides.seed;
         // On the frame thread: the store is locked and read there, so neither
         // a mount nor a close waits for the disk.
-        let opened = move || {
+        let opened = move |shared: &Status| {
             #[cfg(test)]
             let kept = match kept {
                 Kept::Store(_) if seed == hosted::Seed::IgnoreStore => Kept::Given(None),
                 kept => kept,
             };
-            kept.open(&surface)
+            match kept.open(&surface) {
+                Ok((store, bytes)) => {
+                    shared.opened(store);
+                    Some(bytes)
+                }
+                Err(why) => {
+                    shared.refuse(why.clone());
+                    shared.report_terminal_fault(&why.0);
+                    None
+                }
+            }
         };
         const EMPTY_ARGS: &str = "{}";
         let body: Box<dyn FnOnce() + Send> = match window {
@@ -564,16 +576,8 @@ impl WorldSession {
             AppleWindow::Headless => {
                 let (shared, wake) = (shared.clone(), wake.clone());
                 Box::new(move || {
-                    let (store, kept) = match opened() {
-                        Ok(opened) => opened,
-                        Err(why) => {
-                            let text = why.0.clone();
-                            shared.refuse(why);
-                            shared.report_terminal_fault(&text);
-                            return;
-                        }
-                    };
-                    let host = HeadlessHost::new(clocks, shared.clone(), wake.clone(), store);
+                    let Some(kept) = opened(&shared) else { return };
+                    let host = HeadlessHost::new(clocks, shared.clone(), wake.clone());
                     let launch = Launch {
                         make: bind_caps(make, exact_gpu_device::Capabilities::default()),
                         args: EMPTY_ARGS,
@@ -618,22 +622,13 @@ impl WorldSession {
                             return;
                         }
                     };
-                    let (store, kept) = match opened() {
-                        Ok(opened) => opened,
-                        Err(why) => {
-                            let text = why.0.clone();
-                            shared.refuse(why);
-                            shared.report_terminal_fault(&text);
-                            return;
-                        }
-                    };
+                    let Some(kept) = opened(&shared) else { return };
                     let host = AppleMetalHost::new(
                         clocks,
                         host_layer,
                         granted_caps,
                         shared.clone(),
                         wake.clone(),
-                        store,
                     );
                     let launch = Launch {
                         make: bind_caps(make, granted_caps),
