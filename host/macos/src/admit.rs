@@ -82,6 +82,22 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
             "set `controls=false` or remove `controls` in a macOS Origin app",
         );
     }
+    let mut wheels = BTreeSet::new();
+    for (index, node) in (0..).zip(plan.nodes.iter()) {
+        for (id, handler) in node.handlers.iter().map(|id| (id, plan.handler(id))) {
+            if handler.event == exact_plan::EventKind::Wheel
+                && exact_core_plan::wheel_consumption(plan, handler.action).is_none()
+            {
+                wheels.insert(AdmissionSite::Handler(exact_plan::NodesId(index), id));
+            }
+        }
+    }
+    report(
+        wheels,
+        "handlers.event.wheel",
+        "AppKit must decide whether to scroll before the wheel handler runs",
+        "move preventDefault() before any branch or leave the wheel passive",
+    );
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
         "host.macos.press-feedback",

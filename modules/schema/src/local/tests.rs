@@ -146,18 +146,17 @@ fn platform_dependencies_are_inputs_and_permissions_need_app_approval() {
         app.file(&format!("modules/barcode/android/{name}"), "");
     }
     let mut schema = load(&app.0, "local/barcode", Target::Android).unwrap();
-    let names = ["android.permission.CAMERA".to_owned()];
-    assert!(android_permissions(&app.0, &mut schema, &names).is_err());
+    let name = "android.permission.CAMERA".to_owned();
+    let requests = BTreeSet::from([(name.clone(), "Camera.aar!/AndroidManifest.xml".into())]);
+    assert!(android_permissions(&app.0, &mut schema, &requests).is_err());
     app.file(
         "app.json",
         r#"{"packages":["local/barcode"],"android":{"permissions":["android.permission.CAMERA"]}}"#,
     );
-    android_permissions(&app.0, &mut schema, &names).unwrap();
+    android_permissions(&app.0, &mut schema, &requests).unwrap();
     assert!(schema.slices[0]
         .contributions
-        .contains(&BundleContribution::AndroidPermission {
-            name: names[0].clone()
-        }));
+        .contains(&BundleContribution::AndroidPermission { name }));
     let files = inputs(&app.0, "local/barcode").unwrap();
     for name in [
         "Reader.kt",

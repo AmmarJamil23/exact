@@ -174,6 +174,11 @@ where
                 .pending_projection::<EDITS>(core, &self.view.numbers, based);
         let direct_structural =
             based && self.view.scene.based() && !self.receiver.needs_text_comparison();
+        #[cfg(exact_host_appkit)]
+        let history = self.view.sites.history_policy || self.view.entries.history.is_some();
+        // A structural change can replace a guard without touching the root.
+        #[cfg(exact_host_appkit)]
+        let direct_structural = direct_structural && !history;
         let direct = direct_structural
             && !self.view.sites.navigation
             && self.view.last.as_ref().is_some_and(|l| l.nav.is_none());
@@ -343,6 +348,12 @@ where
                     .project::<EDITS>(core, &self.view.entries, &mut numbers)?
             }
         };
+        #[cfg(exact_host_appkit)]
+        let mut projection = projection;
+        #[cfg(exact_host_appkit)]
+        if history {
+            self.publish_history(&mut projection.tables, &numbers);
+        }
         let session = self.session.as_mut().expect("a booted session");
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
             let reader = session.reader();
@@ -432,6 +443,8 @@ where
         let next = self.with_dialog_commands(next);
         self.freeze_revision(next.as_ref())?;
         self.receiver.retire(retired);
+        #[cfg(all(exact_native, exact_host_appkit))]
+        self.retire_swipe();
         Ok(next)
     }
 

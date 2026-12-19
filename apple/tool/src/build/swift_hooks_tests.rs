@@ -460,9 +460,9 @@ fn textarea_hooks_are_absent_by_default_and_selected_only_for_textarea_plans_124
     for editor in [&plain, &wired] {
         assert!(!editor.contains("func retireTextArea("));
         assert!(!editor.contains("func disposeTextArea("));
-        assert!(editor.contains("func applyTextInputHints(_ id: UInt32"));
-        assert!(editor.contains("func textInputAlignmentFor(_ id: UInt32"));
-        assert!(editor.contains("func applyTextInputDirection(_ id: UInt32"));
+        assert!(editor.contains(super::TEXT_INPUT_HINTS));
+        assert!(editor.contains(super::TEXT_INPUT_ALIGNMENT));
+        assert!(editor.contains(super::TEXT_INPUT_DIRECTION));
     }
     assert!(wired.contains("view is UITextView"));
 

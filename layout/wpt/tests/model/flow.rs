@@ -178,6 +178,15 @@ fn independent_text(
     // parent in an unaffected subtree moves together with its descendants.
     let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
     let local = |i| i > body && !labels.contains(&i) && !containers.contains(&i);
+    // A sibling label can move a flex container, but the browser rounds
+    // each item's padding-box size independently of its origin.
+    if doc.stable_when_logging()
+        && crate::compare::only_item_client_sizes(doc, |p| {
+            local(p) && doc.elements[p].parent == Some(body) && styles[p].display == Display::Flex
+        })
+    {
+        return Some(labels);
+    }
     // The line strut beside an inline image can enlarge its
     // container's height even when its intrinsic width is known.
     let size = |i: usize, axis| {

@@ -2,9 +2,7 @@
   _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, _ text: String,
   _ fonts: inout MacUpdateFonts
 ) -> [MacMarkdownSpan] {
-  let wire = stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.markdownruns.rawValue, UInt64(id), $0)
-  }
+  let wire = snapshot.sideText(id, .markdownruns)
   guard !wire.isEmpty else { return [] }
   let width = MemoryLayout<ExactSceneMarkdownRun>.stride
   guard let data = Data(base64Encoded: wire), data.count.isMultiple(of: width) else {

@@ -862,6 +862,45 @@ The AppKit navigation scroll test sends wheel events through nested views
 and records them at the native boundary. This avoids starting a tracking
 loop that would wait for physical input on a Mac with a graphical login.
 
+#### Wheel handlers and history swipes
+
+Wheel, history swipe and `navigationHistory` require the native scene
+catalogue. Omit their admission checks from products without native rows.
+Select text views with a wheel target and a current-event check only for
+plans with a wheel listener.
+
+Use the active window hit to find wheel handlers. Publish an unconditional
+`preventDefault()` with the target and refuse a conditional veto at admission.
+Resolve action props at each use, including props forwarded by a wrapper.
+A plain text listener participates in wheel hit testing while leaving other
+hits to text selection. Apply the veto at dispatch and consume that wheel
+action's command once, preserving other pending commands.
+Post observations after window dispatch returns. Report the wheel phase and
+momentum separately so a passive observation leaves native scrolling intact.
+Consecutive changes share a wheel request number for worker admission
+(LLP 1250.001 D2). Phase-less mouse ticks report `none` and share a separate
+request number when they use line units without momentum. A stationary
+sample or phase boundary ends the run, even when `mayBegin` posts no event.
+
+Only a horizontal gesture that no enclosing scroller can take may start
+history tracking in the key window. Respect the system swipe preference.
+AppKit decides the direction, distance and release. Report distinct progress
+on the navigation root and one end or cancellation, omitting settling frames.
+Core checks the offered direction, visit and mounted target before stepping.
+Reserve the terminal report in queue order (LLP 1250.001 D2). A replacement
+tracker starts fresh when the old target retires. A publication that makes
+the root inert or disabled cancels tracking even if its final sample cannot
+reach Core. Commit the release handler and its navigation together.
+A router write by the handler owns the step. For an implicit Back, check
+the named Back press before calling the root's navigation handler. A disabled
+press blocks the gesture. An implicit Forward without a navigation handler
+appends the next destination to the current stack even if its URL occurs
+earlier. The root's `navigationHistory` also governs the agent, keyboard and
+toolbar Back command, including on roots without a swipe listener.
+A refusal leaves both actions' writes and effects uncommitted. Each session
+keeps the locations removed by Back until a new branch or tab replaces them
+(LLP 1115.000 D5.5, LLP 1010).
+
 #### Pointer input on boxes and buttons
 
 Start a window hit at the top of the AppKit view hierarchy in window coordinates. A toolbar can take the point before the next scene moves the underlying control. Use a hit for hover, cursor, context menus, pointer capture or text drops only when it belongs to the active viewport. An uncovered control can accept input inside additional safe-area padding. A safe-area rectangle cannot decide which view owns the point.
@@ -1284,7 +1323,9 @@ The session view exposes its safe area to AppKit in page points. Divide the wind
 
 A view extending past its parent cannot recover an edge the parent already cleared. Compare a nested list with a separate AppKit window at actual size using the same logical clearance (LLP 1263 R92). Also compare a native scroll view in the same frame and check the parent itself (R93). Observe the session’s safe area so that window changes at fixed size reach both the engine and native children.
 
-A zoom command can change the session bounds before the next scene supplies a new column rectangle. Compare the acknowledged rectangle with the mounted split even when the bounds have already settled. In `zoomed_inspector`, a 1440-point window at 125% has 1152 page points. The inspector ends at 1152. A 52-point toolbar and 12 points of local clearance put the first row at 67 window points. Check both delivery paths, a change to local clearance, 50% and reset.
+A zoom command can change the session bounds before the next scene supplies a new column rectangle. Compare the acknowledged rectangle with the mounted split even when the bounds have already settled. In `zoomed_inspector`, a 1440-point window at 125% has 1152 page points. The inspector ends within one page point of that edge. A 52-point toolbar and 12 points of local clearance put the first row at 67 window points. Check both delivery paths, a change to local clearance, 50% and reset.
+
+At fixed window size, change the split’s left inset without moving the inspector. Its native chain must reflect the split’s new inset while the inspector keeps its own left clearance. Then add top clearance at the split and the session. Convert the session value once and keep the split and pane additions in page points. Check all four clip edges against the actual pane position. The split divider can leave a fraction of a point between the pane and the trailing edge.
 
 Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The native hierarchy keeps window and session insets in window points and reads each embedded view’s own insets from AppKit (LLP 1263.000 D6).
 
@@ -1675,7 +1716,11 @@ replacements. Only single runs of at most 256 UTF-8 bytes with the paragraph
 style and an unconstrained height qualify. Inline boxes, additional edges,
 exclusions, markup atoms and nonfinite answers bypass reuse. The lookup
 compares the exact text, complete resolved paragraph, including font and
-wrapping, and width offer. The hash only selects a bucket of eight candidates.
+wrapping, and width offer. Allocate the cache on the first reusable answer.
+Store up to 22 UTF-8 bytes inline and share equal paragraphs across entries.
+A hash selects one of 128 buckets and filters its eight candidates by tag.
+A hit promotes the entry. When a bucket fills, reuse the least recently
+used slot and release its reference to the paragraph.
 The callback measures in points with system fonts and fixed bundle fonts.
 A new window or reopened plan starts empty. Even when dynamic links
 support every feature, a plan without a list uses the original measurer.

@@ -151,6 +151,22 @@ fn edge(n: i32, logical: u32, pixels: u32) -> i32 {
     (i64::from(n) * i64::from(pixels) + logical / 2).div_euclid(logical) as i32
 }
 
+/// Blend a scene colour over a premultiplied frame pixel.
+fn blend(pixel: &mut u32, rgba: u32) {
+    *pixel = match rgba & 0xff {
+        0 => return,
+        255 => opaque(rgba),
+        alpha => {
+            let channel = |shift: u32| {
+                let (over, under) = (rgba >> (shift + 8) & 0xff, *pixel >> shift & 0xff);
+                ((over * alpha + under * (255 - alpha) + 127) / 255) << shift
+            };
+            let coverage = alpha + ((*pixel >> 24) * (255 - alpha) + 127) / 255;
+            coverage << 24 | channel(16) | channel(8) | channel(0)
+        }
+    };
+}
+
 /// A scene colour, `0xRRGGBBAA`, as the frame stores an opaque one: `0xFFRRGGBB`.
 pub fn opaque(rgba: u32) -> u32 {
     0xff00_0000 | rgba >> 8
@@ -360,23 +376,13 @@ impl Frame {
     /// Paint what `clip` shows of columns `from..to` of row `y` with `rgba`, over what is
     /// there.
     fn row(&mut self, clip: Clip, y: i32, from: i32, to: i32, rgba: u32) {
-        let alpha = rgba & 0xff;
         let (from, to) = clip.within(self.bounds()).columns(y, from, to);
-        if alpha == 0 || from >= to {
+        if rgba & 0xff == 0 || from >= to {
             return;
         }
         let start = (y as u32 * self.width) as usize;
         for pixel in &mut self.pixels[start + from as usize..start + to as usize] {
-            *pixel = if alpha == 255 {
-                opaque(rgba)
-            } else {
-                let channel = |shift: u32| {
-                    let (over, under) = (rgba >> (shift + 8) & 0xff, *pixel >> shift & 0xff);
-                    ((over * alpha + under * (255 - alpha) + 127) / 255) << shift
-                };
-                let coverage = alpha + ((*pixel >> 24) * (255 - alpha) + 127) / 255;
-                coverage << 24 | channel(16) | channel(8) | channel(0)
-            };
+            blend(pixel, rgba);
         }
     }
 
@@ -536,12 +542,17 @@ impl Frame {
         if seen.is_empty() || w == 0 || h == 0 || w.checked_mul(h) != Some(picture.pixels.len()) {
             return;
         }
+        let width = rect.w as usize;
         for y in seen.y..seen.y + seen.h {
             let src_y = (y - rect.y) as usize * h / rect.h as usize;
             let row = &picture.pixels[src_y * w..][..w];
-            for x in seen.x..seen.x + seen.w {
-                let src_x = (x - rect.x) as usize * w / rect.w as usize;
-                self.row(clip, y, x, x + 1, faded(row[src_x], alpha));
+            let (from, to) = clip.columns(y, seen.x, seen.x + seen.w);
+            let start = y as usize * self.width as usize;
+            for x in from..to {
+                let dx = (x - rect.x) as usize;
+                let src_x = if w == width { dx } else { dx * w / width };
+                let colour = faded(row[src_x], alpha);
+                blend(&mut self.pixels[start + x as usize], colour);
             }
         }
     }

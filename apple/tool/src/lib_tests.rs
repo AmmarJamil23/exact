@@ -310,7 +310,17 @@ fn build_request_checks_the_plan_before_prebuilding() {
     };
     assert_eq!(issue.nodes, [exact_plan::NodesId(0)]);
     assert_eq!(issue.key.as_deref(), Some("host.ios.unpresented-iframe"));
-    assert!(issue.message.contains("iframe"), "{issue:?}");
+    for hint in [
+        "iframe",
+        "app-owned widget",
+        "Build a widget",
+        "modules/AUTHORING.md",
+    ] {
+        assert!(
+            issue.message.contains(hint),
+            "missing {hint:?} in {issue:?}"
+        );
+    }
     assert_eq!(resident.to_string(), issue.message);
     let refused = build_request_from(&request, &unsupported, prebuild_probe);
     assert_eq!(refused.findings[0].id, "apple.check-failed");

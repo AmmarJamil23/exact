@@ -1,5 +1,5 @@
 //! Reuse the node index for a whole tree and child storage for frame changes.
-use super::IdMap;
+use super::compact_map::CompactMap;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -10,16 +10,12 @@ const WHOLE_ROOT: u32 = u32::MAX - 1;
 const IN_PLACE_LIMIT: usize = 32;
 
 /// Leave malformed trees to the full walker so it reports the same first refusal.
-pub(super) fn validate_whole_tree(
-    roots: &[u32],
-    items: &[Item],
-) -> Option<(IdMap<u32, u32>, Vec<u32>)> {
+pub(super) fn validate_whole_tree(roots: &[u32], items: &[Item]) -> Option<(CompactMap, Vec<u32>)> {
     if items.len() > WHOLE_ROOT as usize {
         return None;
     }
-    let mut node_idx = IdMap::<u32, u32>::default();
-    #[cfg(not(exact_core_no_std))]
-    node_idx.reserve(items.len());
+    let mut node_idx = CompactMap::default();
+    node_idx.reset_for_whole(items.len(), items.iter().map(|i| i.node.node));
     for (idx, item) in items.iter().enumerate() {
         if node_idx.insert(item.node.node, idx as u32).is_some() {
             return None;
@@ -77,17 +73,34 @@ pub(super) fn validate_whole_tree(
 }
 
 impl Snapshot {
-    pub(super) fn install_parents(&mut self, items: &[Item], parents: &[u32], _roots: usize) {
+    pub(super) fn install_parents(
+        &mut self,
+        items: &[Item],
+        parents: &[u32],
+        roots: usize,
+        index: &CompactMap,
+    ) {
         #[cfg(test)]
         self.work.count(|work| {
             work.listings += items.len();
-            work.parent_writes += items.len() - _roots;
+            work.parent_writes += items.len() - roots;
         });
-        #[cfg(not(exact_core_no_std))]
-        self.parents.reserve(items.len() - _roots);
-        for (item, &parent) in items.iter().zip(parents) {
-            if parent != WHOLE_ROOT {
-                self.parents.insert(item.node.node, items[parent as usize].node.node);
+        let count = items.len() - roots;
+        let links = items.iter().zip(parents).filter_map(|(item, &parent)| {
+            (parent != WHOLE_ROOT).then(|| (item.node.node, items[parent as usize].node.node))
+        });
+        // A fully dense index rules out the empty marker as a parent number.
+        if let Some(len) = index.dense_span(count) {
+            let mut dense = vec![u32::MAX; len];
+            for (id, parent) in links {
+                dense[id as usize] = parent;
+            }
+            self.parents = CompactMap::from_dense(dense, count);
+        } else {
+            let eligible = links.clone().filter_map(|(id, p)| (p != u32::MAX).then_some(id));
+            self.parents.reset_for_whole(count, eligible);
+            for (id, parent) in links {
+                self.parents.insert(id, parent);
             }
         }
     }

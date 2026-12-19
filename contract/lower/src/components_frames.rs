@@ -43,6 +43,7 @@ const FRAMED_PLACED_ATTRS: &[&str] = &[
     "surface",
     "swipeLeading",
     "swipeTrailing",
+    "wheel",
     "wrap-flow",
 ];
 
@@ -219,6 +220,10 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
             && c.anatomy.is_empty()
             && direct_use_targets(c).is_empty()
             && !has_children_slot(c)
+            // A wheel veto depends on the caller's action, even through a wrapper.
+            && !Node::walk(&c.view).any(|n| {
+                matches!(n, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "wheel"))
+            })
     };
     // 1. Fixpoint: drop any component whose body contains a `Node::Use` that is neither in `keep`
     //    nor a self-contained stateless helper safe to inline into the def body.

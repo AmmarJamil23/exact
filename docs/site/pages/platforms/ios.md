@@ -41,7 +41,8 @@ cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.co
 
 | Key | Sets | Default |
 | --- | --- | --- |
-| `app.id` | The bundle identifier | Required |
+| `app.id` | The identity in the compiled plan | Required |
+| `host.ios.bundleId` | The bundle identifier for builds and signing | `app.id` |
 | `short_name`, then `name` | The name under the icon | The app's name |
 | `app.version` | The version | `1.0.0` |
 | `host.ios.buildNumber`, then `app.buildNumber` | The build number | `1` |
@@ -66,7 +67,7 @@ xcrun simctl install booted .exact/build/ios/simulator/MyApp.app
 xcrun simctl launch booted com.example.myapp
 ```
 
-Replace `MyApp.app` with the bundle name the build prints and `com.example.myapp` with your app's `app.id`. The prebuilt Simulator host cannot send HTTP requests. For an HTTP data source, [build a standalone Simulator app](#run-the-app-in-the-simulator).
+Replace `MyApp.app` with the bundle name the build prints and `com.example.myapp` with the bundle identifier (`host.ios.bundleId` or, by default, `app.id`). The prebuilt Simulator host cannot send HTTP requests. For an HTTP data source, [build a standalone Simulator app](#run-the-app-in-the-simulator).
 
 For a device preview archive (`.ipa`), start in the clone on a Mac with Xcode. Pack the device host, then switch to the app directory you [created from Hello](../start.md#create-an-app).
 

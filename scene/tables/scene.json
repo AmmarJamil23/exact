@@ -1458,7 +1458,7 @@
       "uikit_refusal": {
         "key": "host.ios.unpresented-iframe",
         "description": "an `iframe`",
-        "guidance": "Replace the frame with Contract content for iOS."
+        "guidance": "Use Contract content or an app-owned widget. For hosted pages, see “Build a widget” in `modules/AUTHORING.md`."
       },
       "uikit_catalogue": "native"
     },
@@ -1691,6 +1691,12 @@
         [
           "presented_stack",
           "u32"
+        ],
+        [
+          "back_withheld",
+          "u32",
+          [0, 1],
+          "The navigation root withholds the Mac Back command."
         ]
       ],
       "key": [
@@ -3862,6 +3868,26 @@
           ]
         ],
         [
+          "wheel",
+          "u32",
+          [
+            0,
+            2
+          ]
+        ],
+        [
+          "history",
+          "u32",
+          [
+            0,
+            3
+          ]
+        ],
+        [
+          "history_visit",
+          "u64"
+        ],
+        [
           "text",
           "str"
         ]
@@ -5485,8 +5511,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 271,
-  "admission_version": 272,
+  "native_version": 275,
+  "admission_version": 276,
   "field_traits": {
     "content": [
       [
@@ -5957,6 +5983,14 @@
     [
       "range-replacement",
       45
+    ],
+    [
+      "wheel",
+      46
+    ],
+    [
+      "history-swipe",
+      47
     ]
   ],
   "geometry_events": [
@@ -6135,8 +6169,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 273,
-  "admission_vector_version": 274,
+  "native_vector_version": 277,
+  "admission_vector_version": 278,
   "vector_kinds": [
     {
       "name": "Svg",

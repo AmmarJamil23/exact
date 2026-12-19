@@ -8,6 +8,21 @@ use exact_apple_tool::build::{
     carrier_bindings, image_data_swift, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
 };
 
+macro_rules! swift_link {
+    ($out:expr, $enabled:expr, $name:literal else $stub:literal) => {{
+        let fallback = include_str!(concat!("../swift/", $stub, ".swift"));
+        swift_link!($out, $enabled, $name => fallback)
+    }};
+    ($out:expr, $enabled:expr, $name:literal => $stub:expr) => {
+        $out.push_str(if $enabled {
+            include_str!(concat!("../swift/", $name, ".swift"))
+        } else {
+            $stub
+        })
+    };
+}
+pub(crate) use swift_link;
+
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
     emit_with_updates(selected, false, selected.archive_plan.ibex_carrier, true)
@@ -127,24 +142,21 @@ func workerTextFrame(
         swift.push_str("@inline(__always) func macFieldSettled(_ host: SessionView, _ node: ExactSceneNode) -> Bool { true }\n");
     }
     crate::links_desktop::emit_selection(selected, &mut swift);
-    if selected.growing_textarea {
-        swift.push_str(include_str!("../swift/GrowingEditor.swift"));
-    }
+    swift_link!(swift, selected.growing_textarea, "GrowingEditor" => "");
     emit_field_and_tier2_links(selected, &mut swift);
     emit_media_and_vector_links(selected, &mut header, &mut swift);
     crate::reader::emit(selected, &mut header, &mut swift);
     crate::native_views::emit(selected, &mut header, &mut swift);
     emit_font_links(selected, &mut swift);
-    if selected.archive_plan.geometry_observers {
+    let observers = selected.archive_plan.geometry_observers;
+    if observers {
         swift.push_str(if selected.worker_engine && !selected.origin {
             "func geometryCanDefer(_ scene: Snapshot) -> Bool { scene.authority != nil }\n"
         } else {
             "func geometryCanDefer(_ scene: Snapshot) -> Bool { false }\n"
         });
-        swift.push_str(include_str!("../swift/GeometryObservers.swift"));
-    } else {
-        swift.push_str(
-            r#"
+    }
+    swift_link!(swift, observers, "GeometryObservers" => r#"
 typealias SessionViewBase = NSView
 extension SessionView {
   @inline(__always) var geometryObservers: SessionView { self }
@@ -153,20 +165,15 @@ extension SessionView {
   @inline(__always) func applied(_ host: SessionView, _ revision: Revision, _ accepted: Bool) {}
   @inline(__always) func moved(_ host: SessionView, _ root: UInt32) {}
 }
-"#,
-        );
-    }
+"#);
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
-        swift.push_str(if selected.dialogs && selected.native_hints {
-            include_str!("../swift/PagePopovers.swift")
-        } else {
-            "@inline(__always) func zoomMacPresentations(_: SessionView) {}\n"
-        });
+        swift_link!(swift, selected.dialogs && selected.native_hints, "PagePopovers" => "@inline(__always) func zoomMacPresentations(_: SessionView) {}\n");
     } else {
         swift.push_str(include_str!("../swift/ActualSize.swift"));
     }
     crate::links_optional::emit_optional_host_links(selected, &mut header, &mut swift);
+    crate::links_optional::emit_wheel_links(selected, &mut swift);
     crate::links_desktop::emit_desktop_links(selected, &mut header, &mut swift);
     (header, swift)
 }
@@ -287,23 +294,22 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
         let commands = selected.dialog_commands && selected.archive_plan.piece == "inputs";
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
+            let mut alias = |name: &str| {
+                swift.push_str(&format!("let exact_session_{name} = exact_worker_{name}\n"));
+            };
             if selected.route_sheets || selected.dialog_sheets {
                 header.push_str("int32_t exact_worker_update_owner(void *, ExactContentOwnerId, const ExactOwnerSample *);\n");
-                swift.push_str("let exact_session_update_owner = exact_worker_update_owner\n");
+                alias("update_owner");
             }
             if selected.viewport {
                 header.push_str("int32_t exact_worker_resize_with_insets(void *, float, float, float, ExactSafeAreaInsets);\n");
                 header.push_str("bool exact_worker_viewport_cover(void *);\n");
-                swift.push_str(
-                    "let exact_session_resize_with_insets = exact_worker_resize_with_insets\n",
-                );
-                swift.push_str("let exact_session_viewport_cover = exact_worker_viewport_cover\n");
+                alias("resize_with_insets");
+                alias("viewport_cover");
             }
             if selected.navigation_scroll {
                 header.push_str("bool exact_worker_navigation_clearance(void *, uint64_t, uint32_t, ExactNavigationClearance *);\n");
-                swift.push_str(
-                    "let exact_session_navigation_clearance = exact_worker_navigation_clearance\n",
-                );
+                alias("navigation_clearance");
             }
         } else {
             let suffix = if commands { "_dialogs" } else { "" };
@@ -604,13 +610,8 @@ func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ 
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
     selected.emit_swift_flags(swift);
-    if selected.native_hints || selected.tier2 || selected.archive_plan.images {
-        swift.push_str(include_str!("../swift/SideText.swift"));
-    }
-    swift.push_str(if selected.scroll && !selected.transform && !selected.pinned_headers {
-        include_str!("../swift/DocumentMotion.swift")
-    } else {
-        r#"extension PixelGrid {
+    swift_link!(swift, selected.native_hints || selected.tier2 || selected.archive_plan.images, "SideText" => "");
+    swift_link!(swift, selected.scroll && !selected.transform && !selected.pinned_headers, "DocumentMotion" => r#"extension PixelGrid {
   @inline(__always) func snapRect(_ frame: CGRect, origin: CGPoint, in parent: NSView) -> CGRect {
     snapRect(frame, origin: origin)
   }
@@ -619,13 +620,14 @@ struct MacDocumentMotion {
   @inline(__always) mutating func collect(_ host: SessionView, _ snapshot: Snapshot, _ before: ExactSceneNode, _ row: ExactSceneNode) {}
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: inout Set<UInt32>, _ sharedGrid: PixelGrid?) {}
 }
-"#
-    });
+"#);
 
     swift.push_str(if selected.native_hints {
-        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n"
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { e.presented_stack }\n\
+         @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { e.back_withheld != 0 }\n"
     } else {
-        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n"
+        "@inline(__always) func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }\n\
+         @inline(__always) func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }\n"
     });
 
     swift.push_str(if selected.visual_effects {

@@ -713,10 +713,21 @@ export function fragmentOpenTests({test, afterAll}) {
           'an unrecorded open queues no scroll placement');
       };
       await run(fixture, 'development', journey);
-      await assert.rejects(() => run(fixture, 'development', journey, resetUnrecordedPane),
-        error => error.code === 'ERR_ASSERTION' &&
-          error.message.startsWith('an unrecorded open queues no scroll placement') &&
-          error.actual[0] === 2 * panes && error.actual[1] === 0 && error.actual[2] === 1);
+      // Without the opening guard, placement queues a frame. At the origin the
+      // offset comparison still prevents a write, so exercise each write path too.
+      const scroll = html => once(resetUnrecordedPane(html), 'move=(a,b,n)=>a!==b&&', 'move=(a,b,n)=>');
+      const assign = html => once(scroll(html), "node.scrollTo({left,top,behavior:'instant'})",
+        '(p.scrollLeft=left,p.scrollTop=top)');
+      for (const [seed, writes, methods] of [
+        [resetUnrecordedPane, 0, 0],
+        [scroll, 0, panes],
+        [assign, 2 * panes, 0],
+      ]) {
+        await assert.rejects(() => run(fixture, 'development', journey, seed),
+          error => error.code === 'ERR_ASSERTION' &&
+            error.message.startsWith('an unrecorded open queues no scroll placement') &&
+            error.actual[0] === writes && error.actual[1] === methods && error.actual[2] === 1);
+      }
       if (variant === 'pane') {
         const seed = html => once(html, 'const state=historyEntry().getState();',
           'historyEntry().getState();const state=historyEntry().getState();');

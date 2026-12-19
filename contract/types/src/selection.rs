@@ -387,6 +387,7 @@ pub(super) fn declare(shapes: &mut Shapes) {
             .map(|f| (f.into(), Ty::Number))
             .into_iter()
             .chain(modifiers.clone())
+            .chain([("phase".into(), Ty::String), ("momentum".into(), Ty::Bool)])
             .collect(),
     );
     shapes.map.insert(
