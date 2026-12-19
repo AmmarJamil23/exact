@@ -1035,7 +1035,7 @@ compile_host() {
             rm "$stage/classes/exact/android/ExactProtocolKt.class"
         fi
     fi
-    # The default activity base is a compile-time Kotlin type alias.
+    # Inline stubs and activity type aliases leave no class references in the host.
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class" \
         "$stage/classes/exact/android/LinkRoleStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
