@@ -88,7 +88,11 @@ impl Mounted {
             })
             .filter(|b| {
                 crate::code::Scan::scalar(&self.plan.code_at(b.expr)).is_none()
-                    && (!check_product || unit.prepare(&self.plan, b, false, column).is_some())
+                    // Region admission already checked the height writers and their
+                    // metric table. Publishing a row only needs its chosen value.
+                    && (!check_product
+                        || (prop == StylePropId::LINE_HEIGHT && unit.line_height.is_some())
+                        || unit.prepare(&self.plan, b, false, column).is_some())
             })?;
         let val = match value {
             Literal::Number(n) => Value::Number(n),

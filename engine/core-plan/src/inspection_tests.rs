@@ -434,3 +434,53 @@ fn a_short_body_does_not_expand_a_large_paged_pool() {
     println!("sparse pool admission allocated {bytes} bytes");
     assert!(bytes < plan.code_len() / 2, "{bytes} bytes");
 }
+
+#[test]
+fn a_mounted_height_reads_its_metric_without_preparing_writers_again() {
+    use exact_core::style_ir::{literal::Literal, StylePropId, StyleValue};
+    let plan = contract::compile(
+        r#"component App:
+  state height = "20px" persist
+  action change:
+    height = "space.md"
+  view:
+    column:
+      if true:
+        text "Label" line-height=height
+"#,
+    )
+    .unwrap();
+    let plan = PlanRef::new(plan);
+    const LINKS: Links = Links {
+        product: Some(&Product {
+            flex: true,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        style_column: Some(StyleColumn::Mac),
+        styles: Some(&StyleUnit {
+            metric: Some(|_, _, v, column| {
+                (column == StyleColumn::Mac && v.as_str() == Some("space.md"))
+                    .then_some(Declaration::Set(StyleValue::Length(640)))
+            }),
+            parse: |_, _, _| None,
+            line_height: Some(LineHeights::PLAIN),
+            ..*DYNAMIC.styles.unwrap()
+        }),
+        ..DYNAMIC
+    };
+    let mounted = baked::mount_operands(&plan, LINKS, true).unwrap();
+    let values = mounted.values().unwrap();
+    let node = (plan.nodes.len() - 1) as u32;
+    let work = state::work_tests::allocations(|| {
+        let height = values.get(
+            Some(node),
+            StylePropId::LINE_HEIGHT,
+            true,
+            Literal::Str("space.md"),
+        );
+        assert_eq!(height, Some(StyleValue::Length(640)));
+    });
+    assert_eq!(work, 0);
+}
