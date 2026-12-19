@@ -112,19 +112,33 @@ fn row(
     let Value::Record(given) = value else {
         return Err(NOT_A_ROW);
     };
-    let mut values: Vec<Value> = given.iter().cloned().collect();
-    if let Some((at, key)) = key {
-        if at > values.len() {
-            return Err(NOT_A_ROW);
-        }
-        values.insert(at, Value::str(&key));
-    }
-    if values.len() != kinds.len() {
+    if given.len() + usize::from(key.is_some()) != kinds.len() {
         return Err(NOT_A_ROW);
     }
-    (values.iter().zip(kinds))
-        .map(|(value, kind)| field(value, *kind, NOT_A_ROW))
-        .collect()
+    let mut out = Vec::with_capacity(kinds.len());
+    match key {
+        Some((at, key)) => {
+            if at > given.len() {
+                return Err(NOT_A_ROW);
+            }
+            for (v, &k) in given[..at].iter().zip(&kinds[..at]) {
+                out.push(field(v, k, NOT_A_ROW)?);
+            }
+            if kinds[at] != TypeKind::String {
+                return Err(NOT_A_ROW);
+            }
+            out.push(Field::Text(key));
+            for (v, &k) in given[at..].iter().zip(&kinds[at + 1..]) {
+                out.push(field(v, k, NOT_A_ROW)?);
+            }
+        }
+        None => {
+            for (v, &k) in given.iter().zip(kinds) {
+                out.push(field(v, k, NOT_A_ROW)?);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// A set's argument as the port takes it: a record of the key, a string, then one value

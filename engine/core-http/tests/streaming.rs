@@ -363,3 +363,85 @@ fn skipped_tokens_validate_and_refused_ingestion_preserves_the_source() {
         assert!(s.take_revision().is_none());
     }
 }
+
+#[test]
+fn inline_number_fast_path_and_unchanged_row_reuse_parity() {
+    const NUMS: &[FieldDesc] = &[
+        FieldDesc {
+            id: 0,
+            wire_kind: WireKind::I64,
+            offset: 0,
+            max_len: 8,
+        },
+        FieldDesc {
+            id: 1,
+            wire_kind: WireKind::Utf8,
+            offset: 8,
+            max_len: 256,
+        },
+        FieldDesc {
+            id: 2,
+            wire_kind: WireKind::Bytes,
+            offset: 16,
+            max_len: 16,
+        },
+    ];
+    let (mut s, p) = mount(NUMS);
+    let decoder = StreamingJsonDecoder::new(&["id", "title", "raw"], 128);
+    // Exercises: 18-digit inline fast path, 19-digit i64::MAX/MIN boundary, >32-digit spill path
+    // with negative exponent, negative zero, fractional scaling, and WireKind::Bytes.
+    let body = br#"[
+        {"id": 123456789012345678, "title": "fast18", "raw": [0, 255]},
+        {"id": 9223372036854775807, "title": "i64max", "raw": []},
+        {"id": -9223372036854775808, "title": "i64min", "raw": [42]},
+        {"id": -0.0, "title": "neg-zero", "raw": [7]},
+        {"id": 10000000000000000000000000000000000e-33, "title": "spill-ten", "raw": [10]},
+        {"id": 1.50e2, "title": "scaled-150", "raw": [1, 2, 3]}
+    ]"#;
+    // i64::MAX + 1, i64::MIN - 1, and non-integer decimals must be refused by number_with.
+    for bad in [
+        br#"[{"id": 9223372036854775808, "title": "hi", "raw": []}]"#.as_slice(),
+        br#"[{"id": -9223372036854775809, "title": "lo", "raw": []}]"#,
+        br#"[{"id": 1.25, "title": "frac", "raw": []}]"#,
+    ] {
+        assert!(decoder.decode(bad, s.collection(p).unwrap()).is_err());
+    }
+
+    let (receipt, _) = decoder.decode(body, s.collection(p).unwrap()).unwrap();
+    let expected_ids = [123_456_789_012_345_678i64, i64::MAX, i64::MIN, 0, 10, 150];
+    assert_eq!(receipt.edits.len(), expected_ids.len());
+    for (edit, &expected_id) in receipt.edits.iter().zip(&expected_ids) {
+        let KeyedEdit::Insert { fields, .. } = edit else {
+            panic!("expected Insert, got {edit:?}");
+        };
+        assert_eq!(fields[0], Scalar::I64(expected_id));
+    }
+    s.turn(|t| t.apply_keyed(receipt)).unwrap();
+    let rev = s.take_revision().unwrap();
+    s.acknowledge(rev.epoch).unwrap();
+
+    // Identical re-fetch (including spilled 35-digit zero matching key 0) must emit 0 edits.
+    let same_body = br#"[
+        {"id": 123456789012345678, "title": "fast18", "raw": [0, 255]},
+        {"id": 9223372036854775807, "title": "i64max", "raw": []},
+        {"id": -9223372036854775808, "title": "i64min", "raw": [42]},
+        {"id": 0.00000000000000000000000000000000000, "title": "neg-zero", "raw": [7]},
+        {"id": 10000000000000000000000000000000000e-33, "title": "spill-ten", "raw": [10]},
+        {"id": 1.50e2, "title": "scaled-150", "raw": [1, 2, 3]}
+    ]"#;
+    let (same_receipt, _) = decoder.decode(same_body, s.collection(p).unwrap()).unwrap();
+    assert!(same_receipt.edits.is_empty());
+
+    // Mutating only one row amidst unchanged rows must emit a single Update edit.
+    let updated = br#"[
+        {"id": 123456789012345678, "title": "fast18", "raw": [0, 255]},
+        {"id": 9223372036854775807, "title": "i64max-edited", "raw": []},
+        {"id": -9223372036854775808, "title": "i64min", "raw": [42]},
+        {"id": -0.0, "title": "neg-zero", "raw": [7]},
+        {"id": 10000000000000000000000000000000000e-33, "title": "spill-ten", "raw": [10]},
+        {"id": 1.50e2, "title": "scaled-150", "raw": [1, 2, 3]}
+    ]"#;
+    let (upd_receipt, _) = decoder.decode(updated, s.collection(p).unwrap()).unwrap();
+    assert_eq!(upd_receipt.edits.len(), 1);
+    assert!(matches!(upd_receipt.edits[0], KeyedEdit::Update { .. }));
+}

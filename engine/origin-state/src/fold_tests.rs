@@ -776,3 +776,29 @@ fn a_staged_refusal_pair_beside_the_journal_fails_the_layout_bound() {
     assert_eq!(size_of::<Staged>(), size_of::<Unstamped>());
     assert!(size_of::<Seeded>() > size_of::<Unstamped>());
 }
+
+#[test]
+fn based_window_diff_preserves_equal_rows_and_tracks_changes_and_numeric_keys() {
+    let s = shape(8);
+    let initial: Vec<Value> = (0..16)
+        .map(|i| note(&format!("k{i:02}"), &format!("t{i}"), &format!("b{i}")))
+        .collect();
+    let state = admitted_over(s, initial.clone(), &[]);
+
+    // Identical window keeps every existing Value object identity.
+    let same_win = state.based(head(1), &initial);
+    for (a, b) in same_win.rows.iter().zip(&state.base.rows) {
+        assert!(same(a, b));
+    }
+
+    // Mix of unchanged, changed, entering, and leaving rows.
+    let mut incoming = initial[1..15].to_vec();
+    incoming[2] = note("k03", "t3-changed", "b3");
+    incoming.push(note("k99", "new", "row"));
+    let diffed = state.based(head(2), &incoming);
+    assert_eq!(diffed.rows.len(), incoming.len());
+    assert!(same(&diffed.rows[0], &state.base.rows[1]));
+    assert!(!same(&diffed.rows[2], &state.base.rows[3]));
+    assert_eq!(diffed.rows[2], note("k03", "t3-changed", "b3"));
+    assert_eq!(diffed.rows.last().unwrap(), &note("k99", "new", "row"));
+}

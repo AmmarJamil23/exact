@@ -1352,3 +1352,108 @@ fn lru_eviction_of_many_small_entries_by_large_entry_is_proportional_and_exact()
         "oldest unpromoted small/1 must have been evicted"
     );
 }
+
+#[test]
+fn canonical_key_header_merging_borrowed_url_invalidation_and_exls_parity() {
+    use crate::cache::CanonicalKey;
+    use crate::exls::{decode, encode, sha256_prefix_8, ExlsManifest, ExlsRow};
+
+    // Case-insensitive duplicate header merging + conditional header stripping.
+    let k1 = CanonicalKey::new(
+        "GET",
+        "https://api.example/v1/items",
+        &[
+            ("X-Custom".into(), "b".into()),
+            ("If-None-Match".into(), "\"e1\"".into()),
+            ("x-custom".into(), "a".into()),
+            (
+                "IF-MODIFIED-SINCE".into(),
+                "Wed, 21 Oct 2015 07:28:00 GMT".into(),
+            ),
+            ("Accept".into(), "application/json".into()),
+        ],
+        b"",
+        false,
+    );
+    let k2 = CanonicalKey::new(
+        "GET",
+        "https://api.example/v1/items",
+        &[
+            ("accept".into(), "application/json".into()),
+            ("X-CUSTOM".into(), "b, a".into()),
+        ],
+        b"",
+        false,
+    );
+    assert_eq!(k1, k2);
+
+    // Borrowed URL normalization & invalidation across uppercase scheme/host, default port, dot-segments, fragments.
+    let (mut l, mut e, mut w) = (Loader::new(4096), Stub::default(), SpyWire::default());
+    for url in [
+        "https://API.EXAMPLE:443/a/b/../c/./item?x=1",
+        "https://api.example/a/c/item?x=2",
+        "https://api.example:8443/a/c/item?x=1",
+    ] {
+        e.ask_url("GET", url, false);
+        l.pump(&mut e, &mut w, 0);
+        let x = w.started.last().unwrap().0.clone();
+        l.complete(&x, resp(200, &[("Cache-Control", "max-age=60")], "ok"), 0);
+        l.pump(&mut e, &mut w, 0);
+    }
+    // POST to canonical equivalent URL (with fragment and mixed-case host/default port) invalidates only #1.
+    e.ask_url("POST", "HTTPS://api.example/a/c/item?x=1#section", false);
+    l.pump(&mut e, &mut w, 1);
+    let post = w.started.last().unwrap().0.clone();
+    l.complete(&post, resp(200, &[], "ok"), 1);
+    l.pump(&mut e, &mut w, 1);
+
+    let before = w.started.len();
+    e.ask_url("GET", "https://API.EXAMPLE:443/a/b/../c/./item?x=1", false);
+    l.pump(&mut e, &mut w, 2);
+    assert_eq!(
+        w.started.len(),
+        before + 1,
+        "normalized target must be invalidated"
+    );
+
+    let before_untouched = w.started.len();
+    e.ask_url("GET", "https://api.example/a/c/item?x=2", false);
+    e.ask_url("GET", "https://api.example:8443/a/c/item?x=1", false);
+    l.pump(&mut e, &mut w, 2);
+    assert_eq!(
+        w.started.len(),
+        before_untouched,
+        "distinct query and non-default port must remain cached"
+    );
+
+    // EXLS encode/decode parity with mixed-case LocalHost and forbidden header filtering.
+    let manifest = ExlsManifest {
+        plan_sha256_prefix: sha256_prefix_8(b"test-plan"),
+        flags: 0,
+        pre_url_rows: vec![ExlsRow {
+            method: "GET".into(),
+            url: "http://LocalHost:8080/api/data".into(),
+            headers: vec![("Accept".into(), "application/json".into())],
+            body: Vec::new(),
+        }],
+    };
+    let wire = encode(&manifest).unwrap();
+    let decoded = decode(&wire, Some(b"test-plan"), false).unwrap();
+    assert_eq!(decoded.pre_url_rows.len(), 1);
+    assert_eq!(
+        decoded.pre_url_rows[0].url,
+        "http://LocalHost:8080/api/data"
+    );
+    for bad_hdr in ["COOKIE", "PrOxY-Auth", "SEC-Fetch-Mode"] {
+        let bad = ExlsManifest {
+            pre_url_rows: vec![ExlsRow {
+                method: "GET".into(),
+                url: "https://api.example/x".into(),
+                headers: vec![(bad_hdr.into(), "v".into())],
+                body: Vec::new(),
+            }],
+            ..manifest.clone()
+        };
+        assert!(encode(&bad).is_err(), "expected {bad_hdr} to be forbidden");
+    }
+}

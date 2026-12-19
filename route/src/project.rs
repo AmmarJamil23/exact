@@ -332,39 +332,33 @@ pub fn active_split_layout(
     let has_modal = active.iter().any(|p| p.modal_group.is_some());
     let mut max_col = 0u8;
     let mut col_specs: [Option<u32>; 3] = [None; 3];
-    let mut top_base: Option<&ProjectedVisit> = None;
+    let mut top_base: Option<(&ProjectedVisit, Option<u32>)> = None;
     for item in active {
         if item.modal_group.is_some() {
             continue;
         }
-        top_base = Some(item);
         let col = item.column.min(2);
         max_col = max_col.max(col);
-        if let Some(route_idx) = item.route.checked_sub(1) {
-            if let Some(spec) = splits
+        let spec_width = item.route.checked_sub(1).and_then(|route_idx| {
+            splits
                 .iter()
                 .find(|s| s.route == route_idx as usize && s.is_open(geom))
-            {
-                col_specs[col as usize] = Some(spec.width);
-            }
+                .map(|s| s.width)
+        });
+        if let Some(width) = spec_width {
+            col_specs[col as usize] = Some(width);
         }
+        top_base = Some((item, spec_width));
     }
     let mut placeholder = None;
     if !has_modal {
-        if let Some(top) = top_base {
+        if let Some((top, Some(width))) = top_base {
             if top.column < 2 {
-                if let Some(route_idx) = top.route.checked_sub(1) {
-                    if let Some(spec) = splits
-                        .iter()
-                        .find(|s| s.route == route_idx as usize && s.is_open(geom))
-                    {
-                        col_specs[top.column as usize] = Some(spec.width);
-                        let next_col = top.column + 1;
-                        max_col = max_col.max(next_col);
-                        if has_placeholder {
-                            placeholder = Some((top.route, next_col));
-                        }
-                    }
+                col_specs[top.column as usize] = Some(width);
+                let next_col = top.column + 1;
+                max_col = max_col.max(next_col);
+                if has_placeholder {
+                    placeholder = Some((top.route, next_col));
                 }
             }
         }
@@ -490,16 +484,35 @@ pub fn project_stacks_with_presentation_requests(
     mut requested: impl FnMut(u64) -> Option<StackPresentation>,
 ) -> Vec<ProjectedVisit> {
     let width_class = geom.width_class();
-    let mut route_indices: alloc::collections::BTreeMap<&str, usize> =
-        alloc::collections::BTreeMap::new();
+    let total: usize = router.tabs.iter().map(|t| t.stack.len()).sum();
     let mut selected_tab_index: u32 = 0;
     for (i, r) in table.routes.iter().enumerate() {
-        route_indices.insert(r.name.as_str(), i);
         if r.tab && r.name == router.tab {
             selected_tab_index = i as u32 + 1;
         }
     }
-    let total: usize = router.tabs.iter().map(|t| t.stack.len()).sum();
+    let sorted_index: Option<Vec<(&str, usize)>> =
+        (total > 8 && table.routes.len() > 32).then(|| {
+            let mut idx: Vec<(&str, usize)> = table
+                .routes
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.name.as_str(), i))
+                .collect();
+            // Keep the last declared index when duplicate route names exist.
+            idx.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| b.1.cmp(&a.1)));
+            idx.dedup_by(|a, b| a.0 == b.0);
+            idx
+        });
+    let lookup_route = |name: &str| -> Option<usize> {
+        if let Some(idx) = sorted_index.as_deref() {
+            idx.binary_search_by_key(&name, |&(n, _)| n)
+                .ok()
+                .map(|pos| idx[pos].1)
+        } else {
+            table.routes.iter().rposition(|r| r.name == name)
+        }
+    };
     let mut out = Vec::with_capacity(total);
     for tab in &router.tabs {
         let active = tab.name == router.tab;
@@ -514,7 +527,7 @@ pub fn project_stacks_with_presentation_requests(
         let mut col_top_out_idx: [Option<usize>; 3] = [None; 3];
         let mut prev_base_route: Option<usize> = None;
         for (idx, visit) in tab.stack.iter().enumerate() {
-            let route_idx = route_indices.get(visit.name.as_str()).copied();
+            let route_idx = lookup_route(visit.name.as_str());
             let route = route_idx.map_or(0, |i| i as u32 + 1);
             let raw_presentation = route_idx
                 .and_then(|i| presentations.get(i).copied())
