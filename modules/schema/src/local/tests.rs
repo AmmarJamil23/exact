@@ -651,6 +651,16 @@ fn ios_location_requires_when_in_use_and_pins_its_purpose() {
     let mut background = doc.clone();
     background["host"]["ios"]["backgroundModes"] = serde_json::json!(["location"]);
     assert!(record(&background).unwrap_err().contains("When In Use"));
+    let mut track = doc.clone();
+    track["grants"] = serde_json::json!(["geolocation", "geolocation.background"]);
+    let foreground = record(&track).unwrap();
+    require("geolocation.background");
+    assert!(record(&track).is_err());
+    require("geolocation.background\n  requires geolocation");
+    let recording = record(&track).unwrap();
+    assert!(foreground.check(&recording).is_err());
+    assert!(record(&doc).unwrap_err().contains("geolocation.background"));
+    require("geolocation");
     doc["apple"]["permissions"][key] = "  ".into();
     assert!(record(&doc).unwrap_err().contains(key));
     doc["grants"] = serde_json::json!([]);

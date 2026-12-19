@@ -28,6 +28,8 @@ pub fn bind_ios_calls(file: &mut contract_syntax::File) {
 #[derive(Default, serde::Serialize)]
 pub struct AppleAccess {
     pub names: Vec<String>,
+    #[serde(skip)] // The grant is already in names, which pins it in the provider receipt.
+    pub background_location: bool,
     pub purposes: BTreeMap<String, String>,
     pub schemes: BTreeSet<String>,
 }
@@ -112,14 +114,15 @@ pub fn apple_access(
                     .as_array()
                     .is_some_and(|modes| modes.iter().any(|mode| mode == "location"))
                 {
-                    return Err(format!("{id} supports only When In Use location on iOS. Remove location from host.ios.backgroundModes.").into());
+                    return Err(format!("Remove location from host.ios.backgroundModes. For When In Use recording, add geolocation.background to {id} and app.json grants.").into());
                 }
                 "NSLocationWhenInUseUsageDescription"
             }
-            "geolocation-background"
-            | "geolocation-always"
-            | "geolocation.background"
-            | "geolocation.always"
+            "geolocation.background" if target == Target::Ios => {
+                result.background_location = true;
+                continue;
+            }
+            "geolocation-background" | "geolocation-always" | "geolocation.always"
                 if target == Target::Ios =>
             {
                 return Err(format!("{id} cannot request {name} on iOS. Use geolocation for When In Use location only.").into());
@@ -137,6 +140,9 @@ pub fn apple_access(
                 missing_purpose: Some(key),
             })?;
         result.purposes.insert(key.into(), purpose.into());
+    }
+    if result.background_location && !result.names.iter().any(|name| name == "geolocation") {
+        return Err(format!("Add `requires geolocation` alongside `requires geolocation.background` in {id} for When In Use recording.").into());
     }
     Ok(result)
 }

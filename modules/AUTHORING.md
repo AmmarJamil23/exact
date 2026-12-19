@@ -325,8 +325,16 @@ For When In Use location on iOS, declare `requires geolocation`, add
 `geolocation` to the app's `grants` and supply a nonblank purpose in
 `apple.permissions.NSLocationWhenInUseUsageDescription`. The selected
 provider can call `requestWhenInUseAuthorization()` on its Core Location
-manager. Handle denial in the provider. Always authorization and
-background location updates are unsupported.
+manager. Handle denial in the provider.
+
+To continue a track after screen lock, also declare
+`requires geolocation.background` in that provider and add
+`geolocation.background` to the app's `grants`. The builder adds
+`location` to `UIBackgroundModes`. Leave `host.ios.backgroundModes` unset.
+Start recording in the foreground with When In Use authorization, keep
+the location indicator visible and enable `allowsBackgroundLocationUpdates`
+only for that recording. Stop updates when the user ends the track.
+Always authorization, background starts and relaunch are unsupported.
 
 Changing a selected purpose requires a new native release.
 

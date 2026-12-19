@@ -19,6 +19,7 @@ pub struct Packages {
     bindings: String,
     pub(in crate::build) legacy: Vec<PathBuf>,
     pub(super) legacy_root: Option<PathBuf>,
+    background_location: bool,
     pub purposes: BTreeMap<String, String>,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
@@ -242,6 +243,7 @@ fn resolve_packages(
         }
         let access = provider.access;
         result.temporary_files |= provider.temporary_files;
+        result.background_location |= access.background_location;
         result.purposes.extend(access.purposes);
         result.callbacks.extend(access.schemes);
         let grants = access
@@ -477,6 +479,20 @@ enum Composition<'a> {
 }
 
 impl Packages {
+    pub(in crate::build) fn apply_to_plist(
+        &self,
+        plist: &mut exact_apple_stamp::plist::PlistOptions,
+    ) {
+        plist.usage_descriptions.extend(self.purposes.clone());
+        plist.authentication_schemes = self.callbacks.iter().cloned().collect();
+        for scheme in self.url_schemes() {
+            plist.add_url_scheme(&scheme);
+        }
+        if self.background_location {
+            plist.background_modes.push("location".into());
+        }
+    }
+
     pub(in crate::build) fn has_module(&self, name: &str) -> bool {
         self.providers.iter().any(|p| p.module == name)
     }

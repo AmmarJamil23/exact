@@ -233,6 +233,28 @@ component App:
         assert_eq!(package.purposes[key], "Find an item.");
         assert_eq!(package.needs_capture_permission(), capture);
     }
+    use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+    manifest["grants"] = serde_json::json!(["geolocation", "geolocation.background"]);
+    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+    for extra in ["", "  requires geolocation.background\n"] {
+        fs::write(
+            dir.join("module.contract"),
+            format!("module:\n  requires geolocation\n{extra}  present scan() -> string\n"),
+        )
+        .unwrap();
+        let plan = contract::compile_path(&entry).unwrap();
+        let mut plist = PlistOptions::minimal("test.scan", "Scan");
+        plist.background_modes.push("fetch".into());
+        ios(&plan, root).unwrap().apply_to_plist(&mut plist);
+        let xml = render_info_plist(&plist);
+        assert!(xml.contains("<key>UIBackgroundModes</key><array><string>fetch</string>"));
+        assert_eq!(
+            xml.matches("<string>location</string>").count(),
+            usize::from(!extra.is_empty())
+        );
+        assert!(xml.contains("NSLocationWhenInUseUsageDescription"));
+        assert!(!xml.contains("NSLocationAlways"));
+    }
     fs::write(
         dir.join("module.contract"),
         "module:\n  requires auth.redirect\n  present scan() -> string\n",
