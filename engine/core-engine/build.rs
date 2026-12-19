@@ -9,13 +9,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
     let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
     let no_std = enabled("CORE_NO_STD");
-    let dynamic = !no_std && !enabled("CORE_PRODUCT");
-    if dynamic {
+    if !no_std && !enabled("CORE_PRODUCT") {
         println!("cargo:rustc-cfg=exact_dynamic_host");
-    }
-    // The general native engine accepts every plan. Release archives select their handlers.
-    if dynamic && enabled("NATIVE") {
-        println!("cargo:rustc-cfg=exact_selection_events");
+        // The general native engine accepts every plan. Release archives select their handlers.
+        if enabled("NATIVE") {
+            println!("cargo:rustc-cfg=exact_selection_events");
+        }
     }
     if !no_std && (enabled("BACK_FENCE") || enabled("DIALOGS")) {
         println!("cargo:rustc-cfg=exact_back_fence_active");
