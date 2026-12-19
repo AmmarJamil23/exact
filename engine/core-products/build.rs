@@ -7,49 +7,7 @@ mod selection_cases;
 
 fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    let source = r##"component App:
-  view:
-    column flex=1:
-      list listStyle="inset-grouped" height=220 testId="form":
-        section:
-          row testId="item":
-            text "Name"
-        section background-color="transparent":
-          row testId="bare":
-            text "Profile"
-      list listStyle="inset-grouped" height=220 background-color="light-dark(#f2f2f7, #000000)" testId="custom":
-        section:
-          row:
-            text "Setting"
-      view background-color="light-dark(#ffffff, #1c1c1e)" border-radius=26 width=80 height=40 testId="authored"
-"##;
-    let form = contract::compile(source).unwrap();
-    let theme = r##"theme:
-  grouped-background = "#abcdee"
-  secondary-grouped-background = "#c8102e"
-
-"##;
-    let themed = contract::compile(&format!("{theme}{source}")).unwrap();
-    fs::write(output.join("apple-themed.plan"), themed.encode()).unwrap();
-    fs::write(output.join("apple-form.plan"), form.encode()).unwrap();
-    for (name, links) in [
-        (
-            "themed",
-            exact_core_link::emit_appkit(&themed, false, false, false, false),
-        ),
-        (
-            "mac",
-            exact_core_link::emit_appkit(&form, false, false, false, false),
-        ),
-        (
-            "ios",
-            exact_core_link::emit_uikit(&form, false, false, false, false),
-        ),
-    ] {
-        let links = links.unwrap();
-        fs::write(output.join(format!("apple-form-{name}.rs")), links).unwrap();
-    }
-
+    selection_cases::write(&output);
     indexed_plans::write(&output);
 
     let sources = [
@@ -95,56 +53,5 @@ fn main() {
         .unwrap_or_else(|e| panic!("{name}: {e}"));
         fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
         fs::write(output.join(format!("{name}.links.rs")), links).unwrap();
-    }
-    let cases = selection_cases::CASES.iter().map(|case| (case, false));
-    let uikit = selection_cases::UIKIT.iter().map(|case| (case, true));
-    for (&(name, source, fragment, replacement), native) in cases.chain(uikit) {
-        let without = source.replace(fragment, replacement);
-        for (variant, source) in [("with", source), ("without", without.as_str())] {
-            let mut plan = selection_cases::compile(&output, name, variant, source);
-            if name == "display-length" {
-                let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
-                builder.theme_entry("flex", "", "#123456");
-                plan = builder.finish().unwrap();
-            }
-            if name == "metric" {
-                if variant == "with" {
-                    let at = plan
-                        .strings
-                        .iter()
-                        .position(|word| word == "0.875em")
-                        .unwrap();
-                    plan.strings.set(at, "-exact-grouped-card-inset");
-                }
-                for binding in plan.bindings.to_mut().iter_mut() {
-                    if binding.id == exact_schema::StyleId::MarginLeft as u16
-                        && binding.kind == exact_plan::BindingKind::Style
-                    {
-                        binding.written = false;
-                    }
-                }
-            }
-            if name == "offset-basis" {
-                // A sibling's token resolves to the relative child's literal inset.
-                let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
-                builder.theme_token("25%", "", "50%", 1, &[]);
-                plan = builder.finish().unwrap();
-            }
-            let links = if native {
-                exact_core_link::emit_uikit(&plan, false, false, true, false)
-            } else {
-                exact_core_link::emit(&plan)
-            }
-            .unwrap_or_else(|e| panic!("{name}: {e}"));
-            fs::write(output.join(format!("{name}.{variant}.rs")), links).unwrap();
-            if variant == "with" {
-                fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
-                if name == "mounted-leading" {
-                    let uikit =
-                        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
-                    fs::write(output.join("mounted-leading.uikit.rs"), uikit).unwrap();
-                }
-            }
-        }
     }
 }

@@ -1287,13 +1287,6 @@ pub fn closed_values(
     domain::values::<0>(p, b, false, false, add)
 }
 
-/// A helper can construct a fixed CSS expression after lowering its arguments
-/// to locals. Evaluate only straight-line templates with the plan's own text
-/// conversions. The emitted guard still compares the entire runtime string.
-pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<exact_plan::Value> {
-    crate::computed::fixed_code(p, b.expr)
-}
-
 /// [`closed_values`] with the selected guard calls and display option matches.
 pub(crate) fn guarded_values<const SELECT: u32>(
     p: &exact_plan::Plan,

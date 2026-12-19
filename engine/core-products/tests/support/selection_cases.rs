@@ -3,7 +3,7 @@ use std::{fs, path::Path};
 
 // Each pair differs in the one capability its added binding or declaration needs.
 // The first source includes the fragment, the second omits or replaces it.
-pub const UIKIT: &[(&str, &str, &str, &str)] = &[
+const UIKIT: &[(&str, &str, &str, &str)] = &[
     (
         "selection-group",
         r#"component App:
@@ -69,7 +69,7 @@ macro_rules! metric_pair {
     };
 }
 
-pub const CASES: &[(&str, &str, &str, &str)] = &[
+const CASES: &[(&str, &str, &str, &str)] = &[
     (
         "outline",
         r#"component App:
@@ -1357,7 +1357,7 @@ pub fn length_aliases(output: &Path) -> [(&'static str, Plan); 3] {
     ]
 }
 
-pub fn compile(output: &Path, name: &str, variant: &str, source: &str) -> Plan {
+fn compile(output: &Path, name: &str, variant: &str, source: &str) -> Plan {
     let forma = match (name, variant) {
         ("theme", "with") => Some("forma themed\n\ntheme\n  ink = #123456 scheme=fixed\n"),
         ("metric-leading", "with") => Some("forma sample\n\ntheme\n  sample.live: length = 32px\n"),
@@ -1376,8 +1376,105 @@ pub fn compile(output: &Path, name: &str, variant: &str, source: &str) -> Plan {
         ),
         _ => None,
     };
-    match forma {
+    let mut plan = match forma {
         Some(design) => themed(output, name, source, design),
         None => contract::compile(source).unwrap_or_else(|e| panic!("{name}: {e:?}")),
+    };
+    match name {
+        "display-length" | "offset-basis" => {
+            let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+            if name == "display-length" {
+                builder.theme_entry("flex", "", "#123456");
+            } else {
+                // A sibling's token resolves to the relative child's literal inset.
+                builder.theme_token("25%", "", "50%", 1, &[]);
+            }
+            builder.finish().unwrap()
+        }
+        "metric" => {
+            if variant == "with" {
+                let at = plan
+                    .strings
+                    .iter()
+                    .position(|word| word == "0.875em")
+                    .unwrap();
+                plan.strings.set(at, "-exact-grouped-card-inset");
+            }
+            for binding in plan.bindings.to_mut().iter_mut() {
+                if binding.id == exact_schema::StyleId::MarginLeft as u16
+                    && binding.kind == exact_plan::BindingKind::Style
+                {
+                    binding.written = false;
+                }
+            }
+            plan
+        }
+        _ => plan,
+    }
+}
+
+pub fn write(output: &Path) {
+    write_apple_forms(output);
+    let uikit = |plan: &Plan| exact_core_link::emit_uikit(plan, false, false, true, false);
+    let cases = CASES.iter().map(|case| (case, false));
+    let native = UIKIT.iter().map(|case| (case, true));
+    for (&(name, source, fragment, replacement), ios) in cases.chain(native) {
+        let without = source.replace(fragment, replacement);
+        for (variant, source) in [("with", source), ("without", without.as_str())] {
+            let plan = compile(output, name, variant, source);
+            let links = if ios {
+                uikit(&plan)
+            } else {
+                exact_core_link::emit(&plan)
+            }
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            fs::write(output.join(format!("{name}.{variant}.rs")), links).unwrap();
+            if variant == "with" {
+                fs::write(output.join(format!("{name}.plan")), plan.encode()).unwrap();
+                if name == "mounted-leading" {
+                    let links = uikit(&plan).unwrap();
+                    fs::write(output.join("mounted-leading.uikit.rs"), links).unwrap();
+                }
+            }
+        }
+    }
+}
+
+fn write_apple_forms(output: &Path) {
+    let source = r##"component App:
+  view:
+    column flex=1:
+      list listStyle="inset-grouped" height=220 testId="form":
+        section:
+          row testId="item":
+            text "Name"
+        section background-color="transparent":
+          row testId="bare":
+            text "Profile"
+      list listStyle="inset-grouped" height=220 background-color="light-dark(#f2f2f7, #000000)" testId="custom":
+        section:
+          row:
+            text "Setting"
+      view background-color="light-dark(#ffffff, #1c1c1e)" border-radius=26 width=80 height=40 testId="authored"
+"##;
+    let theme = r##"theme:
+  grouped-background = "#abcdee"
+  secondary-grouped-background = "#c8102e"
+
+"##;
+    let form = contract::compile(source).unwrap();
+    let themed = contract::compile(&format!("{theme}{source}")).unwrap();
+    fs::write(output.join("apple-themed.plan"), themed.encode()).unwrap();
+    fs::write(output.join("apple-form.plan"), form.encode()).unwrap();
+    let appkit = |plan: &Plan| exact_core_link::emit_appkit(plan, false, false, false, false);
+    for (name, links) in [
+        ("themed", appkit(&themed)),
+        ("mac", appkit(&form)),
+        (
+            "ios",
+            exact_core_link::emit_uikit(&form, false, false, false, false),
+        ),
+    ] {
+        fs::write(output.join(format!("apple-form-{name}.rs")), links.unwrap()).unwrap();
     }
 }

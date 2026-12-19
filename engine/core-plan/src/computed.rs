@@ -453,9 +453,12 @@ pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<De
 mod heights;
 use heights::HeightReads;
 
-pub(crate) fn fixed_code(p: &Plan, code: exact_plan::Code) -> Option<Value> {
+/// A helper can construct a fixed CSS expression after lowering its arguments
+/// to locals. Evaluate only straight-line templates with the plan's own text
+/// conversions. The emitted guard still compares the entire runtime string.
+pub fn fixed_template(p: &Plan, b: &BindingsRow) -> Option<Value> {
     let mut values = Vec::new();
-    HeightReads::default().heights::<true>(p, code, None, &mut values)?;
+    HeightReads::default().heights::<true>(p, b.expr, None, &mut values)?;
     Some(values.pop()?.0)
 }
 
