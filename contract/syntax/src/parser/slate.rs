@@ -258,7 +258,7 @@ impl Parser<'_> {
         out: &mut Vec<Attr>,
     ) -> R<()> {
         let mm = self.mark();
-        let wspan = self.expect_word("when")?;
+        self.expect_word("when")?;
         let (root, _) = self.ident()?;
         self.expect_punct(".")?;
         let (field, fspan) = self.ident()?;
@@ -271,7 +271,6 @@ impl Parser<'_> {
                 span: fspan,
             });
         }
-        let _ = wspan;
         if self.at_punct("{") {
             return self.err(
                 "syntax-legacy-brace-block",
@@ -279,7 +278,7 @@ impl Parser<'_> {
             );
         }
         self.eat_block_colon_newline()?;
-        let (rows, _) = self.parse_indented_style_rows_pub(&format!("{owner} when"), allow_expr)?;
+        let (rows, _) = self.parse_indented_style_rows(&format!("{owner} when"), allow_expr)?;
         self.finish(mm, crate::cst::SyntaxKind::MediaBlock);
         out.extend(rows);
         Ok(())
