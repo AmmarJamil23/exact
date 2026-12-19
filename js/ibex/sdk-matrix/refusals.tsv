@@ -38,7 +38,6 @@ viem-esm	[<dynamic>]	no	1	viem/_esm/utils/encoding/toHex.js	102@223:22
 @noble/curves	[<dynamic>]	no	1	@noble/curves/esm/utils.js	291@436:21
 @noble/curves	[<dynamic>]	no	2	@noble/hashes/esm/_md.js	82@152:11 92@154:13
 @noble/curves	[<dynamic>]	no	1	@noble/hashes/esm/utils.js	120@51:17
-@noble/curves	crypto	n/a, local binding shadows crypto	1	@noble/hashes/esm/crypto.js	1@2:5
 @noble/curves	globalThis.crypto	no, presence check only	1	@noble/hashes/esm/crypto.js	1@2:72
 @noble/curves	process	n/a, method name	1	@noble/hashes/esm/sha2.js	56@268:3
 # zod sha256 b419db545ddda13fd9180f0ffdf5ac12f22d6e09e3b107ea153ae744b454a55a
@@ -50,7 +49,7 @@ zod	Function	default compile falls back, strict rethrows	1	zod/v4/core/compile.j
 zod	Function	yes, allowsEval gates fast parsing	1	zod/v4/core/doc.js	33@2031:13
 zod	Function	yes, allowsEval catches the probe	1	zod/v4/core/util.js	228@824:13
 zod	[<dynamic>]	no, __export reads all[name]	1	generated	-@4:39
-zod	[<dynamic>]	no	16	zod/v4/classic/from-json-schema.js	118@14622:26 121@14624:20 216@14692:35 608@14869:56 791@14958:67 812@14964:32 812@14964:46 818@14967:32 818@14967:46 828@14971:13 828@14971:43 828@14971:57 837@14976:13 837@14976:43 837@14976:57 842@14979:66
+zod	[<dynamic>]	no	15	zod/v4/classic/from-json-schema.js	118@14622:26 121@14624:20 216@14692:35 608@14869:56 812@14964:32 812@14964:46 818@14967:32 818@14967:46 828@14971:13 828@14971:43 828@14971:57 837@14976:13 837@14976:43 837@14976:57 842@14979:66
 zod	[<dynamic>]	no	4	zod/v4/classic/schemas.js	578@13717:84 1108@14162:19 1108@14162:40 1124@14175:26
 zod	[<dynamic>]	no	9	zod/v4/core/checks.js	28@1663:32 33@1666:31 46@1677:32 51@1680:31 87@1707:120 177@1765:48 454@1961:27 478@1978:82 482@1981:51
 zod	[<dynamic>]	no	11	zod/v4/core/compile.js	99@9956:80 103@9959:75 474@10222:92 918@10547:31 978@10572:99 978@10572:132 1006@10588:32 1006@10588:136 1495@10911:42 1783@11061:83 1821@11083:22
