@@ -35,6 +35,11 @@ pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
+/// Keep ordinary trims in place. After a burst, stage room for the survivors alone.
+fn compact_after_trim(capacity: usize, len: usize) -> bool {
+    len == 0 || (capacity > 64 && len * 4 < capacity)
+}
+
 pub const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
 #[derive(Clone, Copy)]
 struct Derived {
