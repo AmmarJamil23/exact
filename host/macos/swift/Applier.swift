@@ -533,6 +533,7 @@ extension SessionView {
     }
     defer { detachDemotedViews() }
 
+    let firstMount = whole && views.isEmpty
     if whole || views.count + updates.count > views.capacity {
       views.reserveCapacity(views.count + updates.count)
     }
@@ -633,7 +634,7 @@ extension SessionView {
     }
     var placedCount = 0
     var deferredRoots: [(NSView, NSView, UInt32)] = []
-    var freshOrder = whole && !hasNonZeroZ && !macosHasMaterial && subviews.isEmpty
+    var freshOrder = firstMount && !hasNonZeroZ && !macosHasMaterial && subviews.isEmpty
     func flushDeferred() {
       for (parent, root, id) in deferredRoots {
         parent.addSubview(root)
@@ -641,7 +642,7 @@ extension SessionView {
           applyAppBoxShadow(box, id, snapshot, self)
           if !appOuterShadowCarriers(self, id).isEmpty {
             freshOrder = false
-            markDirtyParent(parent)
+            if !whole { markDirtyParent(parent) }
           }
         }
       }
@@ -663,7 +664,7 @@ extension SessionView {
       var placedBeforeAttachment = false
       if view.superview !== targetParent {
         if let oldParent = view.superview {
-          markDirtyParent(oldParent)
+          if !whole { markDirtyParent(oldParent) }
           freshOrder = false
         }
         placedBeforeAttachment = placeNewMacNativeView(view, snapped, id, snapshot)
@@ -686,9 +687,10 @@ extension SessionView {
           }
           targetParent.addSubview(view)
         }
-        if targetParent.window != nil || targetParent.superview != nil || targetParent === self
-          || (view.layer?.zPosition ?? 0) != 0
-          || !appOuterShadowCarriers(self, id).isEmpty || fieldMaterials[id] != nil
+        if !whole
+          && (targetParent.window != nil || targetParent.superview != nil
+            || targetParent === self || (view.layer?.zPosition ?? 0) != 0
+            || !appOuterShadowCarriers(self, id).isEmpty || fieldMaterials[id] != nil)
         {
           markDirtyParent(targetParent)
         }
@@ -709,7 +711,7 @@ extension SessionView {
         fieldMaterials.place(view, node, snapshot)
         if fieldMaterials[id] != nil {
           freshOrder = false
-          if let parent = view.superview { markDirtyParent(parent) }
+          if !whole, let parent = view.superview { markDirtyParent(parent) }
         }
       }
       if let box = view as? SceneBoxView, box.superview != nil,
@@ -718,7 +720,7 @@ extension SessionView {
         applyAppBoxShadow(box, id, snapshot, self)
         if !appOuterShadowCarriers(self, id).isEmpty {
           freshOrder = false
-          if let parent = box.superview { markDirtyParent(parent) }
+          if !whole, let parent = box.superview { markDirtyParent(parent) }
         }
       }
     }
@@ -1407,6 +1409,7 @@ func mapAppKitRole(_ role: SceneRole, pressable: Bool, named: () -> Bool = { tru
 }
 
 typealias MacAXRole = (NSAccessibility.Role, NSAccessibility.Subrole?)
+private func axGroup(_ raw: String) -> MacAXRole { (.group, .init(rawValue: raw)) }
 private let axRoles: [SceneRole: MacAXRole] = [
   .button: (.button, nil), .heading: (.staticText, nil), .text: (.staticText, nil),
   .textbox: (.textField, nil), .searchbox: (.textField, .searchField), .list: (.list, nil),
@@ -1416,15 +1419,11 @@ private let axRoles: [SceneRole: MacAXRole] = [
   .columnheader: (.cell, nil), .rowheader: (.cell, nil), .checkbox: (.checkBox, nil),
   .radio: (.radioButton, nil), .link: (.link, nil), .slider: (.slider, nil),
   .meter: (.levelIndicator, .init(rawValue: "AXMeter")), .toolbar: (.toolbar, nil),
-  .main: (.group, .init(rawValue: "AXLandmarkMain")),
-  .navigation: (.group, .init(rawValue: "AXLandmarkNavigation")),
-  .complementary: (.group, .init(rawValue: "AXLandmarkComplementary")),
-  .search: (.group, .init(rawValue: "AXLandmarkSearch")),
-  .article: (.group, .init(rawValue: "AXDocumentArticle")),
-  .note: (.group, .init(rawValue: "AXDocumentNote")),
-  .tooltip: (.group, .init(rawValue: "AXUserInterfaceTooltip")),
-  .application: (.group, .init(rawValue: "AXWebApplication")),
-  .code: (.group, .init(rawValue: "AXCodeStyleGroup")),
+  .main: axGroup("AXLandmarkMain"), .navigation: axGroup("AXLandmarkNavigation"),
+  .complementary: axGroup("AXLandmarkComplementary"), .search: axGroup("AXLandmarkSearch"),
+  .article: axGroup("AXDocumentArticle"), .note: axGroup("AXDocumentNote"),
+  .tooltip: axGroup("AXUserInterfaceTooltip"), .application: axGroup("AXWebApplication"),
+  .code: axGroup("AXCodeStyleGroup"),
 ]
 
 // Session-scoped system font cache (P12). Custom faces belong to the window registry.

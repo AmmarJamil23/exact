@@ -1047,6 +1047,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
       rev.paints[1] = cardPaint
       add(10, .box, 0, 0, 0, 240, 600, [11, 12])
       rev.paints[10] = cardPaint
+      rev.paintorders[10] = ExactScenePaintOrder(node: 10, rank: 1)
       add(
         11, .pressable, SceneFlag.pressable | SceneFlag.focusable | SceneFlag.fieldKey, 8, 8, 224,
         32, [])
@@ -1074,6 +1075,13 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(host.keyListeners.order == [1, 11, 21], "initial key listener order")
   precondition(scrollA.flippedDoc.frame.size == CGSize(width: 544, height: 150))
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 40))
+  let panes = host.views[1]!
+  precondition(panes.subviews == [host.views[20]!, host.views[10]!], "initial z order")
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
+      rev.removals.append(ExactSceneRemoval(table: SceneTable.paintorder.rawValue, key: 10))
+    })
+  precondition(panes.subviews == [host.views[10]!, host.views[20]!], "restored document order")
 
   // Verify memoized placement matches uncached placement for every mounted view.
   func verifyPlacementParity(_ label: String) {

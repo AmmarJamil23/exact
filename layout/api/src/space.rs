@@ -504,6 +504,9 @@ impl<T: Eq + Hash> Interner<T> {
         }
         let (key, _) = self.values.remove(&id).unwrap();
         self.by_value.remove(&key);
+        if self.by_value.capacity() > 64 && self.by_value.len() * 4 < self.by_value.capacity() {
+            self.by_value.shrink_to(self.by_value.len().max(32));
+        }
         true
     }
 }
@@ -627,6 +630,17 @@ impl SpaceInterner {
         &key.value
     }
     #[inline]
+    fn remove_key(&mut self, id: SpaceId, key: KeyedSpace) {
+        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
+        if self.recent[slot].1 == id {
+            self.recent[slot] = (0, EMPTY_SPACE_SLOT);
+        }
+        self.by_value.remove(&key);
+        if self.by_value.capacity() > 64 && self.by_value.len() * 4 < self.by_value.capacity() {
+            self.by_value.shrink_to(self.by_value.len().max(32));
+        }
+    }
+    #[inline]
     pub fn release(&mut self, id: SpaceId) -> bool {
         let (_, refs) = self.values.get_mut(&id.0).expect("unknown space");
         *refs -= 1;
@@ -634,11 +648,7 @@ impl SpaceInterner {
             return false;
         }
         let (key, _) = self.values.remove(&id.0).unwrap();
-        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-        if self.recent[slot].1 == id {
-            self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-        }
-        self.by_value.remove(&key);
+        self.remove_key(id, key);
         true
     }
     #[inline]
@@ -651,11 +661,7 @@ impl SpaceInterner {
         *refs -= 1;
         if *refs == 0 {
             let (key, _) = self.values.remove(&id.0).unwrap();
-            let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-            if self.recent[slot].1 == id {
-                self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-            }
-            self.by_value.remove(&key);
+            self.remove_key(id, key);
         }
         edges
     }

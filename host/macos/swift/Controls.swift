@@ -611,17 +611,16 @@ class SceneControlView: MacChoiceBox {
       cell.title = title
     }
     cell.isHighlighted = pressed
-    if bordered, cell.image == nil,
-      font.pointSize > 14 || font.ascender - font.descender > 18
+    if bordered, cell.image == nil {
+      if ink != nil || pressed {
+        view.fitBezel()
+      } else if font.pointSize > 14 || font.ascender - font.descender > 18
         || !title.utf8.allSatisfy({ (32...126).contains($0) })
-    {
-      if ink == nil && !pressed {
+      {
         cell.bezelStyle = bezels.bezel(title, font, in: view) {
           view.fitBezel()
           return cell.bezelStyle
         }
-      } else {
-        view.fitBezel()
       }
     }
     view.needsDisplay = true

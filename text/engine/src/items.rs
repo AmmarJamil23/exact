@@ -522,20 +522,23 @@ impl Flow {
 
     /// Single-pass constructor for plain single-style text requiring no
     /// white-space collapsing, avoiding temporary `RawCell` storage.
-    pub(crate) fn from_plain_text(s: &str) -> Self {
-        let mut cells = if s.is_ascii() {
-            let mut v = Vec::with_capacity(s.len());
-            for (byte, &b) in s.as_bytes().iter().enumerate() {
-                v.push(Cell::new(byte, b as char, CellTag::Text));
+    pub(crate) async fn from_plain_text_steps(s: &str, work: &mut crate::work::Work) -> Self {
+        let mut cells = Vec::with_capacity(s.len());
+        if s.is_ascii() {
+            let mut offset = 0usize;
+            for chunk in s.as_bytes().chunks(256) {
+                charge_chunk!(work, chunk.len());
+                for (k, &b) in chunk.iter().enumerate() {
+                    cells.push(Cell::new(offset + k, b as char, CellTag::Text));
+                }
+                offset += chunk.len();
             }
-            v
         } else {
-            let mut v = Vec::with_capacity(s.len());
             for (byte, ch) in s.char_indices() {
-                v.push(Cell::new(byte, ch, CellTag::Text));
+                charge!(work);
+                cells.push(Cell::new(byte, ch, CellTag::Text));
             }
-            v
-        };
+        }
         cells.shrink_to_fit();
         let mut flow = Self {
             text: exact_layout::ShapeParagraph::from(s),
@@ -699,6 +702,11 @@ impl Flow {
         }
     }
 
+    #[inline]
+    pub fn has_atomics(&self) -> bool {
+        !self.atomics.is_empty()
+    }
+
     /// Looks up the rare `AtomicCell` payload for cell index `i`.
     #[inline]
     pub fn atomic(&self, i: usize) -> Option<&AtomicCell> {
@@ -812,38 +820,5 @@ impl Flow {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reading_items_between_appends_keeps_the_contiguous_view() {
-        for count in [8192, 65_536] {
-            let start = std::time::Instant::now();
-            let mut items = Items::default();
-            assert!(items.items().is_empty());
-            let mut copies = 0;
-            for i in 0..count {
-                let view = items.contiguous.get().unwrap();
-                // Charge a full relocation whenever the next append can grow the view.
-                copies += 1 + if view.len() == view.capacity() {
-                    view.len()
-                } else {
-                    0
-                };
-                items.push(ItemKind::Tab, i..i + 1, 0);
-                assert!(
-                    items.contiguous.get().is_some(),
-                    "append discarded the view"
-                );
-                assert_eq!(items.items().len(), i + 1);
-            }
-            assert!(copies <= 3 * count);
-            assert!(items.items().iter().eq(items.iter()));
-            assert_eq!(items.text(), "\t".repeat(count));
-            println!(
-                "{count} appends, at most {copies} item copies, {} ns",
-                start.elapsed().as_nanos()
-            );
-        }
-    }
-}
+#[path = "items_tests.rs"]
+mod tests;

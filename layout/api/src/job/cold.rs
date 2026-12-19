@@ -89,7 +89,13 @@ impl ColdObsSink {
     #[inline]
     pub(crate) fn clear(&mut self) {
         self.records.clear();
+        if self.records.capacity() > 128 {
+            self.records.shrink_to(64);
+        }
         self.bookmarks.clear();
+        if self.bookmarks.capacity() > 64 {
+            self.bookmarks.shrink_to(32);
+        }
         self.last_serial = 0;
     }
 

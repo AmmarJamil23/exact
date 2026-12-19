@@ -426,3 +426,25 @@ impl<T: LayoutTree> LayoutJob<T> {
         Poll::NeedsShaping(batch)
     }
 }
+
+impl JobState {
+    pub(crate) fn maybe_trim_post_burst(&mut self) {
+        if self.txn.active {
+            return;
+        }
+        let live = self.caches.len();
+        self.caches_peak = self.caches_peak.max(live);
+        if self.caches_peak >= 128 && live.saturating_mul(2) < self.caches_peak {
+            self.caches_peak = live;
+            self.inline_cache.close(&self.arena);
+            if self.shaping.as_ref().is_some_and(|s| {
+                let t = s.tables();
+                t.pending.is_empty() && t.checking.is_empty()
+            }) {
+                if let Some(shaping) = self.shaping.take() {
+                    shaping.close(&self.arena);
+                }
+            }
+        }
+    }
+}

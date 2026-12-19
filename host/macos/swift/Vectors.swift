@@ -97,21 +97,9 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   override var wantsUpdateLayer: Bool { true }
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  private func ensureRootLayer() -> CALayer? {
-    if let rootLayer { return rootLayer }
-    guard let layer else { return nil }
-    let l = CALayer()
-    l.anchorPoint = .zero
-    l.setValue(Self.noActions, forKey: #keyPath(CALayer.actions))
-    layer.addSublayer(l)
-    layer.masksToBounds = true
-    rootLayer = l
-    return l
-  }
-
   private func clearLayers() {
-    drawing = nil
-    rootLayer?.sublayers = nil
+    rootLayer?.removeFromSuperlayer()
+    rootLayer = nil
     shapeLayers.removeAll(keepingCapacity: true)
     pathWires.removeAll(keepingCapacity: true)
     boundPaths.removeAll(keepingCapacity: true)
@@ -124,9 +112,8 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     nodeId = newId
     incarnation &+= 1
     store = nil
+    drawing = nil
     layer?.contents = nil
-    rootLayer?.removeFromSuperlayer()
-    rootLayer = nil
     axHidden = false
     label = ""
     setAccessibilityLabel(nil)
@@ -144,16 +131,15 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     if self.store !== store || self.site != id {
       self.store = store
       self.site = id
+      drawing = nil
       clearLayers()
-      setAccessibilityRole(.image)
     }
     current = hasCurrent ? (currentLight, currentDark) : nil
-    if !rec.boundShapes.isEmpty && shapeLayers.isEmpty && !isHiddenOrHasHiddenAncestor,
-      let root = ensureRootLayer()
-    {
+    if !rec.boundShapes.isEmpty && shapeLayers.isEmpty && !isHiddenOrHasHiddenAncestor {
+      // The row provider writes bound geometry before the first layout.
       CATransaction.begin()
       CATransaction.setDisableActions(true)
-      rebuildLayers(for: rec, in: root)
+      rootLayer = makeLayers(for: rec)
       CATransaction.commit()
     }
     rowColors = rec.rows.enumerated().map { index, row in
@@ -164,7 +150,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       self.label = ax
       setAccessibilityLabel(ax.isEmpty ? nil : ax)
     }
-    if (window != nil || !rec.boundShapes.isEmpty) && !bounds.isEmpty {
+    if !bounds.isEmpty && (window != nil || !rec.boundShapes.isEmpty) {
       repaint()
     } else {
       needsDisplay = true
@@ -226,7 +212,10 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     drawing = nil
   }
 
-  private func rebuildLayers(for rec: VectorRecord, in root: CALayer) {
+  private func makeLayers(for rec: VectorRecord) -> CALayer {
+    let root = CALayer()
+    root.anchorPoint = .zero
+    root.setValue(Self.noActions, forKey: #keyPath(CALayer.actions))
     for (index, node) in rec.nodes.enumerated() {
       let l: CALayer =
         node.shape.map { s in
@@ -256,6 +245,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       (node.parent.map { shapeLayers[$0] } ?? root).addSublayer(l)
       shapeLayers.append(l)
     }
+    return root
   }
 
   private var rasterScale: CGFloat {
@@ -286,11 +276,15 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       return
     }
     layer.contents = nil
-    guard let root = ensureRootLayer() else { return }
+    let root = rootLayer ?? makeLayers(for: rec)
+    if root.superlayer !== layer {
+      rootLayer = root
+      layer.addSublayer(root)
+      layer.masksToBounds = true
+    }
     root.bounds = CGRect(origin: .zero, size: key.size)
     root.contentsScale = scale
     root.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
-    if shapeLayers.isEmpty { rebuildLayers(for: rec, in: root) }
     func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
       let rgba: UInt32?
       switch paint {
@@ -329,9 +323,7 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   private func display(_ image: CGImage, on layer: CALayer) {
     layer.contentsGravity = .resize
     layer.contents = image
-    rootLayer?.removeFromSuperlayer()
-    rootLayer = nil
-    shapeLayers.removeAll(keepingCapacity: true)
+    clearLayers()
   }
 
   override func viewDidHide() {
