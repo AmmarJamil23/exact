@@ -592,6 +592,12 @@ pub(super) enum Rebound {
     Vertices,
 }
 
+// The linear format feature applies only with comparison disabled
+// (VUID-vkCmdDraw-magFilter-04553 and VUID-vkCmdDraw-mipmapMode-04770).
+fn needs_linear_feature((comparison, linear): (bool, bool)) -> bool {
+    !comparison && linear
+}
+
 impl Preflight<'_> {
     /// Without `fullDrawIndexUint32` a 32-bit index above 2^24 - 1 is out of range, and the
     /// values are GPU data no preflight reads.
@@ -610,8 +616,8 @@ impl Preflight<'_> {
         Ok(())
     }
 
-    /// Refuses a draw that can sample a format without linear filtering through a linear
-    /// sampler; the pairing is the shader's, so every pair the bound groups allow is checked.
+    /// Check every possible pairing of an ordinary linear sampler and a bound texture.
+    /// The shader decides which pairs it uses.
     fn sampling(
         &self,
         pipeline: &PipelineDesc,
@@ -622,7 +628,9 @@ impl Preflight<'_> {
         for slot in 0..groups {
             for b in view.group(slot)? {
                 match b.resource {
-                    BindingResource::Sampler(s) => linear |= self.sampler(s.index).1,
+                    BindingResource::Sampler(s) => {
+                        linear |= needs_linear_feature(self.sampler(s.index));
+                    }
                     BindingResource::Texture(v) => {
                         let format = view.attachment(&v)?.format;
                         if !self

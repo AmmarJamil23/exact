@@ -230,3 +230,15 @@ fn a_footprint_that_does_not_fit_the_host_or_a_buffer_is_refused() {
         assert!(footprint(size(1 << 16, 1 << 16), Format::Rgba8Unorm, u64::MAX).is_err());
     }
 }
+
+#[test]
+fn only_ordinary_linear_samplers_require_format_filtering() {
+    let shadow = (true, true);
+    let color = (false, true);
+    let required = |samplers: &[(bool, bool)]| samplers.iter().copied().any(needs_linear_feature);
+
+    assert!(!required(&[shadow]));
+    assert!(!required(&[shadow, (false, false), (true, false)]));
+    assert!(required(&[color, shadow]));
+    assert!(required(&[shadow, color]));
+}
