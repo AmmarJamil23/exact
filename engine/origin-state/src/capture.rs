@@ -116,26 +116,16 @@ fn row(
         return Err(NOT_A_ROW);
     }
     let mut out = Vec::with_capacity(kinds.len());
-    match key {
-        Some((at, key)) => {
-            if at > given.len() {
+    let mut values = given.iter();
+    let mut key = key;
+    for (index, &kind) in kinds.iter().enumerate() {
+        if let Some((_, text)) = key.take_if(|(at, _)| *at == index) {
+            if kind != TypeKind::String {
                 return Err(NOT_A_ROW);
             }
-            for (v, &k) in given[..at].iter().zip(&kinds[..at]) {
-                out.push(field(v, k, NOT_A_ROW)?);
-            }
-            if kinds[at] != TypeKind::String {
-                return Err(NOT_A_ROW);
-            }
-            out.push(Field::Text(key));
-            for (v, &k) in given[at..].iter().zip(&kinds[at + 1..]) {
-                out.push(field(v, k, NOT_A_ROW)?);
-            }
-        }
-        None => {
-            for (v, &k) in given.iter().zip(kinds) {
-                out.push(field(v, k, NOT_A_ROW)?);
-            }
+            out.push(Field::Text(text));
+        } else {
+            out.push(field(values.next().ok_or(NOT_A_ROW)?, kind, NOT_A_ROW)?);
         }
     }
     Ok(out)

@@ -1,4 +1,7 @@
 //! W1 seeded runtime bounds tests for vector records (`LLP 1210.000` D6.2, S0.3).
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_vector::record::{
     check_dash_budget, encode, validate_runtime_wire, Align, Cap, Geometry, Join, Node, Paint, Record, Seg, Shape,
     RUNTIME_MAX_NODES,
@@ -235,8 +238,10 @@ fn path_wire_matches_full_encode_and_runtime_validator_matches_decoder() {
         nodes,
         rows: vec![Row { site: 7, what: Dynamic::Fill }],
     };
-    let wire = try_encode(&rich).unwrap();
-    assert!(validate_runtime_wire(&wire).is_ok());
+    let (wire, writes, _, _) = allocations::measure(|| try_encode(&rich).unwrap());
+    let (valid, reads, _, _) = allocations::measure(|| validate_runtime_wire(&wire));
+    valid.unwrap();
+    assert_eq!((writes, reads), (1, 0));
     assert_eq!(decode_runtime(&wire).unwrap(), rich);
 
     // Depth 9 must fail identically in validator and decoder.

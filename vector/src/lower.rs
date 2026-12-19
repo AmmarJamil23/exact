@@ -134,7 +134,7 @@ pub fn has_bound_path(plan: &Plan, site: u32) -> bool {
 /// Parse exactly one path with the catalogue parser. Invalid or over-budget
 /// data clears this outline, leaving its siblings and paint bindings intact.
 pub fn path_wire(d: &str) -> Option<Vec<u8>> {
-    // flags=viewBox, align=Fit(1,1), nodes=1, rows=0, viewBox=[0,0,1,1], node(root, path, bits=0, fill=Current)
+    // The template has a unit viewBox and one root path filled with currentColor.
     const HEADER: [u8; 27] =
         [1, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0xff, 0xff, 1, 0, 1];
     if d.len() > RUNTIME_MAX_WIRE_BYTES || d.contains(';') {
@@ -142,20 +142,17 @@ pub fn path_wire(d: &str) -> Option<Vec<u8>> {
     }
     let path = svg::parse_d_whole(d)?;
     let n = path.0.len();
-    let ok = |v: f32| v.is_finite() && v.abs() <= RUNTIME_MAX_COORD;
+    if n > RUNTIME_MAX_SEGMENTS {
+        return None;
+    }
     let mut total = HEADER.len() + 2 + n;
-    for s in &path.0 {
-        let valid = match *s {
-            KSeg::Move(x, y) | KSeg::Line(x, y) => ok(x) && ok(y),
-            KSeg::Cubic(a, b, c, d, e, f) => [a, b, c, d, e, f].into_iter().all(ok),
-            KSeg::Close => true,
-        };
-        if !valid {
+    for segment in &path.0 {
+        if !segment.within(RUNTIME_MAX_COORD) {
             return None;
         }
-        total += seg_coord_bytes(seg(s));
+        total += seg_coord_bytes(seg(segment));
     }
-    if n == 0 || n > RUNTIME_MAX_SEGMENTS || total > RUNTIME_MAX_WIRE_BYTES {
+    if total > RUNTIME_MAX_WIRE_BYTES {
         return None;
     }
     let mut o = Vec::with_capacity(total);
@@ -428,18 +425,8 @@ impl Lowering<'_> {
         let mut size = (None, None);
         for (&id, &v) in &b.styles {
             match StyleId::from_bit(id as u32) {
-                Some(StyleId::Width) => {
-                    size.0 = match v {
-                        Value::Num(n) => Some(n as f32),
-                        _ => None,
-                    }
-                }
-                Some(StyleId::Height) => {
-                    size.1 = match v {
-                        Value::Num(n) => Some(n as f32),
-                        _ => None,
-                    }
-                }
+                Some(StyleId::Width) => size.0 = num(v),
+                Some(StyleId::Height) => size.1 = num(v),
                 Some(StyleId::OverflowX | StyleId::OverflowY) => {
                     if !matches!(v, Value::Str("hidden") | Value::Str("clip")) {
                         self.refuse(
@@ -473,9 +460,17 @@ impl Lowering<'_> {
                 "Only g, path, circle, ellipse, rect, line, polyline and polygon draw inside an svg",
             );
         };
-        use NodeType::*;
-        let supported =
-            matches!(ty, SvgGroup | SvgPath | SvgPolyline | SvgPolygon | SvgCircle | SvgLine | SvgRect | SvgEllipse);
+        let supported = matches!(
+            ty,
+            NodeType::SvgGroup
+                | NodeType::SvgPath
+                | NodeType::SvgPolyline
+                | NodeType::SvgPolygon
+                | NodeType::SvgCircle
+                | NodeType::SvgLine
+                | NodeType::SvgRect
+                | NodeType::SvgEllipse
+        );
         if !supported {
             let tag = ty.svg_tag().unwrap_or("?");
             return self.refuse(
@@ -489,8 +484,13 @@ impl Lowering<'_> {
         // Scalar updates target a retained shape. Inherited group metrics still
         // require literals because one group can feed many descendants.
         let metrics = self.catalogue == Catalogue::Uikit && ty != NodeType::SvgGroup;
-        let mut take_metric = |s: StyleId| {
-            metrics && b.styles.get(&(s as u16)) == Some(&Value::Bound) && b.styles.remove(&(s as u16)).is_some()
+        let mut take_metric = |style| {
+            if metrics && b.styles.get(&(style as u16)) == Some(&Value::Bound) {
+                b.styles.remove(&(style as u16));
+                true
+            } else {
+                false
+            }
         };
         let radius = ty == NodeType::SvgCircle && take_metric(StyleId::R);
         let width = take_metric(StyleId::StrokeWidth);
@@ -552,7 +552,9 @@ impl Lowering<'_> {
                 (g, v) if GEOMETRY.contains(&g) => match v {
                     Value::Bound => self.dynamic_style(site, g, "Write the shape's geometry as a literal"),
                     v => match length(v) {
-                        Some(n) => drop(lengths.insert(g, n)),
+                        Some(n) => {
+                            lengths.insert(g, n);
+                        }
                         None => self.refuse(
                             site,
                             format!("{} {v:?}", attribute_name(g)),
@@ -575,10 +577,11 @@ impl Lowering<'_> {
             lengths.insert(StyleId::R, 1.0);
         }
         let mut paint = self.paint(site, &b, inherited);
-        for (on, target) in [(width, &mut paint.width), (alpha, &mut paint.stroke_opacity)] {
-            if on {
-                *target = 1.0;
-            }
+        if width {
+            paint.width = 1.;
+        }
+        if alpha {
+            paint.stroke_opacity = 1.;
         }
         if (width || radius) && !paint.dashes.is_empty() {
             return self.refuse(site, "dashes on a bound shape", "Use a solid stroke or literal geometry");
@@ -700,18 +703,20 @@ impl Lowering<'_> {
     fn paint(&mut self, site: u32, b: &Bindings, inherited: &Inherited) -> Inherited {
         let mut p = inherited.clone();
         let get = |s: StyleId| b.styles.get(&(s as u16)).copied();
-        for (s, what) in
-            [(StyleId::TextColor, Dynamic::Color), (StyleId::Fill, Dynamic::Fill), (StyleId::Stroke, Dynamic::Stroke)]
-        {
-            if let Some(v) = get(s) {
-                let current = if what == Dynamic::Color { inherited.current } else { p.current };
-                if let Some(c) = self.color(site, what, v, current) {
-                    match what {
-                        Dynamic::Color => p.current = c,
-                        Dynamic::Fill => p.fill = c,
-                        _ => p.stroke = c,
-                    }
-                }
+        if let Some(v) = get(StyleId::TextColor) {
+            if let Some(c) = self.color(site, Dynamic::Color, v, inherited.current) {
+                p.current = c;
+            }
+        }
+        // currentColor resolves where it is specified, to that node's color.
+        if let Some(v) = get(StyleId::Fill) {
+            if let Some(c) = self.color(site, Dynamic::Fill, v, p.current) {
+                p.fill = c;
+            }
+        }
+        if let Some(v) = get(StyleId::Stroke) {
+            if let Some(c) = self.color(site, Dynamic::Stroke, v, p.current) {
+                p.stroke = c;
             }
         }
         let number = |s: StyleId, slot: &mut f32, min: f32, this: &mut Self| match get(s) {
@@ -751,18 +756,16 @@ impl Lowering<'_> {
         }
         match get(StyleId::StrokeLinecap) {
             None => {}
-            Some(Value::Str(s)) if matches!(s, "butt" | "round" | "square") => {
-                p.cap =
-                    [Cap::Butt, Cap::Round, Cap::Square][usize::from(s == "round") + 2 * usize::from(s == "square")];
-            }
+            Some(Value::Str("butt")) => p.cap = Cap::Butt,
+            Some(Value::Str("round")) => p.cap = Cap::Round,
+            Some(Value::Str("square")) => p.cap = Cap::Square,
             Some(v) => self.refuse(site, format!("stroke-linecap {v:?}"), "Write butt, round or square"),
         }
         match get(StyleId::StrokeLinejoin) {
             None => {}
-            Some(Value::Str(s)) if matches!(s, "miter" | "round" | "bevel") => {
-                p.join =
-                    [Join::Miter, Join::Round, Join::Bevel][usize::from(s == "round") + 2 * usize::from(s == "bevel")];
-            }
+            Some(Value::Str("miter")) => p.join = Join::Miter,
+            Some(Value::Str("round")) => p.join = Join::Round,
+            Some(Value::Str("bevel")) => p.join = Join::Bevel,
             Some(v) => self.refuse(
                 site,
                 format!("stroke-linejoin {v:?} (miter-clip and arcs are not built)"),
@@ -975,21 +978,31 @@ fn aspect(s: &str) -> Option<(Align, bool)> {
     if w.next().is_some() {
         return None;
     }
-    let align = match align {
-        "none" => return Some((Align::None, slice)),
-        a => a,
+    if align == "none" {
+        return Some((Align::None, slice));
+    }
+    let pos = |t: &str| match t {
+        "Min" => Some(0),
+        "Mid" => Some(1),
+        "Max" => Some(2),
+        _ => None,
     };
-    let pos = |t: &str| ["Min", "Mid", "Max"].iter().position(|&k| k == t).map(|i| i as u8);
     let x = pos(align.strip_prefix('x')?.get(..3)?)?;
     let y = pos(align.get(4..)?.strip_prefix('Y')?)?;
     Some((Align::Fit(x, y), slice))
 }
 
+fn num(v: Value) -> Option<f32> {
+    match v {
+        Value::Num(n) => Some(n as f32),
+        _ => None,
+    }
+}
+
 fn str_of(v: Value) -> Option<String> {
-    if let Value::Str(s) = v {
-        Some(s.into())
-    } else {
-        None
+    match v {
+        Value::Str(s) => Some(s.into()),
+        _ => None,
     }
 }
 
@@ -1015,7 +1028,7 @@ fn dashes(s: &str) -> Option<Vec<f32>> {
         .map(|p| length(Value::Str(p)).filter(|v| *v >= 0.0))
         .collect::<Option<_>>()?;
     if d.iter().all(|v| *v == 0.0) {
-        d.clear();
+        return Some(Vec::new());
     } else if d.len() % 2 == 1 {
         d.extend_from_within(..);
     }

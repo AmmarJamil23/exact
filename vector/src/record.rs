@@ -225,29 +225,52 @@ pub fn encode(r: &Record) -> Vec<u8> {
     try_encode(r).expect("vector record exceeds binary wire limits")
 }
 
-fn encoded_capacity(r: &Record) -> usize {
+fn encoded_capacity(r: &Record) -> Result<usize, String> {
     let paint_len = |p| match p {
         Paint::None | Paint::Current => 1,
         Paint::Row(_) => 3,
         Paint::Color { light, dark } if light == dark => 5,
         Paint::Color { .. } => 9,
     };
-    let mut cap = 6 + usize::from(r.view_box.is_some()) * 16 + r.label.as_ref().map_or(0, |l| 2 + l.len());
+    let mut cap = 6 + usize::from(r.view_box.is_some()) * 16;
+    if let Some(label) = &r.label {
+        if label.len() > u16::MAX as usize {
+            return Err(format!(
+                "accessible label is {} bytes (limit 65535); shorten the svg aria-label to at most 65,535 UTF-8 bytes",
+                label.len()
+            ));
+        }
+        cap += 2 + label.len();
+    }
     for n in &r.nodes {
         cap += 4 + usize::from(n.transform.is_some()) * 24 + usize::from(n.opacity != 1.0) * 4;
         let Some(s) = &n.shape else { continue };
         cap += paint_len(s.fill) + usize::from(s.fill_opacity != 1.0) * 4;
         if s.stroke != Paint::None {
+            if s.dashes.len() > u8::MAX as usize {
+                return Err(format!(
+                    "stroke-dasharray has {} entries (limit 255); shorten the dash list to at most 255 entries",
+                    s.dashes.len()
+                ));
+            }
             let dash = if s.dashes.is_empty() { 0 } else { 5 + s.dashes.len() * 4 };
             cap += paint_len(s.stroke) + 10 + dash + usize::from(s.stroke_opacity != 1.0) * 4;
         }
         cap += match &s.geometry {
-            Geometry::Path(segs) => 2 + segs.len() + segs.iter().map(|s| seg_coord_bytes(*s)).sum::<usize>(),
+            Geometry::Path(segs) => {
+                if segs.len() > u16::MAX as usize {
+                    return Err(format!(
+                        "path has {} segments (limit 65535); simplify or split the path to at most 65,535 segments",
+                        segs.len()
+                    ));
+                }
+                2 + segs.len() + segs.iter().copied().map(seg_coord_bytes).sum::<usize>()
+            }
             Geometry::Ellipse { .. } => 16,
             Geometry::Rect { .. } => 24,
         };
     }
-    cap + r.rows.iter().map(|row| 5 + usize::from(row.what.tag() >= 3) * 2).sum::<usize>()
+    Ok(cap + r.rows.iter().map(|row| 5 + usize::from(row.what.tag() >= 3) * 2).sum::<usize>())
 }
 
 #[inline]
@@ -299,7 +322,7 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
             u16::MAX
         )
     })?;
-    let mut o = Vec::with_capacity(encoded_capacity(r));
+    let mut o = Vec::with_capacity(encoded_capacity(r)?);
     let align_byte = match r.align {
         Align::None => 0,
         Align::Fit(x, y) => 1 + x + 3 * y,
@@ -311,14 +334,7 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
         push_f32s(&mut o, &vb);
     }
     if let Some(label) = &r.label {
-        let len = u16::try_from(label.len()).map_err(|_| {
-            format!(
-                "accessible label is {} bytes (limit {}); shorten the svg aria-label to at most 65,535 UTF-8 bytes",
-                label.len(),
-                u16::MAX
-            )
-        })?;
-        o.extend(len.to_le_bytes());
+        o.extend((label.len() as u16).to_le_bytes());
         o.extend(label.as_bytes());
     }
     for n in &r.nodes {
@@ -361,14 +377,7 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
             o.extend([s.cap as u8, s.join as u8]);
             push_f32s(&mut o, &[s.miter]);
             if !s.dashes.is_empty() {
-                let dash_count = u8::try_from(s.dashes.len()).map_err(|_| {
-                    format!(
-                        "stroke-dasharray has {} entries (limit {}); shorten the dash list to at most 255 entries",
-                        s.dashes.len(),
-                        u8::MAX
-                    )
-                })?;
-                o.push(dash_count);
+                o.push(s.dashes.len() as u8);
                 push_f32s(&mut o, &s.dashes);
                 push_f32s(&mut o, &[s.dash_offset]);
             }
@@ -378,13 +387,6 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
         }
         match &s.geometry {
             Geometry::Path(segs) => {
-                u16::try_from(segs.len()).map_err(|_| {
-                    format!(
-                        "path has {} segments (limit {}); simplify or split the path to at most 65,535 segments",
-                        segs.len(),
-                        u16::MAX
-                    )
-                })?;
                 write_segs(&mut o, segs.iter().copied());
             }
             Geometry::Ellipse { cx, cy, rx, ry } => push_f32s(&mut o, &[*cx, *cy, *rx, *ry]),
@@ -475,7 +477,7 @@ fn check_dash_budget_parts(len: f32, count: usize, period: f32, bad: bool) -> Re
 
 /// Validates dash-array period and total computed dash count before 64x path expansion.
 pub fn check_dash_budget(g: &Geometry, dashes: &[f32]) -> Result<(), &'static str> {
-    let (period, bad) = dashes.iter().fold((0.0f32, false), |(p, b), &d| (p + d, b | !d.is_finite() | (d < 0.0)));
+    let (period, bad) = dashes.iter().fold((0.0f32, false), |(p, b), &d| (p + d, b || !d.is_finite() || d < 0.0));
     let len = if dashes.is_empty() || bad { 0.0 } else { estimate_path_length(g) };
     check_dash_budget_parts(len, dashes.len(), period, bad)
 }
@@ -504,7 +506,7 @@ fn read_coords<const N: usize>(bytes: &[u8], at: &mut usize) -> Result<[f32; N],
     let mut out = [0.0f32; N];
     for (slot, chunk) in out.iter_mut().zip(raw.chunks_exact(4)) {
         let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        if !(v.abs() <= RUNTIME_MAX_COORD) {
+        if !v.is_finite() || v.abs() > RUNTIME_MAX_COORD {
             return Err(if v.is_finite() { "coordinate out of [-1e5, 1e5] range" } else { "non-finite float" });
         }
         *slot = v;
@@ -551,6 +553,7 @@ fn parse_runtime<const BUILD: bool>(bytes: &[u8]) -> Result<Option<Record>, &'st
             .and_then(|i| (usize::from(i) < row_count).then_some(Paint::Row(i)).ok_or("paint row index out of range")),
         _ => Err("unknown paint tag"),
     };
+    // Each parent needs only its depth and one high bit to mark a shape.
     let mut meta = [0u8; RUNTIME_MAX_NODES];
     let mut nodes: Vec<Node> = Vec::with_capacity(usize::from(BUILD) * count.min((bytes.len() - at) / 4));
     let mut total_segs = 0usize;

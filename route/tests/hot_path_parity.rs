@@ -1,6 +1,9 @@
 //! Parity and edge-case tests for canonical URL checks, query decoding,
 //! trie lookup, precomputed `LaunchIndex` bindings, and `Params` fast paths.
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_route::{canonical, is_canonical, CheckedTable, Params, Route, Table};
 
 #[test]
@@ -225,8 +228,6 @@ fn project_stacks_small_and_large_route_tables_preserve_last_duplicate_and_split
         project_stacks_for_viewport, Entry, Router, SplitSpec, Tab, ViewportGeometry, WidthClass,
     };
 
-    // Small path (<= 8 visits) vs large path (> 8 visits & > 32 routes), including duplicate route names
-    // where the last route entry must win (matching BTreeMap::from_iter semantics).
     let mut routes = Vec::new();
     for i in 0..48 {
         routes.push(Route {
@@ -238,7 +239,7 @@ fn project_stacks_small_and_large_route_tables_preserve_last_duplicate_and_split
             allowed_values: None,
         });
     }
-    // Duplicate "r5" with parent = Some(0); last entry (index 48, 1-based route 49) must win.
+    // The second declaration of r5 has the one-based route number 49.
     routes.push(Route {
         name: "r5".into(),
         pattern: "/r5-dup".into(),
@@ -264,8 +265,7 @@ fn project_stacks_small_and_large_route_tables_preserve_last_duplicate_and_split
         fragment: String::new(),
     };
 
-    // Small stack (<= 8 visits): exercises zero-alloc reverse linear scan path.
-    let small_router = Router {
+    let mut small_router = Router {
         tab: "r0".into(),
         tabs: vec![Tab {
             name: "r0".into(),
@@ -273,12 +273,21 @@ fn project_stacks_small_and_large_route_tables_preserve_last_duplicate_and_split
         }],
         next: 3,
     };
-    let small_proj = project_stacks_for_viewport(&table, &small_router, &[], &splits, wide);
+    let (small_proj, small_allocs, _, _) = allocations::measure(|| {
+        project_stacks_for_viewport(&table, &small_router, &[], &splits, wide)
+    });
     assert_eq!(small_proj.len(), 2);
     assert_eq!(small_proj[1].route, 49);
     assert_eq!(small_proj[1].column, 1);
 
-    // Large stack (> 8 visits, > 32 routes): exercises sorted index + binary search path.
+    small_router.tabs[0].stack.pop();
+    let root = project_stacks_for_viewport(&table, &small_router, &[], &splits, wide);
+    let layout =
+        exact_route::active_split_layout(&small_router, &root, &splits, wide, 0, 1024, false, true);
+    assert_eq!(layout.placeholder, Some((1, 1)));
+    assert_eq!(layout.columns[0].width_px, 280);
+    assert_eq!(layout.columns[1].width_px, 744);
+
     let large_stack: Vec<Entry> = (0..12)
         .map(|i| {
             let name = if i == 11 {
@@ -297,7 +306,14 @@ fn project_stacks_small_and_large_route_tables_preserve_last_duplicate_and_split
         }],
         next: 13,
     };
-    let large_wide = project_stacks_for_viewport(&table, &large_router, &[], &splits, wide);
+    let (large_wide, large_allocs, _, _) = allocations::measure(|| {
+        project_stacks_for_viewport(&table, &large_router, &[], &splits, wide)
+    });
+    // One output buffer and at most one index for a large stack.
+    assert!(
+        small_allocs <= 1 && large_allocs <= 2,
+        "{small_allocs}, {large_allocs}"
+    );
     let large_narrow = project_stacks_for_viewport(&table, &large_router, &[], &splits, narrow);
     assert_eq!(large_wide.len(), 12);
     assert_eq!(large_wide[11].route, 49);

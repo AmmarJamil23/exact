@@ -1226,15 +1226,19 @@ fn when_code(conds: &[(String, String)], value: &str) -> String {
     format!("when {}: {value}", conditions(conds))
 }
 
-/// A metadata word as a token line writes it, quoting a value that needs it.
+/// A metadata word as a token line writes it, quoting a value that needs it
+/// with the escapes [`lex::unquote`] reads.
 pub(crate) fn meta_word(k: &str, v: &str) -> String {
-    match v
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || "-_.%#".contains(c))
-    {
-        true => format!("{k}={v}"),
-        false => format!("{k}=\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\"")),
+    let bare = |c: char| c.is_ascii_alphanumeric() || "-_.%#".contains(c);
+    if !v.is_empty() && v.chars().all(bare) {
+        return format!("{k}={v}");
     }
+    let quoted = v
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t");
+    format!("{k}=\"{quoted}\"")
 }
 
 /// A token line's metadata with each `pair=` list's `from` as `to`, the

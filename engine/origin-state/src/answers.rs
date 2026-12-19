@@ -160,23 +160,23 @@ impl OriginState {
             return (links.base)(self, incoming);
         }
         // Each row the projection traverses is counted where it is visited.
-        let visited = std::cell::Cell::new(0);
+        let mut visited = 0;
         // A served number key is held by its bits: one collection's keys share a kind.
         fn key_of<'a>(
             state: &OriginState,
-            visited: &std::cell::Cell<usize>,
+            visited: &mut usize,
             row: &'a Value,
         ) -> Option<DiffKey<'a>> {
-            visited.set(visited.get() + 1);
+            *visited += 1;
             state.row_key(row).map(|key| match key {
                 RowKey::Text(text) => DiffKey::Text(text),
                 RowKey::Number(n) => DiffKey::Number(n.to_bits()),
             })
         }
-        let copied = std::cell::Cell::new(self.base.rows.len());
+        let mut copied = self.base.rows.len();
         let mut old: HashMap<DiffKey<'_>, Value> = HashMap::with_capacity(self.base.rows.len());
         for row in &self.base.rows {
-            if let Some(key) = key_of(self, &visited, row) {
+            if let Some(key) = key_of(self, &mut visited, row) {
                 old.insert(key, row.clone());
             }
         }
@@ -185,14 +185,14 @@ impl OriginState {
         for step in held.flat_map(|e| &e.steps) {
             match step {
                 Step::Add(row) | Step::Put(row) => {
-                    if let Some(key) = key_of(self, &visited, row) {
-                        copied.set(copied.get() + 1);
+                    if let Some(key) = key_of(self, &mut visited, row) {
+                        copied += 1;
                         old.insert(key, row.clone());
                     }
                 }
                 Step::Set(key, fields, made) => {
                     if let Some(row) = old.get_mut(&DiffKey::Text(key.as_str())) {
-                        copied.set(copied.get() + 1);
+                        copied += 1;
                         // The fold applied this step to this same row object and kept
                         // the row it made: the one shown, or the one a later pending
                         // step was folded over, so that step keeps the row it made too.
@@ -207,7 +207,7 @@ impl OriginState {
         let (mut entering, mut changed) = (0, 0);
         let mut rows = Vec::with_capacity(incoming.len());
         for row in incoming {
-            let next = match key_of(self, &visited, row).and_then(|key| old.remove(&key)) {
+            let next = match key_of(self, &mut visited, row).and_then(|key| old.remove(&key)) {
                 Some(kept) if exact_core_eval::equivalent(&kept, row) => kept,
                 Some(_) => {
                     changed += 1;
@@ -225,8 +225,8 @@ impl OriginState {
         let cutoff =
             usize::from(self.projected.is_some() && !rows.is_empty() && rows.len() >= asked);
         self.count(|c| {
-            c.diffed += visited.get();
-            c.copied += copied.get() + rows.len() + cutoff;
+            c.diffed += visited;
+            c.copied += copied + rows.len() + cutoff;
             c.read_rows += incoming.len();
             c.entering += entering;
             c.changed += changed;

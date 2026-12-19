@@ -232,10 +232,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         leading = CGPoint(x: inset.left, y: inset.top)
         size = scroll.contentSize
         height = scroll.bounds.height
-        top = offset.y <= -inset.top + 0.5
-        atBottom = offset.y >= size.height + inset.bottom - height - 0.5
-        bottom = !top && atBottom
         let tolerance = scroll.halfPixel
+        top = offset.y <= -inset.top + tolerance
+        atBottom = offset.y >= size.height + inset.bottom - height - tolerance
+        bottom = !top && atBottom
         left = offset.x <= -inset.left + tolerance
         right = !left && offset.x >= size.width + inset.right - scroll.bounds.width - tolerance
         sameCardsAtEnd =
@@ -495,11 +495,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         else { return nil }
         // UIKit may already have changed the adjusted inset. A reader at
         // the previous end can now look like an interior reader.
+        let tolerance = scroll.halfPixel
         let distance = prior.offset.y + prior.leading.y
         let saved: ViewportScrollInsets.InspectorReader? = held.flatMap { reader in
           guard reader.id == id, reader.visit == entry.visit else { return nil }
-          let atExpected = !resized && abs(distance - reader.expected) < 0.5
-          let clamped = prior.atBottom && distance <= reader.expected + 0.5
+          let atExpected = !resized && abs(distance - reader.expected) < tolerance
+          let clamped = prior.atBottom && distance <= reader.expected + tolerance
           return clamped || atExpected ? reader : nil
         }
         if !reflow {
@@ -514,12 +515,10 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           let inset = scroll.adjustedContentInset
           let end = scroll.contentSize.height + inset.bottom - scroll.bounds.height
           let limit = max(0, end + inset.top)
-          if y > limit + 0.5,
-            saved != nil || scroll.contentOffset.y >= end - 0.5
-          {
+          if y > limit + tolerance, saved != nil || scroll.contentOffset.y >= end - tolerance {
             scrollInsets.inspectorReader = .init(
               id: id, visit: entry.visit, y: y, expected: limit,
-              followsEnd: limit > 0.5 || (saved?.followsEnd ?? prior.bottom))
+              followsEnd: limit > tolerance || (saved?.followsEnd ?? prior.bottom))
           }
         } else if entry.modal_group == 0 {
           return nil
@@ -926,7 +925,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       guard prior.size.height == scroll.contentSize.height else { return }
       let live = ViewportScrollInsets.Position(scroll)
       let lost = prior.offset.y + prior.leading.y - live.offset.y - live.leading.y
-      if prior.bottom ? !live.bottom : lost > 0.5 {
+      if prior.bottom ? !live.bottom : lost > scroll.halfPixel {
         restoreScrollOrigin(scroll, prior, rebase: true)
       }
     }
@@ -1010,23 +1009,29 @@ extension SessionView {
     #endif
     guard !viewportUpdatePending else { return }
     viewportUpdatePending = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.window?.layoutIfNeeded()
-      self.layoutIfNeeded()
-      self.viewportUpdatePending = false
-      #if SCROLL
-        defer { self.scrollInsets.beforeWindowChange.removeAll(keepingCapacity: true) }
-      #endif
-      #if RESIDENT
-        guard self.hostStarted, self.snapshot?.header.revision != 0 else { return }
-      #endif
-      if let error = self.reportViewport(publish: true) {
-        self.refuse(error)
-      } else if sampleViewGeometry(self) {
-        self.take()
-      }
+    DispatchQueue.main.async { [weak self] in self?.publishPendingViewport() }
+  }
+
+  func publishPendingViewport(forKeyboard: Bool = false) {
+    guard viewportUpdatePending else { return }
+    if forKeyboard {
+      // Only a height change belongs to the keyboard. Let rotation and new safe areas settle.
+      let size = contentRect.size
+      guard !applyingFieldRevision, size.width == viewport.width, size.height != viewport.height
+      else { return }
+    } else {
+      window?.layoutIfNeeded()
+      layoutIfNeeded()
     }
+    viewportUpdatePending = false
+    #if SCROLL
+      defer { scrollInsets.beforeWindowChange.removeAll(keepingCapacity: true) }
+    #endif
+    #if RESIDENT
+      guard hostStarted, snapshot?.header.revision != 0 else { return }
+    #endif
+    if let error = reportViewport(publish: true) { return refuse(error) }
+    if sampleViewGeometry(self) { take() }
   }
 
   private func reportViewport(publish: Bool) -> String? {

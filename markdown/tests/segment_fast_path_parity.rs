@@ -1,14 +1,22 @@
 //! Parity and edge-case tests for Markdown embed, video, widget fence,
 //! table rule, figure, and plain-text fast paths.
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_markdown::{embed, plain, segments_with_fences, video, Provider, Segment};
 
 #[test]
-fn embed_video_widget_table_and_plain_fast_paths_parity() {
-    // Case-insensitive host / prefix filtering and non-embed fast reject.
-    assert!(embed("https://example.com/watch?v=dQw4w9WgXcQ").is_none());
+fn embed_hosts_and_start_times() {
+    let (other, misses, _, _) =
+        allocations::measure(|| embed("https://example.com/watch?v=dQw4w9WgXcQ"));
+    assert!(other.is_none());
     assert!(embed("ftp://youtube.com/watch?v=dQw4w9WgXcQ").is_none());
-    let yt = embed("https://WWW.YouTube.COM/watch?v=dQw4w9WgXcQ&t=90").expect("youtube");
+    let (yt, hits, _, _) = allocations::measure(|| {
+        embed("https://WWW.YouTube.COM/watch?v=dQw4w9WgXcQ&t=90").expect("youtube")
+    });
+    // The result owns its id, URL, frame and poster.
+    assert_eq!((misses, hits), (0, 4));
     assert_eq!(yt.provider, Provider::YouTube);
     assert_eq!(
         yt.frame,
@@ -30,7 +38,7 @@ fn embed_video_widget_table_and_plain_fast_paths_parity() {
         "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?start=42"
     );
     assert_eq!(
-        embed("https://MOBILE.X.COM/alice/status/1234567890")
+        embed("https://MOBILE.X.COM/channel/status/1234567890")
             .unwrap()
             .provider,
         Provider::X
@@ -42,17 +50,19 @@ fn embed_video_widget_table_and_plain_fast_paths_parity() {
         Provider::Instagram
     );
     assert_eq!(
-        embed("https://WWW.TIKTOK.COM/@alice/video/7123456789012345678")
+        embed("https://WWW.TIKTOK.COM/@channel/video/7123456789012345678")
             .unwrap()
             .provider,
         Provider::TikTok
     );
+}
 
+#[test]
+fn video_figures_fences_tables_and_plain_text() {
     assert!(video("https://cdn.example/demo.MP4?token=1#t=2"));
     assert!(video("clip.WebM"));
     assert!(!video("https://cdn.example/demo.png?ext=.mp4"));
 
-    // Segments with case-insensitive video extensions, widget fences, plain and titled figures, and tables.
     let doc = concat!(
         "Plain opening paragraph.\n\n",
         "![clip](https://cdn.example/demo.MP4?token=1)\n\n",
@@ -91,4 +101,16 @@ fn embed_video_widget_table_and_plain_fast_paths_parity() {
     let pl = plain(rich);
     assert!(pl.contains("Done item"));
     assert!(pl.contains("Quoted line"));
+}
+
+#[test]
+fn figure_destinations_end_at_unicode_whitespace() {
+    for separator in ['\u{a0}', '\u{2003}', '\u{b}'] {
+        let doc = format!("![clip](movie.mp4{separator}extra)");
+        let segments = segments_with_fences(&doc, 0);
+        assert!(
+            matches!(segments.as_slice(), [Segment::Video { src, .. }] if src == "movie.mp4"),
+            "{segments:?}"
+        );
+    }
 }

@@ -133,15 +133,9 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
         return None;
     }
     let target = target.trim_start_matches([' ', '\t', '\n', '\r']);
-    if !target.ends_with(')') {
-        return None;
-    }
-    let target = if !target.starts_with('<')
-        && !target[..target.len() - 1]
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'"' | b'\'' | b'\\'))
-    {
-        Cow::Borrowed(&target[..target.len() - 1])
+    let bare = target.strip_suffix(')')?;
+    let target = if !bare.starts_with('<') && !bare.contains(['(', ')', '\\']) {
+        Cow::Borrowed(bare.split_whitespace().next().unwrap_or(""))
     } else {
         let cs: Vec<_> = target.char_indices().collect();
         if target.starts_with('<') {
@@ -154,7 +148,7 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
             let target = match titled_destination(&cs, 0, cs.len()) {
                 Some((close, _)) if close + 1 != cs.len() => return None,
                 Some((_, range)) => &target[range],
-                None => target.strip_suffix(')')?,
+                None => bare,
             };
             if target.contains([')', '(']) {
                 return None;
@@ -209,44 +203,16 @@ pub fn embed(url: &str) -> Option<Embed> {
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
     let (raw_host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if raw_host.len() > 28 {
-        return None;
-    }
-    let mut host_buf = [0u8; 28];
-    let hb = &mut host_buf[..raw_host.len()];
-    hb.copy_from_slice(raw_host.as_bytes());
-    hb.make_ascii_lowercase();
-    let host = [b"www.".as_slice(), b"m.".as_slice(), b"mobile.".as_slice()]
+    let mut host_buf = [0u8; "mobile.youtube-nocookie.com".len()];
+    let host = host_buf.get_mut(..raw_host.len())?;
+    host.copy_from_slice(raw_host.as_bytes());
+    host.make_ascii_lowercase();
+    let host = [b"www.".as_slice(), b"m.", b"mobile."]
         .into_iter()
-        .find_map(|p| hb.strip_prefix(p))
-        .unwrap_or(&*hb);
-    if !matches!(
-        host,
-        b"youtube.com"
-            | b"youtube-nocookie.com"
-            | b"youtu.be"
-            | b"twitter.com"
-            | b"x.com"
-            | b"instagram.com"
-            | b"tiktok.com"
-            | b"vm.tiktok.com"
-            | b"vt.tiktok.com"
-    ) {
-        return None;
-    }
+        .find_map(|p| host.strip_prefix(p))
+        .unwrap_or(host);
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
-    let query = query.split('#').next().unwrap_or("");
-    let mut parts_buf = [""; 3];
-    let mut parts_len = 0usize;
-    for part in path.split('/').filter(|p| !p.is_empty()) {
-        if parts_len < parts_buf.len() {
-            parts_buf[parts_len] = part;
-            parts_len += 1;
-        } else {
-            break;
-        }
-    }
-    let parts = &parts_buf[..parts_len];
+    let mut parts = path.split('/').filter(|p| !p.is_empty());
     let made = |provider, id: &str, frame: String, poster: String| {
         Some(Embed {
             provider,
@@ -258,13 +224,14 @@ pub fn embed(url: &str) -> Option<Embed> {
     };
     match host {
         b"youtube.com" | b"youtube-nocookie.com" | b"youtu.be" => {
-            let id = match (host, parts) {
-                (b"youtu.be", [id, ..]) => identifier(id),
-                (_, ["watch"]) => query
+            let query = query.split('#').next().unwrap_or("");
+            let id = match (host, parts.next()?, parts.next()) {
+                (b"youtu.be", id, _) => identifier(id),
+                (_, "watch", None) => query
                     .split('&')
                     .find_map(|p| p.strip_prefix("v="))
                     .and_then(identifier),
-                (_, ["shorts" | "embed" | "live", id, ..]) => identifier(id),
+                (_, "shorts" | "embed" | "live", Some(id)) => identifier(id),
                 _ => None,
             }?;
             // A start time is the one playback parameter worth carrying.
@@ -273,32 +240,25 @@ pub fn embed(url: &str) -> Option<Embed> {
                 .find_map(|p| p.strip_prefix("t=").or_else(|| p.strip_prefix("start=")))
                 .map(|t| t.trim_end_matches('s'))
                 .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()));
-            let mut frame = String::with_capacity(38 + id.len() + start.map_or(0, |t| 7 + t.len()));
-            frame.push_str("https://www.youtube-nocookie.com/embed/");
-            frame.push_str(id);
-            if let Some(t) = start {
-                frame.push_str("?start=");
-                frame.push_str(t);
-            }
-            let mut poster = String::with_capacity(38 + id.len());
-            poster.push_str("https://i.ytimg.com/vi/");
-            poster.push_str(id);
-            poster.push_str("/hqdefault.jpg");
+            let prefix = "https://www.youtube-nocookie.com/embed/";
+            let frame = match start {
+                Some(t) => [prefix, id, "?start=", t].concat(),
+                None => [prefix, id].concat(),
+            };
+            let poster = ["https://i.ytimg.com/vi/", id, "/hqdefault.jpg"].concat();
             made(Provider::YouTube, id, frame, poster)
         }
-        b"twitter.com" | b"x.com" => match parts {
-            [_, "status", id, ..] if id.bytes().all(|c| c.is_ascii_digit()) && !id.is_empty() => {
-                made(
-                    Provider::X,
-                    id,
-                    format!("https://platform.twitter.com/embed/Tweet.html?id={id}"),
-                    String::new(),
-                )
-            }
+        b"twitter.com" | b"x.com" => match (parts.next()?, parts.next()?, parts.next()?) {
+            (_, "status", id) if id.bytes().all(|c| c.is_ascii_digit()) => made(
+                Provider::X,
+                id,
+                format!("https://platform.twitter.com/embed/Tweet.html?id={id}"),
+                String::new(),
+            ),
             _ => None,
         },
-        b"instagram.com" => match parts {
-            [kind @ ("p" | "reel" | "tv"), id, ..] => {
+        b"instagram.com" => match (parts.next()?, parts.next()?) {
+            (kind @ ("p" | "reel" | "tv"), id) => {
                 let id = identifier(id)?;
                 made(
                     Provider::Instagram,
@@ -309,11 +269,9 @@ pub fn embed(url: &str) -> Option<Embed> {
             }
             _ => None,
         },
-        b"tiktok.com" => match parts {
-            [user, "video", id, ..]
-                if user.starts_with('@')
-                    && !id.is_empty()
-                    && id.bytes().all(|c| c.is_ascii_digit()) =>
+        b"tiktok.com" => match (parts.next()?, parts.next()?, parts.next()?) {
+            (user, "video", id)
+                if user.starts_with('@') && id.bytes().all(|c| c.is_ascii_digit()) =>
             {
                 made(
                     Provider::TikTok,
@@ -327,7 +285,7 @@ pub fn embed(url: &str) -> Option<Embed> {
         // A short link names the content only after a redirect.
         b"vm.tiktok.com" | b"vt.tiktok.com" => made(
             Provider::TikTok,
-            identifier(parts.first()?)?,
+            identifier(parts.next()?)?,
             String::new(),
             String::new(),
         ),
@@ -517,9 +475,8 @@ pub fn plain_with(source: &str, atoms: &crate::Atoms) -> String {
 /// replacement, or nothing.
 fn plain_in(source: &str, within: std::ops::Range<usize>, atoms: &crate::Atoms) -> String {
     let analysis = crate::style::analyze_with(source, None, atoms);
-    let mut skips: Vec<(std::ops::Range<usize>, &str)> = Vec::with_capacity(
-        analysis.hidden.len() + analysis.atoms.len() + analysis.replaced.len() + 4,
-    );
+    let mut skips: Vec<(std::ops::Range<usize>, &str)> =
+        Vec::with_capacity(analysis.hidden.len() + analysis.atoms.len() + analysis.replaced.len());
     skips.extend(analysis.hidden.iter().map(|r| (r.clone(), "")));
     skips.extend(analysis.atoms.iter().map(|a| {
         let label = atoms

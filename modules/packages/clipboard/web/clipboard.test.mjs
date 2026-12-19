@@ -253,6 +253,16 @@ describe("@exact/clipboard web session", () => {
 });
 
 describe("@exact/clipboard web implementation", () => {
+  test("an empty clipboard reads as no text", async () => {
+    const fake = makeClipboard();
+    const session = createClipboardSession(fake);
+    // `navigator.clipboard.readText()` answers "" when the clipboard holds no text.
+    await fake.clipboard.writeText("");
+    expect(await session.readText(GRANTED)).toEqual({ text: null });
+    await fake.clipboard.writeText(" ");
+    expect(await session.readText(GRANTED)).toEqual({ text: " " });
+  });
+
   test("derives the call context from grants, foreground and user activation", async () => {
     const fake = makeClipboard();
     let shown = true;

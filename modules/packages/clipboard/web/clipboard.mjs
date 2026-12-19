@@ -377,7 +377,8 @@ export function createClipboardSession(env = globalThis) {
         throw makeError("UNAVAILABLE", "navigator.clipboard.readText is unavailable");
       }
       const value = await clipboard.readText();
-      if (typeof value !== "string") return { text: null };
+      // A browser answers "" when the clipboard holds no text.
+      if (typeof value !== "string" || value === "") return { text: null };
       if (new TextEncoder().encode(value).byteLength > maxBytes) {
         throw makeError("PAYLOAD_TOO_LARGE", `clipboard text exceeds ${maxBytes} byte cap`);
       }

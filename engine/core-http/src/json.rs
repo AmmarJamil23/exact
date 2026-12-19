@@ -250,12 +250,11 @@ impl<I: Iterator<Item = u8>> Json<I> {
         }
         let mut inline = [0u8; 32];
         let mut inline_len = 0usize;
-        let mut spilled = false;
         let mut push = |digit| {
             if !typed {
                 return Ok(());
             }
-            if !spilled {
+            if spill.is_empty() {
                 if inline_len < inline.len() {
                     inline[inline_len] = digit;
                     inline_len += 1;
@@ -263,7 +262,6 @@ impl<I: Iterator<Item = u8>> Json<I> {
                 }
                 spill.try_reserve(inline.len() * 2)?;
                 spill.extend_from_slice(&inline[..inline_len]);
-                spilled = true;
             }
             spill.try_reserve(1)?;
             spill.push(digit);
@@ -303,11 +301,12 @@ impl<I: Iterator<Item = u8>> Json<I> {
         if !typed {
             return Ok(0);
         }
-        let mut slice: &[u8] = if spilled {
-            spill.as_slice()
-        } else {
+        let mut slice = if spill.is_empty() {
             &inline[..inline_len]
+        } else {
+            spill.as_slice()
         };
+        // Every 18-digit magnitude fits in i64, with either sign.
         if fraction == 0 && exp == 0 && slice.len() <= 18 {
             let mut n = 0i64;
             for &d in slice {

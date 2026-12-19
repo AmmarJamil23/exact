@@ -1,4 +1,4 @@
-//! O(V + R) live-stack structural projection with modal boundary splitting (LLP 1209 D1/D3).
+//! Live-stack structural projection with modal boundary splitting (LLP 1209 D1/D3).
 
 use crate::{Router, Table};
 use alloc::vec::Vec;
@@ -332,7 +332,7 @@ pub fn active_split_layout(
     let has_modal = active.iter().any(|p| p.modal_group.is_some());
     let mut max_col = 0u8;
     let mut col_specs: [Option<u32>; 3] = [None; 3];
-    let mut top_base: Option<(&ProjectedVisit, Option<u32>)> = None;
+    let mut top_split = None;
     for item in active {
         if item.modal_group.is_some() {
             continue;
@@ -348,19 +348,14 @@ pub fn active_split_layout(
         if let Some(width) = spec_width {
             col_specs[col as usize] = Some(width);
         }
-        top_base = Some((item, spec_width));
+        top_split = spec_width.map(|_| item);
     }
     let mut placeholder = None;
-    if !has_modal {
-        if let Some((top, Some(width))) = top_base {
-            if top.column < 2 {
-                col_specs[top.column as usize] = Some(width);
-                let next_col = top.column + 1;
-                max_col = max_col.max(next_col);
-                if has_placeholder {
-                    placeholder = Some((top.route, next_col));
-                }
-            }
+    if let Some(top) = top_split.filter(|item| !has_modal && item.column < 2) {
+        let next_col = top.column + 1;
+        max_col = max_col.max(next_col);
+        if has_placeholder {
+            placeholder = Some((top.route, next_col));
         }
     }
     let num_cols = (usize::from(max_col) + 1).min(3);

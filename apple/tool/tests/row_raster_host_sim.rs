@@ -20,7 +20,8 @@ use std::{
     process::Command,
 };
 
-const STUB_C: &str = r#"
+const STUB_C: &str = concat!(
+    r#"
 #include "Session.h"
 #include "Clock.h"
 #include <stdlib.h>
@@ -221,16 +222,6 @@ double exact_clock_now(void) { return 0.0; }
 void *exact_snapshot_create(void) { return &g_scene; }
 bool exact_snapshot_admits_canvas(void) { return false; }
 bool exact_snapshot_apply(void *s, const void *r) { (void)s; (void)r; return true; }
-// The fixture uses integral point coordinates and has no grid-dependent siblings.
-const uint32_t *exact_snapshot_grid_update(
-    void *s, const void *r, double scale, const uint32_t *dirty, size_t len, size_t *count
-) {
-    *count = 0;
-    return NULL;
-}
-ExactPixelRect exact_snapshot_pixel_rect(const void *s, int64_t parent, ExactPixelRect rect) {
-    return rect;
-}
 const ExactSceneHeader *exact_snapshot_header(const void *s) { (void)s; return &g_scene.header; }
 const ExactSceneNode *exact_snapshot_node(const void *s, uint32_t id) {
     (void)s;
@@ -314,7 +305,9 @@ bool exact_snapshot_accepts_target(const void *s, uint32_t node, uint32_t genera
     (void)s; (void)node; (void)generation;
     return true;
 }
-"#;
+"#,
+    include_str!("support/snapshot_grid.c")
+);
 
 const HARNESS_SWIFT: &str = r#"
 import Foundation

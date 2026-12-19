@@ -703,6 +703,14 @@ extension FoldHostProbeMain {
     list.simulateDrag = false
     host.restoreBarReader(list, last)
     check(list.contentOffset.y == 680, "the returning bar lost the end")
+    let pixel = 1 / list.traitCollection.displayScale
+    for y in [pixel - list.adjustedContentInset.top, 240, 680 - pixel, 680] {
+      list.contentOffset.y = y
+      let before = ViewportScrollInsets.Position(list)
+      list.contentOffset.y -= pixel
+      host.restoreBarReader(list, before)
+      check(abs(list.contentOffset.y - y) < pixel / 2, "the returning bar lost a pixel at \(y)")
+    }
     list.contentSize.height += 80
     host.restoreBarReader(list, last)
     check(list.contentOffset.y == 680, "the returning bar followed an append")
@@ -741,6 +749,7 @@ extension FoldHostProbeMain {
       list.contentSize = CGSize(width: width, height: content)
       host.applyReportedInsets([11: prior])
     }
+    let pixel = 1 / list.traitCollection.displayScale
     for start: CGFloat in [0, 26, 69, 108] {
       resize(374, 565, 673)
       list.contentOffset.y = start
@@ -839,7 +848,7 @@ extension FoldHostProbeMain {
       list.frame.size.height = height
       host.applyReportedInsets(positions)
       check(
-        abs(list.contentOffset.y - expected) < 0.5,
+        abs(list.contentOffset.y - expected) < pixel / 2,
         "inspector height \(height) expected \(expected), got \(list.contentOffset.y)")
     }
     list.contentOffset.y = 69
@@ -850,6 +859,13 @@ extension FoldHostProbeMain {
     changeHeight(564, 33)
     list.contentOffset.y = 14
     changeHeight(489, 14)
+    list.contentOffset.y = 69
+    changeHeight(564, 33)
+    list.contentOffset.y = 33 - pixel
+    changeHeight(489, 33 - pixel)
+    list.contentOffset.y = 33 + pixel
+    changeHeight(564, 33)
+    changeHeight(489, 33 + pixel)
     list.contentOffset.y = 69
     changeHeight(564, 33)
     // Growing the document can precede setting the frame in the same revision.
@@ -877,7 +893,7 @@ extension FoldHostProbeMain {
         check(list.adjustedContentInset.bottom == depth, "incorrect local clearance")
         check(list.verticalScrollIndicatorInsets.bottom == depth, "incorrect local track inset")
         check(
-          abs(list.contentOffset.y - expected) < 0.5,
+          abs(list.contentOffset.y - expected) < pixel / 2,
           "local clearance \(depth) expected \(expected), got \(list.contentOffset.y)")
       }
       for start: CGFloat in [0, 69, 7] {
@@ -895,7 +911,7 @@ extension FoldHostProbeMain {
       }
       // Only a reader who started at the end should follow it beyond
       // the distance available in the sheet.
-      for start: CGFloat in [69, 108] {
+      for start: CGFloat in [69, 108, 108 - pixel] {
         list.contentOffset.y = start
         resize(280, 564, 550)
         report(180, start == 108 ? 166 : start)
@@ -903,6 +919,13 @@ extension FoldHostProbeMain {
         resize(374, 565, 673)
         check(list.contentOffset.y == start, "lost the reader after keyboard dismissal")
       }
+      // One pixel of travel distinguishes a clamped end from a fitting list.
+      list.contentOffset.y = 7
+      resize(280, 564, 564 + pixel)
+      report(34, 34 + pixel)
+      report(0, pixel)
+      resize(374, 565, 673)
+      check(list.contentOffset.y == 7, "a one-pixel clamp replaced the sheet position")
       // A reader who reaches the new end has left the restored row.
       list.contentOffset.y = 7
       resize(280, 564, 550)
@@ -912,6 +935,18 @@ extension FoldHostProbeMain {
       resize(374, 565, 673)
       check(list.contentOffset.y == 20, "the sheet overrode a move to the new end")
       report(0, 20)
+      // A single pixel can leave an interior row or reach the new end.
+      for target in [7 - pixel, 20] {
+        let initial = target == 20 ? 20 - pixel : 7
+        list.contentOffset.y = initial
+        resize(280, 564, 550)
+        report(34, initial)
+        list.contentOffset.y = target
+        refreshOwner()
+        resize(374, 565, 673)
+        check(abs(list.contentOffset.y - target) < pixel / 2, "lost a one-pixel move to \(target)")
+        report(0, target)
+      }
       list.contentOffset.y = 69
       resize(280, 564, 550)
       report(34, 20)
@@ -936,8 +971,7 @@ extension FoldHostProbeMain {
     // Make the sheet's travel independent of the window's own safe area.
     let sheetHeight = height + 108 - base.top - base.bottom
     let fittingHeight = height - 14 - base.top - base.bottom
-    let pixel = 1 / window.traitCollection.displayScale
-    for start: CGFloat in [69, 108, 0, 7] {
+    for start: CGFloat in [69, 108, 0, pixel, 108 - pixel, 7] {
       resize(374, height, sheetHeight)
       list.contentOffset.y = start - list.adjustedContentInset.top
       resize(280, height, fittingHeight)
@@ -972,7 +1006,7 @@ extension FoldHostProbeMain {
       }
       resize(374, height, sheetHeight)
       check(
-        abs(list.contentOffset.y + list.adjustedContentInset.top - start) < 0.5,
+        abs(list.contentOffset.y + list.adjustedContentInset.top - start) < pixel / 2,
         "native clearance lost the sheet position")
     }
     resize(280, height, fittingHeight)
@@ -985,7 +1019,7 @@ extension FoldHostProbeMain {
       resize(280, height, fittingHeight + paid)
       let distance = list.contentOffset.y + list.adjustedContentInset.top
       check(
-        abs(distance - min(7, max(0, depth - 14))) < 0.5,
+        abs(distance - min(7, max(0, depth - 14))) < pixel / 2,
         "padded travel at \(depth) left \(distance)")
     }
   }
@@ -1451,46 +1485,5 @@ extension FoldHostProbeMain {
     host.policy = nil
     host.applyReportedInsets()
     check(host.scrollInsets.applied[11]?.reorder.edges == .zero, "retained a signed margin")
-  }
-}
-
-private final class TitleLayoutBar: UINavigationBar {
-  var requests = 0
-  override func setNeedsLayout() {
-    requests += 1
-    super.setNeedsLayout()
-  }
-}
-
-extension FoldHostProbeMain {
-  static func exerciseTitleLayout() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
-    let page = UIViewController()
-    let content = SceneContent(frame: host.bounds)
-    content.tag = 7
-    page.view = content
-    let nav = UINavigationController(navigationBarClass: TitleLayoutBar.self, toolbarClass: nil)
-    nav.viewControllers = [page]
-    let bar = nav.navigationBar as! TitleLayoutBar
-    bar.prefersLargeTitles = true
-    page.navigationItem.largeTitleDisplayMode = .always
-    host.controllers[42] = page
-    let list = ViewportScroll(frame: content.bounds)
-    list.tag = 11
-    host.views[11] = list
-    content.addSubview(list)
-    host.locateScrollInset(11, under: content)
-    page.setContentScrollView(list, for: .top)
-    bar.requests = 0
-    list.frame = CGRect(x: 0, y: 153, width: 390, height: 657)
-    check(bar.requests > 0, "contained list clipped the large title without a bar layout")
-    bar.requests = 0
-    list.frame.size.height -= 40
-    check(bar.requests == 0, "bottom clearance invalidated the large title")
-    let other = UIScrollView()
-    page.setContentScrollView(other, for: .top)
-    bar.requests = 0
-    list.frame.origin.y = 0
-    check(bar.requests == 0, "unselected list invalidated the large title")
   }
 }

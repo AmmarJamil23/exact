@@ -26,19 +26,22 @@ pub fn parse_hex(text: &str) -> Option<u32> {
 /// Parse a legacy 8-bit sRGB CSS colour: hex, `rgb()`, `hsl()`, `hwb()`,
 /// named colours, or `transparent`.
 pub fn parse_srgb(text: &str) -> Option<u32> {
-    classify_branch(text).flatten()
+    match classify_branch(text)? {
+        ParsedColor::Fixed(color) => Some(color),
+        _ => None,
+    }
 }
 
 /// The comma between two colours, not one inside an `rgb(...)`.
 pub fn top_level_comma(inner: &str) -> Option<usize> {
-    let mut d = 0usize;
+    let mut depth = 0usize;
     inner.find(|c| {
         if c == '(' {
-            d += 1;
+            depth += 1;
         } else if c == ')' {
-            d = d.saturating_sub(1);
+            depth = depth.saturating_sub(1);
         }
-        c == ',' && d == 0
+        c == ',' && depth == 0
     })
 }
 
@@ -87,30 +90,27 @@ pub fn parse_color_value(text: &str) -> Option<ParsedColor> {
                 classify_branch(&inner[..comma])?,
                 classify_branch(&inner[comma + 1..])?,
             ) {
-                (Some(a), Some(b)) => ParsedColor::LightDark(a, b),
+                (ParsedColor::Fixed(a), ParsedColor::Fixed(b)) => ParsedColor::LightDark(a, b),
                 _ => ParsedColor::Unsupported("wide-gamut"),
             },
         );
     }
-    Some(
-        classify_branch(trimmed)?
-            .map_or(ParsedColor::Unsupported("wide-gamut"), ParsedColor::Fixed),
-    )
+    classify_branch(trimmed)
 }
 
-fn classify_branch(text: &str) -> Option<Option<u32>> {
+fn classify_branch(text: &str) -> Option<ParsedColor> {
     let text = text.trim();
     if text.eq_ignore_ascii_case("transparent") {
-        return Some(Some(0));
+        return Some(ParsedColor::Fixed(0));
     }
     if let Some(hex) = parse_hex(text) {
-        return Some(Some(hex));
+        return Some(ParsedColor::Fixed(hex));
     }
     Some(match exact_color::parse(text)? {
         exact_color::Parsed::Legacy(c, _) => {
-            Some(pack_rgba(c.r, c.g, c.b, (c.a * 255.0).round() as u8))
+            ParsedColor::Fixed(pack_rgba(c.r, c.g, c.b, (c.a * 255.0).round() as u8))
         }
-        _ => None,
+        _ => ParsedColor::Unsupported("wide-gamut"),
     })
 }
 

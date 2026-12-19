@@ -40,19 +40,18 @@ impl CanonicalKey {
                 continue;
             }
             let val = value.trim_matches(|c| matches!(c, ' ' | '\t'));
-            if let Some((_, existing)) = merged
-                .iter_mut()
-                .find(|(k, _)| k.eq_ignore_ascii_case(trimmed))
-            {
-                existing.push_str(", ");
-                existing.push_str(val);
-            } else {
-                merged.push((trimmed.to_ascii_lowercase(), val.into()));
+            merged.push((trimmed.to_ascii_lowercase(), val.into()));
+        }
+        // A stable sort keeps duplicate field values in request order (RFC 9110 §5.3).
+        merged.sort_by(|a, b| a.0.cmp(&b.0));
+        merged.dedup_by(|next, first| {
+            if first.0 != next.0 {
+                return false;
             }
-        }
-        if merged.len() > 1 {
-            merged.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        }
+            first.1.push_str(", ");
+            first.1.push_str(&next.1);
+            true
+        });
         Self {
             method: method.into(),
             url: url.into(),
@@ -178,16 +177,11 @@ impl Cache {
         self.eviction_steps = 0;
     }
 
-    pub(crate) fn invalidate_url(&mut self, url: &str) {
-        let target = ParsedUrl::parse(url);
+    fn invalidate_where(&mut self, matches: impl Fn(&str) -> bool) {
         let mut removed_bytes = 0usize;
         let recency = &mut self.recency;
         self.entries.retain(|k, v| {
-            let matched = k.url == url
-                || target
-                    .as_ref()
-                    .is_some_and(|t| ParsedUrl::parse(&k.url).is_some_and(|p| t.eq_normalized(&p)));
-            if matched {
+            if matches(&k.url) {
                 removed_bytes = removed_bytes.saturating_add(v.bytes);
                 recency.remove(&v.touched);
                 false
@@ -203,8 +197,11 @@ impl Cache {
         request_url: &str,
         response_headers: &[(String, String)],
     ) {
-        self.invalidate_url(request_url);
-        let Some(base) = ParsedUrl::parse(request_url) else {
+        let base = ParsedUrl::parse(request_url);
+        self.invalidate_where(|url| {
+            url == request_url || base.as_ref().is_some_and(|b| b.matches(url))
+        });
+        let Some(base) = base else {
             return;
         };
         for (name, value) in response_headers {
@@ -214,7 +211,7 @@ impl Cache {
                 let trimmed = value.trim();
                 if let Some(resolved) = resolve_uri_reference(&base, trimmed) {
                     if base.same_origin(&resolved) {
-                        self.invalidate_url(&resolved.normalized_url());
+                        self.invalidate_where(|url| resolved.matches(url));
                     }
                 }
             }
@@ -536,6 +533,7 @@ fn entry_bytes(body: &[u8], headers: &[(String, String)]) -> usize {
     })
 }
 
+#[derive(Clone)]
 struct ParsedUrl<'a> {
     is_https: bool,
     host: &'a str,
@@ -579,44 +577,15 @@ impl<'a> ParsedUrl<'a> {
     }
 
     fn same_origin(&self, other: &ParsedUrl<'_>) -> bool {
-        let default = default_port(self.is_https);
         self.is_https == other.is_https
-            && self.port.unwrap_or(default) == other.port.unwrap_or(default)
+            && self.port == other.port
             && self.host.eq_ignore_ascii_case(other.host)
     }
 
-    fn eq_normalized(&self, other: &ParsedUrl<'_>) -> bool {
-        self.same_origin(other) && self.path == other.path && self.query == other.query
-    }
-
-    fn normalized_url(&self) -> String {
-        let scheme = if self.is_https { "https" } else { "http" };
-        let mut out = String::with_capacity(
-            scheme.len()
-                + 11
-                + self.host.len()
-                + self.path.len()
-                + self.query.map_or(0, |q| 1 + q.len()),
-        );
-        out.push_str(scheme);
-        out.push_str("://");
-        let bracket = self.host.contains(':');
-        if bracket {
-            out.push('[');
-        }
-        out.extend(self.host.bytes().map(|b| b.to_ascii_lowercase() as char));
-        if bracket {
-            out.push(']');
-        }
-        if let Some(p) = self.port.filter(|&p| p != default_port(self.is_https)) {
-            let _ = rust_core::fmt::Write::write_fmt(&mut out, format_args!(":{p}"));
-        }
-        out.push_str(&self.path);
-        if let Some(q) = self.query {
-            out.push('?');
-            out.push_str(q);
-        }
-        out
+    fn matches(&self, url: &str) -> bool {
+        ParsedUrl::parse(url).is_some_and(|other| {
+            self.same_origin(&other) && self.path == other.path && self.query == other.query
+        })
     }
 }
 
@@ -659,12 +628,8 @@ fn parse_authority(authority: &str, is_https: bool) -> Option<(&str, Option<u16>
 /// Resolve an RFC 3986 §5.2 URI reference (absolute, scheme-relative, root-relative,
 /// path-relative, query-only, or empty) against `base`.
 fn resolve_uri_reference<'a>(base: &ParsedUrl<'a>, reference: &'a str) -> Option<ParsedUrl<'a>> {
-    let clone_base = || ParsedUrl {
-        path: base.path.clone(),
-        ..*base
-    };
     if reference.is_empty() {
-        return Some(clone_base());
+        return Some(base.clone());
     }
     if let Some(after) = reference.strip_prefix("//") {
         return ParsedUrl::parse_after_scheme(after, base.is_https);
@@ -680,12 +645,12 @@ fn resolve_uri_reference<'a>(base: &ParsedUrl<'a>, reference: &'a str) -> Option
     }
     let without_frag = reference.split('#').next().unwrap_or("");
     if without_frag.is_empty() {
-        return Some(clone_base());
+        return Some(base.clone());
     }
     if let Some(q) = without_frag.strip_prefix('?') {
         return Some(ParsedUrl {
             query: Some(q),
-            ..clone_base()
+            ..base.clone()
         });
     }
     let (ref_path, query) = match without_frag.split_once('?') {

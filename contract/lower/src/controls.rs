@@ -1415,6 +1415,8 @@ pub(crate) fn check_zero_size(
         "padding-right",
         "padding-bottom",
         "padding-left",
+        "padding-inline",
+        "padding-block",
         "min-width",
         "min-height",
     ];

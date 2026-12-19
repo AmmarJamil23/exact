@@ -188,10 +188,10 @@ impl<'a> StreamingJsonDecoder<'a> {
         let keys = old.key_operations();
         let mut m = matching::Matcher::new(old, self.fallback_budget);
         let mut inserts = Vec::new();
-        let mut scratch = vec![None; self.names.len()];
         let mut at = 0u32;
         json.expect(b'[')?;
         if !json.take(b']') {
+            let mut scratch = vec![None; self.names.len()];
             loop {
                 json.expect(b'{')?;
                 let mut filled = 0usize;
@@ -239,9 +239,7 @@ impl<'a> StreamingJsonDecoder<'a> {
                         a == b.as_ref().unwrap()
                     });
                     if equal {
-                        for slot in &mut scratch {
-                            *slot = None;
-                        }
+                        scratch.fill(None);
                     } else {
                         let fields = scratch.iter_mut().map(|s| s.take().unwrap()).collect();
                         sink(KeyedEdit::Update { id, fields })?

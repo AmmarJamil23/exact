@@ -60,7 +60,8 @@ A block colon ends the element header, even when indented attributes follow it. 
    - `/-` slashdash discards one declaration, attribute, or view subtree. Comments use `//`.
 2. **Type, enum, function, data, and route declarations:**
    - Record types (lowering to `ShapeDecl`): `type Ticket = { id: string, customer: string, totalCents: number }` (single-line or multi-line; optional trailing comma; `where` refinements supported).
-   - Enums (lowering to `EnumDecl`): `enum Draft = Clean | Editing(noteId: Id<Note, string>, text: string)` (inline or indented `|` variants).
+   - Enums declare variants (`enum Draft = Clean | Editing(noteId: Id<Note, string>, text: string)`, stored in `EnumDecl`) or distinct quoted strings (`enum Sort = *"featured" | "price-asc"`, stored in `EnumVocab`). A string enum may mark one default with `*` (LLP 1218.000 D2).
+     After `=`, separate members with `|` on one line or indent one member per line. The first member on a line may have a leading `|`.
    - Pure functions (lowering to `FnDecl`): `fn nextStatus(s: string) -> string = ...` (and indented multi-line `fn name(...) -> T:` bodies with `let`).
    - Built-in scalar types: `number`, `string`, `bool`, `unit`, `T?` (`option<T>`), `T[]`, `T[N]`, `Id<T, string | number>`.
    - Static data (`LLP 1234`): `data seed: WorkspaceData from "./data.json"`.
