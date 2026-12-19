@@ -137,7 +137,7 @@ impl Ack {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Run {
-    id: u32,
+    id: core::num::NonZeroU32,
     total: f64,
     applied: f64,
     /// The host position when the run began: a reader who leaves it by more
@@ -163,7 +163,7 @@ pub struct Planner {
     geometry: Option<Geometry>,
     position: Option<(f64, f64)>,
     run: Option<Run>,
-    next_run: u32,
+    next_run: core::num::NonZeroU32,
     pending: Option<Request>,
     /// The newest sequence the host answered: an older answer is stale.
     answered: u32,
@@ -185,7 +185,7 @@ impl Planner {
             geometry: None,
             position: None,
             run: None,
-            next_run: 1,
+            next_run: core::num::NonZeroU32::MIN,
             pending: None,
             answered: 0,
             retired: false,
@@ -205,7 +205,6 @@ impl Planner {
         self.pixel = pixel;
     }
 
-    /// The row to publish, until the host acknowledges it.
     pub fn pending(&self) -> Option<Request> {
         self.pending
     }
@@ -222,6 +221,7 @@ impl Planner {
 
     /// An epoch notice can begin a newer gesture or settle the current one. Each issued
     /// sequence advances the applied total at most once.
+    #[inline]
     pub fn accepts(&self, ack: &Ack) -> bool {
         !self.retired
             && ((ack.sequence == 0 && ack.epoch >= self.epoch)
@@ -229,6 +229,7 @@ impl Planner {
     }
 
     /// Whether core should choose the list's window from its end.
+    #[inline]
     pub fn from_end(&self) -> bool {
         !self.retired
             && (self.pinned
@@ -237,12 +238,14 @@ impl Planner {
     }
 
     /// The displacement published to the host and not yet applied there.
+    #[inline]
     pub fn unapplied(&self) -> f64 {
         self.run.map_or(0., |run| run.total - run.applied)
     }
 
     /// A host offset in core's frame, which already holds every published
     /// displacement.
+    #[inline]
     pub fn observed(&self, host_offset: f64) -> f64 {
         host_offset + self.unapplied()
     }
@@ -275,8 +278,7 @@ impl Planner {
             self.pinned = true;
         }
         if self.from_end() {
-            let moved = previous.is_none_or(|previous| previous.moved(&geometry));
-            return (moved || self.end_wanted)
+            return (self.end_wanted || previous.is_none_or(|p| p.moved(&geometry)))
                 .then(|| self.want_end())
                 .flatten();
         }
@@ -285,7 +287,7 @@ impl Planner {
         }
         let run = self.run.get_or_insert_with(|| {
             let id = self.next_run;
-            self.next_run = id.wrapping_add(1).max(1);
+            self.next_run = id.checked_add(1).unwrap_or(core::num::NonZeroU32::MIN);
             Run {
                 id,
                 total: 0.,
@@ -294,11 +296,8 @@ impl Planner {
             }
         });
         run.total += turn.displacement;
-        let run = *run;
-        Some(self.issue(Payload::Delta {
-            run: run.id,
-            total: run.total,
-        }))
+        let (run, total) = (run.id.get(), run.total);
+        Some(self.issue(Payload::Delta { run, total }))
     }
 
     pub fn report(&mut self, report: Report) -> Option<Request> {
@@ -332,16 +331,17 @@ impl Planner {
                 }
             }
         }
-        let viewport = self.geometry.map_or(0., |g| g.viewport);
-        let left = |run: &Run| {
-            run.from
-                .is_some_and(|from| (report.offset - from).abs() > viewport)
-        };
-        if report.origin == Origin::User && !report.live && self.run.as_ref().is_some_and(left) {
-            // The deferred anchor left the window with the reader.
-            self.run = None;
-            if self.pending.is_some_and(|row| row.payload != Payload::End) {
-                self.pending = None;
+        if report.origin == Origin::User && !report.live {
+            let viewport = self.geometry.map_or(0., |g| g.viewport);
+            if self
+                .run
+                .is_some_and(|r| r.from.is_some_and(|f| (report.offset - f).abs() > viewport))
+            {
+                // The deferred anchor left the window with the reader.
+                self.run = None;
+                if self.pending.is_some_and(|row| row.payload != Payload::End) {
+                    self.pending = None;
+                }
             }
         }
         if !self.pinned && matches!(report.origin, Origin::User | Origin::Directed) {
@@ -378,7 +378,7 @@ impl Planner {
             // The answer observed where the reader now is.
             self.position = Some((ack.offset, self.position.map_or(ack.offset, |p| p.1)));
         }
-        if let Some(run) = self.run.as_mut().filter(|run| run.id == ack.run) {
+        if let Some(run) = self.run.as_mut().filter(|run| run.id.get() == ack.run) {
             run.applied = ack.applied;
         }
         let row = self.pending.filter(|row| row.sequence == ack.sequence)?;
@@ -386,7 +386,7 @@ impl Planner {
         match row.payload {
             Payload::Delta { run, total } => {
                 let settled = ack.cancelled || (ack.run == run && ack.applied == total);
-                if settled && self.run.is_some_and(|current| current.id == run) {
+                if settled && self.run.is_some_and(|current| current.id.get() == run) {
                     self.run = None;
                 }
                 None
