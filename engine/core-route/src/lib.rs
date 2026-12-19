@@ -4,6 +4,7 @@
 //! boundary to the pure route operations.
 extern crate alloc;
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::{
