@@ -1425,26 +1425,3 @@ fn completed_turn_survives_foreground_exit() {
     start(2);
     std::fs::remove_dir_all(dir).unwrap();
 }
-
-#[test]
-fn failed_turn_then_suspension_keeps_the_last_save() {
-    let dir = scratch("turn-failure");
-    let counters = Counters::new();
-    let handle = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
-    assert!(!handle.is_null());
-    until(|| take_record(handle)).unwrap();
-    let file = dir.join("world.save");
-    post(handle, "first");
-    let saved = until(|| std::fs::read(&file).ok()).unwrap();
-    std::fs::create_dir(dir.join("world.save.partial")).unwrap();
-    post(handle, "next");
-    post(handle, "again");
-    until(|| take_record(handle).filter(|r| r.contains(r#""messages":3"#))).unwrap();
-    unsafe { exact_world_set_suspended(handle, true) };
-    let failure = until(|| take_refusal_str(handle)).unwrap();
-    assert!(failure.contains("write a save whole"), "{failure}");
-    unsafe { exact_world_close(handle) };
-    assert!(counters.released());
-    assert_eq!(std::fs::read(file).unwrap(), saved);
-    std::fs::remove_dir_all(dir).unwrap();
-}

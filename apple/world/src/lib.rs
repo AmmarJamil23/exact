@@ -100,6 +100,7 @@ pub type AudioSlot = Arc<Mutex<Option<Arc<dyn exact_game_host::AudioPull>>>>;
 /// A session's side channels, handed to a registered world's constructor.
 #[derive(Clone)]
 pub struct Sides {
+    revision: Option<fn(&Sim) -> u64>,
     status: Arc<Status>,
     pub anchors: AnchorSlot,
     pub haptics: HapticQueue,
@@ -123,6 +124,7 @@ impl Sides {
     pub fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
             status: Arc::default(),
+            revision: None,
             anchors: Arc::default(),
             haptics: Arc::default(),
             audio: Arc::default(),
@@ -134,6 +136,12 @@ impl Sides {
             #[cfg(test)]
             seed: hosted::Seed::None,
         }
+    }
+
+    /// Save a rendered world when a completed turn changes this mark.
+    pub fn with_save_revision(mut self, mark: fn(&Sim) -> u64) -> Self {
+        self.revision = Some(mark);
+        self
     }
 
     /// Attaches a per-session fault sink for terminal world refusals and caught
