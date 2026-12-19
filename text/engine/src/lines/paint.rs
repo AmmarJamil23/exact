@@ -12,13 +12,56 @@ use alignment::{Alignment, Attachment, Extent};
 use ends::Ends;
 
 #[derive(Default, Clone)]
+enum SlotGlyphs {
+    #[default]
+    Empty,
+    One(Glyph),
+    Many(Vec<Glyph>),
+}
+impl SlotGlyphs {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+    #[inline]
+    fn push(&mut self, glyph: Glyph) -> bool {
+        match self {
+            Self::Empty => {
+                *self = Self::One(glyph);
+                false
+            }
+            Self::One(first) => {
+                *self = Self::Many(vec![*first, glyph]);
+                true
+            }
+            Self::Many(list) => {
+                list.push(glyph);
+                false
+            }
+        }
+    }
+    #[inline]
+    fn clear(&mut self) {
+        *self = Self::Empty;
+    }
+    #[inline]
+    fn extend_from_slice(&mut self, slice: &[Glyph]) -> bool {
+        let mut heap = false;
+        for &g in slice {
+            heap |= self.push(g);
+        }
+        heap
+    }
+}
+
+#[derive(Default, Clone)]
 struct Slot {
     /// First cell contributed by this text object on the line.
     text_item: usize,
     advance: f64,
     visual_edges: [f64; 2],
     opening_box: Option<usize>,
-    glyphs: Vec<Glyph>,
+    glyphs: SlotGlyphs,
     font: FontId,
     source_end: usize,
     extent: Extent,
@@ -46,6 +89,12 @@ pub(super) const STEPS_PER_CHARGE: usize = 128;
 
 enum Phase {
     Trim,
+    DirectLtr {
+        run: usize,
+        next: usize,
+        end: usize,
+        baseline: LayoutUnit,
+    },
     Slots,
     Run,
     Shape(IsolatedShape),
@@ -122,6 +171,7 @@ pub(super) struct PaintJob {
     run_start: usize,
     cluster_end: usize,
     slots: Vec<Slot>,
+    has_many_glyphs: bool,
     releases: Option<exact_layout::FragmentArena>,
     alignment: Option<Alignment>,
     needs_alignment: bool,
@@ -142,6 +192,7 @@ pub(super) struct PaintJob {
     justification_edges: Option<[f64; 2]>,
     aligned: f64,
     order: Vec<usize>,
+    direct_ltr: bool,
     order_levels: Vec<Option<u8>>,
     visual_cursor: usize,
     pieces: Pieces,
@@ -189,7 +240,9 @@ impl Drop for PaintJob {
         // An abandoned line's glyph buffers and each piece's buffers are owned
         // by the release queue as soon as the frame lets them go.
         if let Some(arena) = &self.releases {
-            arena.retire_list(core::mem::take(&mut self.slots));
+            if self.has_many_glyphs {
+                arena.retire_list(core::mem::take(&mut self.slots));
+            }
             self.pieces.retire(arena);
         }
     }
@@ -247,6 +300,7 @@ impl PaintJob {
             run_start: 0,
             cluster_end: 0,
             slots: Vec::new(),
+            has_many_glyphs: false,
             releases: p.runs.releases.clone(),
             alignment: None,
             needs_alignment: !p.itemization.boxes.is_empty(),
@@ -271,6 +325,7 @@ impl PaintJob {
             justification_edges: None,
             aligned: origin,
             order: Default::default(),
+            direct_ltr: false,
             order_levels: Vec::new(),
             visual_cursor: 0,
             pieces: Pieces::default(),
@@ -318,8 +373,60 @@ impl PaintJob {
             if let Some(done) = self.try_paint_simple_ltr(p, shaper, budget) {
                 return done;
             }
+            self.try_start_direct_ltr(p, shaper);
         }
         while budget.charge(1) {
+            if let Phase::DirectLtr {
+                run,
+                next,
+                end,
+                baseline,
+            } = &mut self.phase
+            {
+                let cache = &p.runs[*run];
+                let glyphs = &cache.glyphs;
+                let (font, baseline, fit_end) = (cache.font, *baseline, self.fit_end);
+                let mut steps = 0;
+                while steps < STEPS_PER_CHARGE && *next < *end {
+                    let cluster = glyphs[*next].cluster;
+                    let mut c_end = *next + 1;
+                    while c_end < *end && glyphs[c_end].cluster == cluster {
+                        c_end += 1;
+                    }
+                    let start = p.flow.index(cluster as usize);
+                    let after = if c_end < *end {
+                        p.flow.index(glyphs[c_end].cluster as usize)
+                    } else {
+                        fit_end
+                    };
+                    let source = p.flow.source_start(start)..p.flow.source_end(after - 1);
+                    let mut advance = 0.;
+                    let mut inline = self.x;
+                    for glyph in &glyphs[*next..c_end] {
+                        self.glyphs.push(PlacedGlyph {
+                            glyph: glyph.clone(),
+                            source: source.clone(),
+                            font,
+                            inline: unit(inline, Rounding::Trunc),
+                            baseline,
+                        });
+                        inline += f64::from(glyph.advance);
+                        advance += f64::from(glyph.advance);
+                    }
+                    self.x += advance;
+                    *next = c_end;
+                    steps += 1;
+                }
+                #[cfg(test)]
+                {
+                    self.steps += steps.max(usize::from(*next == *end));
+                }
+                if *next == *end {
+                    self.used = self.x - self.origin;
+                    return Poll::Ready(self.finish(p));
+                }
+                continue;
+            }
             for _ in 0..STEPS_PER_CHARGE {
                 #[cfg(test)]
                 {
@@ -362,6 +469,7 @@ impl PaintJob {
                 self.glyphs.reserve(self.end - self.start);
                 self.phase = Phase::Slots;
             }
+            Phase::DirectLtr { .. } => unreachable!(),
             Phase::Slots if self.slots.len() < self.end - self.start => {
                 let i = self.start + self.slots.len();
                 let cell = &p.flow.cells[i];
@@ -407,7 +515,7 @@ impl PaintJob {
                     let slot = &mut self.slots[i - self.start];
                     slot.advance += f64::from(glyph.advance);
                     slot.font = font;
-                    slot.glyphs.push(glyph.clone());
+                    self.has_many_glyphs |= slot.glyphs.push(*glyph);
                     *offset += 1;
                 } else {
                     self.phase = Phase::Metrics;
@@ -489,7 +597,7 @@ impl PaintJob {
                 }
             }
             Phase::Emit => {
-                if let Some(&i) = self.order.get(self.visual_cursor) {
+                if let Some(i) = self.order_at(self.visual_cursor) {
                     self.visual_cursor += 1;
                     self.start_emit(p, i);
                 } else {
@@ -609,7 +717,13 @@ impl PaintJob {
                     self.phase = Phase::Cleanup;
                 }
             }
-            Phase::Cleanup => return Poll::Ready(self.slots.pop().is_none()),
+            Phase::Cleanup => {
+                if !self.has_many_glyphs {
+                    self.slots.clear();
+                    return Poll::Ready(true);
+                }
+                return Poll::Ready(self.slots.pop().is_none());
+            }
             Phase::EmitGlyphs {
                 glyphs,
                 source,
@@ -619,22 +733,16 @@ impl PaintJob {
                 expansion,
                 range_end,
             } => {
-                if let Some(mut glyph) = glyphs.next() {
+                if let Some(glyph) = glyphs.next() {
+                    let is_last = glyphs.len() == 0;
+                    let (source, baseline, font, expansion, range_end) =
+                        (source.clone(), *baseline, *font, *expansion, *range_end);
                     let advance = f64::from(glyph.advance);
-                    let origin = unit(*inline, Rounding::Trunc);
-                    let end = *inline + advance + *expansion;
-                    if glyphs.len() == 0 && (*expansion != 0. || range_end.is_some()) {
-                        let end = range_end.unwrap_or(end);
-                        glyph.advance = (unit(end, Rounding::Trunc) - origin).to_f64() as f32;
-                    }
-                    self.glyphs.push(PlacedGlyph {
-                        glyph,
-                        source: source.clone(),
-                        font: *font,
-                        inline: origin,
-                        baseline: *baseline,
-                    });
+                    let at = *inline;
                     *inline += advance;
+                    self.push_placed_glyph(
+                        glyph, source, font, at, baseline, expansion, range_end, is_last,
+                    );
                 } else {
                     let last = self.glyphs.last().expect("emitted glyph");
                     self.pen_gap = self.x - last.inline.to_f64() - f64::from(last.glyph.advance);
@@ -643,6 +751,55 @@ impl PaintJob {
             }
         }
         Poll::Ready(false)
+    }
+
+    fn try_start_direct_ltr(&mut self, p: PreparedRef<'_>, shaper: &mut dyn Shaper) {
+        #[cfg(test)]
+        if self.lookup_every_cell || self.whole_walk.is_some() {
+            return;
+        }
+        if !p.plain_prefix_header
+            || p.flow.has_paint_positions
+            || p.default_base != 0
+            || !p.bidi.levels.is_empty()
+            || self.first >= self.fit_end
+            || !matches!(p.styles[0].text_align, TextAlign::Start | TextAlign::Left)
+        {
+            return;
+        }
+        let first_byte = p.flow.byte(self.first);
+        let last_byte = p.flow.byte(self.fit_end);
+        let r = p.runs.partition_point(|c| c.run.bytes.end <= first_byte);
+        let Some(cache) = p.runs.get(r) else {
+            return;
+        };
+        if cache.run.bytes.start > first_byte || last_byte > cache.run.bytes.end {
+            return;
+        }
+        let seg = first_byte..last_byte;
+        let edges = p.shaping_edges(cache, &seg, false);
+        let LineSource::Cached(indices) = cache.line_source(
+            &p.styles[0],
+            seg,
+            p.settings.joining,
+            edges,
+            shaper.capabilities(),
+        ) else {
+            return;
+        };
+        let ext = extents(p.run_metrics(r), &p.styles[0]);
+        self.ascent = self.ascent.max(ext.above);
+        self.descent = self.descent.max(ext.below);
+        self.ends = None;
+        self.aligned = self.origin;
+        self.x = self.origin;
+        self.glyphs.reserve_exact(indices.len());
+        self.phase = Phase::DirectLtr {
+            run: r,
+            next: indices.start,
+            end: indices.end,
+            baseline: unit(self.ascent, Rounding::Trunc),
+        };
     }
 
     fn start_run(&mut self, p: PreparedRef<'_>, shaper: &mut dyn Shaper) {
@@ -780,7 +937,7 @@ impl PaintJob {
                 }
                 let through_spaces = self.x - self.origin + (p.prefix[h.end] - p.prefix[i]);
                 if h.shows(through_spaces, self.available) {
-                    slot.glyphs.extend_from_slice(&h.glyphs.glyphs);
+                    self.has_many_glyphs |= slot.glyphs.extend_from_slice(&h.glyphs.glyphs);
                     slot.font = h.glyphs.font;
                     slot.advance += h.width;
                     slot.source_end = p.flow.source_end(i);
@@ -971,6 +1128,16 @@ impl PaintJob {
             let [first, last] = widths.map(|v| unit(v, Rounding::Ceil).to_f64());
             self.justification_edges = Some([self.x + first, self.x + first + last]);
         }
+        if p.bidi.levels.is_empty()
+            && base == 0
+            && self.hyphen_end.is_none()
+            && p.itemization.boxes.is_empty()
+            && self.justification_edges.is_none()
+        {
+            self.direct_ltr = true;
+            self.phase = Phase::Emit;
+            return;
+        }
         self.phase = Phase::Visual(
             bidi::VisualOrder::new(
                 self.start..self.end,
@@ -1121,6 +1288,42 @@ impl PaintJob {
         }
     }
 
+    #[inline]
+    fn order_at(&self, cursor: usize) -> Option<usize> {
+        if self.direct_ltr {
+            (cursor < self.end - self.start).then(|| self.start + cursor)
+        } else {
+            self.order.get(cursor).copied()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn push_placed_glyph(
+        &mut self,
+        mut glyph: Glyph,
+        source: Range<usize>,
+        font: FontId,
+        inline: f64,
+        baseline: LayoutUnit,
+        expansion: f64,
+        range_end: Option<f64>,
+        is_last: bool,
+    ) {
+        let origin = unit(inline, Rounding::Trunc);
+        if is_last && (expansion != 0. || range_end.is_some()) {
+            let end = range_end.unwrap_or(inline + f64::from(glyph.advance) + expansion);
+            glyph.advance = (unit(end, Rounding::Trunc) - origin).to_f64() as f32;
+        }
+        self.glyphs.push(PlacedGlyph {
+            glyph,
+            source,
+            font,
+            inline: origin,
+            baseline,
+        });
+    }
+
     fn emit_glyphs(
         &mut self,
         p: PreparedRef<'_>,
@@ -1131,28 +1334,40 @@ impl PaintJob {
     ) {
         let expansion = self.expansion(p, i);
         let slot = &mut self.slots[i - self.start];
-        self.phase = if slot.glyphs.is_empty() {
-            Phase::Emit
-        } else {
-            // The chosen hyphen owns its source even when it was invisible
-            // during shaping and the preceding cluster originally covered it.
-            if let Some(end) = self.hyphen_end {
-                let h_idx = p.flow.index(end) - 1;
-                let hyphen = p.flow.cells[h_idx];
-                if p.flow.cells[i].byte() < hyphen.byte() {
-                    slot.source_end = slot.source_end.min(p.flow.source_start(h_idx));
-                }
+        if slot.glyphs.is_empty() {
+            self.phase = Phase::Emit;
+            return;
+        }
+        if let Some(end) = self.hyphen_end {
+            let h_idx = p.flow.index(end) - 1;
+            if p.flow.cells[i].byte() < p.flow.cells[h_idx].byte() {
+                slot.source_end = slot.source_end.min(p.flow.source_start(h_idx));
             }
-            Phase::EmitGlyphs {
-                glyphs: core::mem::take(&mut slot.glyphs).into_iter(),
-                source: p.flow.source_start(i)..slot.source_end,
-                baseline,
-                inline,
-                font: slot.font,
-                expansion,
-                range_end,
+        }
+        let source = p.flow.source_start(i)..slot.source_end;
+        let font = slot.font;
+        match core::mem::take(&mut slot.glyphs) {
+            SlotGlyphs::Empty => unreachable!(),
+            SlotGlyphs::One(glyph) => {
+                self.push_placed_glyph(
+                    glyph, source, font, inline, baseline, expansion, range_end, true,
+                );
+                let last = self.glyphs.last().unwrap();
+                self.pen_gap = self.x - last.inline.to_f64() - f64::from(last.glyph.advance);
+                self.phase = Phase::Emit;
             }
-        };
+            SlotGlyphs::Many(glyphs) => {
+                self.phase = Phase::EmitGlyphs {
+                    glyphs: glyphs.into_iter(),
+                    source,
+                    baseline,
+                    inline,
+                    font,
+                    expansion,
+                    range_end,
+                };
+            }
+        }
     }
 
     fn expansion(&self, p: PreparedRef<'_>, i: usize) -> f64 {
@@ -1171,9 +1386,9 @@ impl PaintJob {
 
     fn justification_end(&self, cell: usize) -> Option<f64> {
         let edges = self.justification_edges?;
-        match self.order.get(self.visual_cursor) {
+        match self.order_at(self.visual_cursor) {
             None => Some(edges[1]),
-            Some(&next) if (cell < self.leading_end) != (next < self.leading_end) => Some(edges[0]),
+            Some(next) if (cell < self.leading_end) != (next < self.leading_end) => Some(edges[0]),
             _ => None,
         }
     }

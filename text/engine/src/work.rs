@@ -66,6 +66,14 @@ macro_rules! charge {
     };
 }
 
+macro_rules! charge_chunk {
+    ($work:expr, $n:expr) => {
+        if $work.due_chunk($n) {
+            crate::work::checkpoint().await;
+        }
+    };
+}
+
 pub(crate) fn finish<T>(future: impl Future<Output = T>) -> T {
     let mut future = pin!(future);
     let mut cx = Context::from_waker(Waker::noop());

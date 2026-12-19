@@ -244,6 +244,12 @@ impl Pending {
     fn pop_front(&mut self) -> Option<Release> {
         match self.first.pop_front() {
             None if self.after != 0 => self.refill(),
+            None => {
+                if self.first.capacity() > 256 {
+                    self.first = VecDeque::new();
+                }
+                None
+            }
             work => work,
         }
     }

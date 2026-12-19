@@ -567,6 +567,7 @@ pub(crate) struct JobState {
     pub(crate) shaping: Option<Box<dyn ShapeStore>>,
     pub(crate) shaper: Option<Box<dyn Shaper>>,
     pub(crate) inline_cache: InlineCacheSlot,
+    pub(crate) caches_peak: usize,
 }
 
 impl<T: LayoutTree> LayoutJob<T> {
@@ -1158,6 +1159,7 @@ impl<T: LayoutTree> LayoutJob<T> {
         }
         work.diff = None;
         self.state.recycle_work(work);
+        self.state.maybe_trim_post_burst();
         self.state.cancellations = 0;
         Poll::Done(AcceptedLayout { root, receipt })
     }
@@ -1392,6 +1394,12 @@ impl JobState {
         work.warm_same_space = false;
         work.used_cold = false;
         work.dirty_prev.clear();
+        if work.dirty_prev.capacity() > 64 {
+            work.dirty_prev.shrink_to(32);
+        }
+        if work.stack.capacity() > 32 {
+            work.stack.shrink_to(16);
+        }
         work.cold_declined.reclaim(&self.arena);
         work.cold_obs.clear();
         work.next_run = 0;
