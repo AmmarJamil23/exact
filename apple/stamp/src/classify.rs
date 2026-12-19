@@ -686,6 +686,9 @@ fn classify_plan(
     if let Some(message) = crate::popovers::inspect(plan, |_, _| false).message() {
         contract_reason(reasons, "uikit_popover_unsupported", message);
     }
+    for refusal in crate::kinds::kind_refusals(plan, true) {
+        contract_reason(reasons, "uikit_kind_unsupported", refusal.message());
+    }
     for (kind, check) in [
         ("list_placement_unlinked", unlinked_list_placement(plan)),
         ("orientationlock_unlinked", unlinked_orientationlock(plan)),
