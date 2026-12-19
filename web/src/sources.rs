@@ -178,15 +178,13 @@ fn decode_reply(
                         let field = path.map(|path| format!("{path}.{}", plan.str(f.name)));
                         let name = quote(plan.str(f.name));
                         let child = child(f.ty, "v", field.as_deref())?;
-                        Ok(if strict {
-                            let missing = if let Some(bytes) = plan.default_for_field(id) {
-                                let literal = exact_plan::Value::from_bytes(bytes)
-                                    .map_err(|_| "invalid field default")?;
-                                format!("()=>{}", self::value(&literal)?)
-                            } else {
-                                (plan.type_(f.ty).kind == TypeKind::Option).to_string()
-                            };
-                            format!("[{name},v=>{child},{missing}]")
+                        Ok(if let Some(bytes) = plan.default_for_field(id) {
+                            let literal = exact_plan::Value::from_bytes(bytes)
+                                .map_err(|_| "invalid field default")?;
+                            format!("[{name},(v={})=>{child}]", self::value(&literal)?)
+                        } else if strict {
+                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
+                            format!("[{name},v=>{child},{optional}]")
                         } else if structured {
                             format!("field({value},{name},v=>{child})")
                         } else {
@@ -231,7 +229,7 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){/*defaults{*/if(typeof o==='function')return f(o());/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){/*defaults{*/if(o===undefined)return f();/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
     let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
@@ -1432,6 +1430,7 @@ component App:
         assert.equal(bytes,6);
         assert.deepEqual(decode({{status:'open',verified:true,title:'é'}}),['open',true,'é']);
         assert.equal(bytes,12);
+        assert.deepEqual(decode({{status:'open',title:undefined}}),['open',false,'é']);
         for(const status of ['outside',42])assert.throws(()=>decode({{status,verified:true}}),/status/);
         assert.throws(()=>decode({{status:'open',title:null}}),/title/);
         "#,
