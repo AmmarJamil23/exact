@@ -333,6 +333,10 @@ Per-platform host settings, how people install the app and where its updates com
 
 Do not edit the four `toolchain` keys by hand.
 
+### macOS Dock visibility
+
+Set `host.macos.activationPolicy` to `regular` (the default) for a permanent Dock tile or `accessory` to launch without one. With `regularWhenOpen`, the app launches as an accessory and joins the Dock while it has an open window, including Settings and minimized windows. Closing a primary window kept by a status item removes it from the count. Status popovers do not count. Both accessory launch modes require a launch handler other than `navigate-new`.
+
 ### macOS window size
 
 All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.

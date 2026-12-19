@@ -99,6 +99,8 @@ pub struct MacosAppConfig {
     #[serde(default)]
     pub accessory: bool,
     #[serde(default)]
+    pub dock_when_open: bool,
+    #[serde(default)]
     pub store: bool,
     /// Allow the engine worker when the release plan supports it.
     #[serde(default = "default_worker_engine")]
@@ -123,20 +125,18 @@ pub struct MacosAppConfig {
 
 // A client_mode list uses the first recognized preference.
 fn launches_documents(manifest: &serde_json::Value) -> bool {
-    let Some(mode) = manifest.pointer("/launch_handler/client_mode") else {
-        return false;
-    };
-    mode.as_array()
-        .map_or(std::slice::from_ref(mode), Vec::as_slice)
-        .iter()
-        .filter_map(serde_json::Value::as_str)
-        .find(|s| {
-            matches!(
-                *s,
-                "auto" | "navigate-new" | "navigate-existing" | "focus-existing"
-            )
-        })
-        == Some("navigate-new")
+    let mode = &manifest["launch_handler"]["client_mode"];
+    let modes = mode
+        .as_array()
+        .map_or(std::slice::from_ref(mode), Vec::as_slice);
+    for choice in modes {
+        match choice.as_str() {
+            Some("navigate-new") => return true,
+            Some("auto" | "navigate-existing" | "focus-existing") => return false,
+            _ => continue,
+        }
+    }
+    false
 }
 
 fn default_worker_engine() -> bool {
@@ -203,12 +203,12 @@ impl MacosAppConfig {
         if let Some(os) = macos["minimumOS"].as_str().filter(|s| !s.trim().is_empty()) {
             os.clone_into(&mut config.minimum_os);
         }
-        config.accessory = match macos.get("activationPolicy") {
-            None => false,
-            Some(p) if p == "regular" => false,
-            Some(p) if p == "accessory" => true,
-            _ => return Err("host.macos.activationPolicy must be regular or accessory".into()),
-        };
+        let policy = macos.get("activationPolicy");
+        config.dock_when_open = policy.is_some_and(|p| p == "regularWhenOpen");
+        config.accessory = config.dock_when_open || policy.is_some_and(|p| p == "accessory");
+        if !config.accessory && policy.is_some_and(|p| p != "regular") {
+            return Err("Use regular, accessory or regularWhenOpen for activationPolicy".into());
+        }
         if config.accessory && launches_documents(&value) {
             return Err(
                 "manifest-accessory-documents: accessory apps cannot use navigate-new".into(),
@@ -276,6 +276,7 @@ impl MacosAppConfig {
             window: DEFAULT_WINDOW,
             named_windows: Default::default(),
             accessory: false,
+            dock_when_open: false,
             store: false,
             store_sources: Vec::new(),
             launch: Vec::new(),

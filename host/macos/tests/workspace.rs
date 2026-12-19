@@ -84,12 +84,14 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
         (json!({}), false),
         (json!({"activationPolicy":"regular"}), false),
         (json!({"activationPolicy":"accessory"}), true),
+        (json!({"activationPolicy":"regularWhenOpen"}), true),
     ] {
+        let dynamic = policy["activationPolicy"] == "regularWhenOpen";
         let config = parse(policy, json!(["navigate-existing", "navigate-new"])).unwrap();
+        let plist = render_info_plist(&config).unwrap();
+        assert_eq!(plist.contains("<key>ExactDockWhenOpen</key>"), dynamic);
         assert_eq!(
-            render_info_plist(&config)
-                .unwrap()
-                .contains("<key>LSUIElement</key>\n  <true/>"),
+            plist.contains("<key>LSUIElement</key>\n  <true/>"),
             expected
         );
     }

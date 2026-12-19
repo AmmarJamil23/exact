@@ -97,6 +97,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         }
     };
     let accessory = flag("LSUIElement", config.accessory, "  ");
+    let dock = flag("ExactDockWhenOpen", config.dock_when_open, "  ");
     let otp_key = "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac";
     let otp = flag(otp_key, config.explicit_otp_autofill, "  ");
     let keep = flag("keepRunning", config.window.keep_running, "    ");
@@ -172,7 +173,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
-{accessory}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
+{accessory}{dock}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
   <string>{start_url}</string>
   <key>ExactWindow</key>
   <dict>

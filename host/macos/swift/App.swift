@@ -140,9 +140,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       style: [.titled, .closable, .miniaturizable, .resizable], bounds: ExactWindow.options)
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
-    if let explicitAppearance = win.appearance {
-      view.appearance = explicitAppearance
-    }
+    view.appearance = win.appearance
     win.contentView = view
     win.sessionView = view
     win.initialFirstResponder = view
@@ -174,12 +172,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let review = reviewMacQuit()
     guard review == .terminateNow else { return review }
-    if let win = window {
-      for sheet in win.sheets {
-        win.endSheet(sheet)
-      }
-    }
-    return .terminateNow
+    if let win = window { win.sheets.forEach { win.endSheet($0) } }
+    return review
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -214,17 +208,16 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   @MainActor private func installStandardMenuBar() {
     let mainMenu = NSMenu()
 
-    let appItem = NSMenuItem()
-    mainMenu.addItem(appItem)
-    let appMenu = NSMenu()
+    func submenu(_ title: String) -> NSMenu {
+      let menu = NSMenu(title: title)
+      mainMenu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+      return menu
+    }
+    let appMenu = submenu("")
     let name = ProcessInfo.processInfo.processName
     appMenu.addItem(
       withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    appItem.submenu = appMenu
-
-    let editItem = NSMenuItem()
-    mainMenu.addItem(editItem)
-    let editMenu = NSMenu(title: "Edit")
+    let editMenu = submenu("Edit")
     editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
     editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
     editMenu.addItem(.separator())
@@ -234,27 +227,23 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     addMacPlainPaste(to: editMenu)
     editMenu.addItem(
       withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-    editItem.submenu = editMenu
-
-    let windowItem = NSMenuItem()
-    mainMenu.addItem(windowItem)
-    let windowMenu = NSMenu(title: "Window")
+    let windowMenu = submenu("Window")
     windowMenu.addItem(
       withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     windowMenu.addItem(
       withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-    windowItem.submenu = windowMenu
 
     NSApp.mainMenu = mainMenu
     NSApp.windowsMenu = windowMenu
   }
 }
 
-@MainActor func showMacWindow(_ window: ExactWindow) {
+@MainActor func showMacWindow(_ window: ExactWindow, activate: Bool = true) {
   clearMacReopen(window)
   guard !ExactWindow.headless else { return }
   if window.isMiniaturized { window.deminiaturize(nil) }
   window.makeKeyAndOrderFront(nil)
+  guard activate else { return }
   if #available(macOS 14, *) {
     NSApp.activate()
   } else {

@@ -14,6 +14,8 @@ extension ExactMacAppDelegate {
     }
     func page(_ state: String) {
       until(state) { find("page").flatMap { host.snapshot?.text($0) } == state }
+      let expected: NSApplication.ActivationPolicy = state.hasPrefix("hidden") ? .accessory : .regular
+      precondition(macDockPolicy(self) == expected)
     }
     func press(_ name: String) {
       guard let id = find(name), host.performAccessiblePress(id) else { fatalError(name) }
