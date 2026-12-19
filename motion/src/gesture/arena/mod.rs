@@ -449,11 +449,29 @@ impl GestureArena {
         true
     }
 
-    pub(super) fn pinch_anchor(&self, id: GestureId) -> Option<[f64; 2]> {
-        match &self.recognizers.get(&id)?.spec_state {
-            SpecState::Pinch { anchor, .. } => anchor.map(|(_, focal)| focal),
-            _ => None,
+    pub(super) fn pinch_anchor(&self, pinch: GestureId, pan: GestureId) -> Option<[f64; 2]> {
+        let SpecState::Pinch {
+            anchor: Some((_, mut focal)),
+            ..
+        } = self.recognizers.get(&pinch)?.spec_state
+        else {
+            return None;
+        };
+        // A running pan already moved the photo by its displacement since
+        // the second contact. A pan just past slop has applied nothing.
+        let rec = self.recognizers.get(&pan)?;
+        if let SpecState::Pan {
+            anchor_centroid,
+            cur_centroid,
+            ..
+        } = &rec.spec_state
+        {
+            if rec.state.is_active() {
+                focal[0] += cur_centroid[0] - anchor_centroid[0];
+                focal[1] += cur_centroid[1] - anchor_centroid[1];
+            }
         }
+        Some(focal)
     }
 
     pub(super) fn register_photo_pair(

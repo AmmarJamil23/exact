@@ -1022,7 +1022,7 @@ fn apply_transform_event(
                     GesturePayload::Pan { x, y, .. } => [x, y],
                     // The first move past slop already changes both span and midpoint.
                     GesturePayload::Pinch { focal, .. } => {
-                        arena.pinch_anchor(pinch_id).unwrap_or(focal)
+                        arena.pinch_anchor(pinch_id, pan_id).unwrap_or(focal)
                     }
                     GesturePayload::Rotate { focal, .. } => focal,
                     _ => program.center,
@@ -1108,11 +1108,9 @@ fn apply_transform_event(
                     a.anchor_focal[1] += dy;
                 }
                 GesturePayload::Pinch { focal, scale, .. } => {
-                    // A pinch joining an active pan already has a scale relative to
-                    // the original span. The pan has moved the midpoint.
                     if ev.kind == GestureEventKind::Began {
                         a.pinch_active = true;
-                        a.anchor_focal = focal;
+                        a.anchor_focal = arena.pinch_anchor(pinch_id, pan_id).unwrap_or(focal);
                         a.last_pinch_scale = 1.;
                     }
                     let ratio = (scale / a.last_pinch_scale.max(1e-6)).max(1e-6);
