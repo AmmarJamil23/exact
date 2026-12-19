@@ -21,13 +21,17 @@ fn plain_dialog_header_selects_the_row_solver_only_on_uikit() {
         buttons: false,
         bound_edges: &[],
     });
+    let flex = |host| {
+        let report = missing.admit_on(host, &plan, |_, _| {}).unwrap();
+        report.missing.get("layout.solver.flex").copied()
+    };
+    assert_eq!(flex(AdmissionHost::UIKit), Some(1));
+    assert_eq!(flex(AdmissionHost::Portable), Some(1));
+    assert_eq!(flex(AdmissionHost::AndroidCanvas), None);
+    let current = missing.admit(&plan).unwrap();
     assert_eq!(
-        missing
-            .admit(&plan)
-            .unwrap()
-            .missing
-            .get("layout.solver.flex"),
-        Some(&1)
+        current.missing.get("layout.solver.flex").copied(),
+        flex(AdmissionHost::CURRENT)
     );
     let appkit = emit_appkit(&plan, false, false, true, false).unwrap();
     assert!(!appkit.contains(".with_sheet_headers()"));

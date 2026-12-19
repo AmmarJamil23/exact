@@ -845,7 +845,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             } else {
                 computed::declared_solvers::<SELECT>(p)
             };
-            let flex = flex || (!product.flex && links.sheet_headers(p).is_some());
+            let flex = flex || (!product.flex && links.sheet_headers(p, host).is_some());
             a.count_str(UnlinkedFlex.key(), usize::from(flex && !product.flex), true);
             a.count_str(UnlinkedGrid.key(), usize::from(grid && !product.grid), true);
         }
