@@ -1270,7 +1270,10 @@ fn prepare_inner(
             embed_build::fragment_document(root, scheme, &mode_css, &layout_css, &page.html)
         } else {
             // Keep the reader inline so the published policy includes its script digest.
-            if client_shell && !options.development && !plan.facts.replies.enabled() {
+            // Routes of one plan share a large activation, so a browser fetches it once.
+            let shared = routed && page.activation.len() >= 64 * 1024 && !census.split_regions;
+            let shared = shared && !tx_split && !census.data_regions;
+            if (shared || client_shell && !options.development) && !plan.facts.replies.enabled() {
                 output::cache_session(&mut page, &mut files);
             }
             output::open_document(

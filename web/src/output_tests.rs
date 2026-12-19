@@ -247,3 +247,49 @@ component App
     assert!(!out.parent().unwrap().exists());
     assert_eq!(std::fs::read_to_string(asset).unwrap(), "referenced bytes");
 }
+
+// In a development build every route of shop renders one activation larger than
+// 64 KiB; its documents load that script from one asset instead of each inlining it.
+#[test]
+fn routes_share_one_large_activation_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/shop");
+    let out = dir.path().join("site");
+    let built = crate::build_unmeasured(&crate::Build {
+        app,
+        out: out.clone(),
+        development: true,
+        fragment: None,
+    });
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    let sessions: Vec<_> = std::fs::read_dir(out.join("assets"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("session."))
+        .collect();
+    let [session] = &sessions[..] else {
+        panic!("{sessions:?}");
+    };
+    let tag = format!(r#"<script src="/assets/{session}"></script>"#);
+    let pages = walkdir(&out)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "html"));
+    let scripted: Vec<_> = pages
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .filter(|html| html.contains("<script"))
+        .collect();
+    assert!(scripted.len() > 1 && scripted.iter().all(|html| html.contains(&tag)));
+}
+
+fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(walkdir(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
