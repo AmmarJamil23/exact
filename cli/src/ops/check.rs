@@ -13,6 +13,7 @@ use super::check_admit::{self as admit, rel_display};
 #[path = "check_overlays.rs"]
 mod overlays;
 
+const IOS_PASTE: &str = r#"Remove `paste=`. iOS text fields report edits through `input=`. To attach images from Files, offer a separate `input type="file" accept="image/*" multiple change=picked`. This cannot paste a screenshot."#;
 const CANVAS_ROTATION: &str =
     "Use a literal angle around the z axis on a view, text, image or button with no children.";
 
@@ -405,6 +406,7 @@ pub(super) fn check_source(
                         "The preview cannot report whether a URL opened. Call openURL(url).".into(),
                     ),
                     (true, _, _) => None,
+                    (_, "ios", "handlers.event.paste") => Some(IOS_PASTE.into()),
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }
