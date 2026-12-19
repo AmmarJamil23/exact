@@ -463,6 +463,16 @@ impl Packages {
         !self.providers.is_empty() || !self.legacy.is_empty()
     }
 
+    /// App-owned Swift sources from selected local packages and legacy views.
+    pub fn swift_sources(&self) -> Vec<&Path> {
+        self.providers
+            .iter()
+            .flat_map(|p| p.sources.iter())
+            .chain(&self.legacy)
+            .map(PathBuf::as_path)
+            .collect()
+    }
+
     pub fn attach(
         &self,
         ctx: &Build<'_>,
