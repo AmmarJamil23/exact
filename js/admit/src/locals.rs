@@ -212,18 +212,12 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
         // Even postfix ++ and -- return the old value after ToNumeric.
         Expression::NumericLiteral(_) | Expression::UpdateExpression(_) => true,
         Expression::Identifier(id) => id.reference_id.get().is_some_and(|r| numbers.contains(&r)),
-        Expression::UnaryExpression(unary) => match unary.operator {
-            UnaryOperator::UnaryPlus => true,
-            UnaryOperator::UnaryNegation => operand(&unary.argument),
-            _ => false,
-        },
+        Expression::UnaryExpression(unary) => {
+            unary.operator.is_arithmetic() || unary.operator.is_bitwise()
+        }
         Expression::BinaryExpression(binary) => match binary.operator {
             BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
-            // Only addition can concatenate. Mixing Number and BigInt throws.
-            op if op.is_arithmetic() || op.is_bitwise() => {
-                operand(&binary.right) || operand(&binary.left)
-            }
-            _ => false,
+            op => op.is_arithmetic() || op.is_bitwise(),
         },
         Expression::ConditionalExpression(cond) => {
             operand(&cond.consequent) && operand(&cond.alternate)
