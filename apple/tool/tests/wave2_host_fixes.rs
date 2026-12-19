@@ -1018,28 +1018,28 @@ extension SessionView {{
     );
     // Exercise the mounted child without requiring the arrangement container SDK.
     let arrangement = include_str!("../../swift/ArrangementHost.swift");
-    let pane = arrangement
-        .find("private final class MeasuredPane:")
-        .unwrap();
+    let pane = arrangement.find("func reportArrangedOwners(").unwrap();
     let end = arrangement[pane..].find("@available(iOS 27.1, *)").unwrap() + pane;
     let sidebar = include_str!("../../swift/TabSidebar.swift");
     let report = sidebar.find("@MainActor func reportTabOwners(").unwrap();
     let text = format!(
         r#"{text}
+{}
 @MainActor
 {}
 @MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{
-  MeasuredPane(host, 30, 1)
+  ContentPane(host, 30, 1, mounted: arrangedParent)
 }}
 @MainActor private struct Arrangements {{
-  let roots: [UInt32: MeasuredPane]
+  let roots: [UInt32: ContentPane]
   static func installed(_ host: SessionView) -> Arrangements? {{
-    guard let pane = host.views[30]?.next as? MeasuredPane else {{ return nil }}
+    guard let pane = host.views[30]?.next as? ContentPane else {{ return nil }}
     return Arrangements(roots: [30: pane])
   }}
 }}
 {}
 "#,
+        include_str!("../../swift/ContentPane.swift"),
         &arrangement[pane..end],
         &sidebar[report..]
     );
@@ -1076,13 +1076,13 @@ extension SessionView {{
     }
     for (from, to, failure) in [
         (
-            "view.isHidden = true\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
-            "view.isHidden = true",
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
         ),
         (
-            "view.backgroundColor = .systemBackground\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
-            "view.backgroundColor = .systemBackground",
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
         ),
         (

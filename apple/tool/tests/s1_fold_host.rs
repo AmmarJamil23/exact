@@ -640,6 +640,16 @@ struct FoldHostProbeMain {
       "tabletop vertical segments mismatch: \(tabletop.segments.0) / \(tabletop.segments.1)"
     )
 
+    let crossed = FoldHost.computeFold(
+      bounds: CGRect(x: 0, y: 0, width: 520, height: 680),
+      divisions: [(CGRect(x: 200, y: 0, width: 20, height: 680), true),
+                  (CGRect(x: 0, y: 320, width: 520, height: 40), true)],
+      hingeFolded: true)
+    check(crossed.segment_count == 4 && crossed.segments.1.x == 220 && crossed.segments.1.y == 0
+      && crossed.segments.2.x == 0 && crossed.segments.2.y == 360 && crossed.segments.3.x == 220
+      && crossed.segments.3.y == 360 && crossed.segments.3.width == 300 && crossed.segments.3.height == 320,
+      "crossed hinges must emit four segments in row-major order")
+
     // 5. Layout region sampling on real UIView (iOS 26+/27+ populates present == true).
     let view = SessionView(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
     view.layoutMargins = UIEdgeInsets(top: 12, left: 16, bottom: 14, right: 18)

@@ -11,7 +11,8 @@ use exact_plan::{ActionsId, ArgsRange, Code, EventKind, NodesId, Plan, StrId, Va
 #[cfg(not(exact_core_no_std))]
 use std::collections::HashMap as FastMap;
 
-const BODY_CACHE_LIMIT: usize = 1024;
+const BODY_CACHE_LIMIT: usize = 256;
+const BODY_CACHE_STEP_LIMIT: usize = 4096;
 type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
 
 #[derive(Default)]
@@ -20,7 +21,8 @@ pub struct Bodies {
     cache: RefCell<(
         FastMap<(u32, u32), Rc<[Step]>>,
         FastMap<u64, (u32, u32)>,
-        VecDeque<(u32, u32, u64)>,
+        VecDeque<(u32, u32, u64, u32)>,
+        usize,
     )>,
 }
 
@@ -56,21 +58,48 @@ impl Bodies {
             Some(steps) => steps,
             None => Rc::from((self.lower.ok_or("missing body lowerer")?)(&bytes)?),
         };
+        let step_cost = steps.len();
+        if step_cost > BODY_CACHE_STEP_LIMIT {
+            return Ok(steps);
+        }
         let mut cache = self.cache.borrow_mut();
         if let Some(existing) = cache.0.get(&key) {
             return Ok(existing.clone());
         }
-        if cache.2.len() >= BODY_CACHE_LIMIT {
-            if let Some((o, l, h)) = cache.2.pop_front() {
-                cache.0.remove(&(o, l));
-                if cache.1.get(&h) == Some(&(o, l)) {
-                    cache.1.remove(&h);
+        let mut evicted = false;
+        while cache.2.len() >= BODY_CACHE_LIMIT
+            || cache.3.saturating_add(step_cost) > BODY_CACHE_STEP_LIMIT
+        {
+            let Some((o, l, h, n)) = cache.2.pop_front() else {
+                break;
+            };
+            cache.0.remove(&(o, l));
+            if cache.1.get(&h) == Some(&(o, l)) {
+                cache.1.remove(&h);
+            }
+            cache.3 = cache.3.saturating_sub(n as usize);
+            evicted = true;
+        }
+        if evicted {
+            #[cfg(not(exact_core_no_std))]
+            {
+                if cache.0.capacity() > 64 && cache.0.len() * 4 < cache.0.capacity() {
+                    cache.0.shrink_to_fit();
                 }
+                if cache.1.capacity() > 64 && cache.1.len() * 4 < cache.1.capacity() {
+                    cache.1.shrink_to_fit();
+                }
+            }
+            if cache.2.capacity() > 64 && cache.2.len() * 4 < cache.2.capacity() {
+                cache.2.shrink_to_fit();
             }
         }
         cache.0.insert(key, steps.clone());
         cache.1.entry(hash).or_insert(key);
-        cache.2.push_back((code.offset, code.len, hash));
+        cache
+            .2
+            .push_back((code.offset, code.len, hash, step_cost as u32));
+        cache.3 += step_cost;
         Ok(steps)
     }
 }

@@ -259,7 +259,11 @@ impl Forest {
                 run.args
                     .push(body.run_with(&mut run.scratch, p, caller.base)?);
             }
-            Some(run.args.drain(..).collect::<Rc<[Value]>>())
+            let values = run.args.drain(..).collect::<Rc<[Value]>>();
+            if run.args.capacity() > 16 {
+                run.args.shrink_to(16);
+            }
+            Some(values)
         };
         let mut frame = call.frame(
             p.arm(def.arm).region.0,

@@ -356,8 +356,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_horiz",
-            "if let ys = ySplit, ys.start > 0, ys.end < h {",
-            "if false, let ys = ySplit, ys.start > 0, ys.end < h {",
+            "ySplit = (relY, relY + f.height)",
+            "ySplit = nil",
             "tabletop",
             false,
         ),
@@ -405,8 +405,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_visible_ancestor",
-            "cur = v.superview",
-            "cur = nil",
+            r"sequence(first: view, next: \.superview)",
+            "[view]",
             "hidden ancestor wrapper ran a fold spring",
             true,
         ),

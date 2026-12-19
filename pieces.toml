@@ -1434,6 +1434,7 @@ grow = [
   [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
   [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
+  [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
 ]
 
 [[piece]]

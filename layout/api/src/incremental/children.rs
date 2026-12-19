@@ -143,7 +143,10 @@ impl Bookmarks {
     }
     pub fn remove(&mut self, arena: &FragmentArena, node: &NodeKey) {
         if let Some(mark) = self.0.as_mut().and_then(|table| table.remove(node)) {
-            arena.retire_values(mark.overlays)
+            arena.retire_values(mark.overlays);
+            if self.0.as_ref().is_some_and(|table| table.is_empty()) {
+                self.0 = None;
+            }
         }
     }
     pub fn clear(&mut self, arena: &FragmentArena) {

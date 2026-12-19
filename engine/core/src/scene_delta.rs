@@ -1201,31 +1201,22 @@ impl crate::CoreSession {
         let pending = &self.scene.pending;
         let edits = pending.edits.give_back();
         let children = pending.children.as_ref().is_some_and(Tree::give_back);
-        if edits || children {
-            self.scratch.release_idle();
-            // A sparse edit at a high slot needs its page again on the next turn.
-            if self.scratch.writes.is_empty() {
-                self.staged_text.rows.release_if_bulk();
-            }
+        if (edits || children) && self.scratch.writes.is_empty() {
+            self.staged_text.rows.release_if_bulk();
         }
         let reader = &self.scene.reader;
         reader.nodes.give_back();
-        if let Some(directed) = &reader.directed {
-            directed.give_back();
-        }
+        let _ = reader.directed.as_ref().map(|d| d.give_back());
         self.texts.give_back();
         self.keyed.orders.give_back();
-        if let Some(pool) = &self.properties.pool {
-            pool.give_back();
-        }
+        let _ = self.properties.pool.as_ref().map(Pool::give_back);
         self.layout.reclaim_pool();
         if self.scratch.journal.records_len() == 0 {
-            for page in self.arena.frozen_pages() {
-                self.nodes.drop_empty_page(page);
-                self.layout.rows.drop_empty_page(page);
+            self.scratch.release_idle();
+            if core::mem::take(&mut self.arena.reclaim_pages) {
+                self.nodes.reclaim_empty_pages();
+                self.layout.rows.reclaim_empty_pages();
             }
-            self.nodes.rows.trim();
-            self.layout.rows.rows.trim();
         }
     }
     /// Read one frame from the committed scene without retaining the row or its fields.

@@ -3337,11 +3337,15 @@ dismissal against the picker window itself.
     under 64 lines even if two successive markers are at opposite
     ends of adjacent groups. Typing the first star to open emphasis
     can then leave the surrounding sections alone.
-  - Otherwise try breaks every 32 lines. Use them only if every group
-    rules out escapes and quotes and the parser pairs every possible
-    delimiter for emphasis, strikethrough or inline code inside the
-    group. Apply the [inline rules](../markdown/src/inline.rs) to skip
-    three literal characters. An underscore between two Unicode letters
+  - Otherwise try breaks every 32 lines. Reject a break if a line
+    in any group starts with a quote marker after whitespace. A quote
+    can change which paragraph the next line continues. Backslash
+    escapes and links in angle brackets stop at a line break. Allow
+    them, Windows paths and comparisons inside prose. Still require
+    the parser to pair every possible bracket or delimiter for
+    emphasis, strikethrough or inline code within its group.
+    Apply the [inline rules](../markdown/src/inline.rs) to skip three
+    literal characters. An underscore between two Unicode letters
     or numbers cannot start or end emphasis. Neither can a star with
     whitespace on both sides. Strikethrough requires two tildes.
     If the check fails, split only at explicit markers. A possible fence or
@@ -3367,6 +3371,22 @@ dismissal against the picker window itself.
     34.82 ms. These measurements exclude display refresh.
     In eight separate pairs on emphasized lines without identifiers,
     the same edit measured 0.67 ms before and 0.73 ms after at p95.
+  - Repeat the [edit and redraw check](../host/windows/form/tests/desktop/device.rs)
+    with `*Report* at C:\reports\order_id if 0 < count && price > 2`
+    on every line. Require the same 32-line context and a single
+    new layout. Compare the pixels before the first edit, after it
+    and after restoring the original letter.
+    On Windows 11 x64, run two pairs in each build order.
+    Replace the first letter of Report in the middle of 1 MiB.
+    Take 200 timings after 20 warmups per run. The median p95 through
+    GDI flush went from 20.52 to 0.71 ms as the context fell from
+    16,385 lines to 32. The median cost of building the index rose
+    from 2.19 to 9.92 ms. The first draw including that work took
+    24.68 ms before and 16.70 ms after at the median. On the control
+    without paths or comparisons, run first in each process, the
+    median p95 went from 0.68 to 0.64 ms. Its median first draw
+    went from 31.01 to 36.27 ms and varied in both directions.
+    These figures exclude display refresh.
   - A table header and alignment line stay together. Give each data
     row its own layout group. [Style the cells](../markdown/src/style.rs)
     with the same inline parser used for the whole table. Delimiters
