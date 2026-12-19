@@ -42,7 +42,7 @@ pub fn typescript_exporting(
     out.push('\n');
     emit_type_rows(plan, "T", false, &mut out)?;
     // Named record exports can include A0. The compiler reserves names starting with __.
-    let answer = if plan.fields.iter().any(|field| field.default.len > 0) {
+    let answer = if !plan.field_defaults.is_empty() {
         emit_type_rows(plan, "__A", true, &mut out)?;
         "__A"
     } else {
@@ -488,10 +488,9 @@ fn emit_type_rows(
             }
             TypeKind::Record => {
                 out.push_str("{ ");
-                for field in &plan.fields
-                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
-                {
-                    let opt = if optional_defaults && field.default.len > 0 {
+                for id in row.fields.iter() {
+                    let field = plan.field(id);
+                    let opt = if optional_defaults && plan.default_for_field(id).is_some() {
                         "?"
                     } else {
                         ""
