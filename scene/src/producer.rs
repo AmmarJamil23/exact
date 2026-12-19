@@ -164,7 +164,7 @@ impl Producer {
     }
 
     /// Publish an already-constructed incremental delta directly against the acknowledged base
-    /// without rebuilding full-scene `placed()` maps (`LLP 1250.003` D1).
+    /// without rebuilding full-scene placement indexes (`LLP 1250.003` D1).
     /// Callers may invoke `attach_replaces` on the encoded revision before applying it to `walked`
     /// and pass `next_tables` produced only after encoding and validation succeed.
     pub fn publish_delta_with<F, T>(
@@ -356,7 +356,27 @@ impl Producer {
             )
             .map(Some);
         };
-        let tree_diff = diff_items_fast(last, tables);
+        Revision::encode_diff(header, last, tables, diff_items_fast(last, tables))
+    }
+}
+
+impl Revision {
+    /// Compare the engine's complete projections. Every changed tree sends
+    /// its roots, even when a reorder leaves all node records in place.
+    #[doc(hidden)]
+    pub fn compared(header: Header, last: &Tables, tables: &Tables) -> Refused<Option<Self>> {
+        if last == tables {
+            return Ok(None);
+        }
+        Self::encode_diff(header, last, tables, Some(diff_items_placed(last, tables)))
+    }
+
+    fn encode_diff(
+        header: Header,
+        last: &Tables,
+        tables: &Tables,
+        tree_diff: Option<ItemDiff<'_>>,
+    ) -> Refused<Option<Self>> {
         let same_tree = tree_diff.is_none();
         let mut rev = match tree_diff {
             None => Revision { header, ..Revision::default() },
@@ -560,26 +580,61 @@ fn diff_items<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
     (upserts, removals)
 }
 
-#[cold]
 fn diff_items_placed<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
-    let (old, new) = (placed(last), placed(tables));
+    let (old, new) = (Placed::of(last), Placed::of(tables));
     let removals = last
         .items
         .iter()
-        .filter(|i| new.get(&i.node.node).is_none_or(|n| n.0.node.generation != i.node.generation))
+        .filter(|i| new.get(i.node.node).is_none_or(|n| n.0.node.generation != i.node.generation))
         .map(|i| Removal { key: i.node.key(), table: Table::Node as u32 })
         .collect();
     let upserts: Vec<&Item> =
-        tables.items.iter().filter(|i| old.get(&i.node.node) != new.get(&i.node.node)).collect();
+        tables.items.iter().filter(|i| old.get(i.node.node) != new.get(i.node.node)).collect();
     (upserts, removals)
 }
 
-/// Each node's record and parent, by id.
-#[cold]
-fn placed(t: &Tables) -> IdMap<u32, (&Item, Option<u32>)> {
-    let parents = t.items.iter().flat_map(|i| i.children.iter().map(|&c| (c, i.node.node)));
-    let parents: IdMap<u32, u32> = parents.collect();
-    t.items.iter().map(|i| (i.node.node, (i, parents.get(&i.node.node).copied()))).collect()
+/// Each node's record and parent, indexed densely when ids stay compact.
+enum Placed<'a> {
+    Dense(Vec<Option<(&'a Item, Option<u32>)>>),
+    Sparse(alloc::collections::BTreeMap<u32, (&'a Item, Option<u32>)>),
+}
+
+impl<'a> Placed<'a> {
+    fn of(t: &'a Tables) -> Self {
+        let max_id = t.items.iter().map(|i| i.node.node as usize).max().unwrap_or(0);
+        if max_id <= t.items.len().saturating_mul(4).saturating_add(64) {
+            let mut slots = vec![None; max_id + 1];
+            for item in &t.items {
+                slots[item.node.node as usize] = Some((item, None));
+            }
+            for item in &t.items {
+                for &child in &item.children {
+                    if let Some(Some((_, parent))) = slots.get_mut(child as usize) {
+                        *parent = Some(item.node.node);
+                    }
+                }
+            }
+            return Self::Dense(slots);
+        }
+        let mut placed: alloc::collections::BTreeMap<_, _> =
+            t.items.iter().map(|i| (i.node.node, (i, None))).collect();
+        for item in &t.items {
+            for child in &item.children {
+                if let Some((_, parent)) = placed.get_mut(child) {
+                    *parent = Some(item.node.node);
+                }
+            }
+        }
+        Self::Sparse(placed)
+    }
+
+    #[inline]
+    fn get(&self, id: u32) -> Option<(&'a Item, Option<u32>)> {
+        match self {
+            Self::Dense(slots) => slots.get(id as usize).copied().flatten(),
+            Self::Sparse(map) => map.get(&id).copied(),
+        }
+    }
 }
 
 impl Producer {

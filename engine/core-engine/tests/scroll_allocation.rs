@@ -168,6 +168,38 @@ fn rows(count: u32) -> Tables {
 }
 
 #[test]
+fn ordered_rows_need_no_hit_allocations_or_per_row_walk_buffers() {
+    use exact_scene::{PaintOrder, Side};
+
+    for ranked in [false, true] {
+        let mut tables = rows(1024);
+        if ranked {
+            <PaintOrder as Side>::of_mut(&mut tables.sides)
+                .insert(2048, (PaintOrder::new(2048, 1, 0, 0), String::new()));
+        }
+        let mut producer = Producer::new(1, 1).unwrap();
+        producer.walked(tables).unwrap().unwrap();
+        let scene = producer.snapshot();
+
+        ALLOCATIONS.with(|c| c.set(Some(0)));
+        let hit = scene.hit(0., 0., &|_| (0., 0.));
+        let hits = ALLOCATIONS.with(|c| c.replace(Some(0))).unwrap();
+        let painted = scene.paint_order();
+        let paint = ALLOCATIONS.with(|c| c.replace(Some(0))).unwrap();
+        let read = scene.reading_order();
+        let reading = ALLOCATIONS.with(|c| c.replace(None)).unwrap();
+        assert_eq!(hit, None);
+        assert_eq!(painted, read);
+        assert_eq!(read.len(), 2049);
+        assert_eq!(hits, 0);
+        assert!(
+            paint <= 4 && reading <= 4,
+            "paint {paint}, reading {reading}"
+        );
+    }
+}
+
+#[test]
 fn retiring_a_window_packs_removals_without_per_node_allocations() {
     fn retire(count: u32) -> usize {
         let mut producer = Producer::new(1, 1).unwrap();

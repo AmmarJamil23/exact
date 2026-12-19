@@ -67,7 +67,6 @@ pub(crate) struct ItemStore {
 }
 
 impl ItemStore {
-    #[cfg(any(not(exact_core_no_std), test))]
     #[inline]
     pub(crate) fn len(&self) -> usize {
         self.dense.len()
