@@ -94,7 +94,7 @@ fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Refusals kept for the view to take; later ones wait for room.
+/// Refusals kept for the view (LLP 1187.000 A14).
 pub const MAX_PENDING_REFUSALS: usize = 8;
 
 /// What a session's frame thread reports to its session: readiness, the
@@ -132,9 +132,7 @@ impl Status {
         status.refuse(Refusal(reason));
         status
     }
-    /// Records a refusal as the latest, and for the view to take while fewer
-    /// than [`MAX_PENDING_REFUSALS`] wait. Recoverable refusals do not fire
-    /// the terminal fault sink (LLP 1225.004 D4).
+    /// Only terminal failures reach the sink (LLP 1225.004 D4).
     pub(crate) fn set_fault_sink(&self, sink: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
         *lock(&self.fault_sink) = sink;
     }
@@ -185,11 +183,23 @@ impl Status {
 
     fn written(&self, result: Result<(), Refusal>, wake: &dyn Fn()) {
         let failed = self.write_failed.swap(result.is_err(), Ordering::SeqCst);
-        if let Err(why) = result {
-            if !failed {
-                self.refuse(why);
-                wake();
+        if let (false, Err(why)) = (failed, result) {
+            let mut pending = lock(&self.untaken);
+            if pending.len() == MAX_PENDING_REFUSALS {
+                pending.pop_front();
             }
+            if self.terminal_fault_reported.load(Ordering::SeqCst) {
+                // The view uses the last refusal as the reason the world ended.
+                let Some(last) = pending.len().checked_sub(1) else {
+                    return;
+                };
+                pending.insert(last, why);
+            } else {
+                pending.push_back(why.clone());
+                *lock(&self.refusal) = Some(why);
+            }
+            drop(pending);
+            wake();
         }
     }
 
@@ -779,12 +789,21 @@ fn a_persistent_save_error_is_reported_once_until_success() {
     status.opened(Some(SaveStore::open(&dir, "world").unwrap()));
     let flush = |bytes: &[u8]| status.envelope(bytes, None, &*wake);
     flush(b"one");
+    for n in 0..MAX_PENDING_REFUSALS {
+        status.refuse(Refusal(n.to_string()));
+    }
     std::fs::create_dir(&partial).unwrap();
     status.enqueue(b"two".to_vec(), &wake).unwrap();
     flush(b"three");
     assert_eq!(std::fs::read(&file).unwrap(), b"one");
     assert_eq!(status.saved().unwrap(), b"three");
-    assert!(status.take_refusal().is_some());
+    status.refuse(Refusal("later".into()));
+    for n in 1..MAX_PENDING_REFUSALS {
+        assert_eq!(status.take_refusal().unwrap().0, n.to_string());
+    }
+    let failure = status.take_refusal().unwrap().0;
+    assert!(failure.contains("write a save whole"), "{failure}");
+    flush(b"three");
     assert!(status.take_refusal().is_none());
     std::fs::remove_dir(&partial).unwrap();
     flush(b"three");
@@ -794,4 +813,25 @@ fn a_persistent_save_error_is_reported_once_until_success() {
     assert!(status.take_refusal().is_some());
     status.finish_saves();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn the_view_keeps_the_terminal_reason_when_a_pending_save_fails() {
+    let status = Status::default();
+    let fail = |reason: &str| status.written(Err(Refusal(reason.into())), &|| {});
+    fail("one");
+    status.written(Ok(()), &|| {});
+    fail("two");
+    assert_eq!(status.take_refusal().unwrap().0, "one");
+    assert_eq!(status.take_refusal().unwrap().0, "two");
+    status.written(Ok(()), &|| {});
+    for _ in 1..MAX_PENDING_REFUSALS {
+        status.refuse(Refusal("input".into()));
+    }
+    status.refuse(Refusal("fatal".into()));
+    status.report_terminal_fault("fatal");
+    fail("save");
+    let last = std::iter::from_fn(|| status.take_refusal()).last().unwrap();
+    assert_eq!(last.0, "fatal");
 }
