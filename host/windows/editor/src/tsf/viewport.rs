@@ -67,6 +67,13 @@ pub(super) struct Hit {
     pub trailing: bool,
 }
 
+impl Hit {
+    // At a wrap, land on the side of the grapheme we just crossed.
+    fn step(at: usize, trailing: bool) -> Self {
+        Self { at, trailing }
+    }
+}
+
 pub(super) struct Paragraph {
     number: usize,
     start: usize,
@@ -246,9 +253,8 @@ impl<'a> Builder<'a> {
             std::iter::once(number)
                 .chain(suffix)
                 .filter_map(move |index| {
-                    let p = view
-                        .paragraphs
-                        .get(index.checked_sub(view.paragraphs[0].number)?)?;
+                    let offset = index.checked_sub(view.paragraphs[0].number)?;
+                    let p = view.paragraphs.get(offset)?;
                     Some((p, view.revision == revision && index == number))
                 })
         });
@@ -282,7 +288,7 @@ impl<'a> Builder<'a> {
         let text = if deferred {
             Text::Deferred(line.into())
         } else {
-            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
+            Text::Local(super::utf16(line, |unit| unit))
         };
         // An edit above a paragraph can change its styles without
         // changing the text. Check both before keeping an offscreen row,
@@ -327,9 +333,9 @@ impl<'a> Builder<'a> {
                         format: self.format.clone(),
                         effects,
                     };
-                    prepare
-                        .ok_or(E_UNEXPECTED)?
-                        .paragraph(request, factory, self.queued_span)?
+                    let worker = prepare.ok_or(E_UNEXPECTED)?;
+                    let queued = self.queued_span.map(|span| (span, &self.source));
+                    worker.paragraph(request, factory, queued)?
                 }
                 Text::Local(units) => prepare::layout(
                     factory,
@@ -402,7 +408,7 @@ impl Layout {
         #[cfg(feature = "markdown")]
         let markdown = doc.markdown();
         drop(doc);
-        let active_end = store.active_end(&selection);
+        let (_, active_end) = store.anchor_and_caret(&selection);
         // Reflow can retire every layout while the reader is several
         // screens away from the caret. Keys still need the caret's rows.
         let requested = store.reveal.get();
@@ -795,10 +801,7 @@ impl Layout {
         if *anchor == at && from != at {
             *anchor = doc.adjacent(next, !forward).map_err(super::position)?;
         }
-        Ok(Hit {
-            at: next,
-            trailing: forward,
-        })
+        Ok(Hit::step(next, forward))
     }
 
     pub fn vertical(
@@ -1019,6 +1022,10 @@ impl Layout {
         Ok((rect, clipped.into()))
     }
 
+    pub fn scrolled_from(&self, old: &Self) -> bool {
+        self.revision == old.revision && self.repaint_pair(old, true).is_some()
+    }
+
     // Navigation can borrow free history slots for long paragraphs.
     // Keep the original size during a resize drag.
     pub fn can_save(&self, next: &Self, saved: Option<&Self>) -> bool {
@@ -1032,6 +1039,9 @@ impl Layout {
             });
             if self.target != next.target || !available {
                 return false;
+            }
+            if next.scrolled_from(self) {
+                return self.fits_with(None);
             }
         }
         let retained = next.paragraphs[0].number..=next.paragraphs.back().unwrap().number;
@@ -1094,7 +1104,7 @@ impl Layout {
         let tall = self.wrap_width.is_some()
             && a.height.min(b.height) > (self.bounds.bottom - self.bounds.top) as f32;
         if scrolling {
-            return (tall && a.x == b.x && a.layout == b.layout).then_some((a, b));
+            return (tall && a.x == b.x && a.y != b.y && a.layout == b.layout).then_some((a, b));
         }
         let fixed = || a.y == b.y && a.text.may_have_pictures() && b.text.may_have_pictures();
         (colored && a.x == b.x && (tall || fixed())).then_some((a, b))
@@ -1162,7 +1172,7 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
 impl Store {
     fn early_arrow(&self, at: usize, right: bool) -> Option<Hit> {
         let doc = self.document.borrow();
-        // Moving into the letter on this side of the caret cannot
+        // Moving into the grapheme on this side of the caret cannot
         // cross a wrap. The opposite key may enter another row or run.
         let forward = !self.trailing.get();
         let next = doc.adjacent(at, forward).ok()?;
@@ -1170,23 +1180,19 @@ impl Store {
         let index = text.utf16_cu_to_char(at);
         if (1..=64).contains(&at.abs_diff(next)) {
             let other = text.utf16_cu_to_char(next);
-            let letter = text.slice(index.min(other)..index.max(other));
-            if super::edge::letter_rtl(letter.chars()) == Some(right != forward)
+            let cluster = text.slice(index.min(other)..index.max(other));
+            if super::edge::step_rtl(cluster.chars()) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
                 && self.direction_known(&doc, at, true)
             {
-                return Some(Hit {
-                    at: next,
-                    trailing: forward,
-                });
+                return Some(Hit::step(next, forward));
             }
         }
         if self.multiline {
             let at = inward(&doc, at, right, false)?;
-            return self.direction_known(&doc, at, false).then_some(Hit {
-                at,
-                trailing: right,
-            });
+            return self
+                .direction_known(&doc, at, false)
+                .then_some(Hit::step(at, right));
         }
         let neighbor = |forward| {
             let next = doc.adjacent(at, forward).ok()?;
@@ -1205,19 +1211,15 @@ impl Store {
             return None;
         }
         let forward = right != rtl;
-        Some(Hit {
-            at: if forward { after } else { before },
-            trailing: forward,
-        })
+        Some(Hit::step(if forward { after } else { before }, forward))
     }
 
-    // UAX #9 I1 and I2 preserve a strong letter's direction inside
-    // an embedding or isolate. Only an override can reverse the letter.
-    fn direction_known(&self, doc: &crate::Document, at: usize, strong: bool) -> bool {
+    // A letter or digit keeps its direction inside embeddings and isolates.
+    fn direction_known(&self, doc: &crate::Document, at: usize, fixed: bool) -> bool {
         let line = doc.text.char_to_line(doc.text.utf16_cu_to_char(at));
         if let Some((revision, number, restricted)) = self.direction_check.get() {
             if revision == doc.revision() && number == line {
-                return strong || !restricted;
+                return fixed || !restricted;
             }
         }
         let mut restricted = false;
@@ -1230,7 +1232,7 @@ impl Store {
         }
         self.direction_check
             .set(Some((doc.revision(), line, restricted)));
-        strong || !restricted
+        fixed || !restricted
     }
 
     pub(super) fn arrow(
@@ -1308,11 +1310,8 @@ impl Store {
         if self.moved.get() || self.preparing() {
             return Err(TS_E_NOLAYOUT.into());
         }
-        let at = self
-            .document
-            .borrow()
-            .adjacent(at, right)
-            .map_err(super::position)?;
+        let doc = self.document.borrow();
+        let at = doc.adjacent(at, right).map_err(super::position)?;
         Ok(Hit {
             at,
             trailing: false,
@@ -1334,16 +1333,8 @@ impl Store {
         let view = self.painted_layout()?;
         let selection = self.selection();
         (selection == view.selection
-            && self.active_end(&selection) == view.active_end
+            && self.anchor_and_caret(&selection).1 == view.active_end
             && self.trailing.get() == view.trailing)
             .then_some((selection, view.active_end))
-    }
-
-    pub(super) fn active_end(&self, selection: &Range<usize>) -> usize {
-        if self.style.get().ase == TS_AE_START {
-            selection.start
-        } else {
-            selection.end
-        }
     }
 }

@@ -16,14 +16,6 @@ impl DialogState {
         self.in_flight = None;
         self.presented.clear();
     }
-
-    pub(super) fn discard_replay(&mut self) -> bool {
-        if self.selected {
-            self.pending.clear();
-            self.in_flight = None;
-        }
-        self.selected
-    }
 }
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
@@ -72,14 +64,12 @@ where
         // Pin both mounts before a later input can reuse an authored name.
         let session = self.session.as_ref().expect("mounted dialog target");
         let (reader, style) = (session.reader(), session.style_reader());
-        let mut by_id = std::collections::BTreeMap::new();
-        for (name, node, slot) in self.command_targets(&reader, &self.view.numbers) {
-            by_id.entry(name).or_insert((node, slot));
-        }
+        let by_id = self.command_targets();
         let resolve = |arg: &exact_plan::Value| {
-            let &(node, slot) = by_id.get(arg.as_str()?)?;
+            let target = by_id.get(arg.as_str()?)?;
+            let slot = target.slot;
             let row = || reader.get(slot).map(|row| row.mount_generation);
-            Some((node, style.list_generation(slot).or_else(row)?))
+            Some((target.node, style.list_generation(slot).or_else(row)?))
         };
         use DialogAction::{Close, Hide, Show, ShowModal};
         let parsed = commands.into_iter().filter_map(|(name, args)| {
@@ -172,6 +162,11 @@ where
     /// Does the host need to acknowledge this revision to receive a dialog command?
     pub fn has_in_flight_dialog_commands(&self) -> bool {
         matches!(&self.view.dialogs.in_flight, Some((_, commands)) if !commands.is_empty())
+    }
+
+    /// Does this revision carry commands even if a companion projects no table changes?
+    pub fn has_in_flight_commands(&self) -> bool {
+        self.window.in_flight_host_commands.is_some() || self.has_in_flight_dialog_commands()
     }
 
     /// True when an imperative `showModal` command is staged or in flight to the host.

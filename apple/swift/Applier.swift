@@ -142,6 +142,7 @@ final class SessionView: UIView {
     private var needsAppearanceRefresh = false
     func scheduleAppearanceRefresh() {
       needsAppearanceRefresh = true
+      scheduleHatchAppearanceRefresh(self)
       setNeedsLayout()
     }
   #endif
@@ -353,17 +354,19 @@ final class SessionView: UIView {
     #if FIELD
       var adoptedPromptFields: Set<UInt32> = []
       func adoptPromptField(_ id: UInt32, _ field: UITextField) {
+        let previous = views[id]
         #if ACCESSIBILITY_HIDDEN || PROMPT_FIELDS
           field.accessibilityElementsHidden = views[id]?.accessibilityElementsHidden == true
         #endif
-        if let replaced = views[id] as? UITextField { retireField(id, replaced) }
-        views[id]?.removeFromSuperview()
+        if let replaced = previous as? UITextField { retireField(id, replaced) }
+        previous?.removeFromSuperview()
         (views[id], field.tag) = (field, Int(id))
         adoptedPromptFields.insert(id)
         installField(field, inPrompt: true)
         fieldFace(id)
         if let node = snapshot?.node(id) { updateHover(field, node) }
         updateTestIdentifier(id)
+        hatchFace(self, id, replacing: previous)
       }
     #endif
   #endif
@@ -553,6 +556,7 @@ final class SessionView: UIView {
       controlFace(id)
     }
     let colourChanged = traitCollection.hasDifferentColorAppearance(comparedTo: previous)
+    if colourChanged { scheduleHatchAppearanceRefresh(self) }
     #if COLOUR_SCOPES
       // UIKit updates descendants after this callback. Resolve their layer colours at layout.
       if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
@@ -577,10 +581,10 @@ final class SessionView: UIView {
     #endif
     refreshImages()
     #if NAV_CHROME
+      refreshChromeBadges(self, nil, nil)
       if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
         refreshChromeTitles(nil)
       }
-      refreshChromeBadges(self, nil, nil)
     #endif
     refreshButtonMetrics(self)
     refreshRowRasterTraits(self)
@@ -593,6 +597,7 @@ final class SessionView: UIView {
         refreshAppearance()
       }
     #endif
+    flushHatchAppearanceRefresh(self)
     _ = resize(frame)
   }
   func resize(_ frame: CGRect) -> Bool {
@@ -724,6 +729,7 @@ final class SessionView: UIView {
     failure = label
   }
   func dispose() {
+    guard beginHatchDispose(self) else { return }
     radioGroups.dispose()
     acknowledgement.map(CFRunLoopObserverInvalidate)
     (acknowledgement, snapshot) = (nil, nil)
@@ -760,8 +766,13 @@ final class SessionView: UIView {
     #endif
     // The open sign-in sheet ends while the session it answers still exists.
     closeAuthHost(self)
-    if let session { exact_session_free(session) }
-    session = nil
+    if let session {
+      self.session = nil
+      releaseHatchSession(self, session)
+    }
+    finishHatchDispose(self) { $0.disposeTail() }
+  }
+  private func disposeTail() {
     closeDeliveryHost(self)
     closeRowRasterHost(self)
     closeWorkerHost(self)
@@ -860,33 +871,6 @@ final class SessionView: UIView {
     let base = bodyTextFont(self, body, size)
     return resolveFontFamilyHook(self, id, styledFont(id, base))
   }
-  func childPositions<T: AnyObject>(_ children: [T]) -> [ObjectIdentifier: Int] {
-    var index = [ObjectIdentifier: Int]()
-    for (i, child) in children.enumerated() { index[ObjectIdentifier(child)] = i }
-    return index
-  }
-  func behind(
-    _ item: AnyObject, _ previous: AnyObject?, in container: AnyObject,
-    _ children: @autoclosure () -> [AnyObject]
-  ) -> Bool {
-    let key = ObjectIdentifier(container)
-    if orderIndex != nil && orderIndex?[key] == nil {
-      orderIndex?[key] = childPositions(children())
-    }
-    let positions = orderIndex?[key]
-    func position(_ child: AnyObject) -> Int? {
-      if let positions { return positions[ObjectIdentifier(child)] }
-      return children().firstIndex { $0 === child }
-    }
-    guard let i = position(item) else { return true }
-    guard let previous else { return i != 0 }
-    guard let p = position(previous) else { return true }
-    return i <= p
-  }
-  func reordered(_ view: UIView) {
-    orderIndex?[ObjectIdentifier(view)] = nil
-    orderIndex?[ObjectIdentifier(view.layer)] = nil
-  }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
     guard
       layer.superlayer !== parent
@@ -929,7 +913,12 @@ final class SessionView: UIView {
         #endif
         let mode = Int(scrollRow?.keyboard_dismissal ?? 0)
         let dismissal = UIScrollView.KeyboardDismissMode(rawValue: mode) ?? .none
-        if scroll.keyboardDismissMode != dismissal { scroll.keyboardDismissMode = dismissal }
+        if scroll.keyboardDismissMode != dismissal {
+          scroll.keyboardDismissMode = dismissal
+          // UIKit needs a drag even when the content fits.
+          let bounce = dismissal != .none || hasRefreshControl(self, scroll)
+          if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
+        }
         var size = snapshot.scrollExtent(id)
         // Fit a short document to the pixel-aligned port. Authored margins
         // extend travel even when the document fits before applying them.
@@ -956,68 +945,102 @@ final class SessionView: UIView {
     }
   #endif
 }
-private func appliedScrollMarginWidth<T: UIView>(_: T, _: UInt32) -> CGFloat { 0 }
+private func appliedScrollMarginWidth(_: some UIView, _: UInt32) -> CGFloat { 0 }
+private func hasRefreshControl(_: some UIView, _: UIScrollView) -> Bool { false }
 private func defersAppSession<T: UIView>(_: T.Type) -> Bool { false }
 
-// Delivery hooks for an app without `delivery.json`; an app with it gets non-generic hooks in
-// `Links.swift`, which outrank these. The host hangs off the view, so an app without it keeps
-// no stored property for one.
-private func prepareDeliveryHost<T: UIView>(_: T) {}
+// Concrete hooks in Links.swift outrank these fallbacks. Only selected hosts need storage.
+private func prepareDeliveryHost(_: some UIView) {}
 
-private func loadDeliveryPlan<T: UIView>(_: T) -> Data? { nil }
+private func loadDeliveryPlan(_: some UIView) -> Data? { nil }
 
-private func closeDeliveryHost<T: UIView>(_: T) {}
+private func closeDeliveryHost(_: some UIView) {}
 
-// The sign-in host's close for an app that does not sign in; an app that does gets the
-// non-generic hook in `Links.swift`, which ends the view's open sheet.
-private func closeAuthHost<T: UIView>(_: T) {}
+private func closeAuthHost(_: some UIView) {}
 
-@inline(__always) private func closeRowRasterHost<T: UIView>(_: T) {}
-@inline(__always) private func buttonOpening<T: UIView>(_: T, _ open: Bool) -> Bool { open }
-@inline(__always) private func prepareButtonMetrics<T: UIView>(
-  _: T, _: UnsafeMutableRawPointer, _: Bool
-) throws {}
-@inline(__always) private func refreshButtonMetrics<T: UIView>(_: T) {}
-@inline(__always) private func refreshRowRasterTraits<T: UIView>(_: T) {}
-@inline(__always) private func attachWorkerHost<T: UIView>(_: T, _: UnsafeMutableRawPointer) {}
-@inline(__always) private func closeWorkerHost<T: UIView>(_: T) {}
-@inline(__always) private func closeHapticCommands<T: UIView>(_: T) {}
-@inline(__always) private func updateHapticWindow<T: UIView>(_: T) {}
-@inline(__always) private func closeFoldHost<T: UIView>(_: T) {}
-@inline(__always) private func disposeAccess<T: UIView>(_: T) {}
-@inline(__always) private func disposeVideoViews<T: UIView>(_: T) {}
-@inline(__always) private func disposeNativeViews<T: UIView>(_: T) {}
-@inline(__always) private func closeMaterialHost<T: UIView>(_: T) {}
-@inline(__always) private func closeBoxShadowHost<T: UIView>(_: T) {}
-@inline(__always) private func closeTransformHost<T: UIView>(_: T) {}
-@inline(__always) private func inspectorAutomation<T: UIView>(
-  _: T, _ content: [Any], container _: @MainActor (NSObject) -> UIView?
-) -> [Any] {
-  content
+private func closeRowRasterHost(_: some UIView) {}
+private func buttonOpening(_: some UIView, _ open: Bool) -> Bool { open }
+private func prepareButtonMetrics(_: some UIView, _: UnsafeMutableRawPointer, _: Bool) throws {}
+private func refreshButtonMetrics(_: some UIView) {}
+private func refreshRowRasterTraits(_: some UIView) {}
+private func attachWorkerHost(_: some UIView, _: UnsafeMutableRawPointer) {}
+private func closeWorkerHost(_: some UIView) {}
+private func closeHapticCommands(_: some UIView) {}
+private func updateHapticWindow(_: some UIView) {}
+private func closeFoldHost(_: some UIView) {}
+private func disposeAccess(_: some UIView) {}
+private func disposeVideoViews(_: some UIView) {}
+private func beginHatchDispose(_: some UIView) -> Bool { true }
+private func releaseHatchSession(_: some UIView, _ raw: UnsafeMutableRawPointer) {
+  exact_session_free(raw)
 }
-@inline(__always) private func closeScrollEdgeHost<T: UIView>(_: T) {}
-@inline(__always) private func enableListPlacement<T>(_: T) {}
-@inline(__always) private func closeRefreshHost<T: UIView>(_: T) {}
-@inline(__always) private func closeMotionHost<T: UIView>(_: T) {}
-@inline(__always) private func closeArrangements<T: UIView>(_: T) {}
+private func finishHatchDispose<T: UIView>(_ v: T, _ tail: (T) -> Void) { tail(v) }
+private func disposeNativeViews(_: some UIView) {}
+private func hatchFace(_: some UIView, _: UInt32, replacing _: UIView? = nil) {}
+private func scheduleHatchAppearanceRefresh(_: some UIView) {}
+private func flushHatchAppearanceRefresh(_: some UIView) {}
+#if ALERTS && FIELD
+  @MainActor func isAdoptedPromptFieldHook(_ host: SessionView, _ id: UInt32, _ view: UIView)
+    -> Bool
+  {
+    host.adoptedPromptFields.contains(id) && host.views[id] === view
+      && host.dialogues.controllers.values.contains {
+        ($0 as? UIAlertController)?.textFields?.contains(where: { $0 === view }) == true
+      }
+  }
+  @MainActor func restorePromptFieldAfterHatchEnd(
+    _ host: SessionView, _ id: UInt32, _ field: UITextField
+  ) {
+    guard isAdoptedPromptFieldHook(host, id, field),
+      let scene = host.snapshot, let node = scene.node(id)
+    else { return }
+    let inert = scene.inert(id)
+    let enabled = !inert && node.flags & SceneFlag.disabled == 0
+    field.isEnabled = enabled
+    #if HOVER
+      field.isUserInteractionEnabled = enabled && host.acceptsPointerInput(field, node)
+    #else
+      field.isUserInteractionEnabled = enabled && node.flags & SceneFlag.editable != 0
+    #endif
+    #if ACCESSIBILITY
+      field.accessibilityElementsHidden =
+        inert || host.accessPathHidden(id, in: scene, covered: nil)
+    #else
+      field.accessibilityElementsHidden = inert
+    #endif
+    field.accessibilityLabel = scene.name(id)
+    field.accessibilityIdentifier = host.testIdentifier(id)
+    host.fieldFace(id)
+    host.updateHover(field, node)
+  }
+#endif
+private func closeMaterialHost(_: some UIView) {}
+private func closeBoxShadowHost(_: some UIView) {}
+private func closeTransformHost(_: some UIView) {}
+private func inspectorAutomation(
+  _: some UIView, _ content: [Any], container _: @MainActor (NSObject) -> UIView?
+) -> [Any] { content }
+private func closeScrollEdgeHost(_: some UIView) {}
+private func enableListPlacement<T>(_: T) {}
+private func closeRefreshHost(_: some UIView) {}
+private func closeMotionHost(_: some UIView) {}
+private func closeArrangements(_: some UIView) {}
 @inline(__always) func settleBarSelection<T: UIView>(_: T, _: Bool) {}
-@inline(__always) private func closeTabBarHost<T: UIView>(_: T) {}
-@inline(__always) private func attachTabBarControllerHook<T: UIView>(_: T, _: UIViewController) {}
-@inline(__always) private func prepareCustomFontsHook<T: UIView>(_: T) {}
-@inline(__always) private func closeCustomFontsHook<T: UIView>(_: T) {}
-@inline(__always) private func pumpIbexCarrier<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func closeIbexCarrierHost<T: UIView>(_: T) {}
-@inline(__always) private func usesOwnerViewport<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func closeImageLoadHost<T: UIView>(_: T) {}
+private func closeTabBarHost(_: some UIView) {}
+private func attachTabBarControllerHook(_: some UIView, _: UIViewController) {}
+private func prepareCustomFontsHook(_: some UIView) {}
+private func closeCustomFontsHook(_: some UIView) {}
+private func pumpIbexCarrier(_: some UIView) -> Bool { false }
+private func closeIbexCarrierHost(_: some UIView) {}
+private func usesOwnerViewport(_: some UIView) -> Bool { false }
+private func closeImageLoadHost(_: some UIView) {}
 
-@inline(__always) private func closeClipboardWriter<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func closeScreenRequests<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func updateScreenWindow<T: UIView>(_: T) {}
-@inline(__always) private func refreshMountedOwners<T: UIView>(_: T) {}
-@MainActor @inline(__always) private func isFixedCoverViewport<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func resolveFontFamilyHook<T: UIView>(_: T, _: UInt32, _ f: UIFont)
-  -> UIFont
-{ f }
+private func closeClipboardWriter(_: some UIView) {}
+@MainActor private func closeScreenRequests(_: some UIView) {}
+@MainActor private func updateScreenWindow(_: some UIView) {}
+private func refreshMountedOwners(_: some UIView) {}
+@MainActor private func isFixedCoverViewport(_: some UIView) -> Bool { false }
+private func resolveFontFamilyHook(_: some UIView, _: UInt32, _ f: UIFont) -> UIFont { f }
 @inline(__always) private func bodyTextFont<T: UIView>(_: T, _ body: UIFont, _ size: Float)
   -> UIFont
 {

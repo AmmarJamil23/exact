@@ -104,12 +104,28 @@ async fn tokens(
     strict: impl Fn(usize) -> bool,
     work: &mut crate::work::Work,
 ) -> Vec<(usize, Token)> {
-    if !work.can_wait_for_shaping {
-        let mut out: Vec<(usize, Token)> = Vec::with_capacity(text.len());
-        for (offset, ch) in text.char_indices() {
-            if let Some(tok) = push_token(out.last_mut(), offset, ch, &strict) {
-                out.push(tok);
+    if crate::work::is_ascii(text, work).await {
+        let mut out = Vec::with_capacity(text.len());
+        let mut offset = 0usize;
+        for chunk in text.as_bytes().chunks(256) {
+            charge_chunk!(work, chunk.len());
+            for (k, &b) in chunk.iter().enumerate() {
+                let class = ASCII_LINE_BREAK[b as usize];
+                if class != CM {
+                    out.push((
+                        offset + k,
+                        Token {
+                            class,
+                            ch: b as char,
+                            zwj_end: false,
+                        },
+                    ));
+                } else if let Some(tok) = push_token(out.last_mut(), offset + k, b as char, &strict)
+                {
+                    out.push(tok);
+                }
             }
+            offset += chunk.len();
         }
         return out;
     }
@@ -132,7 +148,28 @@ pub struct BreakState {
     numeric_close: bool,
     ri_odd: bool,
 }
+#[inline(always)]
+fn ascii_token(b: u8) -> Token {
+    Token {
+        class: ASCII_LINE_BREAK[b as usize],
+        ch: b as char,
+        zwj_end: false,
+    }
+}
+
+// LB9 can attach an ASCII control to the preceding token.
+async fn is_plain_ascii_tokens(bytes: &[u8], work: &mut crate::work::Work) -> bool {
+    for chunk in bytes.chunks(256) {
+        charge_chunk!(work, chunk.len());
+        if chunk.iter().any(|&b| ASCII_LINE_BREAK[b as usize] == CM) {
+            return false;
+        }
+    }
+    true
+}
+
 impl BreakState {
+    #[inline]
     fn push(&mut self, t: Token) {
         let c = t.class;
         if c != SP {
@@ -148,6 +185,7 @@ impl BreakState {
         self.before = self.last;
         self.last = Some(t);
     }
+    #[inline]
     fn allows(self, right: Token, next: Option<Token>, after_next: Option<Token>) -> bool {
         let Some(left) = self.last else { return false };
         let (a, b) = (left.class, right.class);
@@ -317,23 +355,5 @@ mod css;
 pub use css::*;
 
 #[cfg(test)]
-mod ascii_tests {
-    use super::*;
-
-    #[test]
-    fn ascii_line_break_table_matches_unicode_table() {
-        for b in 0u8..128 {
-            let ch = b as char;
-            assert_eq!(
-                ASCII_LINE_BREAK[b as usize],
-                line_break_class(ch),
-                "byte {b:#x}"
-            );
-            assert!(
-                !matches!(east_asian_width(ch), Width::W | Width::F | Width::H),
-                "eaw byte {b:#x}"
-            );
-            assert!(!is_pi_or_pf(ch), "pi/pf byte {b:#x}");
-        }
-    }
-}
+#[path = "linebreak/ascii_tests.rs"]
+mod ascii_tests;

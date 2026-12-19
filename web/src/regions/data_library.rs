@@ -81,6 +81,29 @@ impl Activation {
             .flat_map(|(i, s)| s.names.iter().map(move |n| (n.as_str(), i)))
     }
 
+    /// Pass a hoisted function by value if nothing reassigns it. Other bindings
+    /// may still be uninitialized when the library and route exchange handles.
+    pub(super) fn context_fields(
+        &self,
+        declarations: &BTreeMap<&str, usize>,
+        context: &BTreeMap<String, bool>,
+    ) -> String {
+        context
+            .iter()
+            .map(|(name, written)| {
+                let hoisted = declarations
+                    .get(name.as_str())
+                    .is_some_and(|&i| self.statements[i].hoisted);
+                if hoisted && !self.bound[name].iter().any(|u| u.write) {
+                    name.clone()
+                } else {
+                    accessor((name, written))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     fn within(&self, at: usize) -> Option<usize> {
         let i = self.statements.partition_point(|s| s.end <= at);
         (self.statements.get(i)?.start <= at).then_some(i)
@@ -395,28 +418,11 @@ pub(super) fn share<'a>(
             library.push(';');
         }
     }
-    // A hoisted function nothing reassigns is handed as its value; anything else is read when
-    // the moved code runs, since it may not be initialized yet.
-    let handle = |a: &Activation, declarations: &BTreeMap<&str, usize>| -> String {
-        let fields: Vec<String> = context
-            .iter()
-            .map(|(name, written)| {
-                let fixed = declarations
-                    .get(name.as_str())
-                    .is_some_and(|&i| a.statements[i].hoisted)
-                    && !a.bound[name].iter().any(|u| u.write);
-                match fixed {
-                    true => name.clone(),
-                    false => accessor((name, written)),
-                }
-            })
-            .collect();
-        format!("{LIBRARY}({{{}}})", fields.join(","))
-    };
     let (mut returned, mut accessors) = (BTreeSet::new(), BTreeMap::new());
     let mut split = BTreeMap::new();
     for (route, activation, declarations, _) in &indexed {
-        let binding = handle(activation, declarations);
+        let fields = activation.context_fields(declarations, &context);
+        let binding = format!("{LIBRARY}({{{fields}}})");
         // What a route uses of the library outside it: the stable names it binds once, and each
         // live name with whether it writes it.
         let moved = |at| {
@@ -509,7 +515,7 @@ pub(super) fn through(handle: &str, name: &str, u: &Use) -> Vec<(usize, String)>
 }
 
 /// A getter for `name`, and a setter when it is written.
-pub(super) fn accessor((name, written): (&String, &bool)) -> String {
+fn accessor((name, written): (&String, &bool)) -> String {
     match written {
         true => format!("get {name}(){{return {name}}},set {name}({VALUE}){{{name}={VALUE}}}"),
         false => format!("get {name}(){{return {name}}}"),

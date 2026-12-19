@@ -56,8 +56,8 @@ public struct ExactBackgroundTaskDeclaration: Sendable, Equatable, Codable {
     self.slotIdentifier = slotIdentifier
   }
 
-  /// Resolves the deduplicated physical iOS `BGTaskScheduler` slot identifier (preferring the
-  /// build-emitted `slotIdentifier` when provided).
+  /// Resolves the deduplicated physical iOS `BGTaskScheduler` slot identifier (preferring a
+  /// caller-supplied `slotIdentifier` when provided).
   public func physicalSlotIdentifier(bundleId: String) -> String {
     if let explicit = slotIdentifier, !explicit.isEmpty {
       return explicit

@@ -26,6 +26,7 @@ struct ExactSceneChromeItem {
 enum Table { case chrome, chromeitem }
 final class Snapshot {
   var entries = [ExactSceneEntry()]
+  var fields: [UInt32] = [12]
   var target: UInt32 = 20
   var searchFlags: UInt32 = 4
   var generation: UInt32 = 1
@@ -72,6 +73,10 @@ final class SessionView: UIView {
   var views = [UInt32: UIView]()
   func hostViewController() -> UIViewController? { owner }
   var secondary: UINavigationController?
+  weak var restored: UIViewController?
+  func refreshChromeTitles(_ touched: Set<UInt32>?, restored nav: UINavigationController?) {
+    restored = nav?.topViewController
+  }
   func splitColumnNavs() -> [UINavigationController] { secondary.map { [$0] } ?? [] }
   func splitColumnNav(_ id: UInt32, _ col: UInt32) -> UINavigationController? { secondary }
   func take() {}
@@ -92,7 +97,7 @@ final class Search: UISearchController {
 typealias ExactSceneNode = ExactContentOwnerId
 enum SceneKind: UInt32 { case field = 5 }
 enum SceneFlag { static let disabled: UInt32 = 1, editable: UInt32 = 2 }
-enum SceneTable: UInt32 { case chrome, chromeitem }
+enum SceneTable: UInt32 { case node, chrome, chromeitem }
 extension ExactContentOwnerId {
   var flags: UInt32 { SceneFlag.editable }
   var kind: UInt32 { SceneKind.field.rawValue }
@@ -102,7 +107,7 @@ extension ExactSceneChromeItem { var header: UInt32 { 11 } }
 extension Snapshot {
   func name(_ id: UInt32) -> String { "Search" }
   func nativeTarget(_ id: UInt32) -> UInt32? { id }
-  func subtree(_ ids: [UInt32]) -> [UInt32] { [12] }
+  func subtree(_ ids: [UInt32]) -> [UInt32] { fields }
   func acceptsTarget(_ id: UInt32, generation: UInt32) -> Bool { true }
 }
 struct Revision {
@@ -211,6 +216,11 @@ func checkSearchClear() {
   prepareHeaderSearch(host, scene, Revision(), true, &touched, &gates, &geometry)
   precondition(field.delegate !== forwarder && host.views[12] !== field)
   precondition(forwarder.textFieldShouldClear?(field) == false, "retired field accepted Clear")
+  scene.fields = []
+  host.applySearchRemoval(scene)
+  precondition(
+    source.navigationItem.searchController == nil && host.views[12] == nil,
+    "a removed field retained its search controller")
 }
 
 // A detached search bar can retain its last presentation until the sidebar returns.
@@ -361,6 +371,7 @@ enum Probe {
       secondary.viewControllers == [page] && secondary.isNavigationBarHidden
         && !secondary.navigationBar.prefersLargeTitles && page.navigationItem.title == nil,
       "dismissal changed the covered page")
+    precondition(host.restored === page, "dismissal skipped the restored title")
     precondition(
       pane.parent == nil && coveredSearchRoots(host) == [21], "dismissed results were remounted")
     search.isActive = true

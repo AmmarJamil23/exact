@@ -88,7 +88,7 @@ fn cold_rows() {
         "forest held {forest_blocks} blocks and {forest_bytes} bytes"
     );
     assert!(
-        paint_blocks < 500 && paint_bytes < 160_000,
+        paint_blocks == 0 && paint_bytes == 0,
         "paint held {paint_blocks} blocks and {paint_bytes} bytes"
     );
     assert!(

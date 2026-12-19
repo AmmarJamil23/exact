@@ -4,8 +4,10 @@ use super::{Demand, Session};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
-use exact_core::layout_seam::Constraints;
+use exact_core::{layout_seam::Constraints, style_ir::BodyFont};
 use exact_core::{CoreSession, SlotId};
+use exact_core_data::viewport::Sample as ViewportSample;
+use exact_core_eval::routes::ViewportGeometry;
 
 fn refresh_rows(rows: &[usize]) -> super::ActionIntents {
     super::ActionIntents {
@@ -175,7 +177,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         roots: &[SlotId],
         space: Constraints,
-        body: exact_core::style_ir::BodyFont,
+        body: BodyFont,
     ) -> Result<(), exact_core::CoreVerdict> {
         self.resize_sample(
             roots,
@@ -194,7 +196,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         roots: &[SlotId],
         space: Constraints,
-        body: exact_core::style_ir::BodyFont,
+        body: BodyFont,
         points: [f32; 2],
     ) -> Result<(), super::ActionError> {
         self.resize_sample_using(roots, space, body, points, |_| Ok(()))
@@ -204,7 +206,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         roots: &[SlotId],
         space: Constraints,
-        host: exact_core::style_ir::BodyFont,
+        host: BodyFont,
         points: [f32; 2],
         change: impl FnOnce(&mut exact_core::Turn<'_>) -> Result<(), exact_core::CoreFault>,
     ) -> Result<(), super::ActionError> {
@@ -218,89 +220,28 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .try_for_each(|&id| turn.constrain_root(id, space))
         };
         let next_width_px = u32::try_from((space.width / 64).max(0)).unwrap_or(0);
-        let prev_split_geom = if self.plan.router.is_some() {
-            self.state.as_mut().and_then(|s| {
-                let prev = s.split_geometry?;
+        let split = |previous: Option<ViewportGeometry>| {
+            previous.map(|prev| {
                 let mut next_geom = match prev.hinge {
-                    Some(h) => exact_core_eval::routes::ViewportGeometry::with_separating_hinge(
+                    Some(h) => ViewportGeometry::with_separating_hinge(
                         next_width_px,
                         prev.dual_screen,
                         true,
                         h.x_px,
                         h.width_px,
                     ),
-                    None => exact_core_eval::routes::ViewportGeometry::new(
-                        next_width_px,
-                        prev.dual_screen,
-                    ),
+                    None => ViewportGeometry::new(next_width_px, prev.dual_screen),
                 };
                 next_geom.compact_split = prev.compact_split;
-                s.split_geometry = Some(next_geom);
-                Some((prev, next_geom))
+                next_geom
             })
-        } else {
-            None
         };
-        let previous = if DATA {
-            self.state
-                .as_mut()
-                .and_then(|s| s.data.as_mut())
-                .and_then(|d| d.viewport_sample_mut())
-                .and_then(|sample| {
-                    let next = exact_core_data::viewport::Sample { points, ..*sample };
-                    sample.resize(next, host.points())
-                })
-        } else {
-            None
-        };
-        let Some(previous) = previous else {
-            let plan = &self.plan;
-            let mut state_ref = self.state.as_mut();
-            let pane_before = prev_split_geom
-                .as_ref()
-                .and_then(|_| state_ref.as_deref().map(|s| s.split_saved_styles.clone()));
-            let result = self
-                .core
-                .turn(|turn| {
-                    edit(turn)?;
-                    if let (Some(state), Some((_, geom))) =
-                        (state_ref.as_deref_mut(), prev_split_geom)
-                    {
-                        super::splits::apply_column_styles(plan, state, None, turn, geom)?;
-                    }
-                    Ok(())
-                })
-                .map_err(super::ActionError::Core);
-            if result.is_err() {
-                if let (Some(state), Some((prev, _))) = (self.state.as_mut(), prev_split_geom) {
-                    state.split_geometry = Some(prev);
-                    if let Some(saved) = pane_before {
-                        state.split_saved_styles = saved;
-                    }
-                }
-            }
-            return self.state.resized(host, result);
-        };
-        let result = self.settle(
-            &Default::default(),
-            |_, state| {
-                let data = state.data.as_ref().expect("viewport source");
-                Ok(refresh_rows(data.sampled_rows()))
-            },
-            |turn, _| edit(turn),
-        );
-        if result.is_err() {
-            let state = self.state.as_mut().expect("sampled viewport");
-            if let Some((prev, _)) = prev_split_geom {
-                state.split_geometry = Some(prev);
-            }
-            *state
-                .data
-                .as_mut()
-                .and_then(|d| d.viewport_sample_mut())
-                .expect("viewport source") = previous;
-        }
-        self.state.resized(host, result.map(drop))
+        self.apply_viewport(
+            host,
+            split,
+            |sample| ViewportSample { points, ..sample },
+            edit,
+        )
     }
 
     /// Atomically apply a complete viewport, `LayoutEnv`, `exactViewport()` sample, and
@@ -311,10 +252,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         roots: &[SlotId],
         space: Constraints,
-        host: exact_core::style_ir::BodyFont,
-        viewport_sample: exact_core_data::viewport::Sample,
+        host: BodyFont,
+        viewport_sample: ViewportSample,
         env: Option<exact_core::layout_seam::LayoutEnv>,
-        split_geom: Option<exact_core_eval::routes::ViewportGeometry>,
+        split_geom: Option<ViewportGeometry>,
     ) -> Result<(), super::ActionError> {
         let body = self.state.effective(host)?;
         let edit = move |turn: &mut exact_core::Turn<'_>| {
@@ -328,11 +269,22 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .iter()
                 .try_for_each(|&id| turn.constrain_root(id, space))
         };
+        self.apply_viewport(host, |_| split_geom, |_| viewport_sample, edit)
+    }
+
+    // Both entry points stage the split before layout. A refusal must also restore
+    // an absent split when the sample introduced the first one.
+    fn apply_viewport(
+        &mut self,
+        host: BodyFont,
+        split_for: impl FnOnce(Option<ViewportGeometry>) -> Option<ViewportGeometry>,
+        sample_for: impl FnOnce(ViewportSample) -> ViewportSample,
+        edit: impl FnOnce(&mut exact_core::Turn<'_>) -> Result<(), exact_core::CoreFault>,
+    ) -> Result<(), super::ActionError> {
         let prev_split_geom = if self.plan.router.is_some() {
-            split_geom.and_then(|next_geom| {
-                let state = self.state.as_mut()?;
-                let prev = state.split_geometry.replace(next_geom);
-                Some((prev, next_geom))
+            self.state.as_mut().and_then(|s| {
+                let next = split_for(s.split_geometry)?;
+                Some((s.split_geometry.replace(next), next))
             })
         } else {
             None
@@ -342,7 +294,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 .as_mut()
                 .and_then(|s| s.data.as_mut())
                 .and_then(|d| d.viewport_sample_mut())
-                .and_then(|sample| sample.resize(viewport_sample, host.points()))
+                .and_then(|sample| sample.resize(sample_for(*sample), host.points()))
         } else {
             None
         };
@@ -558,8 +510,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .as_mut()
             .and_then(|s| s.live_times.as_mut())
             .map(|lt| {
-                lt.context_changed = lt.context != next_ctx;
-                core::mem::replace(&mut lt.context, next_ctx)
+                lt.context_changed = *lt.context != next_ctx;
+                core::mem::replace(&mut lt.context, next_ctx.into())
             });
         let result = self.settle(
             &Default::default(),
@@ -594,7 +546,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(lt) = state.live_times.as_deref() else {
             return Ok(false);
         };
-        if lt.context == next_ctx {
+        if *lt.context == next_ctx {
             return Ok(false);
         }
         let mut names = self.mounted.names.clone();

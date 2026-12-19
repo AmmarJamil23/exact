@@ -151,7 +151,6 @@ pub(crate) struct Census {
     pub pattern_cover: bool,
     pub development: bool,
     pub(crate) session_selection: bool,
-    pub(crate) visit_excluded: crate::visit_writes::Excluded,
     pub emitted_live: bool,
     pub live_style: bool,
     pub refusals: BTreeMap<(String, String, Option<CommandSite>), exact_diag::Diagnostic>,
@@ -521,7 +520,6 @@ impl Census {
         false
     }
     pub fn plan(&mut self, plan: &Plan) {
-        self.visit_excluded.take();
         for node in plan.nodes.iter() {
             let dead = !plan.baked_site(&node) || crate::bindings::dead_length_site(plan, &node);
             for key in node

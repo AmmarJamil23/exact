@@ -187,6 +187,7 @@ macro_rules! names {
 }
 apple_links!(names);
 
+pub mod appkit;
 mod canvas;
 #[cfg(test)]
 pub(crate) use canvas::canvas;
@@ -475,6 +476,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
         || window_keys(plan)
@@ -591,10 +593,10 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, textarea};
+pub use fields::{date_picker, growing_textarea, markdown_editor, search_field, textarea};
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
-    DatePickers,
+    field_completion, field_handles, field_insets, field_policy, field_submit, markdown_menu,
+    secure_field_text, DatePickers,
 };
 
 fn has_reorder_handle(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
@@ -824,12 +826,11 @@ pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
     Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
-/// An accessibility role or state selects the accessibility presenter and the reader of state
-/// (LLP 1172.023.000 R11): a binding of a state prop, or a role binding whose code
-/// names a role the table presents with that source. A role computed from data, which the
-/// build cannot read, selects it too.
+/// Select the presenter for mapped roles, computed roles and states
+/// (LLP 1172.023.000 R11). The scene can also infer the link role from
+/// href without a role binding.
 pub fn accessibility(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, None)
+    hrefs(plan) || accessibility_rows(plan, None)
 }
 
 pub fn landmarks(plan: &exact_plan::Plan) -> bool {
@@ -972,6 +973,23 @@ pub fn alerts(plan: &exact_plan::Plan) -> bool {
     })
 }
 
+pub fn dialog_sheet(plan: &exact_plan::Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let props = || {
+            node.bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .filter(|b| b.kind == exact_plan::BindingKind::Prop)
+        };
+        props().any(|b| {
+            b.id == PropId::SemanticTag as u16 && names_role(plan, b.expr, &["dialog".into()])
+        }) && !props().any(|b| {
+            b.id == PropId::AccessibilityRole as u16
+                && literal_string(plan, b.expr) == Some("alertdialog")
+        })
+    })
+}
+
 pub(crate) fn prompt_fields(plan: &exact_plan::Plan) -> bool {
     use exact_plan::{BindingKind, NodesId};
 
@@ -1037,6 +1055,14 @@ pub fn native_property(plan: &exact_plan::Plan, props: &[PropId]) -> bool {
         b.kind == exact_plan::BindingKind::Prop && props.iter().any(|&prop| b.id == prop as u16)
     })
 }
+
+pub fn route_sheets(plan: &exact_plan::Plan) -> bool {
+    use exact_plan::RoutePresentation::{ModalOnCompact, Sheet};
+    plan.routes
+        .iter()
+        .any(|r| matches!(r.presentation, Sheet | ModalOnCompact))
+}
+
 pub fn autofocus(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Autofocus])
 }

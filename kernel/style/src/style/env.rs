@@ -720,11 +720,62 @@ pub const ENV_NAMES: [(&str, &str); 8] = [
 pub const LOCAL_PREFIX: &str = "--exact-safe-area-inset-";
 /// The keyboard overlap remaining at the reading box's bottom edge.
 pub const KEYBOARD_BOTTOM: &str = "--exact-keyboard-inset-bottom";
+/// Navigation next to a controller, in the reading box's inline direction.
+pub const BAR_INSETS: [&str; 2] = ["--exact-bar-inset-start", "--exact-bar-inset-end"];
+
+/// Whether an authored value refers to either logical navigation width.
+pub fn reads_bar_inset(text: &str) -> bool {
+    BAR_INSETS.iter().any(|name| text.contains(name))
+}
 
 /// Physical edges of the window content layout rectangle and its display.
 pub const WINDOW_PREFIX: &str = "--exact-window-content-safe-area-inset-";
 /// Safe area of the whole display.
 pub const SCREEN_PREFIX: &str = "--exact-screen-safe-area-inset-";
+
+/// Source of an inline inset before the reading box supplies its direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineInset {
+    /// Remaining safe area at this box.
+    SafeArea,
+    /// A layout region at this box.
+    Region(Region),
+    /// Window content or display safe area.
+    Window {
+        /// True for the display.
+        screen: bool,
+    },
+}
+
+impl InlineInset {
+    /// Parse a custom property after its two leading dashes. True means end.
+    pub fn parse(name: &str) -> Option<(Self, bool)> {
+        let (prefix, end) = if let Some(prefix) = name.strip_suffix("start") {
+            (prefix, false)
+        } else {
+            (name.strip_suffix("end")?, true)
+        };
+        let source = [
+            Self::SafeArea,
+            Self::Window { screen: false },
+            Self::Window { screen: true },
+        ]
+        .into_iter()
+        .chain(Region::ALL.into_iter().map(Self::Region))
+        .find(|source| prefix == source.prefix())?;
+        Some((source, end))
+    }
+
+    /// Custom property prefix without the initial two dashes.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Self::SafeArea => &LOCAL_PREFIX[2..],
+            Self::Region(r) => &r.prefix()[1..],
+            Self::Window { screen: true } => &SCREEN_PREFIX[2..],
+            Self::Window { screen: false } => &WINDOW_PREFIX[2..],
+        }
+    }
+}
 
 /// The source (true for the display) and physical edge of a document inset.
 pub fn window_inset(name: &str) -> Option<(bool, Edge)> {

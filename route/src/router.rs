@@ -133,9 +133,38 @@ impl CheckedTable {
         self.indexed_match(location, true)
     }
 
+    /// Resolve a location that is already canonical, including the fallback when declared.
+    pub fn matches_canonical(&self, canonical_url: &str) -> Option<Match> {
+        #[cfg(debug_assertions)]
+        if let Some(work) = &self.work {
+            return self.match_canonical_with(canonical_url, true, || work.visit());
+        }
+        self.match_canonical_with(canonical_url, true, || {})
+    }
+
     /// Resolve an ordinary pattern only.
     pub fn matches_pattern(&self, location: &str) -> Option<Match> {
         self.indexed_match(location, false)
+    }
+
+    /// Resolve an ordinary pattern's route index without cloning route names or parameters.
+    pub fn matches_pattern_index(&self, location: &str) -> Option<usize> {
+        #[cfg(debug_assertions)]
+        if let Some(work) = &self.work {
+            return self.match_pattern_index_with(location, || work.visit());
+        }
+        self.match_pattern_index_with(location, || {})
+    }
+
+    fn match_pattern_index_with(&self, location: &str, mut visit: impl FnMut()) -> Option<usize> {
+        let url = crate::location::canonical_cow(location);
+        match &self.index {
+            Some(index) => index.match_pattern_index_only(&url, visit),
+            None => self
+                .table
+                .match_pattern_index(&url, &mut visit)
+                .map(|(i, _)| i),
+        }
     }
 
     fn indexed_match(&self, location: &str, fallback: bool) -> Option<Match> {
@@ -146,12 +175,21 @@ impl CheckedTable {
         self.match_with(location, fallback, || {})
     }
 
-    fn match_with(&self, location: &str, fallback: bool, mut visit: impl FnMut()) -> Option<Match> {
-        let url = canonical(location);
+    fn match_with(&self, location: &str, fallback: bool, visit: impl FnMut()) -> Option<Match> {
+        let url = crate::location::canonical_cow(location);
+        self.match_canonical_with(&url, fallback, visit)
+    }
+
+    fn match_canonical_with(
+        &self,
+        url: &str,
+        fallback: bool,
+        mut visit: impl FnMut(),
+    ) -> Option<Match> {
         let (row, params) = match &self.index {
-            Some(index) => index.match_index(self, &url, fallback, visit),
-            None if fallback => self.table.match_index_with(&url, &mut visit),
-            None => self.table.match_pattern_index(&url, &mut visit),
+            Some(index) => index.match_index(url, fallback, visit),
+            None if fallback => self.table.match_index_with(url, &mut visit),
+            None => self.table.match_pattern_index(url, &mut visit),
         }?;
         Some(Match {
             name: self.routes[row].name.clone(),
@@ -375,7 +413,11 @@ fn open_chain(
                 table.check().map_err(|e| refusal(e.message))?;
             }
             let roots = launch.map_or_else(|| table.roots(), |_| Vec::new());
-            for &root in launch.map_or(roots.as_slice(), |launch| &launch.roots) {
+            for (root_pos, &root) in launch
+                .map_or(roots.as_slice(), |launch| &launch.roots)
+                .iter()
+                .enumerate()
+            {
                 let route = &table.routes[root];
                 // The location's own tab is seeded at its chain's root visit,
                 // so a launch at `/?q=a` spends the ids a launch at `/` does
@@ -384,7 +426,10 @@ fn open_chain(
                     Some(d) => d.clone(),
                     None => Destination {
                         name: route.name.clone(),
-                        url: canonical(&route.pattern),
+                        url: launch.map_or_else(
+                            || canonical(&route.pattern),
+                            |launch| launch.root_urls[root_pos].clone(),
+                        ),
                         tab: route.name.clone(),
                         params: launch
                             .map_or_else(|| table.empty_params(), |launch| launch.params.clone()),

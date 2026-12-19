@@ -214,7 +214,9 @@ fn grouped_inline_run(p: &Plan, node: &NodesRow) -> bool {
 }
 
 fn passive(p: &Plan, node: &NodesRow) -> bool {
-    node.handlers.len == 0
+    node.handlers
+        .iter()
+        .all(|h| p.handler(h).event == exact_plan::EventKind::Selectionchange)
         && !node.bindings.iter().any(|id| {
             let prop = p.binding(id);
             prop.kind == BindingKind::Prop

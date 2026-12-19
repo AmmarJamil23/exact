@@ -56,6 +56,7 @@ pub(super) struct SavedPane {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 struct OwnerPolicy {
+    dialog: bool,
     resize_content: bool,
     // Only a visible bar with a bound scroll view can release the top.
     scroll_bar: Option<bool>,
@@ -85,17 +86,7 @@ impl SavedPane {
             self.chain = None;
         }
         if let Some(block) = owner {
-            self.clearance = block.band;
-            retain_edges(&mut self.clearance, block.reserved);
-            if block.reserved & 16 != 0 {
-                // Physical regions overlap. Preserve the full measurement for
-                // readers even if the keyboard covers the entire content box.
-                let keys = block
-                    .keyboard
-                    .unwrap_or_default()
-                    .min(block.size.height - self.clearance[0]);
-                self.clearance[2] = self.clearance[2].max(keys);
-            }
+            self.clearance = block.clearance();
         }
         true
     }
@@ -136,6 +127,10 @@ impl SavedPane {
     }
 
     fn overrides(&self) -> [Option<StyleValue>; 8] {
+        // A dialog already has a separate solver viewport. Keep its authored size.
+        if self.policy.dialog {
+            return [None; 8];
+        }
         use StyleValue::{Auto, Keyword, Length};
         let Some((x, y, width, height)) = self.allocation() else {
             return [None; 8];
@@ -301,6 +296,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
         modal_route: Option<u32>,
         resize_content: bool,
         scroll_bar: Option<bool>,
+        dialog: bool,
     ) -> Result<bool, exact_core::CoreVerdict> {
         let Some(state) = self.state.as_ref() else {
             return Ok(false);
@@ -323,6 +319,7 @@ impl<const DATA: bool, const SELECT: u32> super::Session<DATA, SELECT> {
                         && (pinned || style.height == StyleValue::Auto)
                 }));
         let policy = OwnerPolicy {
+            dialog,
             resize_content,
             scroll_bar,
             ignored: self.ignored_edges(slot),

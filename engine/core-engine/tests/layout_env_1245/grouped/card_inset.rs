@@ -37,9 +37,8 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
         for fixed in [None, Some(0.), Some(8.5)] {
             let attr = fixed.map_or(String::new(), |n| format!("cardInset={n}"));
             let plan = panel(style, &attr);
-            let mut inputs = host(sample_at(669., 600.).viewport());
-            inputs.column = Column::Ios;
-            let mut engine = CoreEngine::product(&plan, 1, inputs, uikit_links()).unwrap();
+            let inner = if fixed.is_some() { 16. } else { 20. };
+            let mut engine = with_row_inset(&plan, host(sample_at(669., 600.).viewport()), inner);
             engine.open("/").unwrap();
             let mut scene = Snapshot::default();
             sync_snapshot(&mut engine, &mut scene);
@@ -71,7 +70,7 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
                     (0., 16., 0.)
                 } else {
                     let gutter = fixed.unwrap_or(sides.unwrap_or([16.; 2])[0]);
-                    (gutter, gutter + 20., 26.)
+                    (gutter, gutter + inner, 26.)
                 };
                 let frame = |id| scene.window_frame(id).unwrap();
                 let (x, _, width, _) = frame(node_id(&mut engine, "list"));
@@ -79,7 +78,7 @@ fn fixed_card_insets_survive_controller_reports_and_withdrawal() {
                 let case = format!("{style} {attr} step {step}");
                 assert_eq!(x, 16., "{case}");
                 assert_eq!([cx - x, x + width - cx - cw], [edge; 2], "{case}");
-                assert_eq!(frame(node_id(&mut engine, "label")).0, cx + 20., "{case}");
+                assert_eq!(frame(node_id(&mut engine, "label")).0, cx + inner, "{case}");
                 let paint = scene.row::<exact_scene::Paint>(card).unwrap().0;
                 assert_eq!(
                     [
@@ -135,6 +134,92 @@ fn fixed_card_labels_use_the_row_metric_in_each_column() {
                 16. + 8. + row + extra,
                 "{column:?} {text}"
             );
+        }
+    }
+}
+
+#[test]
+fn automatic_cards_pay_only_the_remaining_controller_margin_on_each_side() {
+    for (width, safe, minimum, floor, fixed, expected) in [
+        (402., 0., [16.; 2], None, "", [16., 16.]),
+        (402., 0., [16.; 2], Some(8.), "", [10., 8.]),
+        (466., 84., [20., 0.], Some(0.), "", [14., 0.]),
+        (951., 84., [20., 0.], Some(0.), "", [14., 0.]),
+        (402., 0., [0.; 2], Some(8.), "", [0., 0.]),
+        (402., 0., [16.; 2], Some(8.), "cardInset=12", [12.; 2]),
+    ] {
+        let plan = compile(&format!(
+            r#"
+routes nav:
+  home "/"
+component App:
+  state narrow = true
+  action toggle:
+    narrow = !narrow
+  view:
+    main viewport-fit="cover" width="100%" height="100%":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${{e.id}}` position="absolute" inset=0 testId="owner":
+          column margin-left=(narrow ? 6 : 0) margin-right=(narrow ? 16 : 0):
+            list listStyle="inset-grouped" {fixed} height=300 testId="list":
+              section:
+                header:
+                  text "Peaks" testId="heading"
+                row testId="row":
+                  text "Trail" testId="label"
+                footer:
+                  text "End" testId="note"
+          button "Toggle" testId="toggle" press=toggle
+"#
+        ));
+        let mut engine = uikit(&plan, host(sample_at(width, 678.).viewport()));
+        if let Some(points) = floor {
+            engine.set_grouped_card_floor(points).unwrap();
+        }
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let owner = mounted(&mut engine, &scene, "owner");
+        let report = OwnerSample {
+            width,
+            height: 678.,
+            cover: 1,
+            safe_area: SafeAreaInsets {
+                right: safe,
+                ..Default::default()
+            },
+        };
+        assert!(matches!(
+            engine.update_controller(owner, report, None, minimum),
+            Verdict::Idle | Verdict::Accepted
+        ));
+        for (step, narrow) in [true, false, true].into_iter().enumerate() {
+            if step > 0 {
+                press_toggle(&mut engine);
+            }
+            sync_snapshot(&mut engine, &mut scene);
+            let edges = if narrow || !fixed.is_empty() {
+                expected
+            } else {
+                minimum
+            };
+            let left = if narrow { 6. } else { 0. } + edges[0];
+            let right: f32 = if narrow { 16. } else { 0. };
+            let frame = |id| scene.window_frame(id).unwrap();
+            let (x, _, w, _) = frame(node_id(&mut engine, "row"));
+            assert_eq!(
+                [x, x + w],
+                [left, width - right.max(safe) - edges[1]],
+                "{width} {floor:?} {fixed} {step}"
+            );
+            for text in ["heading", "label", "note"] {
+                assert_eq!(frame(node_id(&mut engine, text)).0, left + 20., "{text}");
+            }
+            assert_eq!(
+                engine.update_controller(owner, report, None, minimum),
+                Verdict::Idle
+            );
+            assert!(engine.take_revision().unwrap().is_none());
         }
     }
 }

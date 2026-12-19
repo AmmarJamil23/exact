@@ -117,6 +117,7 @@ leaves!(
 
 impl VisitSpans for VNextSyntax {
     fn visit_spans(&mut self, visit: &mut impl FnMut(&mut Span)) {
+        self.api_settings.visit_spans(visit);
         for expr in self.prop_defaults.values_mut() {
             expr.visit_spans(visit);
         }

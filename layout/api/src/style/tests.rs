@@ -651,3 +651,10 @@ fn shared_style_keys_leave_with_the_turn() {
             .size[0] = LengthValue::Percent(0.5);
     }
 }
+
+#[test]
+fn optional_block_properties_fit_the_existing_box_style() {
+    assert!(BoxStyle::default().block.is_none());
+    assert!(core::mem::size_of::<BoxStyle>() <= 728);
+    assert!(core::mem::size_of::<BlockStyle>() <= 48);
+}

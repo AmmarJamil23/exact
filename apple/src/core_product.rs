@@ -74,6 +74,28 @@ fn product(
         host.column = Column::Ios;
     }
     let plan = plan.into_input();
+    #[cfg(all(exact_grouped_rows, target_os = "ios"))]
+    let (links, card_floor) = {
+        let mut links = links;
+        let mut card_floor = None;
+        if cfg!(all(exact_core_product, not(exact_core_dynamic)))
+            || exact_core_plan::presentation::has_grouped_rows(plan.plan())
+        {
+            unsafe extern "C" {
+                fn exact_uikit_grouped_insets(row: *mut f32, floor: *mut f32) -> bool;
+            }
+            // The host resolves both immutable metrics before starting a layout worker.
+            let (mut inset, mut floor) = (0., 0.);
+            if unsafe { exact_uikit_grouped_insets(&mut inset, &mut floor) } {
+                card_floor = Some(floor);
+            }
+            links.uikit_row_inset = Some(
+                exact_core::layout_seam::point_units(inset)
+                    .map_err(|_| "invalid UIKit grouped row inset")?,
+            );
+        }
+        (links, card_floor)
+    };
     #[cfg(exact_switch_control)]
     let switches = cfg!(all(exact_core_product, not(exact_core_dynamic)))
         || exact_core_plan::needs_switch(plan.plan());
@@ -86,6 +108,10 @@ fn product(
     let shared = plan.plan().clone();
     let mut engine = Interim::product(plan, id, host, links)?;
     prepare_apple(&mut engine);
+    #[cfg(all(exact_grouped_rows, target_os = "ios"))]
+    if let Some(points) = card_floor {
+        engine.set_grouped_card_floor(points)?;
+    }
     #[cfg(exact_switch_control)]
     if switches {
         unsafe extern "C" {
@@ -112,18 +138,21 @@ fn product(
 struct Plain(Box<dyn Platform>);
 impl StyledPlatform for Plain {
     fn measure(&self, request: &Measurement<'_>) -> Metrics {
-        let text: String = request
-            .runs
-            .iter()
-            .map(|run| AsRef::<str>::as_ref(&run.text))
-            .collect();
         let width = match request.width {
             AxisOffer::Definite(width) => width,
             AxisOffer::MinContent => 0.,
             AxisOffer::MaxContent => f32::INFINITY,
         };
-        self.0
-            .measure(&text, request.runs[0].style.font_size, width)
+        let size = request.runs[0].style.font_size;
+        if let [run] = request.runs {
+            return self.0.measure(&run.text, size, width);
+        }
+        let text: String = request
+            .runs
+            .iter()
+            .map(|run| AsRef::<str>::as_ref(&run.text))
+            .collect();
+        self.0.measure(&text, size, width)
     }
 }
 
@@ -146,13 +175,21 @@ fn maybe_enable_row_pairs(engine: &mut Interim, plan: &exact_plan::Plan) {
 
 pub(super) fn decode<const TABLES: u128>(
     bytes: &[u8],
+    check_seek: bool,
 ) -> Result<exact_core_plan::PlanInput, String> {
     use exact_core_plan::PlanInput;
-    match crate::bundled_plan(bytes) {
+    let input = match crate::bundled_plan(bytes) {
         Some(bundle) => PlanInput::decode_mapped::<TABLES>(bundle),
         None => PlanInput::decode_product::<TABLES, { LINKS.paged_code() }>(bytes),
     }
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(exact_core_no_std))]
+    if check_seek && exact_core_plan::list_seek_required(input.plan()) {
+        return Err("missing links: seek; supply these capability links".into());
+    }
+    #[cfg(exact_core_no_std)]
+    let _ = check_seek;
+    Ok(input)
 }
 
 pub(super) fn engine(
@@ -161,18 +198,22 @@ pub(super) fn engine(
     measure: Box<dyn Platform>,
     viewport: Viewport,
     column: Column,
+    check_seek: bool,
 ) -> Result<Interim, String> {
     #[cfg(not(exact_core_dynamic))]
     const TABLES: u128 = LINKS.admitted_tables_mask();
     #[cfg(exact_core_dynamic)]
     const TABLES: u128 = LINKS.inspection_tables::<{ LINKS.selection() }>();
-    let input = decode::<TABLES>(bytes)?;
-    let host = HostInputs {
-        viewport,
-        platform: Box::new(Plain(measure)),
-        column,
-    };
-    product(input, id, host)
+    let input = decode::<TABLES>(bytes, check_seek)?;
+    product(
+        input,
+        id,
+        HostInputs {
+            viewport,
+            platform: Box::new(Plain(measure)),
+            column,
+        },
+    )
 }
 
 /// Share `app.plan()` across multiple windows in one process (`LLP 1212.000` D1).
@@ -220,8 +261,10 @@ pub(super) fn engine_styled(
     platform: Box<dyn StyledPlatform>,
     viewport: Viewport,
     column: Column,
+    check_seek: bool,
 ) -> Result<Interim, String> {
-    let input = decode::<{ LINKS.inspection_tables::<{ LINKS.selection() }>() }>(bytes)?;
+    let input =
+        decode::<{ LINKS.inspection_tables::<{ LINKS.selection() }>() }>(bytes, check_seek)?;
     let host = HostInputs {
         viewport,
         #[cfg(exact_host_appkit)]

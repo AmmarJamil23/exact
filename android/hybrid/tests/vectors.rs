@@ -379,6 +379,76 @@ fn role_and_href_choices_respect_a_shared_condition() {
     }
 }
 
+#[cfg(all(exact_native, exact_hrefs))]
+#[test]
+fn shared_guard_updates_android_link_presentation_and_activation() {
+    use exact_scene::Role::{Button, Link};
+
+    const URL: &str = "https://example.com/details";
+    for (yes, no, inactive_url, initial, inactive) in [
+        ("button", "", None, Button, Button),
+        ("", "button", None, Link, Button),
+        ("button", "link", None, Button, Link),
+        // With a fixed destination only the role changes on the wire.
+        ("button", "", Some(URL), Button, Link),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App
+  state active = true
+  derive address = active ? "{URL}" : "{}"
+  derive displayRole = active ? "{yes}" : "{no}"
+  action toggle
+    active = !active
+  view
+    column
+      button press=toggle testId="toggle"
+        text "Toggle"
+      link href=address role=displayRole testId="target"
+        text "Details"
+"#,
+            inactive_url.unwrap_or_default()
+        ))
+        .unwrap();
+        assert!(exact_core_link::plan_uses_hrefs(&plan));
+        assert_eq!(
+            exact_core_link::plan_uses_link_role(&plan),
+            initial == Link || inactive == Link
+        );
+
+        let mut host = role_session(&plan.encode());
+        let mut view = wire::Mirror::default();
+        let mut mounted = None;
+        for (time, role, destination) in [
+            (0, initial, Some(URL)),
+            (16, inactive, inactive_url),
+            (32, initial, Some(URL)),
+        ] {
+            if time != 0 {
+                let toggle = view.by_test_id("toggle").unwrap();
+                assert!(host.press(view.revision, toggle, view.nodes[&toggle].generation, time));
+            }
+            let change = view.apply(&host.take_and_acknowledge_delta().unwrap());
+            assert_eq!(change.whole, time == 0);
+            let id = view.by_test_id("target").unwrap();
+            let node = &view.nodes[&id];
+            let identity = (id, node.generation);
+            assert_eq!(*mounted.get_or_insert(identity), identity);
+            assert_eq!(host.snapshot().role(id), Some(role));
+            assert_eq!(node.role, exact_android::wire_role(role));
+            let href = host.snapshot().row::<exact_scene::Href>(id);
+            assert_eq!(href.map(|(_, url)| url.as_str()), destination);
+            if destination.is_some() {
+                assert_ne!(node.flags & wire::PRESSABLE, 0);
+            }
+            assert_eq!(
+                host.press_or_external_href(view.revision, id, node.generation, time + 1)
+                    .as_deref(),
+                destination
+            );
+        }
+    }
+}
+
 #[test]
 fn role_overrides_only_its_own_implicit_link() {
     for (role, link) in [
@@ -425,7 +495,7 @@ fn check_role(plan: &[u8], link: bool) {
     assert_eq!(tag == 39, link);
 }
 
-fn published_role(plan: &[u8]) -> (exact_scene::Role, u8) {
+fn role_session(plan: &[u8]) -> exact_android::Session {
     use exact_android::{FixedMeasure, Session};
     use exact_engine_api::{SafeAreaInsets, Viewport};
     let viewport = Viewport {
@@ -433,8 +503,11 @@ fn published_role(plan: &[u8]) -> (exact_scene::Role, u8) {
         height: 844.,
         font: 16.,
     };
-    let mut session =
-        Session::boot(plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap();
+    Session::boot(plan, 1, viewport, SafeAreaInsets::default(), FixedMeasure).unwrap()
+}
+
+fn published_role(plan: &[u8]) -> (exact_scene::Role, u8) {
+    let mut session = role_session(plan);
     let mut view = wire::Mirror::default();
     view.apply(&session.take_and_acknowledge_delta().unwrap());
     let id = view.by_test_id("target").expect("mounted role");

@@ -15,7 +15,8 @@ extension MacImageLoader {
   static func checkRasterFit() throws {
     let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
     func check(_ fit: UInt32, _ w: Int, _ h: Int, _ expectedWidth: Int) throws {
-      let image = try decodeCGImage(png, pixels: CGSize(width: w, height: h), fit: fit, scale: 2)
+      let image = try decodeCGImage(
+        ImagePixels.source(png), pixels: CGSize(width: w, height: h), fit: fit)
       precondition(image.natural == CGSize(width: 40, height: 20))
       precondition(
         image.cgImage.width == expectedWidth && image.cgImage.height == expectedWidth / 2,
@@ -469,24 +470,53 @@ extension MacImageLoader {
     loader.expectNoNetwork()
   }
 
+  static func checkDataImage() throws {
+    let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    let loader = MacImageLoader()
+    let source = "data:image/png;base64," + png.base64EncodedString()
+    precondition(try! imageDataURL(source, limit: png.count) != nil)
+    // A four-character group can encode one, two or three bytes.
+    for oversized in [source, "data:image/png;base64,AAAB"] {
+      do {
+        _ = try imageDataURL(oversized, limit: 1)
+        preconditionFailure("An oversized image passed the byte limit")
+      } catch URLError.dataLengthExceedsMaximum {}
+    }
+    let box = CGSize(width: 10, height: 10)
+    var received = false
+    loader.loadBundledAsset(source, pixels: box, fit: 2) { result in
+      let image = try! result.get()
+      precondition(!image.decodedOnMain && image.natural == CGSize(width: 40, height: 20))
+      precondition(image.cgImage.width == 10 && image.cgImage.height == 5)
+      received = true
+    }
+    let deadline = Date().addingTimeInterval(5)
+    while !received && Date() < deadline {
+      _ = RunLoop.main.run(mode: .default, before: deadline)
+    }
+    precondition(received && !loader.hasPendingLoads)
+    loader.expectNoNetwork()
+  }
+
   static func checkDecodedEviction() throws {
     let source = URL(fileURLWithPath: "tests/mail/assets/sender.png")
     let size = CGSize(width: 40, height: 20)
-    let image = try decodeCGImage(Data(contentsOf: source), pixels: size, fit: 0, scale: 1)
+    let image = try decodeCGImage(
+      ImagePixels.source(Data(contentsOf: source)), pixels: size, fit: 0)
     let loader = MacImageLoader(decodedLimit: 2 * image.bytes)
     let local = CacheKey("sender.png", size, 0, bundled: true)
     let remote = CacheKey(source.absoluteString, size, 0)
     let cropped = CacheKey(source.absoluteString, size, 3)
     loader.remember(image, local)
     loader.remember(image, remote)
-    loader.loadBundledAsset("sender.png", pixels: size, scale: 1) { result in
+    loader.loadBundledAsset("sender.png", pixels: size) { result in
       precondition(try! result.get() === image)
     }
     loader.remember(image, cropped)
     precondition(loader.decoded[local] != nil, "A bundled image hit must keep it in memory")
     precondition(loader.decoded[remote] == nil)
     loader.remember(image, remote)
-    loader.loadRemote(source, pixels: size, fit: 3, scale: 1) { result in
+    loader.loadRemote(source, pixels: size, fit: 3) { result in
       precondition(try! result.get() === image)
     }
     loader.remember(image, local)
@@ -512,14 +542,14 @@ extension MacImageLoader {
     }
     var received = false
     let natural = CGSize(width: 40, height: 20)
-    loadRemote(source, pixels: CGSize(width: 10, height: 10), fit: 2, scale: 1) { result in
+    loadRemote(source, pixels: CGSize(width: 10, height: 10), fit: 2) { result in
       let image = try! result.get()
       precondition(!image.decodedOnMain && image.natural == natural && image.cgImage.width == 10)
       // A resize can request a second decode before the first callback returns.
       DispatchQueue.main.async {
         precondition(received || self.hasPendingLoads, "Lost the second image request")
       }
-      self.loadRemote(source, pixels: natural, fit: 2, scale: 1) { next in
+      self.loadRemote(source, pixels: natural, fit: 2) { next in
         let larger = try! next.get()
         precondition(!larger.decodedOnMain && larger.cgImage.width == 40)
         received = true
@@ -580,9 +610,11 @@ MainActor.assumeIsolated {
 
 MainActor.assumeIsolated {
   try! MacImageLoader.checkRasterFit()
+  try! MacImageLoader.checkDataImage()
   try! MacImageLoader.checkDecodedEviction()
   MacImageLoader.checkCancelledStart()
   try! MacImageLoader().checkFreshDiskHit()
+  try! MacImageLoader.checkAppFiles()
   MacImageLoader.checkRasterChanges()
   MacImageLoader.checkSymbols()
   MacImageLoader.checkIntrinsicSymbol()

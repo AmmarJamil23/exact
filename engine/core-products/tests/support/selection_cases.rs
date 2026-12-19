@@ -213,13 +213,13 @@ component App:
     (
         "mounted-leading",
         r#"component App:
-  state diameter = 36
+  state diameter = 0
   action change:
-    diameter = diameter + (diameter == 36 ? 4 : 0.5)
+    diameter = diameter == 0 ? 30.0192 : (diameter < 40 ? 40 : diameter + 0.5)
   view:
     column:
       button "Go" press=change testId="go"
-      if diameter > 36:
+      if diameter > 0:
         text "A" testId="letter" font-size=(diameter * 0.5) line-height=`${diameter}px`
 "#,
         " line-height=`${diameter}px`",

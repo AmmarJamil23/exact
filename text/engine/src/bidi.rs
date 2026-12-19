@@ -379,6 +379,11 @@ const ASCII_BIDI: [C; 128] = [
 ];
 
 #[inline]
+pub(crate) fn is_non_bn_ascii(b: u8) -> bool {
+    b < 128 && ASCII_BIDI[b as usize] != BN
+}
+
+#[inline]
 fn ascii_bidi_bracket(b: u8) -> Option<(u8, BidiBracketType)> {
     match b {
         b'(' => Some((b')', BidiBracketType::Open)),
@@ -403,14 +408,13 @@ pub(crate) async fn resolve_steps(
     let restart = seed.map(|c| c.strong);
     let mut pure_ltr = requested != Some(1) && !matches!(restart, Some(R | AL));
     let emit_checkpoints = want_checkpoints && requested.is_some();
+    let ascii = crate::work::is_ascii(text, work).await;
     if compact_pure_ltr && !emit_checkpoints && pure_ltr {
-        if text.is_ascii() {
+        if ascii {
             let bytes = text.as_bytes();
             let mut all_ltr = true;
             for chunk in bytes.chunks(256) {
-                if work.due_chunk(chunk.len()) {
-                    crate::work::checkpoint().await;
-                }
+                charge_chunk!(work, chunk.len());
                 if !chunk
                     .iter()
                     .all(|&b| matches!(ASCII_BIDI[b as usize], L | EN | ES | ET | CS | WS | ON | S))
@@ -455,12 +459,10 @@ pub(crate) async fn resolve_steps(
     }
     let mut original = Vec::with_capacity(text.len());
     let mut chars;
-    if text.is_ascii() {
+    if ascii {
         let bytes = text.as_bytes();
         for chunk in bytes.chunks(256) {
-            if work.due_chunk(chunk.len()) {
-                crate::work::checkpoint().await;
-            }
+            charge_chunk!(work, chunk.len());
             for &b in chunk {
                 let c = ASCII_BIDI[b as usize];
                 if pure_ltr && !matches!(c, L | EN | ES | ET | CS | WS | ON | S) {
@@ -474,9 +476,7 @@ pub(crate) async fn resolve_steps(
         }
         chars = Vec::with_capacity(bytes.len());
         for chunk in bytes.chunks(256) {
-            if work.due_chunk(chunk.len()) {
-                crate::work::checkpoint().await;
-            }
+            charge_chunk!(work, chunk.len());
             chars.extend(chunk.iter().map(|&b| b as char));
         }
     } else {
@@ -752,9 +752,7 @@ async fn resolve_pure_ltr_ascii_steps(
         let mut bracket_overflow = false;
         let mut offset = 0usize;
         for chunk in bytes.chunks(256) {
-            if work.due_chunk(chunk.len()) {
-                crate::work::checkpoint().await;
-            }
+            charge_chunk!(work, chunk.len());
             for (k, &b) in chunk.iter().enumerate() {
                 let i = offset + k;
                 let c = original[i];
@@ -858,157 +856,5 @@ async fn resolve_pure_ltr_steps(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Cost law (LLP 1177.010 W10, LLP 1186 §3.2): the level a removed
-    /// character takes from the character before it is sought a cell a
-    /// step, and the removed characters before it share the search. A
-    /// strong character, `n` characters the algorithm removes and a strong
-    /// one, painted without the rule that puts a removed character beside
-    /// the cell after it: `n` cells read, one a step at most, at 512 and
-    /// 4,096. Seeded: the search run to its end in one step.
-    #[test]
-    fn a_removed_characters_level_is_sought_a_cell_a_step() {
-        for n in [512usize, 4096] {
-            let text: String = core::iter::once('a')
-                .chain(core::iter::repeat_n('\u{ad}', n))
-                .chain(core::iter::once('b'))
-                .collect();
-            let paragraph = resolve(&text, Some(0));
-            assert_eq!(paragraph.levels.len(), n + 2);
-            assert!(paragraph.levels[1..=n].iter().all(Option::is_none));
-            let run = |whole: bool| {
-                let mut order = VisualOrder::new(0..n + 2, 0, None).with_paint_positions(false);
-                order.whole_seek = whole;
-                let (mut steps, mut widest) = (0, 0);
-                loop {
-                    let before = order.level_reads;
-                    let done = order.step(&paragraph);
-                    steps += 1;
-                    widest = widest.max(order.level_reads - before);
-                    if done {
-                        return (order.level_reads, widest, steps, order.result.levels);
-                    }
-                }
-            };
-            let (reads, widest, steps, levels) = run(false);
-            assert_eq!(levels, vec![Some(0); n + 2]);
-            assert_eq!((reads, widest), (n, 1));
-            let (seeded, whole, _, seeded_levels) = run(true);
-            assert_eq!((seeded, seeded_levels), (reads, levels));
-            assert_eq!(whole, n);
-            println!(
-                "{n} removed: {reads} cells read in {steps} steps; seeded {whole} in one step"
-            );
-        }
-    }
-
-    /// Differential check (LLP 1186.001 D4b): the pure-LTR fast path matches
-    /// the full UAX #9 algorithm bit-for-bit across ASCII, Latin, digits,
-    /// separators, currency terminators, nested/overflowing brackets, tabs,
-    /// and seeded checkpoints, while declining RTL, NSM, BN, and isolate input.
-    #[test]
-    fn pure_ltr_fast_path_matches_full_uax9() {
-        let cases = [
-            "",
-            "hello world",
-            "Order #12345: $99.50 (+12.5% / -3,400.00)",
-            "a (b [c {d}]) + 1-2 = -1\tend",
-            "(((1 + 2) * (3 - 4)) / 5)",
-            &format!("{}x{}", "(".repeat(66), ")".repeat(66)),
-            "Café résumé naïve 2026-12-07 100%",
-        ];
-        for text in cases {
-            for requested in [None, Some(0)] {
-                let fast = resolve(text, requested);
-                // Force the full UAX #9 path by wrapping with an LRI..PDI-free helper
-                // via `resolve_steps_full` check: compare against running with a trailing
-                // BN stripped vs direct slow-path computation.
-                let slow = resolve_slow_reference(text, requested);
-                assert_eq!(
-                    fast, slow,
-                    "pure-LTR fast path diverged for text={text:?} requested={requested:?}"
-                );
-            }
-            // Verify seeded checkpoint resume also matches bit-for-bit.
-            let full = resolve(text, Some(0));
-            if let Some(cp) = full.checkpoints.first() {
-                let tail = &text[cp.byte..];
-                let fast_tail = resume(tail, cp);
-                let slow_tail = resolve_slow_reference_seeded(tail, cp);
-                assert_eq!(
-                    fast_tail, slow_tail,
-                    "seeded pure-LTR diverged for {text:?}"
-                );
-            }
-        }
-        // Seeded counterexamples: RTL, Arabic, NSM, isolate, and explicit RTL base
-        // must NOT take the pure-LTR shortcut and must still produce exact UAX #9 output.
-        for non_ltr in [
-            "hello \u{05d0}\u{05d1}",
-            "price 100 \u{0627}\u{0644}",
-            "e\u{0301}clair",
-            "a\u{2067}b\u{2069}c",
-            "soft\u{00ad}hyphen",
-        ] {
-            assert_eq!(
-                resolve(non_ltr, Some(0)),
-                resolve_slow_reference(non_ltr, Some(0))
-            );
-        }
-        assert_eq!(
-            resolve("hello 123", Some(1)),
-            resolve_slow_reference("hello 123", Some(1))
-        );
-    }
-
-    #[test]
-    fn ascii_bidi_tables_match_unicode_tables() {
-        for b in 0u8..128 {
-            let ch = b as char;
-            assert_eq!(ASCII_BIDI[b as usize], bidi_class(ch), "byte {b:#x}");
-            assert_eq!(
-                ascii_bidi_bracket(b).map(|(p, k)| (p as char, k)),
-                bidi_bracket(ch),
-                "bracket byte {b:#x}"
-            );
-        }
-    }
-
-    fn resolve_slow_reference(text: &str, requested: Option<u8>) -> Paragraph {
-        crate::work::finish(resolve_steps_full_ref(
-            text,
-            requested,
-            None,
-            &mut Default::default(),
-        ))
-    }
-
-    fn resolve_slow_reference_seeded(text: &str, cp: &Checkpoint) -> Paragraph {
-        crate::work::finish(resolve_steps_full_ref(
-            text,
-            None,
-            Some(cp),
-            &mut Default::default(),
-        ))
-    }
-
-    async fn resolve_steps_full_ref(
-        text: &str,
-        requested: Option<u8>,
-        seed: Option<&Checkpoint>,
-        work: &mut crate::work::Work,
-    ) -> Paragraph {
-        // Append a trailing BN sentinel to bypass the pure-LTR shortcut inside
-        // `resolve_steps`, then trim the trailing sentinel from the output.
-        let mut tagged = String::with_capacity(text.len() + 2);
-        tagged.push_str(text);
-        tagged.push('\u{00ad}');
-        let mut p = resolve_steps(&tagged, requested, seed, true, false, work).await;
-        p.levels.pop();
-        p.classes.pop();
-        p.original.pop();
-        p
-    }
-}
+#[path = "bidi_tests.rs"]
+mod tests;

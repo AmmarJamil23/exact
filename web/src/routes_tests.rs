@@ -46,8 +46,8 @@ fn seeded_only_a_single_permanent_scroller_can_stop_at_the_first_match() {
             "r.querySelector(routeScrollQuery)",
             "nodes:routeScrollers().map(n=>",
             "let [owner]=routeScrollers();",
-            "if(routeShown(node)){if(owner===node)owner=null;node.scrollLeft=x;",
-            "if(owner)owner.scrollTop=owner.scrollLeft=0;",
+            "if(routeShown(node)){if(owner===node)owner=null;place(node,x,y);",
+            "if(owner)place(owner,0,0);",
         ] {
             assert_eq!(page.contains(step), single, "{extra}: {step}");
         }
@@ -101,7 +101,7 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let kinds = scroll_kinds(&plan);
     let source =
         scroll_session(&plan, &kinds, retained, true, false, false, (false, false)).unwrap();
-    let emitted = session(&plan, false, false, false, (false, false)).unwrap();
+    let emitted = session(&plan, Default::default()).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {
         assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
@@ -283,7 +283,7 @@ component App
     .unwrap();
     let plan = Plan::new(&plan);
     assert!(!plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
-    let script = session(&plan, false, false, false, (false, false)).unwrap();
+    let script = session(&plan, Default::default()).unwrap();
     assert!(
         script.contains("function routeHeading(node)"),
         "plain heading walk"
@@ -301,9 +301,16 @@ fn visit_params_follow_the_published_continuation() {
     let mut plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
     fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
-        session(plan, deferred, continuation, false, (false, false))
-            .unwrap()
-            .contains("const mint=(row,url,params")
+        session(
+            plan,
+            Session {
+                deferred_local: deferred,
+                has_continuation: continuation,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .contains("const mint=(row,url,params")
     }
     assert!(!emits_params(&plan, false, false), "full entry");
     assert!(emits_params(&plan, true, true), "published continuation");
@@ -332,73 +339,18 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     ))
     .unwrap();
     let mut plan = Plan::new(&compiled);
-    let guard = "op==='open'||!stack.length";
-    assert!(!session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
-    plan.facts.development = true;
-    assert!(session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
-}
-
-fn sized_routes_contract(count: usize) -> String {
-    assert!(count >= 4);
-    let mut routes = String::from(
-        "routes nav\n  home \"/\" render=build\n  item \"/items/:id\" render=request\n  about \"/about\" render=build\n",
-    );
-    for i in 0..(count - 3) {
-        routes.push_str(&format!("  extra{i} \"/extra/{i}\" render=build\n"));
+    for development in [false, true, false] {
+        plan.facts.development = development;
+        let source = session(&plan, Default::default()).unwrap();
+        assert_eq!(source.contains("op==='open'||!stack.length"), development);
+        assert_eq!(source.contains("op==='reset'"), development);
     }
-    let mut arms = String::from(
-        r#"component App
-  state count = 0
-  action increment
-    count = count + 1
-  view
-    column
-      if top(nav).name == "home"
-        link href=path("item", "one") testId="open"
-          text "Open item"
-      if top(nav).name == "item"
-        text "Item" testId="item"
-        link href=path("about") testId="about-link"
-          text "About"
-      if top(nav).name == "about"
-        text "About" testId="about"
-        link href=path("item", "one") testId="item-link"
-          text "Item"
-        link href=path("extra0") testId="extra-link"
-          text "Extra"
-      if top(nav).name == "extra0"
-        text "Extra 0" testId="extra"
-        link href=path("item", "one") testId="extra-item"
-          text "Item"
-"#,
-    );
-    for i in 1..(count - 3) {
-        arms.push_str(&format!(
-            "      if top(nav).name == \"extra{i}\"\n        text \"Extra {i}\"\n"
-        ));
-    }
-    arms.push_str(
-        "      button press=increment testId=\"increment\"\n        text count.toString() testId=\"count\"\n",
-    );
-    format!("{routes}\n{arms}")
 }
 
 #[test]
 fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
     let count = 8;
-    let (_dir, mut request) = crate::regressions_tests::fixture(&sized_routes_contract(count));
-    request.development = false;
-    let built = crate::build_with_cold_entries(&request, crate::ColdEntries::CompareDeferred);
-    assert_eq!(built.exit_code, 0, "count={count}: {:?}", built.findings);
-    let templates = built.result["regions"]["templates"]
-        .as_object()
-        .expect("split templates");
-    assert_eq!(templates.len(), count);
-
+    let loader = include_str!("../tests/route-loading/loader-law.mjs");
     // Verify O(1) tab lookup across 8, 64, and 512 routes using the actual route-session.js source.
     let session_src = include_str!("route-session.js");
     let tab_block = session_src
@@ -416,6 +368,7 @@ fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
     );
     let probe = format!(
         r#"
+{loader}
 const origFind = Array.prototype.find;
 let findCalls = 0;
 Array.prototype.find = function(...args) {{ findCalls++; return origFind.apply(this, args); }};
@@ -436,8 +389,9 @@ function testSize(n) {{
   return findCalls;
 }}
 const counts = [8, 64, 512].map(testSize);
-console.log(JSON.stringify(counts));
-if (counts.some(c => c !== 0)) process.exit(1);
+if (counts.some(c => c !== 0)) throw Error('linear tab lookup: ' + counts);
+Array.prototype.find = origFind;
+process.stdout.write(sized(contract, {count}));
 "#
     );
     let output = crate::tests::bun::run(&probe);
@@ -447,6 +401,15 @@ if (counts.some(c => c !== 0)) process.exit(1);
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    let source = std::str::from_utf8(&output.stdout).unwrap();
+    let (_dir, mut request) = crate::regressions_tests::fixture(source);
+    request.development = false;
+    let built = crate::build_with_cold_entries(&request, crate::ColdEntries::CompareDeferred);
+    assert_eq!(built.exit_code, 0, "count={count}: {:?}", built.findings);
+    let templates = built.result["regions"]["templates"]
+        .as_object()
+        .expect("split templates");
+    assert_eq!(templates.len(), count);
 }
 
 #[test]

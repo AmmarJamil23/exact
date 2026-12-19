@@ -547,7 +547,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
 
     // W1 seed: forcing unanimated pop MUST fail main and modal pop animation checks.
     let pop_seed_src = nav_src.replace(
-        "nav.popViewController(animated: !UIAccessibility.isReduceMotionEnabled)",
+        "nav.popViewController(animated: animated)",
         "nav.popViewController(animated: false)",
     );
     assert_ne!(pop_seed_src, nav_src);
@@ -698,6 +698,10 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             "$0.repeatCount >= .greatestFiniteMagnitude",
             "$0.repeatDuration >= .greatestFiniteMagnitude",
         ],
+    )?;
+    let bars_motion_seed = bar_seed(
+        "bars-motion-seed",
+        &["!keys.isEmpty || nav.transitionCoordinator != nil"],
     )?;
     let bars_push_seed = bar_seed(
         "bars-push-seed",
@@ -940,6 +944,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             (&bars_view_seed, spinner),
             (&bars_repeat_seed, spinner),
             (&bars_push_seed, "push held the next scene for the bar"),
+            (&bars_motion_seed, "a moving bar released the next scene"),
         ] {
             let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
             assert!(

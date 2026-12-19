@@ -393,7 +393,7 @@ where
         self.session
             .as_ref()
             .and_then(|s| s.open_modals())
-            .map(|m| m.iter().cloned().collect())
+            .map(<[String]>::to_vec)
             .unwrap_or_default()
     }
 
@@ -527,7 +527,9 @@ where
             {
                 return true;
             }
+            let mut opacity = 1.0;
             if let Some(style) = reader.computed_style(row.id) {
+                opacity = style.opacity();
                 let mut next = TerminalNodeMeta::default();
                 presentation::<SPARSE>(session.core(), row, &style, &mut next);
                 if next.paragraph != prev.paragraph
@@ -542,10 +544,7 @@ where
                     return true;
                 }
             }
-            let next = paint
-                .and_then(|paint| paint.opacity)
-                .or_else(|| reader.computed_style(row.id).map(|style| style.opacity()))
-                .unwrap_or(1.0);
+            let next = paint.and_then(|p| p.opacity).unwrap_or(opacity);
             if next.to_bits() != prev.opacity.to_bits() {
                 return true;
             }
@@ -563,7 +562,10 @@ where
                 match cmd {
                     // The terminal collects its own scroll commands.
                     crate::state::PendingHostCommand::Share(_)
+                    | crate::state::PendingHostCommand::SetPageZoom(_)
                     | crate::state::PendingHostCommand::RevealInsets(..)
+                    | crate::state::PendingHostCommand::TextRange(..)
+                    | crate::state::PendingHostCommand::RemoveAllRanges
                     | crate::state::PendingHostCommand::ScrollBy(..)
                     | crate::state::PendingHostCommand::Reveal(..) => continue,
                     crate::state::PendingHostCommand::FocusWindow => {
@@ -855,17 +857,10 @@ where
         let Some(p) = exact_scene::parse_reorder_drop_payload(payload) else {
             return Ok(());
         };
-        let Some((target, item, before, record)) = self.prepare_drop(node, generation, p) else {
+        let Some((target, args)) = self.prepare_drop(node, generation, p) else {
             return Ok(());
         };
-        let Some(session) = self.session.as_mut() else {
-            return Ok(());
-        };
-        let changed = session
-            .dispatch_reorder_drop(target, item, before, record, None)
-            .map_err(|e| format!("reorder dispatch failed: {e:?}"))?;
-        self.after_companion_event(&changed);
-        Ok(())
+        self.companion_dispatch_at(target, exact_plan::EventKind::Reorderdrop, None, &args)
     }
 
     pub fn terminal_gesture(
@@ -1049,10 +1044,6 @@ where
                 ..Default::default()
             };
         };
-        let open_modals = session
-            .open_modals()
-            .map(<[String]>::to_vec)
-            .unwrap_or_default();
         let reader = session.style_reader();
         let raw_reader = session.reader();
         let mut nodes = BTreeMap::new();
@@ -1063,50 +1054,51 @@ where
             let node_num = item.node.node;
             let box_size = [item.node.width, item.node.height];
             let slot_id = row.id;
-            let site_info = self.view.sites.site(session.core(), slot_id);
             let mut meta = TerminalNodeMeta::plain();
             meta.id = string(row, StringProperty::Id);
-            meta.test_id = string(row, StringProperty::TestId).or_else(|| {
-                session
-                    .role(slot_id)
-                    .and_then(|(_, name)| name.map(str::to_owned))
-            });
+            meta.test_id = string(row, StringProperty::TestId);
+            let sites = &self.view.sites;
+            let mut site_info = sites.authored(slot_id);
+            if site_info.is_none() {
+                let (decl, name) = session.display_site(slot_id);
+                site_info = decl.and_then(|d| sites.repeated_site(d));
+                meta.test_id = meta.test_id.or_else(|| name.map(str::to_owned));
+            } else if meta.test_id.is_none() {
+                meta.test_id = session.role(slot_id).and_then(|r| r.1).map(str::to_owned);
+            }
             meta.href = href(row);
             let carried = carried_metadata(row, &mut meta);
             meta.placeholder = string(row, StringProperty::Placeholder);
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
-            let role_tokens = string(row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
-                || role_tokens
-                    .as_deref()
-                    .is_some_and(|r| r.split_ascii_whitespace().any(|t| t == "log"));
+                || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {
                 let ctrl = self.view.sites.control(site);
                 meta.secure = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("password"));
                 if site.declaration != exact_core_plan::lists::VIEW {
-                    let decl = exact_plan::NodesId(site.declaration);
-                    let declaration = self.plan.node(decl);
-                    let target = carried_str(row, PropId::Popovertarget);
-                    if target.is_some() || carried_str(row, PropId::Popover).is_some() {
-                        meta.popover = Some(Box::new(terminal_menus::Popover {
-                            site: site.declaration,
-                            target,
-                            hide: carried_str(row, PropId::Popovertargetaction).as_deref()
-                                == Some("hide"),
-                            right: declaration.bindings.iter().any(|id| {
-                                let b = self.plan.binding(id);
-                                b.kind == exact_plan::BindingKind::Style
-                                    && b.id == exact_schema::StyleId::PositionArea as u16
-                            }),
-                        }));
+                    let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
+                    if carried {
+                        let target = carried_str(row, PropId::Popovertarget);
+                        if target.is_some() || carried_str(row, PropId::Popover).is_some() {
+                            meta.popover = Some(Box::new(terminal_menus::Popover {
+                                site: site.declaration,
+                                target,
+                                hide: carried_str(row, PropId::Popovertargetaction).as_deref()
+                                    == Some("hide"),
+                                right: declaration.bindings.iter().any(|id| {
+                                    let b = self.plan.binding(id);
+                                    b.kind == exact_plan::BindingKind::Style
+                                        && b.id == exact_schema::StyleId::PositionArea as u16
+                                }),
+                            }));
+                        }
+                        meta.has_gesture = meta.dataset.is_some()
+                            && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     }
-                    meta.has_gesture = meta.dataset.is_some()
-                        && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     for h in declaration.handlers.iter() {
-                        let hr = self.plan.handler(h);
-                        match hr.event {
+                        match self.plan.handler(h).event {
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
@@ -1148,10 +1140,8 @@ where
             if let Some(opacity) = paint.and_then(|p| p.opacity) {
                 meta.opacity = opacity;
             }
-            if let Some(ext) = reader.reader_extended(slot_id) {
-                if let Some(scroll) = ext.scroll() {
-                    meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
-                }
+            if let Some(scroll) = reader.reader_extended(slot_id).and_then(|ext| ext.scroll()) {
+                meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
             }
             use exact_scene::{flag, Kind};
             let active = flag::EDITABLE | flag::FOCUSABLE | flag::PRESSABLE | flag::SCROLLS;
@@ -1184,7 +1174,7 @@ where
         }
         TerminalCompanion {
             revision,
-            open_modals,
+            open_modals: self.open_modals(),
             nodes,
             scopes,
         }
@@ -1192,165 +1182,5 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    mod carried;
-    use super::*;
-    use exact_engine_api::{Acknowledgement, Engine, Metrics, StyledPlatform, Verdict, Viewport};
-
-    struct Cell;
-    impl StyledPlatform for Cell {
-        fn measure(&self, _r: &exact_scene::text::Measurement<'_>) -> Metrics {
-            Metrics {
-                width: 24.,
-                height: 16.,
-                baseline: 12.,
-            }
-        }
-    }
-
-    #[test]
-    fn terminal_companion_emits_paint_opacity_and_boots_typography_with_grid() {
-        let source = "\
-component App
-  state dim = true
-  state lift = false
-  action onKey(k: string)
-    if k == \"t\"
-      dim = !dim
-    if k == \"z\"
-      lift = !lift
-  view
-    column display=\"grid\" grid-template-columns=\"80px 1fr\" keydown=onKey
-      text \"dim\" testId=\"dim\" opacity=(dim ? 0.5 : 0.9) white-space=\"nowrap\"
-      view
-        view z-index=(lift ? 2 : 1)
-          text \"static\"
-";
-        let plan = contract::compile(source).unwrap();
-        let mut engine: CoreEngine = CoreEngine::open_terminal(
-            plan,
-            1,
-            Box::new(Cell),
-            Viewport {
-                width: 640.,
-                height: 384.,
-                font: 16.,
-            },
-            exact_core_link::terminal(),
-        )
-        .unwrap();
-        engine.open("/").unwrap();
-        let (rev1, comp1) = engine.take_revision_with_terminal(None).unwrap().unwrap();
-        let dim1 = comp1
-            .nodes
-            .values()
-            .find(|m| m.test_id.as_deref() == Some("dim"))
-            .expect("dim node in terminal companion");
-        assert!((dim1.opacity - 0.5).abs() < 1e-3, "got {}", dim1.opacity);
-        assert_eq!(dim1.white_space, 1);
-
-        let mut snapshot = exact_scene::Snapshot::default();
-        snapshot.apply(&rev1).unwrap();
-        assert_eq!(
-            engine.acknowledge(Acknowledgement {
-                session: rev1.header.session,
-                generation: rev1.header.generation,
-                revision: rev1.header.revision,
-            }),
-            Verdict::Accepted
-        );
-
-        // Changing only z-index on a statically positioned child leaves scene and opacity equal.
-        assert!(engine.dispatch_terminal_key(None, None, "z").unwrap());
-        assert!(engine
-            .take_revision_with_terminal(Some(&comp1))
-            .unwrap()
-            .is_none());
-
-        assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
-        let (rev2, comp2) = engine
-            .take_revision_with_terminal(Some(&comp1))
-            .unwrap()
-            .expect("computed opacity change must publish a terminal revision");
-        assert!(rev2.header.revision > rev1.header.revision);
-        assert_eq!(comp2.revision, rev2.header.revision);
-        let dim2 = comp2
-            .nodes
-            .values()
-            .find(|m| m.test_id.as_deref() == Some("dim"))
-            .expect("dim node in second terminal companion");
-        assert!((dim2.opacity - 0.9).abs() < 1e-3, "got {}", dim2.opacity);
-
-        snapshot.apply(&rev2).unwrap();
-        assert_eq!(
-            engine.acknowledge(Acknowledgement {
-                session: rev2.header.session,
-                generation: rev2.header.generation,
-                revision: rev2.header.revision,
-            }),
-            Verdict::Accepted
-        );
-        assert!(engine
-            .take_revision_with_terminal(Some(&comp2))
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn terminal_admission_refuses_ordinary_absolute_child_under_constrained_root() {
-        let source = "\
-component App
-  view
-    column width=\"100%\" height=\"100%\" max-height=\"10lh\"
-      view position=\"absolute\" bottom=0
-        text \"foot\"
-";
-        let plan = contract::compile(source).unwrap();
-        let admission = exact_core_link::terminal().admit(&plan).unwrap();
-        assert!(
-            admission
-                .missing
-                .contains_key("layout.positioned-viewport-geometry"),
-            "expected layout.positioned-viewport-geometry refusal, got {:?}",
-            admission.missing
-        );
-    }
-
-    #[test]
-    fn terminal_companion_handles_virtualized_list_without_panicking() {
-        let source = "\
-component App
-  state items = [1, 2, 3, 4, 5]
-  view
-    column width=300 height=120
-      list virtualized=true height=100
-        for item in items key=item
-          row height=24
-            text `Row ${item}` testId=`row-${item}`
-";
-        let plan = contract::compile(source).unwrap();
-        let mut engine: CoreEngine = CoreEngine::open_terminal(
-            plan,
-            1,
-            Box::new(Cell),
-            Viewport {
-                width: 300.,
-                height: 120.,
-                font: 16.,
-            },
-            exact_core_link::terminal(),
-        )
-        .unwrap();
-        engine.open("/").unwrap();
-        let (_rev, comp) = engine
-            .take_revision_with_terminal(None)
-            .unwrap()
-            .expect("virtualized list publishes terminal companion without panicking");
-        assert!(
-            comp.nodes
-                .values()
-                .any(|m| m.test_id.as_deref() == Some("row-1")),
-            "virtualized row must appear in terminal companion"
-        );
-    }
-}
+#[path = "terminal_companion_tests.rs"]
+mod tests;

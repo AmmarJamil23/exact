@@ -28,98 +28,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-struct SimulatorLease {
-    udid: String,
-    booted_by_us: bool,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-static SIM_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-impl Drop for SimulatorLease {
-    fn drop(&mut self) {
-        if self.booted_by_us {
-            let _ = Command::new("xcrun")
-                .args(["simctl", "shutdown", &self.udid])
-                .output();
-        }
-    }
-}
-
-fn acquire_simulator() -> Option<SimulatorLease> {
-    let guard = SIM_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-    let out = Command::new("xcrun")
-        .args(["simctl", "list", "devices", "available", "-j"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let devices = json.get("devices")?.as_object()?;
-    let mut runtimes: Vec<(&String, &serde_json::Value)> = devices
-        .iter()
-        .filter(|(rt, _)| rt.contains("iOS"))
-        .collect();
-    runtimes.sort_by(|a, b| b.0.cmp(a.0));
-    let mut fallback_iphone: Option<String> = None;
-    for (_, list) in runtimes {
-        let Some(arr) = list.as_array() else {
-            continue;
-        };
-        for dev in arr {
-            if !dev
-                .get("isAvailable")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-            {
-                continue;
-            }
-            let Some(udid) = dev.get("udid").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let state = dev.get("state").and_then(|v| v.as_str()).unwrap_or("");
-            let name = dev.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            if state == "Booted" {
-                return Some(SimulatorLease {
-                    udid: udid.to_owned(),
-                    booted_by_us: false,
-                    _guard: guard,
-                });
-            }
-            if fallback_iphone.is_none() && name.contains("iPhone") {
-                fallback_iphone = Some(udid.to_owned());
-            }
-        }
-    }
-    let udid = fallback_iphone?;
-    let boot = Command::new("xcrun")
-        .args(["simctl", "boot", &udid])
-        .output()
-        .ok()?;
-    if !boot.status.success()
-        && !String::from_utf8_lossy(&boot.stderr)
-            .contains("Unable to boot device in current state: Booted")
-    {
-        return None;
-    }
-    let ready = Command::new("xcrun")
-        .args(["simctl", "bootstatus", &udid, "-b"])
-        .output()
-        .ok()?;
-    if !ready.status.success() {
-        let _ = Command::new("xcrun")
-            .args(["simctl", "shutdown", &udid])
-            .output();
-        return None;
-    }
-    Some(SimulatorLease {
-        udid,
-        booted_by_us: true,
-        _guard: guard,
-    })
-}
-
 fn sim_sdk() -> String {
     let out = Command::new("xcrun")
         .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
@@ -133,13 +41,6 @@ fn sim_target() -> String {
     let arch = std::env::consts::ARCH;
     let swift_arch = if arch == "aarch64" { "arm64" } else { "x86_64" };
     format!("{swift_arch}-apple-ios16.0-simulator")
-}
-
-fn run_on_sim(sim: &SimulatorLease, bin: &Path) -> std::process::Output {
-    Command::new("xcrun")
-        .args(["simctl", "spawn", &sim.udid, bin.to_str().unwrap()])
-        .output()
-        .expect("simctl spawn")
 }
 
 fn compile_swift(files: &[&Path], defines: &[&str], out_bin: &Path) {
@@ -208,6 +109,25 @@ struct ExactSceneTarget { var revision: UInt64; var node: UInt32; var generation
 struct ExactSceneNode { var node: UInt32; var generation: UInt32; var flags: UInt32 }
 struct ExactSceneTextColour { var light: UInt32; var dark: UInt32 }
 struct ExactSceneFieldInsets { let top, right, bottom, left: Float }
+// The Rust bridge has a separate UTF-16 wire test. This double makes the
+// delegate boundary observable without linking an engine into the probe.
+func exact_mac_markdown(
+  _: UnsafePointer<CChar>, _: Int, _ start: UInt32, _ end: UInt32, _ command: String, _: String
+) -> UnsafeMutablePointer<CChar>? {
+  switch (command, start, end) {
+  case ("selection", 2, 5), ("selection", 1, 5):
+    return strdup("{\"formats\":\"\",\"unavailable\":\"code\"}")
+  case ("selection", 4, 7), ("selection", 3, 7):
+    return strdup("{\"formats\":\"bold\",\"unavailable\":\"\"}")
+  case ("bold", 2, 5):
+    return strdup("{\"replacements\":[[2,2,\"**\"],[5,5,\"**\"]],\"selection\":[4,7]}")
+  case ("bold", 1, 5):
+    return strdup("{\"replacements\":[[1,1,\"**\"],[5,5,\"**\"]],\"selection\":[3,7]}")
+  default: return nil
+  }
+}
+func exact_mac_markdown_free(_ result: UnsafeMutablePointer<CChar>) { free(result) }
+
 struct ExactSceneFieldHints {
   var content_sizing: UInt32 = 0
   var capitalization: UInt32 = 1
@@ -220,6 +140,7 @@ struct ExactSceneFieldHints {
   var coloured: UInt32 = 0
   var light: UInt32 = 0
   var dark: UInt32 = 0
+  var markdown: UInt32 = 0
 }
 final class ShownAuthority {
   let raw = OpaquePointer(bitPattern: 0x100)!
@@ -315,6 +236,7 @@ final class SessionView: UIView {
   func listensToFieldEdits() -> Bool { true }
   func refuse(_ msg: String) {}
   func rememberFloatingSearch(_ field: UITextField) {}
+  func nativeSearchField(_ view: UIView?) -> Bool { false }
   func preserveSearchFont(_ field: UITextField, _ scene: Snapshot, _ id: UInt32) -> Bool { false }
   func sessionError() -> String { "err" }
   func runPosted(shown: Bool = false) {}
@@ -411,6 +333,8 @@ struct TextAreaProbeMain {
   static func main() {
     let window = TestWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let host = SessionView(frame: window.bounds)
+    let rtl = CommandLine.arguments.contains("--rtl")
+    let direction: UISemanticContentAttribute = rtl ? .forceRightToLeft : .forceLeftToRight
     window.addSubview(host)
     window.makeKeyAndVisible()
     window.layoutIfNeeded()
@@ -491,6 +415,7 @@ struct TextAreaProbeMain {
       }
     }
     let single = Editor(frame: CGRect(x: 16, y: 20, width: 300, height: 40))
+    single.semanticContentAttribute = direction
     single.tag = 1
     host.views[1] = single
     host.addSubview(single)
@@ -504,6 +429,7 @@ struct TextAreaProbeMain {
     check(single.text == "Single", "UITextField initial controlled sync failed")
 
     let area = GrowingTextArea(frame: CGRect(x: 16, y: 80, width: 300, height: 120))
+    area.semanticContentAttribute = direction
     area.tag = 2
     host.views[2] = area
     host.addSubview(area)
@@ -521,6 +447,9 @@ struct TextAreaProbeMain {
     s.texts[2] = ""
     host.fieldFace(2)
     area.layoutIfNeeded()
+    let expected: UIUserInterfaceLayoutDirection = rtl ? .rightToLeft : .leftToRight
+    check(single.effectiveUserInterfaceLayoutDirection == expected &&
+      area.effectiveUserInterfaceLayoutDirection == expected, "editor direction mismatch")
     check(area.font?.pointSize == 18, "textarea font size must sync to 18pt")
 
     s.hints[2]!.content_sizing = 1
@@ -784,6 +713,111 @@ struct TextAreaProbeMain {
     area.textInputApplyEnabled(false, editable: true, readonly: false)
     check(area.isEditable == false && area.isUserInteractionEnabled == false, "disabled textarea must disable editing and interaction")
 
+    // Only the current, writable source editor adds formatting to the system menu.
+    let sourceEditor = SceneTextArea(frame: area.frame)
+    sourceEditor.tag = 4
+    host.views[4] = sourceEditor
+    host.addSubview(sourceEditor)
+    host.installTextArea(sourceEditor)
+    s.nodes[4] = ExactSceneNode(
+      node: 4, generation: 1,
+      flags: SceneFlag.editable | SceneFlag.fieldMultiline | SceneFlag.fieldPolicy
+        | SceneFlag.fieldComputed | SceneFlag.fieldInput
+    )
+    let originalSource = "chapter"
+    s.texts[4] = originalSource
+    host.fieldFace(4)
+    check(sourceEditor.becomeFirstResponder(), "source editor did not focus")
+    let word = NSRange(2..<5)
+    sourceEditor.selectedRange = word
+    let suggested = [UIAction(title: "Cut") { _ in }, UIAction(title: "Copy") { _ in }]
+    func menu() -> UIMenu? {
+      let range = sourceEditor.selectedRange
+      if #available(iOS 26.0, *) {
+        let ranges = sourceEditor.selectedRanges.map { NSValue(range: $0) }
+        return host.textView(sourceEditor, editMenuForTextInRanges: ranges, suggestedActions: suggested)
+      }
+      return host.textView(sourceEditor, editMenuForTextIn: range, suggestedActions: suggested)
+    }
+    check(menu() == nil, "plain textarea gained a format menu")
+    s.hints[4] = ExactSceneFieldHints(markdown: 1)
+    let actions = menu()?.children ?? []
+    print("Menu", actions.map { $0.title })
+    check(actions.map { $0.title } == ["Cut", "Copy", "Format"], "system actions must survive")
+    func bold(_ actions: [UIMenuElement]) -> UIAction {
+      let formats = (actions.last as? UIMenu)?.children.compactMap { $0 as? UIAction } ?? []
+      return formats.first { $0.title == "Bold" }!
+    }
+    let formats = (actions.last as? UIMenu)?.children ?? []
+    for range in [
+      NSRange(location: NSNotFound, length: 1), NSRange(location: 3, length: -1),
+      NSRange(location: Int(UInt32.max) - 1, length: 2),
+    ] {
+      check(runMarkdown("text", range, "selection") == nil, "invalid Markdown range")
+    }
+    check(!formats.contains { $0.title == "Inline Code" }, "unavailable command was offered")
+    let command = bold(actions)
+    check(command.state == .off, "unformatted text marked bold")
+    let sender = UIControl()
+    let beforeFormat = g_posted_texts.count
+    if #available(iOS 26.0, *) {
+      let split = [NSRange(2..<3), NSRange(4..<5)]
+      sourceEditor.selectedRanges = split
+      print("Split", sourceEditor.selectedRanges, sourceEditor.selectedRange)
+      check(sourceEditor.selectedRanges == split && sourceEditor.selectedRange == word, "selection did not split")
+      check(menu() == nil, "multiple selections gained a format menu")
+      sender.sendAction(command)
+      print("After saved Bold", sourceEditor.textInputText, "posts", g_posted_texts.count - beforeFormat)
+      check(sourceEditor.text == originalSource, "stale command formatted an unselected gap")
+      sourceEditor.selectedRange = word
+    }
+    sourceEditor.delegate = nil
+    check(menu() == nil, "detached source editor permitted a command")
+    sourceEditor.delegate = host
+    s.nodes[4]!.generation += 1
+    sender.sendAction(command)
+    check(sourceEditor.text == originalSource, "old menu edited another generation")
+    s.nodes[4]!.generation -= 1
+    sourceEditor.text = "section"
+    sourceEditor.selectedRange = word
+    sender.sendAction(command)
+    check(sourceEditor.text == "section", "old menu edited different source")
+    sourceEditor.text = originalSource
+    sourceEditor.selectedRange = word
+    s.inertIds.insert(4)
+    check(menu() == nil, "inert source editor permitted a command")
+    sender.sendAction(command)
+    check(g_posted_texts.count == beforeFormat && sourceEditor.text == originalSource,
+      "refused formatting changed the field")
+    s.inertIds.remove(4)
+    func applyBold(_ action: UIAction, _ expected: String, _ selection: NSRange) {
+      let original = sourceEditor.textInputText
+      let before = g_posted_texts.count
+      sender.sendAction(action)
+      print("Bold", original, "=>", sourceEditor.textInputText, sourceEditor.selectedRange, "posts", g_posted_texts.count - before)
+      check(sourceEditor.text == expected && sourceEditor.selectedRange == selection,
+        "formatting lost the source or selection")
+      check(g_posted_texts.count == before + 1 && g_posted_texts.last?.1 == expected,
+        "formatting must deliver one complete edit")
+      check(bold(menu()!.children).state == .on, "active format was lost")
+      sourceEditor.undoManager?.undo()
+      print("Undo", sourceEditor.textInputText)
+      check(sourceEditor.text == original, "undo must remove both delimiters")
+    }
+    applyBold(command, "ch**apt**er", NSRange(4..<7))
+    sourceEditor.text = "ab🌊cd"
+    sourceEditor.selectedRange = NSRange(1..<5)
+    applyBold(bold(menu()!.children), "a**b🌊c**d", NSRange(3..<7))
+    sourceEditor.text = originalSource
+    sourceEditor.selectedRange = word
+    sourceEditor.setMarkedText("apt", selectedRange: NSRange(0..<3))
+    check(sourceEditor.markedTextRange != nil && menu() == nil, "composition gained a format menu")
+    sourceEditor.unmarkText()
+    sourceEditor.selectedRange = word
+    sourceEditor.isEditable = false
+    check(menu() == nil, "read-only source editor permitted a command")
+    sourceEditor.removeFromSuperview()
+
     // 6. Change-only textarea (id=3): edits stage draft without immediate post, then flush on blur.
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
     changeArea.tag = 3
@@ -942,6 +976,11 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "{}\n{insets}\n{growing}",
         fs::read_to_string(root.join("apple/swift/TextArea.swift")).unwrap()
     );
+    let menu = concat!(
+        include_str!("../../selection/MarkdownEdit.swift"),
+        include_str!("../../swift/MarkdownMenu.swift")
+    );
+    let area_src = format!("{area_src}\n{menu}");
 
     let tmp = tempfile::tempdir().unwrap();
     let field_path = tmp.path().join("Field.swift");
@@ -1101,30 +1140,28 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         failures.push((binary, reason));
     }
 
-    let Some(sim) = acquire_simulator() else {
-        eprintln!("no iOS Simulator runtime available; verified compilation only");
-        return;
-    };
-
-    let res = run_on_sim(&sim, &bin);
-    let stdout = String::from_utf8_lossy(&res.stdout);
-    let stderr = String::from_utf8_lossy(&res.stderr);
-    assert!(
-        res.status.success() && stdout.contains("S2_TEXTAREA_SIM_PASSED"),
-        "S2 TextArea simulator probe failed:\nstatus={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        res.status
-    );
-
-    let core = run_on_sim(&sim, &core_bin);
-    assert!(
-        core.status.success()
-            && String::from_utf8_lossy(&core.stdout).contains("S2_TEXTAREA_SIM_PASSED"),
-        "Core editor callbacks failed: {}",
-        String::from_utf8_lossy(&core.stderr)
-    );
+    use exact_apple_tool::simulator::{simctl_output, Simulator};
+    let mut sim = Simulator::named(&format!("textarea-{}", std::process::id())).unwrap();
+    for direction in ["--ltr", "--rtl"] {
+        for binary in [&bin, &core_bin] {
+            let res = simctl_output(
+                &["spawn", &sim.id, binary.to_str().unwrap(), direction],
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap();
+            let stdout = String::from_utf8_lossy(&res.stdout);
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            assert!(
+                res.status.success() && stdout.contains("S2_TEXTAREA_SIM_PASSED"),
+                "{binary:?} {direction}: {:?}\n{stdout}\n{stderr}",
+                res.status
+            );
+            eprintln!("{binary:?} {direction}: {stdout}");
+        }
+    }
 
     for (binary, reason) in failures {
-        let failure = run_on_sim(&sim, &binary);
+        let failure = sim.run_probe(&binary).unwrap();
         let stderr = String::from_utf8_lossy(&failure.stderr);
         assert!(
             !failure.status.success() && stderr.contains(reason),
@@ -1132,20 +1169,20 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         );
     }
 
-    let missing = run_on_sim(&sim, &unobserved_bin);
+    let missing = sim.run_probe(&unobserved_bin).unwrap();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr)
         .contains("single-line field must deliver only the subscribed focus event"));
 
-    let traits = run_on_sim(&sim, &traits_bin);
+    let traits = sim.run_probe(&traits_bin).unwrap();
     assert!(!traits.status.success());
     assert!(String::from_utf8_lossy(&traits.stderr).contains("scene replaced native editor traits"));
 
-    let spelling = run_on_sim(&sim, &spelling_bin);
+    let spelling = sim.run_probe(&spelling_bin).unwrap();
     assert!(!spelling.status.success());
     assert!(String::from_utf8_lossy(&spelling.stderr).contains("a newer spelling was overwritten"));
 
-    let res_ime = run_on_sim(&sim, &seed_ime_bin);
+    let res_ime = sim.run_probe(&seed_ime_bin).unwrap();
     assert!(
         !res_ime.status.success(),
         "W1 negative control 1 (bypassing IME markedTextRange guard) MUST fail"
@@ -1156,7 +1193,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         "unexpected W1 IME seed stderr: {ime_err}"
     );
 
-    let res_ro = run_on_sim(&sim, &seed_ro_bin);
+    let res_ro = sim.run_probe(&seed_ro_bin).unwrap();
     assert!(
         !res_ro.status.success(),
         "W1 negative control 2 (ignoring readonly on UITextView.isEditable) MUST fail"
@@ -1166,4 +1203,5 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
         ro_err.contains("readonly textarea must set UITextView.isEditable = false"),
         "unexpected W1 readonly seed stderr: {ro_err}"
     );
+    sim.delete().unwrap();
 }

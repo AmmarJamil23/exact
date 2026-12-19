@@ -97,7 +97,7 @@ fn only_audio_products_link_the_audio_row_and_player() {
             false,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         let mut swift = String::new();

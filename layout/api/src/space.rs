@@ -381,6 +381,18 @@ pub struct ExclusionSpace {
     pub rects: Box<[ExclusionRect]>,
 }
 
+fn remove_interned<K: Eq + Hash>(
+    index: &mut HashMap<K, u32, BuildHasherDefault<IdentityHasher>>,
+    key: &K,
+) {
+    index.remove(key);
+    // Bound the number of keys moved during a release.
+    let live = index.len();
+    if live <= 4096 && index.capacity() > 64 && live * 4 < index.capacity() {
+        index.shrink_to(live.max(32));
+    }
+}
+
 /// Values by id and ids by value. A value is hashed once, when it is first
 /// offered: its table key carries that hash, so the table rehashes no value
 /// as it grows and a release finds its key without reading the value again.
@@ -503,7 +515,7 @@ impl<T: Eq + Hash> Interner<T> {
             return false;
         }
         let (key, _) = self.values.remove(&id).unwrap();
-        self.by_value.remove(&key);
+        remove_interned(&mut self.by_value, &key);
         true
     }
 }
@@ -627,6 +639,14 @@ impl SpaceInterner {
         &key.value
     }
     #[inline]
+    fn remove_key(&mut self, id: SpaceId, key: KeyedSpace) {
+        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
+        if self.recent[slot].1 == id {
+            self.recent[slot] = (0, EMPTY_SPACE_SLOT);
+        }
+        remove_interned(&mut self.by_value, &key);
+    }
+    #[inline]
     pub fn release(&mut self, id: SpaceId) -> bool {
         let (_, refs) = self.values.get_mut(&id.0).expect("unknown space");
         *refs -= 1;
@@ -634,11 +654,7 @@ impl SpaceInterner {
             return false;
         }
         let (key, _) = self.values.remove(&id.0).unwrap();
-        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-        if self.recent[slot].1 == id {
-            self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-        }
-        self.by_value.remove(&key);
+        self.remove_key(id, key);
         true
     }
     #[inline]
@@ -651,11 +667,7 @@ impl SpaceInterner {
         *refs -= 1;
         if *refs == 0 {
             let (key, _) = self.values.remove(&id.0).unwrap();
-            let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-            if self.recent[slot].1 == id {
-                self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-            }
-            self.by_value.remove(&key);
+            self.remove_key(id, key);
         }
         edges
     }
@@ -676,3 +688,7 @@ impl ExclusionSpaceInterner {
         self.0.release(id.0)
     }
 }
+
+#[cfg(test)]
+#[path = "space_tests.rs"]
+mod tests;

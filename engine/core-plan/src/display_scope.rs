@@ -292,7 +292,7 @@ fn input_order(p: &Plan, inputs: &[Vec<Argument>]) -> Vec<usize> {
     let mut order = DependencyOrder::new(slot_base + p.slots.len());
     let rank = |order: &mut DependencyOrder, i, expr| {
         crate::code::Scan::default().walk(&p.code_at(expr), |step| {
-            let source = step.operand as usize;
+            let source = step.args[0] as usize;
             match step.op {
                 Opcode::LoadDerive => order.reads(i, source),
                 Opcode::LoadSlot => order.reads(i, slot_base + source),
@@ -367,7 +367,7 @@ impl DisplayScope<'_> {
         let code = p.code_at(expr);
         let mut check_flow = false;
         crate::code::Scan::default().walk(&code, |step| {
-            let index = step.operand as usize;
+            let index = step.args[0] as usize;
             let owner = match step.op {
                 Opcode::LoadSlot => {
                     let slot = &p.slots[index];

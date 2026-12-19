@@ -53,6 +53,9 @@ impl ActionRefusal {
             ActionError::NonFiniteValue { name } | ActionError::NonFiniteDerive { name } => {
                 return format!("NonFiniteValue {{ name: {name:?} }}")
             }
+            ActionError::MalformedStyle { binding } => {
+                return exact_core_plan::style_refusal(plan, *binding)
+            }
             ActionError::SlotType { slot } => format!("the write to `{slot}` has the wrong type"),
             ActionError::ArgumentType { param, .. } => {
                 format!("argument `{param}` has the wrong type")
@@ -128,6 +131,7 @@ impl Reason {
                     ReadSite::Binding(_) => "binding.trap",
                 },
                 ActionError::Trap(_) => "action.trap",
+                ActionError::MalformedStyle { .. } => "binding.style",
                 ActionError::SlotType { .. } => "action.slot-type",
                 ActionError::NonFiniteValue { .. } => "action.non-finite-value",
                 ActionError::NonFiniteDerive { .. } => "action.non-finite-derive",

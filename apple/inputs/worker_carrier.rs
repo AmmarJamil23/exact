@@ -1,31 +1,40 @@
 //! Worker transport and clock C FFI entries (`LLP 1250.001`).
 use super::*;
 
-pub(super) fn parse_fixture_rows(text: &str) -> Result<Vec<exact_loader::faults::Row>, String> {
-    use exact_loader::faults::{Action, Row};
-    let rows: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let field = |v: &serde_json::Value, key: &str| {
-        v[key]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| format!("fixture needs {key}"))
+pub(super) type FixturesRx = Arc<(AtomicBool, Mutex<Option<Vec<u8>>>)>;
+
+pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
+    if !rx.0.load(Ordering::Acquire) {
+        return None;
+    }
+    let bytes = {
+        let mut g = rx.1.lock().unwrap();
+        rx.0.store(false, Ordering::Release);
+        g.take()?
     };
-    rows.iter()
-        .map(|v| {
-            Ok(Row {
-                prefix: field(v, "prefix")?,
-                method: Some(field(v, "method")?),
-                action: Action::Answer(Reply::Response {
-                    status: 200,
-                    headers: vec![],
-                    body: field(v, "body")?.into_bytes(),
-                }),
-                after: 0,
-                park: false,
-                times: None,
-            })
-        })
-        .collect()
+    let text = core::str::from_utf8(&bytes).ok()?;
+    Faults::new(exact_apple_session::parse_fixture_rows(text).ok()?).ok()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn exact_worker_fixtures(
+    raw: *mut c_void,
+    bytes: *const u8,
+    len: usize,
+) -> bool {
+    let s = &mut *raw.cast::<WorkerSession>();
+    if bytes.is_null() || len == 0 {
+        return false;
+    }
+    let data = slice::from_raw_parts(bytes, len).to_vec();
+    *s.fixtures_rx.1.lock().unwrap() = Some(data);
+    s.fixtures_rx.0.store(true, Ordering::Release);
+    // Queue a non-blocking open("/") so the worker applies fixtures and settles all
+    // resource fetches on the worker thread, then wakes main once the populated scene lands.
+    if let Some(ref worker) = s.worker {
+        let _ = worker.open("/");
+    }
+    true
 }
 
 impl WorkerSession {
@@ -36,6 +45,11 @@ impl WorkerSession {
     ) {
         self.work_queue.extend(work);
         if !cancelled.is_empty() {
+            if cancelled.len() == 1 && self.work_queue.is_empty() && self.pending_replies.is_empty()
+            {
+                self.cancelled_queue.push_back(cancelled[0]);
+                return;
+            }
             // A request and its cancellation can arrive between carrier polls.
             // Only abort requests the host has actually started.
             let mut retired: std::collections::BTreeSet<_> = cancelled.iter().copied().collect();
@@ -68,6 +82,7 @@ impl WorkerSession {
             if let Err(error) = worker.deliver_pending(&mut self.pending_replies) {
                 self.error = format!("response delivery refused: {error:?}");
             }
+            trim_deque(&mut self.pending_replies);
         }
     }
 }
@@ -87,9 +102,11 @@ pub unsafe extern "C" fn exact_worker_carrier_poll(
     while let Some(ticket) = s.cancelled_queue.pop_front() {
         abort(context, ticket);
     }
+    trim_deque(&mut s.cancelled_queue);
     while let Some(request) = s.work_queue.pop_front() {
         start(context, Box::into_raw(Box::new(request)).cast());
     }
+    trim_deque(&mut s.work_queue);
 }
 
 #[no_mangle]
@@ -192,22 +209,26 @@ pub unsafe extern "C" fn exact_worker_carrier_deliver(
     let s = &mut *raw.cast::<WorkerSession>();
     let reply = *Box::from_raw(reply.cast::<Reply>());
     let req = &*request.cast::<Work<WorkerCapability>>();
-    let value = match &s.worker {
+    let bytes: &[u8] = match &s.worker {
         Some(w) => {
-            s.pending_replies.push_back((req.capability.clone(), reply));
-            match w.deliver_pending(&mut s.pending_replies) {
-                Ok(()) => "Accepted".into(),
+            let res = w.deliver_or_push(
+                &mut s.pending_replies,
+                Some((req.capability.clone(), reply)),
+            );
+            trim_deque(&mut s.pending_replies);
+            match res {
+                Ok(()) => b"Accepted",
+                Err(Verdict::Ended) => b"Ended",
                 Err(v) => {
-                    s.pending_replies.pop_back();
-                    format!("{v:?}")
+                    s.output = format!("{v:?}");
+                    s.output.as_bytes()
                 }
             }
         }
-        None => "Ended".into(),
+        None => b"Ended",
     };
-    s.output = value;
-    *len = s.output.len();
-    s.output.as_ptr()
+    *len = bytes.len();
+    bytes.as_ptr()
 }
 
 #[no_mangle]
@@ -374,38 +395,13 @@ pub unsafe extern "C" fn exact_worker_image_sizes_try(
         return 0;
     }
     let s = &mut *raw.cast::<WorkerSession>();
-    if records.is_null() || (arena.is_null() && len != 0) {
-        s.error =
-            "image size records and source arena must be present; report the shown source".into();
-        return 0;
-    }
-    let recs = slice::from_raw_parts(records, n);
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
-    };
-    let mut decoded = Vec::with_capacity(n);
-    for r in recs {
-        let Some(source) = bytes
-            .get(r.source_offset as usize..)
-            .and_then(|b| b.get(..r.source_count as usize))
-            .and_then(|b| core::str::from_utf8(b).ok())
-        else {
-            s.error =
-                "image size source is outside its UTF-8 arena; report the shown source".into();
+    let decoded = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
+        Ok(d) => d,
+        Err(msg) => {
+            s.error = msg.into();
             return 0;
-        };
-        decoded.push(exact_apple_session::ImageSize {
-            session: r.session,
-            revision: r.revision,
-            node: r.node,
-            generation: r.generation,
-            width: r.width,
-            height: r.height,
-            source: source.into(),
-        });
-    }
+        }
+    };
     match s.queue_signal(WorkerSignal::ImageSizes(decoded)) {
         Ok(_) => 1,
         Err(Verdict::QueueFull) => -1,

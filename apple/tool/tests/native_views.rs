@@ -37,21 +37,20 @@ fn ios_admission_accepts_native_view_with_swift_module_and_refuses_without() {
     .unwrap();
     let plan = contract::compile_path(&app.join("app.contract")).unwrap();
 
-    // W1 negative control: missing modules/apple/*.swift must refuse iOS admission.
-    let missing = exact_apple_tool::admit_ios_plan(&plan, &app, false);
-    assert!(
-        missing.is_err(),
-        "iOS admission must refuse NativeView without modules/apple/*.swift"
+    let missing = exact_apple_tool::admit_ios_plan(&plan, &app, false).unwrap_err();
+    let [issue] = missing.as_slice() else {
+        panic!("{missing:?}");
+    };
+    assert_eq!(
+        issue.key.as_deref(),
+        Some("host.ios.native-views.missing-module")
     );
-    let err_msgs: Vec<_> = missing
-        .unwrap_err()
-        .into_iter()
-        .map(|r| r.message)
-        .collect();
-    assert!(
-        err_msgs.iter().any(|m| m.contains("modules/apple/*.swift")),
-        "unexpected refusal: {err_msgs:?}"
-    );
+    assert!(issue.message.contains("modules/apple/*.swift"));
+    assert!(issue
+        .guidance
+        .as_deref()
+        .unwrap()
+        .contains("modules/apple/"));
 
     // Adding a Swift module under modules/apple/ admits the plan.
     fs::create_dir_all(app.join("modules/apple")).unwrap();
@@ -123,7 +122,8 @@ final class SessionView: UIView {
     fs::write(
         &links,
         format!(
-            "import UIKit\n{}",
+            "import UIKit\n{}{}",
+            exact_apple_tool::build::native_views::NAVIGATION_ITEM_HOOK,
             exact_apple_tool::build::native_views::NATIVE_VIEW_HOOKS
         ),
     )
@@ -137,6 +137,7 @@ final class SessionView: UIView {
 
 extension SessionView {
   func verifyNativeViewHooks(_ id: UInt32, _ view: UIView, _ layer: CALayer?) -> Bool {
+    projectNativeNavigationItem(self, UIViewController())
     _ = nativeViewType(self)
     nativeViewFace(self, id)
     _ = frameNewNativeView(self, view, .zero)
@@ -149,6 +150,7 @@ extension SessionView {
   }
 }
 
+@inline(__always) private func projectNativeNavigationItem<T: UIView>(_: T, _: UIViewController) {}
 @inline(__always) private func nativeViewType<T: UIView>(_: T) -> UIView.Type? { nil }
 @inline(__always) private func nativeViewFace<T: UIView>(_: T, _: UInt32) {}
 @inline(__always) private func frameNewNativeView<T: UIView>(_: T, _: UIView, _: CGRect) -> Bool { false }
@@ -166,7 +168,10 @@ extension SessionView {
         &app_mod,
         r#"import UIKit
 
-final class DemoMapModule: ExactModule {
+final class DemoMapModule: ExactModule, ExactNavigationItemObserver {
+  func updateNavigationItem(for controller: UIViewController) {
+    controller.navigationItem.prompt = "Map"
+  }
   override class var views: [String: ExactNativeFactory] {
     [
       "map-view": ExactNativeFactory(for: DemoMapModule.self) { mod, props, events in

@@ -31,9 +31,16 @@ fn resolve(browser: &OsStr) -> Result<PathBuf, String> {
         ))
     }
 }
+
+pub struct Page<'a> {
+    pub path: &'a str,
+    pub html: &'a str,
+    pub check_ahem_at_load: bool,
+}
+
 /// Replays each page and the converter's reading of it, serving the browser
 /// nothing but `files` and the readings. Returns the replay's record.
-pub fn replay(browser: &Path, files: &Files, pages: &[(&str, &str)]) -> String {
+pub fn replay(browser: &Path, files: &Files, pages: &[Page<'_>]) -> String {
     let mut stdin = Vec::new();
     let mut frame = |path: &str, bytes: &[u8]| {
         stdin.extend_from_slice(path.as_bytes());
@@ -44,15 +51,24 @@ pub fn replay(browser: &Path, files: &Files, pages: &[(&str, &str)]) -> String {
     for (path, bytes) in files {
         frame(path, bytes);
     }
-    for (path, html) in pages {
-        let served = reading::path(path);
+    for page in pages {
+        let served = reading::path(page.path);
         assert!(!files.contains_key(&served), "{served} is in the checkout");
-        frame(&served, html.as_bytes());
+        frame(&served, page.html.as_bytes());
     }
     let mut child = Command::new("bun")
         .arg("tests/browser.mjs")
         .arg(browser)
-        .args(pages.iter().map(|(path, _)| path))
+        .args(pages.iter().flat_map(|page| {
+            [
+                page.path,
+                if page.check_ahem_at_load {
+                    "check-ahem"
+                } else {
+                    "standard"
+                },
+            ]
+        }))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -123,6 +139,26 @@ mod seeds {
             "",
             r#"<div id="t" style="width:20px;height:10px" data-expected-width="20"></div>"#,
         );
+        let subgrid = format!(
+            r#"<!doctype html>{HARNESS}{AHEM}
+            <body style="font:20px/1 Ahem" onload="checkLayout('#t')">
+            <div id="t" style="display:inline-grid;grid-template-columns:auto auto">
+                <div style="display:grid;grid-template-columns:subgrid;grid-column:1 / -1;align-items:baseline">
+                    <div style="display:grid;grid-template-columns:subgrid" data-expected-height="20">XX</div>
+                    <div style="display:grid;grid-template-columns:subgrid;font-size:30px" data-offset-x="48">Y</div>
+                </div>
+            </div>"#
+        );
+        let lines = simple("", crate::findings::first_line::GRID);
+        let quirks = |body| simple("", body).replacen("<!DOCTYPE html>", "", 1);
+        let ratio = quirks(crate::findings::flex_percentages::RATIO);
+        let limits = quirks(crate::findings::flex_percentages::LIMITS);
+        let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
+        let graphic = simple(
+            "",
+            r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
+                data-expected-bounding-client-rect-height="40"><rect width="5" height="1"/></svg></div>"#,
+        );
         let scroll_item = |overflow| {
             simple(
                 "",
@@ -133,11 +169,35 @@ mod seeds {
                 ),
             )
         };
+        let auto_repeat = page(
+            "",
+            "",
+            crate::findings::track_resizing::AUTO_REPEAT,
+            crate::findings::track_resizing::RESIZE,
+        );
         let static_position = page(
             "",
             AHEM,
             r#"<div style="position:relative;width:100px;font:10px/1 Ahem">12345<span id="t" style="position:absolute" data-offset-y="0">span</span>54321</div>"#,
             READY,
+        );
+        let gutter = page(
+            r#" style="overflow-y:scroll;scrollbar-gutter:stable both-edges""#,
+            "<style>body{margin:0}</style>",
+            r#"<div id="t" style="width:calc(100vw - 6px)"></div>
+               <div id="probe" style="overflow:scroll;width:200.5px;margin-left:0.5px;border-right:3px solid">
+                 <div style="min-height:100px">Scrolling text</div></div>"#,
+            "const gap = probe.offsetWidth - probe.clientWidth;
+             let box = document.getElementById('t');
+             box.setAttribute('data-expected-width', window.innerWidth - 2 * gap);
+             checkLayout('#t');",
+        );
+        let viewport_query = simple(
+            "<style>html{overflow-y:scroll}
+             @media (width = 100vw) { #t { width:40px } }
+             @media (height = 100vh) { #t { height:30px } }
+             @media (width = 100vh) { #t { height:10px } }</style>",
+            r#"<div id="t" data-expected-width="40" data-expected-height="30"></div>"#,
         );
         let empty_inline = |family: &str| {
             page(
@@ -161,6 +221,88 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("subgrid-at-load", subgrid, "pass"),
+            same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
+            Seed {
+                edit: Some(("column-count:3;", "column-count:2;")),
+                ..same(
+                    "missing-empty-column",
+                    simple("", crate::findings::containment::COLUMNS),
+                    "reading-differs",
+                )
+            },
+            same("contained-scroll", simple("", crate::findings::containment::SCROLL), "pass"),
+            Seed {
+                edit: Some(("width:83px;", "width:38px;")),
+                ..same(
+                    "stale-contained-overflow",
+                    simple("", crate::findings::containment::SCROLL),
+                    "reading-differs",
+                )
+            },
+            same("contained-size", simple("", crate::findings::containment::BOX), "pass"),
+            Seed {
+                edit: Some(("contain-intrinsic-width:37px;", "contain-intrinsic-width:none;")),
+                ..same(
+                    "missing-inner-width",
+                    simple("", crate::findings::containment::BOX),
+                    "reading-differs",
+                )
+            },
+            same("quirks-flex", ratio.clone(), "pass"),
+            Seed {
+                edit: Some(("<p style=\"", "<p style=\"margin-top:16px;")),
+                ..same("quirks-author-margin", ratio, "reading-differs")
+            },
+            same("quirks-limits", limits.clone(), "pass"),
+            Seed {
+                edit: Some(("<html ", "<!doctype html><html ")),
+                ..same("lost-quirks-limits", limits, "reading-differs")
+            },
+            same("quirks-wrappers", wrappers.clone(), "pass"),
+            Seed {
+                edit: Some(("<html ", "<!doctype html><html ")),
+                ..same("lost-quirks-mode", wrappers, "reading-differs")
+            },
+            same("first-line-grid", lines.clone(), "pass"),
+            Seed {
+                edit: Some(("::first-line{line-height:8px}", "::first-line{line-height:35px}")),
+                ..same("taller-first-line", lines.clone(), "reading-differs")
+            },
+            Seed {
+                edit: Some(("::first-letter{line-height:56px}", "::first-letter{line-height:32px}")),
+                ..same("shorter-first-letter", lines, "reading-differs")
+            },
+            Seed {
+                edit: Some(("height = '60px'", "height = '90px'")),
+                ..same(
+                    "stale-replaced-height",
+                    page(
+                        "",
+                        "",
+                        r#"<p>Picture</p><div id="t" style="height:90px">
+                            <div style="float:left;height:100%" data-expected-width="90">
+                                <canvas width="30" height="20" style="display:block;height:100%"></canvas>
+                            </div></div>"#,
+                        "test(() => { document.body.offsetHeight; document.getElementById('t').style.height = '60px'; checkLayout('#t'); }, 'Resize');",
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("margin-left:auto;", "margin-left:0px;")),
+                ..same(
+                    "margin-beside-float",
+                    simple(
+                        "",
+                        r#"<div style="display:flow-root;width:90px">
+                            <div style="float:left;width:20px;height:30px"></div>
+                            <div id="t" style="display:flow-root;width:70px;height:10px;margin-left:auto"
+                                data-expected-margin-left="20"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             Seed {
                 edit: Some(("justify-self:stretch;", "justify-self:normal;")),
                 ..same(
@@ -169,6 +311,14 @@ mod seeds {
                         r#"<style>.box::before {content:'';display:block;width:10px;height:20px}</style>"#,
                         r#"<div style="width:40px;height:40px;position:relative"><div id="t" class="box" style="display:table;position:absolute;inset:5px;justify-self:stretch" data-expected-width="30" data-expected-height="20"></div></div>"#,
                     ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("caption-side:bottom;", "caption-side:top;")),
+                ..same(
+                    "caption-before-first-baseline",
+                    simple("", crate::findings::TABLE_CAPTION),
                     "reading-differs",
                 )
             },
@@ -207,6 +357,17 @@ mod seeds {
                 "fails",
             ),
             same(
+                "preformatted-viewport-overflow",
+                simple(
+                    "<style>body{overflow:scroll}</style>",
+                    &format!(
+                        r#"<pre>{}</pre><div id="t" style="position:relative"><div data-offset-y="0"></div></div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            same(
                 "preceding-block-overflow",
                 simple(
                     "",
@@ -235,6 +396,49 @@ mod seeds {
                 ),
                 "pass",
             ),
+            same(
+                "forced-viewport-scrollbars",
+                page(
+                    r#" style="overflow:scroll;scrollbar-gutter:stable both-edges""#,
+                    "<style>body{margin:0}</style>",
+                    r#"<div id="t" style="width:100vw;height:100vh"
+                        data-expected-width="800" data-expected-height="600"></div>"#,
+                    "checkLayout('#t')",
+                ),
+                "pass",
+            ),
+            same(
+                "thin-overlay-scrollbars",
+                simple(
+                    "<style>html{scrollbar-width:thin}body{margin:0;overflow:scroll}</style>",
+                    r#"<div id="t" style="overflow:scroll;scrollbar-width:thin;width:100vw;height:50px"
+                        data-expected-client-width="800" data-expected-client-height="50">
+                        <div style="width:900px;height:80px"></div></div>"#,
+                ),
+                "pass",
+            ),
+            Seed {
+                name: "viewport-query-misses",
+                original: viewport_query.clone(),
+                believed: viewport_query.replace("100vw", "99vw"),
+                edit: None,
+                status: "reading-differs",
+            },
+            same("viewport-query", viewport_query, "pass"),
+            Seed {
+                name: "window-property-before-element",
+                original: gutter.replace("probe", "screen"),
+                believed: gutter.clone(),
+                edit: None,
+                status: "fails",
+            },
+            Seed {
+                name: "both-edge-deduction",
+                original: gutter.clone(),
+                believed: gutter,
+                edit: Some(("2 * gap", "gap")),
+                status: "reading-differs",
+            },
             Seed {
                 name: "viewport-expectation",
                 original: page(
@@ -249,6 +453,11 @@ mod seeds {
                 ),
                 edit: None,
                 status: "reading-differs",
+            },
+            same("resize-grid", auto_repeat.clone(), "pass"),
+            Seed {
+                edit: Some(("#sheet.narrow{width:min-content!important}", "")),
+                ..same("frozen-grid-width", auto_repeat, "reading-differs")
             },
             same("one-call", page("", "", pair, "checkLayout('.t')"), "pass"),
             same(
@@ -281,6 +490,40 @@ mod seeds {
                 ),
                 "pass",
             ),
+            Seed {
+                name: "svg-shape-width",
+                original: graphic.clone(),
+                believed: graphic,
+                edit: Some((r#"width="5""#, r#"width="3""#)),
+                status: "reading-differs",
+            },
+            same(
+                "stretched-column-text-overflow",
+                simple(
+                    "",
+                    &format!(
+                        r#"<div style="display:flex;flex-direction:column;width:200px">
+                            <div id="t" style="max-width:60%" data-expected-width="120">{}</div>
+                        </div>"#,
+                        "W".repeat(200)
+                    ),
+                ),
+                "fails",
+            ),
+            Seed {
+                edit: Some(("max-height:stretch;", "max-height:none;")),
+                ..same(
+                    "row-text-stretch-limit",
+                    simple(
+                        "",
+                        r#"<div style="display:flex;width:150px;height:80px">
+                            <div id="t" style="height:140px;max-height:stretch"
+                                data-expected-height="80">A line of text</div>
+                        </div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "anonymous-line-overflow",
                 simple(
@@ -376,6 +619,31 @@ mod seeds {
                 ),
                 "pass",
             ),
+            // Pinning the row agrees with the first check but prevents the
+            // item from moving down when the script switches to column flow.
+            Seed {
+                edit: Some(("grid-row-start:auto;", "grid-row-start:1;")),
+                ..same(
+                    "grid-flow-change",
+                    format!(
+                        "<!doctype html>{HARNESS}{}",
+                        crate::findings::auto_placement::FLOW
+                    ),
+                    "reading-differs",
+                )
+            },
+            Seed {
+                edit: Some(("grid-column-start:2;", "grid-column-start:auto;")),
+                ..same(
+                    "bare-grid-span",
+                    simple(
+                        "",
+                        r#"<div id="t" style="display:grid;grid-template-columns:30px 40px">
+                        <div style="grid-column:2;grid-column:span / auto" data-expected-width="40"></div></div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             Seed {
                 name: "invalid-auto-repeat",
                 original: grid("repeat(auto-fill, minmax(1fr, 20px))"),
@@ -449,13 +717,55 @@ mod seeds {
             };
             expected.push_str(&format!("{path}\t{}\t{tests}\t{calls}\n", seed.status));
             files.insert(path.clone(), seed.original.into_bytes());
-            pages.push((path, html));
+            pages.push((path, html, run.check_ahem_at_load));
         }
         let pages: Vec<_> = pages
             .iter()
-            .map(|(p, h)| (p.as_str(), h.as_str()))
+            .map(|(path, html, check)| Page {
+                path,
+                html,
+                check_ahem_at_load: *check,
+            })
             .collect();
         assert_eq!(replay(&browser, &files, &pages), expected);
+
+        assert!(pages.iter().any(|page| page.check_ahem_at_load));
+        let missing = "css/exact-seed/missing-reading-face.html";
+        let same_geometry = "css/exact-seed/identical-reading-geometry.html";
+        let original = page(
+            "",
+            AHEM,
+            r#"<div id="t" style="font:20px/2 Ahem;width:100px;height:50px" data-expected-height="50">X</div>"#,
+            READY,
+        );
+        let reading = original.replace(AHEM, "");
+        for path in [same_geometry, missing] {
+            files.insert(path.to_owned(), original.as_bytes().to_vec());
+        }
+        let unloaded = Page {
+            path: pages[0].path,
+            html: pages[0].html,
+            check_ahem_at_load: true,
+        };
+        let geometry = Page {
+            path: same_geometry,
+            html: &reading,
+            check_ahem_at_load: false,
+        };
+        let missing_face = Page {
+            path: missing,
+            html: &reading,
+            check_ahem_at_load: true,
+        };
+        let record = replay(&browser, &files, &[unloaded, geometry, missing_face]);
+        assert_eq!(
+            record.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "css/exact-seed/control.html\tfails\t1\t1",
+                "css/exact-seed/identical-reading-geometry.html\tpass\t1\t1",
+                "css/exact-seed/missing-reading-face.html\treading-differs\t1\t1",
+            ]
+        );
 
         // Only the supplied bytes are served: without the checker the
         // control page cannot complete, though the checkout holds it.

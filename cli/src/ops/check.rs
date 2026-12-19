@@ -357,7 +357,7 @@ pub(super) fn check_source(
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
-                "android" => AdmissionHost::AndroidCanvas,
+                "android" => AdmissionHost::AndroidHybrid,
                 _ => AdmissionHost::CURRENT,
             };
             let admission = links.admit_on(admission_host, &plan, |id, key| {
@@ -376,13 +376,30 @@ pub(super) fn check_source(
             }
         }
         let engine_admitted = error_count == 0 && gaps.is_none();
-        let ios_refusals = if host == "ios" {
-            exact_apple_tool::admit::check_ios_plan(&plan, app_dir, is_origin, engine_admitted)
-                .err()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let mut ios_refusals = Vec::new();
+        if host == "ios" {
+            // Prepared archives supply their own Info.plist, checked at export.
+            let from_source = request.verb == "check"
+                || (request.verb == "build" && request.string("store-input").is_none());
+            match exact_apple_tool::admit::check_ios_plan(
+                &plan,
+                app_dir,
+                is_origin,
+                engine_admitted,
+            ) {
+                Err(errors) => ios_refusals = errors,
+                Ok(omitted) if from_source => {
+                    for key in omitted {
+                        let field = format!("apple.permissions.{key}");
+                        let message = format!(
+                            "No selected iOS provider copies {field:?} from app.json to Info.plist. Check the supported grants in modules/AUTHORING.md or remove the unused entry."
+                        );
+                        findings.push(Diagnostic::new(ids::CHECK_WARNING, message).actual(field));
+                    }
+                }
+                Ok(_) => {}
+            }
+        }
         if let Some((mut missing, mut sites)) = gaps {
             admit::prefer_style_refusals(&mut missing, &mut sites, &ios_refusals);
             admit::push_admission_missing(

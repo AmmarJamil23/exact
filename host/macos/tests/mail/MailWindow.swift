@@ -77,7 +77,7 @@ extension ExactMacAppDelegate {
       let created = host.createdViewCount
       let recycled = host.recycledViewCount
       let loops = host.keyLoopRebuildCount
-      let scrollReports = appScrollPostedCount(host)
+      let postsBefore = host.scrollReports.postedCount
       let start = DispatchTime.now().uptimeNanoseconds
       action()
       let dispatched = DispatchTime.now().uptimeNanoseconds
@@ -111,7 +111,8 @@ extension ExactMacAppDelegate {
       layout()
       let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
       if isScroll {
-        labels.append(label + (appScrollPostedCount(host) == scrollReports ? "_quiet" : "_posted"))
+        labels.append(
+          label + (host.scrollReports.postedCount == postsBefore ? "_quiet" : "_posted"))
       } else {
         samples[label + "_dispatch", default: []].append(Double(dispatched - start) / 1e6)
       }
@@ -134,15 +135,20 @@ extension ExactMacAppDelegate {
       let bottom = min(scroll.flippedDoc.bounds.height, frame.maxY + room)
       return frame.height == 36 && top >= clip.minY && bottom <= clip.maxY
     }
-    func key(
-      _ label: String, _ value: String, _ code: UInt16, command: Bool = false,
-      repeated: Bool = false, awaitRow: Int? = nil, expecting: (String, String)? = nil
-    ) {
-      let event = NSEvent.keyEvent(
+    func keyEvent(_ value: String, _ code: UInt16, command: Bool = false, repeated: Bool = false)
+      -> NSEvent
+    {
+      NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: command ? .command : [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
         context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: repeated,
         keyCode: code)!
+    }
+    func key(
+      _ label: String, _ value: String, _ code: UInt16, command: Bool = false,
+      repeated: Bool = false, awaitRow: Int? = nil, expecting: (String, String)? = nil
+    ) {
+      let event = keyEvent(value, code, command: command, repeated: repeated)
       measure(label, awaitRow: awaitRow, expecting: expecting) {
         if command {
           precondition(host.performKeyEquivalent(with: event), "shortcut not delivered")
@@ -363,16 +369,8 @@ extension ExactMacAppDelegate {
       }
       expect("body-value", "a")
       if cycle == 0 {
-        let italic = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: .command,
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: "i", charactersIgnoringModifiers: "i", isARepeat: false,
-          keyCode: 34)!
-        let link = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: .command,
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false,
-          keyCode: 40)!
+        let italic = keyEvent("i", 34, command: true)
+        let link = keyEvent("k", 40, command: true)
         editor.setMarkedText(
           "あ", selectedRange: NSRange(location: 1, length: 0),
           replacementRange: editor.selectedRange())
@@ -421,6 +419,8 @@ extension ExactMacAppDelegate {
           else { fatalError("palette key availability should be \(available)") }
         }
         checkPaletteKey(false)
+        // The worker can echo the edit before AppKit closes the event's undo group.
+        until("composition undo group") { editor.editorUndo.groupingLevel == 0 }
         guard host.performKeyEquivalent(with: link), editor.string == "a[海🌊]()",
           editor.selectedRange() == NSRange(location: 7, length: 0)
         else { fatalError("the app took the composer link shortcut: \(editor.string)") }
@@ -435,6 +435,7 @@ extension ExactMacAppDelegate {
         editor.setSelectedRange(NSRange(location: 2, length: 0))
         precondition(host.performKeyEquivalent(with: link))
         until("remove link") { text("body-value") == "a海🌊" }
+        until("link removal undo group") { editor.editorUndo.groupingLevel == 0 }
         editor.setSelectedRange(selection)
         precondition(host.performKeyEquivalent(with: italic), "italic not routed to composer")
         let source = editor.string
@@ -646,20 +647,20 @@ extension ExactMacAppDelegate {
     func cpuPercent(_ start: clock_t, _ duration: Double) -> Double {
       100 * Double(clock() - start) / (Double(CLOCKS_PER_SEC) * duration)
     }
-    let postedBeforeKeys = appScrollPostedCount(host)
-    let quietBeforeKeys = appScrollQuietHits(host)
+    let postedBeforeKeys = host.scrollReports.postedCount
+    let quietBeforeKeys = host.scrollReports.quietHitCount
     let normalStart = clock()
     let normalSeconds = repeatKeys(40, period: 0.03, label: "repeat_j_30ms")
     let normalCPU = cpuPercent(normalStart, normalSeconds)
     let repeatStart = clock()
     let repeatSeconds = repeatKeys(120, period: 1 / 60, label: "repeat_j_60hz")
     let repeatCPU = cpuPercent(repeatStart, repeatSeconds)
-    let followPosted = appScrollPostedCount(host) - postedBeforeKeys
-    let followQuiet = appScrollQuietHits(host) - quietBeforeKeys
+    let followPosted = host.scrollReports.postedCount - postedBeforeKeys
+    let followQuiet = host.scrollReports.quietHitCount - quietBeforeKeys
     moveList(to: 0)
     settle()
-    let posted = appScrollPostedCount(host)
-    let quiet = appScrollQuietHits(host)
+    let posted = host.scrollReports.postedCount
+    let quiet = host.scrollReports.quietHitCount
     let scrollStart = clock()
     let scrollSeconds = paced(240, hz: 120) { i in
       measure("scroll") { moveList(to: Double((i + 1) * 12)) }
@@ -670,8 +671,8 @@ extension ExactMacAppDelegate {
     if abs(axis.offset - 2880) > 1 || find("thread-80") == nil || find("thread-0") != nil {
       fatalError("scroll offset \(axis.offset), maximum \(axis.maximum)")
     }
-    let scrollQuiet = appScrollQuietHits(host) - quiet
-    let scrollPosted = appScrollPostedCount(host) - posted
+    let scrollQuiet = host.scrollReports.quietHitCount - quiet
+    let scrollPosted = host.scrollReports.postedCount - posted
     moveList(to: 0)
     settle()
     // Full-height, paced travel in both directions. Count coverage before
@@ -705,12 +706,7 @@ extension ExactMacAppDelegate {
     for (direction, row) in [("k", 144), ("j", 160)] {
       let code: UInt16 = direction == "k" ? 40 : 38
       for _ in 0..<16 {
-        let event = NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: [],
-          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-          context: nil, characters: direction, charactersIgnoringModifiers: direction,
-          isARepeat: true, keyCode: code)!
-        host.keyDown(with: event)
+        host.keyDown(with: keyEvent(direction, code, repeated: true))
       }
       until("burst " + direction) {
         text("cursor") == "Thread \(row)" && selectionVisible(row)
@@ -1248,7 +1244,7 @@ extension ExactMacAppDelegate {
       moveList(to: end)
       host.enqueueMacScroll(scroll, allowQuiet: false, interactive: false)
       host.flushMacScrollReports()
-      let before = appScrollPostedCount(host)
+      let before = host.scrollReports.postedCount
       func back(_ fraction: Double, within quiet: ClosedRange<Double> = 0...0.35) {
         host.scrollReports.quiet[list] = (
           host.snapshot!.header.revision, scroll.bounds.size,
@@ -1261,14 +1257,14 @@ extension ExactMacAppDelegate {
         back(step, within: 0...0.42)
         host.flushMacScrollReports()
       }
-      precondition(appScrollPostedCount(host) == before, "ordinary travel should stay quiet")
+      precondition(host.scrollReports.postedCount == before, "ordinary travel should stay quiet")
       back(0.34)
       precondition(host.scrollReports.pending[list]?.offset == scroll.mainAxis().offset)
       // A reversal in the same run-loop turn must replace the queued offset.
       back(0.18)
       precondition(host.scrollReports.pending[list]?.offset == scroll.mainAxis().offset)
       host.flushMacScrollReports()
-      precondition(appScrollPostedCount(host) == before + 1)
+      precondition(host.scrollReports.postedCount == before + 1)
 
       // A jump widens the quiet interval. Four small steps should trigger a
       // report before a fifth would look like another jump in either direction.
@@ -1434,7 +1430,8 @@ extension ExactMacAppDelegate {
   }
 
   @MainActor private func checkTruncatedSubjects(in document: NSView) {
-    let label = SceneTextView(frame: NSRect(x: 0, y: 0, width: 308, height: 28))
+    // Offscreen rows defer drawing until they approach the viewport.
+    let label = SceneTextView(frame: document.visibleRect)
     document.addSubview(label)
     defer { label.removeFromSuperview() }
     let subject = "Customer escalation: missing recurring events in the shared calendar"

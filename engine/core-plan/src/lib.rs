@@ -55,6 +55,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub use field::style_refusal;
 pub mod live_time;
 mod panels;
 pub use panels::{native_bar, tabs};
@@ -77,7 +78,10 @@ pub fn text_method(name: &str) -> Option<TextMethod> {
 
 /// Commands whose host is an AppKit window. Bare focus is shared with other hosts.
 pub fn appkit_command(name: &str) -> bool {
-    matches!(name, "hideWindow" | "setWindowOpacity" | "exitFullscreen")
+    matches!(
+        name,
+        "hideWindow" | "setWindowOpacity" | "exitFullscreen" | PAGE_ZOOM_COMMAND
+    )
 }
 
 #[cfg(not(exact_core_no_std))]
@@ -87,9 +91,10 @@ mod queries;
 pub const ANDROID_URL_BRIDGE: bool = cfg!(exact_android_open_url);
 #[cfg(not(exact_core_no_std))]
 pub use queries::{
-    any_command, app_source_names, app_sources, back_guards_required, dialog_commands_required,
-    haptic_commands_required, has_app_sources, list_seek_required, needs_dialogs, never_wakes,
-    open_url_required, root_font_command_required, surface_resource_reads,
+    any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
+    dialog_commands_required, haptic_commands_required, has_app_sources, list_seek_required,
+    needs_dialogs, never_wakes, open_url_required, root_font_command_required,
+    surface_resource_reads, uses_range_frame,
 };
 mod regions;
 mod sites;
@@ -109,12 +114,13 @@ pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
 };
 #[cfg(not(exact_core_no_std))]
-pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
+pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
-    boot_linked, boot_product, boot_selected, direct, geometry_keyboard, geometry_vertical_bar,
-    geometry_view, is_carryable_root_slot, mouse_record, needs_session, plain_text_root,
-    types_compatible, ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session,
-    TabGuardVerdict, TerminalCarry, WindowFeedback, MAX_CLOCK,
+    boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
+    geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
+    is_carryable_root_slot, mouse_record, needs_session, plain_text_root, types_compatible,
+    ActionError, Admitted, CarryReport, NativeBand, OwnerBlock, Session, TabGuardVerdict,
+    TerminalCarry, WindowFeedback, MAX_CLOCK,
 };
 pub use state::{PLACEMENT_PIXEL, PLACES};
 pub use vocab::Column as StyleColumn;
@@ -125,20 +131,21 @@ pub const fn supports_colour_roles(column: Option<StyleColumn>) -> bool {
         && !matches!(column, Some(StyleColumn::Ios))
 }
 
-/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+/// Contract `InputEvent` in field order with UTF-16 offsets.
 pub fn input_record(
     value: &Value,
     checked: bool,
-    caret: usize,
+    [start, end]: [usize; 2],
+    direction: &str,
     kind: &str,
     data: Option<&str>,
 ) -> Value {
     Value::record(vec![
         value.clone(),
         Value::Bool(checked),
-        Value::Number(caret as f64),
-        Value::Number(caret as f64),
-        Value::str("none"),
+        Value::Number(start as f64),
+        Value::Number(end as f64),
+        Value::str(direction),
         Value::str(kind),
         data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
         Value::Bool(false),
@@ -161,13 +168,13 @@ pub fn unmounted_geometry(
 /// Maximum number of due items a single clock advance may fire.
 pub const TIMER_FIRE_LIMIT: usize = 4096;
 
-/// A single observation of a mounted list, shared by direct and worker presentation.
+/// A mounted list's logical row count and end tolerance, shared by direct and worker
+/// presentation. Its placement reaches a host as scene requests (LLP 1172.002.001).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ListPlacement {
+pub struct ListRows {
     pub count: usize,
-    /// Cumulative displacement of the reading row across keyed edits and measurements.
-    pub shift: f64,
-    /// Exclusive distance from the native end that follows growth. Zero disables following.
+    /// Exclusive distance from the native end within which a reader follows it. Zero for
+    /// a list that does not follow its end.
     pub end_slack: f64,
 }
 
@@ -282,6 +289,8 @@ pub struct Links {
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
+    /// The UIKit grouped cell’s text inset in layout units, sampled at session creation.
+    pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
@@ -470,10 +479,10 @@ impl Links {
     }
 
     fn admission_host(self) -> AdmissionHost {
-        // Linux builds with embedded views use native rows and still select GTK.
-        #[cfg(any(not(exact_native), target_os = "linux"))]
-        if let Some(native) = self.native {
-            return native.host;
+        // The test runner can select UIKit without a presenter. Linux can select GTK.
+        #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
+        if let Some(host) = self.native.and_then(|t| t.host) {
+            return host;
         }
         AdmissionHost::CURRENT
     }
@@ -486,6 +495,7 @@ impl Links {
         self,
         host: AdmissionHost,
     ) -> impl Fn(&str) -> Option<Lower> {
+        let host = host.presenter();
         let appkit = host == AdmissionHost::AppKit;
         let uikit = native_tables::uikit_scene(host, self.style_column);
         let routes = appkit || (uikit && cfg!(any(not(exact_native), exact_key_routes)));
@@ -498,23 +508,30 @@ impl Links {
         move |key| {
             // Only the authored runner installs UIKIT_TEST. A native presenter
             // still needs its own source of resize events.
-            #[cfg(not(exact_native))]
+            #[cfg(any(not(exact_native), not(exact_core_product)))]
             if host == AdmissionHost::UIKit
                 && key == "handlers.event.resize"
-                && self.native.is_some_and(|t| t.host == AdmissionHost::UIKit)
+                && self.native.and_then(|t| t.host) == Some(AdmissionHost::UIKit)
             {
+                return Some(Lower::Metadata);
+            }
+            #[cfg(any(not(exact_core_product), exact_delivery_check))]
+            if host == AdmissionHost::UIKit && key == DELIVERY_CHECK_KEY {
                 return Some(Lower::Metadata);
             }
             #[cfg(feature = "gtk-live")]
             if host == AdmissionHost::Gtk
                 && self.native.is_some_and(|tables| tables.live_delivery)
-                && key == "command.deliveryCheck"
+                && key == DELIVERY_CHECK_KEY
             {
                 return Some(Lower::Metadata);
             }
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             let terminal = self.style_column == Some(StyleColumn::Terminal);
+            if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
+            }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
@@ -647,7 +664,8 @@ impl Links {
                     .entry(alloc::format!("opcode.{name}"))
                     .or_default() += 1;
             }
-            if let Some(f) = i.function {
+            if i.op == Opcode::Call {
+                let f = Stdlib::from_wire(i.args[0] as u8).unwrap();
                 let key = alloc::format!("stdlib.{}", f.name());
                 if lookup(&key).is_none() {
                     *admission.missing.entry(key).or_default() += 1;
@@ -660,6 +678,7 @@ impl Links {
 pub mod lists;
 mod rows;
 mod support;
+pub use support::{DELIVERY_CHECK, DELIVERY_CHECK_KEY, PAGE_ZOOM_COMMAND};
 mod tags;
 mod terminal;
 mod translate;

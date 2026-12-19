@@ -467,8 +467,7 @@ pub(crate) fn project_plan<'p>(
                     .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             let before = page.activation.len();
-            let prefix = nodes::runtime(plan, &mut page.activation, context.census.development)
-                .map_err(unsupported)?;
+            let prefix = nodes::runtime(plan, &mut page.activation).map_err(unsupported)?;
             page.shift_activation_view(prefix);
             if let Some(view) = &page.activation_view {
                 let suffix = page.activation.len() - before - prefix;
@@ -746,10 +745,12 @@ fn emit_checked(
             }
         }
     }
-    // The live plan emits the full document list, without the runner's window wrappers.
+    // The outlet adopts visits as direct children. A window rail would be
+    // adopted as the first visit and leave its old row inside the new one.
     let cold_mount = *live
         && node.node_type == NodeType::List
-        && node.props.bool(PropId::Virtualized) == Some(true);
+        && node.props.bool(PropId::Virtualized) == Some(true)
+        && !crate::list_window::visit_list(plan, site);
     let window = cold_mount
         .then(|| crate::list_window::pitch(plan, site))
         .flatten();

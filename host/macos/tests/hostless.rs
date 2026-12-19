@@ -351,6 +351,7 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (_, links_hello) = emit_links(&sel_rel);
     assert!(links_hello.contains("exact_session_create("));
     assert!(!links_hello.contains("exact_session_create_styled("));
+    assert!(!include_str!("../swift/Snapshot.swift").contains("exact_snapshot_side_text("));
 
     // Interactive plan with scroll selects strictly ONE archive (`inputs`) and captured ABI.
     let interactive = contract::compile(
@@ -389,9 +390,11 @@ fn single_archive_recipe_selector_matches_plan_capabilities_and_no_std_hello() {
     let (hdr_t2, links_t2) = emit_links(&sel_t2);
     assert!(hdr_t2.contains("exact_session_font_ref"));
     assert!(links_t2.contains("MacGlyphTextView(frame: .zero)"));
+    assert!(links_t2.contains("exact_snapshot_side_text("));
 
     // P9 link omission: `apps/hello` must emit zero optional host subsystem references.
     for forbidden in [
+        "exact_snapshot_side_text(",
         "SceneScrollView(",
         "ExactSceneScrollPosition",
         "NSWorkspace.shared.open(",
@@ -562,8 +565,7 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(!links_video.contains("ExactSceneVideo?"));
     assert!(!links_video.contains("snapshot.row(id, .video)"));
 
-    // 2. Origin dev + clock build aliases `exact_origin_view_{live_clock,deadline,wake}`
-    //    and never references unexported `exact_session_fixtures` or `exact_session_url`.
+    // The Origin clock runs on its own session.
     let timed_plan = contract::compile(
         "component App:\n  state n = 0\n  action tick:\n    n = n + 1\n  task t mount:\n    every(1000, tick)\n  view:\n    text `n:${n}`\n",
     )
@@ -577,9 +579,11 @@ fn macos_video_origin_image_schema_back_and_dialog_regressions_hold() {
     assert!(hdr_origin.contains("exact_origin_view_live_clock"));
     assert!(hdr_origin.contains("exact_origin_view_deadline"));
     assert!(hdr_origin.contains("exact_origin_view_wake"));
-    assert!(links_origin.contains("let exact_session_live_clock = exact_origin_view_live_clock"));
-    assert!(links_origin.contains("let exact_session_deadline = exact_origin_view_deadline"));
-    assert!(links_origin.contains("let exact_session_wake = exact_origin_view_wake"));
+    for name in ["resize", "scrolled", "live_clock", "deadline", "wake"] {
+        let alias = format!("let exact_session_{name} = exact_origin_view_{name}");
+        assert!(links_origin.contains(&alias), "missing {alias}");
+    }
+    assert!(!links_origin.contains("exact_origin_view_take_renewed"));
     assert!(!links_origin.contains("exact_session_fixtures"));
     assert!(!links_origin.contains("exact_session_url"));
     assert!(links_origin.contains("func queryAppSessionURL("));
@@ -724,7 +728,7 @@ component Detail:
     sel_full.nav_chrome = true;
     let (_, links_full) = emit_links(&sel_full);
     assert!(
-        links_full.contains("field.applyPlaceholder(\"\", colour: nil)"),
+        links_full.contains("field.applyPlaceholder(hints?.placeholder ?? \"\", colour: phColor"),
         "SceneTextField must reset placeholder when FieldHints is removed"
     );
     assert!(
@@ -764,26 +768,22 @@ component Detail:
         applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
     );
     assert!(fonts.contains("postScriptName"));
-    assert!(links_full.contains(
-        "let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance"
-    ));
+    let appearance =
+        "let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance";
+    let (_, themed) = links_full.split_once(appearance).unwrap();
+    assert!(themed.contains("applyMacFieldBox(field, node, snapshot, dark)"));
+    assert!(themed.contains("applyMacFieldBox(areaScroll, node, snapshot, dark,"));
     assert!(links_full
         .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
-    assert!(links_full.contains(
-        "let dark = areaScroll.superview != nil ? macViewIsDark(areaScroll) : host.isDarkAppearance"
-    ));
     assert!(links_full.contains("macWhitespaceIsPreLine"));
 
     // 3. Field IME pendingValue, fieldPolicy/fieldChange, placeholder clear, and re-entrant take().
-    let apply_idx = field
-        .find("func applyControlledValue(_ value: String)")
+    let (_, apply) = field
+        .split_once("func applyControlledValue(_ value: String)")
         .unwrap();
-    let composing_idx = field[apply_idx..].find("if isComposing").unwrap();
-    let authored_idx = field[apply_idx..]
-        .find("lastAuthoredValue = value")
-        .unwrap();
+    let (before_update, _) = apply.split_once("lastAuthoredValue = value").unwrap();
     assert!(
-        composing_idx < authored_idx,
+        before_update.contains("if isComposing"),
         "SceneTextField.applyControlledValue must check isComposing before updating lastAuthoredValue"
     );
     assert!(field.contains("pendingValue = nil"));
@@ -835,13 +835,14 @@ component Detail:
     assert!(video.contains("$0 == \"..\""));
     assert!(video.contains("queuePlayer.observe(\\.currentItem"));
     assert!(!video.contains("natural.width / scale"));
-    assert!(scroll.contains("pendingBeganDecision"));
-    assert!(scroll.contains("momentumChained"));
+    assert!(scroll.contains("wheelState.unsentBegan != nil"));
+    assert!(scroll.contains("momentum.isEmpty && wheelState.parentIncarnation != nil"));
+    assert!(scroll.contains("target.incarnation == incarnation"));
     assert!(scroll.contains("horizontalScroller?.hitPart == .knob"));
     assert!(scroll.contains("verticalScroller?.hitPart == .knob"));
     assert!(scroll.contains("axis == .horizontal && range.width > 0"));
     assert!(scroll.contains("axis == .vertical && range.height > 0"));
-    assert!(links_full.contains("th.sync(items: [], showBack: false)"));
+    assert!(links_full.contains("th.sync(items: items, showBack: showBack, search: search)"));
     assert!(links_full.contains("win.toolbar === th.toolbar"));
     assert!(!links_full.contains("snapshot.all"));
     assert!(links_full.contains("activeRoutes.contains(action.route)"));
@@ -971,11 +972,8 @@ fn macos_wave4_dogfood_regressions_hold() {
         text "Hello"
 "#;
     let origin_rich_plan = contract::compile(origin_rich_src).expect("compile rich origin");
-    let mut sel_origin_rich = select_for_plan(
-        &origin_rich_plan,
-        &MacosAppConfig::defaults_for("rich"),
-        true,
-    );
+    let rich_config = MacosAppConfig::defaults_for("rich");
+    let mut sel_origin_rich = select_for_plan(&origin_rich_plan, &rich_config, true);
     sel_origin_rich.origin = true;
     sel_origin_rich.captured = None;
     sel_origin_rich.archive_plan.piece = "origin".to_owned();
@@ -1042,15 +1040,14 @@ fn macos_1253_incremental_apply_and_o1_key_dispatch_hold() {
 
     // 5. Multi-window `MacMainMenuController` & `MacProjectedMenuItem` ownership (`LLP 1253.001` D2).
     let menus = read("swift/Menus.swift");
-    let chrome = read("swift/Chrome.swift");
     let links_opt = read("src/links_optional.rs");
     assert!(menus.contains("struct MacProjectedMenuItem: Equatable"));
     assert!(menus.contains("final class MacMainMenuController"));
     assert!(menus.contains("func setProjectedMenuItems(_ items: [MacProjectedMenuItem])"));
     assert!(input.contains("activateAppWindowMenus(sessionView)"));
-    assert!(chrome.contains("deactivateAppWindowMenus(sv)"));
+    assert!(menus.contains("NSWindow.willCloseNotification"));
     assert!(links_opt.contains("func activateAppWindowMenus(_ host: SessionView)"));
-    assert!(links_opt.contains("func deactivateAppWindowMenus(_ host: SessionView)"));
+    assert!(menus.contains("NSApplication.willResignActiveNotification"));
 
     // 6. WebView package AppKit slice, async policy decider, and isolated WKContentWorld height (`LLP 1253.002`).
     let webview = manifest_dir.join("../../modules/packages/webview/swift");
@@ -1150,7 +1147,7 @@ fn macos_wave5_dogfood_regressions_hold() {
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.
-    assert!(scroll.contains("func finishScrollSettle()"));
+    assert!(scroll.contains("func finishScrollSettle(scripted: Bool = true)"));
     assert!(scroll.contains("let snapped = snapMacScrollTarget(host, nodeId, self, cur)"));
     assert!(
         scroll.contains("let clamped = contentView.constrainBoundsRect(contentView.bounds).origin")
@@ -1273,7 +1270,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     let links_all = emit_links(&sel_all).1;
     assert!(!links_all.contains("else if hasPolicy ||"));
     assert!(links_all.contains("func macFieldNodeId(_ view: NSView) -> UInt32?"));
-    assert!(links_all.contains("if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }"));
+    assert!(links_all.contains("if disabled && view.alphaValue == 1 { view.alphaValue = 0.45 }"));
     assert!(field.contains("superview != nil ? macViewIsDark(self) : (host?.isDarkAppearance"));
     assert!(input.contains("if modalOpen && (event.keyCode == 53"));
     assert!(input.contains("requestCloseTopmostAppDialog(self)"));

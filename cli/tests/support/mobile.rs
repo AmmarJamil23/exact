@@ -377,3 +377,49 @@ fn apple_collection_preflight_selects_the_standalone_product() {
 #[cfg(unix)]
 #[path = "sets.rs"]
 mod sets;
+
+#[test]
+fn ios_delivery_check_requires_signed_delivery_and_takes_no_origin() {
+    let source = b"component App:\n  action check:\n    deliveryCheck()\n  view:\n    button \"Check\" press=check\n";
+    let pair = Pair::at(now(), "ios-arm64", 1, 2, false, STATE);
+    let signed = pair
+        .inputs()
+        .into_iter()
+        .find(|f| f.0 == "delivery.json")
+        .unwrap()
+        .1;
+    use super::run;
+    let check = |app: &[u8], bootstrap: Option<&[u8]>| {
+        let mut files = vec![("app.contract", app)];
+        if let Some(bytes) = bootstrap {
+            files.push(("delivery.json", bytes));
+        }
+        run("exact check ios", &files).0
+    };
+    let valid = check(source, Some(signed));
+    assert_eq!(valid.exit_code, 0, "{:?}", valid.findings);
+    for bootstrap in [None, Some(&b"{}"[..])] {
+        let refused = check(source, bootstrap);
+        assert_eq!(refused.exit_code, 1);
+        let error = super::finding(&refused, "command.deliveryCheck").unwrap();
+        assert!(error.message.contains("delivery.json"), "{error:?}");
+        assert_eq!(
+            super::finding_sites(&refused, "command.deliveryCheck"),
+            [("app.contract", 3)]
+        );
+    }
+    let status = b"type Update = { checkStatus: string }\ncomponent App:\n  resource update = exactDelivery() as shape Update\n  view:\n    text update.checkStatus\n";
+    assert_eq!(check(status, Some(signed)).exit_code, 0);
+    let refused = check(status, None);
+    let error = super::finding(&refused, "resource.exactDelivery").unwrap();
+    assert!(error.message.contains("delivery.json"), "{error:?}");
+    let argument = String::from_utf8_lossy(source)
+        .replace("deliveryCheck()", "deliveryCheck(\"https://example.com/\")");
+    assert_eq!(check(argument.as_bytes(), Some(signed)).exit_code, 1);
+    assert_eq!(
+        run("exact check macos", &[("app.contract", source)])
+            .0
+            .exit_code,
+        1
+    );
+}

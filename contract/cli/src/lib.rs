@@ -126,8 +126,8 @@ pub use contract_types::strings::Strings;
 /// crate its grants for the compatibility id (`Caltrain.grants()`).
 pub use exact_data_seam::DataSource;
 pub use manifest::{
-    web_auth, Activity, AuthManifest, CapturedManifest, Configuration, EventStream, Manifest,
-    Parameter, WebAuth, Widget, WEB_FIX, WEB_PATHS,
+    reserved_literals_refusal, web_auth, Activity, AuthManifest, CapturedManifest, Configuration,
+    EventStream, Manifest, Parameter, WebAuth, Widget, WEB_FIX, WEB_PATHS,
 };
 pub use map::{
     compile_path_mapped_inline, compile_path_mapped_with_omissions,
@@ -402,7 +402,7 @@ pub fn compile(src: &str) -> Result<Plan, CompileError> {
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     if let Some(u) = file.uses.first() {
         return Err(CompileError {
             pass: "use",
@@ -426,7 +426,7 @@ pub fn compile_at_tier(src: &str, tier: ComponentTier) -> Result<Plan, CompileEr
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     check_text_profile(&file)?;
     let checked = contract_types::check(&file, contract_lower::tags::style)?;
     let analysis = contract_analyze::check(&checked)?;
@@ -439,7 +439,7 @@ pub fn compile_inline(src: &str) -> Result<Plan, CompileError> {
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     check_text_profile(&file)?;
     compile_file_inline(
         &file,
@@ -461,7 +461,7 @@ pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileErro
             contract_syntax::resolve_clock_timelines(&mut file)?;
             params(&mut file)?;
             warned.extend(vars(&mut file)?);
-            sources::check_text_data_decls(&file)?;
+            sources::check_text_inputs(&file)?;
             check_text_profile(&file)?;
             compile_file_warned(
                 &file,
@@ -484,7 +484,7 @@ pub fn compile_terminal(src: &str) -> Result<Plan, CompileError> {
     contract_syntax::resolve_clock_timelines(&mut file)?;
     params(&mut file)?;
     vars(&mut file)?;
-    sources::check_text_data_decls(&file)?;
+    sources::check_text_inputs(&file)?;
     terminal::check(&file).map_err(first)?;
     picker::check_manifest(&file, &Manifest::default())
         .and(orientationlock::check_manifest(&file, &Manifest::default()))

@@ -125,6 +125,7 @@ Add a dedicated interactive simulator module in `exact-apple-tool`, keeping `app
 
 ### D3 — Interactive live mode on the prebuilt iOS development host
 
+- The Core and Calls residents share one clock policy. On interactive launch, a plan that reads `exactTime()` samples the device date, time zone and locale before the first frame. A socket-driven launch keeps the fixed epoch, UTC and default locale so the same drive gives the same result on every simulator (LLP 1172.005 E13).
 - **Shared opening sequence in `apple/swift/App.swift` and `apple/development/Listener.swift`:**
   - Extract the routed navigation-bar safe-area probe (`Listener.swift:30-39`, using `exact_host_routes` and a probe `UINavigationController`) into a shared helper `sizeOpeningScene(_ host: SessionView) throws` called by both `HostListener.init` and interactive startup.
   - Add `SessionView.openInteractive(_ location: String)` under `#if RESIDENT`:

@@ -1,4 +1,5 @@
 use super::*;
+use exact_engine_api::{ScrollMeasurement, SegmentRect};
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -57,12 +58,12 @@ where
     }
 
     /// Return only mounted scroll ports requested by a geometry reader.
-    pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<ContentOwnerId> {
+    pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
         if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
         self.next_projected_scroll_geometry(cursor)
-            .map(|(id, _)| id)
+            .map(|(id, fields, _)| (id, fields))
     }
 
     /// The worker pins these identities to its outgoing frame. Reports still
@@ -70,13 +71,13 @@ where
     pub fn next_projected_scroll_geometry(
         &self,
         cursor: &mut usize,
-    ) -> Option<(ContentOwnerId, Option<SafeAreaInsets>)> {
+    ) -> Option<(ContentOwnerId, u8, Option<ScrollMeasurement>)> {
         if !DATA {
             return None;
         }
         let session = self.session.as_ref()?;
         let snapshot = self.view.scene.snapshot();
-        while let Some((slot, edges)) = session.next_scroll_target(cursor) {
+        while let Some((slot, fields, measured)) = session.next_scroll_target(cursor) {
             let Some(node) = self.view.numbers.held(slot) else {
                 continue;
             };
@@ -87,37 +88,50 @@ where
             if item.node.flags & exact_scene::flag::SCROLLS != 0
                 && session.shown_target(&self.view.numbers, node, generation) == Some(slot)
             {
-                let prior = edges.map(|[top, right, bottom, left]| SafeAreaInsets {
-                    top,
-                    right,
-                    bottom,
-                    left,
-                });
-                return Some((ContentOwnerId { node, generation }, prior));
+                let prior = measured.filter(|(stamp, _)| *stamp == generation).map(
+                    |(_, [edges, frame, content])| {
+                        let rect = |[x, y, w, h]: [f32; 4]| SegmentRect::new(x, y, w, h);
+                        ScrollMeasurement {
+                            adjusted: insets(edges),
+                            frame: rect(frame),
+                            content: rect(content),
+                        }
+                    },
+                );
+                return Some((ContentOwnerId { node, generation }, fields, prior));
             }
         }
         None
     }
 
-    /// Observe the host's finished adjustment without changing scroll policy or position.
+    /// Observe one native layout without changing the port's policy or position.
     pub fn update_scroll_geometry(
         &mut self,
         revision: u64,
         owner: ContentOwnerId,
-        adjusted: Option<SafeAreaInsets>,
+        sample: Option<ScrollMeasurement>,
     ) -> Verdict {
         if !DATA {
             return Verdict::Idle;
         }
-        let edges = adjusted.map(|a| [a.top, a.right, a.bottom, a.left]);
-        if edges.is_some_and(|values| !values.into_iter().all(f32::is_finite)) {
-            return Verdict::AppRefused;
-        }
+        let values = if let Some(sample) = sample {
+            let edges = inset_edges(sample.adjusted);
+            if !edges.into_iter().all(f32::is_finite)
+                || !sample.frame.is_valid()
+                || !sample.content.is_valid()
+            {
+                return Verdict::AppRefused;
+            }
+            let rect = |r: SegmentRect| [r.x, r.y, r.width, r.height];
+            Some([edges, rect(sample.frame), rect(sample.content)])
+        } else {
+            None
+        };
         self.report_geometry(
             revision,
             owner,
             exact_scene::flag::SCROLLS,
-            |session, slot| session.set_scroll_adjustment(slot, owner.generation, edges),
+            |session, slot| session.set_scroll_geometry(slot, owner.generation, values),
         )
     }
 
@@ -197,7 +211,7 @@ where
         let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
         let root = Some(edges(frames.content_safe));
         let mut chain = [
-            band(0, g.pane, Some(edges(report.safe_area))),
+            band(0, g.pane, Some(edges(g.pane_safe))),
             band(0, g.presenter, Some(edges(g.presenter_safe))),
             band(2, g.session, Some(edges(g.session_safe))),
             band(3, frames.content, root),
@@ -221,6 +235,15 @@ where
         keyboard: f32,
     ) -> Verdict {
         self.report_owner(owner, report, Some(keyboard), None, None, &[])
+    }
+
+    /// Install the local margin of an inset list before opening the session.
+    pub fn set_grouped_card_floor(&mut self, points: f32) -> Result<(), &'static str> {
+        self.host.grouped_card_floor = Some(
+            exact_core::layout_seam::point_units(points)
+                .map_err(|_| "invalid grouped list margin")?,
+        );
+        Ok(())
     }
 
     /// Report one controller's allocation and physical minimum margins atomically.
@@ -289,6 +312,9 @@ where
                 return Verdict::AppRefused;
             };
             block.regions = regions;
+            if let Some(widths) = chain.first().and_then(|b| b.bar_widths()) {
+                block.bar = widths;
+            }
             if let Some(height) = keyboard {
                 if !height.is_finite() || height < 0. || height > sample.height {
                     return Verdict::AppRefused;
@@ -302,6 +328,7 @@ where
                 {
                     return Verdict::AppRefused;
                 }
+                block.grouped_card_floor = self.host.grouped_card_floor;
                 block.minimum_margins = Some(sides.map(|v| (f64::from(v) * 64. + 0.5) as i32));
             }
             Some(block)
@@ -331,7 +358,14 @@ where
             .string(exact_core::scene_delta::StringProperty::NavigationKey)
             .is_some();
         #[cfg(exact_native)]
+        let dialog = snapshot
+            .row::<exact_scene::Dialog>(owner.node)
+            .is_some_and(|(row, _)| row.kind == 1);
+        #[cfg(not(exact_native))]
+        let dialog = false;
+        #[cfg(exact_native)]
         let mounted = mounted
+            || dialog
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
@@ -352,7 +386,8 @@ where
         });
         #[cfg(not(exact_native))]
         let scroll_bar = None;
-        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, scroll_bar)
+        let Ok(changed) =
+            session.update_owner(slot, next, modal_route, resize_content, scroll_bar, dialog)
         else {
             return Verdict::CommitRefused;
         };

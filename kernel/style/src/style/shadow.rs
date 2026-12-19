@@ -8,6 +8,7 @@
 
 use super::{parse_pixel_length, Color, ColorValue, Vec2};
 use crate::gradient::ColorText;
+use std::fmt::Write as _;
 
 #[cfg(target_arch = "wasm32")]
 type Parsers = (
@@ -67,14 +68,20 @@ impl BoxShadows {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(Vec::new()));
         }
-        let list = split_commas(css);
-        if list.len() > MAX_SHADOWS {
-            return Err("at most 8 shadows in one box-shadow");
+        let mut items = [""; MAX_SHADOWS];
+        let mut count = 0usize;
+        for piece in shadow_parts(css, ',').map(str::trim) {
+            if count == MAX_SHADOWS {
+                return Err("at most 8 shadows in one box-shadow");
+            }
+            items[count] = piece;
+            count += 1;
         }
-        list.into_iter()
-            .map(one_shadow)
-            .collect::<Result<_, _>>()
-            .map(Self)
+        let mut out = Vec::with_capacity(count);
+        for &item in &items[..count] {
+            out.push(one_shadow(item)?);
+        }
+        Ok(Self(out))
     }
 
     /// The shadows, the first painted on top.
@@ -96,7 +103,7 @@ impl BoxShadows {
         if self.0.is_empty() {
             return "none".into();
         }
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.0.len() * 36);
         for (i, s) in self.0.iter().enumerate() {
             if i > 0 {
                 out.push_str(", ");
@@ -104,13 +111,14 @@ impl BoxShadows {
             if s.inset {
                 out.push_str("inset ");
             }
-            out.push_str(&exact_num::text!(
+            let _ = write!(
+                out,
                 "{}px {}px {}px {}px ",
                 exact_num::Shortest32(s.offset.x),
                 exact_num::Shortest32(s.offset.y),
                 exact_num::Shortest32(s.blur),
                 exact_num::Shortest32(s.spread)
-            ));
+            );
             crate::gradient::color_text(&mut out, s.color, mode);
         }
         out
@@ -118,14 +126,16 @@ impl BoxShadows {
 }
 
 fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
-    let (mut lengths, mut color, mut inset, mut closed) = (Vec::new(), None, false, false);
-    for token in tokens(text)? {
+    let mut lengths = [0.0f32; 4];
+    let mut nlen = 0usize;
+    let (mut color, mut inset, mut closed) = (None, false, false);
+    for token in shadow_parts(text, ' ').filter(|word| !word.is_empty()) {
         if token.eq_ignore_ascii_case("inset") {
             if inset {
                 return Err("`inset` once per shadow");
             }
             inset = true;
-            closed = !lengths.is_empty();
+            closed = nlen > 0;
             continue;
         }
         if let Some(n) = parse_pixel_length(token) {
@@ -134,23 +144,26 @@ fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
                     "the lengths are written together: <offset-x> <offset-y> [<blur> [<spread>]]",
                 );
             }
-            lengths.push(n);
+            if nlen < lengths.len() {
+                lengths[nlen] = n;
+            }
+            nlen += 1;
             continue;
         }
         if color.is_some() {
             return Err("one colour, and lengths in px (unitless zero)");
         }
-        closed = !lengths.is_empty();
+        closed = nlen > 0;
         color = Some(
             ColorValue::parse_light_dark(token)
                 .or_else(|| Color::parse(token).map(ColorValue::Fixed))
                 .ok_or("a word is neither a length in px (unitless zero) nor a colour")?,
         );
     }
-    let (x, y, blur, spread) = match lengths[..] {
-        [x, y] => (x, y, 0.0, 0.0),
-        [x, y, blur] => (x, y, blur, 0.0),
-        [x, y, blur, spread] => (x, y, blur, spread),
+    let (x, y, blur, spread) = match nlen {
+        2 => (lengths[0], lengths[1], 0.0, 0.0),
+        3 => (lengths[0], lengths[1], lengths[2], 0.0),
+        4 => (lengths[0], lengths[1], lengths[2], lengths[3]),
         _ => return Err("two to four lengths: <offset-x> <offset-y> [<blur> [<spread>]]"),
     };
     if blur < 0.0 {
@@ -167,22 +180,17 @@ fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
     })
 }
 
-/// A list's items: split at commas outside parentheses.
-fn split_commas(text: &str) -> Vec<&str> {
-    let (mut out, mut depth, mut start) = (Vec::new(), 0usize, 0);
-    for (i, c) in text.char_indices() {
+/// A stray closing parenthesis in a shadow leaves subsequent separators at the top level.
+fn shadow_parts(text: &str, sep: char) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    text.split(move |c: char| {
         match c {
             '(' => depth += 1,
             ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                out.push(text[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
+            _ => return depth == 0 && (c == sep || (sep == ' ' && c.is_ascii_whitespace())),
         }
-    }
-    out.push(text[start..].trim());
-    out
+        false
+    })
 }
 
 /// CSS `text-shadow`: `none`, or one shadow under the node's glyphs and
@@ -218,19 +226,27 @@ impl TextShadow {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(None));
         }
-        let (mut lengths, mut color, mut closed) = (Vec::new(), None, false);
-        for token in tokens(css)? {
+        if css.contains(',') && shadow_parts(css, ',').nth(1).is_some() {
+            return Err("one shadow: CSS's comma-separated list is not implemented");
+        }
+        let mut lengths = [0.0f32; 4];
+        let mut nlen = 0usize;
+        let (mut color, mut closed) = (None, false);
+        for token in shadow_parts(css, ' ').filter(|word| !word.is_empty()) {
             if let Some(n) = parse_pixel_length(token) {
                 if closed {
                     return Err("the lengths are written together: <offset-x> <offset-y> [<blur>], the colour before or after them");
                 }
-                lengths.push(n);
+                if nlen < lengths.len() {
+                    lengths[nlen] = n;
+                }
+                nlen += 1;
                 continue;
             }
             if color.is_some() {
                 return Err("one colour, and lengths in px (unitless zero)");
             }
-            closed = !lengths.is_empty();
+            closed = nlen > 0;
             color = Some(if token.eq_ignore_ascii_case("currentcolor") {
                 None
             } else {
@@ -241,12 +257,10 @@ impl TextShadow {
                 )
             });
         }
-        let (x, y, blur) = match lengths[..] {
-            [x, y] => (x, y, 0.0),
-            [x, y, blur] => (x, y, blur),
-            [_, _, _, _] => {
-                return Err("a text shadow has no spread: <offset-x> <offset-y> [<blur>]")
-            }
+        let (x, y, blur) = match nlen {
+            2 => (lengths[0], lengths[1], 0.0),
+            3 => (lengths[0], lengths[1], lengths[2]),
+            4 => return Err("a text shadow has no spread: <offset-x> <offset-y> [<blur>]"),
             _ => return Err("two or three lengths: <offset-x> <offset-y> [<blur>]"),
         };
         if blur < 0.0 {
@@ -279,7 +293,9 @@ impl TextShadow {
         let Some(s) = &self.0 else {
             return "none".into();
         };
-        let mut out = exact_num::text!(
+        let mut out = String::with_capacity(32);
+        let _ = write!(
+            out,
             "{}px {}px {}px ",
             exact_num::Shortest32(s.offset.x),
             exact_num::Shortest32(s.offset.y),
@@ -291,33 +307,6 @@ impl TextShadow {
         }
         out
     }
-}
-
-/// The value's tokens: split at CSS white space outside parentheses, so
-/// `rgba(0, 0, 0, 0.2)` is one. A comma outside them is a second shadow.
-fn tokens(text: &str) -> Result<Vec<&str>, &'static str> {
-    let (mut out, mut depth, mut start) = (Vec::new(), 0usize, None);
-    for (i, c) in text.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                return Err("one shadow: CSS's comma-separated list is not implemented")
-            }
-            '\t' | '\n' | '\u{c}' | '\r' | ' ' if depth == 0 => {
-                if let Some(s) = start.take() {
-                    out.push(&text[s..i]);
-                }
-                continue;
-            }
-            _ => {}
-        }
-        start.get_or_insert(i);
-    }
-    if let Some(s) = start {
-        out.push(&text[s..]);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]

@@ -78,4 +78,31 @@ MainActor.assumeIsolated {
   precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 1)
   precondition(view.viewport.resize(view, view.raw) == 0 && view.refreshes == 1)
   precondition(view.openings == 1)
+
+  // A resize and a zoom can preserve every logical dimension in the same layout.
+  view.ready = false
+  view.additionalSafeAreaInsets = .init()
+  _ = view.viewport.resize(view, view.raw)
+  let size = view.bounds.size
+  let bits = Double(1.25).bitPattern
+  applyMacPageZoom(view, 74, UInt32(truncatingIfNeeded: bits))
+  applyMacPageZoom(view, 75, UInt32(bits >> 32))
+  window.setContentSize(NSSize(width: size.width * 1.25, height: size.height * 1.25))
+  _ = view.viewport.resize(view, view.raw)
+  precondition(view.bounds.size == size)
+  precondition(view.textScale == 1.25, "unchanged logical size skipped the new text scale")
+
+  // A change at fixed size reaches AppKit children and the engine in page points.
+  view.ready = true
+  let child = NSView(frame: view.bounds)
+  view.addSubview(child)
+  view.layoutSubtreeIfNeeded()
+  let count = view.samples.count
+  view.additionalSafeAreaInsets = NSEdgeInsets(top: 25, left: 10, bottom: 5, right: 15)
+  view.verify(count + 1)
+  let expected = NSEdgeInsets(top: 20, left: 8, bottom: 4, right: 12)
+  precondition(NSEdgeInsetsEqual(child.safeAreaInsets, expected))
+  precondition(NSEdgeInsetsEqual(view.safeAreaInsets, expected))
+  view.needsLayout = true
+  view.verify(count + 1)
 }

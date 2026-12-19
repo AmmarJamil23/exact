@@ -158,6 +158,7 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::ROOT_FONT
         | exact_core_plan::HOST_COMMANDS,
     style_column: None,
+    uikit_row_inset: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_plan::Bodies {
         admits: None,
@@ -378,9 +379,10 @@ pub fn boot_at_with_facts(
 // The Android build uses the general emitters. Its compiled configuration
 // selects the canvas tables. An explicit terminal or Apple target takes precedence.
 fn emit_current(p: &Plan, images: bool, tier2: bool, development: bool) -> Result<String, String> {
-    let canvas = (cfg!(exact_native) && AdmissionHost::CURRENT == AdmissionHost::AndroidCanvas)
+    let canvas = (cfg!(exact_native)
+        && AdmissionHost::CURRENT.presenter() == AdmissionHost::AndroidCanvas)
         .then_some(NativeTarget {
-            host: AdmissionHost::AndroidCanvas,
+            host: AdmissionHost::CURRENT,
             scene_admission: None,
         });
     let images = images || exact_core_plan::IMAGE_NODES;
@@ -473,7 +475,8 @@ fn emit_for_with_sites(
     module_development: bool,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
 ) -> Result<(String, bool), String> {
-    let host = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
+    let target = native_target.map_or(AdmissionHost::CURRENT, |t| t.host);
+    let host = target.presenter();
     // Admission and product emission must ask the same metric reader.
     let (style_links, column) = match (terminal_surface, literal_colours, host) {
         (true, _, _) => (terminal(), StyleColumn::Terminal),
@@ -487,7 +490,7 @@ fn emit_for_with_sites(
     }
     let providers = native::provider_mask(host, p);
     base_links.property_mask |= providers;
-    let admission = base_links.admit_on(host, p, |_, _| {})?;
+    let admission = base_links.admit_on(target, p, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     let used = &admission.used;
     let has = |key: &str| used.contains_key(key);
@@ -773,7 +776,7 @@ fn emit_for_with_sites(
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
     Ok((out, uses_data))

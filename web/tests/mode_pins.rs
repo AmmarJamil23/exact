@@ -53,13 +53,32 @@ fn build(app: &Path, out: &Path, development: bool) -> String {
 
 fn paints(html: &str, target: &str, expected: &str) -> Result<(), String> {
     let marker = format!("data-testid=\"{target}\"");
-    let declaration = format!("row-gap:{expected};");
-    let (_, tag) = html
-        .split_once(&marker)
+    let at = html
+        .find(&marker)
         .ok_or_else(|| format!("missing {target}"))?;
-    let tag = tag.split('>').next().unwrap();
-    if !tag.contains(&declaration) {
-        return Err(format!("{target} needs {declaration} in {tag}"));
+    let tag = &html[html[..at].rfind('<').unwrap()..at + html[at..].find('>').unwrap()];
+    let attr = |name: &str| Some(tag.split_once(name)?.1.split_once('"')?.0);
+    // The emitter shares repeated styles through a class and folds equal gaps into one value.
+    let classes = attr(" class=\"")
+        .unwrap_or("")
+        .split_whitespace()
+        .filter_map(|class| {
+            let rule = html.split_once(&format!(".{class}{{"))?.1;
+            Some(rule.split_once('}')?.0)
+        });
+    let gap = attr(" style=\"")
+        .into_iter()
+        .chain(classes)
+        .flat_map(|style| style.rsplit(';'))
+        .find_map(|decl| {
+            decl.strip_prefix("gap:")
+                .or_else(|| decl.strip_prefix("row-gap:"))
+        })
+        .and_then(|value| value.split_whitespace().next());
+    if gap != Some(expected) {
+        return Err(format!(
+            "{target} needs row-gap:{expected} and has {gap:?} in {tag}"
+        ));
     }
     Ok(())
 }
@@ -110,7 +129,7 @@ fn seeded_static_mode_pin_ignored_by_the_emitter_fails_its_css_check() {
         let html = build(&app, &temp.path().join(format!("seed-{dev}")), dev);
         paints(&html, "reader", "4px").unwrap();
         let error = paints(&html, "reader", "8px").unwrap_err();
-        assert!(error.starts_with("reader needs row-gap:8px;"), "{error}");
+        assert!(error.starts_with("reader needs row-gap:8px"), "{error}");
     }
 }
 

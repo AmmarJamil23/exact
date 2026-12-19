@@ -126,7 +126,17 @@ extension ExactMacAppDelegate {
     }
     resize(390, 430)
     checkSheet(panel)
-    chooseWithArrow(host.routeSheets.front!, left: true)
+    let compactSheet = host.routeSheets.front!
+    for height: CGFloat in [635, 430] {
+      resize(390, height)
+      until("large inspector did not follow its presenter") {
+        guard let content = compactSheet.contentView else { return false }
+        return panel.window === compactSheet && picker.window === compactSheet
+          && content.bounds.height == window.contentLayoutRect.height
+          && panel.frame.maxY == content.bounds.maxY && !host.routeSheets.probePending
+      }
+    }
+    chooseWithArrow(compactSheet, left: true)
     resize(1024)
     until("picker did not return", attached)
     chooseWithArrow(window, left: false)

@@ -21,6 +21,7 @@ extension SessionView {
       button.setImage(nil, for: .normal)
       button.setPreferredSymbolConfiguration(nil, forImageIn: .normal)
     }
+    if button.configurationUpdateHandler != nil { button.configurationUpdateHandler = nil }
     if button.configuration != nil { button.configuration = nil }
     if let label = button.titleLabel {
       clearAttributedForTypography(self, label)
@@ -74,7 +75,5 @@ extension SessionView {
     button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)
   }
 }
-@inline(__always)
-private func clearAttributedForTypography<T: UIView>(_: T, _: UILabel) {}
-@MainActor @inline(__always)
-private func usesButtonMaterialStyle<T: UIView>(_: T, _: UInt32) -> Bool { false }
+private func clearAttributedForTypography(_: some UIView, _: UILabel) {}
+@MainActor private func usesButtonMaterialStyle(_: some UIView, _: UInt32) -> Bool { false }

@@ -403,7 +403,14 @@ console.log(JSON.stringify({{
     // 2. Verify emitted routeMove entity-aware `replace` (VisitId minted on path or identity-query
     //    change, preserved on ordinary query/fragment update) and `reset` (clears stacks and mints
     //    strictly fresh VisitIds above prior `next`).
-    let session_js = crate::routes::session(&plan, true, false, false, (false, false)).unwrap();
+    let session_js = crate::routes::session(
+        &plan,
+        crate::routes::Session {
+            deferred_local: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     // Extract routeMove & helpers by running in a tiny stubbed environment.
     let session_script = format!(
         r#"((pathname) => {{
@@ -720,7 +727,7 @@ fn check_guarded_tabs(source: &str, cases: &[(&str, bool)], check: &str) {
         assert_eq!(reached.len(), 1);
         assert_eq!(plan.str(plan.slots[reached[0] as usize].name), "allowed");
         let codec = emit_for_plan(&plan);
-        let session = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+        let session = crate::routes::session(&plan, Default::default()).unwrap();
         let guards = emit_guards(&plan, &reached).unwrap();
         script.push_str(&format!(
             r#"for (const [pathname, grant] of {cases}) (() => {{
@@ -784,7 +791,7 @@ component Login
     let compiled = contract::compile(source).expect("compile");
     let plan = Plan::new(&compiled);
     let codec_js = emit_for_plan(&plan);
-    let session_js = crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+    let session_js = crate::routes::session(&plan, Default::default()).unwrap();
     let script = format!(
         r#"(() => {{
 // Simulate a browser/WebView with NO `window.navigation` API!
@@ -809,7 +816,10 @@ const savedBeforeReset = structuredClone(hState);
 const visitBeforeReset = nav.stack.at(-1)[0];
 const genBefore = routeAuthGen;
 nav = routeMove('reset', nav, '/login');
+const staged = [routeAuthGen, store.has(routeAfKey)];
+stamp('/login', false);
 const genAfter = routeAuthGen;
+const stamped = hState.authGen;
 // Simulate a cold reload whose history.state still carries the pre-reset authGen.
 let adoptedStaleVisit = null;
 (() => {{
@@ -821,6 +831,8 @@ let adoptedStaleVisit = null;
 console.log(JSON.stringify({{
   bootUrl: nav.stack.at(-1)[2],
   genBefore,
+  staged,
+  stamped,
   genAfter,
   savedAuthGen: savedBeforeReset?.authGen,
   adoptedStaleVisit,
@@ -838,6 +850,8 @@ console.log(JSON.stringify({{
     let res: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(res["bootUrl"], "/login");
     assert_eq!(res["genBefore"], "0");
+    assert_eq!(res["staged"], serde_json::json!(["0", false]));
+    assert_eq!(res["stamped"], res["genAfter"]);
     let gen_after: u64 = res["genAfter"]
         .as_str()
         .expect("genAfter string")
@@ -1030,4 +1044,56 @@ console.log(JSON.stringify({
     };
     assert_eq!(to_pairs("shadowed"), rust_shadowed_back);
     assert_eq!(to_pairs("normal"), rust_normal_back);
+}
+
+#[test]
+fn a_tabbed_reserved_literal_opens_directly_and_a_free_capture_round_trips() {
+    let compiled = contract::compile(
+        r#"routes nav:
+  tab home "/"
+  tab shop "/shop":
+    bookmarks "/shop/bookmarks"
+    category "/shop/:category"
+component App:
+  view:
+    text top(nav).name
+"#,
+    )
+    .unwrap();
+    let mut plan = Plan::new(&compiled);
+    read_options(&mut plan, &json!({"web_routes":{"reserved_literals":true}})).unwrap();
+    let literal = "/shop/bookmarks";
+    let capture = "/shop/figures";
+    let other_tab = "/shop/figures?_context=%2F";
+    let links = [literal, capture, other_tab];
+    for url in links {
+        assert_eq!(crate::routes::href(&plan, url).unwrap(), url);
+    }
+    assert_eq!(
+        crate::routes::hint_routes(&plan, links.map(String::from).into()),
+        Ok(["bookmarks".to_owned(), "category".to_owned()].into())
+    );
+    assert_eq!(
+        crate::routes::href(&plan, "/shop/figures?_context=%2Fshop").unwrap(),
+        capture
+    );
+    assert!(crate::routes::href(&plan, "/shop/figures?_context=%2Fshop%2Fbookmarks").is_err());
+    let mut js = emit_for_plan(&plan);
+    js.push_str(
+        r#"
+const category=routeRows.find(row=>row.name==='category');
+if(routeURL('/shop/bookmarks').row.name!=='bookmarks')throw Error('lost literal');
+const figures=routePathname(category,{category:'figures'});
+if(figures!=='/shop/figures'||routeURL(figures).row!==category)throw Error('lost capture');
+let refused;
+try{routePathname(category,{category:'bookmarks'});}catch(error){refused=error;}
+if(refused?.reason!=='UnknownRoute'||refused.detail!=='category')throw Error('shadowed destination');
+"#,
+    );
+    let output = crate::tests::bun::run(&js);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

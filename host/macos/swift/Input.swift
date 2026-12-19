@@ -120,7 +120,7 @@ extension SessionView {
     } else {
       currentCursor = .arrow
     }
-    currentCursor.set()
+    if NSCursor.current !== currentCursor { currentCursor.set() }
   }
 
   func refreshPointerTarget() {
@@ -212,7 +212,7 @@ extension SessionView {
   func dispatchMacKeyEvent(_ event: NSEvent) -> Bool {
     editorIdle.activity()
     // AppKit can forward a key the native editor did not consume.
-    if editorKeys.delivered === event { return true }
+    if editorData.delivered === event { return true }
     flushPendingFocusOut()
     guard let session, let snapshot else { return false }
     let modalOpen = macosHasDialogs && appOpenDialogsCount(self) > 0
@@ -417,6 +417,5 @@ final class ExactWindow: NSWindow {
     super.resignKey()
     // Update visual window key state without blurring logical text-field focus (`LLP 1252` D3.3).
     sessionView?.isWindowKey = false
-    if let sessionView { deactivateAppWindowMenus(sessionView) }
   }
 }

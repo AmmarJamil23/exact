@@ -974,7 +974,7 @@ pub(super) struct Window {
     pub(super) live: Instances<Value>,
 }
 
-fn slot_key(id: SlotId) -> u64 {
+pub(super) fn slot_key(id: SlotId) -> u64 {
     u64::from(id.slot) << 32 | u64::from(id.generation)
 }
 
@@ -1064,14 +1064,14 @@ impl Windows {
     }
 
     #[cfg(test)]
-    pub(super) fn index_entries(&self, id: SlotId, cell: usize) -> [*const (); 3] {
+    pub(super) fn index_entries(&self, id: SlotId, cell: usize) -> ([*const (); 2], Directory<()>) {
         let window = self.registry.mounted.get(slot_key(id)).unwrap();
         let path = self.registry.paths.get_key_value(&*window.list.site.node);
-        [
+        let entries = [
             core::ptr::from_ref(window).cast(),
             Rc::as_ptr(path.unwrap().0).cast(),
-            core::ptr::from_ref(self.readers[cell].get(slot_key(id)).unwrap()).cast(),
-        ]
+        ];
+        (entries, self.readers[cell].clone())
     }
 
     pub(in crate::state) fn new(
@@ -1160,14 +1160,6 @@ impl Windows {
 
     pub(super) fn get(&self, id: SlotId) -> Option<&Window> {
         self.registry.mounted.get(slot_key(id)).map(Rc::as_ref)
-    }
-
-    pub(super) fn mounted_slots(&self) -> Vec<SlotId> {
-        self.registry
-            .mounted
-            .iter()
-            .map(|(key, _)| slot(key))
-            .collect()
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + '_ {

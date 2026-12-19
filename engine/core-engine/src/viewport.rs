@@ -1,4 +1,5 @@
 use super::*;
+use exact_core_plan::NativeBand;
 use exact_engine_api::{
     ContentOwnerId, EnvViewport, InsetViewport, OwnerSample, SafeAreaInsets, ViewportSample,
 };
@@ -8,7 +9,14 @@ mod owner;
 mod window;
 
 fn inset_points(edges: [i32; 4]) -> SafeAreaInsets {
-    let [top, right, bottom, left] = edges.map(|v| v as f32 / 64.);
+    insets(edges.map(|v| v as f32 / 64.))
+}
+
+fn inset_edges(s: SafeAreaInsets) -> [f32; 4] {
+    [s.top, s.right, s.bottom, s.left]
+}
+
+fn insets([top, right, bottom, left]: [f32; 4]) -> SafeAreaInsets {
     SafeAreaInsets {
         top,
         right,
@@ -45,12 +53,7 @@ fn to_core_fold(f: exact_engine_api::ViewportFold) -> exact_core::layout_seam::V
         hinge_y: f.hinge_y,
         hinge_h: f.hinge_h,
         segment_count: f.segment_count,
-        segments: [
-            to_core_segment(f.segments[0]),
-            to_core_segment(f.segments[1]),
-            to_core_segment(f.segments[2]),
-            to_core_segment(f.segments[3]),
-        ],
+        segments: f.segments.map(to_core_segment),
     }
 }
 
@@ -63,12 +66,7 @@ fn to_core_regions(r: exact_engine_api::LayoutRegions) -> exact_core::layout_sea
 
 pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::LayoutEnv {
     exact_core::layout_seam::LayoutEnv {
-        safe_area: [
-            sample.safe_area.top,
-            sample.safe_area.right,
-            sample.safe_area.bottom,
-            sample.safe_area.left,
-        ],
+        safe_area: inset_edges(sample.safe_area),
         viewport: [sample.width, sample.height],
         regions: to_core_regions(sample.regions),
         fold: to_core_fold(sample.fold),
@@ -99,12 +97,7 @@ pub(super) fn from_core_fold(
         hinge_y: f.hinge_y,
         hinge_h: f.hinge_h,
         segment_count: f.segment_count,
-        segments: [
-            seg(f.segments[0]),
-            seg(f.segments[1]),
-            seg(f.segments[2]),
-            seg(f.segments[3]),
-        ],
+        segments: f.segments.map(seg),
     }
 }
 
@@ -113,12 +106,7 @@ pub(super) fn from_core_env(env: &exact_core::layout_seam::LayoutEnv, font: f32)
         width: env.viewport[0],
         height: env.viewport[1],
         font,
-        safe_area: SafeAreaInsets {
-            top: env.safe_area[0],
-            right: env.safe_area[1],
-            bottom: env.safe_area[2],
-            left: env.safe_area[3],
-        },
+        safe_area: insets(env.safe_area),
         regions: exact_engine_api::LayoutRegions {
             present: env.regions.present,
             edges: env.regions.edges,
@@ -273,7 +261,7 @@ where
         let direct = style.window_inset_padding();
         let safe = self.window.layout_env().safe_area;
         let mut edges = 0;
-        let mut credit = |i: usize| {
+        let credit = |i: usize| {
             if matches!(style.padding[i], exact_core::style_ir::StyleValue::Math(_)) {
                 limits[i].map(|limit| used[i].min(limit) as f32 / 64.)
             } else {
@@ -284,12 +272,7 @@ where
         };
         Some(exact_engine_api::NavigationClearance {
             padding: inset_points(used),
-            credit: SafeAreaInsets {
-                top: credit(0),
-                right: credit(1),
-                bottom: credit(2),
-                left: credit(3),
-            },
+            credit: insets(core::array::from_fn(credit)),
             edges,
         })
     }
@@ -333,13 +316,7 @@ where
     pub fn local_safe_area(&self, target: ContentOwnerId) -> Option<SafeAreaInsets> {
         let session = self.session.as_ref()?;
         let slot = session.shown_target(&self.view.numbers, target.node, target.generation)?;
-        let [top, right, bottom, left] = session.local_safe_area(slot)?.map(|v| v as f32 / 64.);
-        Some(SafeAreaInsets {
-            top,
-            right,
-            bottom,
-            left,
-        })
+        session.local_safe_area(slot).map(inset_points)
     }
 
     #[cfg(not(exact_core_no_std))]
@@ -429,17 +406,9 @@ where
             self.drain();
         }
         let mut published = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         if let Some(dev) = &mut self.inspect.dev {
             dev.viewport = viewport;
         }
@@ -485,11 +454,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(all(feature = "development", exact_dynamic_host))]
                 if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
                     dev.viewport = prev;
                 }
@@ -533,12 +498,7 @@ where
             boxed.env.viewport = points;
             boxed.font = viewport.font;
             if let Some(values) = insets {
-                boxed.env.safe_area = [
-                    values[0] as f32 / 64.0,
-                    values[1] as f32 / 64.0,
-                    values[2] as f32 / 64.0,
-                    values[3] as f32 / 64.0,
-                ];
+                boxed.env.safe_area = values.map(|v| v as f32 / 64.);
             }
         }
         #[cfg(not(exact_core_no_std))]
@@ -549,11 +509,7 @@ where
             None
         };
         if viewport_changed || published || self.session.is_none() || recorded.is_some() {
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
+            #[cfg(all(feature = "development", exact_dynamic_host))]
             if DRAIN && !WITH_INSETS {
                 // The viewport sample itself is replayed between recorded turns.
                 let verdict = self.present_authored(Verdict::Accepted, &mut Vec::new());
@@ -592,9 +548,9 @@ where
         &mut self,
         sample: ViewportSample,
         gap: f32,
-        bands: &[exact_core_plan::NativeBand],
+        bands: &[NativeBand],
     ) -> Verdict {
-        if !exact_core_plan::NativeBand::valid_chain(bands) {
+        if !NativeBand::valid_chain(bands) {
             return Verdict::AppRefused;
         }
         self.resize_placed_at::<true>(sample, gap, None, Some(bands), true)
@@ -605,7 +561,7 @@ where
         sample_in: ViewportSample,
         gap: f32,
         window: Option<exact_engine_api::WindowInsets>,
-        document: Option<&[exact_core_plan::NativeBand]>,
+        document: Option<&[NativeBand]>,
         reports_keyboard: bool,
     ) -> Verdict {
         self.log.resize_refused = None;
@@ -630,12 +586,8 @@ where
         };
         let prev_env = self.window.layout_env();
         if let Some(window) = window {
-            if window.frames.is_some_and(|f| !window::valid_frames(f)) {
-                return Verdict::AppRefused;
-            }
-            let points = |v: SafeAreaInsets| [v.top, v.right, v.bottom, v.left];
-            core_env.window_content = window.content.map(points);
-            core_env.screen = window.screen.map(points);
+            core_env.window_content = window.content.map(inset_edges);
+            core_env.screen = window.screen.map(inset_edges);
             if core_env.validate().is_err() {
                 return Verdict::AppRefused;
             }
@@ -649,6 +601,12 @@ where
         let mac = window
             .and_then(|w| w.frames)
             .map(|f| window::appkit_bands(f, &core_env));
+        if mac
+            .as_ref()
+            .is_some_and(|rows| !NativeBand::valid_chain(rows))
+        {
+            return Verdict::AppRefused;
+        }
         let bands = if window.is_some() {
             mac.as_ref().map(|rows| rows.as_slice())
         } else if let Some(entries) = document {
@@ -724,17 +682,9 @@ where
             .styles
             .is_some_and(|style| style.insets.is_some());
         let mut published = false;
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         let prev_dev_viewport = self.inspect.dev.as_ref().map(|d| d.viewport);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         if let Some(dev) = &mut self.inspect.dev {
             dev.viewport = viewport;
         }
@@ -765,11 +715,7 @@ where
             #[cfg(not(exact_core_no_std))]
             session.set_change_key(None);
             if let Err(error) = resized {
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(all(feature = "development", exact_dynamic_host))]
                 if let (Some(dev), Some(prev)) = (&mut self.inspect.dev, prev_dev_viewport) {
                     dev.viewport = prev;
                 }

@@ -1,12 +1,15 @@
 use super::*;
-use exact_core::{
-    scene_delta::{ReaderProjection, StringProperty},
-    scene_names::NodeNumbers,
-    SlotId,
-};
+use exact_core::{scene_delta::StringProperty, SlotId};
 use exact_core_plan::host_facts::NATIVE_SHARE;
 use exact_plan::Value;
+use std::collections::BTreeMap;
 use HostCommand::*;
+
+pub(super) struct CommandTarget {
+    pub(super) node: u32,
+    pub(super) slot: SlotId,
+    unique: bool,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditorCommand {
@@ -26,18 +29,9 @@ impl EditorCommand {
             (TextMethod::SelectionRange, [Value::Number(a), Value::Number(b), tail @ ..])
                 if a.is_finite() && b.is_finite() && *a >= 0. && *b >= 0. =>
             {
-                let backward = match tail {
-                    [] => false,
-                    [value] => match value.as_str()? {
-                        "forward" | "none" => false,
-                        "backward" => true,
-                        _ => return None,
-                    },
-                    _ => return None,
-                };
                 Self::Range {
                     offsets: [a.min(*b) as u32, *b as u32],
-                    backward,
+                    backward: range_mode(tail)? == RangeMode::Backward,
                 }
             }
             (TextMethod::RangeText, args) => Self::Replace(replacement(args)?),
@@ -53,6 +47,19 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     match (name, args) {
         ("focus", _) => Some(Focus(id)),
         ("selectText", []) => Some(SelectText(id)),
+        ("setSelectionRange", [Value::Number(a), Value::Number(b), tail @ ..])
+            if a.is_finite() && b.is_finite() =>
+        {
+            Some(TextRange(
+                id,
+                Box::new(crate::TextRange {
+                    offsets: [*a, *b].map(selection_offset),
+                    mode: range_mode(tail)?,
+                    generation: 0,
+                    revision: 0,
+                }),
+            ))
+        }
         ("setRangeText", args) => Some(ReplaceText(id, replacement(args)?)),
         ("scrollBy", [Value::Number(x), Value::Number(y)]) => {
             let delta = [*x as f32, *y as f32];
@@ -65,6 +72,26 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     }
 }
 
+fn optional_word<'a>(args: &'a [Value], default: &'a str) -> Option<&'a str> {
+    match args {
+        [] => Some(default),
+        [value] => value.as_str(),
+        _ => None,
+    }
+}
+
+fn range_mode(args: &[Value]) -> Option<RangeMode> {
+    RangeMode::parse(optional_word(args, "none")?)
+}
+
+// Web IDL converts an unsigned long before HTML checks range order.
+fn selection_offset(value: f64) -> u32 {
+    if !cfg!(exact_host_appkit) {
+        return value as u32;
+    }
+    value.trunc().rem_euclid(4_294_967_296.0) as u32
+}
+
 fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
     let (text, rest) = args.split_first()?;
     let (range, mode) = match rest {
@@ -72,12 +99,11 @@ fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
         [Value::Number(start), Value::Number(end), mode @ ..]
             if start.is_finite() && end.is_finite() && *start >= 0.0 && start <= end =>
         {
-            let mode = match mode {
-                [] => "preserve",
-                [value] => value.as_str()?,
-                _ => return None,
-            };
-            (Some([*start as u32, *end as u32]), mode)
+            let range = [*start, *end].map(selection_offset);
+            if range[0] > range[1] {
+                return None;
+            }
+            (Some(range), optional_word(mode, "preserve")?)
         }
         _ => return None,
     };
@@ -93,6 +119,19 @@ fn replacement(args: &[Value]) -> Option<Box<TextReplacement>> {
         range,
         selection,
     }))
+}
+
+fn page_zoom(value: f64) -> u64 {
+    // Preserve an invalid dynamic argument for the issuing window to refuse.
+    if !value.is_finite() || value <= 0.0 {
+        return f64::NAN.to_bits();
+    }
+    // An accumulated step around Actual Size must not create fractional overflow (LLP 1021).
+    [0.5, 0.75, 0.85, 1., 1.15, 1.25, 1.5, 1.75, 2., 2.5, 3.]
+        .into_iter()
+        .find(|step| (value - step).abs() <= 1e-9)
+        .unwrap_or_else(|| value.clamp(0.25, 5.0))
+        .to_bits()
 }
 
 fn share(args: &[Value], origin: Option<u32>) -> Option<Box<ShareRequest<String>>> {
@@ -152,10 +191,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
             options(block, inline, behavior),
         ),
         [name, key, block, inline, behavior, outer, offset] => {
-            let outer = match outer {
-                Value::Option(None) => None,
-                value => Some(value),
-            };
+            let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
             let position = match offset {
                 Value::Number(n) if n.is_finite() && (*n as f32).is_finite() => {
                     RevealPosition::Offset((*n as f32).to_bits())
@@ -163,13 +199,9 @@ fn reveal<const DATA: bool, const SELECT: u32>(
                 Value::Option(None) => options(block, inline, behavior),
                 _ => return None,
             };
+            let block = block.as_str().unwrap_or("start");
             let row = session
-                .reveal_row(
-                    name.as_str()?,
-                    key,
-                    block.as_str().unwrap_or("start"),
-                    outer,
-                )
+                .reveal_row(name.as_str()?, key, block, outer)
                 .ok()??;
             (RevealTarget::Row(row), position)
         }
@@ -183,13 +215,17 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 where
     Self: DataPath,
 {
-    /// The canvas needs row coordinates with the frame. Keep URLs subject
-    /// to acknowledgement, refusal and account changes until settlement.
-    #[cfg(exact_list_reveals)]
-    pub fn take_list_reveals(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
+    /// Deliver reveals and focus in action order with the frame. URLs still
+    /// wait for acknowledgement and the account check.
+    #[cfg(any(exact_list_reveals, exact_field_commands))]
+    pub fn take_scene_commands(&mut self, shown: Acknowledgement, out: &mut Vec<HostCommand>) {
         if let Some((ack, commands)) = &mut self.window.in_flight_host_commands {
             if *ack == shown {
-                out.extend(commands.extract_if(.., |c| matches!(c, Reveal(..) | RevealInsets(..))));
+                out.extend(commands.extract_if(.., |c| match c {
+                    Reveal(..) | RevealInsets(..) => cfg!(exact_list_reveals),
+                    Focus(_) | Blur => cfg!(exact_field_commands),
+                    _ => false,
+                }));
             }
         }
     }
@@ -199,14 +235,15 @@ where
         if const { SELECT & exact_core_plan::HOST_COMMANDS == 0 } {
             return;
         }
+        // The authored viewport settles element and keyed list reveals itself.
+        let authored = self.authored_test();
         let Some(session) = self.session.as_mut() else {
             return;
         };
         let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
         let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
         let drained = session.drain_command_overloads(|name, n| {
-            // The authored list settles keyed reveals after measuring its rows.
-            if hostless_lists && n == 7 && name == "scrollIntoView" {
+            if name == "scrollIntoView" && (authored || (hostless_lists && n == 7)) {
                 return false;
             }
             matches!(name, "setScheme" | "focus" | "blur")
@@ -216,18 +253,17 @@ where
                         || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)))
                 || ((apple || exact_core_plan::ANDROID_URL_BRIDGE) && name == "openURL" && n == 1)
                 || (Self::HOST_REVEALS && name == "scrollIntoView")
-                || (cfg!(exact_host_appkit) && exact_core_plan::appkit_command(name))
+                || (cfg!(exact_host_appkit)
+                    && (exact_core_plan::appkit_command(name)
+                        || matches!(name, "setSelectionRange" | "removeAllRanges")))
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {
             let command = match (name.as_str(), args.as_slice()) {
                 ("share", args) if NATIVE_SHARE => {
-                    let node = origin.and_then(|slot| {
-                        self.view
-                            .numbers
-                            .held(slot)
-                            .or_else(|| session.reader().number(slot))
-                    });
+                    let numbers = &self.view.numbers;
+                    let node = origin
+                        .and_then(|id| numbers.held(id).or_else(|| session.reader().number(id)));
                     Share(share(args, node))
                 }
                 ("openURL", [url]) => {
@@ -250,9 +286,13 @@ where
                     SetScheme(scheme)
                 }
                 ("focus", []) if cfg!(exact_host_appkit) => FocusWindow,
+                ("removeAllRanges", []) => RemoveAllRanges,
                 ("blur", _) => Blur,
                 ("hideWindow", []) => HideWindow,
                 ("exitFullscreen", []) => ExitFullscreen,
+                (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
+                    SetPageZoom(page_zoom(*value))
+                }
                 ("setWindowOpacity", [Value::Number(value)]) => {
                     // Refuse before rounding a value just outside the range back into it.
                     let opacity = if (0.0..=1.0).contains(value) {
@@ -263,19 +303,39 @@ where
                     SetWindowOpacity(opacity.to_bits())
                 }
                 (name, args) => {
-                    let command = match name {
-                        "scrollIntoView" => {
-                            // Revealing a row can move its window without a scene edit.
-                            self.view.forget_frames();
-                            reveal(session, args)
-                        }
-                        _ => element_command(name, args),
+                    let command = if name == "scrollIntoView" {
+                        // Revealing a row can move its window without a scene edit.
+                        self.view.forget_frames();
+                        reveal(session, args)
+                    } else {
+                        element_command(name, args)
                     };
                     let Some(command) = command else { continue };
                     command
                 }
             };
             self.window.pending_host_commands.push(command);
+        }
+    }
+
+    /// UIKit can apply the current snapshot at rest before taking another.
+    /// AppKit instead needs the pending end to answer it at the clip's offset.
+    pub(super) fn prepare_host_commands(&mut self) {
+        self.collect_host_commands(None);
+        #[cfg(all(exact_native, target_os = "ios"))]
+        if const { exact_core_plan::PLACES && SELECT & exact_core_plan::WINDOWS != 0 } {
+            if self.view.places_lists.is_none() {
+                return;
+            }
+            let mut targets = None;
+            for command in &self.window.pending_host_commands {
+                if let Reveal(RevealTarget::Element(id), _) = command {
+                    let by_id = targets.get_or_insert_with(|| self.command_targets());
+                    if let (Some(session), Some(target)) = (self.session.as_mut(), by_id.get(id)) {
+                        session.reveal_list_ancestors(target.slot);
+                    }
+                }
+            }
         }
     }
 
@@ -307,17 +367,31 @@ where
         }
     }
 
-    pub(super) fn command_targets<'a>(
-        &self,
-        reader: &'a ReaderProjection,
-        numbers: &'a NodeNumbers,
-    ) -> impl Iterator<Item = (String, u32, SlotId)> + 'a {
-        self.mounted_slots(reader).filter_map(move |slot| {
+    // Keep the first mounted match. Only picture sharing needs to know whether it is unique.
+    pub(super) fn command_targets(&self) -> BTreeMap<String, CommandTarget> {
+        let mut targets = BTreeMap::<_, CommandTarget>::new();
+        let Some(session) = &self.session else {
+            return targets;
+        };
+        let reader = session.reader();
+        let numbers = &self.view.numbers;
+        let target = |slot| {
             let row = reader.get(slot)?;
             let id = row.properties.owned(StringProperty::Id).ok()??;
             let node = numbers.held(slot).or_else(|| reader.number(slot))?;
             Some((id, node, slot))
-        })
+        };
+        for (id, node, slot) in self.mounted_slots(&reader).filter_map(target) {
+            targets
+                .entry(id)
+                .and_modify(|entry| entry.unique = false)
+                .or_insert(CommandTarget {
+                    node,
+                    slot,
+                    unique: true,
+                });
+        }
+        targets
     }
 
     /// Resolve pending host commands (`focus("id")` against post-projection `id -> node` map)
@@ -328,55 +402,33 @@ where
         }
         self.collect_host_commands(None);
         let pending = core::mem::take(&mut self.window.pending_host_commands);
-        if pending.is_empty() {
-            return;
-        }
-        let pictures = pending
-            .iter()
-            .any(|c| matches!(c, Share(Some(r)) if !r.pictures.is_empty()));
-        let mut ambiguous = alloc::collections::BTreeSet::new();
-        let needs_ids = pictures
-            || pending.iter().any(|c| {
-                matches!(
-                    c,
-                    Focus(_)
-                        | SelectText(_)
-                        | ReplaceText(..)
-                        | ScrollBy(..)
-                        | Reveal(RevealTarget::Element(_), _)
-                )
-            });
-        let mut by_id = alloc::collections::BTreeMap::new();
-        if let Some(session) = self.session.as_ref().filter(|_| needs_ids) {
-            for (id, node, slot) in self.command_targets(&session.reader(), &self.view.numbers) {
-                if pictures && by_id.contains_key(&id) {
-                    ambiguous.insert(id);
-                } else {
-                    by_id.entry(id).or_insert((node, slot));
-                }
-            }
-        }
-        let node = |id: &str| by_id.get(id).map(|&(node, _)| node);
+        let targets = std::cell::OnceCell::new();
         for cmd in pending {
+            let target = |id: &str| targets.get_or_init(|| self.command_targets()).get(id);
+            let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
                 SelectText(id) => node(&id).map(SelectText),
+                RemoveAllRanges => Some(RemoveAllRanges),
+                TextRange(id, mut range) => node(&id).and_then(|n| {
+                    let scene = self.view.scene.snapshot();
+                    range.generation = scene.item(n)?.node.generation;
+                    range.revision = scene.header.revision;
+                    Some(TextRange(n, range))
+                }),
                 ReplaceText(id, edit) => node(&id).map(|n| ReplaceText(n, edit)),
                 ScrollBy(id, delta) => node(&id).map(|n| ScrollBy(n, delta)),
                 RevealInsets(..) => {
                     unreachable!("insets resolve after projection")
                 }
-                Reveal(target, position) => {
-                    let node = match target {
-                        RevealTarget::Element(id) => by_id.get(&id).copied(),
+                Reveal(destination, position) => {
+                    let node = match destination {
+                        RevealTarget::Element(id) => target(&id).map(|t| (t.node, t.slot)),
                         RevealTarget::Row(slot) => self.session.as_ref().and_then(|s| {
                             let reader = s.reader();
                             reader.get(slot)?;
-                            let node = self
-                                .view
-                                .numbers
-                                .held(slot)
-                                .or_else(|| reader.number(slot))?;
+                            let numbers = &self.view.numbers;
+                            let node = numbers.held(slot).or_else(|| reader.number(slot))?;
                             Some((node, slot))
                         }),
                     };
@@ -390,12 +442,7 @@ where
                     let pictures = r
                         .pictures
                         .iter()
-                        .map(|id| {
-                            if ambiguous.contains(id) {
-                                return None;
-                            }
-                            by_id.get(id).map(|&(node, _)| node)
-                        })
+                        .map(|id| target(id).filter(|t| t.unique).map(|t| t.node))
                         .collect::<Option<Vec<_>>>()?;
                     Some(Box::new(ShareRequest {
                         origin: r.origin,
@@ -410,6 +457,7 @@ where
                 Blur => Some(Blur),
                 FocusWindow => Some(FocusWindow),
                 HideWindow => Some(HideWindow),
+                SetPageZoom(bits) => Some(SetPageZoom(bits)),
                 SetWindowOpacity(bits) => Some(SetWindowOpacity(bits)),
                 ExitFullscreen => Some(ExitFullscreen),
             };
@@ -417,3 +465,6 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

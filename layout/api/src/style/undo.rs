@@ -60,7 +60,7 @@ fn self_only_style_change(
         || old_s.aspect_ratio != new_s.aspect_ratio
         || old_s.aspect_ratio_content_box != new_s.aspect_ratio_content_box
         || old_s.grid_item != new_s.grid_item
-        || old_s.columns != new_s.columns
+        || old_s.block != new_s.block
         || old_s.absolute_clearance != new_s.absolute_clearance
         || old_s.inset_credit != new_s.inset_credit
         || old_s.resolved_deps != new_s.resolved_deps
@@ -767,6 +767,7 @@ impl SimpleTree {
                 && s.position != Position::Sticky
                 && s.writing.mode == WritingMode::HorizontalTb
                 && !s.establishes_columns()
+                && s.size_containment().is_none()
                 && matches!(
                     s.leaf_sizing,
                     crate::LeafSizing::Intrinsic | crate::LeafSizing::BlockText
@@ -840,7 +841,7 @@ impl SimpleTree {
             && s.flex_item_keywords == FlexItemKeywords::default()
             && matches!(s.overflow[0], Overflow::Visible | Overflow::Clip)
             && matches!(s.overflow[1], Overflow::Visible | Overflow::Clip)
-            && s.columns.is_none()
+            && s.block.is_none()
             && deps.percentage[1] == 0
             && deps.calc[1] == 0
             && !s.gap[1].reads_basis(calc);
@@ -849,7 +850,7 @@ impl SimpleTree {
             intrinsic_depends_on_block: u32::from(
                 s.aspect_ratio.is_some()
                     || s.writing.mode != WritingMode::HorizontalTb
-                    || s.columns.is_some()
+                    || s.block.is_some()
                     || (matches!(s.display, Display::Flex | Display::InlineFlex)
                         && matches!(
                             s.flex_direction,

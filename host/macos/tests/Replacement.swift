@@ -3,6 +3,8 @@ import AppKit
 func macViewIsDark(_ view: NSView) -> Bool { false }
 final class SessionView {
   var changes: [String] = []
+  var generation: UInt32 = 1
+  var settled = true
   let isDarkAppearance = false
   func deliverFieldText(nodeId: UInt32, value: String) { changes.append(value) }
   func flushPendingFocusOut() {}
@@ -37,7 +39,10 @@ struct Node {
   var generation: UInt32 = 1
   var flags: UInt32 = 0
 }
-struct Snapshot { func node(_ id: UInt32) -> Node? { Node() } }
+struct Snapshot {
+  func node(_ id: UInt32) -> Node? { Node(generation: host.generation) }
+}
+func macFieldSettled(_ host: SessionView, _ node: Node) -> Bool { host.settled }
 extension SessionView {
   var retired: Bool { false }
   var snapshot: Snapshot? { Snapshot() }
@@ -57,12 +62,18 @@ view.applyControlledValue("a🌊z")
 let count = host.changes.count
 MainActor.assumeIsolated {
   @MainActor func send(_ words: [(UInt32, UInt32)]) {
-    var batch = MacTextReplacement()
+    var batch = MacTextReplacement(host, [1])
     for (kind, arg) in words {
       precondition(batch.consume(host, kind, arg))
     }
   }
   let words: [(UInt32, UInt32)] = [(61, 1), (62, 1), (63, 3), (64, 120), (65, 3)]
+  var stale = MacTextReplacement(host, [1])
+  host.generation += 1
+  for (kind, arg) in words { precondition(stale.consume(host, kind, arg)) }
+  host.settled = false
+  send(words)
+  host.settled = true
   send(Array(words.dropLast()))
   send([(65, 3)])
   send([(61, 1), (62, 1), (63, 2), (65, 1)])

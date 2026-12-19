@@ -1,5 +1,6 @@
 //! Ibex's clock callback returns an integer and cannot throw. Refuse at the
 //! callable entries before touching it, including during template capture.
+use crate::host::TurnCounters;
 use ibex_value::Value;
 use ibex_vm::builtins::BuiltinId;
 use ibex_vm::cap_table::CapCallback;
@@ -7,7 +8,7 @@ use ibex_vm::host::HostClock;
 use ibex_vm::subsystems::DateHooks;
 use ibex_vm::subsystems_init::DATE_HOOKS;
 use ibex_vm::Vm;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 fn denied(vm: &mut Vm) -> Value {
@@ -32,12 +33,12 @@ static NO_CLOCK: DateHooks = DateHooks {
 
 /// The VM helper reports elapsed milliseconds on a system clock and epoch
 /// milliseconds on a fixed clock. Preserve that distinction under a marked clock.
-pub(crate) fn now(allowed: bool, fixed: Option<i64>, reads: Arc<AtomicU64>) -> CapCallback {
+pub(crate) fn now(allowed: bool, fixed: Option<i64>, counters: Arc<TurnCounters>) -> CapCallback {
     if !allowed {
         return Box::new(|vm, _, _| Err(denied(vm)));
     }
     Box::new(move |vm, _, _| {
-        reads.fetch_add(1, Ordering::Relaxed);
+        counters.clock_reads.fetch_add(1, Ordering::Relaxed);
         let ms = fixed.map_or_else(
             || vm.start_instant.elapsed().as_secs_f64() * 1000.0,
             |ms| ms as f64,
@@ -46,18 +47,18 @@ pub(crate) fn now(allowed: bool, fixed: Option<i64>, reads: Arc<AtomicU64>) -> C
     })
 }
 
-pub(crate) fn bind(vm: &mut Vm, allowed: bool, fixed: Option<i64>, reads: Arc<AtomicU64>) {
+pub(crate) fn bind(vm: &mut Vm, allowed: bool, fixed: Option<i64>, counters: Arc<TurnCounters>) {
     // A reset restores the template's functions but keeps the shell's subsystem hooks.
     vm.subsystems.date = Some(if allowed { &DATE_HOOKS } else { &NO_CLOCK });
     #[cfg(any(target_vendor = "apple", target_os = "android", target_os = "linux"))]
     {
         vm.host_env_mut().time_zone = (allowed && fixed.is_none())
-            .then(|| ibex_vm::host::HostTimeZone::new(Arc::new(device::Zone(reads.clone()))));
+            .then(|| ibex_vm::host::HostTimeZone::new(Arc::new(device::Zone(counters.clone()))));
     }
     vm.host_env_mut().clock = if allowed {
         let source = fixed.map_or(HostClock::System, HostClock::Fixed);
         HostClock::Callback(Arc::new(move || {
-            reads.fetch_add(1, Ordering::Relaxed);
+            counters.clock_reads.fetch_add(1, Ordering::Relaxed);
             source.now_ms()
         }))
     } else {
@@ -73,7 +74,7 @@ mod device {
     /// A local field of an explicit date can depend on device settings even when
     /// the module never calls Date.now(). Mark that read before template capture.
     #[derive(Debug)]
-    pub(super) struct Zone(pub Arc<AtomicU64>);
+    pub(super) struct Zone(pub Arc<TurnCounters>);
 
     fn offset(utc_ms: i64) -> i32 {
         let seconds = match libc::time_t::try_from(utc_ms.div_euclid(1000)) {
@@ -93,12 +94,12 @@ mod device {
 
     impl TimeZone for Zone {
         fn offset_seconds(&self, utc_ms: i64) -> i32 {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.0.clock_reads.fetch_add(1, Ordering::Relaxed);
             offset(utc_ms)
         }
 
         fn local_offset_seconds(&self, wall_ms: i64) -> i32 {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.0.clock_reads.fetch_add(1, Ordering::Relaxed);
             // ECMA-262 UTC(t) uses the earlier offset in a repeated or skipped
             // hour. Start before the transition and check which instants map back.
             let before = offset(wall_ms.saturating_sub(86_400_000));

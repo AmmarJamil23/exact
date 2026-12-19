@@ -11,8 +11,20 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 41] {
+) -> [(PathBuf, &'static str, bool); 43] {
     [
+        (
+            "unchanged_outlet",
+            "settleWindowPlacement(self, from: previous)",
+            "_ = previous",
+            "unchanged placement kept the temporary window size",
+        ),
+        (
+            "pending_outlet",
+            "rotatingFrom == nil && acknowledgement == nil",
+            "rotatingFrom == nil",
+            "pending scene replayed an old placement",
+        ),
         (
             "indicator_keyboard",
             "old.keyboard ? CGFloat(old.keyboardDepth) : nil, CGFloat(bottom)",
@@ -414,6 +426,13 @@ pub fn compile_seeds(
             "pre-commit height-policy Y-only fold restarted horizontal springs",
             true,
         ),
+        (
+            "window_regions",
+            "FoldHost.sampleRegions(of: content)",
+            "FoldHost.sampleRegions(of: host)",
+            "wrong controller regions",
+            false,
+        ),
     ] {
         let src = fold_src.replacen(old, new, 1);
         assert_ne!(src, fold_src, "missing W1 anchor {old:?}");
@@ -431,16 +450,16 @@ pub fn compile_seeds(
             "nonrotating resize forced an owner report",
         ),
         (
+            "early_page",
+            "host.viewportUpdatePending,",
+            "false,",
+            "page ran ahead of a pending display resize",
+        ),
+        (
             "late_owner",
             "OwnerReport.forContent(content).deliver(content)",
             "host.scheduleOwnerReport(content)",
             "rotation waited for the next turn",
-        ),
-        (
-            "window_regions",
-            "FoldHost.sampleRegions(of: content)",
-            "FoldHost.sampleRegions(of: self)",
-            "wrong controller regions",
         ),
         (
             "window_depth",
@@ -475,15 +494,12 @@ pub fn compile_applier_probe(
     let links_path = tmp.join("FoldLinks.swift");
     fs::write(&applier_path, &applier_src).unwrap();
     let applier = include_str!("../../../swift/Applier.swift");
-    let start = applier.find("  func childPositions<").unwrap();
-    let end = applier[start..].find("  func placeLayer(").unwrap();
-    let ordering = &applier[start..start + end];
     let extents = &applier[applier.find("    func preGrowScrollExtents").unwrap()..];
     let (extents, _) = extents.split_once("\n  #endif\n}").unwrap();
     let hooks = exact_apple_tool::build::emit_fold_hooks(true);
     fs::write(
         &links_path,
-        format!("{hooks}\nextension SessionView {{\n{ordering}\n{extents}}}\n"),
+        format!("{hooks}\nextension SessionView {{\n{extents}}}\n"),
     )
     .unwrap();
 

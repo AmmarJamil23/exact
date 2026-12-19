@@ -282,12 +282,42 @@ impl Value {
                 if plan.list_length_violation(ty, items.len()).is_some() {
                     return false;
                 }
-                match plan.type_(e).kind {
+                let elem_row = plan.type_(e);
+                match elem_row.kind {
                     TypeKind::Number => items
                         .iter()
                         .all(|v| matches!(v, Value::Number(n) if !finite || n.is_finite())),
-                    TypeKind::String if plan.type_(e).fields.is_empty() => {
+                    TypeKind::Bool => items.iter().all(|v| matches!(v, Value::Bool(_))),
+                    TypeKind::String if elem_row.fields.is_empty() => {
                         items.iter().all(Value::is_str)
+                    }
+                    TypeKind::Record => {
+                        let start = elem_row.fields.start as usize;
+                        let count = elem_row.fields.len as usize;
+                        let field_rows = &plan.fields[start..start + count];
+                        items.iter().all(|item| {
+                            let Value::Record(values) = item else {
+                                return false;
+                            };
+                            if values.len() != count {
+                                return false;
+                            }
+                            field_rows.iter().zip(values.iter()).all(|(f, v)| {
+                                let f_row = plan.type_(f.ty);
+                                match (f_row.kind, v) {
+                                    (TypeKind::Number, Value::Number(n)) => {
+                                        !finite || n.is_finite()
+                                    }
+                                    (TypeKind::Bool, Value::Bool(_)) => true,
+                                    (TypeKind::String, Value::HeapStr(_) | Value::InlineStr(_))
+                                        if f_row.fields.is_empty() =>
+                                    {
+                                        true
+                                    }
+                                    _ => v.conforms_finite(plan, f.ty, finite),
+                                }
+                            })
+                        })
                     }
                     _ => items.iter().all(|v| v.conforms_finite(plan, e, finite)),
                 }
@@ -306,45 +336,74 @@ impl Value {
 
     /// Canonical encoding into `w`: a tag byte then the payload.
     pub fn encode(&self, w: &mut Writer) {
+        w.extend_with(|buf| self.encode_into(buf));
+    }
+
+    fn encode_into(&self, buf: &mut Vec<u8>) {
         match self {
             Value::Number(n) => {
-                w.u8(0);
-                w.f64(*n);
+                let b = n.to_le_bytes();
+                buf.extend_from_slice(&[0, b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
             }
             Value::Bool(b) => {
-                w.u8(1);
-                w.u8(*b as u8);
+                buf.extend_from_slice(&[1, *b as u8]);
             }
             Value::HeapStr(_) | Value::InlineStr(_) => {
-                w.u8(2);
-                w.string(self.as_str().unwrap_or_default());
+                let bytes = self.as_str().unwrap_or_default().as_bytes();
+                let len = (bytes.len() as u32).to_le_bytes();
+                buf.reserve(5 + bytes.len());
+                buf.extend_from_slice(&[2, len[0], len[1], len[2], len[3]]);
+                buf.extend_from_slice(bytes);
             }
-            Value::Unit => w.u8(3),
-            Value::Option(None) => w.u8(4),
+            Value::Unit => buf.push(3),
+            Value::Option(None) => buf.push(4),
             Value::Option(Some(v)) => {
-                w.u8(5);
-                v.encode(w);
+                buf.push(5);
+                v.encode_into(buf);
             }
             Value::List(items) => {
-                w.u8(6);
-                w.u32(items.len() as u32);
+                let len = (items.len() as u32).to_le_bytes();
+                buf.extend_from_slice(&[6, len[0], len[1], len[2], len[3]]);
                 for v in items.iter() {
-                    v.encode(w);
+                    v.encode_into(buf);
                 }
             }
             Value::Record(fields) => {
-                w.u8(7);
-                w.u32(fields.len() as u32);
+                let len = (fields.len() as u32).to_le_bytes();
+                buf.extend_from_slice(&[7, len[0], len[1], len[2], len[3]]);
                 for v in fields.iter() {
-                    v.encode(w);
+                    v.encode_into(buf);
                 }
+            }
+        }
+    }
+
+    /// O(1) initial byte-capacity estimate for [`Value::to_bytes`].
+    fn shallow_encoded_hint(&self) -> usize {
+        match self {
+            Value::Unit | Value::Option(None) => 1,
+            Value::Bool(_) => 2,
+            Value::Number(_) => 9,
+            Value::HeapStr(_) | Value::InlineStr(_) => 5 + self.text_len(),
+            Value::Option(Some(_)) => 10,
+            Value::List(items) | Value::Record(items) => {
+                let per = match items.first() {
+                    Some(Value::Number(_)) => 9,
+                    Some(Value::Bool(_)) => 2,
+                    Some(Value::Unit | Value::Option(None)) => 1,
+                    Some(v) if v.is_str() => 5 + v.text_len(),
+                    Some(Value::Record(f) | Value::List(f)) => f.len().saturating_mul(16).max(16),
+                    _ => 12,
+                };
+                // A long first item need not be representative of the rest.
+                5 + items.len().saturating_mul(per).min(64 * 1024)
             }
         }
     }
 
     /// The canonical bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut w = Writer::default();
+        let mut w = Writer::with_capacity(self.shallow_encoded_hint());
         self.encode(&mut w);
         w.into_vec()
     }
@@ -396,6 +455,8 @@ impl Value {
         Ok(v)
     }
 
+    // Keep scalar decoding in the container loop as well as at the root.
+    #[inline(always)]
     fn decode_depth<E: From<PlanError>>(
         r: &mut Reader<'_>,
         depth: u32,
@@ -425,49 +486,44 @@ impl Value {
             }
             3 => Value::Unit,
             4 => Value::Option(None),
-            5 => {
-                let inner = Rc::new(Self::decode_depth(r, depth + 1, pool, charge)?);
-                pool.unique = true;
-                return Ok(Value::Option(Some(inner)));
-            }
-            tag @ (6 | 7) => {
-                let n = r.count()?;
-                charge(n as u64, 0)?;
-                // The items gather on the pool's stack, then move into
-                // their object: no vector of their own (an allocation and
-                // a free per object, most of a decode's cost).
-                let start = pool.stack.len();
-                pool.stack.reserve(n.min(crate::bytes::RESERVE));
-                let mut unique = false;
-                for _ in 0..n {
-                    // A number item (a series' points) decodes here: what
-                    // `decode_depth` does for one, without the call.
-                    if r.peek() == Some(0) && depth < 64 {
-                        r.u8()?;
-                        let n = r.f64()?;
-                        if !n.is_finite() {
-                            return Err(PlanError::NonFiniteValue.into());
-                        }
-                        pool.stack.push(Value::Number(n));
-                        continue;
-                    }
-                    let item = Self::decode_depth(r, depth + 1, pool, charge)?;
-                    pool.stack.push(item);
-                    unique |= pool.unique;
-                }
-                let record = tag == 7;
-                let items = pool.objects.get(record, &mut pool.stack, start, unique);
-                pool.unique = unique || items.len() > Objects::LONGEST;
-                return Ok(if record {
-                    Value::Record(items)
-                } else {
-                    Value::List(items)
-                });
-            }
+            tag @ (5..=7) => return Self::decode_container(tag, r, depth, pool, charge),
             tag => return Err(PlanError::UnknownValueTag(tag).into()),
         };
         pool.unique = false;
         Ok(value)
+    }
+
+    fn decode_container<E: From<PlanError>>(
+        tag: u8,
+        r: &mut Reader<'_>,
+        depth: u32,
+        pool: &mut Pool,
+        charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
+    ) -> Result<Value, E> {
+        if tag == 5 {
+            let inner = Rc::new(Self::decode_depth(r, depth + 1, pool, charge)?);
+            pool.unique = true;
+            return Ok(Value::Option(Some(inner)));
+        }
+        let n = r.count()?;
+        charge(n as u64, 0)?;
+        // Gather children on the pool's stack to avoid a temporary vector per object.
+        let start = pool.stack.len();
+        pool.stack.reserve(n.min(crate::bytes::RESERVE));
+        let mut unique = false;
+        for _ in 0..n {
+            let item = Self::decode_depth(r, depth + 1, pool, charge)?;
+            unique |= pool.unique;
+            pool.stack.push(item);
+        }
+        let record = tag == 7;
+        let items = pool.objects.get(record, &mut pool.stack, start, unique);
+        pool.unique = unique || items.len() > Objects::LONGEST;
+        Ok(if record {
+            Value::Record(items)
+        } else {
+            Value::List(items)
+        })
     }
 }
 
@@ -534,8 +590,24 @@ impl Strings {
     }
 }
 
+#[inline]
 fn text_hash(s: &str) -> u64 {
-    s.as_bytes().iter().fold(0, |h, &b| mix(h, b as u64))
+    let bytes = s.as_bytes();
+    let mut h = mix(0, bytes.len() as u64);
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let w = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+        h = mix(h, w);
+        i += 8;
+    }
+    if i < bytes.len() {
+        let mut tail = 0u64;
+        for (shift, &b) in bytes[i..].iter().enumerate() {
+            tail |= u64::from(b) << (shift * 8);
+        }
+        h = mix(h, tail);
+    }
+    h
 }
 
 /// Equal records and short lists in one decoded value share one
@@ -858,21 +930,50 @@ pub fn push_json_number(n: f64, out: &mut String) {
     }
 }
 
+/// Scan from `at` to the first quote, backslash or control byte, or the end of the input.
+/// The JSON reader and writer can skip whole UTF-8 sequences without decoding them.
+#[inline]
+pub fn scan_plain_json_bytes(bytes: &[u8], mut at: usize) -> usize {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const QUOTE: u64 = LO * (b'"' as u64);
+    const SLASH: u64 = LO * (b'\\' as u64);
+    const CTRL: u64 = LO * 0x20;
+    let len = bytes.len();
+    while len.saturating_sub(at) >= 8 {
+        let w = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+        let ctrl = w.wrapping_sub(CTRL) & !w & HI;
+        let q = w ^ QUOTE;
+        let has_quote = q.wrapping_sub(LO) & !q & HI;
+        let s = w ^ SLASH;
+        let has_slash = s.wrapping_sub(LO) & !s & HI;
+        let mask = ctrl | has_quote | has_slash;
+        if mask != 0 {
+            return at + (mask.trailing_zeros() as usize >> 3);
+        }
+        at += 8;
+    }
+    while at < len {
+        let b = bytes[at];
+        if b < 0x20 || b == b'"' || b == b'\\' {
+            break;
+        }
+        at += 1;
+    }
+    at
+}
+
 /// Append `s` as a JSON string literal.
 pub fn quote_json(s: &str, out: &mut String) {
     use core::fmt::Write;
+    out.reserve(s.len() + 2);
     out.push('"');
-    let mut start = 0;
     let bytes = s.as_bytes();
-    let mut cursor = 0;
+    let mut start = 0;
+    let mut cursor = scan_plain_json_bytes(bytes, 0);
     while cursor < bytes.len() {
-        let i = cursor;
-        let byte = bytes[i];
-        cursor += 1;
-        if !matches!(byte, b'"' | b'\\' | 0..=0x1f) {
-            continue;
-        }
-        out.push_str(&s[start..i]);
+        out.push_str(&s[start..cursor]);
+        let byte = bytes[cursor];
         match byte {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),
@@ -883,7 +984,8 @@ pub fn quote_json(s: &str, out: &mut String) {
                 let _ = write!(out, "\\u{byte:04x}");
             }
         }
-        start = i + 1;
+        start = cursor + 1;
+        cursor = scan_plain_json_bytes(bytes, start);
     }
     out.push_str(&s[start..]);
     out.push('"');

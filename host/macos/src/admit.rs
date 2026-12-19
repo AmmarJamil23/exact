@@ -6,7 +6,7 @@
 use crate::{build::select_for_plan, MacosAppConfig};
 pub use exact_apple_tool::admit::format_refusal_guidance;
 use exact_core_plan::AdmissionSite;
-use exact_plan::{BindingsRow, Plan};
+use exact_plan::{BindingsRow, EventKind, Plan};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -50,7 +50,7 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
         }
         out.push(MacosAdmissionRefusal {
             sites,
-            key: Some(format!("host.macos.{key}")),
+            key: Some(key.into()),
             message: message.into(),
             guidance: Some(repair.into()),
         });
@@ -58,21 +58,33 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
     };
     report(
         exact_core_link::refresh_sites(plan).collect(),
-        "pull-to-refresh",
+        "host.macos.pull-to-refresh",
         "macOS native host does not yet present pull-to-refresh (`refresh=` / `refreshing=`)",
         "remove `refresh=`/`refreshing=` on macOS or target iOS",
+    );
+    report(
+        exact_core_plan::native_tables::listeners(plan, EventKind::Selectionchange)
+            .filter_map(|(id, node)| {
+                (node.node_type != exact_schema::NodeType::TextInput as u8
+                    && !exact_core_plan::selectable_text::<{ u32::MAX }>(plan, id))
+                .then_some(AdmissionSite::Node(id))
+            })
+            .collect(),
+        "handlers.event.selectionchange",
+        "selectionchange needs a text field or a selectable paragraph on macOS",
+        "Set user-select to text on a passive paragraph.",
     );
     if is_origin {
         report(
             exact_core_link::video_control_sites(plan).collect(),
-            "video-controls",
+            "host.macos.video-controls",
             "macOS Origin products do not yet present native video playback controls (`controls`)",
             "set `controls=false` or remove `controls` in a macOS Origin app",
         );
     }
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
-        "press-feedback",
+        "host.macos.press-feedback",
         "macOS native host does not yet present tactile press feedback (`Table::PressFeedback`)",
         "remove press-feedback styles (`-exact-press-opacity` / `:active` scale/opacity/background) or target iOS",
     );
@@ -81,7 +93,7 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
             .filter(|id| !admitted_keyframes(plan, &plan.binding(*id)))
             .map(AdmissionSite::Binding)
             .collect(),
-        "keyframe-animations",
+        "host.macos.keyframe-animations",
         "macOS native host supports only opacity, translate and planar rotate tracks in CSS keyframe animations (`Table::KeyframeAnim`)",
         "use opacity, translate or rotate keyframes with fixed timing choices or target iOS",
     );
@@ -101,6 +113,13 @@ fn presentation_refusals(plan: &Plan, is_origin: bool) -> (Vec<MacosAdmissionRef
             });
         }
     }
+    if is_origin && crate::select::uses_page_zoom(plan) {
+        out.push(MacosAdmissionRefusal {
+            key: Some(format!("command.{}", exact_core_plan::PAGE_ZOOM_COMMAND)),
+            message: "Page zoom requires a standalone AppKit session with window commands".into(),
+            ..Default::default()
+        });
+    }
     (out, presses || animations)
 }
 
@@ -113,12 +132,27 @@ pub fn admit_plan(
     check_macos_plan(plan, app_dir, is_origin, true)
 }
 
+/// Opening a list at its end needs the scene consumer of placement requests, which only a
+/// standalone product with a captured session links (LLP 1172.002.001). Following later
+/// appends needs no consumer.
+pub(crate) fn check_list_placement(plan: &Plan, linked: bool) -> Result<(), MacosAdmissionRefusal> {
+    if linked || !exact_core_plan::lists::starts_at_end(plan) {
+        return Ok(());
+    }
+    Err(MacosAdmissionRefusal {
+        key: Some("list.window-policy".into()),
+        message: r#"Opening a list with scroll-start="end" requires a standalone AppKit product with list placement. Use scroll-start="start" in a shared host."#.into(),
+        ..Default::default()
+    })
+}
+
 pub(super) fn plan_refusals(
     plan: &Plan,
     app_dir: &Path,
     is_origin: bool,
 ) -> (Vec<MacosAdmissionRefusal>, bool) {
     use exact_apple_tool::admit::{inactive_site, last_prop};
+    use exact_core_plan::native_tables::{literal_string, unsupported_field_type};
     use exact_scene::{Host, Role};
     use exact_schema::{NodeType, PropId};
 
@@ -126,18 +160,16 @@ pub(super) fn plan_refusals(
     for (i, node) in plan.nodes.iter().enumerate() {
         let id = exact_plan::NodesId(i as u32);
         let mut refuse = |key: String, message: String, repair: &str| {
-            if inactive_site(plan, id) {
-                return;
-            }
-            let r = refusals
-                .entry(key.clone())
-                .or_insert_with(|| MacosAdmissionRefusal {
+            if !inactive_site(plan, id) {
+                let entry = refusals.entry(key.clone());
+                let r = entry.or_insert_with(|| MacosAdmissionRefusal {
                     key: Some(key),
-                    sites: BTreeSet::new(),
                     message,
                     guidance: Some(repair.into()),
+                    ..Default::default()
                 });
-            r.sites.insert(AdmissionSite::Node(id));
+                r.sites.insert(AdmissionSite::Node(id));
+            }
         };
         if is_origin && exact_core_plan::native_tables::is_audio(plan, &node) {
             refuse(
@@ -146,38 +178,40 @@ pub(super) fn plan_refusals(
                 "Remove the audio element from the macOS view.",
             );
         }
-        if node.node_type == NodeType::TextInput as u8 {
-            if let Some(word) = last_prop(plan, &node, PropId::Type)
-                .and_then(|b| exact_core_plan::native_tables::unsupported_field_type(plan, &b))
-            {
-                refuse(
-                    format!("host.macos.unpresented-field.{word}"),
-                    format!("AppKit cannot present input type={word:?}"),
-                    "Use a text field or an app-owned native view for this control.",
-                );
+        let native = (node.node_type == NodeType::Control as u8)
+            .then(|| exact_apple_tool::selection::control_kind(plan, &node))
+            .and_then(|control| exact_scene::kind_of_schema(NodeType::Control, control));
+        let unsupported = last_prop(plan, &node, PropId::Type).and_then(|b| {
+            if native.is_some_and(|kind| !kind.appkit_supported()) {
+                literal_string(plan, b.expr).map(|word| ("control", word))
+            } else if node.node_type == NodeType::TextInput as u8 {
+                unsupported_field_type(plan, &b).map(|word| ("field", word))
+            } else {
+                None
             }
+        });
+        if let Some((category, word)) = unsupported {
+            refuse(
+                format!("host.macos.unpresented-{category}.{word}"),
+                format!("AppKit cannot present input type={word:?}"),
+                "Use a text field or an app-owned native view for this control.",
+            );
         }
         let Some(binding) = last_prop(plan, &node, PropId::AccessibilityRole) else {
             continue;
         };
-        let native = (node.node_type == NodeType::Control as u8)
-            .then(|| exact_apple_tool::selection::control_kind(plan, &node))
-            .flatten()
-            .and_then(|control| exact_scene::kind_of_schema(NodeType::Control, Some(control)))
-            .map(|kind| kind.role());
         let repair = "Choose a role presented by AppKit in scene/tables/scene.json.";
-        let closed = exact_core_plan::closed_string_words(plan, &binding, |word| {
-            match Role::authored(word) {
-                Ok(Some(role)) if !role.presented(Host::Appkit) && native != Some(role) => refuse(
-                    format!("host.macos.unpresented-role.{}", role.name()),
-                    format!("AppKit cannot present role={:?}", role.name()),
-                    repair,
-                ),
-                Err(why) => refuse("host.macos.invalid-role".into(), why, repair),
-                _ => {}
-            }
-        });
-        if !closed {
+        let role = native.map(exact_scene::Kind::role);
+        let check = |word: &str| match Role::authored(word) {
+            Ok(Some(r)) if !r.presented(Host::Appkit) && role != Some(r) => refuse(
+                format!("host.macos.unpresented-role.{}", r.name()),
+                format!("AppKit cannot present role={:?}", r.name()),
+                repair,
+            ),
+            Err(why) => refuse("host.macos.invalid-role".into(), why, repair),
+            _ => {}
+        };
+        if !exact_core_plan::closed_string_words(plan, &binding, check) {
             refuse(
                 "host.macos.unproven-role".into(),
                 "AppKit needs a closed set of role values.".into(),
@@ -204,6 +238,9 @@ pub(super) fn plan_refusals(
                 ..Default::default()
             });
         }
+    }
+    if is_origin {
+        out.extend(check_list_placement(plan, false).err());
     }
     if exact_core_plan::wakelock_required(plan) {
         let message = match crate::build::app_has_worlds(app_dir) {
@@ -253,6 +290,8 @@ pub fn check_macos_plan(
     let (mut refusals, has_motion_refusal) = plan_refusals(plan, app_dir, is_origin);
     if check_links && !is_origin {
         let selected = select_for_plan(plan, &config, false);
+        let linked = crate::links_optional::list_placement_prefix(&selected).is_some();
+        refusals.extend(check_list_placement(plan, linked).err());
         if let Err(err) = exact_core_link::emit_appkit(
             plan,
             selected.archive_plan.images,

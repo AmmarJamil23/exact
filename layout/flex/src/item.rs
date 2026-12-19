@@ -50,6 +50,7 @@ pub(crate) struct Item {
     pub align: AlignItems,
     pub stretch: bool,
     pub stretch_bound: bool,
+    pub quirks_bound: bool,
     single_line: bool,
     ratio_inline_bounds: bool,
     needs_inline_fit: bool,
@@ -156,7 +157,9 @@ impl Item {
                 )
             })
         });
-        let automatic = s.automatic_content_minimum(axis);
+        // The contained inner size can supply the flex basis while the
+        // automatic main minimum stays zero (LLP 1186.000 S5.2).
+        let automatic = s.size_containment().is_none() && s.automatic_content_minimum(axis);
         let no_ratio = s.aspect_ratio.is_none() && !s.leaf_sizing.is_replaced();
         let mut deferred = automatic
             && base.is_some_and(|b| {
@@ -207,6 +210,7 @@ impl Item {
             align,
             stretch,
             stretch_bound: s.min_size[other].is_stretch() || s.max_size[other].is_stretch(),
+            quirks_bound: false,
             single_line: parent.flex_wrap == FlexWrap::Nowrap,
             ratio_inline_bounds,
             needs_inline_fit,
@@ -1098,7 +1102,7 @@ fn compute_natural_width_item(
         || !(s.min_size[0] == LengthValue::Auto || s.min_size[0].is_zero_px())
         || s.max_size[0] != LengthValue::Auto
         || !non_scrolling_overflow(s)
-        || s.columns.is_some()
+        || s.block.is_some()
         || !matches!(s.position, Position::Static | Position::Relative)
         || s.float != FloatSide::None
     {
@@ -1172,7 +1176,7 @@ fn natural_width_flex(
             || cs.aspect_ratio.is_some()
             || has_item_keywords(cs)
             || !non_scrolling_overflow(cs)
-            || cs.columns.is_some()
+            || cs.block.is_some()
             || (is_row && cs.flex_basis != LengthValue::Auto)
         {
             return false;

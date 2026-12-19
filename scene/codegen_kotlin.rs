@@ -140,26 +140,21 @@ fn leaves(
     visit: &mut impl FnMut(&str, &str, &str, &str),
 ) {
     for field in &layout.fields {
-        let path = format!("{prefix}{}", field.name);
-        let offset = format!("{prior}Scene{}.OFFSET_{}", layout.name, constant(&field.name));
-        if let Some(nested) = layouts.iter().find(|r| r.name == field.ty) {
-            if field.count == 1 {
+        let nested = layouts.iter().find(|r| r.name == field.ty);
+        for i in 0..field.count {
+            let mut path = format!("{prefix}{}", field.name);
+            let mut offset =
+                format!("{prior}Scene{}.OFFSET_{}", layout.name, constant(&field.name));
+            if field.count > 1 {
+                w!(path, "_{i}");
+                w!(offset, " + {}", i * (field.width / field.count));
+            }
+            if let Some(nested) = nested {
                 leaves(layouts, nested, &format!("{path}."), &format!("{offset} + "), visit);
             } else {
-                for i in 0..field.count {
-                    leaves(
-                        layouts,
-                        nested,
-                        &format!("{path}_{i}."),
-                        &format!("{offset} + {} + ", i * nested.size),
-                        visit,
-                    );
-                }
+                let method = kotlin_field(&path.replace('.', "_"));
+                visit(&path, &method, field.ty, &offset);
             }
-        } else {
-            assert_eq!(field.count, 1, "repeat requires a nested record");
-            let method = kotlin_field(&path.replace('.', "_"));
-            visit(&path, &method, field.ty, &offset);
         }
     }
 }

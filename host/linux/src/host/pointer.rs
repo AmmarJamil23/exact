@@ -63,7 +63,7 @@ where
     }
 
     /// Sample consecutive turns at one point in one direction. Stop polling at
-    /// an edge or on nested ports so the next turn can choose another target.
+    /// an edge or on overlapping ports so the next turn can choose another target.
     pub fn wheel_series(
         &mut self,
         x: f32,
@@ -71,22 +71,19 @@ where
         dy: f32,
         more: impl Iterator<Item = f32>,
     ) -> Result<(), String> {
-        let scrollers = self.scrollers_at(x, y);
-        if let [node] = scrollers.as_slice() {
-            if let Some((_, port, content)) = self.port(*node) {
+        if let Some((node, single)) = self.scroll_target((x, y), dy) {
+            if let Some((_, port, content)) = self.port(node) {
                 let most = (content - port).max(0.);
-                let mut next = self.offset(*node);
+                let mut next = self.offset(node);
                 for delta in std::iter::once(dy).chain(more) {
                     let before = next;
                     next = (before + delta).clamp(0., most);
-                    if next == before || next == 0. || next == most {
+                    if !single || next == before || next == 0. || next == most {
                         break;
                     }
                 }
-                self.scroll_to(*node, next, port, content);
+                self.scroll_to(node, next, port, content);
             }
-        } else if let Some(&scroller) = scrollers.iter().find(|&&s| self.room(s, dy)) {
-            self.scroll_node(scroller, dy);
         }
         self.settle()
     }
@@ -116,9 +113,8 @@ where
                 if dx.hypot(dy) <= self.slop {
                     return Ok(());
                 }
-                let under = self.scrollers_at(contact.down.0, contact.down.1);
-                let moves = under.iter().find(|&&scroller| self.room(scroller, -dy));
-                contact.pan = Some((moves.or(under.first()).copied(), y));
+                let target = self.scroll_target(contact.down, -dy).map(|(node, _)| node);
+                contact.pan = Some((target, y));
             }
             Some((scroller, last)) => {
                 if let Some(scroller) = scroller {
@@ -168,14 +164,19 @@ where
         shown.map(|control| control.node)
     }
 
-    /// The scrollers the presented frame shows at a point, the innermost first.
-    fn scrollers_at(&self, x: f32, y: f32) -> Vec<u32> {
+    /// The scroll target and whether it is the only port at the point. At an edge only
+    /// an ancestor can take over. Otherwise keep the top port for a pan that reverses.
+    fn scroll_target(&self, (x, y): (f32, f32), by: f32) -> Option<(u32, bool)> {
         let (x, y) = (x.floor() as i32, y.floor() as i32);
-        let scrollers = self.presented.iter().flat_map(|shown| &shown.scrollers);
-        let under = scrollers
-            .rev()
-            .filter(|scroller| scroller.port.contains(x, y));
-        under.map(|scroller| scroller.node).collect()
+        let ports = self.presented.as_ref()?.scrollers.iter().rev();
+        let mut hits = ports.filter(|s| s.port.contains(x, y)).peekable();
+        let top = hits.next()?.node;
+        let single = hits.peek().is_none();
+        if single || self.room(top, by) {
+            return Some((top, single));
+        }
+        let parent = hits.find(|s| self.inside(top, s.node) && self.room(s.node, by));
+        Some((parent.map_or(top, |s| s.node), false))
     }
 
     /// Move the focus as a press at `target` does: to an enabled control that takes the

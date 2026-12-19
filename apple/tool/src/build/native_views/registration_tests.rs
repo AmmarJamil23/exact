@@ -87,7 +87,15 @@ extension ExactSDKHost: ModuleServiceLifetime {}
     }
     let url = appProtocolRoute("orders://42", recipients:1)
     precondition(url == "/" + CommandLine.arguments[1] + "/orders%3A%2F%2F42")
-    AppModuleHost.detach(from: owner)
+    var activeModules = 0
+    manager.forEachModule { _ in activeModules += 1 }
+    precondition(activeModules == CommandLine.arguments.count - 2)
+    var visits = 0
+    manager.forEachModule { _ in
+      visits += 1
+      AppModuleHost.detach(from: owner)
+    }
+    precondition(visits == 1 && AppModuleHost.attached(to: owner) == nil)
     print("linked")
   }
 }

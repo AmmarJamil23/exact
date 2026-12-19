@@ -379,6 +379,34 @@ fn seeded_composition_submit_follows_the_current_hint() {
     window.close();
 }
 
+fn caret_window(
+    port: &gtk4::ScrolledWindow,
+    editor: &impl IsA<Widget>,
+    width: i32,
+    height: i32,
+) -> Window {
+    // A tiling compositor can size the window to show the whole document.
+    port.set_size_request(width, height);
+    let fixed = Fixed::new();
+    fixed.put(port, 0., 0.);
+    let window = Window::builder().child(&fixed).build();
+    window.present();
+    editor.grab_focus();
+    // Initial focus schedules its own reveal. Finish it before manual scrolling.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !editor.has_focus() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "editor did not receive focus"
+        );
+        wait_for_editor_frame(&window);
+    }
+    wait_for_editor_frame(&window);
+    settle_composition();
+    assert_eq!(port.vadjustment().page_size(), f64::from(height));
+    window
+}
+
 #[gtk4::test]
 #[ignore = "requires a GTK display"]
 fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
@@ -412,16 +440,11 @@ fn seeded_sticky_caret_reveals_the_active_line_on_input_only() {
                 travel: 220.,
             },
         );
-        let window = Window::builder().child(&scroll.window).build();
-        window.set_default_size(320, 160);
-        window.present();
-        editor.grab_focus();
-        settle_composition();
+        let window = caret_window(&scroll.window, &editor, 320, 160);
         let axis = scroll.window.vadjustment();
         let cover = |offset| {
             axis.set_value(offset);
-            scroll.window.allocate(320, 160, -1, None);
-            settle_composition();
+            wait_for_editor_frame(&window);
             assert_eq!(axis.value(), offset);
         };
         let move_cursor = |offset| {
@@ -507,16 +530,11 @@ fn seeded_windowed_caret_tracks_the_displayed_rows_and_ignores_app_writes() {
     list.window.set_size_request(240, 140);
     list.content.put(&native.widget, 420., 550.);
     outer.content.put(&list.window, 320., 300.);
-    let window = Window::builder().child(&outer.window).build();
-    window.set_default_size(300, 180);
-    window.present();
-    editor.grab_focus();
+    let window = caret_window(&outer.window, &editor, 300, 180);
     let layout = || {
         settle_composition();
-        outer.window.allocate(300, 180, -1, None);
-        settle_composition();
+        wait_for_editor_frame(&window);
     };
-    layout();
     let axis = list.window.vadjustment();
     let page = outer.window.vadjustment();
     let cover = |requested| {
@@ -1184,32 +1202,41 @@ fn seeded_held_row_keeps_wheel_travel_when_focus_leaves() {
     list.content.put(&first, 0., 320.);
     window.present();
     wait_for_editor_frame(&window);
-    for child_first in [true, false] {
-        let row = Fixed::new();
-        let held = Button::with_label("Leaving");
-        row.put(&held, 0., 0.);
-        list.content.put(&row, 0., 48.);
-        axis.set_value(0.);
-        wait_for_editor_frame(&window);
-        window.set_focus_visible(false);
-        assert!(held.grab_focus());
-        held.set_state_flags(gtk4::StateFlags::ACTIVE, false);
-        axis.set_value(640.);
-        let mut retiring: [&Widget; 2] = [held.upcast_ref(), row.upcast_ref()];
-        if !child_first {
-            retiring.reverse();
+    for pressed in [false, true] {
+        for child_first in [true, false] {
+            let row = Fixed::new();
+            let held = Button::with_label("Leaving");
+            row.put(&held, 0., 0.);
+            list.content.put(&row, 0., 48.);
+            axis.set_value(0.);
+            wait_for_editor_frame(&window);
+            window.set_focus_visible(false);
+            assert!(held.grab_focus());
+            if pressed {
+                held.set_state_flags(gtk4::StateFlags::ACTIVE, false);
+            } else {
+                held.unset_state_flags(gtk4::StateFlags::ACTIVE | gtk4::StateFlags::PRELIGHT);
+            }
+            axis.set_value(640.);
+            let mut retiring: [&Widget; 2] = [held.upcast_ref(), row.upcast_ref()];
+            if !child_first {
+                retiring.reverse();
+            }
+            native::restack(
+                semantics::siblings(&list.content, vec![first.clone().upcast()]),
+                retiring,
+                &gtk4::Overlay::new(),
+                &Default::default(),
+            );
+            wait_for_editor_frame(&window);
+            wait_for_editor_frame(&window);
+            assert!(
+                list.window.is_focus(),
+                "focus moved to an overscan row, pressed {pressed}, child first {child_first}"
+            );
+            assert_eq!(axis.value(), 640.);
+            assert!(held.parent().is_none() && row.parent().is_none());
         }
-        native::restack(
-            semantics::siblings(&list.content, vec![first.clone().upcast()]),
-            retiring,
-            &gtk4::Overlay::new(),
-            &Default::default(),
-        );
-        wait_for_editor_frame(&window);
-        wait_for_editor_frame(&window);
-        assert!(list.window.is_focus(), "focus moved to an overscan row");
-        assert_eq!(axis.value(), 640.);
-        assert!(held.parent().is_none() && row.parent().is_none());
     }
     window.close();
 }

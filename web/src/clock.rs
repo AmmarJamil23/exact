@@ -71,8 +71,9 @@ pub(crate) fn handoff(indices: &[usize]) -> String {
 pub(crate) fn wire(
     plan: &Plan,
     runtime: String,
-    delivery: bool,
+    writes: bool,
     handoff: bool,
+    after_history: bool,
 ) -> Result<String, String> {
     let runtime = elapsed_runtime(plan, runtime)?;
     if !enabled(plan) {
@@ -82,7 +83,7 @@ pub(crate) fn wire(
             .replace(HOOKS[2], "")
             .replace(HOOKS[3], ""));
     }
-    for &anchor in &HOOKS[usize::from(!delivery)..] {
+    for &anchor in &HOOKS[usize::from(!writes)..] {
         let count = runtime.matches(anchor).count();
         if count != 1 {
             return Err(format!(
@@ -131,24 +132,28 @@ pub(crate) fn wire(
             format!("({gate})||null")
         });
     }
-    let runtime = if delivery {
+    let runtime = if writes {
         runtime.replace(HOOKS[0], "c.now")
     } else {
         runtime
     };
     let keys = format!("[{}]", keys.join(","));
     let timing = if handoff { "clockKeys()" } else { &keys };
+    let arm = if reads_clock {
+        "armClock(timing);"
+    } else {
+        "tick(timing);"
+    };
+    // A field can put back the same router after the browser has already moved.
+    let (before, release) = if after_history {
+        ("const beforeRoute=routeRevision;", format!("try{{{arm}}}catch(error){{if(beforeRoute===routeRevision)throw error;console.error(error);}}"))
+    } else {
+        ("", arm.to_owned())
+    };
     let runtime = runtime
-        .replace(
-            HOOKS[2],
-            if reads_clock {
-                "armClock(timing);"
-            } else {
-                "tick(timing);"
-            },
-        )
+        .replace(HOOKS[2], &release)
         .replace(HOOKS[3], retire(frames))
-        .replace(HOOKS[1], &format!("const timing={timing};"));
+        .replace(HOOKS[1], &format!("{before}const timing={timing};"));
     let mut helper = if plan.timers.iter().any(|t| !t.once && !t.change && !t.frame) {
         interval(include_str!("clock.js"))?
     } else {
@@ -250,7 +255,7 @@ mod tests {
         .unwrap();
         let plan = crate::plan::Plan::new(&plan);
         let runtime = include_str!("mutation.js");
-        assert!(wire(&plan, runtime.into(), true, false).is_ok());
+        assert!(wire(&plan, runtime.into(), true, false, false).is_ok());
         for &anchor in if plan.facts.cold_region.is_some() {
             &HOOKS[1..]
         } else {
@@ -260,7 +265,7 @@ mod tests {
                 runtime.replace(anchor, ""),
                 runtime.replace(anchor, &anchor.repeat(2)),
             ] {
-                let error = wire(&plan, changed, true, false).unwrap_err();
+                let error = wire(&plan, changed, true, false, false).unwrap_err();
                 assert!(error.contains(anchor), "{error}");
                 assert!(error.contains("exactly one"), "{error}");
             }

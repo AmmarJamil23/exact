@@ -3,9 +3,7 @@ import QuartzCore
 
 /// Layer-backed box view (`wantsUpdateLayer = true` for uniform backgrounds, borders, and continuous
 /// corner radii so AppKit allocates zero backing bitmaps on ordinary boxes; `LLP 1252` D3.4).
-class SceneBoxView: SceneIdentifiedView {
-  var nodeId: UInt32
-  var incarnation: UInt64 = 1
+class SceneBoxView: SceneLayerNode {
   var backgroundTransition = MacBackground()
   var paint: ExactScenePaint?
   var hasAuthoredPaint: Bool { paint != nil }
@@ -25,7 +23,7 @@ class SceneBoxView: SceneIdentifiedView {
   private var axEnabled = true
   var axHidden = false
   private var borderLayers: [CALayer] = []
-  private var fillLayer: CALayer? {
+  private(set) var fillLayer: CALayer? {
     willSet {
       if let fillLayer, fillLayer !== newValue {
         backgroundTransition.detach()
@@ -44,20 +42,6 @@ class SceneBoxView: SceneIdentifiedView {
   var pointerTarget = MacPointerTarget()
   var hitSlop = NSEdgeInsets()
 
-  init(nodeId: UInt32, frame: NSRect = .zero) {
-    self.nodeId = nodeId
-    super.init(frame: frame)
-    translatesAutoresizingMaskIntoConstraints = false
-    wantsLayer = true
-    layerContentsRedrawPolicy = .onSetNeedsDisplay
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneBoxView programmatically")
-  }
-
-  override var isFlipped: Bool { true }
-  override var wantsUpdateLayer: Bool { true }
   override var acceptsFirstResponder: Bool { isFocusableNode && !isDisabled }
 
   // A click on a button leaves the editor alone, even when Tab can reach it.
@@ -116,9 +100,13 @@ class SceneBoxView: SceneIdentifiedView {
   }
 
   func resetForRecycle(newId: UInt32) {
+    // Only a live row can keep paint. A detached leaf returns to the pool empty.
+    let keep =
+      superview != nil && canReusePaint && appearance == nil && clipMaskLayer == nil
+      && (type(of: self) == SceneBoxView.self || type(of: self) == SceneControlView.self)
     NativeGradient.clear(self)
     backgroundTransition.reset()
-    (nodeId, paint, headerFace) = (newId, nil, MacHeaderFace())
+    (nodeId, headerFace) = (newId, MacHeaderFace())
     incarnation &+= 1
     groupedLines.clear()
     (pointerEventsNone, isDisabled, isPressable, isFocusableNode) = (false, false, false, false)
@@ -128,13 +116,16 @@ class SceneBoxView: SceneIdentifiedView {
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
     applyClip(nil)
-    MacBoxBorder.clear(&borderLayers)
-    (fillLayer, painted, paintedBounds) = (nil, nil, .null)
     if let layer {
-      (layer.mask, layer.masksToBounds, layer.zPosition, layer.shadowOpacity, layer.shadowPath) = (
-        nil, false, 0, 0, nil
-      )
+      if layer.zPosition != 0 { layer.zPosition = 0 }
+      if layer.shadowOpacity != 0 { layer.shadowOpacity = 0 }
+      if layer.shadowPath != nil { layer.shadowPath = nil }
+      if keep && layer.mask == nil && !layer.masksToBounds { return }
+      layer.mask = nil
+      layer.masksToBounds = false
     }
+    MacBoxBorder.clear(&borderLayers)
+    (paint, fillLayer, painted, paintedBounds) = (nil, nil, nil, .null)
     needsDisplay = true
   }
 
@@ -168,7 +159,8 @@ class SceneBoxView: SceneIdentifiedView {
   override func updateLayer() {
     guard let layer else { return }
     let dark = macViewIsDark(self)
-    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    let scale = macRasterScale(
+      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
     let clips = layer.masksToBounds || clipMaskLayer != nil
     if !hasLayerExtras, let prev = painted, prev.dark == dark, prev.clips == clips,
       prev.header == headerFace, macPaintMatches(prev.paint, paint),
@@ -197,12 +189,12 @@ class SceneBoxView: SceneIdentifiedView {
     }
     let bg = dark ? p.background_dark : p.background_light
     let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedCGColor(bg)
-    let border = MacBoxBorder(p, dark: dark)
-    let t = border.widths[0]
+    let border = MacBoxBorder(p: p, dark: dark)
+    let t = border.top
     if border.uniform {
       MacBoxBorder.clear(&borderLayers)
       let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
-      let bColor = t > 0 ? packedCGColor(border.sideRgba[0]) : nil
+      let bColor = t > 0 ? packedCGColor(border.colors[0]) : nil
       if clampedR > 0 && !clips {
         MacBoxBorder.paintUniform(layer)
         MacBoxBorder.paintUniform(
@@ -238,13 +230,15 @@ class SceneBoxView: SceneIdentifiedView {
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
+    if canReusePaint, painted?.dark == macViewIsDark(self) { return }
     painted = nil
     needsDisplay = true
   }
 
   override func viewDidChangeBackingProperties() {
     super.viewDidChangeBackingProperties()
-    if let scale = window?.backingScaleFactor {
+    if let window {
+      let scale = macRasterScale(self, window.backingScaleFactor)
       layer?.contentsScale = scale
       fillLayer?.contentsScale = scale
       for sub in borderLayers { sub.contentsScale = scale }
@@ -258,15 +252,7 @@ class SceneBoxView: SceneIdentifiedView {
     guard let p = paint,
       p.top_left_x > 0 || p.top_right_x > 0 || p.bottom_right_x > 0 || p.bottom_left_x > 0
     else { return CGPath(rect: rect, transform: nil) }
-    func r(_ a: Float, _ b: Float) -> CGFloat { CGFloat(max(0, a - b)) }
-    return MacBoxBorder.roundedBoxPath(
-      rect.minX, rect.minY, rect.width, rect.height,
-      [
-        (r(p.top_left_x, p.left), r(p.top_left_y, p.top)),
-        (r(p.top_right_x, p.right), r(p.top_right_y, p.top)),
-        (r(p.bottom_right_x, p.right), r(p.bottom_right_y, p.bottom)),
-        (r(p.bottom_left_x, p.left), r(p.bottom_left_y, p.bottom)),
-      ])
+    return MacBoxBorder(p: p, dark: false).innerPath(rect)
   }
 
   func applyClip(_ clip: ExactSceneClipRect?) {
@@ -277,8 +263,9 @@ class SceneBoxView: SceneIdentifiedView {
       if clipMaskLayer == nil { painted = nil }
       if mask.frame != bounds { mask.frame = bounds }
       mask.path = Self.clipPath(c, paint: paint)
-      if let scale = window?.backingScaleFactor, mask.contentsScale != scale {
-        mask.contentsScale = scale
+      if let backing = window?.backingScaleFactor {
+        let scale = macRasterScale(self, backing)
+        if mask.contentsScale != scale { mask.contentsScale = scale }
       }
       if layer.mask !== mask { layer.mask = mask }
       clipMaskLayer = mask
@@ -423,6 +410,13 @@ final class MacButtonFace: NSView {
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
+  private var cached: (size: CGSize, scale: CGFloat, appearance: NSAppearance)?
+
+  override var wantsUpdateLayer: Bool { true }
+  func invalidateCell() {
+    cached = nil
+    needsDisplay = true
+  }
 
   // The push bezel has a fixed height even when the button has ample space.
   // Use the cell's own metrics so a later smaller caption can restore it.
@@ -440,14 +434,41 @@ final class MacButtonFace: NSView {
     }
   }
 
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    needsDisplay = true
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    needsDisplay = true
+  }
+
+  override func updateLayer() {
+    guard let layer else { return }
+    let appearance = macViewAppearance(self)
+    let scale = macRasterScale(
+      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+    let key = (bounds.size, scale, appearance)
+    if let cached, cached == key, layer.contents != nil { return }
+    layer.contentsScale = scale
+    layer.contents = macDrawBitmap(bounds.size, scale) { _ in
+      appearance.performAsCurrentDrawingAppearance {
+        self.cell.draw(withFrame: self.bounds, in: self)
+      }
+    }
+    cached = key
+  }
+
   override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
+
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
   override func isAccessibilityElement() -> Bool { false }
 }
 
 func macCaptionColor(_ light: UInt32, _ dark: UInt32) -> NSColor {
   NSColor(name: nil) { appearance in
-    packedNSColor(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+    packedNSColor(macAppearanceIsDark(appearance) ? dark : light)
   }
 }
 
@@ -478,10 +499,6 @@ class SceneControlView: MacChoiceBox {
     NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneControlView programmatically")
-  }
-
   func applyNativeButton(
     title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
     bezels: MacButtonBezels
@@ -497,6 +514,8 @@ class SceneControlView: MacChoiceBox {
     }
     let view = face ?? MacButtonFace(frame: bounds)
     if face == nil {
+      view.wantsLayer = true
+      view.layerContentsRedrawPolicy = .onSetNeedsDisplay
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
       face = view
@@ -528,7 +547,7 @@ class SceneControlView: MacChoiceBox {
         }
       }
     }
-    view.needsDisplay = true
+    view.invalidateCell()
     return view
   }
 
@@ -541,7 +560,10 @@ class SceneControlView: MacChoiceBox {
 
   override func layout() {
     super.layout()
-    if let face, face.frame != bounds { face.frame = bounds }
+    if let face {
+      if face.frame != bounds { face.frame = bounds }
+      face.needsDisplay = true
+    }
   }
 
   override func updateLayer() {
@@ -549,7 +571,7 @@ class SceneControlView: MacChoiceBox {
     guard let face else { return }
     if face.cell.isHighlighted != pressed {
       face.cell.isHighlighted = pressed
-      face.needsDisplay = true
+      face.invalidateCell()
     }
     if face.selectedBezel, !hasAuthoredPaint, let layer {
       invalidateLayer()
@@ -596,12 +618,10 @@ class SceneControlView: MacChoiceBox {
   override func resetForRecycle(newId: UInt32) {
     super.resetForRecycle(newId: newId)
     bindDragLink(self, nil, nil)
-    onPress = nil
-    pressed = false
+    (onPress, pressed) = (nil, false)
     if choiceSelected { setAccessibilitySelected(false) }
     clearNativeButton()
-    isPressable = true
-    isFocusableNode = true
+    (isPressable, isFocusableNode) = (true, true)
   }
 }
 
@@ -618,10 +638,6 @@ final class SceneProgressView: SceneBoxView {
     indicator.isIndeterminate = true
     indicator.setAccessibilityElement(false)
     addSubview(indicator)
-  }
-
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneProgressView programmatically")
   }
 
   override var canReusePaint: Bool { false }

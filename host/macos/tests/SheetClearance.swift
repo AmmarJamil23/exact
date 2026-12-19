@@ -1,7 +1,53 @@
 import AppKit
 
+// These scroll views have no mounted route changing its safe area.
+struct TestRouteOwners {
+  func topInsetChanged(_ id: UInt32) -> Bool { false }
+}
+
+extension SessionView {
+  var geometryObservers: SessionView { self }
+  func moved(_ host: SessionView, _ root: UInt32) {}
+}
+
 extension Snapshot {
   func childCount(_ id: UInt32) -> Int { children(id).count }
+}
+
+func queryAppScrollQuiet(
+  _ raw: UnsafeMutableRawPointer, _ id: UInt32, _ lo: inout Double, _ hi: inout Double
+) -> Bool {
+  if id == 5 { return false }
+  lo = -.infinity
+  hi = .infinity
+  return true
+}
+func postAppScrolled(
+  _ raw: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
+  _ target: inout ExactSceneTarget, _ offset: Double, _ maximum: Double, _ completed: Bool
+) -> Bool {
+  let host = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
+  if host.full { return false }
+  host.reportModes.append(host.reportInteractive)
+  host.wire.append("report \(target.node)")
+  if target.node == 33 { host.lastStrip = (offset, maximum) }
+  if target.node == 5 || target.node == 8 { host.changes.append(offset) }
+  if completed { host.ends.append(offset) }
+  return true
+}
+func setAppScrollInteractive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().reportInteractive = active
+}
+func setAppScrollActive(_ raw: UnsafeMutableRawPointer, _ active: Bool) {
+  Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue().scrollActivity.append(active)
+}
+
+protocol MacAccessibilityLeaf: AnyObject { var axHidden: Bool { get set } }
+
+extension MacWheelState {
+  var pendingBeganDecision: Bool { unsentBegan != nil }
+  var momentumChained: Bool { parentIncarnation != nil }
+  fileprivate var latchedToSelf: Bool { dragging && !momentumChained }
 }
 
 class RecordingScrollView: NSScrollView {
@@ -12,8 +58,6 @@ class RecordingScrollView: NSScrollView {
   override func scrollWheel(with event: NSEvent) { wheels.append(event) }
 }
 
-func appDialogRowsChanged(_ revision: Revision) -> Bool { !revision.dialogs.isEmpty }
-
 precondition(MemoryLayout<Plain.MacDeferredWrites>.size == 0)
 
 enum ScrollPositionWrites {
@@ -21,15 +65,6 @@ enum ScrollPositionWrites {
     scroll.host?.changes.append(Double(axes))
     scroll.moveClip(to: CGPoint(x: 0, y: 500))
   }
-}
-
-struct Revision {
-  struct Header { var whole = 0 }
-  var header = Header()
-  var nodes: [UInt32] = []
-  var dialogs: [UInt32] = []
-  var scroll_extents: [UInt32] = []
-  var removals: [UInt32] = []
 }
 
 MainActor.assumeIsolated {
@@ -88,27 +123,25 @@ MainActor.assumeIsolated {
     reads += 1
     return document
   }
-  @MainActor func place(_ revision: Revision) {
-    updateAppScrollExtent(list, measure(), revision: revision) { placements += 1 }
+  @MainActor func place(dirty: Bool = false) {
+    updateAppScrollExtent(list, measure(), extentDirty: dirty) { placements += 1 }
   }
-  place(Revision())
+  place()
   precondition(reads == 1 && list.flippedDoc.frame.size == document)
   list.contentView.scroll(to: CGPoint(x: 0, y: 340))
-  for _ in 0..<8 { place(Revision()) }
+  for _ in 0..<8 { place() }
   precondition(reads == 1 && placements == 9, "a repaint measured the scroll subtree again")
   precondition(list.contentView.bounds.minY == 340)
-  for revision in [
-    Revision(header: .init(whole: 1)), Revision(nodes: [2]), Revision(dialogs: [3]),
-    Revision(scroll_extents: [1]), Revision(removals: [4]),
-  ] {
-    document.height += 40
-    place(revision)
-    precondition(list.flippedDoc.frame.size == document)
-  }
+  // HotPathParity exercises the revision changes that mark a document dirty.
+  document.height += 40
+  place(dirty: true)
+  precondition(reads == 2 && list.flippedDoc.frame.size == document)
+  place()
+  precondition(reads == 2 && placements == 11)
   list.resetForRecycle(oldId: 1, newId: 2, host: nil)
   document.height = 1200
-  place(Revision())
-  precondition(reads == 7 && list.flippedDoc.frame.size == document)
+  place()
+  precondition(reads == 3 && list.flippedDoc.frame.size == document)
 }
 
 // The engine can publish the new credit after AppKit has laid out the changed
@@ -746,6 +779,8 @@ MainActor.assumeIsolated {
           if change != .idle {
             center.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
           }
+          // Core sends a measured end only for a reader pinned before the edit.
+          if distance < slack { host.publish(8, kind: 0) }
           show(50 + rows, top: 0)
           var end = Double(600 + rows * 16)
           precondition(list.mainAxis().maximum == end)
@@ -808,6 +843,8 @@ MainActor.assumeIsolated {
             if layOutFirst { pane.layoutSubtreeIfNeeded() }
             precondition(list.mainAxis().offset == beforeAppend)
             host.rowCount = rows + 16
+            // Model an end request with the fixture’s four-point tolerance.
+            if distance < slack { host.publish(8, kind: 0) }
             let document = CGSize(width: 320, height: host.rowCount * 20 + 32)
             updateAppScrollExtent(list, document) { list.frame.size = size }
             list.setNavigationInsets(
@@ -892,7 +929,7 @@ MainActor.assumeIsolated {
   pane.addSubview(scroll)
   scroll.updateExtent(CGSize(width: 900, height: 700))
   let host = SessionView()
-  host.window = window
+  host.testWindow = window
   host.views[7] = scroll
   host.snapshot?.frames[7] = rect
   let clip = scroll.contentView
@@ -995,7 +1032,7 @@ MainActor.assumeIsolated {
   pane.layoutSubtreeIfNeeded()
   precondition(NSEdgeInsetsEqual(nested.documentCredit, zero))
   let host = SessionView()
-  host.window = sheet
+  host.testWindow = sheet
   host.views[1] = list
   host.views[2] = nested
   let target = NSMakeRect(370, 310, 45, 36)
@@ -1263,13 +1300,13 @@ MainActor.assumeIsolated {
   }
 }
 
-// Queue the drag and release together. AppKit can move the clip for the first
-// time during mouse-up, while the scroller still reports its knob.
+// Enter tracking mode before queuing the first drag and release together.
+// AppKit can move the clip on mouse-up while the scroller still reports its knob.
 MainActor.assumeIsolated {
   let frame = NSMakeRect(0, 0, 400, 300)
   let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-  let pane = NSView(frame: frame)
-  window.contentView = pane
+  let pane = window.contentView!
+  _ = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .eventTracking, dequeue: false)
   pane.additionalSafeAreaInsets = NSEdgeInsets(top: 40, left: 42, bottom: 48, right: 56)
   let size = CGSize(width: 396, height: 290)
   @MainActor func track(_ page: NSScrollView, horizontal: Bool, distance: CGFloat) -> CGPoint {
@@ -1331,4 +1368,42 @@ MainActor.assumeIsolated {
       precondition(!page.isLiveScrolling && host.ends == [Double(offset)])
     }
   }
+}
+
+// The wheel double records delivery. Move the clip just as AppKit would during each event.
+MainActor.assumeIsolated {
+  let owner = SessionView()
+  let list = SceneScrollView(nodeId: 9, frame: NSMakeRect(0, 0, 240, 120))
+  list.updateExtent(CGSize(width: 240, height: 1200))
+  list.host = owner
+  owner.views[9] = list
+  let wheel = NSEvent(
+    cgEvent: CGEvent(
+      scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -1,
+      wheel2: 0, wheel3: 0)!)!
+  let reports = owner.scrollReports
+  for i in 1...8 {
+    list.scrollWheel(with: wheel)
+    precondition(list.isLiveScrolling, "discrete wheel bypassed live scrolling")
+    list.contentView.scrollToPosition(CGPoint(x: 0, y: 10 * i))
+    owner.flushMacScrollReports()
+  }
+  precondition(reports.quietHitCount == 8 && reports.postedCount == 0 && owner.ends.isEmpty)
+  precondition(owner.scrollActivity == [true], "one wheel burst must suspend relief once")
+  let deadline = Date(timeIntervalSinceNow: 5)
+  while list.isLiveScrolling && Date() < deadline {
+    RunLoop.main.run(mode: .default, before: deadline)
+  }
+  precondition(!list.isLiveScrolling && owner.ends == [80] && reports.postedCount == 1)
+  precondition(owner.scrollActivity == [true, false])
+  list.scrollWheel(with: wheel)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 90))
+  NotificationCenter.default.post(name: NSScrollView.willStartLiveScrollNotification, object: list)
+  list.contentView.scrollToPosition(CGPoint(x: 0, y: 100))
+  NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: list)
+  precondition(!list.isLiveScrolling && owner.ends == [80, 100])
+  list.scrollWheel(with: wheel)
+  list.resetForRecycle(oldId: 9, newId: 10, host: owner)
+  precondition(!list.isLiveScrolling)
+  precondition(owner.scrollActivity == [true, false, true, false, true, false])
 }

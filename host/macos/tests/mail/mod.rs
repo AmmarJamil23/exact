@@ -1,10 +1,14 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
 pub(super) mod clipboard;
+mod dialog;
 mod load;
 mod network;
+mod placement;
 mod retained;
+mod selection;
 mod store;
 mod video;
+mod zoom;
 
 use super::*;
 use exact_engine_api::Reply;
@@ -498,6 +502,19 @@ component App:
 }
 
 #[test]
+#[ignore = "compares zoomed list clearance with the AppKit window on both delivery paths"]
+fn zoomed_navigation_scroll() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ZoomScroll",
+            include_str!("zoom-scroll.contract"),
+            include_str!("ZoomScroll.swift"),
+        );
+    }
+}
+
+#[test]
 #[ignore = "compares view, window and screen edges with AppKit"]
 fn window_content_and_screen_insets() {
     let source = r#"
@@ -509,7 +526,8 @@ fn raw(e: ChainEntry) -> number = match e.insets { case some(i) => i.top, case n
 fn entriesOf(c: Chain) -> ChainEntry[] = match c.entries { case some(list) => list, case none => [] }
 fn relationTop(c: Chain, kind: string) -> number = match entriesOf(c).filter(e => match e.relation { case some(r) => r == kind, case none => false }).at(0) { case some(e) => raw(e), case none => -2 }
 fn firstTop(c: Chain) -> number = match c.entries { case some(es) => match es.at(0) { case some(e) => raw(e), case none => -2 }, case none => -3 }
-type ScrollReading = { adjustedContentInset: Insets }
+type ScrollReading = { adjustedContentInset: Insets, frameLayoutGuide: Rect, contentLayoutGuide: Rect }
+fn describeRect(r: Rect) -> string = `${round(r.x)},${round(r.y)},${round(r.width)},${round(r.height)}`
 type ScrollBox = { scroll: ScrollReading? }
 fn describe(e: Insets) -> string = `${e.top},${e.right},${e.bottom},${e.left}`
 type Box = { available: bool, generation: number, frame: Rect? }
@@ -544,6 +562,8 @@ component App
       button "Toggle" press=toggle testId="toggle"
       button "Adjust" press=adjust testId="adjust"
       text (match port.scroll { case some(s) => describe(s.adjustedContentInset), case none => "absent" }) testId="adjusted"
+      text (match port.scroll { case some(s) => describeRect(s.frameLayoutGuide), case none => "absent" }) testId="frame-guide"
+      text (match port.scroll { case some(s) => describeRect(s.contentLayoutGuide), case none => "absent" }) testId="content-guide"
       list id="measured" virtualized=true listStyle="none" width=240 height=200 estimated-item-height=40 testId="port"
         -exact-scroll-content-inset=(margins ? "12px 4px 14px 6px" : "unset")
         -exact-scroll-indicator-adjustment=(margins ? "none" : "unset")

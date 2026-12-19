@@ -12,6 +12,51 @@ const ROUTED: &str = "apps/web-fixture/routes";
 const READ: &str = "web/tests/route-loading/read-routes";
 const STACK_ROUTES: &str = "web/tests/route-loading/stack-routes";
 
+#[test]
+fn the_activation_range_must_include_both_script_boundaries() {
+    let html = format!("{}'é'{}", crate::expr::SCRIPT_START, super::SCRIPT_END);
+    let read = |range| super::activation_body(html.as_bytes(), range, "index.html");
+    assert_eq!(read(0..html.len()).unwrap(), "'é'");
+    for range in [1..html.len(), 0..html.len() - 1, 0..html.len() + 1] {
+        assert!(read(range).unwrap_err().contains("index.html"));
+    }
+}
+
+#[test]
+fn only_a_moved_view_needs_the_arrival_guard() {
+    let hook = "/*split-blur{*/turn.receive=/*}split-blur*/";
+    let label = format!("const label={hook:?};");
+    let source = format!("{label}{hook}()=>0;");
+    for moved in [false, true] {
+        let read = super::select_waits(&source, moved).unwrap();
+        let prefix = if moved { "turn.receive=" } else { "" };
+        assert_eq!(read, format!("{label}{prefix}()=>0;"));
+    }
+    let broken = source.replace("/*}split-blur*/", "");
+    assert_eq!(
+        super::select_waits(&broken, false).unwrap_err(),
+        "Missing end of split-blur"
+    );
+}
+
+#[test]
+fn field_retries_survive_only_in_the_shared_runtime_of_a_moved_view() {
+    let entry = include_str!("../route-turn-entry.js");
+    let body = format!("function turn(){{{entry}}}");
+    let plain = crate::routes::split_hooks(&body, false);
+    let deferred = crate::routes::split_hooks(&body, true);
+    let inline = super::select_waits(&deferred, false).unwrap();
+    assert_eq!(inline, plain);
+    assert!(!inline.contains("routeBlur.pending"));
+    let moved = super::select_waits(&deferred, true).unwrap();
+    assert!(moved.contains("routeBlur.pending"));
+    assert!(moved.contains("routeBlur.steps.push"));
+    for source in [inline, moved] {
+        assert_eq!(source.matches("return routeReceive(arguments)").count(), 1);
+        assert!(!source.contains("split-blur"));
+    }
+}
+
 fn publish(app: &str, cold: ColdEntries, work: PublicationWork) -> (Envelope, tempfile::TempDir) {
     publish_at(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(app),

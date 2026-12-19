@@ -703,7 +703,7 @@ fn lower_checked(
                     value.binding = None; // Only the declaring scope owns the initializer.
                     if scope.root_background && !value.option {
                         if let Some(slot) = value.slot {
-                            value.value = crate::option_color::payload(plan, slot)?.map(Value::str);
+                            value.value = crate::option_color::payload(plan, slot).map(Value::str);
                         }
                     }
                     Some(value)
