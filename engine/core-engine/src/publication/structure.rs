@@ -258,9 +258,7 @@ impl Built {
     /// Only the rebuilt items can be out of order. Merge them at run
     /// boundaries because a fresh run contains no held item.
     fn ordered_items(&self) -> Vec<&Item> {
-        let mut held: Vec<_> = self
-            .items
-            .iter()
+        let mut held: Vec<_> = (self.items.iter())
             .map(|(i, item)| (self.place(*i), item))
             .collect();
         held.sort_unstable_by_key(|entry| entry.0);
@@ -433,6 +431,7 @@ impl Built {
                 continue;
             }
             last.rows.remove(id);
+            numbers.retire(id, node);
         }
         for (node, keyed) in self.keyed {
             last.keyed.put(node, keyed);

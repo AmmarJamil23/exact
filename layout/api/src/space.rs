@@ -388,7 +388,7 @@ fn remove_interned<K: Eq + Hash>(
     index.remove(key);
     // Bound the number of keys moved during a release.
     let live = index.len();
-    if live <= 256 && index.capacity() > 64 && live * 4 < index.capacity() {
+    if live <= 4096 && index.capacity() > 64 && live * 4 < index.capacity() {
         index.shrink_to(live.max(32));
     }
 }
@@ -689,40 +689,6 @@ impl ExclusionSpaceInterner {
     }
 }
 
-#[test]
-fn space_interner_shrinks_after_post_burst_release() {
-    use crate::{Available, ConstraintSpace, LayoutUnit, SpaceInterner, SubtreeDeps};
-    let mut interner = SpaceInterner::default();
-    let ids: Vec<_> = (0..256)
-        .map(|i| {
-            let space = ConstraintSpace {
-                available: [
-                    Available::Definite(LayoutUnit::from_raw(i * 64)),
-                    Available::MaxContent,
-                ],
-                ..Default::default()
-            };
-            interner.intern(&space, &SubtreeDeps::default())
-        })
-        .collect();
-    let peak = interner.by_value.capacity();
-    assert!(peak >= 256);
-    for id in ids {
-        assert!(interner.release(id));
-    }
-    assert!(
-        interner.by_value.capacity() <= 64,
-        "retained {} slots",
-        interner.by_value.capacity()
-    );
-    let space = ConstraintSpace {
-        available: [
-            Available::Definite(LayoutUnit::from_raw(640)),
-            Available::MaxContent,
-        ],
-        ..Default::default()
-    };
-    let reused = interner.intern(&space, &SubtreeDeps::default());
-    assert_eq!(interner.get(reused), Some(&space));
-    assert!(interner.release(reused));
-}
+#[cfg(test)]
+#[path = "space_tests.rs"]
+mod tests;

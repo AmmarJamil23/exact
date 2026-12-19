@@ -376,6 +376,7 @@ impl LayoutJob {
             release_empty(removed);
         }
         self.state.txn.clear();
+        self.state.trim_post_burst();
         self.tree.clear_shared_dependencies();
         if let Some(table) = &mut self.tree.leaves {
             table.clear_saved(KEPT);
