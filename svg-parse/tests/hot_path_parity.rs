@@ -6,6 +6,18 @@ use exact_svg_parse::{
 };
 
 #[test]
+fn path_storage_is_bounded_before_any_commands_are_read() {
+    let padding = " ".repeat(65_536);
+    assert_eq!(parse_d(&padding).0.capacity(), 0);
+    let path = format!("M0 0{padding}Z");
+    let (segments, ends) = parse_d_commands(&path);
+    assert_eq!(segments.0, [Seg::Move(0.0, 0.0), Seg::Close]);
+    assert!(segments.0.capacity() <= 64);
+    assert!(ends.capacity() <= 64);
+    assert!(parse_d_authored(&path).unwrap().capacity() <= 64);
+}
+
+#[test]
 fn svg_path_variants_agree_across_commands_arcs_and_truncation() {
     let complex = "M 10 20 L 30 40 50 60 H 80 V 90 \
                    C 90 95, 100 105, 110 110 S 130 120 140 130 \

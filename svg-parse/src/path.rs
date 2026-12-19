@@ -171,7 +171,8 @@ pub fn parse_d_whole(d: &str) -> Option<Path> {
 fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
     d: &str,
 ) -> (Path, Vec<usize>, bool, Vec<AuthoredCommand>) {
-    let hint = d.len() / 8;
+    // Whitespace and invalid tails can dwarf the commands.
+    let hint = (d.trim().len() / 8).min(64);
     let mut ends = Vec::with_capacity(usize::from(WANT_ENDS) * hint);
     let mut commands = Vec::with_capacity(usize::from(WANT_COMMANDS) * hint);
     let mut lx = Lexer {

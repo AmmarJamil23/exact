@@ -862,9 +862,12 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
         Ok(())
     };
     let list = include_str!("navigation/pushed_list.contract");
-    check_scroll_clearance("pushed-list", list, "--pushed-list", check)?;
+    check_scroll_clearance("pushed-list", list, "--pushed-list", |row| {
+        assert!(row["geometry"][1]["nativeCard"].is_number(), "{row}");
+        check(row)
+    })?;
     let named = include_str!("navigation/pushed_scroll.contract");
-    check_scroll_clearance("pushed-scroll", named, "--pushed-list", check)
+    check_scroll_clearance("pushed-scroll", named, "--pushed-scroll", check)
 }
 
 #[test]

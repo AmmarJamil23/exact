@@ -984,12 +984,8 @@ impl super::SwiftHooks {
     ) {
         self.pinned_headers =
             self.appearance && (dynamic || crate::selection::pinned_headers(plan));
-        self.grouped_rows = self.appearance
-            && (dynamic
-                || plan
-                    .bindings
-                    .iter()
-                    .any(|b| exact_core_plan::presentation::grouped_row(&b)));
+        self.grouped_rows =
+            self.appearance && (dynamic || exact_core_plan::presentation::has_grouped_rows(plan));
         if self.pinned_headers {
             sources.push(crate::root().join("apple/swift/SectionHeaders.swift"));
         }
@@ -1011,8 +1007,16 @@ impl super::SwiftHooks {
             return;
         }
         if self.grouped_rows {
-            let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
-            let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+            out.push_str(
+                r#"
+nonisolated let groupedSeparatorEnd: CGFloat = MainActor.assumeIsolated {
+  let inset = UITableView(frame: .zero, style: .insetGrouped).separatorInset
+  return max(inset.left, inset.right)
+}
+@_cdecl("exact_uikit_row_inset")
+public func exactUIKitRowInset() -> Float { Float(groupedSeparatorEnd) }
+"#,
+            );
             // Only a scene with image records can name a list symbol.
             out.push_str(if self.images {
                 include_str!("../../../image-pipeline/GroupedSymbol.swift")

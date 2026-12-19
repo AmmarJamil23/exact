@@ -21,6 +21,7 @@ extension SessionView {
       button.setImage(nil, for: .normal)
       button.setPreferredSymbolConfiguration(nil, forImageIn: .normal)
     }
+    if button.configurationUpdateHandler != nil { button.configurationUpdateHandler = nil }
     if button.configuration != nil { button.configuration = nil }
     if let label = button.titleLabel {
       clearAttributedForTypography(self, label)

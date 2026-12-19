@@ -910,51 +910,45 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             _ => Vec::new(),
         };
         let forbids_keep = http && kept::forbids_keep(&resp_headers);
-        let cond_kept = http
-            .then(|| {
-                self.kept
-                    .as_deref_mut()?
-                    .conditional
-                    .remove(&cap.info.ticket)
-            })
-            .flatten();
-        let asked_for_kept = http
-            .then(|| {
-                let res = resource.filter(|&i| kept::kept_declared(&self.plan, i))?;
-                Some((res, session.resource_asked(res)?.to_vec()))
-            })
-            .flatten();
-        let http_err = |status: u16| {
-            let row = self.plan.fetch_named(source).expect("declared HTTP source");
-            let msg = format!("{source}: HTTP {status} from {}", self.plan.str(row.origin));
-            Err(WorkFailure::new("error", &msg, ""))
-        };
+        let cond_kept = self
+            .kept
+            .as_deref_mut()
+            .filter(|_| http)
+            .and_then(|s| s.conditional.remove(&cap.info.ticket));
+        let asked_for_kept = resource
+            .filter(|&i| http && kept::kept_declared(&self.plan, i))
+            .and_then(|i| session.resource_asked(i).map(|a| (i, a.to_vec())));
         let mut resolved_from_304: Option<(usize, [u8; 32])> = None;
         let answer = match (http, reply) {
-            (true, Reply::Response { status: 304, .. }) => {
-                let matched = (|| {
-                    let (res, key) = cond_kept?;
-                    let (_, args) = asked_for_kept
-                        .as_ref()
-                        .filter(|(i, _)| resource == Some(res) && *i == res)?;
+            (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
+                session.http_answer(cap.record, &body)
+            }
+            (true, Reply::Response { status, body, .. }) => {
+                let revalidation = cond_kept.filter(|_| status == 304);
+                let matched = revalidation.and_then(|(res, key)| {
+                    let (_, args) = asked_for_kept.as_ref().filter(|(i, _)| *i == res)?;
                     let store = self.kept.as_deref()?;
                     let acct = store.image.account_key.as_deref();
                     let cur = kept::request_key_scoped(&self.plan, res, args, acct)?;
                     let entry =
                         (cur == key).then(|| store.image.entry_by_key(&self.plan, res, key))??;
                     Some((res, key, entry.value.clone()))
-                })();
+                });
                 if let Some((res, key, val)) = matched {
                     resolved_from_304 = Some((res, key));
                     Ok(val)
                 } else {
-                    http_err(304)
+                    let row = self.plan.fetch_named(source).expect("declared HTTP source");
+                    let origin = self.plan.str(row.origin);
+                    let reason = self
+                        .links
+                        .fetches
+                        .and_then(|link| link.failure)
+                        .map_or_else(String::new, |failure| (failure.http_reason)(&body));
+                    let message = format!("{source}: HTTP {status} from {origin}");
+                    Err(WorkFailure::new("error", &message, &reason))
                 }
             }
-            (true, Reply::Response { status, body, .. }) if (200..300).contains(&status) => {
-                session.http_answer(cap.record, &body)
-            }
-            (true, Reply::Response { status, .. }) => http_err(status),
             (true, Reply::Failed { kind, message }) => {
                 let code = match kind {
                     FailureKind::Network => "offline",

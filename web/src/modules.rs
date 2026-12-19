@@ -212,7 +212,8 @@ impl Modules {
             if file_picker || !names.is_empty() {
                 let files = exact_js_ts_build::bundle_app_sources(
                     app,
-                    manifest,
+                    &map.web_settings()?,
+                    map.api_bases(),
                     &text,
                     &names,
                     file_picker,

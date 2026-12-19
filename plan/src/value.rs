@@ -501,7 +501,8 @@ impl Value {
         charge: &mut impl FnMut(u64, usize) -> Result<(), E>,
     ) -> Result<Value, E> {
         if tag == 5 {
-            let inner = Rc::new(Self::decode_depth(r, depth + 1, pool, charge)?);
+            let inner = Self::decode_depth(r, depth + 1, pool, charge)?;
+            let inner = pool.options.get(inner, pool.unique);
             pool.unique = true;
             return Ok(Value::Option(Some(inner)));
         }
@@ -527,11 +528,12 @@ impl Value {
     }
 }
 
-/// What one decode shares: equal short strings, then equal small objects.
+/// What one decode shares: equal short strings, small objects, and `Option::Some` wrappers.
 #[derive(Default)]
 struct Pool {
     strings: Strings,
     objects: Objects,
+    options: Options,
     /// The items of the objects being decoded, innermost last.
     stack: Vec<Value>,
     /// The value just decoded is a part no other object can share by
@@ -667,6 +669,44 @@ impl Objects {
             }
             _ => {
                 let rc = Items::from(stack.drain(start..));
+                *slot = Some((h, rc.clone()));
+                rc
+            }
+        }
+    }
+}
+
+/// Equal `Option::Some` wrappers in one decoded value share one allocation
+/// when their inner value is already shareable (scalars, inline text, shared
+/// short strings, or shared small objects). Direct-mapped and bounded; a small
+/// value never makes a table.
+#[derive(Default)]
+struct Options {
+    slots: Vec<Option<(u64, Rc<Value>)>>,
+    seen: u32,
+}
+
+impl Options {
+    const SLOTS: usize = 4096;
+    const AFTER: u32 = 64;
+
+    fn get(&mut self, inner: Value, unique: bool) -> Rc<Value> {
+        if unique {
+            return Rc::new(inner);
+        }
+        if self.slots.is_empty() {
+            self.seen += 1;
+            if self.seen < Self::AFTER {
+                return Rc::new(inner);
+            }
+            self.slots = vec![None; Self::SLOTS];
+        }
+        let h = mix(0, shallow_hash(&inner));
+        let slot = &mut self.slots[(h >> 52) as usize % Self::SLOTS];
+        match slot {
+            Some((stored, rc)) if *stored == h && shallow_eq(rc, &inner) => rc.clone(),
+            _ => {
+                let rc = Rc::new(inner);
                 *slot = Some((h, rc.clone()));
                 rc
             }
@@ -908,6 +948,69 @@ mod decode_tests {
         let small = Value::List(Items::from(vec![Value::list(vec![]), Value::list(vec![])]));
         let o = objects(&Value::from_bytes(&small.to_bytes()).unwrap());
         assert!(!Items::ptr_eq(&o[0], &o[1]), "a small value makes no table");
+    }
+
+    #[test]
+    fn repeated_option_some_values_share_one_allocation() {
+        use alloc::rc::Rc;
+
+        let long = "z".repeat(25);
+        let items: Vec<Value> = (0..400)
+            .map(|i| match i % 5 {
+                0 => Value::some(Value::str("completed-cleanly")),
+                1 => Value::some(Value::Number(0.0)),
+                2 => Value::some(Value::Number(-0.0)),
+                3 => Value::some(Value::Bool(true)),
+                _ => Value::some(Value::str(&long)),
+            })
+            .collect();
+        let big = Value::List(Items::from(items));
+        let decoded = Value::from_bytes(&big.to_bytes()).unwrap();
+        assert_eq!(decoded, big);
+        let Value::List(decoded_items) = &decoded else {
+            panic!("list");
+        };
+        let opt = |i: usize| match &decoded_items[i] {
+            Value::Option(Some(rc)) => rc,
+            other => panic!("expected Option::Some at {i}, got {other:?}"),
+        };
+        assert!(
+            Rc::ptr_eq(opt(395), opt(390)),
+            "repeated short string options share"
+        );
+        assert!(
+            Rc::ptr_eq(opt(396), opt(391)),
+            "repeated number options share"
+        );
+        assert!(
+            Rc::ptr_eq(opt(397), opt(392)),
+            "repeated negative zero options share"
+        );
+        assert!(
+            !Rc::ptr_eq(opt(396), opt(397)),
+            "+0.0 and -0.0 stay distinct by bit pattern"
+        );
+        assert!(
+            Rc::ptr_eq(opt(398), opt(393)),
+            "repeated bool options share"
+        );
+        assert!(
+            !Rc::ptr_eq(opt(399), opt(394)),
+            "options holding long unshared strings stay separate"
+        );
+        let small = Value::List(Items::from(vec![
+            Value::some(Value::Bool(true)),
+            Value::some(Value::Bool(true)),
+        ]));
+        let decoded_small = Value::from_bytes(&small.to_bytes()).unwrap();
+        let Value::List(small_items) = &decoded_small else {
+            panic!("list");
+        };
+        let (Value::Option(Some(a)), Value::Option(Some(b))) = (&small_items[0], &small_items[1])
+        else {
+            panic!("options");
+        };
+        assert!(!Rc::ptr_eq(a, b), "a small value makes no option table");
     }
 
     fn list_of(v: &Value) -> Items {

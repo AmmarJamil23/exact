@@ -241,6 +241,19 @@ impl Forest {
         // Handlers and fills retain the props captured before slot initialization.
         let captured = if !scope.captured {
             None
+        } else if call.args.len() <= 4 {
+            let mut stack = [const { Value::Unit }; 4];
+            for (dst, body) in stack.iter_mut().zip(call.args.iter()) {
+                *dst = body.run_with(&mut run.scratch, p, caller.base)?;
+            }
+            let mut take = |i| core::mem::take(&mut stack[i]);
+            Some(match call.args.len() {
+                0 => Rc::from([]),
+                1 => Rc::from([take(0)]),
+                2 => Rc::from([take(0), take(1)]),
+                3 => Rc::from([take(0), take(1), take(2)]),
+                _ => Rc::from(stack),
+            })
         } else {
             for body in call.args.iter() {
                 run.args

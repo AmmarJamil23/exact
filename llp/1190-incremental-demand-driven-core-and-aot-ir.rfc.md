@@ -182,6 +182,14 @@ Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
 
+A pending edit visitor can release an earlier revision while borrowing a
+created or updated row. Each row that loses its last owner uses its owner
+count to link to the next such row. The outermost visit reclaims these
+slots after the borrow ends, even on an early return. Acknowledgement
+remains separate. In `nested_update_visits_can_release_a_revision_without_allocating`,
+two nested visits release a revision holding 32 old rows with zero
+allocations.
+
 Window measurements read the committed frame of each live wrapper.
 A frame or membership query checks the slot generation and borrows
 the reader row without retaining its text or properties

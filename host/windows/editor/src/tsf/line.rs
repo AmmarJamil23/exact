@@ -1,7 +1,7 @@
 //! Render and publish the exact same DirectWrite geometry for local
 //! editing, composition ranges and hit testing.
 mod bounds;
-mod caret;
+pub(super) mod caret;
 mod color;
 mod visible;
 use super::{prepare::Preparation, require, viewport::Layout, Decoration, Motion, Store, VIEW};

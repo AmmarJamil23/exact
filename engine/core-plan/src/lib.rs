@@ -19,6 +19,9 @@ pub mod clipboard_identity;
 pub mod native_tables;
 #[cfg(not(exact_core_no_std))]
 pub mod presentation;
+/// Fallback in points for linking a grouped row before UIKit supplies
+/// its inset (LLP 1263.004 D5).
+pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
 pub mod remote;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
@@ -291,6 +294,8 @@ pub struct Links {
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
+    /// The UIKit grouped cell’s text inset in layout units, sampled at session creation.
+    pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a

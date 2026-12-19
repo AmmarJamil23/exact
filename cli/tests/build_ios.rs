@@ -4,6 +4,7 @@
 
 use exact_apple_stamp::host_manifest::{sha256_hex, HostPackManifest, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::SdkTarget;
+use exact_toolchain_api::{Target, TARGET};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -131,6 +132,7 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
         .current_dir(app.path())
         .env_remove("EXACT_TOOLCHAIN_ROOT")
         .env_remove("EXACT_TOOLCHAIN_ORIGIN")
+        .env_remove("EXACT_REMOTE_IOS_HOST")
         .args(["build", "ios", "--plan", "--json"])
         .output()
         .unwrap();
@@ -143,11 +145,11 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
     assert_eq!(env["verdict"], "pass");
     assert_eq!(env["result"]["flavor"], "development");
     assert_eq!(env["result"]["stampable"], true);
-    if cfg!(windows) {
-        assert!(env["result"]["build_mode"].is_null());
-    } else {
-        assert_eq!(env["result"]["build_mode"], "local-stamp");
-    }
+    let mode = match Target::parse(TARGET).unwrap() {
+        Target::LinuxX64 | Target::MacArm64 => serde_json::json!("local-stamp"),
+        Target::LinuxArm64 | Target::WindowsX64 => serde_json::Value::Null,
+    };
+    assert_eq!(env["result"].get("build_mode"), Some(&mode));
     assert_eq!(env["result"]["host"]["host_id"], "dev-device");
     assert_eq!(env["result"]["host"]["engine"], "core");
     assert!(env["result"]["entitlements"]

@@ -646,6 +646,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [34, "Share the native cell inset between grouped list layout and separator painting in selected products (LLP 1263.004 D5)."],
   [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
   [14, "Follow UIKit presentation through enclosing controllers for nested routes and dialogs (LLP 1263.000 D6)."],
   [11, "Refresh a presented UIKit dialog’s native chain when its presenter reports layout (LLP 1263.000 D6)."],
@@ -1506,6 +1507,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [24, "Bind the host row inset to implicit cell and section padding while preserving fixed card margins (LLP 1263.004 D5)."],
   [38, "Use the mounted dialog as its solver viewport while preserving explicit dimensions and intrinsic height (LLP 1245.000 S3)."],
   [1, "Carry raw AppKit pane insets independently of the zoomed layout allocation (LLP 1263.000 D6)."],
   [3, "Publish the selected route’s navigation settings through its existing native data row (LLP 1245.000 S4)."],
@@ -4101,6 +4103,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],
   [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],
   [11, "Track the native height of the immediate AppKit route presenter until a manual resize or dismissal (LLP 1252 D3)."],
   [93, "Resolve declared heights against each AppKit route presenter and fit intrinsic pages until a native resize (LLP 1252 D3)."],

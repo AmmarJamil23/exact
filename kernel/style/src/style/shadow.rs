@@ -70,7 +70,7 @@ impl BoxShadows {
         }
         let mut items = [""; MAX_SHADOWS];
         let mut count = 0usize;
-        for piece in CommaSplit::new(css) {
+        for piece in shadow_parts(css, ',').map(str::trim) {
             if count == MAX_SHADOWS {
                 return Err("at most 8 shadows in one box-shadow");
             }
@@ -129,8 +129,7 @@ fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
     let mut lengths = [0.0f32; 4];
     let mut nlen = 0usize;
     let (mut color, mut inset, mut closed) = (None, false, false);
-    for token in ShadowTokens::new(text) {
-        let token = token?;
+    for token in shadow_parts(text, ' ').filter(|word| !word.is_empty()) {
         if token.eq_ignore_ascii_case("inset") {
             if inset {
                 return Err("`inset` once per shadow");
@@ -181,48 +180,17 @@ fn one_shadow(text: &str) -> Result<BoxShadow, &'static str> {
     })
 }
 
-struct CommaSplit<'a> {
-    text: &'a str,
-    pos: usize,
-    done: bool,
-}
-
-impl<'a> CommaSplit<'a> {
-    fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            pos: 0,
-            done: false,
+/// A stray closing parenthesis in a shadow leaves subsequent separators at the top level.
+fn shadow_parts(text: &str, sep: char) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    text.split(move |c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => return depth == 0 && (c == sep || (sep == ' ' && c.is_ascii_whitespace())),
         }
-    }
-}
-
-impl<'a> Iterator for CommaSplit<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        if self.done {
-            return None;
-        }
-        let start = self.pos;
-        let bytes = self.text.as_bytes();
-        let mut depth = 0usize;
-        let mut i = start;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
-                b',' if depth == 0 => {
-                    self.pos = i + 1;
-                    return Some(self.text[start..i].trim());
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        self.done = true;
-        Some(self.text[start..].trim())
-    }
+        false
+    })
 }
 
 /// CSS `text-shadow`: `none`, or one shadow under the node's glyphs and
@@ -258,14 +226,13 @@ impl TextShadow {
         if css.eq_ignore_ascii_case("none") {
             return Ok(Self(None));
         }
-        if css.as_bytes().contains(&b',') && has_top_level_comma(css) {
+        if css.contains(',') && shadow_parts(css, ',').nth(1).is_some() {
             return Err("one shadow: CSS's comma-separated list is not implemented");
         }
         let mut lengths = [0.0f32; 4];
         let mut nlen = 0usize;
         let (mut color, mut closed) = (None, false);
-        for token in ShadowTokens::new(css) {
-            let token = token?;
+        for token in shadow_parts(css, ' ').filter(|word| !word.is_empty()) {
             if let Some(n) = parse_pixel_length(token) {
                 if closed {
                     return Err("the lengths are written together: <offset-x> <offset-y> [<blur>], the colour before or after them");
@@ -339,84 +306,6 @@ impl TextShadow {
             None => out.push_str("currentcolor"),
         }
         out
-    }
-}
-
-fn has_top_level_comma(text: &str) -> bool {
-    let mut depth = 0usize;
-    for &b in text.as_bytes() {
-        match b {
-            b'(' => depth += 1,
-            b')' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => return true,
-            _ => {}
-        }
-    }
-    false
-}
-
-/// The value's tokens: split at CSS white space outside parentheses, so
-/// `rgba(0, 0, 0, 0.2)` is one. A comma outside them is a second shadow.
-struct ShadowTokens<'a> {
-    text: &'a str,
-    pos: usize,
-    failed: bool,
-}
-
-impl<'a> ShadowTokens<'a> {
-    fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            pos: 0,
-            failed: false,
-        }
-    }
-}
-
-impl<'a> Iterator for ShadowTokens<'a> {
-    type Item = Result<&'a str, &'static str>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.failed {
-            return None;
-        }
-        let bytes = self.text.as_bytes();
-        let mut i = self.pos;
-        while i < bytes.len() && matches!(bytes[i], b'\t' | b'\n' | 0x0c | b'\r' | b' ') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            self.pos = i;
-            return None;
-        }
-        if bytes[i] == b',' {
-            self.failed = true;
-            return Some(Err(
-                "one shadow: CSS's comma-separated list is not implemented",
-            ));
-        }
-        let start = i;
-        let mut depth = 0usize;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'(' => depth += 1,
-                b')' => depth = depth.saturating_sub(1),
-                b',' if depth == 0 => {
-                    self.failed = true;
-                    return Some(Err(
-                        "one shadow: CSS's comma-separated list is not implemented",
-                    ));
-                }
-                b'\t' | b'\n' | 0x0c | b'\r' | b' ' if depth == 0 => {
-                    self.pos = i + 1;
-                    return Some(Ok(&self.text[start..i]));
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        self.pos = i;
-        Some(Ok(&self.text[start..]))
     }
 }
 

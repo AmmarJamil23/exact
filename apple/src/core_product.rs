@@ -74,6 +74,24 @@ fn product(
         host.column = Column::Ios;
     }
     let plan = plan.into_input();
+    #[cfg(all(exact_grouped_rows, target_os = "ios"))]
+    let links = {
+        let mut links = links;
+        if cfg!(all(exact_core_product, not(exact_core_dynamic)))
+            || exact_core_plan::presentation::has_grouped_rows(plan.plan())
+        {
+            unsafe extern "C" {
+                fn exact_uikit_row_inset() -> f32;
+            }
+            // The host resolves this immutable metric before starting a layout worker.
+            let inset = unsafe { exact_uikit_row_inset() };
+            links.uikit_row_inset = Some(
+                exact_core::layout_seam::point_units(inset)
+                    .map_err(|_| "invalid UIKit grouped row inset")?,
+            );
+        }
+        links
+    };
     #[cfg(exact_switch_control)]
     let switches = cfg!(all(exact_core_product, not(exact_core_dynamic)))
         || exact_core_plan::needs_switch(plan.plan());

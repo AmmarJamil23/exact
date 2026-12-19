@@ -245,37 +245,23 @@ impl<T: Clone> Tree<T> {
         })
     }
     fn for_each_while(&self, mut f: impl FnMut(&T) -> bool) -> bool {
-        fn walk<T: Clone>(
-            tree: &Tree<T>,
+        self.handles_while(|row| f(&self.read_row(row)))
+    }
+    fn handles_while(&self, mut f: impl FnMut(&Handle<T>) -> bool) -> bool {
+        fn walk<T>(
             storage: &crate::shared::Storage<Page<T>>,
             link: &Link<T>,
-            f: &mut impl FnMut(&T) -> bool,
+            f: &mut impl FnMut(&Handle<T>) -> bool,
         ) -> bool {
             match storage.value(&link.page) {
-                Page::Branch(b) => {
-                    for child in b.iter().flatten() {
-                        if !walk(tree, storage, child, f) {
-                            return false;
-                        }
-                    }
-                    true
-                }
-                Page::Leaf { rows, .. } => {
-                    for row in rows.iter().flatten() {
-                        let val = tree.read_row(row);
-                        if !f(&val) {
-                            return false;
-                        }
-                    }
-                    true
-                }
+                Page::Branch(b) => b.iter().flatten().all(|child| walk(storage, child, f)),
+                Page::Leaf { rows, .. } => rows.iter().flatten().all(f),
             }
         }
-        let Some(root) = self.root.as_ref() else {
-            return true;
-        };
-        self.pool
-            .with_storage(|storage| walk(self, storage, root, &mut f))
+        self.root.as_ref().is_none_or(|root| {
+            self.pool
+                .with_storage(|storage| walk(storage, root, &mut f))
+        })
     }
     fn iter(&self) -> TreeCursor<'_, T> {
         TreeCursor::new(self)
@@ -827,22 +813,6 @@ impl EditRecord {
             - usize::from(self.directed && !matches!(self.edit, StoredEdit::Updated(_))) * 4
     }
 }
-impl Link<EditRecord> {
-    fn release_originals(&self) {
-        self.page.read(|page| match page {
-            Page::Branch(links) => {
-                for link in links.iter().flatten() {
-                    link.release_originals();
-                }
-            }
-            Page::Leaf { rows, .. } => {
-                for row in rows.iter().flatten() {
-                    row.read(|r| drop(r.original.take()));
-                }
-            }
-        })
-    }
-}
 #[derive(Clone, Default)]
 pub(crate) struct Pending {
     updates: u32,
@@ -1167,14 +1137,18 @@ impl Scene {
         }
         let empty = self.pending.empty_like();
         let mut pending = core::mem::replace(&mut self.pending, empty);
+        let release = |row: &Handle<EditRecord>| {
+            row.read(|r| drop(r.original.take()));
+            true
+        };
         match pending.updates {
             0 => (),
             1 => {
-                pending.edits.at(pending.updated_slots, |row| {
-                    row.read(|r| drop(r.original.take()))
-                });
+                pending.edits.at(pending.updated_slots, release);
             }
-            _ => pending.edits.root.as_ref().unwrap().release_originals(),
+            _ => {
+                pending.edits.handles_while(release);
+            }
         }
         pending.updates = 0;
         pending.updated_slots = 0;
@@ -1302,10 +1276,11 @@ impl crate::CoreSession {
 
     /// Visit every directed pending edit and changed parent without cloning rows.
     /// A root change or promotion returns `None`. The first `false` stops the visit.
-    /// Keep earlier revisions alive while a callback borrows a created or updated
-    /// row. Releasing their rows can require a mutable borrow of the same pool.
+    /// A callback can drop earlier revisions. Rows that lose their last owner
+    /// are reclaimed when the outermost visit ends.
     pub fn visit_pending(&self, mut visit: impl FnMut(PendingItem<'_>) -> bool) -> Option<bool> {
         let pending = &self.scene.pending;
+        let _visit = self.scene.reader.nodes.values.defer_releases();
         // A visitor may release a frozen delta that shares these directory pools.
         let mut edits = pending.edits.iter();
         while let Some((edit, directed, promoted)) =

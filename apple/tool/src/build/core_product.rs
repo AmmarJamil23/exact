@@ -74,6 +74,7 @@ pub(super) struct Selected {
     pub(super) date_picker: bool,
     select_control: bool,
     switch_control: bool,
+    pub(super) grouped_rows: bool,
     wall_clock: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
@@ -480,6 +481,7 @@ impl Selected {
         registry: &mut String,
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
+        self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
         if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
@@ -635,6 +637,7 @@ impl Selected {
             date_picker: self.date_picker,
             select_control: self.select_control,
             switch_control: self.switch_control,
+            grouped_rows: self.grouped_rows,
             wall_clock: self.wall_clock,
             localized: false,
             button_metrics: self.button_metrics,
@@ -813,6 +816,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.worlds, "exact_apple_world"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
+        (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
     ] {
@@ -896,6 +900,7 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_key_routes"]);
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_switch_control"]);
+        flags.extend(["--cfg", "exact_grouped_rows"]);
         flags.extend(["--cfg", "exact_select_control"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
@@ -1010,6 +1015,7 @@ pub struct CoreArchivePlan {
     pub date_picker: bool,
     pub select_control: bool,
     pub switch_control: bool,
+    pub grouped_rows: bool,
     pub wall_clock: bool,
     pub localized: bool,
     pub button_metrics: bool,

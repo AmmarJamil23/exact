@@ -917,8 +917,8 @@ pub(super) unsafe fn check(
     let pixels = || readback::pixels_across(hwnd, area, area.right);
     // Give each case distinct ink even at the end of the paragraph.
     for key in [VK_LEFT, VK_RIGHT, VK_END, VK_DOWN] {
-        paste(form, &format!("Stop {} ", key.0).repeat(4096))?;
-        let selected = held::shortcut(window, note, key, pixels)?;
+        let text = format!("Stop {} ", key.0).repeat(4096);
+        let selected = held::shortcut(window, note, key, pixels, || paste(form, &text))?;
         let changes = drain(form, None);
         assert_eq!(changes.len(), 3);
         assert_eq!(changes[0], (selected, "X".into()));

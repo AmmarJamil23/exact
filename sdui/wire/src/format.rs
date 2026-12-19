@@ -87,20 +87,14 @@ fn round_scaled(abs_val: f64, decimals: u32) -> (u128, u128) {
     (capped / div, capped % div)
 }
 
-struct StackBuf {
-    buf: [u8; 64],
+// The 1e30 cap permits at most 31 whole digits and ten grouping commas.
+// The sign, currency marker, decimal point and fractional digits also fit.
+struct StackBuf<'a> {
+    buf: &'a mut [u8; 64],
     len: usize,
 }
 
-impl StackBuf {
-    #[inline]
-    fn new() -> Self {
-        Self {
-            buf: [0u8; 64],
-            len: 0,
-        }
-    }
-
+impl StackBuf<'_> {
     #[inline]
     fn push_byte(&mut self, b: u8) {
         self.buf[self.len] = b;
@@ -168,14 +162,9 @@ impl StackBuf {
             }
         }
     }
-
-    #[inline]
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or_default()
-    }
 }
 
-fn format_into_stack(buf: &mut StackBuf, value: f64, fmt: NumFmt) {
+fn format_into_stack(buf: &mut StackBuf<'_>, value: f64, fmt: NumFmt) {
     let v = canonical_f64(value);
     if !v.is_finite() {
         buf.push_bytes("—".as_bytes());
@@ -266,16 +255,13 @@ fn format_into_stack(buf: &mut StackBuf, value: f64, fmt: NumFmt) {
 
 /// Formats `value` directly into a caller-supplied 64-byte stack buffer.
 pub(crate) fn format_number_buf(value: f64, fmt: NumFmt, out: &mut [u8; 64]) -> &str {
-    let mut stack = StackBuf::new();
+    let mut stack = StackBuf { buf: out, len: 0 };
     format_into_stack(&mut stack, value, fmt);
-    out[..stack.len].copy_from_slice(&stack.buf[..stack.len]);
-    core::str::from_utf8(&out[..stack.len]).unwrap_or_default()
+    core::str::from_utf8(&stack.buf[..stack.len]).expect("number formatting emits valid UTF-8")
 }
 
 /// Formats `value` using the explicit cross-host formatting table.
 /// Non-finite inputs (`NaN`, `±Inf`) deterministically yield `"—"`.
 pub fn format_number(value: f64, fmt: NumFmt) -> String {
-    let mut stack = StackBuf::new();
-    format_into_stack(&mut stack, value, fmt);
-    String::from(stack.as_str())
+    String::from(format_number_buf(value, fmt, &mut [0; 64]))
 }

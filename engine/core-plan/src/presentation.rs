@@ -13,9 +13,7 @@ pub use exact_scene::TransitionTiming;
 use exact_schema::{PropId, StyleId};
 use std::{borrow::Cow, collections::BTreeMap};
 
-/// Distance in points from a UIKit grouped cell's edge to the default
-/// content and the trailing end of its separator (LLP 1263 R14).
-pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
+pub use crate::UIKIT_GROUPED_ROW_INSET;
 
 /// Active policies, sorted by declaration, including drag handles and their targets.
 pub type Policies = Box<[(u32, Presentation)]>;
@@ -603,6 +601,10 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
         }
         None
     })
+}
+
+pub fn has_grouped_rows(plan: &Plan) -> bool {
+    plan.bindings.iter().any(|b| grouped_row(&b))
 }
 
 pub fn grouped_row(b: &BindingsRow) -> bool {

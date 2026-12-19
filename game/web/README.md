@@ -18,6 +18,11 @@ builds, tests and native builds use stable. On a nightly a panic is a trap: the
 page reports `E0003` once and the loop stops. A refusal a capability raises keeps
 its sentence there: the capability writes its receipt before the trap.
 
+Both toolchains check input contents before reusing Wasm. The native
+`schema` and `sounds` examples use the same check on stable, even for a
+nightly delivery. Their `page` profile inherits `dev` and keeps its own
+cache so alternating page builds and ordinary tests can reuse both.
+
 A page build requires at least 15 GiB free on each volume that holds
 Cargo targets, intermediate files, content bake outputs or the delivery
 directory (`GAME_WEB_DIST` when set). For a new directory the build checks

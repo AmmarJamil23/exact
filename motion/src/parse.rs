@@ -11,7 +11,7 @@
 //! by name.
 
 use crate::easing::{Easing, LinearStop, StepPosition};
-use crate::word;
+use crate::word::{self, split_top_level};
 
 use crate::spring::SpringConfig;
 use crate::transition::{
@@ -385,70 +385,6 @@ fn fixed_numbers<const N: usize>(inner: &str) -> Option<[f64; N]> {
         count += 1;
     }
     (count == N).then_some(out)
-}
-
-pub(crate) struct TopLevelSplit<'a> {
-    s: &'a str,
-    sep: char,
-    pos: usize,
-    done: bool,
-}
-
-impl<'a> Iterator for TopLevelSplit<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        if self.done {
-            return None;
-        }
-        let start = self.pos;
-        let bytes = self.s.as_bytes();
-        let mut depth = 0i32;
-        if self.sep.is_ascii() {
-            let sb = self.sep as u8;
-            let mut i = start;
-            while i < bytes.len() {
-                let b = bytes[i];
-                if b == b'(' {
-                    depth += 1;
-                } else if b == b')' {
-                    depth -= 1;
-                } else if depth == 0
-                    && (b == sb || (sb == b' ' && matches!(b, b'\t' | b'\n' | b'\r' | 0x0c)))
-                {
-                    self.pos = i + 1;
-                    return Some(&self.s[start..i]);
-                }
-                i += 1;
-            }
-        } else {
-            for (off, c) in self.s[start..].char_indices() {
-                match c {
-                    '(' => depth += 1,
-                    ')' => depth -= 1,
-                    c if depth == 0 && c == self.sep => {
-                        self.pos = start + off + c.len_utf8();
-                        return Some(&self.s[start..start + off]);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.done = true;
-        Some(&self.s[start..])
-    }
-}
-
-/// Split on `sep` outside parentheses. A space stands for any CSS white
-/// space (CSS Syntax 3 §4.2): a tab, a line feed, a carriage return or a form
-/// feed separates words as a space does.
-pub(crate) fn split_top_level(s: &str, sep: char) -> TopLevelSplit<'_> {
-    TopLevelSplit {
-        s,
-        sep,
-        pos: 0,
-        done: false,
-    }
 }
 
 #[cfg(test)]

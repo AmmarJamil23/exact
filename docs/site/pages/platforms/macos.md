@@ -58,14 +58,27 @@ exact build macos --release --profile direct --dmg \
 If a native view mounts a button after a callback, wait for its `testId` before pressing it. This example gives the `Step` button up to two seconds to appear.
 
 ```sh
+report=$(mktemp)
 .exact/build/macos/Probe.app/Contents/MacOS/Probe \
-  --exact-background --exact-probe report.json --exact-exit-after-probe \
+  --exact-background --exact-probe "$report" --exact-exit-after-probe \
   --exact-script 'press:playtest;wait-for:Step:2000;press:Step'
 ```
 
 `wait-for:<testId>:<milliseconds>` uses the same lookup as `press` and continues immediately if the target is mounted. Supply a whole number from 1 to 5000. A missing target name or invalid deadline puts the step in `script.missed` without waiting.
 
-On timeout, the probe adds the step to `script.missed` and records the target and elapsed time in `script.timeouts`, for example `[{"test_id":"Step","waited_ms":2000}]`. The remaining steps still run. Check `report.json` for the final state. A plain `press` tries once, and `wait:250` always waits for the full 250 milliseconds.
+On timeout, the probe adds the step to `script.missed` and records the target and elapsed time in `script.timeouts`, for example `[{"test_id":"Step","waited_ms":2000}]`. The remaining steps still run. Check the report for the final state. A plain `press` tries once, and `wait:250` always waits for the full 250 milliseconds.
+
+The app can exit successfully after missing a step. For this three-step script, check that all three steps ran, none missed and pressing **Step** changed the label to **Resume**.
+
+```sh
+REPORT="$report" bun -e '
+  const { script, texts } = await Bun.file(Bun.env.REPORT).json();
+  if (script.steps !== 3 || script.missed.length || !texts.includes("Resume")) {
+    console.error({ script, texts });
+    process.exit(1);
+  }
+'
+```
 
 ## Known limits
 

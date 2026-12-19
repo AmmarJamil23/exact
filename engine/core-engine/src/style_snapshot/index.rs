@@ -23,14 +23,45 @@ pub(super) enum ChildItem {
     Slot(ComponentSlotsId),
 }
 
+/// Packed 4-byte child reference (2-bit kind tag + 30-bit index).
+#[derive(Clone, Copy)]
+pub(super) struct PackedChild(u32);
+
+impl PackedChild {
+    const ID_MASK: u32 = (1 << 30) - 1;
+
+    #[inline]
+    fn pack(item: ChildItem) -> Self {
+        let (tag, id) = match item {
+            ChildItem::Node(id) => (0u32, id.0),
+            ChildItem::Region(id) => (1u32, id.0),
+            ChildItem::Use(id) => (2u32, id.0),
+            ChildItem::Slot(id) => (3u32, id.0),
+        };
+        debug_assert!(id <= Self::ID_MASK);
+        Self((tag << 30) | (id & Self::ID_MASK))
+    }
+
+    #[inline]
+    pub(super) fn unpack(self) -> ChildItem {
+        let id = self.0 & Self::ID_MASK;
+        match self.0 >> 30 {
+            0 => ChildItem::Node(NodesId(id)),
+            1 => ChildItem::Region(RegionsId(id)),
+            2 => ChildItem::Use(ComponentUsesId(id)),
+            _ => ChildItem::Slot(ComponentSlotsId(id)),
+        }
+    }
+}
+
 /// Flat CSR storage for sorted child lists per parent node or arm.
 pub(super) struct ChildLists {
-    offsets: Vec<u32>,
-    items: Vec<ChildItem>,
+    offsets: Box<[u32]>,
+    items: Box<[PackedChild]>,
 }
 
 impl ChildLists {
-    fn from_entries(count: usize, mut entries: Vec<(u32, u32, ChildItem)>) -> Self {
+    fn from_entries(count: usize, mut entries: Vec<(u32, u32, PackedChild)>) -> Self {
         entries.sort_unstable_by_key(|&(owner, order, _)| (owner, order));
         let mut offsets = vec![0u32; count + 1];
         for &(owner, _, _) in &entries {
@@ -39,12 +70,15 @@ impl ChildLists {
         for i in 1..=count {
             offsets[i] += offsets[i - 1];
         }
-        let items = entries.into_iter().map(|(_, _, item)| item).collect();
-        Self { offsets, items }
+        let items: Box<[PackedChild]> = entries.into_iter().map(|(_, _, item)| item).collect();
+        Self {
+            offsets: offsets.into_boxed_slice(),
+            items,
+        }
     }
 
     #[inline]
-    pub(super) fn get(&self, idx: usize) -> &[ChildItem] {
+    pub(super) fn get(&self, idx: usize) -> &[PackedChild] {
         if idx + 1 >= self.offsets.len() {
             return &[];
         }
@@ -90,23 +124,20 @@ pub(super) fn eval_literal(plan: &Plan, code: Code) -> Option<Value> {
 /// Shared immutable index over one compiled [`Plan`] for O(1) snapshot traversal and evaluation.
 pub struct PlanIndex {
     pub(super) plan: Arc<Plan>,
-    pub(super) root_children: Vec<ChildItem>,
+    pub(super) root_children: Box<[PackedChild]>,
     pub(super) children_by_parent: ChildLists,
     pub(super) children_by_arm: ChildLists,
-    pub(super) each_by_parent: Vec<Option<RegionsId>>,
-    pub(super) slots_by_owner: HashMap<ArmsId, Vec<SlotsId>>,
-    derives: Vec<OnceCell<Option<Rc<[Step]>>>>,
+    pub(super) each_by_parent: HashMap<NodesId, RegionsId>,
+    pub(super) slots_by_owner: HashMap<ArmsId, Box<[SlotsId]>>,
+    derives: Box<[OnceCell<Option<Rc<[Step]>>>]>,
     steps_by_code: RefCell<HashMap<(u32, u32), Rc<[Step]>>>,
     /// Immutable root derives (read no slots, resources, mutations, frames, or clock).
-    pub(super) is_const_derive: Vec<bool>,
+    pub(super) is_const_derive: Box<[bool]>,
     /// Precomputed constant root derive values (populated lazily on first eval).
     pub(super) const_derives: RefCell<Vec<Option<Value>>>,
     /// Equality lookups keyed by `(code.offset, code.len)`.
     pub(super) lookups: HashMap<(u32, u32), Lookup>,
-    #[cfg(test)]
     pub(super) groups: RefCell<HashMap<(u32, u32), Option<HashMap<String, Vec<usize>>>>>,
-    #[cfg(not(test))]
-    groups: RefCell<HashMap<(u32, u32), Option<HashMap<String, Vec<usize>>>>>,
 }
 
 impl PlanIndex {
@@ -114,8 +145,9 @@ impl PlanIndex {
         let mut root_items = Vec::new();
         let mut parent_entries = Vec::with_capacity(plan.nodes.len());
         let mut arm_entries = Vec::new();
-        let mut each_by_parent = vec![None; plan.nodes.len()];
+        let mut each_by_parent = HashMap::new();
         let mut push = |parent: Option<NodesId>, arm: Option<ArmsId>, order: u32, item| {
+            let item = PackedChild::pack(item);
             if let Some(p) = parent {
                 parent_entries.push((p.0, order, item));
             } else if let Some(a) = arm {
@@ -134,18 +166,26 @@ impl PlanIndex {
             }
             if r.kind == RegionKind::Each {
                 if let Some(p) = r.parent {
-                    each_by_parent[p.0 as usize].get_or_insert(rid);
+                    each_by_parent.entry(p).or_insert(rid);
                 }
             }
             push(r.parent, r.arm, r.order, ChildItem::Region(rid));
         }
         for (i, u) in plan.component_uses.iter().enumerate() {
-            let item = ChildItem::Use(ComponentUsesId(i as u32));
-            push(u.parent, u.arm, u.order, item);
+            push(
+                u.parent,
+                u.arm,
+                u.order,
+                ChildItem::Use(ComponentUsesId(i as u32)),
+            );
         }
         for (i, sl) in plan.component_slots.iter().enumerate() {
-            let item = ChildItem::Slot(ComponentSlotsId(i as u32));
-            push(sl.parent, sl.arm, sl.order, item);
+            push(
+                sl.parent,
+                sl.arm,
+                sl.order,
+                ChildItem::Slot(ComponentSlotsId(i as u32)),
+            );
         }
         root_items.sort_unstable_by_key(|&(order, _)| order);
         let root_children = root_items.into_iter().map(|(_, item)| item).collect();
@@ -161,10 +201,13 @@ impl PlanIndex {
                     .push(SlotsId(i as u32));
             }
         }
+        let slots_by_owner = slots_by_owner
+            .into_iter()
+            .map(|(k, v)| (k, v.into_boxed_slice()))
+            .collect();
 
         let n = plan.derives.len();
-        let mut derives = Vec::with_capacity(n);
-        derives.resize_with(n, OnceCell::new);
+        let derives = (0..n).map(|_| OnceCell::new()).collect();
         let mut is_const_derive = vec![false; n];
         let mut visit_state = vec![0u8; n];
         for i in 0..n {
@@ -187,7 +230,6 @@ impl PlanIndex {
         } else {
             HashMap::new()
         };
-        let const_derives_vec = if has_const { vec![None; n] } else { Vec::new() };
         Self {
             plan,
             root_children,
@@ -197,15 +239,15 @@ impl PlanIndex {
             slots_by_owner,
             derives,
             steps_by_code: RefCell::new(HashMap::new()),
-            is_const_derive,
-            const_derives: RefCell::new(const_derives_vec),
+            is_const_derive: is_const_derive.into_boxed_slice(),
+            const_derives: RefCell::new(if has_const { vec![None; n] } else { Vec::new() }),
             lookups,
             groups: RefCell::new(HashMap::new()),
         }
     }
 
     #[inline]
-    pub(super) fn children(&self, parent: Option<NodesId>, arm: Option<ArmsId>) -> &[ChildItem] {
+    pub(super) fn children(&self, parent: Option<NodesId>, arm: Option<ArmsId>) -> &[PackedChild] {
         if let Some(p) = parent {
             self.children_by_parent.get(p.0 as usize)
         } else if let Some(a) = arm {

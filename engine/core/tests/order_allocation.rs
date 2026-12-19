@@ -1287,3 +1287,39 @@ fn multi_split_and_move_preserve_ranks_and_snapshot_isolation() {
     assert_eq!(tree.iter().collect::<Vec<_>>(), model);
     assert_eq!(snapshot.len(), 160);
 }
+
+#[test]
+fn nested_update_visits_can_release_a_revision_without_allocating() {
+    use exact_core::scene_delta::PendingItem;
+    let mut session = exact_core::CoreSession::new(1);
+    let ids = session
+        .turn(|t| {
+            (0..32)
+                .map(|_| t.create_text("first"))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    let mut first = session.take_revision();
+    session.acknowledge(first.as_ref().unwrap().epoch).unwrap();
+
+    // Leave the first revision as the sole owner of two pages of old rows.
+    session
+        .turn(|t| ids.iter().try_for_each(|&id| t.set_text(id, "second")))
+        .unwrap();
+    let epoch = session.take_revision().unwrap().epoch;
+    session.acknowledge(epoch).unwrap();
+    session.turn(|t| t.set_text(ids[0], "third")).unwrap();
+
+    REQUEST.set(Some((0, usize::MAX)));
+    let result = session.visit_pending(|outer| {
+        let nested = session.visit_pending(|inner| {
+            drop(first.take().unwrap());
+            matches!(inner, PendingItem::Updated(row) if row.text == "third")
+        });
+        nested == Some(true) && matches!(outer, PendingItem::Updated(row) if row.id == ids[0])
+    });
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert_eq!(result, Some(true));
+    assert!(first.is_none());
+    assert_eq!(usize::MAX - left, 0);
+}

@@ -4,8 +4,8 @@
 use exact_engine_wire::DecodeBudget;
 use exact_sdui_server::{parse_formula, JsonlCompiler, ParseCtx};
 use exact_sdui_wire::{
-    compute_skeleton_id, decode_x3wd, try_encode_frame, Frame, Profile, ScalarValue, StaticTable,
-    MAX_TABLE_ROWS_TOTAL,
+    codec::try_seal_widget_skeleton, compute_skeleton_id, decode_x3wd, try_encode_frame, Frame,
+    Profile, ScalarValue, StaticTable, WireError, MAX_TABLE_ROWS_TOTAL,
 };
 use std::collections::BTreeMap;
 
@@ -33,54 +33,21 @@ fn sealed_skeleton_bytes_match_full_reencode_byte_for_byte() {
     let done_bytes = &frames[frames.len() - 1].bytes;
 
     let mut budget = DecodeBudget::sandboxed_widget().track();
-    let decoded = decode_x3wd(skel_bytes, &mut budget).unwrap();
-    let Frame::Skeleton {
-        skeleton_id,
-        version,
-        cells,
-        tables,
-        calcs,
-        series,
-        nodes,
-        style_ir,
-    } = decoded
-    else {
+    let mut decoded = decode_x3wd(skel_bytes, &mut budget).unwrap();
+    let reference_sealed = try_encode_frame(Profile::Sandboxed, &decoded).unwrap();
+    assert_eq!(skel_bytes, &reference_sealed);
+    assert_eq!(
+        try_seal_widget_skeleton(&decoded),
+        Err(WireError::InvalidTag),
+        "a sealed frame cannot be hashed again"
+    );
+    let Frame::Skeleton { skeleton_id, .. } = &mut decoded else {
         panic!("expected Frame::Skeleton");
     };
-
-    // Re-encode provisional (skeleton_id = 0) and sealed frames from scratch to prove bit-exact parity.
-    let provisional_bytes = try_encode_frame(
-        Profile::Sandboxed,
-        &Frame::Skeleton {
-            skeleton_id: 0,
-            version,
-            cells: cells.clone(),
-            tables: tables.clone(),
-            calcs: calcs.clone(),
-            series: series.clone(),
-            nodes: nodes.clone(),
-            style_ir: style_ir.clone(),
-        },
-    )
-    .unwrap();
+    let actual_id = std::mem::take(skeleton_id);
+    let provisional_bytes = try_encode_frame(Profile::Sandboxed, &decoded).unwrap();
     let expected_id = compute_skeleton_id(&provisional_bytes);
-    assert_eq!(skeleton_id, expected_id);
-
-    let reference_sealed = try_encode_frame(
-        Profile::Sandboxed,
-        &Frame::Skeleton {
-            skeleton_id: expected_id,
-            version,
-            cells,
-            tables,
-            calcs,
-            series,
-            nodes,
-            style_ir,
-        },
-    )
-    .unwrap();
-    assert_eq!(skel_bytes, &reference_sealed);
+    assert_eq!(actual_id, expected_id);
 
     let mut done_budget = DecodeBudget::sandboxed_widget().track();
     assert_eq!(
@@ -119,6 +86,17 @@ fn streaming_expr_parser_and_row_limit_edge_cases() {
     assert!(parse_formula(r#""unterminated"#, &ctx).is_err());
     assert!(parse_formula("1 + @", &ctx).is_err());
     assert!(parse_formula("1 2", &ctx).is_err());
+    for input in ["1 2 @", "missing + @"] {
+        assert_eq!(
+            parse_formula(input, &ctx).unwrap_err().0,
+            "unexpected character `@`",
+            "{input}"
+        );
+    }
+    assert_eq!(
+        parse_formula("missing + 'str", &ctx).unwrap_err().0,
+        "unterminated string literal"
+    );
 
     // Running row counter enforces MAX_TABLE_ROWS_TOTAL accurately.
     let mut c = JsonlCompiler::new();

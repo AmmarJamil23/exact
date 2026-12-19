@@ -10,6 +10,7 @@
 
 pub use crate::style::wide::Lookup;
 use crate::style::{Color, ColorValue};
+use exact_motion::word::{split_top_level, strip_unit};
 use std::fmt::Write as _;
 
 /// Most stops one gradient takes: a bound on what crosses to a native host.
@@ -312,17 +313,6 @@ fn one_gradient(css: &str) -> Result<Gradient, &'static str> {
     if !css[close + 1..].trim().is_empty() {
         return Err(EXPECTED);
     }
-    let name = css[..open].trim_end();
-    let repeating = name.eq_ignore_ascii_case("repeating-linear-gradient");
-    let fn_kind = if repeating || name.eq_ignore_ascii_case("linear-gradient") {
-        0u8
-    } else if name.eq_ignore_ascii_case("radial-gradient") {
-        1u8
-    } else if name.eq_ignore_ascii_case("conic-gradient") {
-        2u8
-    } else {
-        return Err(EXPECTED);
-    };
     let mut args = split_top_iter(&css[open + 1..close], ',');
     let first_arg = args.next().unwrap_or("");
     // `in …` may precede or follow the shape.
@@ -339,10 +329,16 @@ fn one_gradient(css: &str) -> Result<Gradient, &'static str> {
         interpolation = Some(how);
         words.remove_range(i, i + n);
     }
-    let (kind, first) = match fn_kind {
-        0 => linear_prelude_words(words.as_slice())?,
-        1 => radial_prelude_words(words.as_slice())?,
-        _ => conic_prelude_words(words.as_slice())?,
+    let name = css[..open].trim_end();
+    let repeating = name.eq_ignore_ascii_case("repeating-linear-gradient");
+    let (kind, first) = if repeating || name.eq_ignore_ascii_case("linear-gradient") {
+        linear_prelude_words(words.as_slice())?
+    } else if name.eq_ignore_ascii_case("radial-gradient") {
+        radial_prelude_words(words.as_slice())?
+    } else if name.eq_ignore_ascii_case("conic-gradient") {
+        conic_prelude_words(words.as_slice())?
+    } else {
+        return Err(EXPECTED);
     };
     if interpolation.is_some() && !first && !words.as_slice().is_empty() {
         return Err("`in` goes with the gradient's shape, before the first color stop");
@@ -482,11 +478,12 @@ impl Gradient {
         let pad_end = self.stops.last().is_some_and(|s| s.at / 100.0 < 1.0);
         let mut out =
             Vec::with_capacity(self.stops.len() + usize::from(pad_start) + usize::from(pad_end));
-        if pad_start {
-            out.push((0.0, resolve_color(self.stops[0].color)));
-        }
         for s in &self.stops {
-            out.push((s.at / 100.0, resolve_color(s.color)));
+            let color = resolve_color(s.color);
+            if pad_start && out.is_empty() {
+                out.push((0.0, color));
+            }
+            out.push((s.at / 100.0, color));
         }
         if pad_end {
             if let Some(&(_, c)) = out.last() {
@@ -827,89 +824,10 @@ fn matching(text: &str, open: usize) -> Option<usize> {
     None
 }
 
-struct TopLevelSplit<'a> {
-    text: &'a str,
-    sep: char,
-    pos: usize,
-    done: bool,
-}
-
-fn split_top_iter(text: &str, sep: char) -> TopLevelSplit<'_> {
-    TopLevelSplit {
-        text,
-        sep,
-        pos: 0,
-        done: false,
-    }
-}
-
-impl<'a> Iterator for TopLevelSplit<'a> {
-    type Item = &'a str;
-
-    fn next(&mut self) -> Option<&'a str> {
-        loop {
-            if self.done {
-                return None;
-            }
-            let start = self.pos;
-            let bytes = self.text.as_bytes();
-            let mut depth = 0i32;
-            let mut i = start;
-            let sep_byte = if self.sep.is_ascii() {
-                Some(self.sep as u8)
-            } else {
-                None
-            };
-            let piece = if let Some(sb) = sep_byte {
-                let mut found = None;
-                while i < bytes.len() {
-                    let b = bytes[i];
-                    if b == b'(' {
-                        depth += 1;
-                    } else if b == b')' {
-                        depth -= 1;
-                    } else if depth == 0 && (b == sb || (sb == b' ' && b.is_ascii_whitespace())) {
-                        found = Some(&self.text[start..i]);
-                        self.pos = i + 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                match found {
-                    Some(s) => s.trim(),
-                    None => {
-                        self.done = true;
-                        self.text[start..].trim()
-                    }
-                }
-            } else {
-                let mut found = None;
-                for (off, c) in self.text[start..].char_indices() {
-                    match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        c if depth == 0 && c == self.sep => {
-                            found = Some(&self.text[start..start + off]);
-                            self.pos = start + off + c.len_utf8();
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-                match found {
-                    Some(s) => s.trim(),
-                    None => {
-                        self.done = true;
-                        self.text[start..].trim()
-                    }
-                }
-            };
-            if self.sep == ' ' && piece.is_empty() {
-                continue;
-            }
-            return Some(piece);
-        }
-    }
+fn split_top_iter(text: &str, sep: char) -> impl Iterator<Item = &str> {
+    split_top_level(text, sep)
+        .map(str::trim)
+        .filter(move |piece| sep != ' ' || !piece.is_empty())
 }
 
 enum Words<'a> {
@@ -964,14 +882,6 @@ fn starts_with_ascii_ci(text: &str, prefix_lower: &str) -> bool {
         && text.as_bytes()[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower.as_bytes())
 }
 
-#[inline]
-fn strip_suffix_ascii_ci<'a>(text: &'a str, suffix_lower: &str) -> Option<&'a str> {
-    let at = text.len().checked_sub(suffix_lower.len())?;
-    text.as_bytes()[at..]
-        .eq_ignore_ascii_case(suffix_lower.as_bytes())
-        .then(|| &text[..at])
-}
-
 /// Split at `sep` outside parentheses, pieces trimmed; whitespace splits
 /// drop empty pieces.
 /// CSS components separated outside parenthesized functions.
@@ -980,13 +890,13 @@ pub fn split_top(text: &str, sep: char) -> Vec<&str> {
 }
 
 fn angle(token: &str) -> Option<f32> {
-    let (number, per_degree) = if let Some(n) = strip_suffix_ascii_ci(token, "deg") {
+    let (number, per_degree) = if let Some(n) = strip_unit(token, "deg") {
         (n, 1.0)
-    } else if let Some(n) = strip_suffix_ascii_ci(token, "grad") {
+    } else if let Some(n) = strip_unit(token, "grad") {
         (n, 0.9)
-    } else if let Some(n) = strip_suffix_ascii_ci(token, "rad") {
+    } else if let Some(n) = strip_unit(token, "rad") {
         (n, 180.0 / std::f32::consts::PI)
-    } else if let Some(n) = strip_suffix_ascii_ci(token, "turn") {
+    } else if let Some(n) = strip_unit(token, "turn") {
         (n, 360.0)
     } else {
         (token, 0.0)
@@ -1182,7 +1092,7 @@ fn position(words: &[&str]) -> Result<[Length; 2], &'static str> {
         }
         let length = if let Some(p) = w.strip_suffix('%') {
             Length::Percent(exact_num::parse_f32(p).ok()?)
-        } else if let Some(px) = strip_suffix_ascii_ci(w, "px") {
+        } else if let Some(px) = strip_unit(w, "px") {
             Length::Px(exact_num::parse_f32(px).ok()?)
         } else {
             (exact_num::parse_f32(w).ok()? == 0.0).then_some(Length::Px(0.0))?
@@ -1216,9 +1126,9 @@ fn position(words: &[&str]) -> Result<[Length; 2], &'static str> {
 /// Stops with CSS's fix-up (CSS Images 3 §3.5.3): the first defaults to
 /// 0%, the last to 100%, a position before an earlier one moves up to it,
 /// and the rest share their gaps evenly.
-fn stops(
-    first_stop: Option<&str>,
-    rest: TopLevelSplit<'_>,
+fn stops<'a>(
+    first_stop: Option<&'a str>,
+    rest: impl Iterator<Item = &'a str>,
     conic: bool,
 ) -> Result<Vec<Stop>, &'static str> {
     // A conic stop's position may be an angle: its share of the turn.
@@ -1274,7 +1184,7 @@ fn stops(
                 }
                 (n, StopUnit::Percent)
             } else if !conic {
-                let n = if let Some(px) = strip_suffix_ascii_ci(w, "px") {
+                let n = if let Some(px) = strip_unit(w, "px") {
                     exact_num::parse_f32(px).ok()
                 } else {
                     exact_num::parse_f32(w).ok().filter(|n| *n == 0.0)
@@ -1335,7 +1245,7 @@ fn fix_up(stops: &mut [Stop]) {
 fn is_position(word: &str) -> bool {
     let number = word
         .strip_suffix('%')
-        .or_else(|| strip_suffix_ascii_ci(word, "px"))
+        .or_else(|| strip_unit(word, "px"))
         .unwrap_or(word);
     exact_num::parse_f32(number).is_ok()
 }

@@ -52,6 +52,19 @@ fn format_number_matches_specification_across_all_formats_and_edges() {
 }
 
 #[test]
+fn direct_evaluation_rejects_missing_and_extra_math_arguments() {
+    let graph = WidgetCellGraph::default();
+    for count in [0, 2, 4] {
+        let args = vec![FormulaExpr::Lit(ScalarValue::Number(1.0)); count];
+        assert_eq!(
+            graph.eval(&FormulaExpr::Math(MathFn::Clamp, args)),
+            Err(WireError::InvalidTag),
+            "{count} arguments"
+        );
+    }
+}
+
+#[test]
 fn cell_graph_eval_table_count_interp_and_atomic_rollback_parity() {
     let cells = vec![
         CellDef {
@@ -173,43 +186,21 @@ fn cell_graph_eval_table_count_interp_and_atomic_rollback_parity() {
     assert_eq!(g.series_points(0).unwrap().len(), 3);
     assert_eq!(g.series_points(0).unwrap()[2].y, 9.0);
 
-    // Atomic rollback on set_cell when series exceeds total point budget.
-    let mut g_overflow = WidgetCellGraph::build(
-        vec![CellDef {
-            name: "n".into(),
-            init: ScalarValue::Number(10.0),
-        }],
-        vec![],
-        vec![],
-        vec![
-            SeriesDef {
-                name: "s1".into(),
-                from: FormulaExpr::Lit(ScalarValue::Number(1.0)),
-                to: FormulaExpr::Lit(ScalarValue::Number(120.0)),
-                max_points: 120,
-                x_expr: FormulaExpr::LoopVar,
-                y_expr: FormulaExpr::LoopVar,
-            },
-            SeriesDef {
-                name: "s2".into(),
-                from: FormulaExpr::Lit(ScalarValue::Number(1.0)),
-                to: FormulaExpr::Lit(ScalarValue::Number(120.0)),
-                max_points: 120,
-                x_expr: FormulaExpr::LoopVar,
-                y_expr: FormulaExpr::LoopVar,
-            },
-        ],
-    )
-    .unwrap();
-    // Build a graph whose recompute fails on OpLimitExceeded when a cell increases series span.
-    let deep = (0..10).fold(FormulaExpr::LoopVar, |acc, _| {
+    // One point fits the operation budget. A longer series must roll back every write.
+    let deep = (0..5).fold(FormulaExpr::LoopVar, |acc, _| {
         FormulaExpr::Binary(BinaryOp::Add, Box::new(acc.clone()), Box::new(acc))
     });
     let mut g_ops = WidgetCellGraph::build(
-        vec![CellDef {
-            name: "hi".into(),
-            init: ScalarValue::Number(1.0),
-        }],
+        vec![
+            CellDef {
+                name: "hi".into(),
+                init: ScalarValue::Number(1.0),
+            },
+            CellDef {
+                name: "label".into(),
+                init: ScalarValue::Str("kept".into()),
+            },
+        ],
         vec![],
         vec![],
         vec![SeriesDef {
@@ -229,14 +220,19 @@ fn cell_graph_eval_table_count_interp_and_atomic_rollback_parity() {
     );
     assert_eq!(g_ops.snapshot_mutable_state(), before);
     assert_eq!(
-        g_ops.apply_assignments(&[AssignOp {
-            target_cell: 0,
-            expr: FormulaExpr::Lit(ScalarValue::Number(120.0)),
-        }]),
+        g_ops.apply_assignments(&[
+            AssignOp {
+                target_cell: 1,
+                expr: FormulaExpr::Lit(ScalarValue::Str("discarded".into())),
+            },
+            AssignOp {
+                target_cell: 0,
+                expr: FormulaExpr::Lit(ScalarValue::Number(120.0)),
+            },
+        ]),
         Err(WireError::OpLimitExceeded)
     );
     assert_eq!(g_ops.snapshot_mutable_state(), before);
-    let _ = g_overflow.set_cell(0, ScalarValue::Number(20.0)).unwrap();
 
     // Simultaneous assignments see pre-event cell values and update cleanly.
     g.apply_assignments(&[
@@ -250,7 +246,11 @@ fn cell_graph_eval_table_count_interp_and_atomic_rollback_parity() {
         },
         AssignOp {
             target_cell: 1,
-            expr: FormulaExpr::Lit(ScalarValue::Number(4.0)),
+            expr: FormulaExpr::Binary(
+                BinaryOp::Div,
+                Box::new(FormulaExpr::Cell(0)),
+                Box::new(FormulaExpr::Lit(ScalarValue::Number(25.0))),
+            ),
         },
         AssignOp {
             target_cell: 3,
@@ -258,6 +258,7 @@ fn cell_graph_eval_table_count_interp_and_atomic_rollback_parity() {
         },
     ])
     .unwrap();
+    assert_eq!(g.cell_value(1), Some(&ScalarValue::Number(4.0)));
     assert_eq!(g.calc_value(0), Some(&ScalarValue::Number(500.0)));
     assert_eq!(g.calc_value(3), Some(&ScalarValue::Number(-125.0)));
     assert_eq!(

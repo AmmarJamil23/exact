@@ -14,7 +14,25 @@ use alloc::vec::Vec;
 /// Checked, fallible frame encoder enforcing all wire ceilings (`P13`, `LLP 1222.002` D2).
 /// Replaces truncating `as` casts at every production server call site.
 pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, WireError> {
+    encode_checked(profile, frame).map(|(bytes, _)| bytes)
+}
+
+/// Seal an X3WD skeleton by hashing its encoding with the ID set to zero.
+pub fn try_seal_widget_skeleton(frame: &Frame) -> Result<(Vec<u8>, u64), WireError> {
+    if !matches!(frame, Frame::Skeleton { skeleton_id: 0, .. }) {
+        return Err(WireError::InvalidTag);
+    }
+    let (mut bytes, position) = encode_checked(Profile::Sandboxed, frame)?;
+    let start = position.ok_or(WireError::InvalidTag)?;
+    let id = crate::codec::compute_skeleton_id(&bytes);
+    let encoded = id.to_le_bytes();
+    bytes[start..start + encoded.len()].copy_from_slice(&encoded);
+    Ok((bytes, id))
+}
+
+fn encode_checked(profile: Profile, frame: &Frame) -> Result<(Vec<u8>, Option<usize>), WireError> {
     let mut out = Vec::with_capacity(estimated_frame_bytes(profile, frame));
+    let mut skeleton_id_position = None;
     out.extend_from_slice(&profile.magic());
     out.push(WIRE_VERSION);
     match frame {
@@ -62,6 +80,7 @@ pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, Wire
                 return Err(WireError::BudgetExceeded);
             }
             out.push(2);
+            skeleton_id_position = Some(out.len());
             out.extend_from_slice(&skeleton_id.to_le_bytes());
             out.extend_from_slice(&version.to_le_bytes());
             try_put_u16(&mut out, cells.len())?;
@@ -162,7 +181,7 @@ pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, Wire
     if out.len() > profile.max_frame_bytes() {
         return Err(WireError::BudgetExceeded);
     }
-    Ok(out)
+    Ok((out, skeleton_id_position))
 }
 
 fn try_put_u16(out: &mut Vec<u8>, v: usize) -> Result<(), WireError> {

@@ -1,9 +1,18 @@
 use super::*;
 use exact_kernel_style::style::metrics::Column;
 
-pub(super) fn uikit(plan: &Plan, mut inputs: exact_core_engine::HostInputs) -> CoreEngine {
+pub(super) fn uikit(plan: &Plan, inputs: exact_core_engine::HostInputs) -> CoreEngine {
+    with_row_inset(plan, inputs, 20.)
+}
+
+fn with_row_inset(
+    plan: &Plan,
+    mut inputs: exact_core_engine::HostInputs,
+    inset: f32,
+) -> CoreEngine {
     inputs.column = Column::Ios;
     let links = exact_core_plan::Links {
+        uikit_row_inset: Some(exact_core::layout_seam::point_units(inset).unwrap()),
         native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
         ..exact_core_link::DYNAMIC.in_column(Column::Web)
     };
@@ -436,6 +445,12 @@ fn check_controller_margins(column: Column) {
 
 #[test]
 fn inset_section_labels_follow_the_card_and_keep_authored_edges() {
+    for inset in [16., 20., 17.5] {
+        check_label_inset(inset);
+    }
+}
+
+fn check_label_inset(inset: f32) {
     let plan = compile(
         r#"
 routes nav:
@@ -460,7 +475,7 @@ component App:
                 text "More"
 "#,
     );
-    let mut engine = uikit(&plan, host(sample_at(466., 678.).viewport()));
+    let mut engine = with_row_inset(&plan, host(sample_at(466., 678.).viewport()), inset);
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     sync_snapshot(&mut engine, &mut scene);
@@ -488,8 +503,8 @@ component App:
         sync_snapshot(&mut engine, &mut scene);
         let [left, right] = margins.unwrap_or([16., 16.]);
         for (parent, text, start) in [
-            ("header", "heading", left + 20.),
-            ("footer", "note", left + 20.),
+            ("header", "heading", left + inset),
+            ("footer", "note", left + inset),
             ("custom", "override", 7.),
         ] {
             let frame = node_frame(&mut engine, &scene, parent);
@@ -497,11 +512,11 @@ component App:
             assert_eq!(x, start, "{text} at {margins:?}");
             assert_eq!(
                 frame.2 - x - w,
-                right + 20.,
+                right + inset,
                 "{text} trailing at {margins:?}"
             );
         }
-        assert_eq!(node_frame(&mut engine, &scene, "label").0, 20.);
+        assert_eq!(node_frame(&mut engine, &scene, "label").0, inset);
         if let Some(sides) = margins {
             assert_eq!(
                 engine.update_controller(owner, report, None, sides),

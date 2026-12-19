@@ -6,10 +6,20 @@ use super::*;
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 
+#[cfg(not(exact_core_no_std))]
+pub(super) type LiveMap =
+    std::collections::HashMap<SlotId, u32, core::hash::BuildHasherDefault<exact_schema::IdHasher>>;
+#[cfg(exact_core_no_std)]
+pub(super) type LiveMap = BTreeMap<SlotId, u32>;
+
+pub(super) fn slot_key(id: SlotId) -> u64 {
+    u64::from(id.slot) << 32 | u64::from(id.generation)
+}
+
 #[derive(Clone, Default)]
 pub(in crate::state) struct Mounts {
     retired: Vec<u32>,
-    pub(in crate::state) live: BTreeMap<SlotId, u32>,
+    pub(in crate::state) live: LiveMap,
 }
 
 #[derive(Default)]

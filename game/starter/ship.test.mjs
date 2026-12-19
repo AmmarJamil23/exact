@@ -4,7 +4,7 @@
 // copy's own directory and the delivery pages besides, which takes minutes, so this runs
 // hourly, with `GAME_COPIES=ship`; the laws of a copy are checked in `game/dev/tests`. The member
 // copy is made in a directory this check makes, and no other directory is removed.
-import { afterAll, describe, test } from 'bun:test';
+import { afterAll, beforeAll, describe, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
@@ -51,6 +51,55 @@ async function checkRestoredGlide(dir) {
   assert(!(await restore(faster)).equals(original), 'a restored edit must change the delivered game');
   assert((await restore(source)).equals(original), 'restoring the source must restore the original game');
 }
+
+describe.skipIf(process.env.GAME_COPIES !== 'ship')('a backdated edit to a sounding game', () => {
+  let original, edited, restored;
+  beforeAll(async () => {
+    const dir = join(root.dir, 'chimes'), fixture = join(ENGINE, 'game/web/sounding');
+    cpSync(join(fixture, 'examples'), join(dir, 'examples'), { recursive: true });
+    cpSync(join(ENGINE, 'game/web/bytes-recorded.json'), join(dir, 'page-records.json'));
+    symlinkSync(ENGINE, join(dir, 'engine'), 'dir');
+    cpSync(join(ENGINE, 'rust-toolchain.toml'), join(dir, 'rust-toolchain.toml'));
+    const manifest = read(fixture, 'Cargo.toml')
+      .replace('exact-game-web-sounding', 'chimes').replaceAll('path = "..', 'path = "engine/game/web');
+    writeFileSync(join(dir, 'Cargo.toml'), ownManifest(manifest, Bun.TOML.parse(read(ENGINE, 'game/Cargo.toml')), commit));
+    writeFileSync(join(dir, 'page.mjs'), read(fixture, 'page.mjs').replace("package: 'exact-game-web-sounding'", "package: 'chimes', seed: 1"));
+    writeFileSync(join(dir, 'examples/schema.rs'), 'fn main() { exact_game_web::schema::print::<chimes::Sounding>(1); }');
+    writeFileSync(join(dir, 'examples/sounds.rs'), read(fixture, 'examples/sounds.rs').replace('exact_game_web_sounding', 'chimes'));
+    cpSync(join(fixture, 'src'), join(dir, 'src'), { recursive: true });
+    seedLock(dir, ENGINE);
+
+    const file = join(dir, 'src/lib.rs'), source = read(file);
+    const change = source.replaceAll('Ears', 'Hats').replaceAll('"bell"', '"ring"').replace('440.0', '550.0');
+    assert.equal(Buffer.byteLength(change), Buffer.byteLength(source));
+    const build = async text => {
+      writeFileSync(file, text);
+      utimesSync(file, 1, 1);
+      await run([process.execPath, 'game/web/build.mjs', '--game', dir, '--toolchain', 'stable'], { cwd: ENGINE });
+      const dist = join(dir, 'dist');
+      return {
+        wasm: readFileSync(join(dist, 'fixture.wasm')),
+        schema: Object.values(JSON.parse(read(dist, 'names.json'))),
+        sounds: Object.values(JSON.parse(read(dist, 'refusals.json')).names),
+      };
+    };
+    original = await build(source);
+    edited = await build(change);
+    restored = await build(source);
+  }, 1_200_000);
+
+  test('stable Wasm changes and returns to the original bytes', () => {
+    assert(!edited.wasm.equals(original.wasm), 'the delivered module still plays the original game');
+    assert(restored.wasm.equals(original.wasm), 'restoring the source must restore the module');
+  });
+  for (const [helper, oldName, newName] of [['schema', 'Ears', 'Hats'], ['sounds', 'bell', 'ring']]) {
+    test(`the native ${helper} example publishes the current names`, () => {
+      assert(original[helper].includes(oldName));
+      assert(edited[helper].includes(newName) && !edited[helper].includes(oldName), `expected ${newName} in place of ${oldName}`);
+      assert.deepEqual(restored[helper], original[helper]);
+    });
+  }
+});
 
 describe.skipIf(process.env.GAME_COPIES !== 'ship')('a copy of each starter ships with no file edited', () => {
   for (const kind of readdirSync(import.meta.dir).filter(kind => existsSync(join(import.meta.dir, kind, 'page.mjs'))).sort()) {

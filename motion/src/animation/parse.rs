@@ -11,10 +11,10 @@
 
 use super::{Animation, AnimationError, Animations, Direction, FillMode, Keyframe, Keyframes};
 use crate::easing::Easing;
-use crate::parse::{easing, split_top_level, time, ParseError};
+use crate::parse::{easing, time, ParseError};
 use crate::property::{Property, Value};
 use crate::transition::TimingFunction;
-use crate::word;
+use crate::word::{self, split_top_level};
 use exact_num::Shortest;
 use std::fmt::Write as _;
 
@@ -381,12 +381,12 @@ impl Keyframes {
                 let write_colour = |out: &mut String, prop: Property, val: Value| {
                     if let Some((_, night)) = frame.dark.iter().find(|(q, _)| *q == prop) {
                         out.push_str("light-dark(");
-                        write_color_css(out, val);
+                        crate::color::write_css(out, val);
                         out.push_str(", ");
-                        write_color_css(out, *night);
+                        crate::color::write_css(out, *night);
                         out.push(')');
                     } else {
-                        write_color_css(out, val);
+                        crate::color::write_css(out, val);
                     }
                 };
                 match p {
@@ -416,25 +416,6 @@ pub fn value_css(property: Property, v: Value) -> String {
     let mut out = String::with_capacity(24);
     write_value_css(&mut out, property, v);
     out
-}
-
-fn write_color_css(out: &mut String, v: Value) {
-    if v.oklab {
-        let a = v.w.clamp(0.0, 1.0);
-        let c = |x: f64| Shortest(if a == 0.0 { 0.0 } else { x / a });
-        let _ = write!(
-            out,
-            "oklab({} {} {} / {})",
-            c(v.x),
-            c(v.y),
-            c(v.z),
-            Shortest(a)
-        );
-        return;
-    }
-    let [r, g, b, _] = v.to_rgba8();
-    let a = v.w.clamp(0.0, 1.0);
-    let _ = write!(out, "rgba({r}, {g}, {b}, {})", Shortest(a));
 }
 
 fn write_value_css(out: &mut String, property: Property, v: Value) {
@@ -501,7 +482,7 @@ fn write_value_css(out: &mut String, property: Property, v: Value) {
                 Shortest(v.w)
             );
         }
-        _ => write_color_css(out, v),
+        _ => crate::color::write_css(out, v),
     }
 }
 

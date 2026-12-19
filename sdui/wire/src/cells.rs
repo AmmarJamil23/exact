@@ -176,6 +176,20 @@ pub enum MathFn {
 }
 
 impl MathFn {
+    fn arity(self) -> usize {
+        match self {
+            Self::Abs
+            | Self::Floor
+            | Self::Ceil
+            | Self::Round
+            | Self::Sqrt
+            | Self::Log
+            | Self::Exp => 1,
+            Self::Min | Self::Max | Self::Pow | Self::Mod => 2,
+            Self::Clamp => 3,
+        }
+    }
+
     pub fn from_tag(t: u8) -> Option<Self> {
         match t {
             0 => Some(Self::Abs),
@@ -492,7 +506,7 @@ impl WidgetCellGraph {
         }
         let mut budget = MAX_EVAL_OPS_PER_TURN;
         let mut staged: [Option<(usize, ScalarValue)>; MAX_ASSIGNMENTS_PER_EVENT] =
-            [None, None, None, None];
+            [const { None }; MAX_ASSIGNMENTS_PER_EVENT];
         for (slot, op) in staged.iter_mut().zip(ops.iter()) {
             let val = eval_expr(
                 &op.expr,
@@ -522,13 +536,9 @@ impl WidgetCellGraph {
             };
             *slot = Some((usize::from(op.target_cell), coerced));
         }
-        let mut previous: [Option<(usize, ScalarValue)>; MAX_ASSIGNMENTS_PER_EVENT] =
-            [None, None, None, None];
-        for (prev_slot, staged_slot) in previous.iter_mut().zip(staged.iter_mut()) {
-            if let Some((idx, val)) = staged_slot.take() {
-                let old = core::mem::replace(&mut self.values[idx], val);
-                *prev_slot = Some((idx, old));
-            }
+        // Swapping leaves the old values in the same slots for rollback.
+        for (idx, value) in staged.iter_mut().flatten() {
+            core::mem::swap(&mut self.values[*idx], value);
         }
         match self.recompute_with_budget(&mut budget) {
             Ok(()) => {
@@ -536,10 +546,8 @@ impl WidgetCellGraph {
                 Ok(())
             }
             Err(e) => {
-                for prev_slot in previous.iter_mut().rev() {
-                    if let Some((idx, old)) = prev_slot.take() {
-                        self.values[idx] = old;
-                    }
+                for (idx, old) in staged.into_iter().flatten() {
+                    self.values[idx] = old;
                 }
                 Err(e)
             }
@@ -819,18 +827,7 @@ pub fn validate_expr(
             )
         }
         FormulaExpr::Math(f, args) => {
-            let expected = match f {
-                MathFn::Abs
-                | MathFn::Floor
-                | MathFn::Ceil
-                | MathFn::Round
-                | MathFn::Sqrt
-                | MathFn::Log
-                | MathFn::Exp => 1,
-                MathFn::Min | MathFn::Max | MathFn::Pow | MathFn::Mod => 2,
-                MathFn::Clamp => 3,
-            };
-            if args.len() != expected {
+            if args.len() != f.arity() {
                 return Err(WireError::InvalidTag);
             }
             for a in args {
@@ -941,6 +938,9 @@ fn eval_math(
     loop_var: Option<f64>,
     budget: &mut usize,
 ) -> Result<f64, WireError> {
+    if args.len() != func.arity() {
+        return Err(WireError::InvalidTag);
+    }
     let mut vals = [0.0f64; 3];
     for (slot, a) in vals.iter_mut().zip(args.iter()) {
         *slot = eval_f64(a, cells, calcs, tables, loop_var, budget)?;

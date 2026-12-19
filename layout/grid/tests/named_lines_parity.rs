@@ -6,42 +6,43 @@ use exact_layout_grid::GridLineNames;
 
 #[test]
 fn named_lines_span_binary_search_matches_linear_scan_exhaustively() {
-    let (_sizes, lines) = GridLineNames::split_repeated_template(
-        "[col] 10px repeat(6, [col mid] 20px [col]) [end]",
+    let (_, lines) = GridLineNames::split_repeated_template(
+        "[col] 10px repeat(3, [col] 20px 30px [col]) [end]",
         1,
     )
     .unwrap();
-    // Explicit lines with `col`: 1, 2, 3, 4, 5, 6, 7, 8; tracks = 7.
-    for anchor in -9..=12 {
-        if anchor == 0 {
-            continue;
-        }
+    // Repeated groups share a boundary. The explicit matches are 1, 2, 4, 6 and 8.
+    for anchor in (-9..=12).filter(|&n| n != 0) {
+        let start = if anchor > 0 { anchor } else { 9 + anchor };
         for span in 1..=10 {
             for forward in [true, false] {
-                let got = lines.resolve_span_from(anchor, span, "col", forward, 7);
-                assert!(got.is_ok(), "anchor={anchor} span={span} forward={forward}");
+                let step = if forward { 1 } else { -1 };
+                let distance = (1..)
+                    .filter(|d| {
+                        let line = start + d * step;
+                        [1, 2, 4, 6, 8].contains(&line) || if forward { line > 8 } else { line < 1 }
+                    })
+                    .nth(span as usize - 1)
+                    .unwrap();
+                assert_eq!(
+                    lines.resolve_span_from(anchor, span, "col", forward, 7),
+                    Ok(GridLine::Span(distance as u32)),
+                    "anchor={anchor} span={span} forward={forward}"
+                );
             }
         }
     }
-    // Spot-check forward and backward exact distances against explicit lines [1..=8].
+}
+
+#[test]
+fn backward_named_span_checks_the_distance_between_representable_lines() {
+    let lines = GridLineNames::default();
+    let span = "span 2147483647 x";
     assert_eq!(
-        lines.resolve_span_from(1, 3, "col", true, 7),
-        Ok(GridLine::Span(3))
+        lines.resolve_pair([span, "1"], 0, true),
+        Ok([GridLine::Span(i32::MAX as u32), GridLine::Line(1)])
     );
-    assert_eq!(
-        lines.resolve_span_from(8, 3, "col", false, 7),
-        Ok(GridLine::Span(3))
-    );
-    // Past explicit end falls into implicit tracks starting at max(tracks+2, pos_anchor+1) = 9.
-    assert_eq!(
-        lines.resolve_span_from(6, 4, "col", true, 7),
-        Ok(GridLine::Span(4))
-    );
-    // Before explicit start falls into implicit lines 0, -1, ...
-    assert_eq!(
-        lines.resolve_span_from(2, 3, "col", false, 7),
-        Ok(GridLine::Span(3))
-    );
+    assert_eq!(lines.resolve_pair([span, "2"], 0, true), Err("grid-line"));
 }
 
 #[test]

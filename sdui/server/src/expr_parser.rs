@@ -245,11 +245,14 @@ pub fn parse_formula(input: &str, ctx: &ParseCtx<'_>) -> Result<FormulaExpr, Par
         current,
         ctx,
     };
-    let expr = p.ternary(0)?;
-    if *p.peek() != Tok::Eof {
-        return Err(ParseError(format!("trailing token {:?}", p.peek())));
-    }
-    Ok(expr)
+    let error = match p.ternary(0) {
+        Ok(expr) if *p.peek() == Tok::Eof => return Ok(expr),
+        Ok(_) => ParseError(format!("trailing token {:?}", p.peek())),
+        Err(error) => error,
+    };
+    // A lexical error anywhere in the formula takes precedence over a parse error.
+    while p.lexer.next_token()? != Tok::Eof {}
+    Err(error)
 }
 
 /// Parses a template text string with `{expr}` interpolation spans into a `FormulaExpr`.

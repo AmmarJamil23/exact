@@ -131,20 +131,18 @@ impl GridLineNames {
         self.lines.get_mut(name).expect("inserted")
     }
 
-    fn get_with_suffix(&self, name: &str, suffix: &str) -> Option<&Vec<i32>> {
-        let total = name.len().saturating_add(suffix.len());
-        if total <= 128 {
-            let mut buf = [0u8; 128];
-            buf[..name.len()].copy_from_slice(name.as_bytes());
-            buf[name.len()..total].copy_from_slice(suffix.as_bytes());
-            if let Ok(key) = core::str::from_utf8(&buf[..total]) {
-                return self.lines.get(key);
-            }
-        }
-        let mut key = String::with_capacity(total);
-        key.push_str(name);
-        key.push_str(suffix);
-        self.lines.get(&key)
+    fn area_edge(&self, name: &str, end: bool) -> Option<GridLine> {
+        let suffix = if end { "-end" } else { "-start" };
+        let mut buf = [0; 128];
+        let key = if let Some(bytes) = buf.get_mut(..name.len() + suffix.len()) {
+            let (base, tail) = bytes.split_at_mut(name.len());
+            base.copy_from_slice(name.as_bytes());
+            tail.copy_from_slice(suffix.as_bytes());
+            core::str::from_utf8(bytes).ok()?
+        } else {
+            &[name, suffix].concat()
+        };
+        self.named_lines(key).first().copied().map(GridLine::Line)
     }
 
     fn append_repeat(&mut self, group: &Self, copies: usize) -> Result<(), &'static str> {
@@ -176,10 +174,7 @@ impl GridLineNames {
     /// area is a rectangle; `.` cells are unnamed.
     #[inline]
     pub fn from_areas(rows: &[&str]) -> Result<[Self; 2], &'static str> {
-        if rows.is_empty() {
-            return Err("grid-area");
-        }
-        let mut width = 0usize;
+        let mut width = None;
         let mut bounds: BTreeMap<&str, ([usize; 4], usize)> = BTreeMap::new();
         for (r, &row) in rows.iter().enumerate() {
             let mut cols = 0usize;
@@ -196,15 +191,12 @@ impl GridLineNames {
                 *b = [b[0].min(r), b[1].max(r + 1), b[2].min(c), b[3].max(c + 1)];
                 *count += 1;
             }
-            if r == 0 {
-                if cols == 0 {
-                    return Err("grid-area");
-                }
-                width = cols;
-            } else if cols != width {
+            if cols == 0 || width.is_some_and(|w| w != cols) {
                 return Err("grid-area");
             }
+            width = Some(cols);
         }
+        let width = width.ok_or("grid-area")?;
         let mut lines = [
             Self::default().with_explicit_tracks(rows.len()),
             Self::default().with_explicit_tracks(width),
@@ -218,23 +210,12 @@ impl GridLineNames {
                 return Err("grid-area");
             }
             for (axis, [start, end]) in [[r0, r1], [c0, c1]].into_iter().enumerate() {
-                let line = |at: usize| i32::try_from(at + 1).map_err(|_| "grid-area");
-                let mut start_key = String::with_capacity(name.len() + 6);
-                start_key.push_str(name);
-                start_key.push_str("-start");
-                lines[axis]
-                    .lines
-                    .entry(start_key)
-                    .or_default()
-                    .push(line(start)?);
-                let mut end_key = String::with_capacity(name.len() + 4);
-                end_key.push_str(name);
-                end_key.push_str("-end");
-                lines[axis]
-                    .lines
-                    .entry(end_key)
-                    .or_default()
-                    .push(line(end)?);
+                for (suffix, at) in [("-start", start), ("-end", end)] {
+                    let line = i32::try_from(at + 1).map_err(|_| "grid-area")?;
+                    lines[axis]
+                        .lines
+                        .insert([name, suffix].concat(), vec![line]);
+                }
             }
         }
         Ok(lines)
@@ -324,45 +305,34 @@ impl GridLineNames {
                 .ok_or("grid-line")?
         };
         let list = self.named_lines(name);
-        if forward {
-            let first_after = list.partition_point(|&line| line <= pos_anchor);
-            let available = list.len() - first_after;
-            let want = span_count as usize;
-            if want <= available {
-                let line = list[first_after + want - 1];
-                let diff = line.checked_sub(pos_anchor).ok_or("grid-line")?;
-                return Ok(GridLine::Span(
-                    u32::try_from(diff).map_err(|_| "grid-line")?,
-                ));
+        let want = span_count as usize;
+        // Count remaining occurrences beyond the grid, or beyond the anchor
+        // if it already lies outside that edge.
+        let target = if forward {
+            let after = &list[list.partition_point(|&line| line <= pos_anchor)..];
+            if want <= after.len() {
+                after[want - 1]
+            } else {
+                let end = tracks.checked_add(1).ok_or("grid-line")?.max(pos_anchor);
+                end.checked_add(span_count - after.len() as i32)
+                    .ok_or("grid-line")?
             }
-            let rem = span_count - available as i32;
-            // Implicit lines starting at max(tracks + 2, pos_anchor + 1).
-            let tracks_end = tracks.checked_add(2).ok_or("grid-line")?;
-            let next_anchor = pos_anchor.checked_add(1).ok_or("grid-line")?;
-            let first_implicit = tracks_end.max(next_anchor);
-            let target = first_implicit.checked_add(rem - 1).ok_or("grid-line")?;
-            let diff = target.checked_sub(pos_anchor).ok_or("grid-line")?;
-            let span = u32::try_from(diff).map_err(|_| "grid-line")?;
-            Ok(GridLine::Span(span))
         } else {
-            let count_before = list.partition_point(|&line| line < pos_anchor);
-            let want = span_count as usize;
-            if want <= count_before {
-                let line = list[count_before - want];
-                let diff = pos_anchor.checked_sub(line).ok_or("grid-line")?;
-                return Ok(GridLine::Span(
-                    u32::try_from(diff).map_err(|_| "grid-line")?,
-                ));
+            let before = list.partition_point(|&line| line < pos_anchor);
+            if want <= before {
+                list[before - want]
+            } else {
+                pos_anchor
+                    .min(1)
+                    .checked_sub(span_count - before as i32)
+                    .ok_or("grid-line")?
             }
-            let rem = span_count - count_before as i32;
-            // Implicit lines below explicit line 1: 0, -1, -2, ... (or below pos_anchor).
-            let prev_anchor = pos_anchor.checked_sub(1).ok_or("grid-line")?;
-            let first_implicit = 0i32.min(prev_anchor);
-            let target = first_implicit.checked_sub(rem - 1).ok_or("grid-line")?;
-            let diff = pos_anchor.checked_sub(target).ok_or("grid-line")?;
-            let span = u32::try_from(diff).map_err(|_| "grid-line")?;
-            Ok(GridLine::Span(span))
-        }
+        };
+        let distance = target
+            .checked_sub(pos_anchor)
+            .and_then(i32::checked_abs)
+            .ok_or("grid-line")?;
+        Ok(GridLine::Span(distance as u32))
     }
 
     /// A placement edge named `name` (CSS Grid 2 §8.3.1): the first line
@@ -370,13 +340,8 @@ impl GridLineNames {
     /// which an area also gives, else the first line named `name`.
     #[inline]
     pub fn resolve_edge(&self, name: &str, end: bool) -> Result<GridLine, &'static str> {
-        let suffix = if end { "-end" } else { "-start" };
-        self.get_with_suffix(name, suffix)
-            .and_then(|v| v.first())
-            .or_else(|| self.lines.get(name).and_then(|v| v.first()))
-            .copied()
-            .map(GridLine::Line)
-            .ok_or("grid-line")
+        self.area_edge(name, end)
+            .map_or_else(|| self.resolve_nth(name, 1, 0, false), Ok)
     }
 
     /// Resolve a full pair `[start_raw, end_raw]` of CSS grid-line placement strings
@@ -392,72 +357,40 @@ impl GridLineNames {
             .unwrap_or(i32::MAX)
             .max(self.explicit_tracks);
         let parsed = [parse_raw_line(raw[0])?, parse_raw_line(raw[1])?];
-        // Both sides span -> second span is ignored and treated as `auto` (CSS Grid 2 §8.3).
-        let (p0, p1) = match (parsed[0], parsed[1]) {
-            (
-                RawLine::Span(_) | RawLine::SpanNamed(_, _),
-                RawLine::Span(_) | RawLine::SpanNamed(_, _),
-            ) => (parsed[0], RawLine::Auto),
-            pair => pair,
-        };
-        let resolve_definite = |p: RawLine<'_>,
-                                end: bool|
-         -> Result<Option<GridLine>, &'static str> {
-            match p {
-                RawLine::Auto => Ok(Some(GridLine::Auto)),
-                RawLine::Number(n) => Ok(Some(GridLine::Line(n))),
-                RawLine::Span(n) => Ok(Some(GridLine::Span(n))),
-                RawLine::Ident(name) => {
-                    let suffix = if end { "-end" } else { "-start" };
-                    if let Some(&line) = self.get_with_suffix(name, suffix).and_then(|v| v.first())
-                    {
-                        return Ok(Some(GridLine::Line(line)));
-                    }
-                    self.resolve_nth(name, 1, tracks, allow_unknown).map(Some)
-                }
+        let mut lines = [GridLine::Auto; 2];
+        for (side, edge) in parsed.into_iter().enumerate() {
+            lines[side] = match edge {
+                RawLine::Auto => GridLine::Auto,
+                RawLine::Number(n) => GridLine::Line(n),
+                RawLine::Span(n) => GridLine::Span(n),
+                RawLine::Ident(name) => self
+                    .area_edge(name, side == 1)
+                    .map_or_else(|| self.resolve_nth(name, 1, tracks, allow_unknown), Ok)?,
                 RawLine::NumberIdent(n, name) => {
-                    self.resolve_nth(name, n, tracks, allow_unknown).map(Some)
+                    self.resolve_nth(name, n, tracks, allow_unknown)?
                 }
-                RawLine::SpanNamed(_, _) => Ok(None),
-            }
-        };
-        let d0 = resolve_definite(p0, false)?;
-        let d1 = resolve_definite(p1, true)?;
-        match (d0, d1, p0, p1) {
-            (Some(a), Some(b), _, _) => Ok([a, b]),
-            (Some(GridLine::Line(anchor)), None, _, RawLine::SpanNamed(cnt, name)) => {
-                let span = self.resolve_span_from(anchor, cnt, name, true, tracks)?;
-                Ok([GridLine::Line(anchor), span])
-            }
-            (None, Some(GridLine::Line(anchor)), RawLine::SpanNamed(cnt, name), _) => {
-                let span = self.resolve_span_from(anchor, cnt, name, false, tracks)?;
-                Ok([span, GridLine::Line(anchor)])
-            }
-            // Auto-placed item with `span <n> <ident>` only: CSS Grid §8.3.1 treats
-            // a named span without a definite opposite line as `span 1`.
-            (None, Some(GridLine::Auto), RawLine::SpanNamed(_, _), _) => {
-                Ok([GridLine::Span(1), GridLine::Auto])
-            }
-            (Some(GridLine::Auto), None, _, RawLine::SpanNamed(_, _)) => {
-                Ok([GridLine::Auto, GridLine::Span(1)])
-            }
-            _ => Err("grid-line"),
+                // A named span occupies one track unless the opposite line is definite.
+                RawLine::SpanNamed(_, _) => GridLine::Span(1),
+            };
         }
+        // CSS Grid 2 §8.3.1 drops the end span when both edges specify spans.
+        if matches!(lines, [GridLine::Span(_), GridLine::Span(_)]) {
+            lines[1] = GridLine::Auto;
+        }
+        for (side, edge) in parsed.into_iter().enumerate() {
+            if let (RawLine::SpanNamed(n, name), GridLine::Line(anchor)) = (edge, lines[1 - side]) {
+                lines[side] = self.resolve_span_from(anchor, n, name, side == 1, tracks)?;
+            }
+        }
+        Ok(lines)
     }
 
     #[inline]
     pub fn resolve(&self, name: &str) -> Result<GridLine, &'static str> {
-        if self.get_with_suffix(name, "-start").is_some()
-            || self.get_with_suffix(name, "-end").is_some()
-        {
+        if self.area_edge(name, false).is_some() || self.area_edge(name, true).is_some() {
             return Err("grid-line");
         }
-        self.lines
-            .get(name)
-            .and_then(|v| v.first())
-            .copied()
-            .map(GridLine::Line)
-            .ok_or("grid-line")
+        self.resolve_nth(name, 1, 0, false)
     }
 }
 

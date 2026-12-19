@@ -76,11 +76,20 @@ pub(super) unsafe fn shortcut(
     note: &Control,
     key: VIRTUAL_KEY,
     pixels: impl Fn() -> Result<Vec<u32>>,
+    paste: impl FnOnce() -> Result<()>,
 ) -> Result<std::ops::Range<usize>> {
     let hwnd = note.hwnd;
+    HideCaret(Some(hwnd))?;
+    let hidden = pixels();
+    ShowCaret(Some(hwnd))?;
+    let hidden = hidden?;
+    assert!(pixels()? != hidden, "expected a visible caret");
+    paste()?;
+    assert!(note.store().owned_caret()?.is_none());
+    assert!(pixels()? == hidden, "old caret still visible for {key:?}");
+
     let text = note.store().value()?;
     assert!(!text.contains('X'));
-    let original = pixels()?;
     let replace = || -> Result<()> {
         reflow::press_key(window, note, VK_HOME, false, false, 1)?;
         reflow::press_key(window, note, key, true, true, 1)?;
@@ -94,7 +103,7 @@ pub(super) unsafe fn shortcut(
         assert!(start.elapsed() < LIMIT);
         paint(hwnd)?;
         assert!(
-            pixels()? == original,
+            pixels()? == hidden,
             "painted a queued selection for {key:?}"
         );
     }
@@ -102,7 +111,7 @@ pub(super) unsafe fn shortcut(
     assert!(note.store().painted_selection().is_none());
     let placed = settle(hwnd)?;
     let edited = pixels()?;
-    assert!(edited != original, "no visible edit for {key:?}");
+    assert!(edited != hidden, "no visible edit for {key:?}");
     assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
     assert_eq!(note.store().value()?, text);
     let selected = note.store().painted_selection().unwrap().0;
