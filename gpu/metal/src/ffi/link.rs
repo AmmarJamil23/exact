@@ -41,7 +41,7 @@ impl LinkControl {
             .send(job)
             .map_err(|_| "Metal pacing thread has ended".to_string())?;
         // A queued block also runs if the job arrived between runs, when there was no run to stop.
-        let stop = block2::RcBlock::new(|| {
+        let stop = block2::StackBlock::new(|| {
             if let Some(current) = CFRunLoop::current() {
                 current.stop();
             }
