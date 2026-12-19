@@ -36,6 +36,33 @@ fn rust_type(ty: &str) -> &'static str {
     }
 }
 
+fn encoded_len_expr(fields: &[(&str, &str)], prefix: &str, header_bytes: usize) -> String {
+    let (mut fixed, mut expr) = (header_bytes, String::new());
+    for &(name, ty) in fields {
+        fixed += match ty {
+            "u8" | "bool" => 1,
+            "u16" => 2,
+            "u32" => 4,
+            "u64" => 8,
+            _ => {
+                write!(expr, " + {prefix}{name}.len()").unwrap();
+                4
+            }
+        };
+    }
+    format!("{fixed}{expr}")
+}
+
+fn emit_rust_budget_checks(out: &mut String, indent: &str, prefix: &str, fields: &[(&str, &str)]) {
+    for &(name, ty) in fields {
+        match ty {
+            "text" => writeln!(out, "{indent}budget.check_text({prefix}{name}.len())?;").unwrap(),
+            "bytes" => writeln!(out, "{indent}budget.check_bytes({prefix}{name}.len())?;").unwrap(),
+            _ => {}
+        }
+    }
+}
+
 fn emit_rust_encode_field(out: &mut String, prefix: &str, name: &str, ty: &str) {
     match ty {
         "u8" => writeln!(out, "        buf.push({prefix}{name});").unwrap(),
@@ -45,24 +72,11 @@ fn emit_rust_encode_field(out: &mut String, prefix: &str, name: &str, ty: &str) 
             "        buf.extend_from_slice(&{prefix}{name}.to_le_bytes());"
         )
         .unwrap(),
-        "text" => {
-            writeln!(out, "        let b = {prefix}{name}.as_bytes();").unwrap();
-            writeln!(
-                out,
-                "        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());"
-            )
-            .unwrap();
-            writeln!(out, "        buf.extend_from_slice(b);").unwrap();
-        }
-        "bytes" => {
-            writeln!(out, "        let b = &{prefix}{name};").unwrap();
-            writeln!(
-                out,
-                "        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());"
-            )
-            .unwrap();
-            writeln!(out, "        buf.extend_from_slice(b);").unwrap();
-        }
+        "text" | "bytes" => writeln!(
+            out,
+            "        let b: &[u8] = {prefix}{name}.as_ref();\n        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());\n        buf.extend_from_slice(b);"
+        )
+        .unwrap(),
         other => panic!("unsupported encode type: {other}"),
     }
 }
@@ -242,32 +256,29 @@ fn main() {
          struct Reader<'a> {{ bytes: &'a [u8], pos: usize }}\n\
          impl<'a> Reader<'a> {{\n\
              fn new(bytes: &'a [u8]) -> Self {{ Self {{ bytes, pos: 0 }} }}\n\
-             fn remaining(&self) -> usize {{ self.bytes.len().saturating_sub(self.pos) }}\n\
-             fn take(&mut self, n: usize) -> Result<&'a [u8], WireError> {{\n\
-                 let end = self.pos.checked_add(n).ok_or(WireError::Truncated)?;\n\
-                 if end > self.bytes.len() {{ return Err(WireError::Truncated); }}\n\
-                 let slice = &self.bytes[self.pos..end];\n\
-                 self.pos = end;\n\
-                 Ok(slice)\n\
+             #[inline] fn remaining(&self) -> usize {{ self.bytes.len() - self.pos }}\n\
+             #[inline] fn take(&mut self, n: usize) -> Result<&'a [u8], WireError> {{\n\
+                 if n > self.bytes.len() - self.pos {{ return Err(WireError::Truncated); }}\n\
+                 let start = self.pos;\n\
+                 self.pos = start + n;\n\
+                 Ok(&self.bytes[start..start + n])\n\
              }}\n\
-             fn read_u8(&mut self) -> Result<u8, WireError> {{ Ok(self.take(1)?[0]) }}\n\
+             #[inline] fn read_u8(&mut self) -> Result<u8, WireError> {{ Ok(self.take(1)?[0]) }}\n\
              fn read_bool(&mut self) -> Result<bool, WireError> {{\n\
                  match self.read_u8()? {{ 0 => Ok(false), 1 => Ok(true), v => Err(WireError::InvalidBool(v)) }}\n\
              }}\n\
-             fn read_u16(&mut self) -> Result<u16, WireError> {{\n\
-                 let b: [u8; 2] = self.take(2)?.try_into().unwrap();\n\
-                 Ok(u16::from_le_bytes(b))\n\
+             #[inline] fn read_u16(&mut self) -> Result<u16, WireError> {{\n\
+                 Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))\n\
              }}\n\
-             fn read_u32(&mut self) -> Result<u32, WireError> {{\n\
-                 let b: [u8; 4] = self.take(4)?.try_into().unwrap();\n\
-                 Ok(u32::from_le_bytes(b))\n\
+             #[inline] fn read_u32(&mut self) -> Result<u32, WireError> {{\n\
+                 Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))\n\
              }}\n\
-             fn read_u64(&mut self) -> Result<u64, WireError> {{\n\
-                 let b: [u8; 8] = self.take(8)?.try_into().unwrap();\n\
-                 Ok(u64::from_le_bytes(b))\n\
+             #[inline] fn read_u64(&mut self) -> Result<u64, WireError> {{\n\
+                 Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))\n\
              }}\n\
              fn read_text(&mut self, budget: &DecodeBudget) -> Result<String, WireError> {{\n\
                  let len = self.read_u32()? as usize;\n\
+                 if len == 0 {{ return Ok(String::new()); }}\n\
                  budget.check_text(len)?;\n\
                  budget.check_alloc(len, self.remaining())?;\n\
                  let slice = self.take(len)?;\n\
@@ -275,6 +286,7 @@ fn main() {
              }}\n\
              fn read_bytes(&mut self, budget: &DecodeBudget) -> Result<Vec<u8>, WireError> {{\n\
                  let len = self.read_u32()? as usize;\n\
+                 if len == 0 {{ return Ok(Vec::new()); }}\n\
                  budget.check_bytes(len)?;\n\
                  budget.check_alloc(len, self.remaining())?;\n\
                  Ok(self.take(len)?.to_vec())\n\
@@ -315,6 +327,7 @@ fn main() {
            readU64() {{ if (this.remaining() < 8) throw new Error('truncated'); const v = this.view.getBigUint64(this.pos, true); this.pos += 8; return v; }}\n\
            readText(budget) {{\n\
              const len = this.readU32();\n\
+             if (len === 0) return '';\n\
              if (len > budget.maxText) throw new Error('budget:max_text');\n\
              const cap = Math.min(budget.maxAllocBytes, this.remaining() * 64);\n\
              if (len > cap) throw new Error('budget:max_alloc_bytes');\n\
@@ -322,6 +335,7 @@ fn main() {
            }}\n\
            readBytes(budget) {{\n\
              const len = this.readU32();\n\
+             if (len === 0) return new Uint8Array(0);\n\
              if (len > budget.maxBytes) throw new Error('budget:max_bytes');\n\
              const cap = Math.min(budget.maxAllocBytes, this.remaining() * 64);\n\
              if (len > cap) throw new Error('budget:max_alloc_bytes');\n\
@@ -378,24 +392,24 @@ fn main() {
     }
     writeln!(rs, "}}").unwrap();
     writeln!(rs, "impl Envelope {{").unwrap();
+    let env_len_expr = encoded_len_expr(&env_fields, "self.", 0);
     writeln!(
         rs,
-        "    pub fn encode(&self) -> Result<Vec<u8>, WireError> {{"
+        "    pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {{\n\
+             let budget = DecodeBudget::default();"
     )
     .unwrap();
-    writeln!(rs, "        let budget = DecodeBudget::default();").unwrap();
-    for (fname, fty) in &env_fields {
-        if *fty == "text" {
-            writeln!(rs, "        budget.check_text(self.{fname}.len())?;").unwrap();
-        } else if *fty == "bytes" {
-            writeln!(rs, "        budget.check_bytes(self.{fname}.len())?;").unwrap();
-        }
-    }
-    writeln!(rs, "        let mut buf = Vec::new();").unwrap();
+    emit_rust_budget_checks(&mut rs, "        ", "self.", &env_fields);
+    writeln!(rs, "        buf.reserve({env_len_expr});").unwrap();
     for (fname, fty) in &env_fields {
         emit_rust_encode_field(&mut rs, "self.", fname, fty);
     }
-    writeln!(rs, "        Ok(buf)\n    }}").unwrap();
+    writeln!(
+        rs,
+        "        Ok(())\n    }}\n\
+         pub fn encode(&self) -> Result<Vec<u8>, WireError> {{ let mut b = Vec::new(); self.encode_into(&mut b)?; Ok(b) }}"
+    )
+    .unwrap();
     writeln!(
         rs,
         "    pub fn decode(bytes: &[u8], budget: &DecodeBudget) -> Result<Self, WireError> {{\n\
@@ -468,32 +482,36 @@ fn main() {
     }
     writeln!(rs, "}}").unwrap();
 
-    writeln!(rs, "impl Message {{").unwrap();
     writeln!(
         rs,
-        "    pub fn encode(&self) -> Result<Vec<u8>, WireError> {{"
+        "impl Message {{\n\
+         pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {{\n\
+             let budget = DecodeBudget::default();\n\
+             match self {{"
     )
     .unwrap();
-    writeln!(rs, "        let budget = DecodeBudget::default();").unwrap();
-    writeln!(rs, "        let mut buf = Vec::new();").unwrap();
-    writeln!(rs, "        buf.extend_from_slice(&VERSION.to_le_bytes());").unwrap();
-    writeln!(rs, "        match self {{").unwrap();
     for (mname, mval) in msgs {
         let id = mval["id"].as_integer().unwrap() as u8;
         let mfields = fields(&mval["fields"]);
+        let len_expr = encoded_len_expr(&mfields, "m.", 3);
         writeln!(rs, "            Self::{mname}(m) => {{").unwrap();
-        writeln!(rs, "                buf.push({id});").unwrap();
+        emit_rust_budget_checks(&mut rs, "                ", "m.", &mfields);
+        writeln!(
+            rs,
+            "                buf.reserve({len_expr}); buf.extend_from_slice(&VERSION.to_le_bytes()); buf.push({id});"
+        )
+        .unwrap();
         for (fname, fty) in &mfields {
-            if *fty == "text" {
-                writeln!(rs, "                budget.check_text(m.{fname}.len())?;").unwrap();
-            } else if *fty == "bytes" {
-                writeln!(rs, "                budget.check_bytes(m.{fname}.len())?;").unwrap();
-            }
             emit_rust_encode_field(&mut rs, "m.", fname, fty);
         }
         writeln!(rs, "            }}").unwrap();
     }
-    writeln!(rs, "        }}\n        Ok(buf)\n    }}").unwrap();
+    writeln!(
+        rs,
+        "        }}\n        Ok(())\n    }}\n\
+         pub fn encode(&self) -> Result<Vec<u8>, WireError> {{ let mut b = Vec::new(); self.encode_into(&mut b)?; Ok(b) }}"
+    )
+    .unwrap();
 
     writeln!(
         rs,

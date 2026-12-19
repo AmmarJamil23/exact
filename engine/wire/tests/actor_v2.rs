@@ -199,3 +199,142 @@ if (OwnerLife.Retired !== 4) throw new Error("OwnerLife mismatch");
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn encode_into_reuses_buffers_handles_empty_fields_and_keeps_buf_clean_on_budget_error() {
+    use exact_engine_wire::{CumulativeBudget, MAX_TEXT};
+
+    let budget = DecodeBudget::default();
+    let empty_env = Envelope {
+        version: VERSION,
+        correlation: 0,
+        grant_id: 0,
+        stream_id: 0,
+        seq: 0,
+        account_partition_epoch: 0,
+        shape_id: 0,
+        ordering_key: String::new(),
+        payload: Vec::new(),
+    };
+    let mut scratch = Vec::new();
+    empty_env.encode_into(&mut scratch).unwrap();
+    assert_eq!(scratch, empty_env.encode().unwrap());
+    assert_eq!(Envelope::decode(&scratch, &budget).unwrap(), empty_env);
+
+    // Repeated buffer reuse across all 7 message variants including empty fields.
+    let messages = [
+        Message::StreamDeltaMsg(StreamDeltaMsg {
+            seq: 0,
+            ordering_key: String::new(),
+            shape_id: 0,
+            account_partition_epoch: 0,
+            payload: Vec::new(),
+        }),
+        Message::GrantCredit(GrantCredit {
+            stream_id: u64::MAX,
+            add_items: u32::MAX,
+            add_bytes: u32::MAX,
+        }),
+        Message::RetireCarrier(RetireCarrier {
+            carrier_generation: u64::MAX,
+        }),
+        Message::Prepare(Prepare {
+            op_id: 1,
+            attempt_id: 2,
+            idempotency_key: String::new(),
+        }),
+        Message::Ack(Ack {
+            op_id: 1,
+            attempt_id: 2,
+            ok: false,
+            detail: String::new(),
+        }),
+        Message::StatelessCall(StatelessCall {
+            correlation: 7,
+            grant_id: 8,
+            export_name: String::new(),
+            args_bytes: Vec::new(),
+        }),
+        Message::StatelessReply(StatelessReply {
+            correlation: 7,
+            ok: false,
+            value_bytes: Vec::new(),
+            error_text: "refused".into(),
+        }),
+    ];
+    for msg in &messages {
+        scratch.clear();
+        msg.encode_into(&mut scratch).unwrap();
+        let expected = msg.encode().unwrap();
+        assert_eq!(scratch, expected);
+        assert_eq!(Message::decode(&scratch, &budget).unwrap(), *msg);
+
+        // Truncating at every byte offset must fail cleanly without panic.
+        for cut in 0..expected.len() {
+            assert!(
+                matches!(
+                    Message::decode(&expected[..cut], &budget),
+                    Err(WireError::Truncated | WireError::Budget(_))
+                ),
+                "cut={cut} len={}",
+                expected.len()
+            );
+        }
+    }
+
+    // Budget refusal must leave caller's buffer untouched.
+    let mut untouched = vec![0xaa, 0xbb];
+    let oversized_msg = Message::Prepare(Prepare {
+        op_id: 1,
+        attempt_id: 1,
+        idempotency_key: "x".repeat(MAX_TEXT + 1),
+    });
+    assert!(matches!(
+        oversized_msg.encode_into(&mut untouched),
+        Err(WireError::Budget(_))
+    ));
+    assert_eq!(untouched, vec![0xaa, 0xbb]);
+
+    let oversized_env = Envelope {
+        ordering_key: "y".repeat(MAX_TEXT + 1),
+        ..empty_env.clone()
+    };
+    assert!(matches!(
+        oversized_env.encode_into(&mut untouched),
+        Err(WireError::Budget(_))
+    ));
+    assert_eq!(untouched, vec![0xaa, 0xbb]);
+
+    // Malformed bool and UTF-8 bytes are refused cleanly.
+    let mut bad_bool = Message::Ack(Ack {
+        op_id: 1,
+        attempt_id: 2,
+        ok: true,
+        detail: "ok".into(),
+    })
+    .encode()
+    .unwrap();
+    bad_bool[3 + 8 + 8] = 2;
+    assert_eq!(
+        Message::decode(&bad_bool, &budget),
+        Err(WireError::InvalidBool(2))
+    );
+
+    let mut bad_utf8 = Envelope {
+        ordering_key: "ab".into(),
+        ..empty_env
+    }
+    .encode()
+    .unwrap();
+    let text_start = 2 + 8 * 5 + 4 + 4;
+    bad_utf8[text_start] = 0xff;
+    assert_eq!(
+        Envelope::decode(&bad_utf8, &budget),
+        Err(WireError::InvalidUtf8)
+    );
+
+    // CumulativeBudget exact boundary vs overflow.
+    let mut tracker = CumulativeBudget::sandboxed_widget();
+    tracker.charge_bytes(131_072).unwrap();
+    assert_eq!(tracker.charge_bytes(1).unwrap_err().field, "max_bytes");
+}
