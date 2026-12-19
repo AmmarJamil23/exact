@@ -663,18 +663,23 @@ pub(crate) fn included(
         arm = node.arm;
     }
 }
-pub(crate) fn handlers(plan: &Plan) -> Vec<exact_plan::EventKind> {
+fn handler_events<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = exact_plan::EventKind> + 'a {
+    let cold = plan.facts.cold_region.is_some();
     plan.nodes
         .iter()
         .filter(|n| included(plan, n.parent, n.arm))
         .flat_map(|n| n.handlers.iter())
         .map(|h| plan.handler(h).event)
-        .filter(|e| plan.facts.cold_region.is_none() || *e != exact_plan::EventKind::Navigate)
-        .collect()
+        .filter(move |&e| !cold || e != exact_plan::EventKind::Navigate)
+}
+pub(crate) fn handlers(plan: &Plan) -> Vec<exact_plan::EventKind> {
+    handler_events(plan).collect()
 }
 pub(crate) fn handler_count(plan: &Plan) -> usize {
-    let count = &plan.facts.route_handlers;
-    *count.get_or_init(|| handlers(plan).len())
+    *plan
+        .facts
+        .route_handlers
+        .get_or_init(|| handler_events(plan).count())
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
     codes_for(plan, plan.facts.cold_region.is_some(), &BTreeSet::new())
@@ -764,12 +769,7 @@ pub(crate) fn sri_of(path: &str) -> String {
 
 pub(crate) fn import_map_markup(integrity: &BTreeMap<String, String>) -> (String, String) {
     let map = cold::Map::new(integrity, None);
-    let inner = map
-        .markup
-        .trim_start_matches("<script type=\"importmap\">")
-        .trim_end_matches("</script>");
-    let digest = crate::chunk_api::inline_digest(inner.as_bytes());
-    (map.markup, digest)
+    (map.markup, map.digest)
 }
 
 #[cfg(test)]

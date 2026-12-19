@@ -20,21 +20,16 @@ pub struct Declared<'a> {
 const MAIN_ONLY: &[Place<'static>] = &[Place::Main];
 const MAIN_AND_CONTEXT: &[Place<'static>] = &[Place::Main, Place::Context];
 
-fn ancestor_tab<'a>(
-    rows: &[Declared<'a>],
-    start: usize,
-    tab_contexts: &[&'a str],
-) -> Option<&'a str> {
-    let mut current = rows.get(start)?.parent;
+fn ancestor_tab<'a>(rows: &[Declared<'a>], start: usize, tabs: &[&'a str]) -> Option<&'a str> {
+    let mut cur = rows.get(start)?.parent;
     for _ in 0..rows.len() {
-        let idx = current?;
-        let row = rows.get(idx)?;
-        if row.tab && tab_contexts.contains(&row.name) {
+        let row = rows.get(cur?)?;
+        if row.tab && tabs.contains(&row.name) {
             return Some(row.name);
         }
-        current = row.parent;
+        cur = row.parent;
     }
-    tab_contexts.first().copied()
+    tabs.first().copied()
 }
 
 /// One typed parameter declaration attached to a declared route row (`LLP 1209` D1, `LLP 1212.000` D3).
@@ -55,48 +50,38 @@ pub(crate) fn with_table_typed<T>(
     typed_params: &[DeclaredParam<'_>],
     f: impl FnOnce(&Routes<'_>, &[Vec<Param<'_>>], &[Route<'_>]) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    let param_defs: Vec<Vec<_>> = rows
-        .iter()
-        .enumerate()
-        .map(|(row_idx, r)| {
-            let mut out = Vec::new();
-            for name in r
-                .pattern
-                .split('/')
-                .filter_map(|s| s.strip_prefix(':'))
-                .filter(|n| params.contains(n))
-            {
-                let kind = typed_params
-                    .iter()
-                    .find(|p| p.route_index == row_idx && p.name == name)
-                    .map_or(Kind::Text, |p| p.kind);
+    let mut param_defs = Vec::with_capacity(rows.len());
+    for (row_idx, r) in rows.iter().enumerate() {
+        let mut out: Vec<Param<'_>> = Vec::with_capacity(queries.len() + 2);
+        let mut add = |name, kind, required| {
+            if !out.iter().any(|e| e.name == name) {
                 out.push(Param {
                     name,
                     kind,
-                    required: true,
+                    required,
                 });
             }
-            for p in typed_params.iter().filter(|p| p.route_index == row_idx) {
-                if !out.iter().any(|existing| existing.name == p.name) {
-                    out.push(Param {
-                        name: p.name,
-                        kind: p.kind,
-                        required: p.required,
-                    });
-                }
-            }
-            for &q in queries {
-                if !out.iter().any(|existing| existing.name == q) {
-                    out.push(Param {
-                        name: q,
-                        kind: Kind::Text,
-                        required: false,
-                    });
-                }
-            }
-            out
-        })
-        .collect();
+        };
+        for name in r
+            .pattern
+            .split('/')
+            .filter_map(|s| s.strip_prefix(':'))
+            .filter(|n| params.contains(n))
+        {
+            let kind = typed_params
+                .iter()
+                .find(|p| p.route_index == row_idx && p.name == name)
+                .map_or(Kind::Text, |p| p.kind);
+            add(name, kind, true);
+        }
+        for p in typed_params.iter().filter(|p| p.route_index == row_idx) {
+            add(p.name, p.kind, p.required);
+        }
+        for &q in queries {
+            add(q, Kind::Text, false);
+        }
+        param_defs.push(out);
+    }
     let tab_contexts: Vec<&str> = rows
         .iter()
         .zip(&param_defs)
@@ -126,11 +111,9 @@ pub(crate) fn with_table_typed<T>(
                 } else {
                     &[]
                 },
-                default_context: if allows_context {
-                    ancestor_tab(rows, idx, &tab_contexts)
-                } else {
-                    None
-                },
+                default_context: allows_context
+                    .then(|| ancestor_tab(rows, idx, &tab_contexts))
+                    .flatten(),
                 outlets: &[],
                 // A parent index past the rows names no row, which the table refuses.
                 parent: r.parent.map(|p| rows.get(p).map_or("", |r| r.name)),
@@ -162,11 +145,9 @@ pub fn canonical_resolved(
         queries,
         typed_params,
         |table, param_defs, routes| {
-            let redirect_table = if redirects.is_empty() {
-                None
-            } else {
-                Some(RedirectTable::new(table, redirects)?)
-            };
+            let redirect_table = (!redirects.is_empty())
+                .then(|| RedirectTable::new(table, redirects))
+                .transpose()?;
             let Some(url) = raw else {
                 return Ok(String::new());
             };
@@ -179,42 +160,34 @@ pub fn canonical_resolved(
             }
             if let Some(rt) = &redirect_table {
                 match rt.resolve(url) {
-                    Ok(resolved) => {
-                        return if allow_fragment {
-                            Ok(resolved.url)
-                        } else {
-                            table.url(&resolved.location)
-                        };
-                    }
-                    Err(error) if error.reason == Reason::UnknownRoute => {
-                        // Fall through to notfound handling below.
-                    }
+                    Ok(resolved) => return Ok(resolved.url),
+                    Err(error) if error.reason == Reason::UnknownRoute => {}
                     Err(error) => return Err(error),
                 }
             }
-            let open = |t: &Routes<'_>, u: &str| {
+            let open = |u: &str| {
                 if allow_fragment {
-                    t.open_with_fragment(u)
+                    table.open_with_fragment(u)
                 } else {
-                    t.open(u)
+                    table.open(u)
                 }
             };
-            let spell = |t: &Routes<'_>, v: &Location| {
+            let spell = |v: &Location| {
                 if allow_fragment {
-                    t.url_with_fragment(v)
+                    table.url_with_fragment(v)
                 } else {
-                    t.url(v)
+                    table.url(v)
                 }
             };
-            match open(table, url) {
-                Ok(value) => spell(table, &value),
+            match open(url) {
+                Ok(value) => spell(&value),
                 Err(error) if error.reason == Reason::UnknownRoute => {
                     let Some(i) = rows.iter().position(|r| r.notfound) else {
                         return Err(error);
                     };
-                    let Some(_first) = routes.first() else {
+                    if routes.is_empty() {
                         return Err(undeclared());
-                    };
+                    }
                     let fallback = [Route {
                         name: "notfound",
                         pattern: "/",
@@ -226,24 +199,20 @@ pub fn canonical_resolved(
                         parent: None,
                         presentation: Presentation::Column,
                     }];
-                    let (base, frag) = if allow_fragment {
-                        match url.split_once('#') {
-                            Some((b, f)) => (b, Some(f)),
-                            None => (url, None),
-                        }
-                    } else {
-                        (url, None)
-                    };
+                    let (base, frag) = allow_fragment
+                        .then(|| url.split_once('#'))
+                        .flatten()
+                        .map_or((url, None), |(b, f)| (b, Some(f)));
                     let mut spelled = Routes::new(&fallback)?.unmatched_url(base)?;
-                    if let Some(f) = frag {
-                        let encoded = crate::url::encode_fragment(f);
-                        if !encoded.is_empty() {
-                            spelled.push('#');
-                            spelled.push_str(&encoded);
-                        }
+                    if let Some(encoded) = frag
+                        .map(crate::url::encode_fragment)
+                        .filter(|e| !e.is_empty())
+                    {
+                        spelled.push('#');
+                        spelled.push_str(&encoded);
                     }
-                    match open(table, &spelled) {
-                        Ok(value) => spell(table, &value),
+                    match open(&spelled) {
+                        Ok(value) => spell(&value),
                         Err(error) if error.reason == Reason::UnknownRoute => Ok(spelled),
                         Err(error) => Err(error),
                     }
@@ -295,39 +264,7 @@ pub fn canonical(
     queries: &[&str],
     raw: Option<&str>,
 ) -> Result<String, Refusal> {
-    with_table_typed(rows, params, queries, &[], |table, param_defs, routes| {
-        let Some(url) = raw else {
-            return Ok(String::new());
-        };
-        match table.open(url) {
-            Ok(value) => table.url(&value),
-            Err(error) if error.reason == Reason::UnknownRoute => {
-                let Some(i) = rows.iter().position(|r| r.notfound) else {
-                    return Err(error);
-                };
-                let Some(first) = routes.first() else {
-                    return Err(undeclared());
-                };
-                let fallback = [Route {
-                    name: "notfound",
-                    pattern: "/",
-                    params: &param_defs[i],
-                    parent: None,
-                    ..first.clone()
-                }];
-                let spelled = Routes::new(&fallback)?.unmatched_url(url)?;
-                // Dot segments can leave the fallback's spelling on a declared row, so it is
-                // reopened against the whole table: a row that opens it spells it, a row that
-                // refuses it refuses the URL, and only a spelling no row matches stays notfound's.
-                match table.open(&spelled) {
-                    Ok(value) => table.url(&value),
-                    Err(error) if error.reason == Reason::UnknownRoute => Ok(spelled),
-                    Err(error) => Err(error),
-                }
-            }
-            Err(error) => Err(error),
-        }
-    })
+    canonical_resolved(rows, params, queries, &[], &[], false, raw)
 }
 
 /// Match a batch of URLs against a declared table built once, returning all matching route names
