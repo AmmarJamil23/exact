@@ -891,13 +891,13 @@ fn prepare_inner(
     census.tx_split = tx_split;
     let release_single_session = tx_opt::release_single_session(&plan, options, census, tx_split);
     let account = admission::auth::declared(&plan);
-    census.data_regions = full_documents
+    census.can_split_data = full_documents
         && !account
         && drawing::Drawings::can_share_data(&plan)
         && routed
         && !(options.development || census.split_regions || tx_split || census.edit_only)
-        && matches!(cold_entries, ColdEntries::Automatic)
         && regions::data_split::admitted(&plan, &routes, map);
+    census.data_regions = census.can_split_data && matches!(cold_entries, ColdEntries::Automatic);
     census.shared_region_url = census.split_regions
         && request_regions
         && !census.edit_only

@@ -132,6 +132,8 @@ pub(crate) struct Census {
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,
     pub(crate) tx_split: bool,
+    /// Link handlers are shared by the split and its full publication.
+    pub(crate) can_split_data: bool,
     /// Every document's activation runs as a route module its inline boot opens
     /// (LLP 1191 D2.3, the data split).
     pub(crate) data_regions: bool,

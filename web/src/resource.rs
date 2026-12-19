@@ -769,7 +769,7 @@ fn nested(
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
                 let turn = || {
                     let call = format!("turn(({mode_arg})=>{{{body}}})");
-                    if link && h.event == Press && census.data_regions {
+                    if link && h.event == Press && census.can_split_data {
                         // Following the href would supersede the pending action.
                         format!("if({call}==='Deferred'&&{LOCAL_CLICK})e.preventDefault()")
                     } else {
