@@ -37,6 +37,35 @@ impl Parser<'_> {
         self.newline()
     }
 
+    // Keep constructor and plan defaults identical, even for unused shapes.
+    fn field_default(&mut self, ty: &TypeExpr) -> R<Expr> {
+        let span = self.peek().span;
+        let invalid = || SyntaxError {
+            id: "syntax-field-default",
+            message: "expected a bool, finite number or string literal matching the field type"
+                .into(),
+            span,
+        };
+        let (value, kind) = match self.expr()? {
+            v @ Expr::Bool(..) => (v, "bool"),
+            v @ Expr::Str(..) => (v, "string"),
+            v @ Expr::Number(..) => (v, "number"),
+            Expr::Unary(UnOp::Neg, inner, at) => match *inner {
+                Expr::Number(n, _) => (Expr::Number(-n, at), "number"),
+                _ => return Err(invalid()),
+            },
+            _ => return Err(invalid()),
+        };
+        let (ty, value) = match ty {
+            TypeExpr::Option(inner, _) => (inner.as_ref(), Expr::Some(Box::new(value), span)),
+            _ => (ty, value),
+        };
+        match ty {
+            TypeExpr::Named(name, _) if name == kind => Ok(value),
+            _ => Err(invalid()),
+        }
+    }
+
     /// Parse Slate `type Name = { field: T [where ...], ... }` into `ShapeDecl` (`LLP 1248` D1).
     pub(super) fn slate_type_decl(&mut self) -> R<ShapeDecl> {
         let span = self.expect_word("type")?;
@@ -82,7 +111,7 @@ impl Parser<'_> {
                 field: fname.clone(),
             })?;
             if self.eat_punct("=") {
-                let def = self.expr()?;
+                let def = self.field_default(&ty)?;
                 self.names
                     .vnext_mut()
                     .field_defaults
