@@ -1,5 +1,5 @@
 # test: exact-text --lib, scheduling, window fallback and sparse paint regressions
-# test: exact-core-layout --test turns a_long_ascii_run_keeps_one_grapheme_table
+# test: exact-core-layout --test turns a_long_ascii_run_needs_no_grapheme_table
 --- a/text/engine/src/edit.rs
 +++ b/text/engine/src/edit.rs
 @@ -570,18 +570,6 @@
