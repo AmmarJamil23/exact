@@ -28,6 +28,7 @@ const STATED = {
   'navigation.js': {
     testNodes: 'new Map()',
     liveById: 'id => testNodes.get(id) ?? null',
+    focusNode: '(el, options) => el.focus(options)',
   },
 };
 
@@ -137,15 +138,12 @@ test('a button sending 1 and calling focus("field") whose focus handler sends 2 
   const m = mut('quick', slot, [], 'n', 0, 1);
   m.then = act(n => { seen.push(n); }, ['n']);
 
-  const listeners = Object.create(null);
-  const field = {
+  const field = Object.assign(new EventTarget(), {
     localName: 'input',
     type: 'text',
     isConnected: true,
-    addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
-    removeEventListener() {},
-    focus() { for (const fn of listeners.focus ?? []) fn({ type: 'focus', target: this }); },
-  };
+    focus() { this.dispatchEvent(new Event('focus')); },
+  });
   nav.testNodes.set('field', field);
 
   const onFocus = act(() => { M(m, 'send', [2]); });
