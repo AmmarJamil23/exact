@@ -209,6 +209,20 @@ final class AppearanceChecks {
             "page at \(page.x) expected \(expected)")
         }
         if stage == 0 {
+          let list = SnapScroll(frame: pages.bounds)
+          list.delegate = host
+          list.contentInsetAdjustmentBehavior = .never
+          list.contentSize = CGSize(width: 100, height: 500)
+          pages.addSubview(list)
+          for sign: CGFloat in [-1, 1] {
+            let shallow = CGPoint(x: sign * 91, y: -33)
+            check(list.yieldsToPager(shallow), "shallow drag reaches the pager")
+            check(!list.yieldsToPager(CGPoint(x: sign * 68, y: -68)), "tie stays in list")
+            check(!list.yieldsToPager(CGPoint(x: sign * 33, y: -91)), "steep drag stays in list")
+          }
+          list.contentSize.width = 140
+          check(!list.yieldsToPager(CGPoint(x: 91, y: -33)), "inner horizontal travel")
+          list.removeFromSuperview()
           let bounds = pages.bounds
           pages.bounds.size.width = 180
           for reverse in [false, true] {

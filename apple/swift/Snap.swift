@@ -29,6 +29,31 @@ class SnapScroll: SnapScrollBase {
   var snapDragOrigin: CGPoint?
   fileprivate var settling: (from: CGPoint, to: CGPoint, size: CGSize, content: CGSize)?
 
+  #if !os(tvOS)
+    override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+      guard super.gestureRecognizerShouldBegin(recognizer) else { return false }
+      guard recognizer === panGestureRecognizer else { return true }
+      let delta = panGestureRecognizer.translation(in: nil)
+      return !yieldsToPager(delta == .zero ? panGestureRecognizer.velocity(in: nil) : delta)
+    }
+
+    func yieldsToPager(_ delta: CGPoint) -> Bool {
+      guard abs(delta.x) > abs(delta.y), maximumZoomScale == 1, !alwaysBounceHorizontal,
+        contentSize.width + adjustedContentInset.left + adjustedContentInset.right <= bounds.width + 0.5
+      else { return false }
+      var ancestor = superview
+      while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+      guard let pager = ancestor as? SnapScroll, pager.isScrollEnabled, pager.maximumZoomScale == 1,
+        let host = delegate as? SessionView, pager.delegate === host, let scene = host.snapshot,
+        let port: ExactSceneSnapPort = scene.row(UInt32(clamping: pager.tag), .snapport),
+        port.axes == 1, port.mandatory != 0
+      else { return false }
+      let inset = pager.adjustedContentInset
+      return pager.contentSize.width + inset.left + inset.right > pager.bounds.width + 0.5
+        && pager.contentSize.height + inset.top + inset.bottom <= pager.bounds.height + 0.5
+    }
+  #endif
+
   override func setContentOffset(_ offset: CGPoint, animated: Bool) {
     settling = nil
     super.setContentOffset(offset, animated: animated)
