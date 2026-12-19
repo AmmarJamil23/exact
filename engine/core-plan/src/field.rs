@@ -2,7 +2,7 @@
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::{catalog::ROLES, support::Field};
-use exact_core::{CoreFault, SlotId, Turn};
+use exact_core::{scene_delta::StringProperty, CoreFault, SlotId, Turn};
 use exact_plan::Value;
 
 /// Publish a bound field's value on a node. A value of another kind refuses its own write
@@ -56,12 +56,7 @@ pub(super) fn publish<const SELECT: u32>(
             None
         }
         Some(Value::Bool(b)) => Some(Operand::Bool(*b)),
-        Some(Value::Number(n))
-            if matches!(
-                field,
-                Field::String(exact_core::scene_delta::StringProperty::Value)
-            ) =>
-        {
+        Some(Value::Number(n)) if matches!(field, Field::String(StringProperty::Value)) => {
             let text = if *n == 0.0 {
                 "0"
             } else {
@@ -76,16 +71,16 @@ pub(super) fn publish<const SELECT: u32>(
     };
     // A literal arrives resolved. A computed token still names a plan row.
     let symbol = match (field, value) {
-        (
-            Field::String(exact_core::scene_delta::StringProperty::ImageSource),
-            Some(Operand::Text(src)),
-        ) if cfg!(exact_host_appkit) && (crate::IMAGE_NODES || SELECT & crate::IMAGES != 0) => src
-            .strip_prefix("symbol:")
-            .filter(|name| name.starts_with("icon."))
-            .and_then(|name| plan.icons.iter().find(|row| plan.str(row.name) == name))
-            .map(|row| plan.str(row.sf))
-            .filter(|sf| !sf.is_empty())
-            .map(|sf| format!("symbol:sf/{sf}")),
+        (Field::String(StringProperty::ImageSource), Some(Operand::Text(src)))
+            if cfg!(exact_host_appkit) && (crate::IMAGE_NODES || SELECT & crate::IMAGES != 0) =>
+        {
+            src.strip_prefix("symbol:")
+                .filter(|name| name.starts_with("icon."))
+                .and_then(|name| plan.icons.iter().find(|row| plan.str(row.name) == name))
+                .map(|row| plan.str(row.sf))
+                .filter(|sf| !sf.is_empty())
+                .map(|sf| format!("symbol:sf/{sf}"))
+        }
         _ => None,
     };
     let value = symbol.as_deref().map(Operand::Text).or(value);
@@ -96,10 +91,7 @@ pub(super) fn publish<const SELECT: u32>(
     };
     result?;
     #[cfg(exact_native)]
-    if matches!(
-        field,
-        Field::String(exact_core::scene_delta::StringProperty::SemanticTag)
-    ) {
+    if matches!(field, Field::String(StringProperty::SemanticTag)) {
         turn.dialog_block(id, matches!(value, Some(Operand::Text("dialog"))))?;
     }
     Ok(())
@@ -130,7 +122,7 @@ pub(super) fn repeated<'a, const SELECT: u32>(
     let sheet_headers = crate::baked::sheet_headers::<SELECT>(styles);
     let descriptions = descriptions.filter(|_| SELECT & crate::PROPERTY_WORDS != 0);
     move |field, turn, node, value| {
-        if let Field::String(exact_core::scene_delta::StringProperty::SemanticTag) = field {
+        if let Field::String(StringProperty::SemanticTag) = field {
             if let Some(link) = descriptions {
                 (link.mount)(plan, turn, node, value)?;
             }

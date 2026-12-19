@@ -526,7 +526,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         roots: &[SlotId],
         changed: Option<&std::collections::BTreeSet<u32>>,
     ) -> Result<(), String> {
-        use exact_core::style_ir::StylePropId as P;
+        use exact_core::style_ir::{StyleOperand, StylePropId as P};
         let stateful = self.state.as_ref().is_some();
         let next_styles = (SELECT & crate::MOUNTED_STYLE != 0)
             .then(|| crate::baked::mount_operands(&plan, links, stateful));
@@ -555,22 +555,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                 }
                 let order = reader.child_order(slot);
-                for i in (0..order.len()).rev() {
-                    if let Some(child) = order.get(i) {
-                        stack.push(child);
-                    }
-                }
+                stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
             }
         }
         let p = &*plan;
         let lower = links.body.lower;
         let run = links.run;
         let changes = BTreeMap::new();
-        let mut updates: Vec<(
-            SlotId,
-            exact_core::style_ir::StylePropId,
-            Option<exact_core::style_ir::StyleOperand>,
-        )> = Vec::new();
+        let columns = links.selected_columns::<SELECT>();
+        let mut updates = Vec::new();
         let mut dynamic = Vec::new();
         let mut rows = Vec::new();
         let mut prepared = BTreeMap::new();
@@ -586,33 +579,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if b.kind != exact_plan::BindingKind::Style {
                     continue;
                 }
-                let Some(rule) =
-                    crate::rule_of(&b, links.selected_columns::<SELECT>()).or_else(|| {
-                        (p.surface == "terminal")
-                            .then(|| crate::terminal::lookup(&crate::binding_name(&b)))
-                            .flatten()
-                    })
-                else {
+                let Some(rule) = crate::rule_of(&b, columns).or_else(|| {
+                    (p.surface == "terminal")
+                        .then(|| crate::terminal::lookup(&crate::binding_name(&b)))
+                        .flatten()
+                }) else {
                     continue;
                 };
                 if let Ok(lit) = crate::code::Scan::default().literal(&p.code_at(b.expr)) {
-                    if let Some(translated) = translate::binding::<SELECT>(p, &b, rule, lit, links)
-                    {
-                        match translated {
-                            translate::Binding::Text(text) => labels.push((*slot, text)),
-                            translate::Binding::Style(id, v)
-                            | translate::Binding::Linked(id, v) => {
-                                updates.push((
-                                    *slot,
-                                    id,
-                                    Some(exact_core::style_ir::StyleOperand::Value(v)),
-                                ));
-                            }
-                            translate::Binding::Clear(id) => {
-                                updates.push((*slot, id, None));
-                            }
-                            _ => {}
-                        }
+                    use translate::Binding::{Clear, Linked, Style, Text};
+                    match translate::binding::<SELECT>(p, &b, rule, lit, links) {
+                        Some(Text(text)) => labels.push((*slot, text)),
+                        Some(Style(id, v) | Linked(id, v)) => updates.push((*slot, id, Some(v))),
+                        Some(Clear(id)) => updates.push((*slot, id, None)),
+                        _ => {}
                     }
                 } else if matches!(rule.style(), Some(P::GRID_COLUMNS | P::DISPLAY))
                     || crate::presentation::rotates(&b)
@@ -660,7 +640,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         let baked = styles.and_then(|s| s.values());
-        let columns = links.selected_columns::<SELECT>();
         let publish_row = crate::field::repeated::<SELECT>(p, columns, styles, links.theme, None);
         let mounted = &mut self.mounted;
         let mut journal = Vec::new();
@@ -679,7 +658,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         turn.set_text(slot, p.str(text))?;
                     }
                     for (slot, prop, val) in updates {
-                        turn.set_style_value(slot, prop, val)?;
+                        turn.set_style_value(slot, prop, val.map(StyleOperand::Value))?;
                     }
                     for (slot, field, value) in rows {
                         publish_row(field, turn, slot, value.as_ref())?;
