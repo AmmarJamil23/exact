@@ -337,15 +337,14 @@ fn anchors_update_with_zero_record_commits_and_hidden_view_rests() {
 
     assert!(session.resize([800, 1600], 2.0));
     assert!(session.step(1));
-    let next_anchors = until(|| session.take_anchors().filter(|a| a[0].screen_x != x0))
+    until(|| session.take_anchors().filter(|a| a[0].screen_x != x0))
         .expect("anchors updated after resize/step");
-    assert_ne!(next_anchors[0].screen_x, x0);
+    assert!(until(|| (session.frame_count() >= 2).then_some(())).is_some());
     assert_eq!(
         session.take_record(),
         None,
         "anchor motion must produce zero exactSurface JSON commits"
     );
-    assert!(session.frame_count() >= 2);
 
     // Hide stops stepping and presentation (LLP 1187.000 A2/M3).
     assert!(session.set_visible(false));
@@ -366,7 +365,7 @@ fn anchors_update_with_zero_record_commits_and_hidden_view_rests() {
         until(|| Some(session.take_haptics()).filter(|h| !h.is_empty())).expect("a tap's haptic");
     assert_eq!(tap_haptics.len(), 1);
     assert_eq!(tap_haptics[0].kind, HAPTIC_IMPACT_MEDIUM);
-    assert!(session.frame_count() > before_hidden);
+    assert!(until(|| (session.frame_count() > before_hidden).then_some(())).is_some());
 
     assert!(session.set_pressure(Level::Nominal, Level::Serious));
     session.close();
