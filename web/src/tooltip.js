@@ -117,7 +117,7 @@
     const fraction = keyboard || !rect.width ? 0.5 : Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     const entry = {anchor, tip, keyboard, fraction, dialog: anchor.closest('dialog')};
     current = entry;
-    const reveal = keyboard && new Promise(requestAnimationFrame);
+    const reveal = keyboard && new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     timer = setTimeout(async () => {
       if (keyboard) await reveal;
       if (entry !== current) return;

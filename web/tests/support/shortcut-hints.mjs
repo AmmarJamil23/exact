@@ -140,8 +140,8 @@ export async function followingHints(build, visit) {
     const anchor = page.getByRole('button', {name:'Read help'});
     await page.keyboard.press('Tab');
     await page.keyboard.press('Tab');
-    // Deliver the focus scroll after the zero-delay timer but before the first frame.
-    await page.clock.runFor(0);
+    // The first frame can run before the focus scroll reaches the control.
+    await page.clock.runFor(16);
     await anchor.evaluate(node => node.parentElement.dispatchEvent(new Event('scroll')));
     await page.clock.runFor(16);
     expect(await tip.allTextContents()).toEqual(['Fit graph']);
