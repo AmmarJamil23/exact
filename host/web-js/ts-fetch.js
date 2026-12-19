@@ -130,7 +130,7 @@ function fetchNow(input, options, protocols, wait, seq = 0, kept = undefined) {
       // The request is the one `fetch` was given: what it reads of its options is read now, as a mutation's always is.
       let target, init;
       try {
-        init = options?.exactBodyFrom === undefined && options?.exactBodyTo === undefined ? captured(options, kept) : held(options, kept);
+        init = options?.exactBodyFrom === undefined && options?.exactBodyTo === undefined ? captured(options, kept) : fileOptions(input, options, kept, true);
         // A `Request` is copied: its headers can change and its body be read meanwhile. The signal stays the one
         // given, since a copy's is another, whose `AbortSignal.timeout` deadline `signalDeadline` does not know.
         // One whose body was read or is held by a reader cannot be copied. It is a request only when the options
@@ -183,16 +183,22 @@ function armed(lease, input, options) {
 // the headers and a body that can change copied. `kept`: `keepaliveOf`'s answer, whose reads are not made again.
 const OPTIONS = ['method', 'headers', 'body', 'redirect', 'signal', 'mode', 'credentials', 'cache', 'referrer',
   'referrerPolicy', 'integrity', 'keepalive', 'priority', 'exactTimeout', 'exactIndependentHttp'];
-function captured(options, kept) {
+const UPLOAD = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout', 'exactIndependentHttp',
+  'exactStream', 'exactUploadProgress', 'exactBodyFrom', 'exactLongPoll', 'exactIdleTimeout', 'exactStreamOpen'];
+function snapshotHeaders(init, input, headers) {
+  if (headers === undefined && input instanceof Request) headers = input.headers;
+  if (headers !== undefined) init.headers = new Headers(headers);
+}
+function captured(options, kept, uploadInput) {
   if (options == null) return options;
   const init = {};
-  for (const key of OPTIONS) {
+  for (const key of uploadInput !== undefined ? UPLOAD : OPTIONS) {
     if (kept !== undefined && (key === 'keepalive' || key === 'body' && kept)) continue;
     const value = options[key]; if (value !== undefined) init[key] = value;
   }
   if (kept != null) init.keepalive = !!kept;
   if (kept?.body !== undefined) init.body = kept.body;
-  if (init.headers !== undefined) init.headers = new Headers(init.headers);
+  snapshotHeaders(init, uploadInput, init.headers);
   const body = init.body;
   if (body instanceof ArrayBuffer) init.body = body.slice(0);
   else if (ArrayBuffer.isView(body)) init.body = new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
@@ -203,9 +209,12 @@ function captured(options, kept) {
 // What a file's fetch reads of its options when it is called (`fetchOf`), read now: its own fields stay own and
 // the inherited ones inherited, as the check of a file's request tells them apart.
 const INHERITED = ['exactBodyFrom', 'exactBodyTo', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout', 'cache', 'keepalive'];
-function held(options, kept) {
-  const own = ownWithout(options, kept !== undefined ? ['keepalive'] : []), inherited = {};
-  for (const key of [...INHERITED, 'redirect']) {
+function fileOptions(input, options, kept, waiting = false) {
+  const skip = waiting ? ['headers'] : ['headers', 'redirect', 'exactPreload', 'exactPrefetch'];
+  if (kept !== undefined) skip.push('keepalive');
+  const own = ownWithout(options, skip), inherited = {};
+  snapshotHeaders(own, input, options.headers);
+  for (const key of waiting ? [...INHERITED, 'redirect'] : INHERITED) {
     if (key === 'keepalive' && kept !== undefined) { if (kept !== null) inherited.keepalive = !!kept; continue; }
     if (!Object.hasOwn(own, key)) inherited[key] = options[key];
   }
@@ -234,14 +243,7 @@ function fetchOf(input, options, call, protocols, wait, seq = 0, kept = undefine
   if (options.exactStream === undefined) {
     let init, ms, signal;
     try {
-      // Keep inherited validation fields inherited, but take their values now.
-      const own = ownWithout(options, ['redirect', 'exactPreload', 'exactPrefetch', ...(kept !== undefined ? ['keepalive'] : [])]);
-      const inherited = {};
-      for (const key of INHERITED) {
-        if (key === 'keepalive' && kept !== undefined) { if (kept !== null) inherited.keepalive = !!kept; continue; }
-        if (!Object.hasOwn(own, key)) inherited[key] = options[key];
-      }
-      init = Object.assign(Object.create(inherited), own);
+      init = fileOptions(input, options, kept);
       ms = init.exactTimeout;
       if (ms !== undefined && (!Number.isInteger(ms) || ms < 1 || ms > 3600000)) throw new TypeError('exactTimeout must be an integer number of milliseconds from 1 to 3600000');
       signal = init.signal !== undefined ? init.signal : typeof Request === 'function' && input instanceof Request ? input.signal : null;
@@ -362,9 +364,10 @@ function stream(input, init, redirect, protocols) {
   const later = !!call?.ticket && !call.turn && !!call.flight && answers(call);
   if (!call?.turn && !later) return Promise.reject(new Error('fetch() with exactStream outside an answer: a stream starts in its answer\'s own turns (its source, its code after an `await` in an async function, its timer), before the answer gives its value or is let go'));
   if (call.stream) return Promise.reject(new Error('an answer streams one request'));
-  // Checked and opened by ts-stream.js, which only a streaming module loads. It goes out with the origin of the
-  // answer that asked it (LLP 1133.036 D6), taken now: the stream opens after this turn.
-  // `mapper`: taken now too, so a caller that changes `init` afterwards leaves an upload's events to this ask's.
+  // The upload key and the transport must see the same part even if the caller reuses its options before opening.
+  if (init.exactUploadProgress === true) {
+    try { init = captured(init, undefined, input); } catch (error) { return Promise.reject(error); }
+  }
   call.stream = { input, init, mapper: init.exactStream, redirect, protocols, origin: fetchOrigin() };
   if (later) try { call.late(); } catch (e) { call.stream = null; return Promise.reject(e); }
   return new Promise(() => {});

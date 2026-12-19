@@ -13,13 +13,15 @@ const realHelpers = `export { fetchTarget, ownWithout, redirectOf, signalDeadlin
 test('an exactBodyFrom fetch captures its options before loading the file-body module', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-options-'));
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ method: init.method, path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ method: init.method, part: init.headers?.get('x-part'), path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n'); writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async (app, grants, path) => new Blob([path]); export const bodyTarget = async () => ({ close() {} });\n');
   globalThis.uploads = [];
   try {
     const { fetch: appFetch, AbortSignal: AppAbortSignal, answering } = await import(pathToFileURL(resolve(dir, 'ts-fetch.js')).href);
-    const options = Object.defineProperty({ method: 'POST', exactTimeout: 5000 }, 'exactBodyFrom', { value: 'app:/data/a', writable: true });
+    const headers = new Headers({ 'x-part': '1' });
+    const options = Object.defineProperty({ method: 'POST', headers, exactTimeout: 5000 }, 'exactBodyFrom', { value: 'app:/data/a', writable: true });
     const first = appFetch('https://x.test/up', options);
+    headers.set('x-part', '2');
     options.method = 'PUT'; options.exactBodyFrom = 'app:/data/b'; options.exactTimeout = 1000;
     const second = appFetch('https://x.test/up', options);
     // Beside an `AbortSignal.timeout` as long, the `exactTimeout` gives way to the signal's deadline (LLP 1146 §2.1)
@@ -28,15 +30,18 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     const signal = AppAbortSignal.timeout(5000);
     answering.call = null;
     const third = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/c', exactTimeout: 5000, signal });
-    // An inherited signal is the request's too
-    const fourth = appFetch('https://x.test/up', Object.assign(Object.create({ signal }), { method: 'POST', exactBodyFrom: 'app:/data/d', exactTimeout: 5000 }));
+    // An inherited signal and headers belong to the request too.
+    let reads = 0;
+    const inherited = Object.create({ signal, get headers() { reads++; return headers; } });
+    const fourth = appFetch('https://x.test/up', Object.assign(inherited, { method: 'POST', exactBodyFrom: 'app:/data/d', exactTimeout: 5000 }));
+    headers.set('x-part', '3');
     const fifth = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/e', exactBodyTo: 'app:/data/f' });
     await Promise.all([first, second, third, fourth, fifth]);
-    const uploads = Object.fromEntries(globalThis.uploads.map(({ method, path, timeout, signal }) => [path, { method, timeout, signal }]));
-    expect(uploads).toMatchObject({ 'app:/data/a': { method: 'POST' }, 'app:/data/b': { method: 'PUT' } });
+    const uploads = Object.fromEntries(globalThis.uploads.map(({ path, ...sent }) => [path, sent]));
+    expect(uploads).toMatchObject({ 'app:/data/a': { method: 'POST', part: '1' }, 'app:/data/b': { method: 'PUT', part: '2' } });
     expect(uploads['app:/data/a'].timeout).toBeGreaterThan(uploads['app:/data/b'].timeout);
     expect(uploads['app:/data/c'].timeout).toBeUndefined();
-    expect([uploads['app:/data/d'].timeout, uploads['app:/data/d'].signal === signal]).toEqual([undefined, true]);
+    expect([uploads['app:/data/d'].timeout, uploads['app:/data/d'].signal === signal, uploads['app:/data/d'].part, reads]).toEqual([undefined, true, '2', 1]);
     // Every upload's deadline was decided before its file work, so `fetchWith` does not weigh it again
     expect(globalThis.uploads.length === 5 && globalThis.uploads.every(u => u.decided === true)).toBe(true);
   } finally { delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
