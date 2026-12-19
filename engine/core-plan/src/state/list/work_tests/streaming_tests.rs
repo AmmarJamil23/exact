@@ -766,3 +766,49 @@ fn mac_fast_return_preserves_two_forward_steps_when_available() {
         }
     }
 }
+
+#[test]
+fn a_refill_mounts_wrappers_in_their_final_style() {
+    let p = contract::compile(r#"component App:
+  state tall = false
+  action resize:
+    tall = !tall
+  view:
+    list listStyle="none" virtualized=true estimated-item-height=24 height=96 width=120 testId="list":
+      for i in [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40] key=i:
+        view height=(tall ? 32 : 24)
+"#).unwrap();
+    let mut s = crate::boot(&p, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
+    let id = s.target("list").unwrap();
+    let first = s.list(id).unwrap().mounted[0].slot.unwrap();
+    let reference = s.core().computed_style(first).unwrap().clone();
+    s.report_window(id, 192.).unwrap();
+    s.report_window(id, 576.).unwrap();
+    let mut wrappers = 0;
+    for row in s.list(id).unwrap().mounted.iter() {
+        let slot = row.slot.unwrap();
+        let same = *s.core().computed_style(slot).unwrap() == reference;
+        assert_eq!(same, matches!(row.child, Child::Row(_)));
+        wrappers += u64::from(same);
+    }
+    assert!(wrappers >= 4);
+    if cfg!(debug_assertions) {
+        let visits = s.core().layout_counters().restyle_visits;
+        assert!(
+            visits <= wrappers * 3 + 3,
+            "{visits} cascades for {wrappers} incoming rows"
+        );
+    }
+    s.action(exact_plan::ActionsId(0), &[]).unwrap();
+    for row in s
+        .list(id)
+        .unwrap()
+        .mounted
+        .iter()
+        .filter(|m| matches!(m.child, Child::Row(_)))
+    {
+        let slot = row.slot.unwrap();
+        assert_eq!(*s.core().computed_style(slot).unwrap(), reference);
+        assert_eq!(s.core().layout_output(slot).unwrap().rect.height, 32 * 64);
+    }
+}

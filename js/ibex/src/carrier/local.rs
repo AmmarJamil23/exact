@@ -2,18 +2,19 @@
 //! provider completions. The session owner only runs JavaScript while starting
 //! or completing a call. Dropping the call releases its realm and pending work.
 
-use super::{IbexAppCarrier, IbexEngine, Reply, RuntimeFault};
+use super::{IbexAppCarrier, IbexEngine, LocalAllowedMap, Reply, RuntimeFault};
 use crate::{
-    decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts, exc_fault, is_callable,
-    turn_host, unwrap_promise, CallHostState, JsValue, PumpStop, ReplyDecodeErr, TurnHost,
+    call_with_rooted_args, decode_plan_bytes_args_to_vm, encode_js_reply_to_plan_bytes, exc_facts,
+    exc_fault, is_callable, turn_host, unwrap_promise, JsValue, PumpStop, ReplyDecodeErr, TurnHost,
 };
+use exact_js_api::JsEngine;
 use exact_js_value::{from_json_text, to_json, PlanShapes, Shape};
 use exact_plan::{Plan, Value};
 use ibex_vm::object::get_prop_result;
 use ibex_vm::{Vm, VmError};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// A call to one of this plan's declared operations. Arguments and successful
 /// replies use the same plan value wire format as a Contract send.
@@ -25,9 +26,8 @@ pub struct LocalRequest {
     pub args: Vec<u8>,
 }
 
-#[derive(Default)]
 struct Host {
-    allowed: BTreeMap<String, (Option<Shape>, Shape)>,
+    allowed: Rc<LocalAllowedMap>,
     pending: BTreeMap<u64, Shape>,
     requests: Vec<LocalRequest>,
     next: u64,
@@ -35,8 +35,8 @@ struct Host {
 }
 
 impl Host {
-    fn new(plan: &Plan) -> Result<Self, String> {
-        let mut host = Host::default();
+    fn build_allowed(plan: &Plan) -> Result<LocalAllowedMap, String> {
+        let mut allowed = BTreeMap::new();
         let mut shapes = PlanShapes::new(plan);
         for row in &plan.modules {
             let package = plan.str(row.package);
@@ -55,12 +55,22 @@ impl Host {
                     ))
                 }
             };
-            host.allowed.insert(
+            allowed.insert(
                 format!("{package}#{operation}"),
                 (options, shapes.shape(src.ty)?),
             );
         }
-        Ok(host)
+        Ok(allowed)
+    }
+
+    fn with_allowed(allowed: Rc<LocalAllowedMap>) -> Self {
+        Self {
+            allowed,
+            pending: BTreeMap::new(),
+            requests: Vec::new(),
+            next: 0,
+            response: None,
+        }
     }
 }
 
@@ -106,6 +116,30 @@ struct Invocation {
     result: Option<Shape>,
     exports: usize,
     promise: usize,
+    shell_pool: Weak<RefCell<Option<Vm>>>,
+}
+
+impl Drop for Invocation {
+    fn drop(&mut self) {
+        if self.engine.is_retired() || !self.engine.last_used_template() {
+            return;
+        }
+        let Some(pool) = self.shell_pool.upgrade() else {
+            return;
+        };
+        let Ok(mut slot) = pool.try_borrow_mut() else {
+            return;
+        };
+        if slot.is_some() {
+            return;
+        }
+        self.engine.finish_turn();
+        if let Some(mut vm) = self.engine.pooled_vm.take() {
+            vm.host_env_mut().rng = None;
+            vm.pop_roots(0);
+            *slot = Some(vm);
+        }
+    }
 }
 
 impl IbexAppCarrier {
@@ -164,7 +198,10 @@ impl LocalCall {
         let result = match state.pump() {
             Ok(Some(bytes)) => Ok(bytes),
             Ok(None) => return,
-            Err(fault) => Err(fault.to_call_failure(&state.source)),
+            Err(fault) => Err(state
+                .engine
+                .finalize_fault(fault)
+                .to_call_failure(&state.source)),
         };
         self.reply = Some(Reply::Called(result));
         self.running = None;
@@ -180,25 +217,35 @@ impl Invocation {
                 name: source.into(),
             })?;
         crate::wire::validate_plan_args_bytes(args, &carrier.plan, &spec.params)?;
+        let allowed = match carrier.local_allowed.get() {
+            Some(cached) => cached.clone(),
+            None => {
+                let built = Rc::new(
+                    Host::build_allowed(&carrier.plan)
+                        .map_err(|detail| RuntimeFault::BadArguments { detail })?,
+                );
+                let _ = carrier.local_allowed.set(built.clone());
+                built
+            }
+        };
         let mut engine = IbexEngine::new(carrier.engine.config.clone())?.with_turn_host();
-        let host = Rc::new(RefCell::new(
-            Host::new(&carrier.plan).map_err(|detail| RuntimeFault::BadArguments { detail })?,
-        ));
+        let host = Rc::new(RefCell::new(Host::with_allowed(allowed)));
         let _bound = engine.turn_host.as_ref().unwrap().bind(host.clone());
-        let prelude = Rc::new(RefCell::new(CallHostState::new(engine.crypto.clone())));
+        let prelude = engine.host_state.clone();
         // Each call's engine is opened alike, so what one kept of the module serves the next.
         // The call borrows it only to prepare its realm, and returns it when preparing fails
         // too. The realm, its capabilities and its promise stay the call's own.
         engine.cached = carrier.local_cache.take();
-        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude);
+        let pool = carrier.local_shell.get_or_init(Rc::default);
+        engine.pooled_vm = pool.borrow_mut().take();
+        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude, false);
         if let Some(kept) = engine.cached.take() {
             carrier.local_cache.set(Some(kept));
         }
-        let (initial, _) = prepared?;
+        let initial = prepared?;
         let vm = engine.pooled_vm.as_mut().unwrap();
         let exports = vm.push_root(initial);
         let params = decode_plan_bytes_args_to_vm(vm, args, Some(&spec.signature.args))?;
-        let roots: Vec<_> = params.iter().map(|v| vm.push_root(*v)).collect();
         let atom = vm.roots.atoms.intern(source);
         let live = vm.root_at(exports);
         let callee =
@@ -208,10 +255,8 @@ impl Invocation {
                 name: source.into(),
             });
         }
-        let args: Vec<_> = roots.into_iter().map(|r| vm.root_at(r)).collect();
-        let ret = vm
-            .call_value(callee, JsValue::UNDEFINED, &args)
-            .map_err(|e| thrown(vm, e, &engine.config))?;
+        let ret =
+            call_with_rooted_args(vm, callee, params).map_err(|e| thrown(vm, e, &engine.config))?;
         let promise = vm.push_root(ret);
         Ok(Self {
             engine,
@@ -220,6 +265,7 @@ impl Invocation {
             result: spec.signature.result.clone(),
             exports,
             promise,
+            shell_pool: Rc::downgrade(pool),
         })
     }
 
@@ -579,6 +625,42 @@ mod tests {
             assert!(message.contains("undeclared operation"), "{message}");
             assert_eq!(kept(&carrier), Some("fresh evaluation"));
         }
+    }
+
+    #[test]
+    fn a_local_pump_cannot_park_a_vm_after_a_containment_fault() {
+        let source = r#"
+            export function run(n) { return new Promise(() => {}); }
+            export function __exactLocalPump() {
+                const held = [];
+                for (let i = 0; i < 16; ++i) held.push(new ArrayBuffer(1 << 20));
+                return false;
+            }
+        "#;
+        let mut carrier = open_with(
+            source,
+            EngineConfig {
+                memory_limit_bytes: 8 << 20,
+                runaway_timeout_ms: 0,
+                ..EngineConfig::default()
+            },
+        );
+        let message = failure(&mut start(&carrier, 1.));
+        assert!(message.starts_with("[js:oom]"), "{message}");
+        assert_eq!(kept(&carrier), Some("template"));
+        assert!(!carrier.release_idle_vm(), "the exhausted VM was parked");
+    }
+
+    #[test]
+    fn a_pending_local_call_cannot_return_its_vm_to_a_new_engine() {
+        let mut carrier = open(DETERMINISTIC);
+        let (mut old, request) = start_pending(&carrier, 1.);
+        *carrier.engine_mut() = IbexEngine::new(EngineConfig::default()).unwrap();
+        assert_eq!(answer(&mut old, request, 10.), number(13.));
+        assert!(
+            !carrier.release_idle_vm(),
+            "a call returned its VM to a different engine"
+        );
     }
 
     /// Replacing the carrier's engine drops what local calls kept. A template captured with

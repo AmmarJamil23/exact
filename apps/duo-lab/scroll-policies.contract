@@ -87,7 +87,7 @@ component ScrollPolicies:
             text `View margins  ${measured(regions.layoutMargins)}` testId="sa-scroll-margins"
             text `Readable region  ${measured(regions.readableContent)}` testId="sa-scroll-readable"
             text `Readable guide  ${measured(regions.readableContentGuide)}` testId="sa-scroll-guide"
-          column id="sa-scroll-card" testId="sa-scroll-card" gap=4 padding-top=12 padding-bottom=12 padding-left="max(12px, var(--exact-readable-content-inset-left, 12px))" padding-right="max(12px, var(--exact-readable-content-inset-right, 12px))" background-color="-exact-secondary-background" -exact-directional-layout-margins=(directional ? "0 30 0 5" : "unset"):
+          column id="sa-scroll-card" testId="sa-scroll-card" gap=4 padding-top=12 padding-bottom=12 padding-inline="max(12px, var(--exact-readable-content-inset-start, 12px), var(--exact-readable-content-inset-end, 12px), var(--exact-layout-margins-inset-start, 0px), var(--exact-layout-margins-inset-end, 0px))" background-color="-exact-secondary-background" -exact-directional-layout-margins=(directional ? "0 30 0 5" : "unset"):
             text "Directional margins" font-weight=600
             button press=changeMargins buttonStyle=(directional ? "filled" : "bordered") aria-pressed=directional testId="sa-card-toggle":
               text (directional ? "Restore view defaults" : "Set leading 30, trailing 5")

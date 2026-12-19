@@ -137,6 +137,7 @@ Every item of the solver crates that holds or computes a float is listed in one 
 | Ratio transfer | Exact quotient of the authored components, toward zero | grid-ratio, 640 |
 | Both-auto replaced size | With a natural size, transfer the clamped inline size to block, clamp block, and transfer back to inline. Use an exact quotient when the ratio has authored components or equals the measured natural dimensions' quotient. Each transfer rounds toward zero | replaced-ratio-transfer, 159: authored and natural ratios, explicit and automatic dimensions, signed bounds and border-box decorations |
 | Replaced leaf with a cyclic inline percentage | The pinned browser uses the leaf's inline minimum plus its box edges for its min-content contribution when its preferred or maximum inline size depends on the percentage basis. Direct flex items still transfer their cross-axis size suggestion. A question that ignores the preferred size or the inline bounds takes no cyclic branch for it. At max-content, a ratio-only box with a percentage preferred size transfers the default object width to block and back, toward zero on each transfer. A surrounding block uses the leaf contribution once, then adds its margins. | cyclic-replaced-inline-minimum, cyclic-replaced-maximum and cyclic-replaced-preferred (CSS Sizing 3 §§5.1 and 5.2.1, CSS Flexbox 1 §4.5) |
+| Positioned auto margins | Block, flex and grid use the same inset-modified extent. When two margins share the remaining space, halve it toward zero from the child's logical start. Give the remaining layout unit to its end. The containing block determines which axis can split a deficit (LLP 1186.000 S8.2). | `positioned_auto_margins_split_from_the_childs_logical_start` checks the offsets in block, flex and grid at both step budgets. |
 | Positioned stretch | An automatic size with explicit stretch fills the space between opposing definite insets after margins and size limits. Transfer a preferred ratio only to an axis still automatic (LLP 1186.000 S8.2). | `explicit_stretch_precedes_a_positioned_leafs_natural_ratio` and `positioned_stretch_uses_the_containing_blocks_axes` |
 | Positioned natural ratio | Give a replaced box the inset-modified inline offer without a shrink-to-fit probe, in a block, flex and grid containing block alike. A ratio-only box with both sizes automatic clamps that offer, transfers it to the block axis, and transfers the clamped result back, toward zero on each transfer. | positioned-natural-ratio and positioned-natural-ratio-solvers (CSS 2.2 §10.3.2 and §10.3.8) |
 | Fixed natural measurement | When its stored ratio equals the quotient of the stored dimensions, a fixed measurement transfers using those dimensions before rounding toward zero | natural-ratio-exact-multiples, 75: natural and doubled dimensions, block, flex and grid parents |
@@ -364,7 +365,8 @@ button centres its content safely in the block axis (start alignment on
 overflow, whatever `align-content` says), and a flex, grid, inline-flex or
 inline-grid button keeps its formatting context. The style writer builds the
 button's frame as an `exact_layout_block::ButtonFrame` around its block, flex
-or grid frame; both style writers choose it by `exact_layout_block::button_fits`.
+or grid frame. The host, the parity suite and the WPT reader use
+`exact_layout_block::button_fits` to decide when to fit the inline size.
 Asked for a block-level button (block, flex or grid) in block flow with an
 automatic inline size, neither floated nor positioned, it lays the box out at its max-content inline size, and at its
 min-content one when that does not fit, and then at
@@ -374,8 +376,10 @@ button's content its own control font, for its text and for the strut of
 every line box in it. A host that resets the control font supplies the
 inherited face, advances and line strut, as the generated recording’s web
 button does. A recorded control may also supply its measurer’s advance in ems with the inherited or authored line height. Only fields captured by the source are compared. A hidden button generates no content box. Without a supplied
-font, a button whose content
-holds text or inline-level boxes is refused as `button-text-font`. A button whose content has no
+font, the parity suite refuses a button whose content holds text or
+inline-level boxes as `button-text-font`. The WPT reader can leave a
+native label unmeasured when fixed grid columns make every checked
+width independent of the text (LLP 1236.001 D2). A button whose content has no
 baseline publishes its content box's block end as its last baseline, which
 a line aligns; its first baseline stays unset, so a flex or grid container
 synthesizes one from its border box. A line aligns an inline-flex or

@@ -133,6 +133,14 @@ mod rows {
             })
         }
 
+        /// Visit each dictionary entry once, or every row for a flat table.
+        #[inline]
+        pub fn unique_iter(&self) -> RowsIter<'_, BindingsRow> {
+            match &self.storage {
+                Storage::Indexed(table) => RowsIter::Owned(table.values.iter()),
+                _ => self.iter(),
+            }
+        }
 
         // Each dictionary entry is checked at its first wire position.
         // Equal rows have identical references under the same admission mask.

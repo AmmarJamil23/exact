@@ -476,3 +476,74 @@ component App
         }
     }
 }
+
+#[test]
+fn logical_insets_follow_the_reader_across_local_window_and_display_spaces() {
+    use exact_engine_api::{InsetViewport, WindowInsets};
+    let plan = compile(
+        r#"
+component App
+  state rtl = false
+  action flip
+    rtl = !rtl
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      column direction=(rtl ? "rtl" : "ltr") margin-left=8 margin-right=6 height=240
+        column height=40 padding-top="var(--exact-safe-area-inset-start)" padding-bottom="var(--exact-safe-area-inset-end, 90px)" box-sizing="border-box"
+          column testId="local" flex=1
+        column width="var(--exact-window-content-safe-area-inset-start, 11px)" height="var(--exact-screen-safe-area-inset-end, 12px)" testId="window"
+        column direction="rtl" width="var(--exact-window-content-safe-area-inset-end, 13px)" height="var(--exact-screen-safe-area-inset-start, 14px)" testId="override"
+      button press=flip testId="flip" "Flip"
+"#,
+    );
+    let viewport = sample_at(800., 600.).viewport();
+    let sides = |left, right| SafeAreaInsets {
+        left,
+        right,
+        ..Default::default()
+    };
+    let mut engine = CoreEngine::new(&plan, 1, host(viewport)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let mut rtl = false;
+    for measured in [false, true, false] {
+        let window = WindowInsets {
+            content: measured.then(|| sides(0., 43.5)),
+            screen: measured.then(|| sides(19., 26.)),
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, sides(23., 10.), window),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        for _ in 0..2 {
+            let frame = |e: &mut CoreEngine, id| node_frame(e, &scene, id);
+            let (_, y, _, h) = frame(&mut engine, "local");
+            assert_eq!((y, h), (if rtl { 4. } else { 15. }, 21.));
+            let (_, _, w, h) = frame(&mut engine, "window");
+            assert_eq!(
+                (w, h),
+                if !measured {
+                    (11., 12.)
+                } else if rtl {
+                    (43.5, 19.)
+                } else {
+                    (0., 26.)
+                }
+            );
+            let (_, _, w, h) = frame(&mut engine, "override");
+            assert_eq!((w, h), if measured { (0., 26.) } else { (13., 14.) });
+            let node = node_id(&mut engine, "flip");
+            engine.post(exact_engine_api::Event::Press { node });
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+            rtl = !rtl;
+        }
+        assert_eq!(
+            engine.resize_with_window_insets(viewport, sides(23., 10.), window),
+            Verdict::Idle
+        );
+    }
+}

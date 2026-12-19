@@ -1163,3 +1163,118 @@ component App:
         assert!(!links.contains("ControllerPadding("));
     }
 }
+
+#[test]
+fn video_controls_predicate_and_cli_query_gate_opt_in_linking() {
+    let cases = [
+        ("component App\n  view\n    text \"hello\"\n", false, false),
+        (
+            "component App\n  view\n    video \"demo.mp4\" width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+        (
+            "component App\n  view\n    video \"demo.mp4\" controls=true width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  state shown = false\n  view\n    video \"demo.mp4\" controls=shown width=160 height=90\n",
+            true,
+            true,
+        ),
+        (
+            "component App\n  view\n    audio \"demo.mp3\" controls=true\n",
+            false,
+            false,
+        ),
+        (
+            "component App\n  view\n    column\n      audio \"demo.mp3\" controls=true\n      video \"demo.mp4\" controls=false width=160 height=90\n",
+            true,
+            false,
+        ),
+    ];
+    let dir =
+        std::env::temp_dir().join(format!("exact-core-video-controls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (idx, (src, want_video, want_controls)) in cases.iter().enumerate() {
+        let plan = contract::compile(src).unwrap();
+        assert_eq!(
+            exact_core_link::plan_uses_video(&plan),
+            *want_video,
+            "{src}"
+        );
+        assert_eq!(
+            exact_core_link::plan_uses_video_controls(&plan),
+            *want_controls,
+            "{src}"
+        );
+        let path = dir.join(format!("case-{idx}.plan"));
+        std::fs::write(&path, plan.encode()).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+            .args(["--has-video", "--has-video-controls"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let expected = format!("{} {}\n", u8::from(*want_video), u8::from(*want_controls));
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected, "{src}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn logical_bar_lengths_emit_distinct_controller_operands() {
+    let source = r#"
+component App
+  state gap = 3
+  view
+    column width="var(--exact-bar-inset-start)" height=`max(${gap}px, var(--exact-bar-inset-end, 5px))`
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in ["Op::Bar(false)", "Op::Bar(true)"] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for edge in ["left", "right", "top", "middle"] {
+        assert!(
+            contract::compile(&source.replace("inset-start", &format!("inset-{edge}"))).is_err()
+        );
+    }
+}
+
+#[test]
+fn inline_safe_area_and_region_lengths_wait_for_the_computed_direction() {
+    let source = r#"
+component App
+  state gap = 4
+  view
+    column width="var(--exact-safe-area-inset-start)" height=`max(${gap}px, var(--exact-readable-content-corners-inset-end, 5px))`
+      column padding-top="var(--exact-window-content-safe-area-inset-end, 1px)" padding-bottom="var(--exact-screen-safe-area-inset-start, 3px)"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let emitted = exact_core_link::emit(&plan).unwrap();
+    for op in [
+        "Op::LocalInset(4)",
+        "Op::LocalRegion(4, 5)",
+        "Op::WindowInset(false, 5, Some(1.0))",
+        "Op::WindowInset(true, 4, Some(3.0))",
+    ] {
+        assert!(emitted.contains(op), "{op}");
+    }
+    for bad in [
+        "var(--exact-safe-area-inset-middle)",
+        "env(safe-area-inset-start)",
+        "var(--exact-layout-margins-inset-end, red)",
+    ] {
+        assert!(
+            contract::compile(&source.replace("var(--exact-safe-area-inset-start)", bad)).is_err(),
+            "{bad}"
+        );
+    }
+}

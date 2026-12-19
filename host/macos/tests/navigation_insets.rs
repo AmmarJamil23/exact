@@ -34,13 +34,21 @@ fn authored_scroll_positions_select_the_writer_on_both_owners() {
 }
 
 #[cfg(target_os = "macos")]
-fn vector_sources() -> String {
+fn vector_sources(full_text: bool) -> String {
     let borders = include_str!("../swift/Borders.swift");
     let text = include_str!("../swift/Text.swift");
     let zoom = include_str!("../swift/PageZoom.swift");
     [
-        &borders[..borders.find("func macPaintMatches").unwrap()],
-        &text[text.find("func macViewAppearance").unwrap()..],
+        if full_text {
+            borders
+        } else {
+            &borders[..borders.find("func macPaintMatches").unwrap()]
+        },
+        if full_text {
+            text
+        } else {
+            &text[text.find("func macViewAppearance").unwrap()..]
+        },
         &zoom[zoom.find("@MainActor func macRasterScale(").unwrap()..],
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
@@ -52,13 +60,27 @@ fn vector_sources() -> String {
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
-    run_appkit(&[
-        &vector_sources(),
+    let recycle = include_str!("../swift/RowRecycle.swift");
+    let cache = &recycle[recycle.find("@MainActor final class MacRowImages").unwrap()..];
+    let plan = contract::compile(include_str!("mail/positions.contract")).unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("rows"), true);
+    assert!(selected.worker_engine);
+    let (_, links) = emit_links(&selected);
+    let row = &links[links.find("@MainActor func appRowImage(").unwrap()..];
+    let source = [
+        &vector_sources(true),
+        include_str!("../swift/DeferredDisplays.swift"),
+        cache,
+        &row[..row.find("\n}").unwrap() + 2],
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
         include_str!("RowDrawing.swift"),
-    ]);
+        include_str!("RowCacheIdle.swift"),
+    ]
+    .join("\n");
+    let (header, _) = exact_apple_tool::build::scene_headers(false, true, true, true, false, true);
+    run_swift(&source, Some(header));
 }
 
 #[cfg(target_os = "macos")]
@@ -91,13 +113,15 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
         &scroll,
+        include_str!("../swift/InspectorReader.swift"),
+        include_str!("../swift/ScrollReports.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
-        include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
         include_str!("ScrollInsets.swift"),
         include_str!("SheetClearance.swift"),
+        include_str!("ListPlacementRows.swift"),
     ]);
 }
 
@@ -141,6 +165,41 @@ fn run_swift(source: &str, header: Option<&str>) {
     }
     assert!(compile.status().unwrap().success());
     assert!(Command::new(dir.join("main")).status().unwrap().success());
+}
+
+#[test]
+fn adjusted_scroll_reads_link_only_for_scroll_readers() {
+    let source = r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Adjustment = { adjustedContentInset: Insets }
+type Box = { available: bool, scroll: Adjustment? }
+component App
+  resource box = exactGeometry("port") as shape Box
+  view
+    list id="port" virtualized=true width=200 height=100 estimated-item-height=40
+      for i in [1,2,3] key=`row${i}`
+        row height=40
+          text (box.available ? "ready" : "waiting")
+"#;
+    for reads in [false, true] {
+        let schema = if reads { ", scroll: Adjustment?" } else { "" };
+        let plan = contract::compile(&source.replace(", scroll: Adjustment?", schema)).unwrap();
+        for worker in [false, true] {
+            let mut config = MacosAppConfig::defaults_for("Clip");
+            config.worker_engine = worker;
+            let selected = select_for_plan(&plan, &config, true);
+            assert_eq!(selected.worker_engine, worker);
+            assert_eq!(selected.scroll_geometry, reads);
+            assert!(!selected.scroll_policy);
+            assert!(!selected.viewport);
+            let (header, swift) = emit_links(&selected);
+            assert_eq!(swift.contains("final class MacScrollGeometry"), reads);
+            assert_eq!(
+                header.contains("exact_worker_next_scroll_geometry"),
+                reads && worker
+            );
+        }
+    }
 }
 
 #[test]
@@ -369,7 +428,7 @@ let wire2 = Data({:?}).base64EncodedString()
         selected.archive_plan.tier2,
     );
     let source = [
-        &vector_sources(),
+        &vector_sources(false),
         scene_swift,
         vector_links,
         &inputs,

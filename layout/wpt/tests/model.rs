@@ -21,6 +21,7 @@ use std::{
 
 mod baseline;
 mod controls;
+mod definite;
 mod fieldset;
 mod flow;
 mod grid_labels;
@@ -76,7 +77,7 @@ struct Resolved {
     normal_flow_path: bool,
     font: FontStyle,
     display: Display,
-    border_spacing: [f32; 2],
+    table: tables::TableStyle,
     writing: Writing,
     float: FloatSide,
     clear: ClearSide,
@@ -106,6 +107,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    buttons: BTreeMap<NodeKey, bool>,
     pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
     pub hidden: Vec<bool>,
@@ -141,7 +143,7 @@ fn compute(
                 normal_flow_path: false,
                 font: parent.map_or(FontStyle::default(), |p| p.font),
                 display: Display::None,
-                border_spacing: [0.; 2],
+                table: tables::TableStyle::default(),
                 writing: parent.map_or(Writing::default(), |p| p.writing),
                 float: FloatSide::None,
                 clear: ClearSide::None,
@@ -191,11 +193,15 @@ fn compute(
             });
         let writing = Writing { mode, direction };
         let mut rules = cascade.physical(writing);
-        fieldset::defaults(name, writing, &mut rules)?;
-        let control = crate::document::form_control(name);
-        if control {
-            controls::declarations(&rules)?;
+        let button_item = element
+            .parent
+            .is_some_and(|i| doc.elements[i].name == "button");
+        let native_font = crate::document::form_control(name) || button_item;
+        if native_font {
+            // Inline-block controls require authored edges before defaults fill any gaps.
+            controls::declarations(name, button_item, &rules)?;
         }
+        crate::model_names::element_defaults(name, writing, &mut rules)?;
         let br_clear_attr = if name == "br" {
             element
                 .attrs
@@ -272,12 +278,7 @@ fn compute(
         };
         let default = default_display(name).expect("admitted element");
         let mut display = get("display").map(display_from).unwrap_or(default);
-        tables::validate_display(name, default, display, &rules)?;
-        let border_spacing = match get("border-spacing") {
-            Some(value) => units.border_spacing(value)?,
-            None if name == "table" => [2.; 2],
-            None => parent.map_or([0.; 2], |p| p.border_spacing),
-        };
+        let table = tables::resolve(name, default, display, &rules, units, parent)?;
         if metadata(name) && display != Display::None {
             return Err("visible metadata element".into());
         }
@@ -356,12 +357,14 @@ fn compute(
         // Read the shared block properties through the parity adapter.
         // The solver and the browser keep the original formatting context.
         let adapter_display = match display {
-            Display::FlowRoot | Display::Table | Display::TableRow | Display::TableCell => {
-                Display::Block
-            }
-            _ => display,
+            Display::Block
+            | Display::FlowRoot
+            | Display::Table
+            | Display::TableRow
+            | Display::TableCell => "block",
+            _ => display_name(name, display),
         };
-        emit("display", display_name(name, adapter_display));
+        emit("display", adapter_display);
         if matches!(name, "table" | "button") && get("box-sizing").is_none() {
             emit("box-sizing", "border-box");
         }
@@ -373,7 +376,7 @@ fn compute(
                 }
             }
         }
-        if !control {
+        if !native_font {
             emit("font-size", &size.to_string());
             emit("line-height", &font.line_height.css(font.size)?);
         }
@@ -458,11 +461,7 @@ fn compute(
         let mut track_lists: [Option<String>; 4] = [None, None, None, None];
         let mut abspos_align_self: Option<String> = None;
         let mut abspos_justify_self: Option<String> = None;
-        let mut reading_extras = String::new();
-        if display == Display::Table || get("border-spacing").is_some() {
-            let [across, down] = border_spacing;
-            reading_extras.push_str(&format!("border-spacing:{across}px {down}px;"));
-        }
+        let mut reading_extras = table.reading(display, &rules);
         let mut vertical_align = VerticalAlign::Baseline;
         let viewport =
             name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]);
@@ -491,6 +490,8 @@ fn compute(
                     reading_extras.push_str(&format!("margin-trim:{value};"));
                     continue;
                 }
+                "caption-side" => continue,
+                "vertical-align" if table.baseline => continue,
                 "vertical-align" => {
                     if !inline(display) || display == Display::Inline {
                         return Err("vertical-align context".into());
@@ -720,6 +721,13 @@ fn compute(
                 "flex-grow" | "flex-shrink" | "order" | "aspect-ratio" => value.clone(),
                 "top" | "right" | "bottom" | "left" => units.translate_length(value, true)?,
                 _ if name.starts_with("margin-") => units.translate_length(value, true)?,
+                // An absolutely positioned box has a definite percentage
+                // basis. Box sizing clamps the resolved result.
+                "width" | "height"
+                    if get("position") == Some("absolute") && value.contains('%') =>
+                {
+                    units.translate_length(value, true)?
+                }
                 _ => units.translate(value)?,
             };
             let canonical_name = match name
@@ -736,7 +744,7 @@ fn compute(
         } else if !viewport {
             let computed = Overflow::computed_pair(overflow);
             if computed[0] == computed[1] {
-                if computed[0] != Overflow::Visible {
+                if computed[0] != Overflow::Visible || name == "hr" {
                     emit("overflow", overflow_name(computed[0]));
                 }
             } else {
@@ -775,7 +783,7 @@ fn compute(
             reading.push(';');
         }
         reading.push_str(&reading_extras);
-        if !control {
+        if !native_font {
             // An unverified Ahem face can change the line strut around vertical inline grids.
             let reading_font = if font.ready(doc) {
                 "Ahem"
@@ -801,7 +809,7 @@ fn compute(
             normal_flow_path: flow::normal_path(name, viewport, &rules),
             font,
             display,
-            border_spacing,
+            table,
             writing,
             float,
             clear,
@@ -847,6 +855,7 @@ pub fn convert_with_overrides(
     overrides: &BTreeMap<usize, BTreeMap<String, String>>,
 ) -> Result<Case, String> {
     let mut styles = compute(doc, doc_path, files, overrides)?;
+    grid_tracks::validate_placement_edits(doc, &styles)?;
     tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
@@ -980,37 +989,28 @@ pub fn convert_with_overrides(
         )?;
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
-    controls::validate(
-        doc,
-        &styles,
-        &computed,
-        before_boxes.iter().any(Option::is_some),
-    )?;
+    let generated = before_boxes.iter().any(Option::is_some);
+    let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
+    let mut buttons = BTreeMap::new();
     let mut add = Build {
         doc,
+        buttons: &mut buttons,
         first_float: styles
             .iter()
             .position(|s| !s.hidden && s.float != FloatSide::None),
         checks_sticky_offset: crate::compare::may_check_offset(doc, |i| {
             !styles[i].hidden && computed[i].style.position == Position::Sticky
         }),
-        independent_text: flow::independent_text(
-            doc,
-            &styles,
-            &computed,
-            before_boxes.iter().any(Option::is_some),
-        )
-        .unwrap_or_default(),
+        independent_text,
         unverified_rows: Vec::new(),
         styles: &styles,
         computed: &computed,
         before_boxes: &before_boxes,
-        group_sizes_only: before_boxes.iter().all(Option::is_none)
-            && inline_spacing::group_sizes_only(doc, &styles, &computed),
-        table_widths_only: before_boxes.iter().all(Option::is_none)
-            && tables::independent_widths(doc, &computed),
+        group_sizes_only: !generated && inline_spacing::group_sizes_only(doc, &styles, &computed),
+        table_widths_only: !generated && tables::independent_widths(doc, &computed),
         leaves: &leaves,
         font,
         glyphs: &mut glyphs,
@@ -1018,8 +1018,10 @@ pub fn convert_with_overrides(
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
         fixed_lines: BTreeMap::new(),
+        atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
+    add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.node(0, None, false)?;
     let unverified_rows = add.unverified_rows;
     // The harness appends an in-flow log during the first check. It can
@@ -1065,6 +1067,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        buttons,
         unverified_rows,
         nodes,
         hidden,
@@ -1081,6 +1084,7 @@ pub fn convert_with_overrides(
 
 struct Build<'a, 'doc, 'font> {
     doc: &'a Document<'doc>,
+    buttons: &'a mut BTreeMap<NodeKey, bool>,
     first_float: Option<usize>,
     checks_sticky_offset: bool,
     independent_text: BTreeSet<usize>,
@@ -1097,6 +1101,7 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    atomic_tables: BTreeSet<usize>,
 }
 
 fn css_whitespace(text: &str) -> bool {
@@ -1140,11 +1145,15 @@ impl Build<'_, '_, '_> {
         let style = &self.styles[index];
         let computed = &self.computed[index];
         let key = self.tree.insert(parent, computed.style.clone());
+        if computed.style.leaf_sizing == LeafSizing::Button {
+            let parent = parent.map(|p| self.tree.style(p).display);
+            self.buttons.insert(
+                key,
+                exact_layout_block::button_fits(&computed.style, parent),
+            );
+        }
         self.nodes[index] = key;
         self.tree.set_text_style(key, computed.text.clone());
-        if self.independent_text.contains(&index) {
-            return Ok(());
-        }
         if !style.hidden && style.display == Display::Table {
             return self.table(index, key);
         }
@@ -1171,7 +1180,7 @@ impl Build<'_, '_, '_> {
         let verified_font = style.font.ready(self.doc);
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
-        let mut independent_labels = false;
+        let mut independent_labels = self.independent_text.contains(&index);
         // An in-flow inline box takes part in its line with its own font's
         // metrics, even when it is empty. Replaced inline elements are atomic inlines.
         if !style.hidden
@@ -1239,8 +1248,7 @@ impl Build<'_, '_, '_> {
                     let all_atoms_safe = node.children.iter().all(|child| match child {
                         Child::Text(t) => css_whitespace(t) && !maintained_space,
                         Child::Element(id) => {
-                            self.independent_text.contains(id)
-                                || !self.subtree_has_text(*id)
+                            !self.subtree_needs_text_metrics(*id)
                                 || (self.styles[*id].font.ready(self.doc)
                                     && atomic(self.styles[*id].display))
                         }
@@ -1422,6 +1430,7 @@ impl Case {
         exact_layout_flex::register_flex(&mut registry);
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
+        let (flex, grid) = (registry.flex, registry.grid);
         let metrics = self.shaper.clone();
         let registry = registry.with_configured_factory(move |question| match question.solver {
             Solver::Block => Some(Ok(Box::new(
@@ -1429,6 +1438,8 @@ impl Case {
                     .with_block_alignment()
                     .with_font_services(Box::new(metrics.clone())),
             ))),
+            Solver::Flex => controls::frame(&self.buttons, question, flex),
+            Solver::Grid => controls::frame(&self.buttons, question, grid),
             _ => None,
         });
         let root = self.nodes[0];

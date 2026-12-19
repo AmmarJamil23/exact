@@ -981,6 +981,7 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         "seeded failure did not catch both BiDi batch leak and selection clobber:\n{seeded_output}"
     );
 
+    eprintln!();
     eprintln!(
         "seed refused: android-rtl-bidi-composition :: mixed-direction composition leaked mid-batch commit and clobbered BiDi selection"
     );
