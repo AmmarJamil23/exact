@@ -997,6 +997,8 @@ pub fn convert_with_overrides(
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if formatted.lines.is_empty() {
         independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
+    } else {
+        independent_text.extend(formatted.labels);
     }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
@@ -1163,10 +1165,11 @@ impl Build<'_, '_, '_> {
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
         let mut independent_labels = self.independent_text.contains(&index);
-        // An in-flow inline box takes part in its line with its own font's
-        // metrics, even when it is empty. Replaced inline elements are atomic inlines.
+        // Even an empty inline contributes its font's metrics. An unmeasured
+        // paragraph must cover both the parent line and every inline in it.
         if !style.hidden
             && !verified_font
+            && !independent_labels
             && style.display == Display::Inline
             && style.replaced.is_none()
             && node.name != "br"
@@ -1179,7 +1182,7 @@ impl Build<'_, '_, '_> {
                 LineHeight::Factor(n) | LineHeight::Px(n) if n == 0.
             );
             let mut has_inline_atom = false;
-            let mut has_inline_box = false;
+            let mut needs_inline_font = false;
             let mut atom_dominates = true;
             for child in &node.children {
                 if let Child::Element(id) = child {
@@ -1192,7 +1195,8 @@ impl Build<'_, '_, '_> {
                         && !is_br
                     {
                         if cs.display == Display::Inline && cs.replaced.is_none() {
-                            has_inline_box = true;
+                            needs_inline_font |=
+                                !independent_labels || !self.independent_text.contains(id);
                         } else {
                             has_inline_atom = true;
                             if !(cs.font.ready(self.doc) && cs.font.size >= style.font.size) {
@@ -1204,7 +1208,7 @@ impl Build<'_, '_, '_> {
             }
             // Even an empty atom shares a line with its parent's strut.
             // Floats and wrapping can turn its height into a horizontal shift.
-            if has_inline_box || (has_inline_atom && self.checks_sticky_offset) {
+            if needs_inline_font || (has_inline_atom && self.checks_sticky_offset) {
                 return Err("font".into());
             }
             if has_inline_atom && !self.independent_text.is_empty() {

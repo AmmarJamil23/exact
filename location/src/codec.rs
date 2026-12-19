@@ -144,26 +144,38 @@ pub(crate) fn encode_destination(
     table: &Routes,
     d: &Destination,
 ) -> Result<(String, BTreeMap<String, String>), Refusal> {
+    use core::fmt::Write as _;
     let row = table.row(d.route())?;
-    let mut query: BTreeMap<_, _> = d
-        .params
-        .iter()
-        .map(|(k, v)| (k.clone(), v.spelling()))
-        .collect();
-    let mut path = String::new();
+    let mut path = String::with_capacity(row.pattern.len() + 16);
+    let mut path_params = 0usize;
     for part in parts(row.pattern) {
         path.push('/');
         if let Some(name) = part.strip_prefix(':') {
-            let value = query
-                .remove(name)
+            let value = d
+                .params
+                .get(name)
                 .ok_or_else(|| refuse(Reason::Missing, name, "supply the path parameter"))?;
-            path.push_str(&escape(&value));
+            match value {
+                Parameter::Text(s) | Parameter::Enum(s) => push_escaped(s, &mut path),
+                Parameter::Uint(n) | Parameter::SafeUint(n) => _ = write!(path, "{n}"),
+                Parameter::SafeInt(n) => _ = write!(path, "{n}"),
+                Parameter::Bool(b) => path.push_str(if *b { "true" } else { "false" }),
+            }
+            path_params += 1;
         } else {
             path.push_str(part);
         }
     }
     if path.is_empty() {
         path.push('/');
+    }
+    let mut query = BTreeMap::new();
+    if d.params.len() > path_params {
+        for (k, v) in &d.params {
+            if !parts(row.pattern).any(|part| part.strip_prefix(':') == Some(k.as_str())) {
+                query.insert(k.clone(), v.spelling());
+            }
+        }
     }
     Ok((path, query))
 }
@@ -186,9 +198,9 @@ pub(crate) fn decode_destination(
     let row = table
         .path_row(&segments)
         .ok_or_else(|| refuse(Reason::UnknownRoute, path, "open a URL the app declares"))?;
-    for (part, segment) in parts(row.pattern).zip(&segments) {
+    for (part, segment) in parts(row.pattern).zip(segments) {
         if let Some(name) = part.strip_prefix(':') {
-            if query.insert(name.to_owned(), segment.clone()).is_some() {
+            if query.insert(name.to_owned(), segment).is_some() {
                 return Err(refuse(
                     Reason::Duplicate,
                     name,
@@ -207,82 +219,47 @@ pub(crate) fn decode_destination(
                     "use a parameter declared on this destination",
                 )
             })?;
+            let bad = |fix| refuse(Reason::Type, &name, fix);
+            let canonical_pos =
+                |s: &str| !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit());
             let value = match p.kind {
                 Kind::Text => Parameter::Text(text),
                 Kind::Uint => Parameter::Uint(
-                    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-                        text.parse().ok()
-                    } else {
-                        None
-                    }
-                    .ok_or_else(|| {
-                        refuse(
-                            Reason::Type,
-                            &name,
-                            "use an unsigned 64-bit decimal integer",
-                        )
-                    })?,
+                    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| text.parse().ok())
+                        .flatten()
+                        .ok_or_else(|| bad("use an unsigned 64-bit decimal integer"))?,
                 ),
-                Kind::SafeUint => {
-                    let canonical_uint = text == "0"
-                        || (!text.is_empty()
-                            && !text.starts_with('0')
-                            && text.bytes().all(|b| b.is_ascii_digit()));
-                    let parsed = if canonical_uint {
-                        text.parse::<u64>().ok().filter(|n| *n <= SAFE_INT_MAX)
-                    } else {
-                        None
-                    };
-                    Parameter::SafeUint(parsed.ok_or_else(|| {
-                        refuse(
-                            Reason::Type,
-                            &name,
-                            "use an exact binary64 unsigned integer (0..=9007199254740991)",
-                        )
-                    })?)
-                }
+                Kind::SafeUint => Parameter::SafeUint(
+                    (text == "0" || canonical_pos(&text))
+                        .then(|| text.parse::<u64>().ok().filter(|n| *n <= SAFE_INT_MAX))
+                        .flatten()
+                        .ok_or_else(|| {
+                            bad("use an exact binary64 unsigned integer (0..=9007199254740991)")
+                        })?,
+                ),
                 Kind::SafeInt => {
                     let digits = text.strip_prefix('-').unwrap_or(&text);
-                    let canonical_int = if text == "0" {
-                        true
-                    } else if text == "-0" {
-                        false
-                    } else {
-                        !digits.is_empty()
-                            && !digits.starts_with('0')
-                            && digits.bytes().all(|b| b.is_ascii_digit())
-                    };
-                    let parsed = if canonical_int {
-                        text.parse::<i64>()
-                            .ok()
-                            .filter(|n| *n >= SAFE_INT_MIN && *n <= SAFE_INT_MAX as i64)
-                    } else {
-                        None
-                    };
-                    Parameter::SafeInt(parsed.ok_or_else(|| {
-                        refuse(
-                            Reason::Type,
-                            &name,
-                            "use an exact binary64 signed integer (-9007199254740991..=9007199254740991)",
-                        )
-                    })?)
+                    Parameter::SafeInt(
+                        (text == "0" || (text != "-0" && canonical_pos(digits)))
+                            .then(|| {
+                                text.parse::<i64>()
+                                    .ok()
+                                    .filter(|n| *n >= SAFE_INT_MIN && *n <= SAFE_INT_MAX as i64)
+                            })
+                            .flatten()
+                            .ok_or_else(|| {
+                                bad("use an exact binary64 signed integer (-9007199254740991..=9007199254740991)")
+                            })?,
+                    )
                 }
                 Kind::Bool => Parameter::Bool(match text.as_str() {
                     "true" => true,
                     "false" => false,
-                    _ => return Err(refuse(Reason::Type, &name, "use true or false")),
+                    _ => return Err(bad("use true or false")),
                 }),
-                Kind::Enum(variants) => {
-                    if variants.contains(&text.as_str()) {
-                        Parameter::Enum(text)
-                    } else {
-                        return Err(refuse(
-                            Reason::Type,
-                            &name,
-                            "use one of the declared enum values",
-                        ));
-                    }
-                }
+                Kind::Enum(variants) if variants.contains(&text.as_str()) => Parameter::Enum(text),
+                Kind::Enum(_) => return Err(bad("use one of the declared enum values")),
             };
             Ok((name, value))
         })
@@ -291,12 +268,17 @@ pub(crate) fn decode_destination(
 }
 
 pub(crate) fn join_query(path: &str, query: BTreeMap<String, String>) -> String {
-    let mut result = path.to_owned();
+    if query.is_empty() {
+        return path.to_owned();
+    }
+    let extra: usize = query.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
+    let mut result = String::with_capacity(path.len() + extra);
+    result.push_str(path);
     for (i, (k, v)) in query.into_iter().enumerate() {
         result.push(if i == 0 { '?' } else { '&' });
-        result.push_str(&escape(&k));
+        push_escaped(&k, &mut result);
         result.push('=');
-        result.push_str(&escape(&v));
+        push_escaped(&v, &mut result);
     }
     result
 }
@@ -325,11 +307,13 @@ fn split_query_kept(
     let mut values = BTreeMap::new();
     if !query.is_empty() {
         for pair in query.split('&') {
-            let key = unescape(pair.split_once('=').map_or(pair, |(key, _)| key));
+            let split = pair.split_once('=');
+            let raw_key = split.map_or(pair, |(key, _)| key);
+            let key = unescape(raw_key);
             if !keep(key.as_deref().ok()) {
                 continue;
             }
-            let (_, value) = pair.split_once('=').ok_or_else(|| {
+            let (_, value) = split.ok_or_else(|| {
                 refuse(
                     Reason::Syntax,
                     pair,
@@ -338,39 +322,57 @@ fn split_query_kept(
             })?;
             let key = key?;
             let value = unescape(value)?;
-            if values.insert(key.clone(), value).is_some() {
+            if values.contains_key(&key) {
                 return Err(refuse(
                     Reason::Duplicate,
                     key,
                     "supply each parameter exactly once",
                 ));
             }
+            values.insert(key, value);
         }
     }
     Ok((path.to_owned(), values))
 }
-pub(crate) fn escape(value: &str) -> String {
-    let mut result = String::new();
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            result.push(char::from(b));
-        } else {
-            result.push_str(&format!("%{b:02X}"));
+fn push_escaped(value: &str, out: &mut String) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut start = 0;
+    for (i, &b) in value.as_bytes().iter().enumerate() {
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')) {
+            if start < i {
+                out.push_str(&value[start..i]);
+            }
+            let esc = [b'%', HEX[(b >> 4) as usize], HEX[(b & 0xf) as usize]];
+            out.push_str(core::str::from_utf8(&esc).expect("ascii"));
+            start = i + 1;
         }
     }
+    if start < value.len() {
+        out.push_str(&value[start..]);
+    }
+}
+pub(crate) fn escape(value: &str) -> String {
+    let mut result = String::with_capacity(value.len());
+    push_escaped(value, &mut result);
     result
 }
 pub(crate) fn unescape(value: &str) -> Result<String, Refusal> {
     let bytes = value.as_bytes();
-    let mut result = Vec::new();
+    if bytes
+        .iter()
+        .all(|&b| (0x21..=0x7e).contains(&b) && b != b'%')
+    {
+        return Ok(value.to_owned());
+    }
+    let mut result = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = bytes
                 .get(i + 1..i + 3)
-                .filter(|s| s.iter().all(u8::is_ascii_hexdigit))
-                .and_then(|s| core::str::from_utf8(s).ok())
-                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                .and_then(|s| {
+                    Some(((s[0] as char).to_digit(16)? << 4) | (s[1] as char).to_digit(16)?)
+                })
                 .ok_or_else(|| {
                     refuse(
                         Reason::Escape,
@@ -378,18 +380,17 @@ pub(crate) fn unescape(value: &str) -> Result<String, Refusal> {
                         "write two hexadecimal digits after every percent sign",
                     )
                 })?;
-            result.push(hex);
+            result.push(hex as u8);
             i += 3;
-        } else {
-            if !(0x21..=0x7e).contains(&bytes[i]) {
-                return Err(refuse(
-                    Reason::Syntax,
-                    "raw URL byte",
-                    "percent-encode spaces, controls and non-ASCII text",
-                ));
-            }
+        } else if (0x21..=0x7e).contains(&bytes[i]) {
             result.push(bytes[i]);
             i += 1;
+        } else {
+            return Err(refuse(
+                Reason::Syntax,
+                "raw URL byte",
+                "percent-encode spaces, controls and non-ASCII text",
+            ));
         }
     }
     String::from_utf8(result)
@@ -401,14 +402,14 @@ impl Routes<'_> {
     pub fn unmatched_url(&self, url: &str) -> Result<String, Refusal> {
         let (path, query) = split_query(url)?;
         let segments = path_segments(&path)?;
-        let canonical = format!(
-            "/{}",
-            segments
-                .iter()
-                .map(|s| escape(s))
-                .collect::<Vec<_>>()
-                .join("/")
-        );
+        let mut canonical = String::with_capacity(path.len() + 1);
+        for seg in &segments {
+            canonical.push('/');
+            push_escaped(seg, &mut canonical);
+        }
+        if canonical.is_empty() {
+            canonical.push('/');
+        }
         let canonical = crate::url::canonical(&canonical);
         // The spelling is one this table opens again: a path whose dot segments leave it
         // starting `//` is refused, not answered.
@@ -429,10 +430,9 @@ impl Routes<'_> {
     }
     /// Open a URL that may carry an optional `#fragment`, keeping fragment off route identity.
     pub fn open_with_fragment(&self, url: &str) -> Result<Location, Refusal> {
-        let (base, frag) = match url.split_once('#') {
-            Some((b, f)) => (b, Some(f)),
-            None => (url, None),
-        };
+        let (base, frag) = url
+            .split_once('#')
+            .map_or((url, None), |(b, f)| (b, Some(f)));
         let mut loc = Query.parse(self, base)?;
         if let Some(f) = frag {
             loc = loc.with_fragment(Some(f));

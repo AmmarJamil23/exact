@@ -175,8 +175,8 @@ impl SpringConfig {
         let omega_squared = self.stiffness / self.mass;
         let discriminant = alpha * alpha - omega_squared;
         let epsilon = omega_squared * 1.0e-12;
-        let decay = math::exp(-alpha * elapsed);
         let (x, v) = if discriminant < -epsilon {
+            let decay = math::exp(-alpha * elapsed);
             let omega_d = math::sqrt(-discriminant);
             let a = displacement;
             let b = (velocity + alpha * displacement) / omega_d;
@@ -188,6 +188,7 @@ impl SpringConfig {
                 decay * ((-alpha * a + b * omega_d) * cosine + (-alpha * b - a * omega_d) * sine),
             )
         } else if discriminant.abs() <= epsilon {
+            let decay = math::exp(-alpha * elapsed);
             let a = displacement;
             let b = velocity + alpha * displacement;
             (
@@ -215,8 +216,8 @@ impl SpringConfig {
         let omega_squared = self.stiffness / self.mass;
         let discriminant = alpha * alpha - omega_squared;
         let epsilon = omega_squared * 1.0e-12;
-        let decay = math::exp(-alpha * elapsed);
         let (x, v) = if discriminant < -epsilon {
+            let decay = math::exp(-alpha * elapsed);
             let omega_d = math::sqrt(-discriminant);
             let a = displacement;
             let b = (velocity + alpha * displacement) / omega_d;
@@ -242,6 +243,7 @@ impl SpringConfig {
                 )
             }
         } else if discriminant.abs() <= epsilon {
+            let decay = math::exp(-alpha * elapsed);
             let a = displacement;
             let b = velocity + alpha * displacement;
             (
@@ -271,16 +273,137 @@ impl SpringConfig {
     /// first samples at rest on the [`SAMPLE_RATE`] grid, capped at
     /// [`MAX_DURATION`]. Zero when it is already at rest.
     pub fn settle_time(&self, displacement: f64, velocity: f64) -> f64 {
+        let prepared = PreparedSpring::new(self, displacement, velocity);
         let mut n = 0u32;
         loop {
             let t = n as f64 / SAMPLE_RATE;
             if t >= MAX_DURATION {
                 return MAX_DURATION;
             }
-            if self.sample(displacement, velocity, t).at_rest() {
+            if prepared.sample(self, displacement, velocity, t).at_rest() {
                 return t;
             }
             n += 1;
+        }
+    }
+}
+
+/// Time-invariant coefficients for repeated evaluation of one spring release.
+#[derive(Clone, Copy)]
+enum PreparedSpring {
+    Underdamped {
+        alpha: f64,
+        omega_d: f64,
+        a: f64,
+        b: f64,
+        v_cos: f64,
+        v_sin: f64,
+    },
+    CriticallyDamped {
+        alpha: f64,
+        a: f64,
+        b: f64,
+    },
+    Overdamped {
+        r1: f64,
+        r2: f64,
+        c1: f64,
+        c2: f64,
+        c1_r1: f64,
+        c2_r2: f64,
+    },
+}
+
+impl PreparedSpring {
+    fn new(config: &SpringConfig, displacement: f64, velocity: f64) -> Self {
+        let alpha = config.damping / (2.0 * config.mass);
+        let omega_squared = config.stiffness / config.mass;
+        let discriminant = alpha * alpha - omega_squared;
+        let epsilon = omega_squared * 1.0e-12;
+        if discriminant < -epsilon {
+            let omega_d = math::sqrt(-discriminant);
+            let a = displacement;
+            let b = (velocity + alpha * displacement) / omega_d;
+            Self::Underdamped {
+                alpha,
+                omega_d,
+                a,
+                b,
+                v_cos: -alpha * a + b * omega_d,
+                v_sin: -alpha * b - a * omega_d,
+            }
+        } else if discriminant.abs() <= epsilon {
+            let a = displacement;
+            let b = velocity + alpha * displacement;
+            Self::CriticallyDamped { alpha, a, b }
+        } else {
+            let root = math::sqrt(discriminant);
+            let r1 = -alpha + root;
+            let r2 = -alpha - root;
+            let c1 = (velocity - r2 * displacement) / (r1 - r2);
+            let c2 = displacement - c1;
+            Self::Overdamped {
+                r1,
+                r2,
+                c1,
+                c2,
+                c1_r1: c1 * r1,
+                c2_r2: c2 * r2,
+            }
+        }
+    }
+
+    #[inline]
+    fn sample(
+        &self,
+        config: &SpringConfig,
+        displacement: f64,
+        velocity: f64,
+        elapsed: f64,
+    ) -> SpringSample {
+        let (x, v) = match *self {
+            Self::Underdamped {
+                alpha,
+                omega_d,
+                a,
+                b,
+                v_cos,
+                v_sin,
+            } => {
+                let decay = math::exp(-alpha * elapsed);
+                let phase = omega_d * elapsed;
+                let cosine = math::cos(phase);
+                let sine = math::sin(phase);
+                (
+                    decay * (a * cosine + b * sine),
+                    decay * (v_cos * cosine + v_sin * sine),
+                )
+            }
+            Self::CriticallyDamped { alpha, a, b } => {
+                let decay = math::exp(-alpha * elapsed);
+                let pos = a + b * elapsed;
+                (decay * pos, decay * (b - alpha * pos))
+            }
+            Self::Overdamped {
+                r1,
+                r2,
+                c1,
+                c2,
+                c1_r1,
+                c2_r2,
+            } => {
+                let e1 = math::exp(r1 * elapsed);
+                let e2 = math::exp(r2 * elapsed);
+                (c1 * e1 + c2 * e2, c1_r1 * e1 + c2_r2 * e2)
+            }
+        };
+        if x.is_finite() && v.is_finite() {
+            SpringSample {
+                displacement: x,
+                velocity: v,
+            }
+        } else {
+            config.sample(displacement, velocity, elapsed)
         }
     }
 }
@@ -294,18 +417,54 @@ impl SpringConfig {
     /// how the web writes a `-exact-layout-transition` spring (LLP 1063).
     pub fn easing(&self) -> (f64, crate::easing::Easing) {
         use crate::easing::{Easing, LinearStop};
-        let (duration, frames) = keyframes(self, 1.0, 0.0, 0.0);
-        let step = (frames.len() / (duration * 60.0).ceil().max(1.0) as usize).max(1);
+        let prepared = PreparedSpring::new(self, 1.0, 0.0);
+        let duration = {
+            let mut n = 0u32;
+            loop {
+                let t = n as f64 / SAMPLE_RATE;
+                if t >= MAX_DURATION {
+                    break MAX_DURATION;
+                }
+                if prepared.sample(self, 1.0, 0.0, t).at_rest() {
+                    break t;
+                }
+                n += 1;
+            }
+        };
         let f32 = |v: f64| v as f32 as f64;
-        let stops = frames
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| i % step == 0 || i + 1 == frames.len())
-            .map(|(_, f)| LinearStop {
-                input: f32(f.offset),
-                output: f32(1.0 - f.value),
-            })
-            .collect();
+        if duration <= 0.0 {
+            return (
+                0.0,
+                Easing::PiecewiseLinear(vec![
+                    LinearStop {
+                        input: 0.0,
+                        output: 0.0,
+                    },
+                    LinearStop {
+                        input: 1.0,
+                        output: 1.0,
+                    },
+                ]),
+            );
+        }
+        let count = (duration * SAMPLE_RATE).round() as usize;
+        let frames_len = count + 1;
+        let step = (frames_len / (duration * 60.0).ceil().max(1.0) as usize).max(1);
+        let mut stops = Vec::with_capacity(count / step + 2);
+        let mut i = 0usize;
+        while i < count {
+            let t = i as f64 / SAMPLE_RATE;
+            let value = prepared.sample(self, 1.0, 0.0, t).displacement;
+            stops.push(LinearStop {
+                input: f32(t / duration),
+                output: f32(1.0 - value),
+            });
+            i += step;
+        }
+        stops.push(LinearStop {
+            input: 1.0,
+            output: 1.0,
+        });
         (duration, Easing::PiecewiseLinear(stops))
     }
 }
@@ -329,8 +488,9 @@ pub struct Keyframe {
 /// interpolates the same curve the native evaluator would sample.
 pub fn keyframes(config: &SpringConfig, from: f64, velocity: f64, to: f64) -> (f64, Vec<Keyframe>) {
     let displacement = from - to;
-    let duration = config.settle_time(displacement, velocity);
-    if duration <= 0.0 {
+    let prepared = PreparedSpring::new(config, displacement, velocity);
+    let first = prepared.sample(config, displacement, velocity, 0.0);
+    if first.at_rest() {
         return (
             0.0,
             vec![
@@ -345,14 +505,45 @@ pub fn keyframes(config: &SpringConfig, from: f64, velocity: f64, to: f64) -> (f
             ],
         );
     }
-    let count = (duration * SAMPLE_RATE).round() as usize;
-    let mut frames = Vec::with_capacity(count + 1);
-    for n in 0..count {
+    let est_secs = match prepared {
+        PreparedSpring::Underdamped { alpha, .. } if alpha > 0.0 => {
+            let scale = displacement.abs().max(velocity.abs() / alpha).max(1.0);
+            (math::ln(scale / REST_THRESHOLD) * 1.15 / alpha).clamp(0.25, MAX_DURATION)
+        }
+        PreparedSpring::CriticallyDamped { alpha, .. } if alpha > 0.0 => {
+            let scale = displacement.abs().max(velocity.abs() / alpha).max(1.0);
+            (math::ln(scale / REST_THRESHOLD) * 1.40 / alpha).clamp(0.25, MAX_DURATION)
+        }
+        PreparedSpring::Overdamped { r1, .. } if r1 < 0.0 => {
+            let scale = displacement.abs().max(velocity.abs() / (-r1)).max(1.0);
+            (math::ln(scale / REST_THRESHOLD) * 1.15 / (-r1)).clamp(0.25, MAX_DURATION)
+        }
+        _ => 1.0,
+    };
+    let est_cap = ((est_secs * SAMPLE_RATE).ceil() as usize + 16).min(2401);
+    let mut frames = Vec::with_capacity(est_cap);
+    frames.push(Keyframe {
+        offset: 0.0,
+        value: to + first.displacement,
+    });
+    let mut n = 1u32;
+    let duration = loop {
         let t = n as f64 / SAMPLE_RATE;
+        if t >= MAX_DURATION {
+            break MAX_DURATION;
+        }
+        let sample = prepared.sample(config, displacement, velocity, t);
+        if sample.at_rest() {
+            break t;
+        }
         frames.push(Keyframe {
-            offset: t / duration,
-            value: to + config.sample(displacement, velocity, t).displacement,
+            offset: t,
+            value: to + sample.displacement,
         });
+        n += 1;
+    };
+    for frame in &mut frames[1..] {
+        frame.offset /= duration;
     }
     frames.push(Keyframe {
         offset: 1.0,

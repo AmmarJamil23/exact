@@ -3,10 +3,10 @@ css/CSS2	18	16	0	2	0	0	4da0d3b98306be812abaeeab0896f50168465fd744632ceb35340f582
 css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	146	0	89	0	0	e4050cf4d091bc633278633f91b90ae6671d0db6ce25a413c41c24fe7165e18c
+css/css-flexbox	235	149	0	86	0	0	265c4c9d34a1d29f8d2717787709a3d387fc3e8fc273a73e1264896635bb183b
 css/css-grid	574	277	0	297	0	0	90593c5f95ec4d8d57c754734056afb5e50b679b6bc1964ad90b0dc169a22af6
 css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
-css/css-sizing	100	62	0	38	0	0	d8ea691db314318d299ee1af22757c93575f8f74acc9c155294f8bd52ae7b895
+css/css-sizing	100	63	0	37	0	0	0469372a14189845f61cf7644e2ad4aea6f08ec3424c9d081d967d662a411be3
 css/css-values	10	9	0	1	0	0	53dc9650de7888f7becf426dcb9f3ae79083a4967c90b084454850a698937400
 # matched files
 css/CSS2/floats/zero-space-between-floats-001.html
@@ -188,6 +188,7 @@ css/css-flexbox/flex-minimum-height-flex-items-010.html
 css/css-flexbox/flex-minimum-height-flex-items-012.html
 css/css-flexbox/flex-minimum-height-flex-items-025.html
 css/css-flexbox/flex-minimum-size-001.html
+css/css-flexbox/flex-minimum-size-002.html
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html
 css/css-flexbox/flexbox-ignores-first-letter.html
 css/css-flexbox/flexbox-justify-content-wmvert-002.html
@@ -228,7 +229,9 @@ css/css-flexbox/intrinsic-size/col-wrap-dynamic-002.html
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html
 css/css-flexbox/intrinsic-size/col-wrap-percentage-001.html
 css/css-flexbox/intrinsic-size/percentage-gap-001.html
+css/css-flexbox/intrinsic-width-orthogonal-writing-mode.html
 css/css-flexbox/justify-content-006.html
+css/css-flexbox/justify-content_space-between-002.html
 css/css-flexbox/multiline-min-max.html
 css/css-flexbox/multiline-min-preferred-width.html
 css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html
@@ -558,6 +561,7 @@ css/css-sizing/stretch/flex-stretch-min-max-cross-001.html
 css/css-sizing/stretch/grid-item-height-001.html
 css/css-sizing/stretch/indefinite-1.html
 css/css-sizing/stretch/indefinite-2.html
+css/css-sizing/stretch/indefinite-4.html
 css/css-sizing/stretch/indefinite-5.html
 css/css-sizing/stretch/indefinite-6.html
 css/css-sizing/stretch/replaced-stretch-height-001.html

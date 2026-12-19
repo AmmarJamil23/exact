@@ -185,6 +185,7 @@ css/css-flexbox/flex-minimum-height-flex-items-010.html	pass	2	1
 css/css-flexbox/flex-minimum-height-flex-items-012.html	pass	1	1
 css/css-flexbox/flex-minimum-height-flex-items-025.html	pass	4	1
 css/css-flexbox/flex-minimum-size-001.html	pass	6	1
+css/css-flexbox/flex-minimum-size-002.html	pass	1	1
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-flexbox/flexbox-ignores-first-letter.html	pass	12	1
 css/css-flexbox/flexbox-justify-content-wmvert-002.html	pass	4	1
@@ -225,7 +226,9 @@ css/css-flexbox/intrinsic-size/col-wrap-dynamic-002.html	pass	2	1
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html	pass	1	1
 css/css-flexbox/intrinsic-size/col-wrap-percentage-001.html	pass	1	1
 css/css-flexbox/intrinsic-size/percentage-gap-001.html	pass	2	1
+css/css-flexbox/intrinsic-width-orthogonal-writing-mode.html	pass	3	1
 css/css-flexbox/justify-content-006.html	pass	1	1
+css/css-flexbox/justify-content_space-between-002.html	pass	1	1
 css/css-flexbox/multiline-min-max.html	pass	14	1
 css/css-flexbox/multiline-min-preferred-width.html	pass	1	1
 css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html	pass	2	1
@@ -558,6 +561,7 @@ css/css-sizing/stretch/flex-stretch-min-max-cross-001.html	pass	1	1
 css/css-sizing/stretch/grid-item-height-001.html	pass	2	1
 css/css-sizing/stretch/indefinite-1.html	pass	2	1
 css/css-sizing/stretch/indefinite-2.html	pass	1	1
+css/css-sizing/stretch/indefinite-4.html	pass	1	1
 css/css-sizing/stretch/indefinite-5.html	pass	2	1
 css/css-sizing/stretch/indefinite-6.html	pass	2	1
 css/css-sizing/stretch/replaced-stretch-height-001.html	pass	1	1

@@ -198,6 +198,21 @@ pub fn only_item_edges(doc: &Document<'_>, grid: usize) -> bool {
     })
 }
 
+pub fn only_box_sizes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
+    doc.actions.is_empty()
+        && doc.elements.iter().enumerate().all(|(i, node)| {
+            ATTRIBUTES.iter().all(|&(name, metric)| {
+                !node.attrs.contains_key(name)
+                    || match metric {
+                        Metric::OffsetSize(a) | Metric::Bounds(a) | Metric::Client(a) => {
+                            allow(i, a)
+                        }
+                        _ => false,
+                    }
+            })
+        })
+}
+
 pub fn checked_size_axis(
     doc: &Document<'_>,
     body: usize,

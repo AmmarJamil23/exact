@@ -75,7 +75,7 @@ fn request_json_into(json: &Json, out: &mut String, #[cfg(test)] visits: &mut us
                 if i > 0 {
                     out.push(',');
                 }
-                out.push_str(&serde_json::to_string(key).expect("a JSON key"));
+                crate::encoding::push_json_str(key, out);
                 out.push(':');
                 request_json_into(
                     value,
@@ -86,7 +86,9 @@ fn request_json_into(json: &Json, out: &mut String, #[cfg(test)] visits: &mut us
             }
             out.push('}');
         }
-        _ => out.push_str(&json.to_string()),
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::String(s) => crate::encoding::push_json_str(s, out),
     }
 }
 
