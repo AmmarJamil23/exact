@@ -168,12 +168,10 @@ component App:
     assert_eq!(r.derive("row"), Some(&count));
     assert_eq!(r.derive("empty"), Some(&Value::NONE));
     let plan = r.plan();
-    let field = plan
-        .fields
-        .iter()
-        .find(|f| plan.str(f.name) == "count")
-        .unwrap();
-    assert_eq!(plan.field_default(field), Some(count));
+    let id = plan.field_defaults[0].field;
+    assert_eq!(plan.str(plan.field(id).name), "count");
+    let bytes = plan.default_for_field(id).unwrap();
+    assert_eq!(Value::from_bytes(bytes).unwrap(), count);
 }
 
 const SHAPES: &str = "type F = {\n  a: string,\n  b: number,\n  c: bool,\n}\ncomponent App:\n  state f = F(a=\"q\", b=1, c=true)\n  state s = \"x\"\n";
