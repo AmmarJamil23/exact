@@ -220,6 +220,7 @@ pub struct Bodies {
 pub struct Decoder {
     validate: exact_plan::input::Validator,
     paged: bool,
+    field_defaults: bool,
     #[cfg(not(exact_literal_timers))]
     timer_delays: bool,
 }
@@ -229,30 +230,48 @@ impl Decoder {
         properties: u32,
         failures: bool,
         timer_delays: bool,
+        field_defaults: bool,
     ) -> exact_plan::input::Tables {
         exact_plan::input::Tables {
             components: properties & DECODE_COMPONENTS != 0,
             paginated: properties & PAGINATED != 0,
             failures,
             timer_delays,
+            field_defaults,
         }
     }
 
     pub const fn new(properties: u32, paged: bool) -> Self {
-        Self::select(properties, paged, false, false)
+        Self::select(properties, paged, false, false, false)
     }
 
     pub const fn with_failures(properties: u32, paged: bool) -> Self {
-        Self::select(properties, paged, true, false)
+        Self::select(properties, paged, true, false, false)
     }
 
     pub const fn with_timer_delays(properties: u32, paged: bool, failures: bool) -> Self {
-        Self::select(properties, paged, failures, true)
+        Self::select(properties, paged, failures, true, false)
     }
 
-    const fn select(properties: u32, paged: bool, failures: bool, timer_delays: bool) -> Self {
+    pub const fn with_defaults(
+        properties: u32,
+        paged: bool,
+        failures: bool,
+        timer_delays: bool,
+    ) -> Self {
+        Self::select(properties, paged, failures, timer_delays, true)
+    }
+
+    const fn select(
+        properties: u32,
+        paged: bool,
+        failures: bool,
+        timer_delays: bool,
+        field_defaults: bool,
+    ) -> Self {
         Self {
-            validate: Self::tables(properties, failures, timer_delays).validator(),
+            validate: Self::tables(properties, failures, timer_delays, field_defaults).validator(),
+            field_defaults,
             paged,
             #[cfg(not(exact_literal_timers))]
             timer_delays,
@@ -391,6 +410,7 @@ impl Links {
             self.property_mask,
             matches!(self.data, Some(d) if d.failures),
             self.property_mask & TIMERS != 0 && self.decoder.reads_timer_delays(),
+            self.decoder.field_defaults,
         )
         .mask()
     }
@@ -556,6 +576,7 @@ impl Links {
                     .then_some(Lower::Metadata)
                 })
                 .or_else(|| metadata(selected & ROOT_FONT != 0 && key == support::ROOT_FONT_KEY))
+                .or_else(|| metadata(self.decoder.field_defaults && key == "table.field_defaults"))
                 .or_else(|| metadata(self.decoder.reads_timer_delays() && selected & TIMERS != 0 && key == "table.timer_delays"))
                 .or_else(|| metadata(key == "table.mutation_failures" && self.data.is_some_and(|d| d.failures)))
                 .or_else(|| metadata(self.admits_pages::<SELECT>() && catalog::PAGE_TABLES.contains(&key)))
