@@ -1,0 +1,19 @@
+component Retry:
+  state attempt = 0
+  state scale = 1
+  state enabled = true
+  state log = ""
+  action select(next: number, active: bool):
+    attempt = next
+    scale = 0
+    enabled = active
+  action retry:
+    log = "fired"
+  task timer when enabled key=(attempt / scale):
+    after(250 + attempt, retry)
+  view:
+    column:
+      text `${attempt}/${scale}/${log}` testId="log"
+      button "Infinity" press=select(1, true) testId="infinity"
+      button "NaN" press=select(0, true) testId="nan"
+      button "Stop" press=select(1, false) testId="stop"

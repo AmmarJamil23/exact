@@ -382,3 +382,22 @@ test('a computed retry delay is sampled only on arm and refuses invalid commits'
     console.info('Removing the interval check admitted ' + invalid.join(', '));
   });
 }, 60000);
+
+test('only an open retry gate checks the key before moving the deadline', async () => {
+  await withClockPage('retry-key.contract', {}, async (page, url) => {
+    await page.addInitScript({content: injected});
+    await page.goto(url);
+    await page.waitForFunction(() => !!document.querySelector('[data-testid=stop]')?.onclick);
+    const press = id => page.getByTestId(id).dispatchEvent('click');
+    const log = () => page.getByTestId('log').textContent();
+    await page.evaluate('advance(100)');
+    for (const id of ['infinity', 'nan']) {
+      await press(id);
+      expect(await log(), id).toBe('0/1/');
+    }
+    await page.evaluate('advance(250)');
+    expect(await log()).toBe('0/1/fired');
+    await press('stop');
+    expect(await log()).toBe('1/0/fired');
+  });
+}, 60000);
