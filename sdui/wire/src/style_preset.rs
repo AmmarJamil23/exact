@@ -228,6 +228,35 @@ impl StylePresetTable {
         out
     }
 
+    /// Validate `SPT1` bytes and return the entry count without allocating a `Vec`.
+    pub fn validate_count(bytes: &[u8]) -> Result<usize, WireError> {
+        if bytes.is_empty() {
+            return Ok(0);
+        }
+        if bytes.len() < 5 {
+            return Err(WireError::Truncated);
+        }
+        if bytes[..4] != SPT1_MAGIC {
+            return Err(WireError::InvalidStyleIr);
+        }
+        let count = usize::from(bytes[4]);
+        if count > MAX_STYLE_PRESETS {
+            return Err(WireError::BudgetExceeded);
+        }
+        let expected = 5 + count * 4;
+        if bytes.len() < expected {
+            return Err(WireError::Truncated);
+        }
+        if bytes.len() != expected {
+            return Err(WireError::InvalidTag);
+        }
+        for chunk in bytes[5..].chunks_exact(4) {
+            let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            StylePreset::unpack(word)?;
+        }
+        Ok(count)
+    }
+
     /// Decode and strictly validate `SPT1` bytes. Empty slice decodes to an empty table.
     pub fn decode(bytes: &[u8]) -> Result<Self, WireError> {
         if bytes.is_empty() {
@@ -251,10 +280,8 @@ impl StylePresetTable {
             return Err(WireError::InvalidTag);
         }
         let mut entries = Vec::with_capacity(count);
-        for i in 0..count {
-            let off = 5 + i * 4;
-            let word =
-                u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        for chunk in bytes[5..].chunks_exact(4) {
+            let word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
             StylePreset::unpack(word)?;
             entries.push(word);
         }

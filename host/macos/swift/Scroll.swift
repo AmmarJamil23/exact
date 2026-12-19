@@ -804,8 +804,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if !adjustingGeometry {
       pendingPosition = nil
       if !isLiveScrolling {
-        // Wheel and key events can move the reader outside a live scroll.
-        inspectorReader = MacInspectorReader()
+        inspectorReader.moved(contentView)
         if !quietReveal && !movementNoticed {
           movementNoticed = beginScrollGesture(live: false)
         }
@@ -1261,7 +1260,9 @@ extension SessionView {
     // Clip scaling can leave subpixel roundoff at the constrained edge.
     if abs(delta) > 1e-7 && !scroll.adjustingGeometry && scroll.movedGeneration == nil {
       scroll.movedGeneration = node.generation
-      if !axis.across && !scroll.isLiveScrolling { scroll.inspectorReader = MacInspectorReader() }
+      if !axis.across && !scroll.isLiveScrolling {
+        scroll.inspectorReader.moved(scroll.contentView)
+      }
     }
     // Keep pending motion live across repeated changes of geometry during a drag.
     let reports = scrollReports

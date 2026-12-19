@@ -1,9 +1,10 @@
 //! One measured operation on either engine: the setup outside the brackets, the input,
 //! its reply and each publication attempt inside them, as `engine/cost` brackets them.
 use exact_engine_api::*;
-use exact_engine_cost::{measured, Sample};
+pub use exact_engine_cost::find;
+use exact_engine_cost::{accepted, event, measured, press, response, response_owned, work, Sample};
 use exact_scene::Snapshot;
-use serde_json::json;
+use std::io::Write;
 
 /// One bracket of a reading. A host without the instruction counter still reads counted
 /// work: its brackets carry no cost, and [`instructions`] refuses to read one.
@@ -25,35 +26,6 @@ pub fn instructions(c: &exact_engine_cost::Cost) -> u64 {
         "instruction measurements need macOS ri_instructions; run on a counter-capable host"
     );
     c.instructions
-}
-fn accepted(v: Verdict) {
-    assert_eq!(v, Verdict::Accepted);
-}
-pub fn find<E: Engine>(e: &mut E, id: &str) -> u32 {
-    match e.sync(Question::Find { test_id: id.into() }).unwrap() {
-        Answered::Node(Some(n)) => n,
-        v => panic!("missing {id}: {v:?}"),
-    }
-}
-fn event<E: Engine>(e: &mut E, v: Event) {
-    assert_eq!(e.post(v), Verdict::Queued);
-    accepted(e.run());
-    assert_eq!(e.run(), Verdict::Idle);
-}
-fn work<E: Engine>(e: &mut E, method: &str, suffix: &str) -> E::Capability {
-    let mut w = e.take_work();
-    assert_eq!(w.len(), 1, "expected one {method} {suffix}");
-    let w = w.pop().unwrap();
-    assert_eq!(w.method, method);
-    assert!(w.url.ends_with(suffix), "{}", w.url);
-    w.capability
-}
-fn response(body: &[u8]) -> Reply {
-    Reply::Response {
-        status: 200,
-        headers: vec![],
-        body: body.to_vec(),
-    }
 }
 
 /// What a reading splits and keeps beyond the engine's own brackets.
@@ -122,36 +94,38 @@ pub fn present<E: Engine>(e: &mut E, snapshot: &mut Snapshot, s: &mut Sample, o:
     }
     panic!("publication never settles; bound the fill");
 }
+impl<E> Options<E> {
+    fn with_frames(frames: bool) -> Self {
+        Self {
+            frames,
+            ..Self::default()
+        }
+    }
+}
 fn settle<E: Engine>(e: &mut E, snapshot: &mut Snapshot) {
-    present(e, snapshot, &mut Sample::default(), &Options::default());
+    present(
+        e,
+        snapshot,
+        &mut Sample::default(),
+        &Options::with_frames(false),
+    );
+}
+fn boot_list<E: Engine>(e: &mut E, snapshot: &mut Snapshot, n: usize) {
+    e.open("/").unwrap();
+    let c = work(e, "GET", "/notes");
+    accepted(e.deliver(&c, response_owned(body(n, Op::Boot))));
+    settle(e, snapshot);
+}
+fn open_detail<E: Engine>(e: &mut E, snapshot: &mut Snapshot) {
+    press(e, "row-1");
+    let c = work(e, "GET", "/notes/1");
+    accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
+    settle(e, snapshot);
 }
 
 /// Node identities a revision affects, as `engine/cost` counts them: node records, rows of
 /// tables keyed by node, and node removals.
-pub fn changed(r: &exact_scene::Revision) -> usize {
-    let mut ids: std::collections::BTreeSet<u32> = r.nodes.iter().map(|n| n.node).collect();
-    struct Changed<'a>(
-        &'a exact_scene::Revision,
-        &'a mut std::collections::BTreeSet<u32>,
-    );
-    impl exact_scene::Visit for Changed<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::BY_NODE {
-                self.1
-                    .extend(R::rows(self.0).iter().map(|r| r.key() as u32));
-            }
-        }
-    }
-    exact_scene::each_side(&mut Changed(r, &mut ids));
-    let node = exact_scene::Table::Node as u32;
-    ids.extend(
-        r.removals
-            .iter()
-            .filter(|x| x.table == node)
-            .map(|x| x.key as u32),
-    );
-    ids.len()
-}
+pub use exact_engine_cost::changed;
 
 /// The Rows fixture's operations at one size. Positions are row indices.
 #[derive(Clone, Copy, Debug)]
@@ -205,26 +179,43 @@ impl Op {
 
 /// A list body with `n` rows after an operation; an equal body reverses field order.
 pub fn body(n: usize, op: Op) -> Vec<u8> {
-    let row = |id: usize, x: bool| json!({"id": id, "title": format!("Note {id}{}", if x {"x"} else {""})});
-    let mut rows: Vec<_> = (1..=n).map(|id| row(id, matches!(op, Op::All))).collect();
+    let mut out = Vec::with_capacity(2 + (n + 1) * 32);
+    out.push(b'[');
+    let mut push = |id: usize, x: bool, rev: bool| {
+        if out.len() > 1 {
+            out.push(b',');
+        }
+        let m = if x { "x" } else { "" };
+        let _ = if rev {
+            write!(out, "{{\"title\":\"Note {id}{m}\",\"id\":{id}}}")
+        } else {
+            write!(out, "{{\"id\":{id},\"title\":\"Note {id}{m}\"}}")
+        };
+    };
     match op {
-        Op::One(i) => rows[i] = row(i + 1, true),
-        Op::Insert(i) => rows.insert(i, row(n + 1, false)),
-        Op::Remove(i) => drop(rows.remove(i)),
-        Op::Move => {
-            let head = rows.remove(0);
-            rows.push(head);
-        }
-        Op::Equal => {
-            let text: Vec<_> = rows
-                .iter()
-                .map(|r| format!("{{\"title\":{},\"id\":{}}}", r["title"], r["id"]))
-                .collect();
-            return format!("[{}]", text.join(",")).into_bytes();
-        }
-        _ => {}
+        Op::Equal => (1..=n).for_each(|id| push(id, false, true)),
+        Op::All => (1..=n).for_each(|id| push(id, true, false)),
+        Op::One(i) => (1..=n).for_each(|id| push(id, id == i + 1, false)),
+        Op::Insert(i) => (0..=n).for_each(|p| {
+            let id = if p == i {
+                n + 1
+            } else if p < i {
+                p + 1
+            } else {
+                p
+            };
+            push(id, false, false);
+        }),
+        Op::Remove(i) => (1..=n)
+            .filter(|&id| id != i + 1)
+            .for_each(|id| push(id, false, false)),
+        Op::Move => (2..=n)
+            .chain((n > 0).then_some(1))
+            .for_each(|id| push(id, false, false)),
+        _ => (1..=n).for_each(|id| push(id, false, false)),
     }
-    serde_json::to_vec(&rows).unwrap()
+    out.push(b']');
+    out
 }
 
 /// `engine/cost/fixtures/rows.contract`: rows addressed by position, with a queue.
@@ -250,9 +241,8 @@ pub fn rows_op_with<E: Engine>(
 ) -> Sample {
     let mut snapshot = Snapshot::default();
     let mut s = Sample::default();
-    let base = body(n, Op::Boot);
     if let Op::Boot = op {
-        let reply = response(&base);
+        let reply = response_owned(body(n, Op::Boot));
         observe(&e);
         phase(&mut s, "open+list-reply", || {
             e.open("/").unwrap();
@@ -263,10 +253,7 @@ pub fn rows_op_with<E: Engine>(
         observe(&e);
         return finish(e, snapshot, s);
     }
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&base)));
-    settle(&mut e, &mut snapshot);
+    boot_list(&mut e, &mut snapshot, n);
     match op {
         Op::Press(i) => {
             // The E18 plan names a row by its id, one more than its index.
@@ -287,14 +274,12 @@ pub fn rows_op_with<E: Engine>(
             keep_setup(&e, &snapshot, &mut s, o);
             observe(&e);
             phase(&mut s, "scroll", || {
-                let motion = ScrollMotion::By(32.);
-                let position = None;
                 event(
                     &mut e,
                     Event::Scroll {
                         node,
-                        motion,
-                        position,
+                        motion: ScrollMotion::By(32.),
+                        position: None,
                     },
                 )
             });
@@ -305,14 +290,14 @@ pub fn rows_op_with<E: Engine>(
             );
         }
         _ => {
-            let node = find(&mut e, "refresh");
-            event(&mut e, Event::Press { node });
+            press(&mut e, "refresh");
             let c = work(&mut e, "PATCH", "/refresh");
             accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
             let c = work(&mut e, "GET", "/notes");
             settle(&mut e, &mut snapshot);
-            let reply = response(&body(n, op));
-            s.body_bytes = body(n, op).len();
+            let bytes = body(n, op);
+            s.body_bytes = bytes.len();
+            let reply = response_owned(bytes);
             keep_setup(&e, &snapshot, &mut s, o);
             observe(&e);
             phase(&mut s, "list-reply", || accepted(e.deliver(&c, reply)));
@@ -389,29 +374,21 @@ pub fn repeat<E: Engine>(mut e: E, n: usize, op: Op, times: usize, seconds: u64)
     let mut snapshot = Snapshot::default();
     let mut s = Sample::default();
     // Nothing kept for a comparison runs in the held loop.
-    let quiet = Options {
-        frames: false,
-        ..Options::default()
-    };
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
-    present(&mut e, &mut snapshot, &mut s, &quiet);
+    let quiet = Options::with_frames(false);
+    boot_list(&mut e, &mut snapshot, n);
     let start = std::time::Instant::now();
     let mut done = 0;
     while done < times && start.elapsed().as_secs() < seconds {
         if let Op::Press(i) = op {
-            let node = find(&mut e, &format!("row-{}", i + 1));
-            event(&mut e, Event::Press { node });
+            press(&mut e, &format!("row-{}", i + 1));
         } else {
-            let node = find(&mut e, "refresh");
-            event(&mut e, Event::Press { node });
+            press(&mut e, "refresh");
             let c = work(&mut e, "PATCH", "/refresh");
             accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
             let c = work(&mut e, "GET", "/notes");
             present(&mut e, &mut snapshot, &mut s, &quiet);
             let next = if done % 2 == 0 { op } else { Op::Boot };
-            accepted(e.deliver(&c, response(&body(n, next))));
+            accepted(e.deliver(&c, response_owned(body(n, next))));
         }
         present(&mut e, &mut snapshot, &mut s, &quiet);
         s.phases.clear();
@@ -427,19 +404,9 @@ pub fn type_repeatedly<E: Engine>(mut e: E, n: usize, times: usize, seconds: u64
     let mut snapshot = Snapshot::default();
     let mut s = Sample::default();
     // Nothing kept for a comparison runs in the held loop.
-    let quiet = Options {
-        frames: false,
-        ..Options::default()
-    };
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
-    present(&mut e, &mut snapshot, &mut s, &quiet);
-    let node = find(&mut e, "row-1");
-    event(&mut e, Event::Press { node });
-    let c = work(&mut e, "GET", "/notes/1");
-    accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
-    present(&mut e, &mut snapshot, &mut s, &quiet);
+    let quiet = Options::with_frames(false);
+    boot_list(&mut e, &mut snapshot, n);
+    open_detail(&mut e, &mut snapshot);
     let node = find(&mut e, "title");
     let start = std::time::Instant::now();
     let mut done = 0;
@@ -480,15 +447,19 @@ pub fn notes_phases<E: Engine>(mut e: E, n: usize, mut mark: impl FnMut(&str, &E
     accepted(e.deliver(&c, response(&body(n, Op::Boot))));
     settle(&mut e);
     mark("list-reply", &e);
-    let node = find(&mut e, "row-1");
-    event(&mut e, Event::Press { node });
+    press(&mut e, "row-1");
     let c = work(&mut e, "GET", "/notes/1");
     accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
     settle(&mut e);
     mark("press", &e);
     let node = find(&mut e, "title");
-    let text = "Note 1x".into();
-    event(&mut e, Event::Text { node, text });
+    event(
+        &mut e,
+        Event::Text {
+            node,
+            text: "Note 1x".into(),
+        },
+    );
     settle(&mut e);
     mark("type", &e);
     event(&mut e, Event::Back);
@@ -508,49 +479,60 @@ fn finish<E: Engine>(e: E, snapshot: Snapshot, mut s: Sample) -> Sample {
     s
 }
 
-/// Two subjects' readings in the comparison's classes, the current engine's as the
-/// reference: the worst class over every kept frame, and differing for any difference in
-/// the frame count, the texts or the URL.
-pub fn agree(reference: &Sample, core: &Sample) -> Result<crate::classes::Class, String> {
-    use crate::classes::{Class, Frames};
-    let (a, b) = (reference, core);
-    if a.frames.len() != b.frames.len() {
-        return Err(format!("{} and {} frames", a.frames.len(), b.frames.len()));
+pub(crate) fn compare_frames(
+    a: &[(exact_scene::Tables, String)],
+    b: &[(exact_scene::Tables, String)],
+) -> Result<crate::classes::Class, String> {
+    if a.len() != b.len() {
+        return Err(format!("{} and {} frames", a.len(), b.len()));
     }
-    let mut frames = Frames::default();
-    let mut worst = Class::Equal;
-    for (i, (x, y)) in a.frames.iter().zip(&b.frames).enumerate() {
+    let mut frames = crate::classes::Frames::default();
+    let mut worst = crate::classes::Class::Equal;
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
         if x.1 != y.1 {
             return Err(format!("frame {i}: URL {} and {}", x.1, y.1));
         }
         match frames.compare(&x.0, &y.0) {
-            (Class::Differs, why) => return Err(format!("frame {i}: {why}")),
+            (crate::classes::Class::Differs, why) => return Err(format!("frame {i}: {why}")),
             (class, _) => worst = worst.max(class),
         }
     }
+    Ok(worst)
+}
+
+/// Two subjects' readings in the comparison's classes, the current engine's as the
+/// reference: the worst class over every kept frame, and differing for any difference in
+/// the frame count, the texts or the URL.
+pub fn agree(reference: &Sample, core: &Sample) -> Result<crate::classes::Class, String> {
+    let worst = compare_frames(&reference.frames, &core.frames)?;
     let sorted = |s: &Sample| {
         let mut t = s.texts.clone();
         t.sort();
         t
     };
-    if sorted(a) != sorted(b) || a.url != b.url {
+    if sorted(reference) != sorted(core) || reference.url != core.url {
         return Err("texts or URL differ".into());
     }
     Ok(worst)
 }
 
+fn sample_total(s: &Sample) -> u64 {
+    s.phases
+        .iter()
+        .filter(|(n, _)| n != APPLICATION && n != BLOCKED)
+        .map(|(_, c)| instructions(c))
+        .sum()
+}
+
 /// The phases of the reading whose total is lowest: one complete turn, as it ran.
 pub fn cheapest(v: &[Sample]) -> Vec<(String, u64)> {
-    let phases = |s: &Sample| -> Vec<(String, u64)> {
-        s.phases
-            .iter()
-            .map(|(n, c)| (n.clone(), instructions(c)))
-            .collect()
-    };
     v.iter()
-        .map(phases)
-        .min_by_key(|p| total(p))
+        .min_by_key(|s| sample_total(s))
         .expect("at least one reading")
+        .phases
+        .iter()
+        .map(|(n, c)| (n.clone(), instructions(c)))
+        .collect()
 }
 /// The engine's work: every phase but the host's application and the blocked takes.
 pub fn total(v: &[(String, u64)]) -> u64 {
@@ -575,7 +557,7 @@ pub fn by_kind(v: &[(String, u64)]) -> serde_json::Value {
         };
         *kinds.entry(kind).or_default() += n;
     }
-    json!(kinds)
+    serde_json::json!(kinds)
 }
 
 /// A Notes turn [`notes_turn`] counts.
@@ -600,28 +582,24 @@ pub fn notes_turn<E: Engine>(
 ) -> Sample {
     let mut snapshot = Snapshot::default();
     let mut s = Sample::default();
-    let quiet = |e: &mut E, snapshot: &mut Snapshot| {
-        present(e, snapshot, &mut Sample::default(), &Options::default())
-    };
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
-    quiet(&mut e, &mut snapshot);
-    let node = find(&mut e, "row-1");
+    boot_list(&mut e, &mut snapshot, n);
     if step == NotesStep::Press {
+        let node = find(&mut e, "row-1");
         observe(&e);
         phase(&mut s, "press", || event(&mut e, Event::Press { node }));
     } else {
-        event(&mut e, Event::Press { node });
-        let c = work(&mut e, "GET", "/notes/1");
-        accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
-        quiet(&mut e, &mut snapshot);
+        open_detail(&mut e, &mut snapshot);
         let node = find(&mut e, "title");
         observe(&e);
         if step == NotesStep::Type {
             phase(&mut s, "type", || {
-                let text = "Note 1x".into();
-                event(&mut e, Event::Text { node, text })
+                event(
+                    &mut e,
+                    Event::Text {
+                        node,
+                        text: "Note 1x".into(),
+                    },
+                )
             });
         } else {
             phase(&mut s, "back", || event(&mut e, Event::Back));
@@ -638,38 +616,15 @@ pub fn notes_turn<E: Engine>(
 pub fn notes_reply<E: Engine>(mut e: E, n: usize, mut observe: impl FnMut(&E)) -> Sample {
     let mut snapshot = Snapshot::default();
     let mut s = Sample::default();
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
-    present(
-        &mut e,
-        &mut snapshot,
-        &mut Sample::default(),
-        &Options::default(),
-    );
-    let node = find(&mut e, "row-1");
-    event(&mut e, Event::Press { node });
-    let c = work(&mut e, "GET", "/notes/1");
-    accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
-    present(
-        &mut e,
-        &mut snapshot,
-        &mut Sample::default(),
-        &Options::default(),
-    );
-    let node = find(&mut e, "save");
-    event(&mut e, Event::Press { node });
+    boot_list(&mut e, &mut snapshot, n);
+    open_detail(&mut e, &mut snapshot);
+    press(&mut e, "save");
     let c = work(&mut e, "PATCH", "/notes/1");
     accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
     let c = work(&mut e, "GET", "/notes");
     event(&mut e, Event::Back);
-    present(
-        &mut e,
-        &mut snapshot,
-        &mut Sample::default(),
-        &Options::default(),
-    );
-    let reply = response(&body(n, Op::One(0)));
+    settle(&mut e, &mut snapshot);
+    let reply = response_owned(body(n, Op::One(0)));
     observe(&e);
     phase(&mut s, "list-reply", || accepted(e.deliver(&c, reply)));
     present(&mut e, &mut snapshot, &mut s, &Options::default());
@@ -714,22 +669,9 @@ fn shown(snapshot: &Snapshot, node: u32, input: Event) -> Event {
 /// acknowledgement, the host's application left out.
 pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usize) -> Vec<u64> {
     let mut snapshot = Snapshot::default();
-    let quiet = Options {
-        frames: false,
-        ..Options::default()
-    };
-    let work_of = |s: &Sample| {
-        let phases: Vec<_> = s
-            .phases
-            .iter()
-            .map(|(n, c)| (n.clone(), instructions(c)))
-            .collect();
-        total(&phases)
-    };
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
-    settle(&mut e, &mut snapshot);
+    let quiet = Options::with_frames(false);
+    let work_of = sample_total;
+    boot_list(&mut e, &mut snapshot, n);
     let mut out = Vec::with_capacity(times);
     match kind {
         Consecutive::Press(i) => {
@@ -743,23 +685,12 @@ pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usiz
             }
         }
         Consecutive::Type => {
-            let node = find(&mut e, "row-1");
-            event(&mut e, Event::Press { node });
-            let c = work(&mut e, "GET", "/notes/1");
-            accepted(e.deliver(&c, response(br#"{"id":1,"title":"Note 1"}"#)));
-            settle(&mut e, &mut snapshot);
+            open_detail(&mut e, &mut snapshot);
             let node = find(&mut e, "title");
             for k in 0..times {
                 let mut s = Sample::default();
-                let text = if k % 2 == 0 { "Note 1x" } else { "Note 1" };
-                let input = shown(
-                    &snapshot,
-                    node,
-                    Event::Text {
-                        node,
-                        text: text.into(),
-                    },
-                );
+                let text = if k % 2 == 0 { "Note 1x" } else { "Note 1" }.into();
+                let input = shown(&snapshot, node, Event::Text { node, text });
                 phase(&mut s, "type", || event(&mut e, input));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 out.push(work_of(&s));
@@ -785,7 +716,7 @@ pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usiz
                 let c = work(&mut e, "GET", "/notes");
                 settle(&mut e, &mut snapshot);
                 let op = if k % 2 == 0 { Op::One(i) } else { Op::Boot };
-                let reply = response(&body(n, op));
+                let reply = response_owned(body(n, op));
                 let mut r = Sample::default();
                 phase(&mut r, "list-reply", || accepted(e.deliver(&c, reply)));
                 present(&mut e, &mut snapshot, &mut r, &quiet);
@@ -874,15 +805,13 @@ pub fn notes_consecutive<E: Engine>(
     let mut out = Vec::with_capacity(times);
     if turn == NotesTurn::Open {
         for k in 0..times {
-            let quiet = Options {
-                frames: keep(k),
-                ..Options::default()
-            };
+            let quiet = Options::with_frames(keep(k));
             let mut e = make();
             let mut snapshot = Snapshot::default();
             let mut s = Sample::default();
-            let reply = response(&list(false));
-            s.body_bytes = list(false).len();
+            let bytes = list(false);
+            s.body_bytes = bytes.len();
+            let reply = response_owned(bytes);
             phase(&mut s, "open+list-reply", || {
                 e.open("/").unwrap();
                 let c = work(&mut e, "GET", "/notes");
@@ -895,25 +824,12 @@ pub fn notes_consecutive<E: Engine>(
         return out;
     }
     let mut e = make();
-    e.open("/").unwrap();
-    let c = work(&mut e, "GET", "/notes");
-    accepted(e.deliver(&c, response(&list(false))));
-    settle(&mut e, &mut snapshot);
-    let open = |e: &mut E, snapshot: &mut Snapshot| {
-        let node = find(e, "row-1");
-        event(e, Event::Press { node });
-        let c = work(e, "GET", "/notes/1");
-        accepted(e.deliver(&c, response(&one("Note 1"))));
-        settle(e, snapshot);
-    };
+    boot_list(&mut e, &mut snapshot, n);
     if matches!(turn, NotesTurn::Type | NotesTurn::Save) {
-        open(&mut e, &mut snapshot);
+        open_detail(&mut e, &mut snapshot);
     }
     for k in 0..times {
-        let quiet = Options {
-            frames: keep(k),
-            ..Options::default()
-        };
+        let quiet = Options::with_frames(keep(k));
         let mut s = Sample::default();
         let text = if k % 2 == 0 { "Note 1x" } else { "Note 1" };
         match turn {
@@ -926,8 +842,9 @@ pub fn notes_consecutive<E: Engine>(
                     work(&mut e, "GET", "/notes/1")
                 });
                 present(&mut e, &mut snapshot, &mut s, &quiet);
-                let reply = response(&one("Note 1"));
-                s.body_bytes = one("Note 1").len();
+                let bytes = one("Note 1");
+                s.body_bytes = bytes.len();
+                let reply = response_owned(bytes);
                 phase(&mut s, "detail-reply", || accepted(e.deliver(&c, reply)));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 read_shown(&mut e, &snapshot, "save", &mut s);
@@ -936,7 +853,7 @@ pub fn notes_consecutive<E: Engine>(
                 settle(&mut e, &mut snapshot);
             }
             NotesTurn::Back => {
-                open(&mut e, &mut snapshot);
+                open_detail(&mut e, &mut snapshot);
                 phase(&mut s, "back", || event(&mut e, Event::Back));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 read_shown(&mut e, &snapshot, "row-1", &mut s);
@@ -944,18 +861,21 @@ pub fn notes_consecutive<E: Engine>(
             }
             NotesTurn::Type => {
                 let node = find(&mut e, "title");
-                let input = Event::Text {
+                let input = shown(
+                    &snapshot,
                     node,
-                    text: text.into(),
-                };
-                let input = shown(&snapshot, node, input);
+                    Event::Text {
+                        node,
+                        text: text.into(),
+                    },
+                );
                 phase(&mut s, "type", || event(&mut e, input));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 read_shown(&mut e, &snapshot, "save", &mut s);
                 out.push(s);
             }
             NotesTurn::ListReply | NotesTurn::EqualReply => {
-                open(&mut e, &mut snapshot);
+                open_detail(&mut e, &mut snapshot);
                 let node = find(&mut e, "save");
                 event(&mut e, Event::Press { node });
                 let c = work(&mut e, "PATCH", "/notes/1");
@@ -965,7 +885,7 @@ pub fn notes_consecutive<E: Engine>(
                 settle(&mut e, &mut snapshot);
                 let body = list(turn == NotesTurn::ListReply && k % 2 == 0);
                 s.body_bytes = body.len();
-                let reply = response(&body);
+                let reply = response_owned(body);
                 phase(&mut s, "list-reply", || accepted(e.deliver(&c, reply)));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 read_shown(&mut e, &snapshot, "row-1", &mut s);
@@ -988,15 +908,17 @@ pub fn notes_consecutive<E: Engine>(
                     work(&mut e, "PATCH", "/notes/1")
                 });
                 present(&mut e, &mut snapshot, &mut s, &quiet);
-                let reply = response(&one(text));
+                let one_bytes = one(text);
+                let one_len = one_bytes.len();
+                let reply = response_owned(one_bytes);
                 let c = phase(&mut s, "mutation-reply", || {
                     accepted(e.deliver(&c, reply));
                     work(&mut e, "GET", "/notes")
                 });
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 let body = list(k % 2 == 0);
-                s.body_bytes = one(text).len() + body.len();
-                let reply = response(&body);
+                s.body_bytes = one_len + body.len();
+                let reply = response_owned(body);
                 phase(&mut s, "refresh-reply", || accepted(e.deliver(&c, reply)));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
                 read_shown(&mut e, &snapshot, "save", &mut s);

@@ -143,7 +143,9 @@ impl Visit for Tree {
 // Small siblings share scratch space. Give a large outer container its
 // buffer directly so finishing it never needs a second full-size allocation.
 fn take_tail<T>(scratch: &mut Vec<T>, base: usize) -> Vec<T> {
-    if base == 0 && scratch.len() >= 64 {
+    if base == scratch.len() {
+        Vec::new()
+    } else if base == 0 && scratch.len() >= 64 {
         let mut out = std::mem::take(scratch);
         out.shrink_to_fit();
         out
@@ -161,22 +163,15 @@ impl KeyInterner {
     const MASK: usize = 127;
 
     #[inline]
-    fn intern(&mut self, key: &str, enable: bool) -> Arc<String> {
-        if !enable {
-            return Arc::new(key.to_owned());
-        }
-        if self.slots.is_empty() {
-            self.slots.resize_with(Self::MASK + 1, || (0, None));
-        }
-        let h = hash_key(key.as_bytes());
+    fn probe(&self, bytes: &[u8], h: u64) -> Result<Arc<String>, usize> {
         let base = (h as usize) & Self::MASK;
         let mut empty = None;
         for step in 0..4 {
             let idx = (base + step) & Self::MASK;
             let (slot_hash, slot_key) = &self.slots[idx];
             match slot_key {
-                Some(existing) if *slot_hash == h && existing.as_str() == key => {
-                    return Arc::clone(existing);
+                Some(existing) if *slot_hash == h && existing.as_bytes() == bytes => {
+                    return Ok(Arc::clone(existing));
                 }
                 Some(_) => {}
                 None => {
@@ -185,10 +180,42 @@ impl KeyInterner {
                 }
             }
         }
+        Err(empty.unwrap_or(base))
+    }
+
+    #[inline]
+    fn insert_at(&mut self, idx: usize, h: u64, key: &str) -> Arc<String> {
         let arc = Arc::new(key.to_owned());
-        let idx = empty.unwrap_or(base);
         self.slots[idx] = (h, Some(Arc::clone(&arc)));
         arc
+    }
+
+    #[inline]
+    fn intern(&mut self, key: &str, enable: bool) -> Arc<String> {
+        if !enable {
+            return Arc::new(key.to_owned());
+        }
+        if self.slots.is_empty() {
+            self.slots.resize_with(Self::MASK + 1, || (0, None));
+        }
+        let h = hash_key(key.as_bytes());
+        match self.probe(key.as_bytes(), h) {
+            Ok(arc) => arc,
+            Err(idx) => self.insert_at(idx, h, key),
+        }
+    }
+
+    /// Look up raw unescaped key bytes before UTF-8 validation: any cached `Arc<String>`
+    /// is valid UTF-8, so a byte match proves validity without rescanning.
+    #[inline]
+    fn lookup_raw(&mut self, bytes: &[u8]) -> Result<Arc<String>, (u64, usize)> {
+        if self.slots.is_empty() {
+            self.slots.resize_with(Self::MASK + 1, || (0, None));
+            let h = hash_key(bytes);
+            return Err((h, (h as usize) & Self::MASK));
+        }
+        let h = hash_key(bytes);
+        self.probe(bytes, h).map_err(|idx| (h, idx))
     }
 }
 
@@ -296,6 +323,12 @@ impl<'a> Parser<'a> {
     fn whitespace(&mut self) -> Option<u8> {
         let bytes = self.bytes;
         let mut at = self.at;
+        if at < bytes.len() {
+            let b = bytes[at];
+            if b > b' ' {
+                return Some(b);
+            }
+        }
         while at < bytes.len() {
             let b = bytes[at];
             if b > b' ' || !matches!(b, b' ' | b'\n' | b'\t' | b'\r') {
@@ -444,8 +477,24 @@ impl<'a> Parser<'a> {
         match self.next() {
             None => return Err(self.error(Code::EofWhileParsingValue)),
             Some(b'0') => {
-                if self.at < len && bytes[self.at].is_ascii_digit() {
-                    return Err(self.peek_error(Code::InvalidNumber));
+                if self.at < len {
+                    let next = bytes[self.at];
+                    if next.is_ascii_digit() {
+                        return Err(self.peek_error(Code::InvalidNumber));
+                    }
+                    if next != b'.' && !matches!(next, b'e' | b'E') {
+                        return Ok(if positive {
+                            Number::PosInt(0)
+                        } else {
+                            Number::Float(-0.0)
+                        });
+                    }
+                } else {
+                    return Ok(if positive {
+                        Number::PosInt(0)
+                    } else {
+                        Number::Float(-0.0)
+                    });
                 }
             }
             Some(first @ b'1'..=b'9') => {
@@ -457,26 +506,49 @@ impl<'a> Parser<'a> {
                 while at < safe_end {
                     let d = bytes[at].wrapping_sub(b'0');
                     if d >= 10 {
+                        self.at = at;
+                        let term = bytes[at];
+                        if term != b'.' && !matches!(term, b'e' | b'E') {
+                            return Ok(if positive {
+                                Number::PosInt(significand)
+                            } else if significand <= 1 << 63 {
+                                Number::NegInt((significand as i64).wrapping_neg())
+                            } else {
+                                Number::Float(-(significand as f64))
+                            });
+                        }
                         break;
                     }
                     significand = significand * 10 + u64::from(d);
                     at += 1;
                 }
-                while at < len {
-                    let d = bytes[at].wrapping_sub(b'0');
-                    if d >= 10 {
-                        break;
-                    }
-                    at += 1;
-                    match significand
-                        .checked_mul(10)
-                        .and_then(|n| n.checked_add(u64::from(d)))
-                    {
-                        Some(n) if !overflowed => significand = n,
-                        _ => overflowed = true,
-                    }
+                if at == len {
+                    self.at = at;
+                    return Ok(if positive {
+                        Number::PosInt(significand)
+                    } else if significand <= 1 << 63 {
+                        Number::NegInt((significand as i64).wrapping_neg())
+                    } else {
+                        Number::Float(-(significand as f64))
+                    });
                 }
-                self.at = at;
+                if at == safe_end {
+                    while at < len {
+                        let d = bytes[at].wrapping_sub(b'0');
+                        if d >= 10 {
+                            break;
+                        }
+                        at += 1;
+                        match significand
+                            .checked_mul(10)
+                            .and_then(|n| n.checked_add(u64::from(d)))
+                        {
+                            Some(n) if !overflowed => significand = n,
+                            _ => overflowed = true,
+                        }
+                    }
+                    self.at = at;
+                }
             }
             Some(_) => return Err(self.error(Code::InvalidNumber)),
         }
@@ -588,6 +660,29 @@ impl<'a> Parser<'a> {
             Ok(value) if value.is_finite() => Ok(Number::Float(value)),
             _ => Err(self.error(Code::NumberOutOfRange)),
         }
+    }
+
+    /// Intern an object key after its opening quote, skipping UTF-8 revalidation on cache hits.
+    fn interned_key(&mut self) -> Result<Arc<String>, Error> {
+        let start = self.at;
+        let end = scan_plain_json_bytes(self.bytes, start);
+        if self.bytes.get(end) == Some(&b'"') {
+            let raw = &self.bytes[start..end];
+            self.at = end + 1;
+            return match self.keys.lookup_raw(raw) {
+                Ok(arc) => Ok(arc),
+                Err((h, idx)) => {
+                    let text = std::str::from_utf8(raw).map_err(|err| {
+                        let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
+                        error.column = error.column.saturating_sub(raw.len() - err.valid_up_to());
+                        error
+                    })?;
+                    Ok(self.keys.insert_at(idx, h, text))
+                }
+            };
+        }
+        let (text, keys) = self.string()?;
+        Ok(keys.intern(text, true))
     }
 
     /// A string after its opening quote: borrowed from the input when it has
@@ -810,28 +905,74 @@ impl Members<'_, '_> {
     }
 
     pub(crate) fn finish_object(&mut self, base: usize) -> Object {
-        Object::of(take_tail(&mut self.parser.member_scratch, base))
+        let scratch = &mut self.parser.member_scratch;
+        let len = scratch.len() - base;
+        if len == 0 {
+            return Object::new();
+        }
+        // Small objects sort and deduplicate in-place in scratch space so Object::of sees
+        // strictly sorted keys without invoking sort_by or shrink_to_fit.
+        if len > 1 && len <= 16 {
+            let slice = &mut scratch[base..];
+            let mut sorted = true;
+            for i in 1..len {
+                if slice[i - 1].0 >= slice[i].0 {
+                    sorted = false;
+                    break;
+                }
+            }
+            if !sorted {
+                for i in 1..len {
+                    let mut j = i;
+                    while j > 0 && slice[j - 1].0 > slice[j].0 {
+                        slice.swap(j - 1, j);
+                        j -= 1;
+                    }
+                }
+                let mut write = 0usize;
+                for read in 1..len {
+                    if slice[read].0 == slice[write].0 {
+                        slice.swap(read, write);
+                    } else {
+                        write += 1;
+                        if write != read {
+                            slice.swap(write, read);
+                        }
+                    }
+                }
+                scratch.truncate(base + write + 1);
+            }
+        }
+        Object::of(take_tail(scratch, base))
     }
 
     fn key_shared(&mut self) -> Result<Option<Arc<String>>, Error> {
-        let enable = self.parser.bytes.len() >= 128;
-        Ok(self
-            .key_parts()?
-            .map(|(key, keys)| keys.intern(key, enable)))
+        if !self.next_key_quote()? {
+            return Ok(None);
+        }
+        if self.parser.bytes.len() >= 128 {
+            self.parser.interned_key().map(Some)
+        } else {
+            let (key, _) = self.parser.string()?;
+            Ok(Some(Arc::new(key.to_owned())))
+        }
     }
 
     /// The next member's key, or `None` at the closing brace.
     pub(crate) fn key(&mut self) -> Result<Option<&str>, Error> {
-        Ok(self.key_parts()?.map(|(key, _)| key))
+        if !self.next_key_quote()? {
+            return Ok(None);
+        }
+        Ok(Some(self.parser.string()?.0))
     }
 
-    fn key_parts(&mut self) -> Result<Option<(&str, &mut KeyInterner)>, Error> {
+    fn next_key_quote(&mut self) -> Result<bool, Error> {
         let parser = &mut *self.parser;
         let Some(peek) = parser.whitespace() else {
             return Err(parser.peek_error(Code::EofWhileParsingObject));
         };
         if peek == b'}' {
-            return Ok(None);
+            return Ok(false);
         }
         if self.first {
             self.first = false;
@@ -850,7 +991,7 @@ impl Members<'_, '_> {
             return Err(parser.peek_error(Code::ExpectedObjectCommaOrEnd));
         }
         parser.at += 1;
-        parser.string().map(Some)
+        Ok(true)
     }
 
     /// The value of the key just read, visited.
@@ -862,5 +1003,51 @@ impl Members<'_, '_> {
             None => return Err(parser.peek_error(Code::EofWhileParsingObject)),
         }
         parser.value(visit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use crate::json::Json;
+
+    #[test]
+    fn number_fast_paths_and_small_object_dedup_match_semantics() {
+        let parsed = parse(
+            br#"{"z":0,"a":-0,"b":12345678901234567890,"c":-9223372036854775808,"d":1.5e2,"a":42,"z":-1}"#,
+        )
+        .unwrap();
+        let obj = parsed.as_object().unwrap();
+        assert_eq!(obj.len(), 5);
+        assert_eq!(obj.get("a").and_then(Json::as_f64), Some(42.0));
+        assert_eq!(
+            obj.get("b").and_then(Json::as_f64),
+            Some(12345678901234567890.0)
+        );
+        assert_eq!(
+            obj.get("c").and_then(Json::as_f64),
+            Some(-9223372036854775808.0)
+        );
+        assert_eq!(obj.get("d").and_then(Json::as_f64), Some(150.0));
+        assert_eq!(obj.get("z").and_then(Json::as_f64), Some(-1.0));
+
+        let neg_zero = parse(b"-0").unwrap();
+        assert!(neg_zero.as_f64().unwrap().is_sign_negative());
+        assert_eq!(neg_zero.as_f64().unwrap(), 0.0);
+
+        let repeated = parse(br#"[{"k":1,"v":"x"},{"k":2,"v":"y"}]"#).unwrap();
+        let arr = repeated.as_array().unwrap();
+        assert_eq!(
+            arr[0].as_object().unwrap().get("k").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            arr[1].as_object().unwrap().get("v").and_then(Json::as_str),
+            Some("y")
+        );
+
+        assert!(parse(b"{\"bad\xff\":1}").is_err());
+        assert!(parse(b"01").is_err());
+        assert!(parse(b"-").is_err());
     }
 }

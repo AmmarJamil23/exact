@@ -4,6 +4,9 @@ import { createOAuthSession, fetchGrantAdmits, parseGrants, pkceS256Challenge } 
 const RFC7636_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const RFC7636_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 
+// A compact JWS carrying `claims`. The adapter reads the payload only.
+const jwt = (claims) => `hdr.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.sig`;
+
 describe("@exact/oauth web adapter", () => {
   test("generates CSPRNG verifier/state automatically, hands codeVerifier to redemption, coalesces refresh, and clears on signOut/destroy", async () => {
     expect(await pkceS256Challenge(RFC7636_VERIFIER)).toBe(RFC7636_CHALLENGE);
@@ -264,6 +267,38 @@ describe("@exact/oauth web adapter", () => {
       parseGrants(text)
     );
   });
+
+  test("seeded: a refreshed ID token from another issuer is refused whatever the transport", async () => {
+    const claims = { iss: "https://idp.exact.example", sub: "alice", aud: "client" };
+    let returned = jwt(claims);
+    const revoked = [];
+    let hint = null;
+    const session = createOAuthSession({
+      transport: {
+        async signIn({ state }) {
+          return { accessToken: "acc-1", refreshToken: "rt-1", idToken: returned, returnedState: state };
+        },
+        async refresh() {
+          return { accessToken: "acc-2", refreshToken: "rt-2", idToken: returned };
+        },
+        async revoke({ token }) {
+          revoked.push(token);
+        },
+        async endSession({ idTokenHint }) {
+          hint = idTokenHint;
+          return { completed: true };
+        },
+      },
+    });
+    await session.signIn({ issuer: claims.iss });
+    returned = jwt({ ...claims, iss: "https://other.example" });
+    await expect(session.refresh()).rejects.toMatchObject({ code: "IssuerMismatch" });
+    expect(session.getRotationEpoch()).toBe(1);
+    await session.signOut({ endSession: true });
+    expect(revoked).toEqual(["rt-1"]);
+    expect(hint).toBe(jwt(claims));
+    session.destroy();
+  });
 });
 
 // A fake browser for the default transport: records every fetch and popup, and lets a test
@@ -433,6 +468,84 @@ describe("@exact/oauth default browser transport", () => {
     await s.signOut({ endSession: true, postLogoutRedirectUri: "" });
     expect(new URLSearchParams(b.calls.at(-1).init.body).get("token")).toBe("rt-3");
     expect(new URL(b.opened.at(-1)).searchParams.get("id_token_hint")).toBe(renewed);
+    s.destroy();
+  });
+
+  // OpenID Connect Core 1.0 §12.2: a refreshed ID token repeats the `iss` and `sub` of the
+  // original authentication's ID token and includes its audiences.
+  async function signedInWith(claims) {
+    const tokens = { access_token: "first", refresh_token: "rt-1", id_token: jwt(claims) };
+    const b = fakeBrowser({ tokens });
+    const s = defaultSession(b, { endSessionEndpoint: "https://idp.test/logout" });
+    await s.signIn({ issuer: claims.iss });
+    return { b, s, tokens };
+  }
+  const alice = {
+    iss: "https://idp.test",
+    sub: "alice",
+    aud: ["client", "api"],
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  };
+
+  test("seeded: a refreshed ID token for another subject is refused and the session keeps its own", async () => {
+    const { b, s, tokens } = await signedInWith(alice);
+
+    // The same subject is accepted with a wider audience, and then with the original one.
+    tokens.id_token = jwt({ ...alice, aud: ["reports", "api", "client"] });
+    tokens.access_token = "second";
+    expect((await s.refresh()).accessToken).toBe("second");
+    const renewed = jwt({ ...alice, exp: alice.exp + 60 });
+    tokens.id_token = renewed;
+    tokens.access_token = "third";
+    tokens.refresh_token = "rt-3";
+    expect((await s.refresh()).accessToken).toBe("third");
+
+    const epoch = s.getRotationEpoch();
+    tokens.access_token = "refused";
+    tokens.refresh_token = "rt-refused";
+    for (const sub of ["mallory", undefined]) {
+      tokens.id_token = jwt({ ...alice, sub });
+      await expect(s.refresh()).rejects.toMatchObject({ code: "InvalidIdToken" });
+    }
+    expect(s.getRotationEpoch()).toBe(epoch);
+    await s.authorizedFetch("https://idp.test/api");
+    expect(b.calls.at(-1).init.headers.Authorization).toBe("Bearer third");
+    await s.signOut({ endSession: true, postLogoutRedirectUri: "" });
+    expect(new URLSearchParams(b.calls.at(-1).init.body).get("token")).toBe("rt-3");
+    expect(new URL(b.opened.at(-1)).searchParams.get("id_token_hint")).toBe(renewed);
+    s.destroy();
+  });
+
+  test("seeded: a refreshed ID token whose audience lacks one of the original's is refused", async () => {
+    const { b, s, tokens } = await signedInWith(alice);
+    const epoch = s.getRotationEpoch();
+    tokens.access_token = "refused";
+    for (const aud of ["client", ["client"], ["client", "reports"]]) {
+      tokens.id_token = jwt({ ...alice, aud });
+      await expect(s.refresh()).rejects.toMatchObject({ code: "InvalidIdToken" });
+    }
+    expect(s.getRotationEpoch()).toBe(epoch);
+    await s.signOut({ endSession: true, postLogoutRedirectUri: "" });
+    expect(new URL(b.opened.at(-1)).searchParams.get("id_token_hint")).toBe(jwt(alice));
+    s.destroy();
+  });
+
+  test("seeded: a login that began without an ID token holds refreshes to the first one returned", async () => {
+    const tokens = { access_token: "first", refresh_token: "rt-1" };
+    const b = fakeBrowser({ tokens });
+    const s = defaultSession(b, { endSessionEndpoint: "https://idp.test/logout" });
+    await s.signIn({ issuer: alice.iss });
+
+    tokens.id_token = jwt(alice);
+    tokens.access_token = "second";
+    expect((await s.refresh()).accessToken).toBe("second");
+    tokens.id_token = jwt({ ...alice, sub: "mallory" });
+    await expect(s.refresh()).rejects.toMatchObject({ code: "InvalidIdToken" });
+
+    // A new sign-in starts over: another subject signs in and refreshes.
+    await s.signIn({ issuer: alice.iss });
+    tokens.access_token = "third";
+    expect((await s.refresh()).accessToken).toBe("third");
     s.destroy();
   });
 
