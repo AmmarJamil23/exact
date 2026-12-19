@@ -28,11 +28,10 @@ export function parseDevArgs(args = []) {
     if (['--window', '--once', '--stdin'].includes(flag)) opts[flag.slice(2)] = true;
     else if (flag !== '--port') throw new Refusal(`game dev has no option ${JSON.stringify(flag)}`, DEV_USAGE);
     else {
-      const next = Number(args[++i]);
-      if (!Number.isInteger(next) || next < 0 || next > 65535) {
-        throw new Refusal(`--port requires an integer 0..65535`, DEV_USAGE);
+      opts.port = Number(args[++i]);
+      if (!Number.isInteger(opts.port) || opts.port < 0 || opts.port > 65535) {
+        throw new Refusal('--port requires an integer 0..65535', DEV_USAGE);
       }
-      opts.port = next;
     }
   }
   if (opts.stdin && (opts.once || opts.window)) throw new Refusal('--stdin needs a running web page', DEV_USAGE);
