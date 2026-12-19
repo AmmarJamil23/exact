@@ -1,10 +1,6 @@
 import ObjectiveC
 import UIKit
 
-private func applyControllerMinimum(_: some UIView, _: UInt32, _: UIViewController) -> Bool {
-  false
-}
-
 @MainActor
 func arrangementCapability(_ host: SessionView) -> UInt32 {
   if #available(iOS 27.1, *) { return 1 << 31 }
@@ -44,78 +40,6 @@ func syncArrangements(_ host: SessionView, _ revision: Revision) {
 }
 
 @MainActor
-private final class MeasuredPane: UIViewController {
-  weak var host: SessionView?
-  let node: UInt32
-  let generation: UInt32
-  private var pending = false
-
-  init(_ host: SessionView, _ id: UInt32, _ generation: UInt32) {
-    self.host = host
-    self.node = id
-    self.generation = generation
-    super.init(nibName: nil, bundle: nil)
-  }
-
-  required init?(coder: NSCoder) { nil }
-
-  override func loadView() {
-    view = UIView()
-    view.clipsToBounds = true
-    view.backgroundColor = .systemBackground
-    watchOwnerEdge(view) { [weak self] in self?.report() }
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    report()
-  }
-
-  override func viewSafeAreaInsetsDidChange() {
-    super.viewSafeAreaInsetsDidChange()
-    report()
-  }
-
-  override func viewLayoutMarginsDidChange() {
-    super.viewLayoutMarginsDidChange()
-    report()
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    report()
-  }
-
-  // UIKit can change bounds and insets in the same layout pass.
-  func report() {
-    guard !pending, viewIfLoaded?.window != nil else { return }
-    pending = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.pending = false
-      guard let host = self.host, let session = host.session,
-        self.view.window != nil, host.snapshot?.node(self.node)?.generation == self.generation,
-        arrangedParent(host, self.node) === self.view
-      else { return }
-      host.reportContentOwner(
-        self.view, rect: self.view.safeAreaLayoutGuide.layoutFrame,
-        node: self.node, generation: self.generation, session: session)
-    }
-  }
-
-  func releaseOwner() {
-    let id = ExactContentOwnerId(node: node, generation: generation)
-    DispatchQueue.main.async { [weak host] in
-      guard let host, let session = host.session,
-        host.snapshot?.node(id.node)?.generation == id.generation,
-        arrangedParent(host, id.node) == nil
-      else { return }
-      if exact_session_update_owner(session, id, nil) > 0 { host.take() }
-    }
-  }
-}
-
-@MainActor
 func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = nil) {
   guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return }
   for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
@@ -127,16 +51,16 @@ func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = ni
 @MainActor
 private final class Arrangements {
   private static let key = unsafeBitCast(Arrangements.self, to: UnsafeRawPointer.self)
-  var roots: [UInt32: MeasuredPane] = [:]
+  var roots: [UInt32: OwnerPane] = [:]
 
   @MainActor
   private final class Pair {
     let controller = UIArrangementViewController()
-    let panes: [MeasuredPane]
+    let panes: [OwnerPane]
     let bar = ArrangementBar()
     var ownerNode: UInt32 = 0
 
-    init(_ panes: [MeasuredPane]) {
+    init(_ panes: [OwnerPane]) {
       self.panes = panes
       controller.setViewController(panes[0], for: .primary)
       controller.setViewController(panes[1], for: .secondary)
@@ -174,7 +98,7 @@ private final class Arrangements {
     for pair in pairs.values {
       let container = pair.controller.viewIfLoaded
       guard let container, container.window != nil else { continue }
-      func path(_ pane: MeasuredPane) -> [UIView] {
+      func path(_ pane: OwnerPane) -> [UIView] {
         var views: [UIView] = []
         var current = pane.viewIfLoaded
         while let view = current, view !== container {
@@ -234,7 +158,7 @@ private final class Arrangements {
       }
       if state.pairs[id] == nil {
         let panes = children.compactMap { child in
-          scene.node(child).map { MeasuredPane(host, child, $0.generation) }
+          scene.node(child).map { OwnerPane(host, child, $0.generation, arrangedParent) }
         }
         guard panes.count == 2 else { continue }
         let pair = Pair(panes)

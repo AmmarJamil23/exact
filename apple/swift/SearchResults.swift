@@ -4,15 +4,11 @@ import UIKit
 // The list stays in its authored session and keeps its node identity. Only
 // its mounting view and the controller that supplies its bounds change.
 @MainActor
-private final class ResultPane: UIViewController {
-  weak var host: SessionView?
+private final class ResultPane: OwnerPane {
   weak var source: UIViewController?
   weak var search: UISearchController?
   let outlet: UInt32
   let route: UInt32
-  var root: UInt32 = 0
-  var generation: UInt32 = 0
-  private var pending = false
   var base: UInt64?
   private weak var obscured: UIView?
   private var priorBar: (large: Bool, hidden: Bool)?
@@ -27,66 +23,22 @@ private final class ResultPane: UIViewController {
     _ host: SessionView, _ source: UIViewController, _ search: UISearchController,
     _ entry: ExactSceneEntry
   ) {
-    self.host = host
     self.source = source
     self.search = search
     self.outlet = entry.outlet
     self.route = entry.node
-    super.init(nibName: nil, bundle: nil)
+    super.init(host, 0, 0, resultParent)
   }
 
   required init?(coder: NSCoder) { nil }
 
-  override func loadView() {
-    view = UIView()
-    view.backgroundColor = .systemBackground
-    view.clipsToBounds = true
-    view.isHidden = true
-    watchOwnerEdge(view) { [weak self] in self?.report() }
-  }
+  override var isSearchResult: Bool { true }
 
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    report()
-  }
-
-  override func viewLayoutMarginsDidChange() {
-    super.viewLayoutMarginsDidChange()
-    report()
-  }
-
-  override func viewSafeAreaInsetsDidChange() {
-    super.viewSafeAreaInsetsDidChange()
-    report()
-  }
-
-  func report() {
-    guard !pending, root != 0, viewIfLoaded?.window != nil else { return }
-    pending = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.pending = false
-      guard let host = self.host, let session = host.session,
-        self.view.window != nil, host.snapshot?.node(self.root)?.generation == self.generation,
-        resultParent(host, self.root) === self.view
-      else { return }
-      host.reportContentOwner(
-        self.view, rect: self.view.safeAreaLayoutGuide.layoutFrame,
-        node: self.root, generation: self.generation, session: session)
-    }
-  }
-
-  func retire() {
+  func retire(_ scene: Snapshot, _ geometry: inout [UInt32]) {
     detach()
-    guard root != 0, let host else { return }
-    let id = ExactContentOwnerId(node: root, generation: generation)
-    DispatchQueue.main.async { [weak host] in
-      guard let host, let session = host.session,
-        host.snapshot?.node(id.node)?.generation == id.generation,
-        resultParent(host, id.node) == nil
-      else { return }
-      if exact_session_update_owner(session, id, nil) > 0 { host.take() }
-    }
+    guard node != 0 else { return }
+    releaseOwner()
+    if scene.node(node) != nil { geometry.append(node) }
   }
 
   func detach() {
@@ -138,7 +90,7 @@ private final class ResultPane: UIViewController {
     }
     let top = detail?.visit ?? 0
     if base == nil { base = top }
-    guard root != 0, source.navigationController?.topViewController === source else {
+    guard node != 0, source.navigationController?.topViewController === source else {
       detach()
       return
     }
@@ -233,12 +185,9 @@ private final class SearchPanes {
       guard let source = host.controllers[entry.visit],
         let search = source.navigationItem.searchController,
         let chrome: ExactSceneChrome = scene.row(entry.node, .chrome),
-        let row = scene.children(chrome.header).compactMap({ id -> ExactSceneChromeItem? in
-          guard let item: ExactSceneChromeItem = scene.row(id, .chromeitem),
-            item.route == entry.node, item.flags & 4 != 0
-          else { return nil }
-          return item
-        }).first
+        let row = scene.children(chrome.header).lazy
+          .compactMap({ scene.row($0, .chromeitem) as ExactSceneChromeItem? })
+          .first(where: { $0.route == entry.node && $0.flags & 4 != 0 })
       else { continue }
       let root = row.results
       let generation = scene.node(root)?.generation ?? 0
@@ -252,10 +201,9 @@ private final class SearchPanes {
         pane = ResultPane(host, source, search, entry)
       }
       // The search owns the selection even while its list is absent or replaced.
-      if pane.root != root || pane.generation != generation {
-        pane.retire()
-        if pane.root != 0 && scene.node(pane.root) != nil { geometry.append(pane.root) }
-        pane.root = root
+      if pane.node != root || pane.generation != generation {
+        pane.retire(scene, &geometry)
+        pane.node = root
         pane.generation = generation
         if root != 0 {
           _ = applyControllerMinimum(host, root, pane)
@@ -265,10 +213,7 @@ private final class SearchPanes {
       state.panes[entry.visit] = pane
       if root != 0 { state.roots[root] = pane }
     }
-    for pane in old.values {
-      pane.retire()
-      if pane.root != 0 && scene.node(pane.root) != nil { geometry.append(pane.root) }
-    }
+    for pane in old.values { pane.retire(scene, &geometry) }
     objc_setAssociatedObject(
       host, key, state.panes.isEmpty ? nil : state, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     if !state.panes.isEmpty || !old.isEmpty { host.layoutEntries() }
@@ -309,7 +254,7 @@ func searchDetailBase(_ controller: UIViewController?) -> UInt64? {
 @MainActor
 func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool {
   guard let state = SearchPanes.installed(host) else { return false }
-  return state.roots.values.contains { scene.node($0.root)?.generation != $0.generation }
+  return state.roots.values.contains { scene.node($0.node)?.generation != $0.generation }
 }
 
 @MainActor
@@ -352,10 +297,6 @@ func layoutSearchPanes(_ host: SessionView) {
   for pane in state.panes.values { pane.layout(frames) }
 }
 
-@inline(__always) private func applyControllerMinimum(
-  _: some UIView, _: UInt32, _: UIViewController
-) -> Bool { false }
-
 @MainActor
 func syncSearchMinimums(_ host: SessionView) {
   guard let state = SearchPanes.installed(host) else { return }
@@ -376,7 +317,7 @@ func reportSearchOwners(_ host: SessionView, in tabs: UITabBarController? = nil)
 func revealSearchResults(_ host: SessionView, _ bar: UISearchBar) {
   guard let state = SearchPanes.installed(host),
     let pane = state.panes.values.first(where: { $0.search?.searchBar === bar }),
-    pane.root == 0 || !pane.visible
+    pane.node == 0 || !pane.visible
   else { return }
   pane.base = nil
   pane.layout(state.frames(host))

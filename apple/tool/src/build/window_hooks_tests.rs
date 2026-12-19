@@ -760,3 +760,23 @@ fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
     assert!(!links.contains("func usesOwnerRegions("));
     assert!(!links.contains("exact_session_next_view_geometry("));
 }
+
+#[test]
+fn search_and_arrangement_share_one_owner_controller_when_needed() {
+    for (search, arranged) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut hooks = super::super::SwiftHooks {
+            window_host: true,
+            scroll: true,
+            header_search: search,
+            ..Default::default()
+        };
+        hooks.owner.search_detail = search;
+        hooks.owner.arrangement = arranged;
+        let mut links = String::new();
+        emit_owner_hooks(&mut links, &hooks);
+        assert_eq!(
+            links.matches("class OwnerPane: UIViewController").count(),
+            usize::from(search || arranged)
+        );
+    }
+}
