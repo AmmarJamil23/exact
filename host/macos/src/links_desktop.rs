@@ -1,10 +1,45 @@
 //! Opt-in macOS link emitters for native form controls (`Select`/`Checkbox`/`Switch`/`Range`),
-//! multi-layer `BoxShadow`, `Shortcut`s, `ContextMenu`s, `ExactApp` multi-window, and ordered
-//! `HostCommand`s (`LLP 1258.001` D1-D3, `LLP 1258.003` D2, `P9`).
+//! multi-layer `BoxShadow`, `Shortcut`s, `ContextMenu`s, `ExactApp` multi-window, ordered
+//! `HostCommand`s and text selection (`LLP 1258.001` D1-D3, `LLP 1258.003` D2, `P9`).
 
 use crate::build::SelectedPlan;
 
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
+
+pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
+    swift.push_str("@MainActor struct MacEditorData {\n");
+    swift.push_str(if selected.editor_keys {
+        "  weak var delivered: NSEvent?\n"
+    } else {
+        "  var delivered: NSEvent? { nil }\n"
+    });
+    if selected.field_selection || selected.document_selection {
+        swift.push_str("  let selections = MacSelections()\n}\n");
+        swift.push_str(include_str!("../swift/SelectionEvents.swift"));
+        let measure = selected.range_frame;
+        swift.push_str(&format!("let macMeasuresRanges = {measure}\n"));
+    } else {
+        swift.push_str("}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
+    }
+    swift.push_str(if selected.field_selection {
+        include_str!("../swift/SelectionCommands.swift")
+    } else {
+        "struct MacFieldSelection {\n  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}\n  @inline(__always) func reset() {}\n  @inline(__always) func refresh() {}\n}\nstruct MacFieldCommandStub {\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }\n}\ntypealias MacFieldCommand = MacFieldCommandStub\n"
+    });
+    swift.push_str(if selected.document_selection {
+        r#"typealias MacDocumentSelection = MacSelectionWatch
+@MainActor func clearMacDocumentSelection(_ host: SessionView) {
+  for case let view as SceneTextView in host.views.values {
+    guard let reader = MacParagraph.reader(view), reader.selectedRange().length > 0,
+      reader.window === macInputWindow(host) else { continue }
+    reader.setSelectedRange(NSRange(location: 0, length: 0))
+  }
+}
+"#
+    } else {
+        "struct MacDocumentSelection {\n  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView) {}\n}\n@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}\n"
+    });
+}
 
 pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
     swift.push_str(if selected.native_chain {
@@ -13,6 +48,9 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
         include_str!("../swift/PlainSheet.swift")
     });
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
+    if !selected.route_sheets {
+        return;
+    }
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     if selected.route_inspectors && selected.captured.is_some() {
         let prefix = selected.session_prefix();
@@ -64,6 +102,8 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     if selected.archive_plan.clipboard_writer {
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
+        swift.push_str("func activateClipboardPopover(_: SessionView, _: NSView) {}\n");
+        swift.push_str("@inline(__always) func afterClipboardWrites(_: SessionView, _ close: () -> Void) { close() }\n");
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
     swift.push_str(if selected.mouse_press {
@@ -108,7 +148,7 @@ struct MacInlineRuns: Hashable {
 @MainActor enum MacParagraph {
   @inline(__always) static func display(_ reader:NSTextView, _ text:NSAttributedString) {}
   @inline(__always) static func reader(_ view: SceneTextView) -> NSTextView? { nil }
-  @inline(__always) static func configure(_ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool) {}
+  @inline(__always) static func configure(_ host: SessionView, _ view: SceneTextView, _ snapshot: Snapshot, _ id: UInt32, _ enabled: Bool, _ pointerNone: Bool) {}
 }
 "#
     });
@@ -154,7 +194,7 @@ struct MacFades {
         include_str!("../swift/Transform.swift")
     } else {
         r#"
-extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
+extension Revision { var macTransformNodes: EmptyCollection<(UInt32, Bool)> { .init() } }
 @inline(__always) func macScaleCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard view.frame != frame else { return false }
@@ -824,8 +864,13 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
             "../../../apple/selection/TextReplacement.swift"
         ));
         swift.push_str(include_str!("../swift/ReplaceText.swift"));
+        swift.push_str(if selected.field_selection {
+            include_str!("../swift/SelectionReplacement.swift")
+        } else {
+            include_str!("../swift/PlainReplacement.swift")
+        });
     } else {
-        swift.push_str("struct MacTextReplacement { @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false } }\n");
+        swift.push_str("struct MacTextReplacement {\n  init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {}\n  func owns(_ id: UInt32, _ generation: UInt32) -> Bool { false }\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }\n}\n");
     }
     swift.push_str(if selected.select_text {
         r#"@MainActor func selectMacFieldText(_ host: SessionView, _ id: UInt32) {
@@ -1148,10 +1193,7 @@ struct MacPointerInput {
             "@inline(__always) func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool { false }\n"
         });
         swift.push_str(
-            r#"struct MacEditorKeys {
-  weak var delivered: NSEvent?
-}
-@MainActor func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
+            r#"@MainActor func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
   guard event.type == .keyDown, event.window == nil || event.window === window,
     let editor = window.firstResponder as? NSTextView, macInputWindow(host) === window,
     let session = host.session, let snapshot = host.snapshot,
@@ -1171,7 +1213,7 @@ struct MacPointerInput {
   let target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: node.generation)
   guard host.shortcutInput.postKey(host, session, target, snapshot, event, composing: composing)
   else { return false }
-  host.editorKeys.delivered = event
+  host.editorData.delivered = event
   host.take()
   // A search handler owns Escape. Native cancellation can revert the draft before
   // the worker returns its blur. The input method still owns marked text.
@@ -1182,8 +1224,7 @@ struct MacPointerInput {
         );
     } else {
         swift.push_str(
-            r#"struct MacEditorKeys { var delivered: NSEvent? { nil } }
-@inline(__always) func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }
+            r#"@inline(__always) func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }
 "#,
         );
     }
@@ -1192,6 +1233,16 @@ struct MacPointerInput {
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
         header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
+        if selected.archive_plan.mac_replacements {
+            header.push_str("void *exact_worker_hold_revisions(void *);\nvoid exact_worker_finish_window_updates(void *);\n");
+            swift.push_str(r#"func holdWorkerEdits(_ session: UnsafeMutableRawPointer, _ edits: MacTextReplacement) -> (() -> Void)? {
+  guard edits.multiple, let batch = exact_worker_hold_revisions(session) else { return nil }
+  return { exact_worker_finish_window_updates(batch) }
+}
+"#);
+        } else {
+            swift.push_str("@inline(__always) func holdWorkerEdits(_ session: UnsafeMutableRawPointer, _ edits: MacTextReplacement) -> (() -> Void)? { nil }\n");
+        }
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");

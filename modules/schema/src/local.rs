@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod apple;
-pub use apple::{apple_access, AppleAccess};
+pub use apple::{apple_access, AppleAccess, AppleAccessError};
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
 mod parse;

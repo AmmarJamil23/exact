@@ -463,6 +463,12 @@ admission! {
     }
     native {
     }
+    appkit_selection {
+        "command.setSelectionRange",
+        "command.removeAllRanges",
+        "handlers.event.selectionchange",
+        "stdlib.rangeFrame",
+    }
     field_events {
     }
 }

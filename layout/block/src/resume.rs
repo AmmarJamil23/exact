@@ -14,7 +14,7 @@ fn plain_flow(s: &BoxStyle, space: &ConstraintSpace) -> bool {
     s.display == Display::Block
         && s.writing == Writing::default()
         && s.aspect_ratio.is_none()
-        && s.columns.is_none()
+        && s.block.is_none()
         && !content_alignment::Alignment::new(s).is_active()
         && plain_align(s.grid_container.justify_items)
         && space.fragmentainer.is_none()

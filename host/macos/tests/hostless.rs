@@ -728,7 +728,7 @@ component Detail:
     sel_full.nav_chrome = true;
     let (_, links_full) = emit_links(&sel_full);
     assert!(
-        links_full.contains("field.applyPlaceholder(\"\", colour: nil)"),
+        links_full.contains("field.applyPlaceholder(hints?.placeholder ?? \"\", colour: phColor"),
         "SceneTextField must reset placeholder when FieldHints is removed"
     );
     assert!(
@@ -768,26 +768,22 @@ component Detail:
         applier.contains("macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)")
     );
     assert!(fonts.contains("postScriptName"));
-    assert!(links_full.contains(
-        "let dark = field.superview != nil ? macViewIsDark(field) : host.isDarkAppearance"
-    ));
+    let appearance =
+        "let dark = view.superview != nil ? macViewIsDark(view) : host.isDarkAppearance";
+    let (_, themed) = links_full.split_once(appearance).unwrap();
+    assert!(themed.contains("applyMacFieldBox(field, node, snapshot, dark)"));
+    assert!(themed.contains("applyMacFieldBox(areaScroll, node, snapshot, dark,"));
     assert!(links_full
         .contains("let drawing = macViewAppearance(imgView.superview == nil ? host : imgView)"));
-    assert!(links_full.contains(
-        "let dark = areaScroll.superview != nil ? macViewIsDark(areaScroll) : host.isDarkAppearance"
-    ));
     assert!(links_full.contains("macWhitespaceIsPreLine"));
 
     // 3. Field IME pendingValue, fieldPolicy/fieldChange, placeholder clear, and re-entrant take().
-    let apply_idx = field
-        .find("func applyControlledValue(_ value: String)")
+    let (_, apply) = field
+        .split_once("func applyControlledValue(_ value: String)")
         .unwrap();
-    let composing_idx = field[apply_idx..].find("if isComposing").unwrap();
-    let authored_idx = field[apply_idx..]
-        .find("lastAuthoredValue = value")
-        .unwrap();
+    let (before_update, _) = apply.split_once("lastAuthoredValue = value").unwrap();
     assert!(
-        composing_idx < authored_idx,
+        before_update.contains("if isComposing"),
         "SceneTextField.applyControlledValue must check isComposing before updating lastAuthoredValue"
     );
     assert!(field.contains("pendingValue = nil"));
@@ -1274,7 +1270,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     let links_all = emit_links(&sel_all).1;
     assert!(!links_all.contains("else if hasPolicy ||"));
     assert!(links_all.contains("func macFieldNodeId(_ view: NSView) -> UInt32?"));
-    assert!(links_all.contains("if disabled && field.alphaValue == 1 { field.alphaValue = 0.45 }"));
+    assert!(links_all.contains("if disabled && view.alphaValue == 1 { view.alphaValue = 0.45 }"));
     assert!(field.contains("superview != nil ? macViewIsDark(self) : (host?.isDarkAppearance"));
     assert!(input.contains("if modalOpen && (event.keyCode == 53"));
     assert!(input.contains("requestCloseTopmostAppDialog(self)"));

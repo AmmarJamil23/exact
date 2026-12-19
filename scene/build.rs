@@ -220,14 +220,25 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
         let (node_type, guard) = f.split_once(':').map_or((f, "_".into()), guard);
         format!("(NodeType::{node_type}, {guard}) => Some(Kind::{k}),")
     });
-    let presented = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (k, h)));
-    let presented = lines(presented, |(k, h)| {
+    let supported = |k: &Value, h: &Value| {
         let name = s(h);
         let base = host_inherits(h);
         let listed =
             list(&k["presented"]).iter().any(|p| s(p) == name || base.is_some_and(|b| s(p) == b));
+        listed && !(name == "appkit" && k["uikit_only"] == true)
+    };
+    let appkit = hosts.iter().find(|h| s(h) == "appkit").unwrap();
+    let appkit_kinds = kinds
+        .iter()
+        .filter(|k| supported(k, appkit))
+        .map(|k| format!("Self::{}", s(k)))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let presented = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (k, h)));
+    let presented = lines(presented, |(k, h)| {
+        let name = s(h);
         let catalogue_ok = !matches!(name, "uikit" | "appkit") || uikit_catalogue(table, k);
-        let on = listed && catalogue_ok && !(name == "appkit" && k["uikit_only"] == true);
+        let on = supported(k, h) && catalogue_ok;
         format!("(Self::{}, Host::{}) => {on},", s(k), camel(name))
     });
     let floor = |h: &Value| format!("Host::{} => Tier::{},", camel(s(h)), s(&h["focusable"]));
@@ -244,6 +255,10 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
          pub fn tier(self, host: Host, flags: u32) -> Tier {{\nlet t = match (self, host) {{\n{tier}}};\n\
          let floor = match host {{\n{floor}}};\n\
          if flags & flag::FOCUSABLE != 0 && (floor as u32) > (t as u32) {{ floor }} else {{ t }}\n}}\n\
+         /// Whether AppKit supports this kind. Standalone apps select the native catalogue\n\
+         /// for form controls, while presented() sees only the catalogue linked into the CLI.\n\
+         #[cfg(feature = \"native_headers\")]\n\
+         pub fn appkit_supported(self) -> bool {{ matches!(self, {appkit_kinds}) }}\n\
          /// Whether `host` presents a node of this kind; one that does not refuses it by name.\n\
          pub fn presented(self, host: Host) -> bool {{ match (self, host) {{\n{presented}}} }}\n}}\n\
          /// The kind a node presents as, given its schema node type and control kind.\n\
@@ -654,7 +669,9 @@ fn main() {
     for cfg in [
         "typography",
         "audio",
+        "hatches",
         "native",
+        "geometry_observers",
         "host_appkit",
         "scene_admission",
         "scene_colours",
@@ -743,30 +760,22 @@ fn main() {
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
-    if env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some() {
-        let events = table["geometry_events"].take();
-        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
-        for row in table["tables"].as_array_mut().unwrap() {
-            if let Some(fields) = row["geometry_fields"].take().as_array() {
-                row["native_fields"].as_array_mut().unwrap().extend(fields.iter().cloned());
-                row["default_fields"] = Value::Array(fields.clone());
-            }
-        }
-    }
-    table["uikit_styles"]["native"] = Value::Array(
-        table["native_style_groups"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .map(Value::String)
-            .collect(),
-    );
+    select_geometry(&mut table, env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some());
+    table["uikit_styles"]["native"] =
+        table["native_style_groups"].as_object().unwrap().keys().cloned().collect();
     if !images && env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some() {
-        audio_headers(&table, &out);
+        optional_headers(&table, &out);
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+        && env::var_os("CARGO_CFG_EXACT_HATCHES").is_some()
+    {
+        panic!("exact_hatches is UIKit-only and is not supported on Android");
     }
     if env::var_os("CARGO_CFG_EXACT_AUDIO").is_none() {
         omit(&mut table, &["tables"], "audio");
+    }
+    if env::var_os("CARGO_CFG_EXACT_HATCHES").is_none() {
+        omit(&mut table, &["tables"], "hatches");
     }
     let mut vectors_base = table.clone();
     omit(&mut vectors_base, &["tables"], "tier2_text");
@@ -816,6 +825,19 @@ fn main() {
     generate(&table, "");
     if !images {
         focus_extension_layouts(&table);
+    }
+}
+
+fn select_geometry(table: &mut Value, enabled: bool) {
+    if enabled {
+        let events = table["geometry_events"].take();
+        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
+        for row in table["tables"].as_array_mut().unwrap() {
+            if let Value::Array(fields) = row["geometry_fields"].take() {
+                row["native_fields"].as_array_mut().unwrap().extend_from_slice(&fields);
+                row["default_fields"] = Value::Array(fields);
+            }
+        }
     }
 }
 
@@ -894,10 +916,14 @@ impl Runtime {
 }
 
 #[cfg(test)]
-pub(crate) fn selected_android(source: Value, runtime: &Runtime) -> Value {
+pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
+    select_geometry(&mut source, cfg!(exact_geometry_observers));
     let mut selected = runtime.catalogue(&source);
     omit(&mut selected, &["tables"], "audio");
+    omit(&mut selected, &["tables"], "hatches");
     runtime.filter(&mut selected);
+    #[cfg(all(target_os = "android", not(exact_sdui)))]
+    omit(&mut selected, &["tables"], "sdui");
     runtime.reader_table(selected)
 }
 
@@ -960,34 +986,48 @@ fn focus_extension_layouts(table: &Value) {
     fs::write(out.join("scene-focus-layouts.rs"), rust).unwrap();
 }
 
-// Audio has a side row only in per-app UIKit archives. Generate the matching
-// header selector alongside its catalogues so the two cannot disagree.
-fn audio_headers(source: &Value, out: &std::path::Path) {
+// Optional per-app UIKit rows (audio, hatches) carry version bits and matching
+// generated header selectors so archive and Swift readers cannot disagree.
+fn optional_headers(source: &Value, out: &std::path::Path) {
     let mut arms = String::new();
-    for vectors in [false, true] {
-        for admission in [false, true] {
-            for tier2 in [false, true] {
-                for images in [false, true] {
-                    let runtime = Runtime {
-                        admission,
-                        native: true,
-                        typography: true,
-                        images,
-                        vectors,
-                        tier2_text: tier2,
-                    };
-                    let mut selected = runtime.catalogue(source);
-                    runtime.filter(&mut selected);
-                    let table = runtime.reader_table(selected);
-                    let key = format!("{admission},{vectors},{images},{tier2}");
-                    let suffix = format!("-audio-{}", key.replace(',', "-"));
-                    generate(&table, &suffix);
-                    w!(arms, "({key}) => scene_header_pair!({suffix:?}),\n");
+    for (audio, hatches) in [(true, false), (false, true), (true, true)] {
+        let mut base = source.clone();
+        if !audio {
+            omit(&mut base, &["tables"], "audio");
+        }
+        if !hatches {
+            omit(&mut base, &["tables"], "hatches");
+        }
+        for vectors in [false, true] {
+            for admission in [false, true] {
+                for tier2 in [false, true] {
+                    for images in [false, true] {
+                        let runtime = Runtime {
+                            admission,
+                            native: true,
+                            typography: true,
+                            images,
+                            vectors,
+                            tier2_text: tier2,
+                        };
+                        let mut selected = runtime.catalogue(&base);
+                        runtime.filter(&mut selected);
+                        let table = runtime.reader_table(selected);
+                        let key =
+                            format!("{audio},{hatches},{admission},{vectors},{images},{tier2}");
+                        let suffix = format!("-opt-{}", key.replace(',', "-"));
+                        generate(&table, &suffix);
+                        w!(arms, "({key}) => scene_header_pair!({suffix:?}),\n");
+                    }
                 }
             }
         }
     }
-    fs::write(out.join("audio_headers.rs"), format!("match selection {{ {arms} }}")).unwrap();
+    fs::write(
+        out.join("optional_headers.rs"),
+        format!("match selection {{ {arms} _ => unreachable!() }}"),
+    )
+    .unwrap();
 }
 
 fn generate_tier2_headers(source: &Value) {
@@ -1087,6 +1127,9 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut version = table["version"].as_u64().unwrap();
     if list(&table["tables"]).iter().any(|row| row["feature"] == "audio") {
         version |= table["audio_version_bit"].as_u64().unwrap();
+    }
+    if list(&table["tables"]).iter().any(|row| row["feature"] == "hatches") {
+        version |= table["hatches_version_bit"].as_u64().unwrap();
     }
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");

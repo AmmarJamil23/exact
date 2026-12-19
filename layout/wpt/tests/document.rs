@@ -287,7 +287,15 @@ pub fn final_check(source: &str) -> Result<Selectors, String> {
 /// matches many elements, called many times, multiplies into the visit list.
 pub const MAX_VISITS: usize = 1 << 16;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AhemLoad {
+    Unavailable,
+    FontsReady,
+    CheckAtLoad,
+}
+
 pub struct Document<'a> {
+    pub quirks: bool,
     pub rules: Vec<Rule>,
     pub elements: Vec<DomNode>,
     /// One visit list per selected element of each call: its parent, then its subtree in preorder.
@@ -298,7 +306,7 @@ pub struct Document<'a> {
     pub grid_resize: Option<mutations::GridResize>,
     pub harness_tests: usize,
     pub calls: usize,
-    pub loads_ahem: bool,
+    pub ahem: AhemLoad,
     pub inline_call: bool,
     html: &'a Html,
 }
@@ -473,7 +481,7 @@ pub fn encoding(source: &str, html: &Html) -> Result<(), String> {
         meta.attr("http-equiv").is_none()
             && meta
                 .attr("charset")
-                .is_none_or(|s| s.eq_ignore_ascii_case("utf-8"))
+                .is_none_or(|s| s.eq_ignore_ascii_case("utf-8") || s.eq_ignore_ascii_case("utf8"))
     };
     let meta = scraper::Selector::parse("meta").unwrap();
     if !html.select(&meta).all(valid) {
@@ -604,17 +612,32 @@ fn harness_after_head(html: &Html, source: &str) -> bool {
     }
     let valid = Html::parse_document(&(inside + &outside + rest));
     // The after-head insertion mode attaches these scripts to the head.
-    // Allocation order can differ. Preorder values and arities determine
-    // the full ordered tree, including text, attributes and comments.
-    fn preorder(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
-        doc.tree
-            .root()
-            .descendants()
-            .map(|n| (n.value(), n.children().count()))
-    }
     valid.errors.is_empty()
         && valid.quirks_mode == html.quirks_mode
         && preorder(&valid).eq(preorder(html))
+}
+
+// Allocation order can differ. Preorder values and arities determine
+// the full ordered tree, including text, attributes and comments.
+fn preorder(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
+    doc.tree
+        .root()
+        .descendants()
+        .map(|n| (n.value(), n.children().count()))
+}
+
+fn only_doctype_error(html: &Html, source: &str) -> bool {
+    if html.errors.len() != 1 {
+        return false;
+    }
+    let source = source.trim_start_matches(css::space);
+    let rest = source.strip_prefix("<!doctype quirks>").unwrap_or(source);
+    let valid = Html::parse_document(&format!("<!doctype html>{rest}"));
+    // The document's arity changes when the missing doctype is inserted.
+    fn contents(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
+        preorder(doc).skip(1).filter(|(node, _)| !node.is_doctype())
+    }
+    valid.errors.is_empty() && contents(&valid).eq(contents(html))
 }
 
 impl<'a> Document<'a> {
@@ -645,10 +668,12 @@ impl<'a> Document<'a> {
     }
 
     pub fn parse(html: &'a Html, source: &str, path: &str, files: &Files) -> Result<Self, String> {
-        if html.quirks_mode != Html::new_document().quirks_mode {
+        let quirks = html.quirks_mode != Html::new_document().quirks_mode;
+        if quirks && !only_doctype_error(html, source) {
             return Err("quirks mode".into());
         }
         let mut result = Self {
+            quirks,
             rules: vec![],
             elements: vec![],
             checked: vec![],
@@ -656,7 +681,7 @@ impl<'a> Document<'a> {
             grid_resize: None,
             harness_tests: 0,
             calls: 0,
-            loads_ahem: false,
+            ahem: AhemLoad::Unavailable,
             inline_call: false,
             html,
         };
@@ -708,7 +733,12 @@ impl<'a> Document<'a> {
                         if found.is_empty() || is_setup || when.installs_load_handler() {
                             return Err("script event handler".into());
                         }
-                        load_calls.push((when, found));
+                        let handler = if when.waits_for_fonts() {
+                            When::LoadAndFonts
+                        } else {
+                            When::Load
+                        };
+                        load_calls.push((handler, found));
                     }
                     Err(e) => {
                         if let Some(fn_call) = mutations::parse_onload_fn_call(value) {
@@ -802,6 +832,7 @@ impl<'a> Document<'a> {
         }
         match html.errors.len() {
             0 => (),
+            1 if quirks => (),
             1 if redundant_body_start(html, source) => (),
             n if n == HARNESS.len() && harness_after_head(html, source) => (),
             _ if implied_row_starts(html, source) => (),
@@ -809,7 +840,11 @@ impl<'a> Document<'a> {
         }
         // Try parsing bounded declarative mutation scripts when no static checkLayout matched.
         if !raw_inline_scripts.is_empty() {
-            if !calls.is_empty() || !load_calls.is_empty() || raw_inline_scripts.len() != 1 {
+            if quirks
+                || !calls.is_empty()
+                || !load_calls.is_empty()
+                || raw_inline_scripts.len() != 1
+            {
                 return Err("script".into());
             }
             result.push(html.root_element(), None);
@@ -880,7 +915,9 @@ impl<'a> Document<'a> {
             if !last_check_done && !parsed.has_done_call {
                 return Err("checkLayout sequence".into());
             }
-            result.loads_ahem = font_sheet && when.waits_for_fonts();
+            if font_sheet && when.waits_for_fonts() {
+                result.ahem = AhemLoad::FontsReady;
+            }
             if scripts != HARNESS.len() {
                 return Err("script harness order".into());
             }
@@ -902,7 +939,19 @@ impl<'a> Document<'a> {
             inline_time = Some(when);
             calls = found;
         }
-        result.loads_ahem = font_sheet && inline_time.is_some_and(When::waits_for_fonts);
+        if font_sheet && inline_time.is_some_and(When::waits_for_fonts) {
+            result.ahem = AhemLoad::FontsReady;
+        } else if font_sheet
+            && inline_time == Some(When::Load)
+            && result.cascades().any(|rule| {
+                rule.is_ok_and(|c| {
+                    (c.get("grid-template-columns") == Some("subgrid"))
+                        != (c.get("grid-template-rows") == Some("subgrid"))
+                })
+            })
+        {
+            result.ahem = AhemLoad::CheckAtLoad;
+        }
         if scripts != HARNESS.len() {
             return Err("script harness order".into());
         }
@@ -912,6 +961,20 @@ impl<'a> Document<'a> {
             return Err("checkLayout sequence".into());
         }
         result.push(html.root_element(), None);
+        if quirks
+            && (calls.len() != 1
+                || !calls[0].selectors.quirks_safe()
+                || result.rules.iter().any(|rule| !rule.quirks_safe())
+                || result.elements.iter().any(|node| {
+                    ["id", "class"].iter().any(|&key| {
+                        node.attrs
+                            .get(key)
+                            .is_some_and(|s| s.bytes().any(|b| b.is_ascii_uppercase()))
+                    })
+                }))
+        {
+            return Err("quirks selectors".into());
+        }
         let elements: Vec<_> = result
             .html
             .root_element()
@@ -1047,12 +1110,15 @@ impl<'a> Document<'a> {
             .map(|element| Cascade::for_element(element, &self.rules))
     }
 
-    pub fn before_cascades(&self) -> impl Iterator<Item = Result<Option<Cascade>, String>> + '_ {
+    pub fn sheet_cascades(
+        &self,
+        subject: css::Subject,
+    ) -> impl Iterator<Item = Result<Option<Cascade>, String>> + '_ {
         self.html
             .root_element()
             .descendants()
             .filter_map(ElementRef::wrap)
-            .map(|element| Cascade::for_before(element, &self.rules))
+            .map(move |element| Cascade::for_subject(element, &self.rules, subject))
     }
 
     pub fn select_indices(&self, selectors: &Selectors) -> Vec<usize> {

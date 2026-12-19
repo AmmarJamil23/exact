@@ -33,8 +33,8 @@ use serde::{Deserialize, Serialize};
 /// Re-exported pure location table, typed schema, and static redirect primitives (`LLP 1212` D1).
 pub use exact_location as loc;
 pub use location::{
-    canonical, encode_uri_component, fragment_id, fragment_of, location_of, protocol_location_of,
-    search_param,
+    canonical, encode_uri_component, fragment_id, fragment_of, is_canonical, location_of,
+    protocol_location_of, search_param,
 };
 pub use project::{
     active_split_layout, compute_column_rects, project_stacks, project_stacks_for_viewport,
@@ -66,8 +66,21 @@ impl Params {
         Params(Vec::new())
     }
 
+    /// Empty parameter map with pre-reserved storage for `capacity` names.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Params(Vec::with_capacity(capacity))
+    }
+
     fn find(&self, name: &str) -> Result<usize, usize> {
         self.0.binary_search_by(|(k, _)| k.as_str().cmp(name))
+    }
+
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.find(name).ok()
+    }
+
+    pub(crate) fn set_at(&mut self, index: usize, value: String) {
+        self.0[index].1 = value;
     }
 
     /// The value of `name`.
@@ -77,6 +90,14 @@ impl Params {
 
     /// Set `name` to `value`; the value it replaced, if any.
     pub fn insert(&mut self, name: String, value: String) -> Option<String> {
+        if self
+            .0
+            .last()
+            .is_none_or(|(k, _)| k.as_str() < name.as_str())
+        {
+            self.0.push((name, value));
+            return None;
+        }
         match self.find(&name) {
             Ok(i) => Some(core::mem::replace(&mut self.0[i].1, value)),
             Err(i) => {

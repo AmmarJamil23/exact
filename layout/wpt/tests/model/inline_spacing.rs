@@ -75,7 +75,10 @@ pub(super) fn group_sizes_only(
 
 impl Build<'_, '_, '_> {
     pub(super) fn subtree_needs_text_metrics(&self, index: usize) -> bool {
-        if self.styles[index].hidden || self.independent_text.contains(&index) {
+        if self.styles[index].hidden
+            || self.independent_text.contains(&index)
+            || self.single_lines.contains_key(&index)
+        {
             return false;
         }
         self.doc.elements[index]
@@ -108,7 +111,8 @@ impl Build<'_, '_, '_> {
         let style = &self.styles[index];
         // independent_text already limits measurements in the body and
         // its inline containers to geometry unaffected by line placement.
-        if node.name == "body"
+        if (self.doc.quirks && self.independent_text.contains(&index))
+            || node.name == "body"
             || (inline(style.display)
                 && node
                     .parent
@@ -250,6 +254,26 @@ impl Build<'_, '_, '_> {
                     |i| grid(i) || elements[i].parent.is_some_and(grid),
                     grid,
                 ))
+    }
+
+    // Every glyph advance is zero at this size. Keep the collapsible
+    // spaces in the line breaker so adjacent inline grids can still wrap.
+    pub(super) fn zero_grid_spaces(&self, index: usize, children: &[Child]) -> bool {
+        self.doc.elements[index].name == "body"
+            && self.styles[index].font.size == 0.
+            && self.computed[index].text.white_space == WhiteSpace::Normal
+            && self.doc.actions.is_empty()
+            && self.before_boxes.iter().all(Option::is_none)
+            && children.iter().all(|child| match child {
+                Child::Text(t) => css_whitespace(t),
+                Child::Element(i) => {
+                    let style = &self.computed[*i].style;
+                    style.display == Display::InlineGrid
+                        && style.position == Position::Static
+                        && style.float == FloatSide::None
+                        && !self.subtree_needs_text_metrics(*i)
+                }
+            })
     }
 
     pub(super) fn atomic_gaps(&self, index: usize, children: &[Child]) -> bool {

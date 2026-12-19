@@ -17,7 +17,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     use alloc::collections::{BTreeMap, BTreeSet};
     use exact_core::style_ir::StylePropId as P;
     use exact_core::vm::KeyTable;
-    use exact_plan::{BindingsId, Code, EventKind as E, NodesId, ResourcesId};
+    use exact_plan::{BindingsId, Code, EventKind as E, NodesId, ResourcesId, StrId};
     use vocab::{NodeType, PropId, StyleId};
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
@@ -36,7 +36,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         record("resources.unlinked", 1);
     }
     let mutation_slots: BTreeSet<_> = if DATA {
-        resources::inspect::<SELECT>(p, &links, &mut site, &mut record);
+        resources::inspect::<SELECT>(p, &links, host, &mut site, &mut record);
         p.mutations.iter().map(|m| m.slot).collect()
     } else {
         Default::default()
@@ -128,13 +128,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     for (offset, len, count) in code_counts.iter_pairs() {
         scan.walk(&code_at(Code { offset, len }), |i| {
             opcodes[i.op as usize] += count;
-            if let Some(f) = i.function {
-                calls[f as usize] += count;
+            if i.op == Opcode::Call {
+                calls[i.args[0] as usize] += count;
             }
             if i.op == Opcode::Command {
-                let name = p.str(i.string.unwrap());
+                let name = p.str(StrId(i.args[0] as u32));
                 // Named actions without a native host entry point contribute no host commands.
-                let copy = i.second == 1 && admits_clipboard(ClipboardSite::Command(name));
+                let copy = i.args[1] == 1 && admits_clipboard(ClipboardSite::Command(name));
                 let dormant_copy = copy && !writer;
                 let name = if copy && writer { "copyText" } else { name };
                 if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
@@ -142,7 +142,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     // or `failed` back to a named element.
                     if SELECT & HOST_COMMANDS != 0
                         && name == "openURL"
-                        && i.second == 2
+                        && i.args[1] == 2
                         && (host == AdmissionHost::AppKit || uikit || android_opener(host))
                     {
                         record("command.openURL.reply", count);
@@ -153,7 +153,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if DATA
                 && i.op == Opcode::StoreSlot
-                && mutation_slots.contains(&SlotsId(i.operand as u32))
+                && mutation_slots.contains(&SlotsId(i.args[0] as u32))
             {
                 record("mutations.assigned", count);
             }
@@ -162,21 +162,22 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     record("resources.unlinked", count);
                     return;
                 };
-                let name = i.string.unwrap();
-                if i.operand >= 1 << 24 || name.0 >= 1 << 24 {
+                let name = StrId(i.args[1] as u32);
+                if i.args[0] >= 1 << 24 || name.0 >= 1 << 24 {
                     record("send.operand-range", count);
                 }
                 let kind = sources.kind(p.str(name));
-                let mutation = p.mutations.get(i.operand as usize);
+                let mutation = p.mutations.get(i.args[0] as usize);
                 if matches!(kind, "sources" | "fetches") {
-                    let signature = p.sources.iter().find(|s| Some(s.name) == i.string);
+                    let signature = p.sources.iter().find(|s| s.name == name);
                     if signature.is_none_or(|s| {
-                        u64::from(s.params.len) != i.third || mutation.is_none_or(|m| m.ty != s.ty)
+                        u64::from(s.params.len) != i.args[2]
+                            || mutation.is_none_or(|m| m.ty != s.ty)
                     }) {
                         record("send.signature", count);
                     }
                 }
-                let scheduled = p.failure_action(i.operand as usize).is_some()
+                let scheduled = p.failure_action(i.args[0] as usize).is_some()
                     || mutation.is_some_and(|m| {
                         m.then.is_some() || m.mode == exact_plan::MutationMode::Queue
                     });
@@ -643,7 +644,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             closed || crate::computed::open_style_supported(prop)
                         }) || paint)
                         && styles
-                            .and_then(|unit| unit.prepare(p, &b, paint, links.style_column))
+                            .and_then(|unit| {
+                                unit.prepare(p, &b, paint, links.style_column, links.direct_site())
+                            })
                             .is_some();
                     has_computed |= c.computed;
                     if c.computed && block {
@@ -706,7 +709,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 })
                 .is_some()
                     || (code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_none()
-                        && unit.prepare(p, &b, true, links.style_column).is_some());
+                        && unit
+                            .prepare(p, &b, true, links.style_column, links.direct_site())
+                            .is_some());
                 c.border = u8::from(explicit) << side;
             }
         }
@@ -1268,7 +1273,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     // A wire binding may be shared by nodes in different arms.
                     scan.walk(&code_at(b.expr), |step| {
                         if step.op == Opcode::LoadSlot {
-                            let owner = p.slot(SlotsId(step.operand as u32)).owner;
+                            let owner = p.slot(SlotsId(step.args[0] as u32)).owner;
                             if owner.is_some_and(|id| {
                                 !grid_guard.is_some_and(|check| check(p, n.arm, id))
                             }) {

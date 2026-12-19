@@ -599,6 +599,8 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
             Table::WebViewSource => read::<exact_scene::WebViewSource>(scene, node),
             Table::VideoMedia => read::<exact_scene::VideoMedia>(scene, node),
             Table::NativeViewData => read::<exact_scene::NativeViewData>(scene, node),
+            #[cfg(exact_hatches)]
+            Table::Hatch => read::<exact_scene::Hatch>(scene, node),
             Table::TabBarItem => read::<exact_scene::TabBarItem>(scene, node),
             Table::BoxShadow => read::<exact_scene::BoxShadow>(scene, node),
             Table::KeyframeAnim => read::<exact_scene::KeyframeAnim>(scene, node),

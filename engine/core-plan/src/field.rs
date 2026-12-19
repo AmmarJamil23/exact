@@ -2,8 +2,8 @@
 #[allow(unused_imports)]
 use crate::vocab::no_std_prelude::*;
 use crate::{catalog::ROLES, support::Field};
-use exact_core::{scene_delta::StringProperty, CoreFault, SlotId, Turn};
-use exact_plan::Value;
+use exact_core::{CoreFault, SlotId, Turn};
+use exact_plan::{BindingsId, Plan, Value};
 
 /// Publish a bound field's value on a node. A value of another kind refuses its own write
 /// and nothing else: the property is unset, as the current engine unsets it, and the
@@ -11,7 +11,7 @@ use exact_plan::Value;
 /// only a product whose plan sets one gives, and its line is read from the turn's writes.
 #[inline(never)]
 pub(super) fn publish<const SELECT: u32>(
-    plan: &exact_plan::Plan,
+    plan: &Plan,
     columns: Option<&'static crate::ColumnLink>,
     field: Field,
     turn: &mut Turn<'_>,
@@ -20,7 +20,7 @@ pub(super) fn publish<const SELECT: u32>(
     value: Option<&Value>,
     journal: Option<&mut Vec<String>>,
 ) -> Result<(), CoreFault> {
-    use exact_core::scene_delta::Operand;
+    use exact_core::scene_delta::{Operand, StringProperty};
     if let Field::Column(column, kind) = field {
         if SELECT & crate::CARRIED == 0 {
             return Err(CoreFault::InvalidPlan);
@@ -28,27 +28,19 @@ pub(super) fn publish<const SELECT: u32>(
         let link = columns.ok_or(CoreFault::InvalidPlan)?;
         return (link.publish)(link.store, turn, id, column, kind, value).map(drop);
     }
+    let formatted;
     let string = matches!(field, Field::String(_) | Field::Role);
     let scalar = |v: &Value| matches!(v, Value::Number(_)) || v.as_str().is_some();
-    let formatted;
+    // A whole heading outside the scene's range must still refuse the turn.
+    let invalid = |v: &Value| (string && !scalar(v)) || (field == Field::Heading && !whole(v));
     let value = match value {
-        Some(Value::Number(n)) if matches!(field, Field::Heading) && valid_level(*n) => {
+        Some(Value::Number(n)) if field == Field::Heading && valid_level(*n) => {
             Some(Operand::Level(*n as u32))
         }
-        Some(v) if string && !scalar(v) => {
+        Some(v) if invalid(v) => {
             if let Some(journal) = journal {
                 let name = crate::support::named(field).unwrap_or("property");
                 journal.push(format!("invalid {name} value; unset"));
-            }
-            None
-        }
-        // A level that is no whole number the property's 64 bits hold is of another
-        // kind. A whole level outside the scene's range is refused with its turn below:
-        // the current engine holds it and its publisher refuses the scene, so no host
-        // is given it.
-        Some(v) if matches!(field, Field::Heading) && !whole(v) => {
-            if let Some(journal) = journal {
-                journal.push("invalid accessibilityHeadingLevel value; unset".into());
             }
             None
         }
@@ -56,14 +48,9 @@ pub(super) fn publish<const SELECT: u32>(
             None
         }
         Some(Value::Bool(b)) => Some(Operand::Bool(*b)),
-        Some(Value::Number(n)) if matches!(field, Field::String(StringProperty::Value)) => {
-            let text = if *n == 0.0 {
-                "0"
-            } else {
-                formatted = format!("{n}");
-                &formatted
-            };
-            Some(Operand::Text(text))
+        Some(Value::Number(n)) if field == Field::String(StringProperty::Value) => {
+            formatted = if *n == 0.0 { "0".into() } else { n.to_string() };
+            Some(Operand::Text(&formatted))
         }
         Some(Value::Number(n)) => Some(Operand::Number(*n)),
         Some(v) => Some(Operand::Text(v.as_str().ok_or(CoreFault::TypeMismatch)?)),
@@ -84,21 +71,18 @@ pub(super) fn publish<const SELECT: u32>(
         _ => None,
     };
     let value = symbol.as_deref().map(Operand::Text).or(value);
-    let result = if SELECT & crate::STYLED != 0 {
+    if SELECT & crate::STYLED != 0 {
         field.publish(turn, names, id, value, ROLES)
     } else {
         field.publish_selected::<false>(turn, names, id, value, ROLES)
-    };
-    result?;
+    }?;
     #[cfg(exact_native)]
-    if matches!(field, Field::String(StringProperty::SemanticTag)) {
+    if field == Field::String(StringProperty::SemanticTag) {
         turn.dialog_block(id, matches!(value, Some(Operand::Text("dialog"))))?;
     }
     Ok(())
 }
 
-/// Whether a value is an integer by the current engine's rule for an integer property:
-/// a finite whole number its 64 bits hold.
 fn whole(value: &Value) -> bool {
     let in_bits = |n: f64| n >= i64::MIN as f64 && n < -(i64::MIN as f64);
     matches!(value, Value::Number(n) if n.is_finite() && crate::vocab::f64_fract_is_zero(*n) && in_bits(*n))
@@ -110,19 +94,40 @@ pub(super) fn valid_level(n: f64) -> bool {
     crate::vocab::f64_fract_is_zero(n) && (f64::from(min)..=f64::from(max)).contains(&n)
 }
 
+/// The row and its slot can disappear on rollback. Keep only the binding in the immutable plan.
+pub(super) type RefusedStyle = core::cell::Cell<Option<BindingsId>>;
+
+/// Identify the authored field without disclosing the runtime value.
+#[cold]
+pub fn style_refusal(plan: &Plan, binding: u32) -> String {
+    let b = plan.binding(BindingsId(binding));
+    let name = crate::catalog::name(crate::catalog::STYLES, b.id)
+        .unwrap_or("style")
+        .replace('_', "-");
+    let target = plan
+        .nodes
+        .iter()
+        .find(|n| (n.bindings.start..n.bindings.start + n.bindings.len).contains(&binding))
+        .and_then(|n| crate::sites::literal_prop(plan, &n, crate::vocab::PropId::TestId))
+        .map(|id| format!(" on testId {:?}", plan.str(id)))
+        .unwrap_or_default();
+    format!("Invalid `{name}` binding {binding}{target}. Check the computed value and its units.")
+}
+
 /// Each row uses the same selected publisher and the same column store as its parent.
 pub(super) fn repeated<'a, const SELECT: u32>(
-    plan: &'a exact_plan::Plan,
+    plan: &'a Plan,
     columns: Option<&'static crate::ColumnLink>,
     styles: Option<&'a dyn crate::baked::Operands>,
     theme: Option<crate::ThemeLink>,
     descriptions: Option<&'static crate::regions::DescriptionMargins>,
+    refused: &'a RefusedStyle,
 ) -> impl Fn(Field, &mut Turn<'_>, SlotId, Option<&Value>) -> Result<(), CoreFault> + Copy + 'a {
     let paint = styles.and_then(|s| s.paint());
     let sheet_headers = crate::baked::sheet_headers::<SELECT>(styles);
     let descriptions = descriptions.filter(|_| SELECT & crate::PROPERTY_WORDS != 0);
     move |field, turn, node, value| {
-        if let Field::String(StringProperty::SemanticTag) = field {
+        if let Field::String(exact_core::scene_delta::StringProperty::SemanticTag) = field {
             if let Some(link) = descriptions {
                 (link.mount)(plan, turn, node, value)?;
             }
@@ -150,15 +155,15 @@ pub(super) fn repeated<'a, const SELECT: u32>(
                 .ok_or(CoreFault::InvalidPlan)?
                 .publish_host_style(plan, decl, style_id, val, turn, node);
         }
-        publish::<SELECT>(
-            plan,
-            columns,
-            field,
-            turn,
-            &mut Default::default(),
-            node,
-            value,
-            None,
-        )
+        let mut names = Default::default();
+        let result = publish::<SELECT>(plan, columns, field, turn, &mut names, node, value, None);
+        if let (Err(CoreFault::MalformedStyle), Field::Style(prop, written)) = (result, field) {
+            if let Some(d) = turn.declaration(node) {
+                let range = plan.node(exact_plan::NodesId(d)).bindings;
+                let binding = crate::baked::style_binding(plan, range, prop, written);
+                refused.set(binding.map(|(id, _)| id));
+            }
+        }
+        result
     }
 }

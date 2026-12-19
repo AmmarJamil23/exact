@@ -14,7 +14,7 @@ pub(super) fn prepare_style(
     links
         .styles
         .ok_or("link the computed style")?
-        .prepare(p, binding, paint, links.style_column)
+        .prepare(p, binding, paint, links.style_column, links.direct_site())
         .ok_or_else(|| {
             format!(
                 "unrepresented style alternative for {}",
@@ -596,12 +596,15 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     }
     let mut links = links;
     let headers = crate::baked::sheet_headers::<SELECT>(session.styles.as_deref());
+    let refused_style = crate::field::RefusedStyle::default();
+    let paint = session.styles.as_ref().and_then(|s| s.paint());
     let publish_row = crate::field::repeated::<SELECT>(
         p,
         links.selected_columns::<SELECT>(),
         session.styles.as_deref(),
         links.theme,
         links.regions.and_then(|r| r.descriptions),
+        &refused_style,
     );
     let mut region = if let Some((parent, cut)) = marker {
         let link = links.regions.ok_or("link the declared region")?;
@@ -785,18 +788,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
             for (field, value, patched_body, reads, forms, binding) in bindings.drain(..) {
                 let target = if let Some(forms) = forms {
-                    let view = index as u32 + 1;
-                    forms.publish(
-                        p,
-                        session.styles.as_ref().and_then(|s| s.paint()),
-                        turn,
-                        site,
-                        field,
-                        value.as_ref().ok_or(CoreFault::TypeMismatch)?,
-                        &mut journal,
-                        view,
-                    )?;
-                    Destination::Style(Box::new(StyleTarget(site, field, forms, view, binding)))
+                    let style = StyleTarget(site, field, forms, index as u32 + 1, binding);
+                    style.publish(p, paint, turn, value.as_ref(), &mut journal, &refused_style)?;
+                    Destination::Style(Box::new(style))
                 } else {
                     let value = match links.theme {
                         Some(t) => value.map(|v| (t.themed)(p, field, v)),
@@ -948,6 +942,9 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let (work, live_times) = core
         .turn(|turn| turn.with_baked_styles(baked, publish))
         .map_err(|verdict| {
+            if let Some(exact_plan::BindingsId(binding)) = refused_style.get() {
+                return crate::style_refusal(p, binding);
+            }
             boot_trap.map_or_else(|| crate::boot_refused(verdict), |trap| trap.message(p))
         })?;
     if let Some(live_times) = live_times {

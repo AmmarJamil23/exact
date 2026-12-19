@@ -150,6 +150,9 @@ fn action_only_fragments_supply_both_height_choices_after_mount() {
   state tall = false
   action choose:
     piece = some("{fragment}")
+  action chooseAndToggle:
+    piece = some("{fragment}")
+    tall = !tall
   view:
     text "A" line-height=(match piece {{ case some(part) => {expr}, case none => "20px" }})
 "#

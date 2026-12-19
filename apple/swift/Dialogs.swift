@@ -313,9 +313,56 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
     return owner
   }
-  private final class SheetController: UIViewController {
+  func dialogOrigin(_ id: UInt32, _ frame: CGRect) -> CGPoint {
+    (controllers[id] as? SheetController)?.measured == true ? frame.origin : .zero
+  }
+
+  final class SheetController: UIViewController {
+    var measured = false
+    var report: ((SheetController) -> Void)?
+    private var pending = false
+
+    // Coalesce callbacks from the same layout. A scene application may start the next one.
+    func scheduleReport() {
+      guard report != nil, !pending else { return }
+      pending = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.pending = false
+        self.report?(self)
+      }
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      scheduleReport()
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+      super.viewSafeAreaInsetsDidChange()
+      scheduleReport()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+      super.viewDidDisappear(animated)
+      scheduleReport()
+    }
+
     weak var configuredSheet: UISheetPresentationController?
     var heights: String?
+    private(set) var fitHeight: CGFloat?
+
+    func updateFitHeight(_ content: CGFloat, invalidate: Bool = true) {
+      guard let heights, heights.isEmpty || heights.contains("fit-content") else { return }
+      // UIKit adds the system bottom band to an edge-attached detent.
+      let extra = additionalSafeAreaInsets
+      let height = (content + extra.top + extra.bottom).rounded(.up)
+      guard height != fitHeight else { return }
+      fitHeight = height
+      if invalidate, presentingViewController != nil, !isBeingDismissed {
+        configuredSheet?.invalidateDetents()
+      }
+    }
   }
 
   private func configure(
@@ -325,7 +372,14 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     let id = row.node
     let heights = row.has_detents == 0 ? "" : text(id)
     // Replacing detents on an unrelated revision can reset the user's selected height.
-    if controller.configuredSheet !== sheet || controller.heights != heights {
+    let install = controller.configuredSheet !== sheet || controller.heights != heights
+    if install || resized {
+      controller.heights = heights
+      if let node = host?.snapshot?.node(id) {
+        controller.updateFitHeight(CGFloat(node.height), invalidate: !install)
+      }
+    }
+    if install {
       var detents: [UISheetPresentationController.Detent] = []
       for word in (heights.isEmpty ? "fit-content" : heights).split(separator: " ") {
         switch word {
@@ -333,11 +387,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         case "large": detents.append(.large())
         case "fit-content":
           detents.append(
-            .custom(identifier: .init("exact.dialog")) { [weak self] context in
-              let height =
-                self?.host?.snapshot?.node(id).map { CGFloat($0.height) }
-                ?? context.maximumDetentValue
-              return min(max(1, height.rounded(.up)), context.maximumDetentValue)
+            .custom(identifier: .init("exact.dialog")) { [weak controller] context in
+              let height = controller?.fitHeight ?? context.maximumDetentValue
+              return min(max(1, height), context.maximumDetentValue)
             })
         default:
           let percent = word.hasSuffix("%")
@@ -357,11 +409,6 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       }
       sheet.detents = detents
       controller.configuredSheet = sheet
-      controller.heights = heights
-    } else if resized, controller.presentingViewController != nil, !controller.isBeingDismissed,
-      heights.isEmpty || heights.contains("fit-content")
-    {
-      sheet.invalidateDetents()
     }
     let visible = row.grabber == 1 || (row.grabber == 0 && sheet.detents.count > 1)
     if sheet.prefersGrabberVisible != visible { sheet.prefersGrabberVisible = visible }
@@ -441,6 +488,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     controller.view = content
     controller.modalPresentationStyle = r.kind == 3 ? .popover : .pageSheet
     if let sheet = controller as? SheetController {
+      if let generation = s.node(id)?.generation {
+        bindDialogOwner(host, sheet, id, generation)
+      }
       configure(sheet, r)
     } else if r.kind == 4 {
       controller.sheetPresentationController?.detents = [.medium(), .large()]
@@ -693,7 +743,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         #endif
         root.removeFromSuperview()
         parent.addSubview(root)
-        root.frame.origin = .zero
+        root.frame.origin = dialogOrigin(id, root.frame)
       }
       if let alert = controllers[id] as? UIAlertController {
         alert.title = text(id)
@@ -1332,3 +1382,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 func retainDepartingDialogLayers(_ view: SessionView, replaced: [UInt32], animated: Bool) {
   view.dialogues.retainDepartingLayers(replaced: replaced, animated: animated)
 }
+
+@MainActor private func bindDialogOwner(
+  _: some UIView, _: DialogHost.SheetController, _: UInt32, _: UInt32
+) {}

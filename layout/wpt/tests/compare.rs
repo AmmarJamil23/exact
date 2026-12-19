@@ -14,7 +14,7 @@ enum Metric {
     OffsetSize(usize),
     Offset(usize),
     Client(usize),
-    Scroll,
+    Scroll(usize),
     Bounds(usize),
     Total(usize),
     Display,
@@ -31,8 +31,8 @@ const ATTRIBUTES: [(&str, Metric); 21] = {
         ("data-offset-y", Offset(1)),
         ("data-expected-client-width", Client(0)),
         ("data-expected-client-height", Client(1)),
-        ("data-expected-scroll-width", Scroll),
-        ("data-expected-scroll-height", Scroll),
+        ("data-expected-scroll-width", Scroll(0)),
+        ("data-expected-scroll-height", Scroll(1)),
         ("data-expected-bounding-client-rect-width", Bounds(0)),
         ("data-expected-bounding-client-rect-height", Bounds(1)),
         ("data-total-x", Total(0)),
@@ -222,6 +222,28 @@ pub fn checked_size_axis(
         }
     }
     axis
+}
+
+fn contained_scrollport(style: &BoxStyle) -> bool {
+    style.size_containment().is_some()
+        && style.display == Display::InlineBlock
+        && style.is_scroll_container()
+}
+
+pub fn only_contained_sizes(doc: &Document<'_>, computed: &[crate::parity::Computed]) -> bool {
+    doc.checked.iter().flatten().all(|&i| {
+        let style = &computed[i].style;
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !doc.elements[i].attrs.contains_key(name)
+                || match metric {
+                    Metric::Client(_) | Metric::OffsetSize(_) | Metric::Bounds(_) => {
+                        style.size_containment().is_some() || style.display == Display::InlineFlex
+                    }
+                    Metric::Scroll(_) => contained_scrollport(style),
+                    _ => false,
+                }
+        })
+    })
 }
 
 pub fn only_table_widths(doc: &Document<'_>) -> bool {
@@ -436,7 +458,9 @@ impl Checks {
                 {
                     return Err("padding serialization".into());
                 }
-                if matches!(metric, Metric::Scroll) && (!hidden[index] || index == 0) {
+                if matches!(metric, Metric::Scroll(_))
+                    && (index == 0 || (!hidden[index] && !contained_scrollport(style)))
+                {
                     return Err("scrolling area".into());
                 }
                 if matches!(metric, Metric::Offset(_) | Metric::Total(_))
@@ -661,12 +685,13 @@ fn margin_bound(laid: &LaidOut, value: LengthValue, widest: f64) -> f64 {
     (px + fraction.max(0.) * widest).max(0.)
 }
 
-// The replay checks that downward overflow leaves the client width intact.
-// Horizontal scrollbars and reversed scroll origins remain outside that check.
+// The replay checks downward overflow and, for size-contained boxes
+// with fixed generated content, horizontal overflow under overlay scrollbars.
 fn unsupported_scrollbar(style: &BoxStyle, scroll: &ScrollGeometry) -> bool {
     let x = usize::from(style.writing.mode.is_vertical());
     (style.overflow[x] == Overflow::Auto
-        && (scroll.overflow.x < LayoutUnit::ZERO || scroll.overflow.width > scroll.port.width))
+        && (scroll.overflow.x < LayoutUnit::ZERO
+            || (scroll.overflow.width > scroll.port.width && !contained_scrollport(style))))
         || (style.overflow[1 - x] == Overflow::Auto && scroll.overflow.y < LayoutUnit::ZERO)
 }
 
@@ -786,7 +811,7 @@ fn observe(
             return Ok(Actual::Number(f64::from(crate::VIEWPORT[axis])));
         }
     }
-    if matches!(metric, Metric::Client(_) | Metric::Scroll)
+    if matches!(metric, Metric::Client(_))
         && style.display == Display::Inline
         && !style.leaf_sizing.is_replaced()
     {
@@ -855,7 +880,11 @@ fn observe(
         Metric::Padding(side) => {
             return whole_pixels(raw_sides(f.padding)[side], "padding serialization")
         }
-        Metric::Display | Metric::Margin(_) | Metric::Scroll => unreachable!(),
+        Metric::Scroll(axis) => {
+            let area = f.scroll.as_deref().ok_or("scrolling area")?.overflow;
+            round([area.width, area.height][axis].to_f64())
+        }
+        Metric::Display | Metric::Margin(_) => unreachable!(),
     };
     Ok(Actual::Number(value))
 }

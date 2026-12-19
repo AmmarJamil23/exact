@@ -843,19 +843,18 @@ fn native_scale_tracks_state_and_releases_the_compositor_at_identity() {
     let shifted = find_node(&mut engine, "shift");
     let gesture = find_node(&mut engine, "gesture");
     let check = |snap: &Snapshot, scale: f32| {
-        assert_eq!(
-            snap.row::<exact_scene::Transform>(node)
-                .map(|(row, _)| row.scale),
-            (scale != 1.0).then_some(scale)
-        );
-        let (row, _) = snap.row::<exact_scene::Transform>(shifted).unwrap();
+        use exact_scene::{Gesture, Transform};
+        let transform = |id| snap.row::<Transform>(id).map(|(r, _)| r.scale);
+        let scaled = (scale != 1.0).then_some(scale);
+        assert_eq!(transform(node), scaled);
+        let (row, _) = snap.row::<Transform>(shifted).unwrap();
         assert_eq!((row.scale, row.tx, row.ty), (scale, 10.0, 5.0));
         assert_eq!(row.touch_action, 3);
-        assert!(snap.row::<exact_scene::Transform>(gesture).is_none());
-        assert_eq!(
-            snap.row::<exact_scene::Gesture>(gesture).unwrap().0.scale,
-            scale
-        );
+        // AppKit keeps the box transform. Other hosts scale the gesture.
+        let appkit = cfg!(exact_host_appkit);
+        assert_eq!(transform(gesture), if appkit { scaled } else { None });
+        let tracked = snap.row::<Gesture>(gesture).map(|(r, _)| r.scale);
+        assert_eq!(tracked, (!appkit).then_some(scale));
     };
     check(&snap, 2.0);
     for (button, scale) in [("hide", 0.0), ("reset", 1.0)] {
@@ -895,14 +894,10 @@ fn native_gestures_are_published_from_dataset_keys_even_after_matching_values() 
         snap.row::<exact_scene::Gesture>(find_node(&mut engine, id))
             .map(|(_, text)| text.as_str())
     });
-    assert_eq!(
-        specs,
-        [
-            Some("detents(translate, 0, 300)"),
-            Some("detents(translate, 0, 200)"),
-            None
-        ]
-    );
+    let gestures = !cfg!(exact_host_appkit);
+    assert_eq!(specs[0], gestures.then_some("detents(translate, 0, 300)"));
+    assert_eq!(specs[1], gestures.then_some("detents(translate, 0, 200)"));
+    assert_eq!(specs[2], None);
 }
 
 #[cfg(exact_native)]

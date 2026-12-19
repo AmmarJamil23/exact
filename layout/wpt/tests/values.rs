@@ -251,6 +251,8 @@ pub fn physical(name: &str, writing: exact_layout::Writing) -> Option<String> {
         ("width", "height")
     };
     let (prefix, physical) = match name {
+        "contain-intrinsic-inline-size" => ("contain-intrinsic-", inline_dim),
+        "contain-intrinsic-block-size" => ("contain-intrinsic-", block_dim),
         "inline-size" => ("", inline_dim),
         "min-inline-size" => ("min-", inline_dim),
         "max-inline-size" => ("max-", inline_dim),
@@ -440,6 +442,14 @@ pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
     expand(name, value)
 }
 
+fn column_width(value: &str) -> bool {
+    matches!(dimension(value), Some((n, "px")) if n >= 1.)
+}
+
+fn column_count(value: &str) -> bool {
+    value.parse::<std::num::NonZeroU16>().is_ok()
+}
+
 pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
     let name = match name.strip_prefix("-webkit-") {
         Some(
@@ -511,6 +521,20 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
             }
         }
         "font" => out = font_parts(value).ok_or_else(bad)?,
+        "columns" => {
+            let (width, count) = match seq.as_slice() {
+                [a, b] if column_width(a) && column_count(b) => (*a, *b),
+                [a, b] if column_count(a) && column_width(b) => (*b, *a),
+                _ => return Err(bad()),
+            };
+            put("column-width", width);
+            put("column-count", count);
+        }
+        "contain-intrinsic-size" => {
+            let (width, height) = pair(&seq).ok_or_else(bad)?;
+            put("contain-intrinsic-width", width);
+            put("contain-intrinsic-height", height);
+        }
         "flex-flow" => {
             let mut direction = None;
             let mut wrap = None;
@@ -725,6 +749,12 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
             true
         }
         "margin-trim" => margin_trim(value).is_ok(),
+        "column-width" => column_width(value),
+        "column-count" => column_count(value),
+        "contain" => matches!(value, "none" | "size" | "strict"),
+        "contain-intrinsic-width" | "contain-intrinsic-height" => {
+            value == "none" || matches!(dimension(value), Some((n, "px")) if n >= 0.)
+        }
         "box-sizing" => one_of(value, "border-box content-box"),
         "border-spacing" => {
             (1..=2).contains(&words.len())
@@ -773,7 +803,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "align-self" => alignment(value, "self-start self-end", "auto baseline"),
         "justify-items" => alignment(value, "self-start self-end left right", "baseline"),
         "justify-self" => alignment(value, "self-start self-end left right", "auto baseline"),
-        "grid-template-rows" | "grid-template-columns" => tracks(value, true),
+        "grid-template-rows" | "grid-template-columns" => value == "subgrid" || tracks(value, true),
         "grid-template-areas" => parse_grid_template_areas(value).is_some(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(value)
@@ -944,7 +974,8 @@ fn tracks(value: &str, explicit: bool) -> bool {
 
 #[derive(Clone, Copy)]
 pub struct Units {
-    pub em: f32,
+    /// Native controls keep the browser's font, whose size is unknown here.
+    pub em: Option<f32>,
     pub rem: f32,
     pub ahem: bool,
 }
@@ -983,10 +1014,10 @@ impl Units {
 
     fn scale(self, unit: &str) -> Result<f32, String> {
         Ok(match unit {
-            "em" => self.em,
+            "em" => self.em.ok_or("font")?,
             "rem" => self.rem,
-            "ch" if self.ahem => self.em,
-            "ex" if self.ahem => self.em * 0.8,
+            "ch" if self.ahem => self.em.ok_or("font")?,
+            "ex" if self.ahem => self.em.ok_or("font")? * 0.8,
             "ch" | "ex" => return Err("font".into()),
             _ => viewport_unit_px(unit).ok_or_else(|| format!("unit {unit}"))?,
         })
@@ -1112,7 +1143,7 @@ fn bounded(pixels: f32) -> Result<f32, String> {
 pub fn font_size(value: &str, units: Units) -> Result<f32, String> {
     let (n, unit) = dimension(value).unwrap();
     if unit == "%" {
-        bounded(units.em * (n / 100.))
+        bounded(units.em.ok_or("font")? * (n / 100.))
     } else {
         units.px(n, unit)
     }

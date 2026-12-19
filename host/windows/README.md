@@ -51,11 +51,12 @@ The preview shows an error if it cannot open a plan.
 
 In a signed-in Windows session, [check the launcher](form/tests/desktop/runner.rs)
 alone on a private desktop. The test edits fields through UI Automation
-from another process and checks the heading after Back. It sends no
+from another process and checks the heading after Back. With `markdown`
+it also finds italic text at each end of a long draft. It sends no
 system input.
 
 ```powershell
-cargo test -p exact-windows-form --features apps,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
+cargo test -p exact-windows-form --features apps,markdown,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
 ```
 
 ## Run the tally
@@ -288,6 +289,13 @@ When a key needs the positions of wrapped lines, the field queues
 the key and following text while Windows measures the paragraph.
 The caret hides until the field paints. A drag can pause for layout.
 
+Paste a long paragraph of English words into Notes. Immediately
+press Home, then Ctrl+Shift+Left, and type X. Home goes to the start
+of the last wrapped line. The shortcut selects the preceding word.
+If the keys arrive while the paragraph is wrapping, the field should
+show the replacement without flashing the selection first. Press
+Ctrl+Z to restore the word and its selection.
+
 In a single-line input an arrow can move between simple letters in
 the same direction while layout runs. It can also cross numbers,
 spaces and punctuation within left-to-right text. Try pasting a long
@@ -306,6 +314,11 @@ Typing X should give “Xcole”. Undo should restore the letter with
 its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
 and Shift+Right. Check that replacing or restoring the letter also
 replaces or restores its vowel mark.
+
+Try a paragraph ending in “2048”. Press Ctrl+Left, Right and
+Shift+Left, then type X. Check for “X048”. Undo should restore
+“2048” with the 2 selected. Repeat with “٢٠٤٨” using the same
+arrows, even after Arabic text.
 
 Repeat with a separate first paragraph containing a direction
 override. The edit can still go through while the word wraps.
@@ -399,6 +412,12 @@ click held to drag by whole words. Drag back across the starting word to
 select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
+
+In Notes, type enough words to wrap onto a second line. Double-click
+the empty space after the first line. The last word on that line
+should be selected. Drag down to include the next word, then back
+to the empty space. Type X and undo. Press **Home** to return to
+the start of the first line.
 
 In Notes, paste two words separated by a tab. Put the caret just after
 the tab and press **Ctrl+Backspace**. Both words should remain. Undo,
@@ -501,6 +520,11 @@ end. Ask UI Automation for **🦊oak** with case ignored. Check that
 forward search returns the first spelling and backward search returns
 the second. Replace the first match and search again. Both directions
 should now find the second match. Undo should restore both spellings.
+
+In a Markdown draft, type `*Sunday* by the river`. Ask UI Automation
+for the italic text in Message. It should find *Sunday* without the
+stars. The full line has mixed formatting. Remove the final star.
+The same word should now report upright text. Undo to restore italics.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
@@ -624,6 +648,18 @@ on one line and `the museum*` on the next. The words on both lines
 are italic. Start the second line with `- [ ] ` to make a separate
 task. The stars no longer pair. Undo to restore the continuation.
 
+Try a table between two long sections. Paste these lines together
+without a blank line. Delete the middle line and its line break.
+The tildes now open a code block and the heading loses its bold
+weight. Undo to restore the table and heading.
+
+```text
+City | Visits
+--- | ---
+~~~ | *two*
+## Next stop
+```
+
 ## Compare hardware and software field painting
 
 To try hardware Direct2D for ordinary editable fields, run
@@ -657,6 +693,18 @@ cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
+```
+
+For [wrapped color text](form/tests/desktop/device.rs), scroll down two
+rows and back. Repeat after one edit, then two. Undo should recover
+the earlier text, caret, visible ranges and pixels. The software test
+below and the hardware repaint test above check both a Korean paragraph
+with emoji and a longer one with Latin, Hebrew and Arabic. Both fresh
+paint tests also extend a selection from one emoji into a long line of
+mixed text at 100%, 125%, 150% and 200% scale.
+
+```powershell
+cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_reverse_scroll_reuses_wrapped_color_text -- --ignored
 ```
 
 ## Check the editor

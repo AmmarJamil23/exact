@@ -156,7 +156,11 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
     let error = session
         .replace_design_plan(PlanRef::new(design("3")), REFUSE_SECOND, &[root])
         .unwrap_err();
-    assert!(error.starts_with("replace_design_plan refused:"), "{error}");
+    assert!(
+        error.starts_with("Invalid `line-height` binding ")
+            && error.ends_with(". Check the computed value and its units."),
+        "{error}"
+    );
     assert_eq!(height(&session), 40.);
     toggle(&mut session);
     toggle(&mut session);

@@ -47,6 +47,7 @@ struct MacScrollReport {
 }
 
 final class MacScrollReports {
+  var textImages: MacRowImages?
   var deferredDocuments: [ObjectIdentifier: FlippedDocumentView] = [:]
 
   var pending: [UInt32: MacScrollReport] = [:]
@@ -68,6 +69,7 @@ final class MacScrollReports {
   }
 
   func cancel() {
+    textImages = nil
     if let obs = observer { CFRunLoopObserverInvalidate(obs) }
     observer = nil
     needsFlushAfterDrain = false

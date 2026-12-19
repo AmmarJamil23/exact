@@ -92,45 +92,12 @@ extension Snapshot {
   }
 }
 
-// AppKit sheets have one resting height and no grabber. Use the first admitted
-// height relative to the presenting content, including inside a route sheet.
-enum MacSheetHeight {
-  case automatic, fit
-  case points(CGFloat)
-  case share(CGFloat)
-
-  init?(_ detents: String) {
-    let first = detents.split(separator: " ", maxSplits: 1).first ?? ""
-    switch first {
-    case "": self = .automatic
-    case "medium": self = .share(0.5)
-    case "large": self = .share(1)
-    case "fit-content": self = .fit
-    default:
-      let percent = first.hasSuffix("%")
-      guard let value = Double(percent ? first.dropLast() : first), value.isFinite,
-        value > 0, !percent || value <= 100
-      else { return nil }
-      self = percent ? .share(CGFloat(value / 100)) : .points(CGFloat(value))
-    }
-  }
-
-  func resolve(content: CGFloat, available: CGFloat) -> CGFloat {
-    let height: CGFloat
-    switch self {
-    case .automatic: return max(120, content > 0 ? content : 240)
-    case .fit: height = content > 0 ? content : 240
-    case .points(let points): height = points
-    case .share(let fraction): height = available * fraction
-    }
-    return max(1, min(available, height))
-  }
-}
-
 final class MacDialogOpening {
   let node, generation, kind: UInt32
   weak var surface: NSView?
-  var height: MacSheetHeight = .automatic
+  var hiding = false
+  var detach: (() -> Void)?
+  var height: MacSheetHeight = .automatic(0)
 
   init(node: UInt32, generation: UInt32, kind: UInt32) {
     self.node = node
@@ -212,14 +179,9 @@ final class MacDialogHost {
           let row: ExactSceneDialog = snapshot.row(id, .dialog), row.kind == 3, row.commanded != 0
         else { continue }
       }
-      switch command.action {
-      case 1, 4:
-        let source = command.action == 4 && command.source != 0 ? command.source : nil
-        if let source, snapshot.node(source)?.generation != command.sourceGeneration { continue }
-        showDialog(id, invoker: source, explicit: true)
-      case 2, 5: dismissDialog(id, notifyClose: true)
-      default: break
-      }
+      let source = command.action == 4 && command.source != 0 ? command.source : nil
+      if let source, snapshot.node(source)?.generation != command.sourceGeneration { continue }
+      runCommand(command.action, id, source, explicit: true)
     }
   }
 
@@ -277,79 +239,103 @@ final class MacDialogHost {
       guard let sheet = openSheets[id], let surface = opening.surface else { continue }
       if let row = revision.dialogs.first(where: { $0.node == id }) {
         let (title, detents) = snapshot.dialogAttributes(row)
-        guard let height = MacSheetHeight(detents) else {
+        guard let height = MacSheetHeight(detents, initial: CGFloat(node.height)) else {
           host?.presentRefusal("Invalid sheet height. Publish the admitted navigationDetent.")
           continue
         }
         if sheet.title != title { sheet.title = title }
+        // A title or grabber change keeps the opening height.
+        if case .automatic = height, case .automatic = opening.height { continue }
         opening.height = height
       } else if case .automatic = opening.height {
         continue
       }
-      let height = opening.height.resolve(
-        content: CGFloat(node.height), available: availableHeight(in: surface))
       if let scrim = openBackgroundOverlays[id], let content = host?.views[id],
         let card = content.superview
       {
+        let height = opening.height.resolve(
+          content: CGFloat(node.height), available: availableHeight(in: surface))
         let frame = sheetCardFrame(scrim.bounds, card.frame.width, height)
         guard card.frame != frame else { continue }
         card.frame = frame
         content.frame = card.bounds
         card.layer?.shadowPath = sheetShadow(card.bounds)
-      } else if let size = sheet.contentView?.bounds.size {
-        // AppKit aligns window frames to backing pixels.
-        let target = PixelGrid(scale: sheet.backingScaleFactor).snap(height)
-        if size.height != target {
-          sheet.setContentSize(NSSize(width: size.width, height: target))
-        }
+      } else {
+        resizeSheet(sheet, opening, content: CGFloat(node.height))
       }
     }
   }
 
+  func resizeSheet(_ sheet: NSWindow, _ opening: MacDialogOpening, content: CGFloat) {
+    guard let surface = opening.surface, let pane = sheet.contentView else { return }
+    let insets = pane.safeAreaInsets
+    let height = opening.height.resolve(
+      content: content, available: availableHeight(in: surface),
+      clearance: insets.top + insets.bottom)
+    // AppKit aligns window frames to backing pixels.
+    let target = PixelGrid(scale: sheet.backingScaleFactor).snap(height)
+    if pane.bounds.height != target {
+      sheet.setContentSize(NSSize(width: pane.bounds.width, height: target))
+    }
+  }
+
   /// Handle pressing an invoker (`commandfor` / `command`) or a dialog action part (`part == 4`).
-  func handleInvokerOrPart(
-    buttonId: UInt32,
-    invTarget: UInt32?, invCommand: UInt32?,
-    partOwner: UInt32?, partKind: UInt32?, mouseValue: String,
-    snapshot: Snapshot
-  ) -> Bool {
-    let hasPart = partKind == 4 && partOwner != nil
-    guard hasPart || (invTarget != nil && invCommand != nil),
+  func handleInvokerOrPart(_ buttonId: UInt32, _ snapshot: Snapshot, _ mouseValue: String) -> Bool {
+    let inv: ExactSceneInvocation? = snapshot.row(buttonId, .invocation)
+    let part: ExactSceneDialogPart? = snapshot.row(buttonId, .dialogpart)
+    let partOwner = part?.part == 4 ? part?.owner : nil
+    guard partOwner != nil || inv != nil,
       let host, let session = host.session, let target = snapshot.dialogTarget(buttonId)
     else { return false }
 
     let opening = partOwner.flatMap { id in stack.first { $0.node == id } }
-    let targetGeneration = invTarget.flatMap { snapshot.node($0)?.generation }
+    let targetGeneration = inv.flatMap { snapshot.node($0.target)?.generation }
     // Native event wire: activate = 0.
     if postAppNativeEvent(session, target, 0, mouseValue, snapshot) {
       host.take()
     }
-    if hasPart, let owner = partOwner {
+    if let owner = partOwner {
       // Taking the action can close and reopen this dialog.
       guard let opening, stack.contains(where: { $0 === opening }) else { return true }
       // A sheet button can edit the open dialog. Only an explicit command closes it.
       if opening.kind != 1 {
-        dismissDialog(owner, notifyClose: true)
+        runCommand(opening.kind == 3 ? 5 : 2, owner, buttonId, explicit: false)
         return true
       }
     }
-    guard let tgt = invTarget, var cmd = invCommand, !host.retired, let current = host.snapshot,
+    guard let tgt = inv?.target, var cmd = inv?.command, !host.retired, let current = host.snapshot,
       current.node(buttonId)?.generation == target.generation,
       let targetGeneration, current.node(tgt)?.generation == targetGeneration
     else { return true }
     // Resolve toggle-popover against the stack left by the action.
     if cmd == 6 { cmd = openDialogIds.contains(tgt) ? 5 : 4 }
+    runCommand(cmd, tgt, buttonId, explicit: false)
+    return true
+  }
+
+  private func runCommand(_ cmd: UInt32, _ id: UInt32, _ source: UInt32?, explicit: Bool) {
+    guard let host else { return }
     switch cmd {
     case 1, 4:  // show-modal / show-popover
-      showDialog(tgt, invoker: buttonId)
+      // A hide followed by a show replaces the opening even while a copy is pending.
+      if stack.contains(where: { $0.node == id && $0.hiding }) {
+        dismissDialog(id, notifyClose: true)
+      }
+      showDialog(id, invoker: source, explicit: explicit)
+    case 5 where host.window?.isVisible == false && stack.last?.node == id:
+      guard let panel = stack.last, !panel.hiding else { return }
+      panel.hiding = true
+      afterClipboardWrites(host) { [weak self] in
+        guard let self, self.stack.contains(where: { $0 === panel }) else { return }
+        self.dismissDialog(id, notifyClose: true)
+      }
     case 2, 5:  // close / hide-popover
-      dismissDialog(tgt, notifyClose: true)
-    case 3:  // request-close (checks `cancel` / `preventDefault()`)
-      requestCloseDialog(tgt)
+      dismissDialog(id, notifyClose: true)
+    case 3 where !explicit:  // request-close (checks `cancel` / `preventDefault()`)
+      requestCloseDialog(id)
     default:
       break
     }
-    return true
   }
 
   func ownsAlert(_ presentation: MacAlertPresentation) -> Bool {
@@ -469,14 +455,12 @@ final class MacDialogHost {
       } else {
         content.setFrameSize(spec.size)
         let page = macPopoverContent(host, content, anchor.view)
+        if !explicit { activateClipboardPopover(host, anchor.view) }
         let shown = nativePopovers.show(dialogId, content: page, anchor: anchor) {
           [weak self] id in
           self?.popoverClosedByPlatform(id)
         }
-        guard shown else {
-          dismissDialog(dialogId, notifyClose: false)
-          return
-        }
+        guard shown else { return dismissDialog(dialogId, notifyClose: false) }
       }
       host.resnapDescendants(dialogId, in: snapshot)
       present(opening)
@@ -487,7 +471,7 @@ final class MacDialogHost {
 
     guard let parentWin = presenter, let content = host.views[dialogId] else { return }
     let w = max(240, spec.size.width > 0 ? spec.size.width : 360)
-    guard let height = MacSheetHeight(spec.detents) else {
+    guard let height = MacSheetHeight(spec.detents, initial: spec.size.height) else {
       host.presentRefusal("Invalid sheet height. Publish the admitted navigationDetent.")
       return
     }
@@ -528,7 +512,7 @@ final class MacDialogHost {
       return
     }
     // Keep the scene's flipped coordinates and layer backing when AppKit installs the sheet.
-    let container = MacSheetContainerView(frame: frame)
+    let container = MainActor.assumeIsolated { dialogPane(host, opening, frame) }
     container.wantsLayer = true
     container.autoresizingMask = [.width, .height]
     content.removeFromSuperview()
@@ -554,6 +538,7 @@ final class MacDialogHost {
         }
         done()
       }
+      sheetWin.contentView?.needsLayout = true
       if let content { refreshSheetSubtreeDisplay(content) }
     }
   }
@@ -604,6 +589,7 @@ final class MacDialogHost {
     let popover = openPopovers.removeValue(forKey: dialogId)
     if stack.last?.node == dialogId { cancelPointer() }
     guard alert != nil || sheetWin != nil || popover != nil else { return }
+    stack.first { $0.node == dialogId }?.detach?()
     sheetWin?.makeFirstResponder(nil)
     if !background, let window = alert?.window ?? sheetWin { transitions.end(window) }
     if popover != nil { nativePopovers.close(dialogId) }
@@ -655,6 +641,12 @@ final class MacDialogHost {
       host.take()
     }
   }
+}
+
+private func dialogPane<T: NSView>(_ host: T, _ opening: MacDialogOpening, _ frame: NSRect)
+  -> NSView
+{
+  MacSheetContainerView(frame: frame)
 }
 
 private final class MacSheetContainerView: NSView {

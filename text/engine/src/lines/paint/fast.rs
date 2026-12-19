@@ -206,7 +206,120 @@ pub(in crate::lines) fn simple_ltr_line_range(
     Some((range, used))
 }
 
+// A charge can end inside a cluster. Accumulate its advance separately
+// from the pen to preserve the rounding of the slot painter.
+pub(super) struct DirectLtr {
+    indices: Range<usize>,
+    cluster_end: usize,
+    source: Range<usize>,
+    inline: f64,
+    advance: f64,
+    baseline: LayoutUnit,
+}
+
+impl DirectLtr {
+    #[cfg(test)]
+    pub(super) fn remaining(&self) -> usize {
+        self.indices.len()
+    }
+
+    pub(super) fn paint(
+        &mut self,
+        p: PreparedRef<'_>,
+        run: usize,
+        fit_end: usize,
+        pen: &mut f64,
+        out: &mut Vec<PlacedGlyph>,
+    ) -> bool {
+        let cache = &p.runs[run];
+        let glyphs = &cache.glyphs[..self.indices.end];
+        for i in self.indices.by_ref().take(STEPS_PER_CHARGE) {
+            let glyph = glyphs[i];
+            if i == self.cluster_end {
+                self.cluster_end = i + 1;
+                let tail = &glyphs[i + 1..];
+                if tail
+                    .first()
+                    .is_some_and(|next| next.cluster == glyph.cluster)
+                {
+                    self.cluster_end += tail.partition_point(|next| next.cluster == glyph.cluster);
+                }
+                let start = p.flow.index(glyph.cluster as usize);
+                let after = glyphs
+                    .get(self.cluster_end)
+                    .map_or(fit_end, |next| p.flow.index(next.cluster as usize));
+                self.source = p.flow.source_start(start)..p.flow.source_end(after - 1);
+                self.inline = *pen;
+                self.advance = 0.;
+            }
+            out.push(PlacedGlyph {
+                glyph,
+                source: self.source.clone(),
+                font: cache.font,
+                inline: unit(self.inline, Rounding::Trunc),
+                baseline: self.baseline,
+            });
+            self.inline += f64::from(glyph.advance);
+            self.advance += f64::from(glyph.advance);
+            if i + 1 == self.cluster_end {
+                *pen += self.advance;
+            }
+        }
+        self.indices.is_empty()
+    }
+}
+
 impl PaintJob {
+    pub(super) fn try_start_direct_ltr(&mut self, p: PreparedRef<'_>, shaper: &mut dyn Shaper) {
+        #[cfg(test)]
+        if self.lookup_every_cell || self.whole_walk.is_some() {
+            return;
+        }
+        if !p.plain_prefix_header
+            || p.flow.has_paint_positions
+            || p.default_base != 0
+            || !p.bidi.levels.is_empty()
+            || self.first >= self.fit_end
+            || !matches!(p.styles[0].text_align, TextAlign::Start | TextAlign::Left)
+        {
+            return;
+        }
+        let first_byte = p.flow.byte(self.first);
+        let last_byte = p.flow.byte(self.fit_end);
+        let Some(cache) = p.runs.get(self.run) else {
+            return;
+        };
+        if cache.run.bytes.start > first_byte || last_byte > cache.run.bytes.end {
+            return;
+        }
+        let seg = first_byte..last_byte;
+        let edges = p.shaping_edges(cache, &seg, false);
+        let LineSource::Cached(indices) = cache.line_source(
+            &p.styles[0],
+            seg,
+            p.settings.joining,
+            edges,
+            shaper.capabilities(),
+        ) else {
+            return;
+        };
+        let ext = extents(p.run_metrics(self.run), &p.styles[0]);
+        self.ascent = self.ascent.max(ext.above);
+        self.descent = self.descent.max(ext.below);
+        self.ends = None;
+        self.aligned = self.origin;
+        self.x = self.origin;
+        self.glyphs.reserve_exact(indices.len());
+        self.phase = Phase::DirectLtr(DirectLtr {
+            cluster_end: indices.start,
+            indices,
+            source: 0..0,
+            inline: self.origin,
+            advance: 0.,
+            baseline: unit(self.ascent, Rounding::Trunc),
+        });
+    }
+
     pub(super) fn try_paint_simple_ltr(
         &mut self,
         p: PreparedRef<'_>,
@@ -230,6 +343,12 @@ impl PaintJob {
             self.b,
             shaper.capabilities(),
         )?;
+        let slices = slice.as_slices();
+        let total_glyphs: usize = slices.iter().map(|(_, range)| range.len()).sum();
+        // The shaper may map even one cell to more than a charge of glyphs.
+        if !self.synchronous && total_glyphs > needed as usize * STEPS_PER_CHARGE {
+            return None;
+        }
         if !budget.charge(needed) {
             return Some(Poll::Pending);
         }
@@ -241,12 +360,7 @@ impl PaintJob {
         let style = &p.styles[0];
         let ink_end = slice.ink_end;
         let base = slice.base;
-        let slices = slice.as_slices();
-        let mut total_glyphs = 0;
-        let (height, baseline) = p.plain_metrics(slices.iter().map(|(index, range)| {
-            total_glyphs += range.len();
-            *index
-        }));
+        let (height, baseline) = p.plain_metrics(slices.iter().map(|(index, _)| *index));
         let needs_align_offset = match style.text_align {
             TextAlign::Center | TextAlign::Right => true,
             TextAlign::End => base == 0,

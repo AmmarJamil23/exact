@@ -35,8 +35,11 @@ struct ProbeSheets {
   let navigation: [UInt32: UINavigationController] = [:]
 }
 
+@MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
+  host.restoredPlacements.append(previous)
+}
+
 extension SessionView {
-  var acknowledgement: UInt64? { nil }
   var modals: ProbeSheets { ProbeSheets() }
   func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
     fatalError("unexpected sheet dismissal")
@@ -312,6 +315,62 @@ extension FoldHostProbeMain {
 
 extension FoldHostProbeMain {
   // The first layout enqueues a report. Its take can enqueue a second one.
+  static func displayOwner(_ host: SessionView, _ page: SceneContent) {
+    host.rotatingFrom = nil
+    let prior = probe_owner_calls()
+    for replacing in [false, true] {
+      host.viewport = CGSize(width: 466, height: 678)
+      host.viewportUpdatePending = true
+      host.scheduleOwnerReport(page)
+      let before = probe_owner_calls()
+      DispatchQueue.main.async {
+        check(probe_owner_calls() == before, "page ran ahead of a pending display resize")
+        host.viewport = host.bounds.size
+        host.viewportUpdatePending = false
+        if replacing {
+          host.controllers[42] = nil
+        } else {
+          host.scheduleOwnerReport(page)
+        }
+      }
+      drainOwnerReports()
+      check(probe_owner_calls() == prior + 1, "display resize repeated or lost the mounted page")
+    }
+  }
+
+  static func unchangedPlacement() {
+    let old = CGSize(width: 466, height: 678)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
+    let host = SessionView(frame: window.bounds)
+    window.addSubview(host)
+    defer { FoldHost.detach(from: host) }
+    func resize() {
+      host.viewport = old
+      host.scheduleViewportUpdate()
+      drainOwnerReports()
+    }
+    probe_set_sample_result(1)
+    resize()
+    check(host.restoredPlacements == [old], "unchanged placement kept the temporary window size")
+    host.nextTake = { [weak host] in host?.acknowledgement = 1 }
+    resize()
+    check(host.acknowledgement == 1, "resize did not take the new scene")
+    check(host.restoredPlacements == [old], "pending scene replayed an old placement")
+    host.acknowledgement = nil
+    host.rotatingFrom = old
+    resize()
+    check(host.restoredPlacements == [old], "rotation lost its window placement")
+    host.rotatingFrom = nil
+    host.viewportInsets.top += 1
+    host.scheduleViewportUpdate()
+    drainOwnerReports()
+    check(host.restoredPlacements == [old], "safe edge change replayed a placement")
+    probe_set_sample_result(0)
+    resize()
+    check(host.restoredPlacements == [old, old], "unchanged resize skipped its placement")
+    probe_set_sample_result(1)
+  }
+
   static func drainOwnerReports() {
     var finished = false
     DispatchQueue.main.async {

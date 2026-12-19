@@ -999,6 +999,42 @@ component App
 }
 
 #[test]
+fn unrepresentable_saved_height_cannot_drop_the_product_style_unit() {
+    let source = r#"component App:
+  state height = "20px" persist
+  action change:
+    height = "33554432px"
+  view:
+    column font-size=20:
+      button "Go" press=change
+      text "A" line-height=height
+"#;
+    let plan = contract::compile(source).unwrap();
+    let index = plan
+        .bindings
+        .iter()
+        .position(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::LineHeight as u16
+        })
+        .unwrap();
+    for emitted in [
+        exact_core_link::emit(&plan),
+        exact_core_link::emit_tier2(&plan),
+    ] {
+        let reason = emitted.expect_err("an unrepresentable writer must refuse the product");
+        assert!(
+            reason.contains(&format!("binding {index}")) && reason.contains("line-height"),
+            "{reason}"
+        );
+        assert!(!reason.contains("33554432"), "{reason}");
+    }
+    let valid = contract::compile(&source.replace("33554432px", "30px")).unwrap();
+    let links = exact_core_link::emit(&valid).unwrap();
+    assert!(links.contains("styles: Some("), "{links}");
+}
+
+#[test]
 fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     use exact_core_plan::{
         Declaration::{Clear, Invalid, Set},
@@ -1043,6 +1079,9 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
     let full = |v: &Value| (exact_core_link::DYNAMIC.styles.unwrap().parse)(&plan, &line, v);
     for (value, expected) in [
         (Value::str("0px"), Set(Length(0))),
+        (Value::str("1.1px"), Set(Length(70))),
+        (Value::str("1.1015625px"), Set(Length(71))),
+        (Value::str("3.0192px"), Set(Length(193))),
         (Value::str(" 40.5PX "), Set(Length(2592))),
         (Value::str("1.25e1px"), Set(Length(800))),
         (Value::str("40.0000001px"), Set(Length(2560))),
@@ -1064,11 +1103,9 @@ fn open_line_height_tracks_pixels_factors_and_inherited_values() {
         assert_eq!(open(&value), Some(expected), "{value:?}");
         assert_eq!(open(&value), full(&value), "{value:?}");
     }
-    for word in ["1.1px", "33554432px"] {
-        let value = Value::str(word);
-        assert_eq!(open(&value), None);
-        assert_eq!(full(&value), None);
-    }
+    let overflow = Value::str("33554432px");
+    assert_eq!(open(&overflow), None);
+    assert_eq!(full(&overflow), None);
     for word in [
         "-1px", "40.px", "NaNpx", "1e999px", "40pxpx", "4é", "40%", "1.5",
     ] {

@@ -526,12 +526,24 @@ fn app_sources_bundle_app_ts_without_unused_exports() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path().join("app");
     copy_fixture(&app, RESOURCE);
+    let entry = app.join("app.contract");
+    let source = fs::read_to_string(&entry).unwrap();
+    let api = r#"api demo:
+  url "{env:TEST_API_BASE}"
+  source ping() -> string:
+    get "/ping"
+"#;
+    fs::write(entry, format!("{api}{source}")).unwrap();
     fs::write(
         app.join("app.json"),
-        r#"{"app":{"id":"org.exact.fixture.data","name":"Letter count"},"modules":["app-sources"],"env":["TEST_COUNT_LETTER"]}"#,
+        r#"{"app":{"id":"org.exact.fixture.data","name":"Letter count"},"modules":["app-sources"],"env":["TEST_COUNT_LETTER","TEST_API_BASE"]}"#,
     )
     .unwrap();
-    fs::write(app.join(".env"), "TEST_COUNT_LETTER=a\n").unwrap();
+    fs::write(
+        app.join(".env"),
+        "TEST_COUNT_LETTER=a\nTEST_API_BASE=https://api.example",
+    )
+    .unwrap();
     fs::write(
         app.join("app.ts"),
         r#"import { count } from './count'

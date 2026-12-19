@@ -71,7 +71,7 @@ fn uikit_line_height_mounts_and_resizes_the_avatar() {
         column: StyleColumn::Ios,
         ..host()
     };
-    let sizes = [(40., 20.), (40.5, 20.25)];
+    let sizes = [(30.015625, 15.0096), (40., 20.), (40.5, 20.25)];
     check(CoreEngine::new(&plan, 7, ios()).unwrap(), None, sizes);
     check(
         CoreEngine::<
@@ -95,7 +95,7 @@ fn pixel_line_height_mounts_without_other_style_tables() {
         "/mounted-leading.plan"
     )))
     .unwrap();
-    let sizes = [(40., 20.), (40.5, 20.25)];
+    let sizes = [(30.015625, 15.0096), (40., 20.), (40.5, 20.25)];
     check(CoreEngine::new(&plan, 7, host()).unwrap(), None, sizes);
     check(product!(plan, LINKS), None, sizes);
     assert_ne!(LINKS.selection() & MOUNTED_STYLE, 0);
@@ -779,7 +779,11 @@ fn restored_line_height_is_open_before_mount_and_on_reveal() {
         .unwrap();
         generated.set_root_settings(settings);
         let refusal = generated.open("/").unwrap_err();
-        assert!(refusal.detail.contains("InvalidPlan"), "{refusal:?}");
+        assert!(
+            refusal.detail.starts_with("Invalid `line-height` binding ")
+                && refusal.detail.contains(r#"on testId "direct""#),
+            "{refusal:?}"
+        );
     }
     assert!(CLOSED.styles.unwrap().line_height.is_none());
     refuses_incomplete::<{ LINKS.selection() }>(
@@ -979,6 +983,34 @@ fn framed_heights_keep_their_local_initializer_and_writer() {
 }
 
 #[test]
+fn a_direct_saved_height_requires_the_writers_metric_at_admission() {
+    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/direct-saved-leading.with.rs"));
+    const OLD: Links = include!(concat!(env!("OUT_DIR"), "/direct-saved-leading.without.rs"));
+    const STALE: Links = Links {
+        styles: Some(&exact_core_plan::StyleUnit {
+            metric: OLD.styles.unwrap().metric,
+            ..*LINKS.styles.unwrap()
+        }),
+        ..LINKS
+    };
+    let plan = Plan::decode(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/direct-saved-leading.plan"
+    )))
+    .unwrap();
+    let missing = STALE
+        .in_column(StyleColumn::Ios)
+        .admit_linked::<false, { LINKS.selection() }>(&plan)
+        .unwrap()
+        .missing;
+    assert!(
+        missing.contains_key("style-binding.computed"),
+        "{missing:?}"
+    );
+    columns!("direct-saved-leading", base, &["direct"], &[20., base]);
+}
+
+#[test]
 fn persisted_line_height_keeps_its_initial_calculation_and_writer() {
     columns!(
         "persist-calc-leading",
@@ -1148,7 +1180,11 @@ fn a_conditional_height_keeps_setting_defaults_and_writes() {
     let mut engine = product!(plan, LINKS);
     engine.set_root_settings(std::sync::Arc::new(Settings("space.lg")));
     let error = engine.open("/").unwrap_err();
-    assert!(error.detail.contains("InvalidPlan"), "{error:?}");
+    assert!(
+        error.detail.starts_with("Invalid `line-height` binding ")
+            && error.detail.contains(r#"on testId "direct""#),
+        "{error:?}"
+    );
 }
 
 #[test]

@@ -452,6 +452,8 @@ final class SessionView: UIView {
   var rotatingFrom: CGSize?
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
+  var acknowledgement: UInt64?
+  var restoredPlacements: [CGSize] = []
   var contentRect: CGRect { bounds }
   var queries: [UInt32] = []
   var refreshes = 0
@@ -1226,6 +1228,7 @@ struct FoldHostProbeMain {
     check(view.scrollInsets.applied.isEmpty && view.scrollInsets.routes.isEmpty,
       "outgoing list left a contribution on a reusable id")
     rotatingOwner()
+    unchangedPlacement()
     movingScrollGroup()
     movingUnreportedGroup()
     headerSearchOrigin()
@@ -1272,7 +1275,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         ..hooks.find("@MainActor func scrollPaddingHook").unwrap()];
     let completion = &reports[..reports.find("struct ScrollReport").unwrap()];
     let axis =
-        format!("typealias ReportingScrollBase = UIScrollView\n{completion}\n{clip}\n{axis}");
+        format!("typealias ReportingScrollBase = UIScrollView\ntypealias SceneContentBase = UIView\n{completion}\n{clip}\n{axis}");
     let backing = axis.replace("stripClipWidth(s as UIView, port.width)", "port.width");
     assert_ne!(backing, axis);
     let sheets = include_str!("navigation/SheetInsets.swift");
@@ -1292,7 +1295,10 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let fold_path = tmp.path().join("FoldHost.swift");
     let vp_path = tmp.path().join("Viewport.swift");
     let owner_path = tmp.path().join("ContentOwners.swift");
-    let owners = include_str!("../../swift/ContentOwners.swift");
+    let owners = concat!(
+        include_str!("../../swift/ControllerSample.swift"),
+        include_str!("../../swift/ContentOwners.swift")
+    );
     fs::write(&owner_path, owners).unwrap();
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("s1_fold_host_bin");

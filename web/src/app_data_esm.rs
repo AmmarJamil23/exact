@@ -1081,20 +1081,20 @@ pub(crate) fn runtime(plan: &Plan) -> String {
         )
     };
     let local = module.local_imports;
-    let (ready, before_import, before_call) =
-        if plan.resource_pages.is_empty() && !has_provider && !owned && !local {
-            ("$appMod", "", "")
-        } else {
-            (
-                if owned {
-                    "$appMod&&$appMod[fnName]?.pure===true"
-                } else {
-                    "$appMod&&!row.afterPages"
-                },
-                "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
-                "if(hidden||resources[i]?.seq!==seq)return;",
-            )
-        };
+    let check_owner = !plan.resource_pages.is_empty() || has_provider || owned || local;
+    let (ready, before_import, before_call) = if check_owner || plan.facts.route_blur.get() {
+        (
+            if owned {
+                "$appMod&&$appMod[fnName]?.pure===true"
+            } else {
+                "$appMod&&!row.afterPages"
+            },
+            "if(!prom&&(hidden||resources[i]?.seq!==seq))continue;",
+            "if(hidden||resources[i]?.seq!==seq)return;",
+        )
+    } else {
+        ("$appMod", "", "")
+    };
     let member = if crate::resource::sources::keyed(plan) {
         "familyRows(resources[row.family]);"
     } else {
@@ -1269,7 +1269,7 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
                     "r.entries||r.platform||r.appEsm",
                 )?;
             }
-        } else if crate::routes::repeat_page_gates(plan) {
+        } else if crate::mutation::repeat_page_gates(plan) {
             // Settle key changes before release. A prior current() check
             // must not send an obsolete reply under a new identity.
             let rows = if plan.resource_pages.is_empty() {
@@ -1294,7 +1294,22 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
             "function release(){",
             "function release(){appEsmRelease();",
         )?;
-        if runtime.contains("putBack(saved);") {
+        if plan.facts.route_blur.get() {
+            // Each gate pass starts a fresh queue. A refused blur owes the outer pass
+            // its jobs, and an accepted blur can supersede them by changing the key.
+            runtime = replace(
+                &runtime,
+                "function snapshot(){return {",
+                "function snapshot(){return {jobs:$appPending,",
+            )?;
+            runtime = replace(
+                &runtime,
+                "function putBack(saved){",
+                // Loaded exports can return promises during preparation. Observe
+                // their rejections even when rollback discards the delivery.
+                "function putBack(saved){Promise.allSettled($appPending.map(([,,,,promise])=>promise));$appPending=saved.jobs;",
+            )?;
+        } else if runtime.contains("putBack(saved);") {
             runtime = runtime.replace("putBack(saved);", "$appPending=[];putBack(saved);");
         }
     }

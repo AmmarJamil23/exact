@@ -25,10 +25,13 @@ pub(super) fn declarations(
     rules: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let display = rules.get("display").map(String::as_str);
+    let contained = name == "button" && rules.get("contain").is_some_and(|v| v == "size");
     let button = name == "button" && matches!(display, Some("flex" | "grid"));
-    if button || item {
+    if button || item || contained {
         if !rules.iter().all(|(key, value)| match key.as_str() {
-            "display" => button,
+            "display" => button || (contained && display == Some("inline-block")),
+            "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => contained,
+            "min-width" | "min-height" | "max-width" | "max-height" => contained && pixel(value),
             "flex-direction" => display == Some("flex"),
             "grid-template-columns" => {
                 display == Some("grid") && value.split_ascii_whitespace().all(pixel)
@@ -113,7 +116,7 @@ pub(super) fn prepare(
     let mut controls = elements
         .iter()
         .enumerate()
-        .filter(|(_, e)| form_control(&e.name))
+        .filter(|(id, e)| form_control(&e.name) && styles[*id].size_containment.is_none())
         .peekable();
     if controls.peek().is_none() {
         return Ok(labels);
@@ -185,6 +188,32 @@ pub(super) fn prepare(
         return Err("form control".into());
     }
     Ok(labels)
+}
+
+pub(super) fn validate_box_sizing_edits(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+) -> Result<(), String> {
+    // The harness appends an in-flow log during the first check. It can
+    // grow the body and any box that uses the body as its containing block.
+    if doc
+        .actions
+        .iter()
+        .any(|action| matches!(action, ScriptAction::SetStyle { prop, .. } if prop == "box-sizing"))
+    {
+        let body = doc
+            .elements
+            .iter()
+            .position(|e| e.name == "body")
+            .ok_or("script")?;
+        if !styles[0].unstyled
+            || !styles[body].unstyled
+            || !crate::compare::only_subtree_geometry(doc, |i, _| i > body, |_| false)
+        {
+            return Err("script".into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn frame(

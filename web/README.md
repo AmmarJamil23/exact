@@ -125,9 +125,20 @@ child on the home page. Release builds omit this file.
 
 Contract's grouped sheet supplies the section and action layout. Publication
 reads its neutral metrics for `inset-grouped`, `grouped` and `plain`. Authored
-styles take precedence. Each document carries the sheet for the list sites
-it can render. The development session can open any declared route in place.
-A list-free development page may carry the grouped sheet needed for an in-place open.
+styles take precedence.
+
+On an `inset-grouped` list, set `cardInset` to a nonnegative number literal
+to fix both side margins of each card. Header and footer padding defaults
+to the row inset plus the card margin on each side. With `cardInset=8`,
+the 16 px row inset and 8 px margin give 24 px of padding on each side.
+You can override either side independently. Omit `cardInset` for automatic
+margins. The `grouped` style keeps its platform margins.
+
+Each document carries the sheet for the list sites it can render.
+The development session can open any declared route in place.
+A list-free development page may carry the grouped sheet needed for an
+in-place open.
+
 A row background draws the one-pixel separator from the
 leading content edge to the trailing padding edge. A shown unsized leading
 symbol moves the line to the title's edge using the row's fixed column gap.
@@ -216,6 +227,7 @@ buttons that can use it. An authored button color supplies its own ink.
 | `web.rust-bake-history` | Answer the same query with the same reply every time. The build asks a fresh instance and a retained one and refuses when their replies differ. |
 | `web.usage` | Use `exact --static-web build APP --out DIRECTORY`. Start fragment ids with an ASCII letter or `_`, then use ASCII letters, digits, `_` or `-`. |
 | `web.region-fallback` (warning) | The build published the full route session. To publish active regions, fix the reason given for refusing the region build. |
+| `web.share-target-get` (warning) | The static site receives shares by GET. Use distinct query parameter names for the shared title, text and URL. The web manifest omits file fields. |
 | `web.ts-check-skipped` (warning) | The build skipped checking `app.ts` against its Contract source signatures. Set `EXACT_TS_TOOLS_DIR` to the directory containing the TypeScript tools (esbuild and `tsc`), or install them in the versioned folder in `exact/ts-tools` under `$XDG_CACHE_HOME` or `$HOME/.cache`. |
 | `web.control-readonly` (warning) | The text field defaults to read-only because it has a bound `value`, no `input=` or `change=` handler and no `readonly=`. To allow edits, add one of those handlers or set `readonly=false`. |
 | `web.kept-values-disabled` (warning) | A routed publication with a sensitive field keeps no component values in browser history entries. The build checks for `type="password"` and for `autocomplete` tokens starting with `cc-` or matching `one-time-code`, `current-password`, `new-password`, `off`, `transaction-currency` or `transaction-amount`. It also treats a field as sensitive if it cannot rule out those values. |

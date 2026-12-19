@@ -9,7 +9,7 @@ use exact_core::style_ir::{
     literal::{Baked, Literal},
     StylePropId, StyleValue,
 };
-use exact_plan::{BindingKind, BindingsRow, Plan, Value};
+use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan, Value};
 
 impl Links {
     pub(crate) fn sheet_headers(self, p: &Plan) -> Option<Box<crate::tags::SheetHeaders>> {
@@ -61,6 +61,26 @@ impl Operands for Mounted {
         .then_some(self)
     }
 }
+
+// The last binding wins. A literal removes an earlier dynamic entry.
+pub(crate) fn style_binding(
+    plan: &Plan,
+    range: exact_plan::BindingsRange,
+    prop: StylePropId,
+    written: bool,
+) -> Option<(BindingsId, BindingsRow)> {
+    (range.start..range.start + range.len)
+        .rev()
+        .map(BindingsId)
+        .find_map(|id| {
+            let b = plan.binding(id);
+            (b.kind == BindingKind::Style
+                && b.written == written
+                && crate::rule_of(&b, None).and_then(|r| r.style()) == Some(prop))
+            .then_some((id, b))
+        })
+}
+
 impl Mounted {
     fn dynamic_decl(
         &self,
@@ -76,24 +96,16 @@ impl Mounted {
         {
             return None;
         }
-        // The last binding wins. A literal removes an earlier dynamic entry.
-        let binding = (row.bindings.start..row.bindings.start + row.bindings.len)
-            .rev()
-            .find_map(|id| {
-                let b = self.plan.binding(exact_plan::BindingsId(id));
-                (b.kind == BindingKind::Style
-                    && b.written == written
-                    && crate::rule_of(&b, None).and_then(|r| r.style()) == Some(prop))
-                .then_some(b)
-            })
-            .filter(|b| {
-                crate::code::Scan::scalar(&self.plan.code_at(b.expr)).is_none()
-                    // Region admission already checked the height writers and their
-                    // metric table. Publishing a row only needs its chosen value.
-                    && (!check_product
-                        || (prop == StylePropId::LINE_HEIGHT && unit.line_height.is_some())
-                        || unit.prepare(&self.plan, b, false, column).is_some())
-            })?;
+        let (_, binding) = style_binding(&self.plan, row.bindings, prop, written)?;
+        if crate::code::Scan::scalar(&self.plan.code_at(binding.expr)).is_some()
+            // Region admission already checked the height writers and their
+            // metric table. Publishing a row only needs its chosen value.
+            || (check_product
+                && !(prop == StylePropId::LINE_HEIGHT && unit.line_height.is_some())
+                && unit.prepare(&self.plan, &binding, false, column, crate::computed::StyleSite::Product).is_none())
+        {
+            return None;
+        }
         let val = match value {
             Literal::Number(n) => Value::Number(n),
             Literal::Str(s) => Value::str(s),
@@ -402,7 +414,9 @@ pub fn prepare_with<const SELECT: u32>(p: &Plan, links: Links) -> Option<Box<dyn
                         table.store((prop, b.written), &v, value)?;
                     }
                 } else if (links.product.is_some()
-                    && unit.prepare(p, &b, false, links.style_column).is_none())
+                    && unit
+                        .prepare(p, &b, false, links.style_column, links.direct_site())
+                        .is_none())
                     || !crate::computed::open_style_supported(prop)
                     || crate::code::guarded_values::<SELECT>(p, &b, |_| Some(())).is_some()
                 {

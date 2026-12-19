@@ -1,11 +1,14 @@
 //! Bounded mail workload for the production AppKit presenter (LLP 1252).
 pub(super) mod clipboard;
+mod dialog;
 mod load;
 mod network;
 mod placement;
 mod retained;
+mod selection;
 mod store;
 mod video;
+mod zoom;
 
 use super::*;
 use exact_engine_api::Reply;

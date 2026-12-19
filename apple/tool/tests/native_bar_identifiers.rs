@@ -356,8 +356,8 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "guard old.signature != next else { return false }",
-                replacement: "guard old.signature != next, !$active || old.signature.back?.testId == nil else { return false }",
+                anchor: "if old.controller === controller, prior == next,",
+                replacement: "if old.controller === controller, prior == next || ($active && prior.back?.testId != nil),",
                 failure: "native Back item must live-rename to renamed-back; got Optional(\"authored-back\")",
             },
             Mutation {
@@ -392,15 +392,27 @@ fn bar_identifiers() -> (Probe, Probe) {
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "if changed || nodesRemoved,",
-                replacement: "if $active || changed || nodesRemoved,",
+                anchor: "if changed || nodesRemoved || !itemRoutes.isEmpty {",
+                replacement: "if $active || changed || nodesRemoved || !itemRoutes.isEmpty {",
                 failure: "a flag change must use the retained Back binding",
             },
             Mutation {
                 file: "Chrome.swift",
-                anchor: "if backAction != nil { backAction = nil }",
-                replacement: "if !$active && backAction != nil { backAction = nil }",
+                anchor: "if bound != nil && backAction != nil { backAction = nil }",
+                replacement: "if !$active && bound != nil && backAction != nil { backAction = nil }",
                 failure: "a second UIKit Back action must not synthesize a duplicate",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "route == back.routeNode",
+                replacement: "($active ? route != nil : route == back.routeNode)",
+                failure: "inactive Back retained the retagged controller",
+            },
+            Mutation {
+                file: "Chrome.swift",
+                anchor: "if !keep { ui.projectBackTestIdentifier(id, native: false) }",
+                replacement: "if !$active && !keep { ui.projectBackTestIdentifier(id, native: false) }",
+                failure: "root lost its former Back identifier",
             },
             Mutation {
                 file: "Chrome.swift",

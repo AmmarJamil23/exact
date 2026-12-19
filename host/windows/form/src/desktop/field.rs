@@ -70,27 +70,27 @@ enum Draw<'a> {
 
 impl Pending {
     fn key(&self, store: &Store) -> Option<(Motion, bool)> {
-        let Input::Move(motion, ..) = self.inputs.front()? else {
+        use Motion::*;
+        let Input::Move(motion, ..) = *self.inputs.front()? else {
             return None;
         };
-        (store.edit_target().as_ref() == Some(&self.target))
-            .then(|| (*motion, self.moves_before_edit(store)))
-    }
-
-    fn moves_before_edit(&self, store: &Store) -> bool {
-        use Motion::{Down, Left, LineEnd, LineStart, Right, Up};
-
-        if !store.preparing() {
-            return false;
+        if store.edit_target()? != self.target {
+            return None;
         }
+        // Page and pointer moves need a painted viewport. Word and
+        // document shortcuts can use the live text between row moves.
         for input in &self.inputs {
             match input {
-                Input::Move(Left | Right | Up | Down | LineStart | LineEnd, ..) => (),
-                Input::Move(..) => return false,
-                Input::Unit(..) | Input::Key(..) => return true,
+                Input::Move(Left | Right | Up | Down | LineStart | LineEnd, ..)
+                | Input::Move(
+                    WordLeft | WordRight | ParagraphUp | ParagraphDown | Home | End | SelectAll,
+                    ..,
+                ) => (),
+                Input::Move(..) => break,
+                Input::Unit(..) | Input::Key(..) => return Some((motion, store.preparing())),
             }
         }
-        false
+        Some((motion, false))
     }
 }
 

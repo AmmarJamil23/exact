@@ -156,14 +156,37 @@ impl Prepared {
         }
         let default_base = u8::from(settings.direction == Direction::Rtl);
         let cells = flow.cells.len();
+        let style0 = &styles[0];
+        let (open0, close0) = if matches!(
+            style0.unicode_bidi,
+            UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride
+        ) {
+            bidi::controls(UnicodeBidi::BidiOverride, settings.direction)
+        } else {
+            ("", "")
+        };
+        let compact_pure_ltr = !editable && flow.space_or_hyphen_shapes.is_empty();
+        let mut all_non_bn_ascii = compact_pure_ltr
+            && open0.is_empty()
+            && seed.is_none()
+            && style0.unicode_bidi != UnicodeBidi::Plaintext
+            && default_base == 0
+            && flow.is_ascii();
+        if all_non_bn_ascii {
+            for chunk in flow.text.as_bytes().chunks(256) {
+                charge_chunk!(work, chunk.len());
+                if !chunk.iter().all(|&b| bidi::is_non_bn_ascii(b)) {
+                    all_non_bn_ascii = false;
+                    break;
+                }
+            }
+        }
         let mut start = 0;
         let mut parts = Vec::new();
-        if flow.text.is_ascii() {
+        if !all_non_bn_ascii && flow.is_ascii() {
             let mut offset = 0usize;
             for chunk in flow.text.as_bytes().chunks(256) {
-                if work.due_chunk(chunk.len()) {
-                    crate::work::checkpoint().await;
-                }
+                charge_chunk!(work, chunk.len());
                 for (k, &b) in chunk.iter().enumerate() {
                     if b < 0x20 && matches!(b, b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1E) {
                         parts.push(offset + k + 1);
@@ -171,7 +194,7 @@ impl Prepared {
                 }
                 offset += chunk.len();
             }
-        } else {
+        } else if !all_non_bn_ascii {
             for (i, ch) in flow.text.char_indices() {
                 charge!(work);
                 let is_break = if ch.is_ascii() {
@@ -185,20 +208,12 @@ impl Prepared {
                 }
             }
         }
-        if start < flow.text.len() && parts.last() != Some(&flow.text.len()) {
+        if !all_non_bn_ascii && start < flow.text.len() && parts.last() != Some(&flow.text.len()) {
             parts.push(flow.text.len());
         }
-        let style0 = &styles[0];
-        let (open0, close0) = if matches!(
-            style0.unicode_bidi,
-            UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride
-        ) {
-            bidi::controls(UnicodeBidi::BidiOverride, settings.direction)
-        } else {
-            ("", "")
-        };
-        let compact_pure_ltr = !editable && flow.space_or_hyphen_shapes.is_empty();
-        let (mut merged, mut bases) = if parts.len() == 1 && open0.is_empty() {
+        let (mut merged, mut bases) = if all_non_bn_ascii {
+            (bidi::resolve("", Some(0)), Vec::new())
+        } else if parts.len() == 1 && open0.is_empty() {
             let part = &flow.text[..parts[0]];
             let base = (style0.unicode_bidi != UnicodeBidi::Plaintext).then_some(default_base);
             let p = if let Some((checkpoint, _)) = seed {
@@ -262,7 +277,9 @@ impl Prepared {
         if !bases.is_empty() && bases.iter().all(|&b| b == resolved_default_base) {
             bases = Vec::new();
         }
-        let cluster_starts = crate::grapheme::boundary_steps(&flow.text, cells, work).await;
+        let cluster_starts =
+            crate::grapheme::boundary_steps_compact(&flow.text, cells, Some(flow.is_ascii()), work)
+                .await;
         let mut itemization =
             itemize::itemize_steps(&flow, styles, &merged, &cluster_starts, shaper, work).await?;
         // Emergency wrapping can emit a break at every grapheme. Reserve
@@ -383,7 +400,7 @@ impl Prepared {
             releases: work.releases.clone(),
         };
         let mut run_payload_bytes: usize = 0;
-        let mut advances = crate::work::filled(work, 0., cells).await;
+        let mut prefix = crate::work::filled(work, 0., cells + 1).await;
         let mut metrics = Vec::with_capacity(itemization.runs.len());
         let mut tabs = vec![];
         let mut spaced_hyphens = Vec::new();
@@ -421,7 +438,7 @@ impl Prepared {
                 let first_cell = flow.cells[span.start];
                 if first_cell.is_atomic() {
                     let width = flow.atomic(span.start).unwrap().width;
-                    advances[span.start] = width.to_f64();
+                    prefix[span.start + 1] = width.to_f64();
                     shaped.glyphs = Box::default();
                 } else if first_cell.is_forced_break() {
                     shaped.glyphs = Box::default();
@@ -462,9 +479,11 @@ impl Prepared {
                     shaped.glyphs = Box::default();
                 }
             }
-            for glyph in &shaped.glyphs {
-                charge!(work);
-                advances[flow.index(glyph.cluster as usize)] += f64::from(glyph.advance);
+            for chunk in shaped.glyphs.chunks(256) {
+                charge_chunk!(work, chunk.len());
+                for glyph in chunk {
+                    prefix[flow.index(glyph.cluster as usize) + 1] += f64::from(glyph.advance);
+                }
             }
             run.font = shaped.font;
             let m = shaper.metrics(shaped.font);
@@ -516,7 +535,6 @@ impl Prepared {
             list.push(T::default());
             list
         }
-        let mut prefix = prefix_table::<f64>(cells, true);
         let mut break_space_items: Vec<Range<usize>> = Vec::new();
         let mut edge_prefix = prefix_table::<f64>(cells, has_edges);
         let mut removed_edge_prefix = prefix_table::<f64>(cells, has_edges);
@@ -565,7 +583,7 @@ impl Prepared {
                     });
                 }
             }
-            advances[i] += ew.0 + ew.1;
+            let mut adv = prefix[i + 1] + (ew.0 + ew.1);
             if c.is_text() {
                 if styles[c_style].white_space == WhiteSpace::BreakSpaces {
                     match break_space_items.last_mut() {
@@ -580,9 +598,9 @@ impl Prepared {
                         _ => break_space_items.push(i..i + 1),
                     }
                 }
-                advances[i] += styles[c_style].letter_spacing.to_f64();
+                adv += styles[c_style].letter_spacing.to_f64();
                 if c.ch() == ' ' {
-                    advances[i] += styles[c_style].word_spacing.to_f64()
+                    adv += styles[c_style].word_spacing.to_f64()
                 }
             }
             // A forced ending in the same text item terminates that item.
@@ -596,7 +614,7 @@ impl Prepared {
                     item.end += 1;
                 }
             }
-            prefix.push(prefix[i] + advances[i]);
+            prefix[i + 1] = prefix[i] + adv;
             if !inline_trims {
                 let trailing = whitespace::phase_two(styles[c_style].white_space);
                 let space = matches!(c.ch(), ' ' | '\t');
@@ -748,7 +766,7 @@ impl Prepared {
             Box::new(EditState {
                 checkpoints: core::mem::take(&mut merged.checkpoints),
                 break_states,
-                cluster_starts: cluster_starts.into_iter().map(|b| b as u32).collect(),
+                cluster_starts: cluster_starts.iter().map(|b| b as u32).collect(),
             })
         });
         merged.compact(false, bases.is_empty() && resolved_default_base == 0);

@@ -57,41 +57,25 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         })
     }
 }
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(all(feature = "development", exact_dynamic_host))]
 mod canonical;
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(all(feature = "development", exact_dynamic_host))]
 pub use canonical::{CanonicalCore, CanonicalCoreOptions};
-#[cfg(all(feature = "ssr", not(exact_core_no_std), not(exact_core_product)))]
+#[cfg(all(feature = "ssr", exact_dynamic_host))]
 pub mod style_snapshot;
-#[cfg(all(feature = "ssr", not(exact_core_no_std), not(exact_core_product)))]
+#[cfg(all(feature = "ssr", exact_dynamic_host))]
 pub use style_snapshot::{
     project_static_snapshot, project_static_snapshot_at, project_static_snapshot_indexed,
     DevStyleSnapshot, PlanIndex, SsrCollection, SsrCollectionRow, SsrEvalOutcome, SsrInstanceStep,
     SsrNode, SsrViewId,
 };
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(all(feature = "development", exact_dynamic_host))]
 mod development;
 #[cfg(all(exact_native, not(exact_core_no_std)))]
 mod dialogs;
 #[cfg(not(exact_core_no_std))]
 pub use clock_arm::PostedInputs;
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(all(feature = "development", exact_dynamic_host))]
 pub use development::{Compiled, Declaration, Detail, Exclusion, Place, SelectionMount};
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::{
@@ -150,12 +134,7 @@ pub use carried::Offered;
 pub use reorder::ReorderPart;
 #[cfg(any(exact_orientationlock, exact_wakelock, feature = "development"))]
 mod screen;
-#[cfg(all(
-    test,
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(all(test, feature = "development", exact_dynamic_host))]
 mod screen_tests;
 #[cfg_attr(exact_core_no_std, path = "stacking_absent.rs")]
 mod stacking;
@@ -197,7 +176,7 @@ use alloc::collections::VecDeque;
 use exact_core::layout_seam::{Constraints, LayoutRefusalKey, LayoutRetirement, SessionInputs};
 use exact_core::style_ir::BodyFont;
 use exact_core::{CoreFault, CoreVerdict, RefusalCause};
-use exact_core_plan::{Admitted, IntoPlan, Links, Session};
+use exact_core_plan::{ActionError, Admitted, IntoPlan, Links, Session};
 use exact_engine_api::*;
 use exact_location::Reason;
 use exact_plan::Plan;
@@ -305,7 +284,10 @@ pub struct CoreEngine<
 
 pub use data::SurfaceMessage;
 #[cfg(not(exact_core_no_std))]
-pub use state::{HostCommand, ReplacementSelection, RevealPosition, ShareRequest, TextReplacement};
+pub use state::{
+    HostCommand, RangeMode, ReplacementSelection, RevealPosition, ShareRequest, TextRange,
+    TextReplacement,
+};
 
 /// Opt-in virtualized list row-pair matcher callback (`LLP 1251.000`, P9).
 /// Installed only by Apple list constructors so `CoreEngine` never statically references
@@ -366,14 +348,14 @@ pub struct HostInputs {
 
 impl CoreEngine {
     /// A delivered plan gets its evaluator and launch roots from the dynamic reader.
-    #[cfg(all(not(exact_core_no_std), not(exact_core_product)))]
+    #[cfg(exact_dynamic_host)]
     pub fn new(plan: impl IntoPlan, id: u64, host: HostInputs) -> Result<Self, String> {
         Self::new_with_mask(plan, id, host, !0)
     }
 
     /// Like [`CoreEngine::new`], masking dynamic link property flags (e.g. stripping
     /// `exact_core_plan::IMAGES` when a host builds without image encoding).
-    #[cfg(all(not(exact_core_no_std), not(exact_core_product)))]
+    #[cfg(exact_dynamic_host)]
     pub fn new_with_mask(
         plan: impl IntoPlan,
         id: u64,
@@ -749,6 +731,20 @@ where
         self.log.action_refusal(turn)
     }
 
+    /// Display a refused input after rollback, even when the host has no turn inspector.
+    pub fn turn_error(&self, verdict: Verdict) -> String {
+        if const { SELECT & (exact_core_plan::MOUNTED_STYLE | exact_core_plan::BOUND_STYLE) != 0 }
+            && verdict == Verdict::CommitRefused
+        {
+            let last = self.action_refusal(self.recorded().saturating_sub(1));
+            if let Some(ActionError::MalformedStyle { binding }) = last.map(|r| &r.error) {
+                let detail = exact_core_plan::style_refusal(&self.plan, *binding);
+                return format!("turn {verdict:?}. {detail}");
+            }
+        }
+        format!("turn {verdict:?}; inspect the engine record")
+    }
+
     /// The index the next recorded turn takes.
     fn recorded(&self) -> u64 {
         self.log.next_index()
@@ -1050,11 +1046,7 @@ where
         };
         #[cfg(exact_native)]
         let secure = queued.secure || self.secure(input);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         let dev_aimed = self.dev_aim_input(input);
         #[cfg(exact_back_fence_active)]
         if let Some(want) = back_fence {
@@ -1085,11 +1077,7 @@ where
         #[cfg(exact_core_no_std)]
         let arrival = None;
         let verdict = self.record_with_arrival(Cause::Event(event), verdict, writes, arrival);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         if let Some((target, handler, old)) = dev_aimed {
             #[cfg(exact_native)]
             let dev_secure = secure;
@@ -1172,17 +1160,9 @@ where
             }
             #[cfg(exact_core_no_std)]
             Question::Site { .. } => Err(Verdict::AppRefused),
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
+            #[cfg(all(feature = "development", exact_dynamic_host))]
             Question::SetToken { name, value } => self.edit_design_token(name, value),
-            #[cfg(not(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            )))]
+            #[cfg(not(all(feature = "development", exact_dynamic_host)))]
             Question::SetToken { .. } => Err(Verdict::AppRefused),
             // A product that binds no `wakelock` links no holders to answer from.
             Question::Wakelock => Err(Verdict::AppRefused),
@@ -1241,7 +1221,7 @@ where
         // any visible state. Mount it before testing whether a scene is due.
         #[cfg(not(exact_core_no_std))]
         if Self::HOST_REVEALS && !self.view.status.in_flight() {
-            self.collect_host_commands(None);
+            self.prepare_host_commands();
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
@@ -1252,10 +1232,17 @@ where
         };
         session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
         #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-        let offer_end = !self.view.status.in_flight() && self.window.reveals_element();
-        #[cfg(not(all(exact_native, exact_host_appkit, not(exact_core_no_std))))]
+        let offer_end = self.window.reveals_element();
+        #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
         let offer_end = false;
-        let placing = cfg!(exact_native) && session.placements_moved(offer_end);
+        // An answer or reveal can retire placement without changing the core.
+        // Leave the withdrawal pending until the next frame can carry it.
+        #[cfg(exact_native)]
+        let placing = self.view.places_lists.is_some()
+            && !self.view.status.in_flight()
+            && session.placements_moved(offer_end);
+        #[cfg(not(exact_native))]
+        let placing = false;
         if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
             #[cfg(test)]
             if self.tests.seed == Seed::BlockedWalk {
@@ -1323,17 +1310,9 @@ where
 
     fn forget_turns(&mut self, before: u64) {
         let forgotten = self.log.forget(before);
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(all(feature = "development", exact_dynamic_host))]
         self.forget_dev_details(forgotten);
-        #[cfg(not(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        )))]
+        #[cfg(not(all(feature = "development", exact_dynamic_host)))]
         let _ = forgotten;
         if let Some(session) = &mut self.session {
             session.forget_outcomes();

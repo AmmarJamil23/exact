@@ -230,27 +230,25 @@ extension SessionView {
     #endif
     let trackReadouts = chromeReadoutsEnabled(self)
     #if NAV_CHROME
+      // Search can restore a page during layout. Its observers need the completed revision.
+      let chromeCache = ChromeBarCache.attached(to: self)
+      chromeCache?.restoredBars = []
+      defer {
+        let bars = chromeCache?.restoredBars
+        chromeCache?.restoredBars = nil
+        for nav in bars ?? [] { refreshChromeTitles(nil, restored: nav) }
+      }
       let nativeScrollRemoved =
         nativeViewType(self) != nil
         && removed.contains {
           views[$0].map { affectsNativeRootScroll(self, $0) }
             ?? (snapshot.node($0)?.kind == SceneKind.nativeview.rawValue)
         }
-      var removedChromeItemRoutes = Set<UInt32>()
-      for r in revision.removals
-      where r.table == SceneTable.chromeitem.rawValue
-        || (trackReadouts && r.table == SceneTable.node.rawValue)
-      {
-        let id = UInt32(truncatingIfNeeded: r.key)
-        if let old: ExactSceneChromeItem = snapshot.row(id, .chromeitem) {
-          removedChromeItemRoutes.insert(old.route)
-          if (old.flags & chromeReadoutFlag) != 0 { gates.insert(id) }
-        }
+      var itemRoutes = chromeItemRoutes(revision.removals, revision.chrome_items) { id in
+        if trackReadouts { gates.insert(id) }
       }
-      for r in revision.chrome_items
-      where trackReadouts && (r.flags & chromeReadoutFlag) != 0 {
-        gates.insert(r.node)
-      }
+    #else
+      let itemRoutes: Set<UInt32> = []
     #endif
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
@@ -309,8 +307,12 @@ extension SessionView {
     defer { clearDepartingLayers() }
     var touched = Set(revision.presented)
     #if APPEARANCE
-      for id in revision.raising + movedChildren
-      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) {
+      for id in revision.raising + movedChildren {
+        let view = views[id]
+        guard
+          (view != nil) != (snapshot.node(id).map(snapshot.tier) == .view)
+            || (view.map { hatchBindingLost(self, id, $0) } ?? false)
+        else { continue }
         touched.insert(id)
         replaced.append(id)
         geometry.append(id)
@@ -362,7 +364,8 @@ extension SessionView {
       reordered += revision.stacking.map(\.node) + droppedStack
     #endif
     prepareHeaderSearch(
-      self, snapshot, revision, navChanged || !generations.isEmpty, &touched, &gates, &geometry)
+      self, snapshot, revision, navChanged || !generations.isEmpty || !itemRoutes.isEmpty, &touched,
+      &gates, &geometry)
     var ancestors = Set<UInt32>()
     for id in Array(touched) {
       var at = snapshot.parent(id)
@@ -418,12 +421,7 @@ extension SessionView {
       }
     }
     #if NAVIGATION
-      var activeEntries = navChanged ? snapshot.entries : []
-      #if NATIVE_HINTS
-        if activeEntries.contains(where: { $0.presented_stack != 0 }) {
-          activeEntries.removeAll { $0.presented_stack == 0 }
-        }
-      #endif
+      let activeEntries = navChanged ? presentedEntries(snapshot.entries) : []
       let entryGeometry =
         entryRoots + activeEntries.filter { whole || outlets.contains($0.outlet) }.map(\.node)
       geometry += entryGeometry
@@ -699,8 +697,7 @@ extension SessionView {
       let chromeChanged =
         navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || nativeScrollChanged
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
-      var itemRoutes = removedChromeItemRoutes.union(readoutRoutes)
-      for row in revision.chrome_items { itemRoutes.insert(row.route) }
+      itemRoutes.formUnion(readoutRoutes)
       // A wrapper can change groups without changing any button row.
       if !chromeChanged,
         !reordered.isEmpty || !revision.roles.isEmpty
@@ -716,18 +713,13 @@ extension SessionView {
       }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
-        nodesRemoved: !removed.isEmpty)
+        nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)
       syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
         for (id, list, position) in barReaders where views[id] === list {
           restoreBarReader(list, position)
         }
       #endif
-      #if BUTTON
-        refreshChromeItemTints(touched)
-      #endif
-      if !chromeChanged { refreshChromeTitles(touched) }
-      refreshChromeBadges(self, touched, ancestors)
       let titleCoverageChanged = chromeChanged || !coverage.isEmpty
     #else
       let titleCoverageChanged = false
@@ -874,6 +866,7 @@ extension SessionView {
     {
       view.removeFromSuperview()
     }
+    if let view { retireHatch(self, view) }
     #if APPEARANCE
       groupedLines.retire(id, departing)
       if let layer = layers.removeValue(forKey: id) {
@@ -927,6 +920,7 @@ extension SessionView {
       editor.accessibilityLabel = snapshot.name(id)
       editor.accessibilityIdentifier = testIdentifier(id)
       controlFace(id)
+      hatchFace(self, id)
       return
     }
     worked("updated", id)
@@ -985,7 +979,9 @@ extension SessionView {
       #endif
       if n.kind == SceneKind.text.rawValue { type = selectableParagraphType(self, id, type) }
       type = foregroundTextType(self, id, type)
-      if let held = views[id], Swift.type(of: held) != type { remove(id) }
+      if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {
+        remove(id)
+      }
       #if APPEARANCE
         if layers[id] != nil && views[id] == nil { remove(id) }
       #endif
@@ -1045,6 +1041,7 @@ extension SessionView {
     materialFace(self, id)
     scrollEdgeFaceHook(self, id)
     refreshFaceHook(self, id)
+    hatchFace(self, id)
     #if APPEARANCE
       if let layer = layers[id], views[id] == nil && layer.superlayer == nil { mount(id) }
     #endif
@@ -1053,7 +1050,10 @@ extension SessionView {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return nil }
     var (at, frame, parent) = (snapshot.parent(id), n.frame, Optional<UIView>.none)
     #if ALERTS
-      if let target = dialogues.parent(id) { (parent, frame.origin) = (target, .zero) }
+      if let target = dialogues.parent(id) {
+        parent = target
+        frame.origin = dialogues.dialogOrigin(id, frame)
+      }
     #endif
     #if NAVIGATION
       func entryPlacement(_ node: UInt32) {
@@ -1241,17 +1241,19 @@ extension SessionView {
             resolved = titleBacking(id, target, resolved)
           }
         #endif
-        if instantFrame {
-          UIView.performWithoutAnimation {
-            cancelFoldAnimations(self, object.layer, verticalOnly: false)
-            frameView(object, resolved)
-            if object is UIControl || object is UIVisualEffectView {
-              (object as? UIButton)?.updateConfiguration()
-              object.layoutIfNeeded()
+        withHatchFrame(self, id, object, resolved) {
+          if instantFrame {
+            UIView.performWithoutAnimation {
+              cancelFoldAnimations(self, object.layer, verticalOnly: false)
+              self.frameView(object, resolved)
+              if object is UIControl || object is UIVisualEffectView {
+                (object as? UIButton)?.updateConfiguration()
+                object.layoutIfNeeded()
+              }
             }
+          } else {
+            foldFrameView(self, id, object) { self.frameView(object, resolved) }
           }
-        } else {
-          foldFrameView(self, id, object) { frameView(object, resolved) }
         }
       }
       if object is UIScrollView { locateScrollInset(id, under: target) }
@@ -1308,6 +1310,12 @@ private func retireVideo(_: some UIView, _: UIView, keepingDisplay: Bool) {}
 private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func nativeViewType(_: some UIView) -> UIView.Type? { nil }
 private func nativeViewFace(_: some UIView, _: UInt32) {}
+private func hatchFace(_: some UIView, _: UInt32, replacing _: UIView? = nil) {}
+private func hatchBindingLost(_: some UIView, _: UInt32, _: UIView) -> Bool { false }
+private func withHatchFrame(
+  _: some UIView, _: UInt32, _: UIView, _: CGRect, _ body: () -> Void
+) { body() }
+private func retireHatch(_: some UIView, _: UIView) {}
 private func frameNewNativeView(_: some UIView, _: UIView, _: CGRect) -> Bool { false }
 private func retireNativeView(_: some UIView, _: UIView) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }

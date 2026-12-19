@@ -522,28 +522,36 @@ impl Flow {
 
     /// Single-pass constructor for plain single-style text requiring no
     /// white-space collapsing, avoiding temporary `RawCell` storage.
-    pub(crate) fn from_plain_text(s: &str) -> Self {
-        let mut cells = if s.is_ascii() {
-            let mut v = Vec::with_capacity(s.len());
-            for (byte, &b) in s.as_bytes().iter().enumerate() {
-                v.push(Cell::new(byte, b as char, CellTag::Text));
+    pub(crate) async fn from_plain_text_steps(s: &str, work: &mut crate::work::Work) -> Self {
+        let mut flow = Self::with_capacity(s.len(), s.len());
+        let mut start = 0;
+        while start < s.len() {
+            let end = s.floor_char_boundary(start + 256);
+            let chunk = &s[start..end];
+            charge_chunk!(work, chunk.len());
+            flow.text.push_str(chunk);
+            if chunk.is_ascii() {
+                flow.cells.extend(
+                    chunk
+                        .bytes()
+                        .enumerate()
+                        .map(|(i, b)| Cell::new(start + i, b as char, CellTag::Text)),
+                );
+            } else {
+                flow.cells.extend(
+                    chunk
+                        .char_indices()
+                        .map(|(i, ch)| Cell::new(start + i, ch, CellTag::Text)),
+                );
             }
-            v
-        } else {
-            let mut v = Vec::with_capacity(s.len());
-            for (byte, ch) in s.char_indices() {
-                v.push(Cell::new(byte, ch, CellTag::Text));
-            }
-            v
-        };
-        cells.shrink_to_fit();
-        let mut flow = Self {
-            text: exact_layout::ShapeParagraph::from(s),
-            cells,
-            ..Self::default()
-        };
-        flow.finish_indices();
+            start = end;
+        }
+        flow.finish_indices(work).await;
         flow
+    }
+
+    pub(crate) fn is_ascii(&self) -> bool {
+        self.text.len() == self.cells.len()
     }
 
     pub(crate) fn push_raw(
@@ -647,7 +655,7 @@ impl Flow {
     /// Builds the O(1) byte-to-cell lookup table only when the flow is both
     /// multi-byte UTF-8 and larger than 1024 cells; ASCII and typical flows
     /// resolve directly without retaining `indices`.
-    pub(crate) fn finish_indices(&mut self) {
+    pub(crate) async fn finish_indices(&mut self, work: &mut crate::work::Work) {
         self.cells.shrink_to_fit();
         if !self.sources.is_empty() {
             self.sources.shrink_to_fit();
@@ -655,9 +663,10 @@ impl Flow {
         if !self.cell_styles.is_empty() {
             self.cell_styles.shrink_to_fit();
         }
-        if self.text.len() != self.cells.len() && self.cells.len() > 1024 {
+        if !self.is_ascii() && self.cells.len() > 1024 {
             let mut indices = Vec::with_capacity(self.text.len());
             for (i, c) in self.cells.iter().enumerate() {
+                charge!(work);
                 let idx = i as u32;
                 indices.push(idx);
                 indices.extend(core::iter::repeat_n(idx + 1, c.ch().len_utf8() - 1));
@@ -697,6 +706,11 @@ impl Flow {
         } else {
             self.cell_styles[i] as usize
         }
+    }
+
+    #[inline]
+    pub(crate) fn has_atomics(&self) -> bool {
+        !self.atomics.is_empty()
     }
 
     /// Looks up the rare `AtomicCell` payload for cell index `i`.
@@ -795,7 +809,7 @@ impl Flow {
     }
     #[inline]
     pub fn index(&self, byte: usize) -> usize {
-        if self.text.len() == self.cells.len() {
+        if self.is_ascii() {
             byte.min(self.cells.len())
         } else if !self.indices.is_empty() {
             self.indices
@@ -812,38 +826,5 @@ impl Flow {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reading_items_between_appends_keeps_the_contiguous_view() {
-        for count in [8192, 65_536] {
-            let start = std::time::Instant::now();
-            let mut items = Items::default();
-            assert!(items.items().is_empty());
-            let mut copies = 0;
-            for i in 0..count {
-                let view = items.contiguous.get().unwrap();
-                // Charge a full relocation whenever the next append can grow the view.
-                copies += 1 + if view.len() == view.capacity() {
-                    view.len()
-                } else {
-                    0
-                };
-                items.push(ItemKind::Tab, i..i + 1, 0);
-                assert!(
-                    items.contiguous.get().is_some(),
-                    "append discarded the view"
-                );
-                assert_eq!(items.items().len(), i + 1);
-            }
-            assert!(copies <= 3 * count);
-            assert!(items.items().iter().eq(items.iter()));
-            assert_eq!(items.text(), "\t".repeat(count));
-            println!(
-                "{count} appends, at most {copies} item copies, {} ns",
-                start.elapsed().as_nanos()
-            );
-        }
-    }
-}
+#[path = "items_tests.rs"]
+mod tests;

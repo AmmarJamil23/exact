@@ -269,6 +269,14 @@ impl NodeCache {
                 .unwrap_or_default();
             retain_slots(&mut self.layouts, layouts, keep);
             retain_slots(core::slice::from_mut(&mut over.measure0), measures, keep);
+            if over.full.as_deref().is_some_and(|f| {
+                f.layouts.iter().all(Option::is_none) && f.measures.iter().all(Option::is_none)
+            }) {
+                over.full = None;
+            }
+            if over.measure0.is_none() && over.full.is_none() {
+                self.overflow = None;
+            }
         } else {
             retain_slots(&mut self.layouts, &mut [], keep);
         }
@@ -286,6 +294,14 @@ impl NodeCache {
                 indefinite,
                 keep,
             );
+            if cache.overflow.as_deref().is_some_and(|o| {
+                o.indefinite.iter().all(Option::is_none) && o.definite.iter().all(Option::is_none)
+            }) {
+                cache.overflow = None;
+            }
+            if cache.indefinite0.is_none() && cache.overflow.is_none() {
+                self.intrinsics = None;
+            }
         }
     }
     #[cold]

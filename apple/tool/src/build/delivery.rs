@@ -196,7 +196,7 @@ pub fn record(
 /// adds only its own code and replaces nothing the app links (P9).
 pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> Result<()> {
     if delivery {
-        let archive = build_archive(catalogue::target(simulator), "delivery", None)?;
+        let archive = build_archive(catalogue::target(simulator), "delivery", None, false)?;
         args.push(archive.display().to_string());
     }
     Ok(())
@@ -204,17 +204,23 @@ pub(super) fn link(args: &mut Vec<String>, delivery: bool, simulator: bool) -> R
 
 /// Build the same delivery runtime on a non-UIKit Apple target.
 pub fn target_archive(target: &str) -> Result<PathBuf> {
-    build_archive(target, "delivery", None)
+    build_archive(target, "delivery", None, false)
 }
 
 /// Builds the opt-in link unit `exact-apple-<unit>` (`delivery`, `auth` or `account-origin`)
 /// as a static archive for `target` with the device recipe, through its wrapper snapshot like
 /// every device archive. An hourly row builds it in the compiler directory it owns.
-pub(super) fn build_archive(target: &str, unit: &str, paged_code: Option<bool>) -> Result<PathBuf> {
+pub(super) fn build_archive(
+    target: &str,
+    unit: &str,
+    paged_code: Option<bool>,
+    development: bool,
+) -> Result<PathBuf> {
     let root = root();
     let library = format!("exact_apple_{}", unit.replace('-', "_"));
     let package = format!("exact-apple-{unit}");
-    let name = format!("rust-{unit}");
+    let suffix = if development { "-development" } else { "" };
+    let name = format!("rust-{unit}{suffix}");
     let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
         .map(|target| PathBuf::from(target).join(&name))
         .or_else(|| {
@@ -224,6 +230,9 @@ pub(super) fn build_archive(target: &str, unit: &str, paged_code: Option<bool>) 
         .unwrap_or_else(|| root.join("target/skelios").join(&name));
     let directory = target_dir.to_str().ok_or("the archive path is not UTF-8")?;
     let mut args = rust_archive_in(target, directory, &package);
+    if development {
+        push_rustflags(&mut args, &["--cfg", IOS_DEVELOPMENT]);
+    }
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
     if let Some(paged) = paged_code {

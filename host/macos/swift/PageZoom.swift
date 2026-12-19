@@ -17,6 +17,17 @@ struct MacPageZoom {
   }
 }
 
+extension SessionView {
+  // Give AppKit one boundary between window points and page points.
+  // Native children then inherit through their actual containers.
+  override dynamic var safeAreaInsets: NSEdgeInsets { pageZoom.insets(super.safeAreaInsets) }
+  var windowInsets: NSEdgeInsets { super.safeAreaInsets }
+}
+
+@MainActor func macSessionInsets(_ view: NSView) -> NSEdgeInsets? {
+  (view as? SessionView)?.windowInsets
+}
+
 @MainActor func applyMacPageZoom(_ host: SessionView, _ kind: UInt32, _ word: UInt32) {
   if kind == 74 {
     host.pageZoom.low = word
@@ -32,7 +43,8 @@ struct MacPageZoom {
   // Keep scroll offsets and native child frames in document coordinates.
   host.setBoundsSize(host.pageZoom.logical(host.frame.size))
   zoomMacPresentations(host)
-  for view in host.views.values where view.window === host.window {
+  for (id, view) in host.views where view.window === host.window {
+    for carrier in appOuterShadowCarriers(host, id) { carrier.needsDisplay = true }
     view.needsDisplay = true
     view.needsLayout = true
     (view as? SceneLinkTextView)?.textView.needsDisplay = true

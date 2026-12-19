@@ -696,18 +696,19 @@ pub(super) fn restack<'a>(
     let retired = retired.into_iter();
     let mut pending = HashMap::new();
     for gone in retired.clone() {
-        let flags = gone.state_flags() & (Flags::PRELIGHT | Flags::ACTIVE);
-        if flags.is_empty() {
+        let flags = gone.state_flags();
+        if !flags.intersects(Flags::PRELIGHT | Flags::ACTIVE | Flags::FOCUSED) {
             continue;
         }
         if let Some(parent) = std::iter::successors(gone.parent(), WidgetExt::parent)
             .filter_map(|w| w.downcast::<Fixed>().ok())
             .find(|parent| siblings.contains_key(parent))
         {
-            if flags.contains(Flags::ACTIVE) && gone.is::<Button>() && gone.is_focus() {
+            if gone.is::<Button>() && gone.is_focus() {
                 scroll::retire_press(gone, &parent);
             }
-            *pending.entry(parent).or_insert(Flags::empty()) |= flags;
+            *pending.entry(parent).or_insert(Flags::empty()) |=
+                flags & (Flags::PRELIGHT | Flags::ACTIVE);
         }
     }
     for (parent, flags) in pending {

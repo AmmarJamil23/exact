@@ -142,12 +142,22 @@ pub(crate) fn heading(s: &str) -> Option<(u8, usize)> {
 
 fn rule(s: &str) -> bool {
     let t = s.trim();
-    let Some(first) = t.chars().next() else {
+    let bytes = t.as_bytes();
+    let Some(&first) = bytes.first() else {
         return false;
     };
-    matches!(first, '-' | '*' | '_')
-        && t.chars().all(|c| c == first || c == ' ')
-        && t.chars().filter(|&c| c == first).count() >= 3
+    if !matches!(first, b'-' | b'*' | b'_') {
+        return false;
+    }
+    let mut count = 0usize;
+    for &b in bytes {
+        if b == first {
+            count += 1;
+        } else if b != b' ' {
+            return false;
+        }
+    }
+    count >= 3
 }
 
 fn after_quotes(line: &str) -> &str {
@@ -418,7 +428,7 @@ struct Line<'a> {
 }
 
 pub(crate) fn scan(source: &str) -> Vec<Block> {
-    let mut lines = Vec::new();
+    let mut lines = Vec::with_capacity((source.len() / 64).clamp(4, 256));
     let mut at = 0;
     for raw in source.split_inclusive('\n') {
         let text = raw.strip_suffix('\n').unwrap_or(raw);
@@ -429,13 +439,16 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
         at += raw.len();
     }
 
-    let mut blocks: Vec<Block> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::with_capacity((lines.len() / 3).clamp(4, 256));
     let mut open = false; // whether the last block takes continuation lines
     let mut i = 0;
     while i < lines.len() {
         let Line { start, text } = lines[i];
         let end = start + text.len();
-        let (quote, quote_markers, offset) = quote_prefix(text);
+        let (quote, offset) = match text.as_bytes().first() {
+            Some(b' ' | b'>') => scan_quotes(text, |_| {}),
+            _ => (0, 0),
+        };
         let rest = &text[offset..];
         let base = start + offset;
         if rest.trim().is_empty() {
@@ -445,11 +458,13 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
         }
         let mut block = Block::new(BlockKind::Body, start..end);
         block.quote = quote;
-        block.markers.extend(
-            quote_markers
-                .into_iter()
-                .map(|m| (start + m.start..start + m.end, MarkerKind::Hide)),
-        );
+        if quote > 0 {
+            scan_quotes(text, |m| {
+                block
+                    .markers
+                    .push((start + m.start..start + m.end, MarkerKind::Hide));
+            });
+        }
 
         if quote == 0 {
             if let Some((ch, len, info)) = fence(rest) {

@@ -82,7 +82,7 @@ The [Contract lookup card](../../@main/contract/reference/CARD.md) lists more st
 
 ## Answer requests
 
-A test answers no request unless you say so. An `answer fetch` line above the first test answers every matching request as soon as the app sends it. The URL is a prefix.
+Hostless HTTP requests stay local. Put `answer fetch` above the first test to share a reply across tests. The URL is a prefix.
 
 ```contract-test
 answer fetch "https://api.example.com/meal" method GET with 200 {"title":"Breakfast"}
@@ -94,6 +94,8 @@ test "The meal loads":
 ```
 
 Each launch, reload or user input starts a new batch of HTTP requests. `expect request` and `expect no requests` read and clear that batch, including requests a fixture answered.
+
+While any `answer fetch` rule is active, every request needs a matching `answer fetch` or `fail fetch`. A missing reply fails the test and names the method and URL. To inspect requests without answering them, leave out the replies. Use `pass fetch "prefix"` to clear all rules at that prefix.
 
 Both forms of `expect fetch` match requests from the first launch through reloads. A request matches as soon as the app sends it, even if it gets no answer, fails or is cancelled. Neither check clears the batch. Clearing the batch leaves both checks unchanged.
 
@@ -130,6 +132,57 @@ test "Save sends a content type":
 If several requests match, `has header` checks the last one the app sent, regardless of reply order. It fails if none matched or if that request lacked the header. You can check for `Authorization` without reading or printing its value.
 
 The [Notes tests](../../@main/apps/notes/app.test.contract) also check the body of each save request with `expect request` and retry after a failed read.
+
+### Pass a reply to TypeScript
+
+Declare the HTTP source in `app.contract` and pass the decoded value to a function in `app.ts`. A [stateless TypeScript function](typescript.md#what-a-function-can-use) has no `fetch` global in the app or in a test.
+
+```contract
+type Item = { title: string }
+
+source loadItem() -> Item:
+  url "https://fixture.invalid/item"
+
+component App:
+  resource item = loadItem() as shape Item else empty(title="")
+  resource label = formatTitle(item.title) as shape string else empty()
+  view:
+    column:
+      text label testId="title"
+      if failed(item):
+        text "Could not load the item" testId="load-error"
+      if failed(label):
+        text "Could not format the title" testId="format-error"
+```
+
+In `app.ts`, format the title.
+
+```ts
+export function formatTitle(title: string): string {
+  return title.toUpperCase();
+}
+```
+
+In `app.test.contract`, check both the request and the text the function returned.
+
+```contract-test
+answer fetch "https://fixture.invalid/item" with 200 {"title":"ok"}
+
+test "Show the title":
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == "OK"
+
+test "Keep the reply selected when the request arrived":
+  before data
+  expect request GET "https://fixture.invalid/item"
+  expect text "title" == ""
+  answer fetch "https://fixture.invalid/item" with 200 {"title":"later"}
+  clock data
+  expect no requests
+  expect text "title" == "OK"
+```
+
+`before data` lets you inspect the loading screen. `clock data` delivers the held reply and waits for TypeScript to finish. Changing the fixture affects only future requests.
 
 ## Run the tests
 

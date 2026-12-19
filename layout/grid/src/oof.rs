@@ -166,7 +166,7 @@ impl GridFrame {
                     lines.last = Some((last, edge));
                 }
             }
-        } else {
+        } else if !style.grid_container.projected_subgrid {
             let [start, end] = f_baselines
                 .for_export(
                     writing.mode,

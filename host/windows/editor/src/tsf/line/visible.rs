@@ -1,4 +1,4 @@
-use super::{bounds, color::Batch};
+use super::{bounds, color::Batch, ColorInk};
 use crate::tsf::viewport::Paragraph;
 use std::{
     cell::{Cell, RefCell},
@@ -69,17 +69,15 @@ impl Paint {
     }
 }
 
-fn effect_brush(effect: Ref<IUnknown>) -> Result<Option<ID2D1SolidColorBrush>> {
-    effect.as_ref().map(|e| e.cast()).transpose()
-}
-
 #[implement(IDWriteTextRenderer)]
+#[derive(Default)]
 struct Visible {
     paint: Option<Paint>,
     sample: RefCell<Sample>,
     // Translate the old baseline after DirectWrite snaps it.
     shift: f32,
-    colored: Cell<bool>,
+    colors: Cell<usize>,
+    runs: Cell<usize>,
     incomplete: Cell<bool>,
     height: f32,
 }
@@ -92,11 +90,9 @@ unsafe fn visit(
 ) -> Result<ComObject<Visible>> {
     let renderer = ComObject::new(Visible {
         paint,
-        sample: RefCell::default(),
         shift,
         height: (area.bottom - area.top) as f32,
-        colored: Cell::default(),
-        incomplete: Cell::default(),
+        ..Default::default()
     });
     row.layout.Draw(
         None,
@@ -118,7 +114,7 @@ pub(super) unsafe fn draw(
     brush: &ID2D1SolidColorBrush,
     row: &Paragraph,
     area: RECT,
-) -> Result<bool> {
+) -> Result<ColorInk> {
     let paint = Paint {
         target: target.cast()?,
         brush: brush.clone(),
@@ -126,7 +122,8 @@ pub(super) unsafe fn draw(
         batch: RefCell::default(),
         previous: Cell::default(),
     };
-    Ok(visit(row, area, Some(paint), 0.)?.colored.get())
+    let drawn = visit(row, area, Some(paint), 0.)?;
+    Ok(bounds::color_ink(drawn.runs.get(), drawn.colors.get()))
 }
 
 pub(super) unsafe fn retain(
@@ -198,6 +195,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
             let face: IDWriteFontFace2 = base.cast()?;
             let mut metrics = DWRITE_FONT_METRICS1::default();
             face.GetMetrics(&mut metrics);
+            self.runs.set(self.runs.get() + 1);
             let n = run.glyphCount as usize;
             let size = run.fontEmSize;
             let indices = || std::slice::from_raw_parts(run.glyphIndices, n);
@@ -225,9 +223,9 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
                 }
                 let colored = face.IsColorFont().as_bool();
                 if colored {
-                    self.colored.set(true);
+                    self.colors.set(self.colors.get() + n);
                 }
-                let effect = effect_brush(effect)?;
+                let effect = effect.as_ref().map(Interface::cast).transpose()?;
                 let mut batch = paint.batch.try_borrow_mut().map_err(|_| E_UNEXPECTED)?;
                 let draw = |at, glyphs: &DWRITE_GLYPH_RUN| paint.plain(at, glyphs);
                 let plain = colored
@@ -335,7 +333,7 @@ impl IDWriteTextRenderer_Impl for Visible_Impl {
         };
         if let Some(paint) = &self.paint {
             unsafe {
-                let effect = effect_brush(effect)?;
+                let effect = effect.as_ref().map(Interface::cast).transpose()?;
                 paint.flush()?;
                 paint
                     .target

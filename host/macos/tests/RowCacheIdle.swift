@@ -1,3 +1,4 @@
+let macosHasScroll = true
 let macosHasTypography = false
 let macCoreOffMain = true
 func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { w == 1 }
@@ -74,11 +75,26 @@ private func imageBytes(_ img: CGImage) -> Data {
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
   }
 
+  let clock = MacImageClockCache<Int>(
+    entries: 2, bytes: 2048, small: 1024, budget: 2048, maxCost: 1024)
+  func fetch(_ key: Int, rows: Int = 1) -> CGImage {
+    clock.image(for: key) { drawBitmap(rows) }!
+  }
+  let a = fetch(1)
+  let b = fetch(2)
+  precondition(fetch(1) === a)
+  let c = fetch(3)
+  precondition(clock.bytes == 1024 && fetch(1) === a && fetch(3) === c)
+  precondition(fetch(2) !== b, "the unreferenced entry should leave first")
+  precondition(fetch(4, rows: 3) !== fetch(4, rows: 3) && clock.bytes == 1024)
+
   let cache = MacRowImages(active: true)
   let label = makeLabel("row")
   var draws = 0
   func lookup(_ images: MacRowImages) -> CGImage? {
-    images.image(label, ink, CGSize(width: 64, height: 64), 2, space) {
+    let key = MacTextImageKey(
+      label: label, ink: ink, size: CGSize(width: 64, height: 64), scale: 2, space: space)
+    return images.image(for: key) {
       draws += 1
       return drawBitmap(64)
     }
@@ -144,6 +160,11 @@ private func imageBytes(_ img: CGImage) -> Data {
   text.updateLayer()
   precondition(text.layer!.contents as AnyObject? === img1x, "unchanged text re-rendered")
 
+  text.setAccessibilityIdentifier("old")
+  text.resetForRecycle(live: true)
+  configureText()
+  precondition(text.axIdentifier.isEmpty && text.layer!.contents as AnyObject? === img1x)
+
   // A snapshot must draw a deferred row even after the shared image has gone.
   text.setFrameOrigin(NSPoint(x: 0, y: 1000))
   text.viewDidChangeEffectiveAppearance()
@@ -204,4 +225,8 @@ private func imageBytes(_ img: CGImage) -> Data {
   precondition(images.bytes == 0)
 }
 
-MainActor.assumeIsolated { runChecks() }
+checkDrawing()
+MainActor.assumeIsolated {
+  checkTextRasters()
+  runChecks()
+}

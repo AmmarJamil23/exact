@@ -70,9 +70,7 @@ fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> 
     if word == "fit-content" {
         let id = format!("exact.route.{route}.fit.{idx}");
         return Some(SwiftDetent {
-            expr: format!(
-                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-            ),
+            expr: format!("fittedRouteDetent(self, visit, .init(\"{id}\"))"),
             identifier: format!(".init(\"{id}\")"),
             kind: DetentKind::FitContent,
             value: 0.0,
@@ -745,7 +743,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if owner && hooks.window_host && hooks.owner.routed {
         out.push_str("@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }\n");
     }
-    if hooks.owner.regions && hooks.window_host {
+    if hooks.owner.regions && (hooks.window_host || hooks.alerts) {
         out.push_str("@MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }\n");
     }
     if owner && hooks.window_host {
@@ -769,10 +767,12 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
         );
     }
+    if hooks.owner.owner_keyboard && (hooks.window_host || hooks.alerts) {
+        out.push_str("@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }\n");
+    }
     if hooks.owner.owner_keyboard && hooks.window_host {
         out.push_str(
-            r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
-@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+            r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
   refreshMountedOwners(view)
 }
 "#,
@@ -897,17 +897,23 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }}"#
             );
         }
+        out.push_str(include_str!("../../../swift/RouteFit.swift"));
         let _ = writeln!(
             out,
-            r#"@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
+            r#"@MainActor func refreshFitOwner(_ view: SessionView, _ id: UInt32) {{
+  guard let entry = view.entryByNode[id], entry.modal_group != 0,
+    ({fit:?} as [UInt32]).contains(entry.route),
+    let nav = view.modals.navigation[entry.modal_group], !nav.isBeingDismissed,
+    let page = view.controllers[entry.visit], page.navigationController === nav,
+    let sheet = nav.sheetPresentationController,
+    let fit = objc_getAssociatedObject(sheet, RouteFit.key) as? RouteFit,
+    fit.visit == entry.visit, fit.measure(view, page)
+  else {{ return }}
+  sheet.invalidateDetents()
+}}
+@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
   guard !view.modals.navigation.isEmpty else {{ return }}
-  for id in geometry {{
-    guard let entry = view.entryByNode[id], entry.modal_group != 0,
-      ({fit:?} as [UInt32]).contains(entry.route),
-      let nav = view.modals.navigation[entry.modal_group],
-      !nav.isBeingDismissed else {{ continue }}
-    nav.sheetPresentationController?.invalidateDetents()
-  }}
+  for id in geometry {{ refreshFitOwner(view, id) }}
 }}"#
         );
     }
@@ -978,12 +984,8 @@ impl super::SwiftHooks {
     ) {
         self.pinned_headers =
             self.appearance && (dynamic || crate::selection::pinned_headers(plan));
-        self.grouped_rows = self.appearance
-            && (dynamic
-                || plan
-                    .bindings
-                    .iter()
-                    .any(|b| exact_core_plan::presentation::grouped_row(&b)));
+        self.grouped_rows =
+            self.appearance && (dynamic || exact_core_plan::presentation::has_grouped_rows(plan));
         if self.pinned_headers {
             sources.push(crate::root().join("apple/swift/SectionHeaders.swift"));
         }
@@ -1005,8 +1007,27 @@ impl super::SwiftHooks {
             return;
         }
         if self.grouped_rows {
-            let end = exact_core_plan::presentation::UIKIT_GROUPED_ROW_INSET;
-            let _ = writeln!(out, "let groupedSeparatorEnd: CGFloat = {end}");
+            out.push_str(
+                r#"
+nonisolated private let groupedInsets: (row: CGFloat, floor: CGFloat?) = MainActor.assumeIsolated {
+  let inset = UITableView(frame: .zero, style: .insetGrouped).separatorInset
+  let row = max(inset.left, inset.right)
+  // Starting in iOS 27 a collection list consumes the space outside its bounds.
+  if #available(iOS 27, *) { return (row, UIView().layoutMargins.left) }
+  return (row, nil)
+}
+nonisolated var groupedSeparatorEnd: CGFloat { groupedInsets.row }
+@_cdecl("exact_uikit_grouped_insets")
+public func exactUIKitGroupedInsets(
+  _ row: UnsafeMutablePointer<Float>, _ floor: UnsafeMutablePointer<Float>
+) -> Bool {
+  row.pointee = Float(groupedInsets.row)
+  guard let local = groupedInsets.floor else { return false }
+  floor.pointee = Float(local)
+  return true
+}
+"#,
+            );
             // Only a scene with image records can name a list symbol.
             out.push_str(if self.images {
                 include_str!("../../../image-pipeline/GroupedSymbol.swift")

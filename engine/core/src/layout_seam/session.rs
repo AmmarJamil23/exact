@@ -290,16 +290,36 @@ impl LayoutSeam {
         if id == peer {
             return None;
         }
-        let (row, other) = (self.rows.get(id)?, self.rows.get(peer)?);
-        if row.kind != other.kind
-            || row.site.ptr_key() != other.site.ptr_key()
-            || row.state != other.state
-            || row.inline != other.inline
+        let row = self.rows.get(id)?;
+        self.peer_style(
+            peer,
+            row.parent,
+            row.kind,
+            &row.site,
+            &row.state,
+            &row.inline,
+        )
+    }
+
+    pub(super) fn peer_style(
+        &self,
+        peer: SlotId,
+        parent: Option<SlotId>,
+        kind: LayoutKind,
+        site: &StyleSite,
+        state: &SelectorState,
+        inline: &InlineStyle,
+    ) -> Option<Shared> {
+        let other = self.rows.get(peer)?;
+        if kind != other.kind
+            || site.ptr_key() != other.site.ptr_key()
+            || *state != other.state
+            || *inline != other.inline
         {
             return None;
         }
-        if row.parent != other.parent {
-            let parent = self.rows.get(row.parent?)?;
+        if parent != other.parent {
+            let parent = self.rows.get(parent?)?;
             let previous = self.rows.get(other.parent?)?;
             if !parent.style.0.identical(&previous.style.0) {
                 return None;
@@ -1027,6 +1047,7 @@ impl Turn<'_> {
             site,
             InlineStyle::default(),
             None,
+            None,
         )?;
         self.body_paint(id, None)?;
         Ok(id)
@@ -1039,6 +1060,7 @@ impl Turn<'_> {
         space: Constraints,
         site: StyleSite,
         inline: InlineStyle,
+        peer: Option<SlotId>,
         before: Option<&mut crate::keyed::InsertPoint>,
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
@@ -1058,6 +1080,7 @@ impl Turn<'_> {
                 id,
                 row,
                 text,
+                peer,
                 &mut s.scratch.journal,
                 &mut s.layout_links.driver,
             )?;

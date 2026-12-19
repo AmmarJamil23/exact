@@ -98,7 +98,7 @@ impl Properties {
         }
     }
     pub fn owned(&self, field: StringProperty) -> Result<Option<alloc::string::String>, CoreFault> {
-        self.string(field).map(|t| t.try_string()).transpose()
+        self.with_string(field, super::owned_text).transpose()
     }
     pub fn string(&self, field: StringProperty) -> Option<Text> {
         self.0.as_ref()?.read(|f| f.strings[field as usize].clone())
@@ -116,6 +116,11 @@ impl Properties {
         self.0
             .as_ref()
             .is_some_and(|h| h.read(|f| f.strings[field as usize].is_some()))
+    }
+    pub fn has_role_token(&self, token: &str) -> bool {
+        self.with_string(StringProperty::RoleTokens, |roles| {
+            roles.split_ascii_whitespace().any(|role| role == token)
+        }) == Some(true)
     }
     pub(crate) fn string_eq(&self, field: StringProperty, expected: &str) -> bool {
         self.with_string(field, |s| s == expected) == Some(true)
@@ -230,7 +235,7 @@ impl RecentProperties {
 
 #[derive(Default)]
 pub(crate) struct PropertyStorage {
-    pool: Option<Pool<Retained>>,
+    pub(super) pool: Option<Pool<Retained>>,
 }
 impl PropertyStorage {
     fn is_noop(current: &Properties, write: &PropertyWrite) -> bool {
@@ -579,9 +584,8 @@ impl super::TextNode {
     pub fn display_fields(&self, text: bool, input: bool) -> Result<DisplayFields, CoreFault> {
         let props = &self.properties;
         let heading = props
-            .string(StringProperty::RoleTokens)
-            .filter(|s| *s == "heading")
-            .map(|_| {
+            .string_eq(StringProperty::RoleTokens, "heading")
+            .then(|| {
                 (
                     props.heading_level().unwrap_or(2),
                     self.layout.map_or(16., |l| l.text.size(l.font_size)),
@@ -591,9 +595,9 @@ impl super::TextNode {
                 )
             });
         let value = if text {
-            Some(self.text.clone())
+            Some(self.text.try_string()?)
         } else if input {
-            props.string(StringProperty::Value)
+            props.owned(StringProperty::Value)?
         } else {
             None
         };
@@ -606,10 +610,7 @@ impl super::TextNode {
             role: props.role(),
             heading,
             label: props.owned(StringProperty::Label)?,
-            text: value
-                .filter(|s| *s != "")
-                .map(|s| s.try_string())
-                .transpose()?,
+            text: value.filter(|s| !s.is_empty()),
         })
     }
     pub fn frame(&self) -> [f32; 4] {

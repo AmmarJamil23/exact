@@ -796,3 +796,28 @@ fn wall_clock_follows_the_resource_even_without_a_timer() {
         }
     }
 }
+
+#[test]
+fn dialog_owner_does_not_require_a_router_or_programmatic_commands() {
+    let config = MacosAppConfig::defaults_for("Review");
+    for (role, sheet) in [("", true), ("role=\"alertdialog\"", false)] {
+        let source = format!(
+            r#"component App:
+  view:
+    column:
+      button "Ask" commandfor="sheet" command="show-modal"
+      dialog id="sheet" {role}:
+        text "Content"
+        button "Done" commandfor="sheet" command="close"
+"#
+        );
+        let plan = contract::compile(&source).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert!(!selected.router && !selected.dialog_commands);
+        let (_, links) = emit_links(&selected);
+        assert_eq!(links.contains("let exact_session_update_owner ="), sheet);
+        assert_eq!(links.contains("final class AppRoutePane"), sheet);
+        assert!(!links.contains("class MacRouteSheet"));
+        assert!(!links.contains("func attachRoute("));
+    }
+}

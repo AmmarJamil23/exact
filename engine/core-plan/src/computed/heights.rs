@@ -116,7 +116,11 @@ impl HeightReads {
         } else if let Some(body) = crate::code::alternative_body(p, id) {
             self.heights::<false>(p, body, None, &mut values);
         }
-        let result = Rc::new(values);
+        let result = if values.len() > 1 {
+            self.distinct(values.iter()).unwrap_or_default()
+        } else {
+            Rc::new(values)
+        };
         // A dependency that read an unfinished ancestor must be revisited.
         if self.earliest < self.depth {
             self.values.remove(&key);
@@ -231,17 +235,29 @@ impl HeightReads {
         if into.is_empty() {
             *into = other;
         } else if !other.is_empty() && !Rc::ptr_eq(into, &other) {
-            let mut seen = BTreeSet::new();
-            let mut merged = Vec::new();
-            for (v, initial) in into.iter().chain(other.iter()) {
-                self.charge(1 + v.text_len() / 32)?;
-                if seen.insert((v.as_str(), v.as_number().map(f64::to_bits), *initial)) {
-                    merged.push((v.clone(), *initial));
-                }
-            }
-            *into = Rc::new(merged);
+            *into = self.distinct(into.iter().chain(other.iter()))?;
         }
         Some(())
+    }
+
+    // Equal fragments still form a singleton for concatenation. One path
+    // from the initializer suffices even if an action writes it again.
+    fn distinct<'a>(
+        &mut self,
+        input: impl Iterator<Item = &'a (Value, bool)>,
+    ) -> Option<Candidates> {
+        let mut seen = BTreeMap::new();
+        let mut values = Vec::new();
+        for (v, initial) in input {
+            self.charge(1 + v.text_len() / 32)?;
+            let key = (v.as_str(), v.as_number().map(f64::to_bits));
+            let index = seen.entry(key).or_insert_with(|| {
+                values.push((v.clone(), false));
+                values.len() - 1
+            });
+            values[*index].1 |= *initial;
+        }
+        Some(Rc::new(values))
     }
 
     fn map(

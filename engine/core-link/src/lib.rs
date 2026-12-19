@@ -158,6 +158,7 @@ pub const DYNAMIC: Links = Links {
         | exact_core_plan::ROOT_FONT
         | exact_core_plan::HOST_COMMANDS,
     style_column: None,
+    uikit_row_inset: None,
     layout: Some(exact_core_layout::driver_all_without_inline),
     body: exact_core_plan::Bodies {
         admits: None,
@@ -615,6 +616,7 @@ fn emit_for_with_sites(
         host,
         paint_gaps,
     )
+    .transpose()?
     .unwrap_or_else(|| "None".into());
     if host == AdmissionHost::UIKit && !paint_gaps.is_empty() {
         return Err(native::paint_refusal(p, paint_gaps));
@@ -775,7 +777,7 @@ fn emit_for_with_sites(
     select(plan::ROOT_FONT, plan::sets_root_font(used));
     writeln!(
         out,
-        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
+        "    product: Some(&exact_core_plan::Product {{ flex: {flex}, grid: {grid}, buttons: {buttons}, bound_edges: &{edges:?} }}),\n    clipboard: {clipboard},\n    property_mask: {property_mask},\n    decoder: exact_core_plan::Decoder::{decoder}({property_mask}, PAGED_CODE),\n    style_column: {style_column},\n    uikit_row_inset: None,\n    run: {run},\n    layout: {layout},\n    routes: {routes},\n    regions: {regions},\n    clips: {clips},\n    styles: {styles},\n    data: {data},\n    fetches: {fetches},\n    theme: {theme},\n    columns: {columns},\n    native: {native},\n}}\n}}"
     )
     .unwrap();
     Ok((out, uses_data))
@@ -801,6 +803,7 @@ pub fn linked_styles(p: &Plan) -> Option<String> {
         AdmissionHost::CURRENT,
         &mut Vec::new(),
     )
+    .and_then(Result::ok)
 }
 
 fn style_entries(
@@ -814,7 +817,7 @@ fn style_entries(
     base_links: Links,
     host: AdmissionHost,
     paint_gaps: &mut Vec<exact_plan::BindingsId>,
-) -> Option<String> {
+) -> Option<Result<String, String>> {
     use exact_kernel_style::StyleId;
     use paint::PaintField as F;
     let styles = base_links.styles?;
@@ -1086,7 +1089,10 @@ fn style_entries(
                 continue 'bindings;
             }
             if !decided && height {
-                emit(v, parse_fn(p, &b, v)?, None)?;
+                let Some(declaration) = parse_fn(p, &b, v) else {
+                    return Some(Err(format!("cannot link line-height for binding {index}")));
+                };
+                emit(v, declaration, None)?;
             }
         }
         if height {
@@ -1228,9 +1234,9 @@ fn style_entries(
     });
     if scalar {
         let typo = typography_fn.map_or_else(String::new, |f| format!("typography: Some({f}), "));
-        return Some(format!(
+        return Some(Ok(format!(
             "Some(&exact_core_plan::StyleUnit {{ borders: {borders}, {named}{typo}..exact_core_plan::SCALAR_STYLES }})"
-        ));
+        )));
     }
     let components = !p.component_defs.is_empty();
     let display_scope = if bound_display {
@@ -1416,5 +1422,5 @@ fn style_entries(
     if !math_roots.is_empty() {
         out.push('}');
     }
-    Some(out)
+    Some(Ok(out))
 }

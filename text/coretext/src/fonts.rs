@@ -4,9 +4,9 @@
 use crate::{
     certify::{cmap_ascii_mask, cmap_gid, FaceCert},
     ffi::*,
+    FastHashMap,
 };
 use exact_layout::{FontId, FontMetrics, Lang};
-use std::collections::HashMap;
 
 struct Face {
     name: String,
@@ -63,24 +63,24 @@ pub enum StackMember {
 pub struct Fonts {
     faces: Vec<Face>,
     /// System faces keyed by CSS weight and italic. Regular upright is face zero.
-    system_faces: HashMap<(u16, bool), u32>,
+    system_faces: FastHashMap<(u16, bool), u32>,
     /// Lazily interned generic `(family: 0..4, italic: 0..2, bold: 0..2)` face indices.
     generic_faces: [Option<u32>; 16],
     /// Custom font stacks keyed by plan stack index (`>= 8`).
-    custom_stacks: HashMap<u16, Vec<StackMember>>,
+    custom_stacks: FastHashMap<u16, Vec<StackMember>>,
     /// Bundled font face sources keyed by declared family alias name (`Wave 5a B6`).
-    bundled_families: HashMap<String, Vec<BundledFaceSpec>>,
+    bundled_families: FastHashMap<String, Vec<BundledFaceSpec>>,
     /// Lazily loaded bundled font files keyed by relative resource path.
-    bundled_face_ids: HashMap<String, Option<u32>>,
+    bundled_face_ids: FastHashMap<String, Option<u32>>,
     /// Lazily resolved `(stack_idx, italic, weight)` face indices for custom stacks.
-    custom_resolved: HashMap<(u16, bool, u16), u32>,
-    sized: HashMap<FontId, CtFont>,
+    custom_resolved: FastHashMap<(u16, bool, u16), u32>,
+    sized: FastHashMap<FontId, CtFont>,
     /// Cached Core Text attribute dictionaries keyed by `(FontId, Lang)`.
-    attrs_cache: HashMap<(FontId, Lang), CfDictionary>,
+    attrs_cache: FastHashMap<(FontId, Lang), CfDictionary>,
     /// Cached metrics per sized `FontId`.
-    metrics_cache: HashMap<FontId, FontMetrics>,
+    metrics_cache: FastHashMap<FontId, FontMetrics>,
     /// The fonts Core Text has reported for runs, by address.
-    met: HashMap<usize, (CtFont, FontId)>,
+    met: FastHashMap<usize, (CtFont, FontId)>,
     langs: Vec<(String, CfString)>,
 }
 
@@ -97,16 +97,16 @@ impl Fonts {
         let name = font.postscript_name();
         Self {
             faces: vec![Face::new(name, font)],
-            system_faces: HashMap::new(),
+            system_faces: FastHashMap::default(),
             generic_faces: [None; 16],
-            custom_stacks: HashMap::new(),
-            bundled_families: HashMap::new(),
-            bundled_face_ids: HashMap::new(),
-            custom_resolved: HashMap::new(),
-            sized: HashMap::new(),
-            attrs_cache: HashMap::new(),
-            metrics_cache: HashMap::new(),
-            met: HashMap::new(),
+            custom_stacks: FastHashMap::default(),
+            bundled_families: FastHashMap::default(),
+            bundled_face_ids: FastHashMap::default(),
+            custom_resolved: FastHashMap::default(),
+            sized: FastHashMap::default(),
+            attrs_cache: FastHashMap::default(),
+            metrics_cache: FastHashMap::default(),
+            met: FastHashMap::default(),
             langs: vec![],
         }
     }
@@ -334,12 +334,12 @@ impl Fonts {
     /// Clears cached sized handles, attribute dictionaries, and metrics on host
     /// typography environment changes (Dynamic Type, Bold Text, locale, fonts).
     pub(crate) fn clear_environment_caches(&mut self) {
-        self.sized.clear();
-        self.attrs_cache.clear();
-        self.metrics_cache.clear();
-        self.met.clear();
+        self.sized = FastHashMap::default();
+        self.attrs_cache = FastHashMap::default();
+        self.metrics_cache = FastHashMap::default();
+        self.met = FastHashMap::default();
         self.generic_faces = [None; 16];
-        self.custom_resolved.clear();
+        self.custom_resolved = FastHashMap::default();
         let sys = CtFont::system(16.);
         for (&(weight, italic), &idx) in &self.system_faces {
             let font = sys.with_traits(weight_trait(weight), italic);
@@ -440,8 +440,14 @@ impl Fonts {
         let idx = (id.0 as usize).min(self.faces.len() - 1);
         let face = &mut self.faces[idx];
         let font = &face.font;
-        let cert = face.cert.get_or_insert_with(|| FaceCert::analyze(font));
-        (cert, font)
+        if face.cert.is_none() {
+            let cmap = face.cmap.get_or_insert_with(|| font.table(*b"cmap"));
+            face.cert = Some(FaceCert::analyze_with_cmap(
+                font,
+                cmap.as_ref().map(CfData::bytes),
+            ));
+        }
+        (face.cert.as_mut().unwrap(), font)
     }
     pub fn metrics(&mut self, id: FontId) -> FontMetrics {
         let id = self.concrete_id(id);

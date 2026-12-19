@@ -56,6 +56,7 @@ object AndroidHybridRegressionTest {
         testFieldResults()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
+        testOwnerSettleWaiters()
         testVectorIconReuse()
         val raw = "demo://open/a?token=+&next=%2F#é"
         val template = "/inbox?received=%s"
@@ -74,6 +75,7 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
+        testPhotoRelease()
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()

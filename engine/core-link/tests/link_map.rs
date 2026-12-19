@@ -855,8 +855,17 @@ fn report(name: &str, map: &Map) {
 }
 
 #[test]
+fn each_product_matches_its_emitted_links() {
+    check_products(false);
+}
+
+#[test]
 #[ignore = "builds release products; the hourly row runs it"]
 fn each_product_links_only_what_its_plan_uses() {
+    check_products(true);
+}
+
+fn check_products(link_release: bool) {
     let mut failures = Vec::new();
     for p in &PRODUCTS {
         let compiled = plan(p.contract);
@@ -875,6 +884,9 @@ fn each_product_links_only_what_its_plan_uses() {
                 "{}: the emitted links differ from the product's",
                 p.name
             ));
+            continue;
+        }
+        if !link_release {
             continue;
         }
         let map = product(&format!("product_{}", p.name), &compiled.encode());

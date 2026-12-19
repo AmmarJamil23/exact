@@ -812,3 +812,21 @@ fn a_refill_mounts_wrappers_in_their_final_style() {
         assert_eq!(s.core().layout_output(slot).unwrap().rect.height, 32 * 64);
     }
 }
+
+#[test]
+fn burst_trim_releases_both_window_buffers() {
+    let plan = contract::compile(DOC).unwrap();
+    let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
+    let id = s.target("list").unwrap();
+    for range in [0..16, -320..16, -320..336, -4..336, -4..20] {
+        s.action(ActionsId(0), &[numbers(range)]).unwrap();
+    }
+    let list = s.list(id).unwrap();
+    assert_eq!(list.len(), 24);
+    assert_eq!(list.row(0).item, Value::Number(-4.));
+    assert_eq!(list.row(23).item, Value::Number(19.));
+    for end in [&list.prefix, &list.suffix] {
+        assert_eq!(end.len(), 4);
+        assert!(end.capacity() <= 8, "capacity {}", end.capacity());
+    }
+}
