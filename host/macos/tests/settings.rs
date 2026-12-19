@@ -21,3 +21,47 @@ fn standalone_appkit_links_root_settings_only_for_persisted_slots() {
         }
     }
 }
+
+#[test]
+fn macos_release_swift_and_linker_flags_trim_metadata_and_preserve_dsym_and_tls() {
+    let swift = exact_macos::build::release_swift_flags();
+    for required in [
+        "-Osize",
+        "-g",
+        "-emit-object",
+        "-disable-reflection-metadata",
+        "-internalize-at-link",
+        "-conditional-runtime-records",
+        "-mergeable-traps",
+    ] {
+        assert!(swift.contains(&required), "missing {required}: {swift:?}");
+    }
+    assert!(
+        !swift.contains(&"-mergeable-symbols"),
+        "deprecated -mergeable-symbols must stay absent"
+    );
+
+    let signed = exact_macos::build::release_link_flags(false);
+    let unsigned = exact_macos::build::release_link_flags(true);
+    for required in [
+        "-no-stdlib-rpath",
+        "-dead_strip_dylibs",
+        "-no_exported_symbols",
+        "-objc_stubs_small",
+        "-no_function_starts",
+    ] {
+        assert!(signed.iter().any(|a| a == required), "signed: {signed:?}");
+        assert!(
+            unsigned.iter().any(|a| a == required),
+            "unsigned: {unsigned:?}"
+        );
+    }
+    assert!(signed.iter().any(|a| a == "-no_adhoc_codesign"));
+    assert!(!unsigned.iter().any(|a| a == "-no_adhoc_codesign"));
+    for forbidden in ["-S", "-merge_zero_fill_sections"] {
+        assert!(
+            !signed.iter().any(|a| a == forbidden),
+            "release link flags must not pass {forbidden} before dsymutil/TLS setup"
+        );
+    }
+}

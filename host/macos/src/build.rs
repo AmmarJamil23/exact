@@ -317,9 +317,48 @@ fn development_flags() -> Vec<String> {
     strings(&["-Onone", "-D", "DEVELOPMENT"])
 }
 
+/// Swift release object flags: keep `-g` so `dsymutil` captures Swift DWARF before
+/// `strip -S -x`, while trimming reflection metadata and enabling dead-stripping of
+/// internalized Swift symbols, runtime records, and duplicate trap blocks.
+pub fn release_swift_flags() -> &'static [&'static str] {
+    &[
+        "-Osize",
+        "-g",
+        "-emit-object",
+        "-Xfrontend",
+        "-disable-reflection-metadata",
+        "-Xfrontend",
+        "-internalize-at-link",
+        "-Xfrontend",
+        "-conditional-runtime-records",
+        "-Xfrontend",
+        "-mergeable-traps",
+    ]
+}
+
+/// Release linker flags that shrink Mach-O `__TEXT`/`__LINKEDIT` and drop unused dylib
+/// loads while preserving `LC_UUID`, pre-strip `dsymutil` symbolication, and TLS layout.
+pub fn release_link_flags(unsigned: bool) -> Vec<String> {
+    let mut flags = strings(&[
+        "-no-stdlib-rpath",
+        "-Xlinker",
+        "-dead_strip_dylibs",
+        "-Xlinker",
+        "-no_exported_symbols",
+        "-Xlinker",
+        "-objc_stubs_small",
+        "-Xlinker",
+        "-no_function_starts",
+    ]);
+    if !unsigned {
+        flags.extend(strings(&["-Xlinker", "-no_adhoc_codesign"]));
+    }
+    flags
+}
+
 fn swift_job_flags(work: &Path, release: bool, help: &str) -> Vec<String> {
     let mut flags = if release {
-        strings(&["-Osize", "-g", "-emit-object"])
+        strings(release_swift_flags())
     } else {
         development_flags()
     };
@@ -826,6 +865,9 @@ fn build_compiled(
     }
     swift_args.extend(frameworks(&selected));
     swift_args.extend(strings(&["-Xlinker", "-dead_strip"]));
+    if options.release {
+        swift_args.extend(release_link_flags(options.unsigned));
+    }
     for (enabled, symbol) in [
         (selected.worlds, "_exact_snapshot_admits_canvas"),
         (selected.origin, "_exact_apple_origin_start"),

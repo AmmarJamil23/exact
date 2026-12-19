@@ -308,30 +308,41 @@ fn bake_and_verify_world_shaders(
             dir.join("Cargo.toml")
         };
         let manifest_str = manifest_for_bake.display().to_string();
+        let dest_str = dest.display().to_string();
+        let meta_str = meta.display().to_string();
+        let run_bake = |args: &[&str], assets: Option<&str>, label: &str| -> Result<_> {
+            let mut cmd = Command::new("cargo");
+            cmd.args([
+                "run",
+                "--locked",
+                "--manifest-path",
+                &manifest_str,
+                "-p",
+                package,
+                "--example",
+                "bake_shaders",
+                "--",
+            ])
+            .args(args)
+            .env_remove("CARGO_ENCODED_RUSTFLAGS");
+            if let Some(path) = assets {
+                cmd.args(["--assets", path]);
+            }
+            cmd.status()
+                .map_err(|e| format!("failed to spawn {label} for {package}: {e}").into())
+        };
 
         let asset_dest = if world_audit::world_requires_assets(dir, package)? {
             let asset_file = world_audit::asset_bundle_filename(index);
             let adest = crate_dir.join(&asset_file);
-            let status = Command::new("cargo")
-                .args([
-                    "run",
-                    "--locked",
-                    "--manifest-path",
-                    &manifest_str,
-                    "-p",
-                    package,
-                    "--example",
-                    "bake_shaders",
-                    "--",
-                    "--bake-assets",
-                    &adest.display().to_string(),
-                ])
-                .env_remove("CARGO_ENCODED_RUSTFLAGS")
-                .status()
-                .map_err(|e| {
-                    format!("failed to spawn bake_shaders --bake-assets for {package}: {e}")
-                })?;
-            if !status.success() {
+            let adest_str = adest.display().to_string();
+            if !run_bake(
+                &["--bake-assets", &adest_str],
+                None,
+                "bake_shaders --bake-assets",
+            )?
+            .success()
+            {
                 return Err(format!("baking multi-family assets for {package} failed").into());
             }
             let abytes = fs::read(&adest)
@@ -339,65 +350,28 @@ fn bake_and_verify_world_shaders(
             world_audit::verify_asset_bundle_magic(&abytes, package, &adest)?;
             bundles.push(abytes);
             baked_assets.insert(surface.clone(), asset_file);
-            Some(adest)
+            Some(adest_str)
         } else {
             None
         };
 
-        let mut bake_cmd = Command::new("cargo");
-        bake_cmd
-            .args([
-                "run",
-                "--locked",
-                "--manifest-path",
-                &manifest_str,
-                "-p",
-                package,
-                "--example",
-                "bake_shaders",
-                "--",
-                "--contract",
-                bake_target,
-                &dest.display().to_string(),
-                "--meta",
-                &meta.display().to_string(),
-            ])
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
-        if let Some(adest) = &asset_dest {
-            bake_cmd.args(["--assets", &adest.display().to_string()]);
-        }
-        let bake_status = bake_cmd
-            .status()
-            .map_err(|e| format!("failed to spawn bake_shaders for {package}: {e}"))?;
-        if !bake_status.success() {
+        if !run_bake(
+            &["--contract", bake_target, &dest_str, "--meta", &meta_str],
+            asset_dest.as_deref(),
+            "bake_shaders",
+        )?
+        .success()
+        {
             return Err(
                 format!("baking Metal shaders for {package} ({bake_target}) failed").into(),
             );
         }
 
-        let mut verify_cmd = Command::new("cargo");
-        verify_cmd
-            .args([
-                "run",
-                "--locked",
-                "--manifest-path",
-                &manifest_str,
-                "-p",
-                package,
-                "--example",
-                "bake_shaders",
-                "--",
-                "--verify",
-                bake_target,
-                &dest.display().to_string(),
-            ])
-            .env_remove("CARGO_ENCODED_RUSTFLAGS");
-        if let Some(adest) = &asset_dest {
-            verify_cmd.args(["--assets", &adest.display().to_string()]);
-        }
-        let verify_status = verify_cmd
-            .status()
-            .map_err(|e| format!("failed to spawn bake_shaders --verify for {package}: {e}"))?;
+        let verify_status = run_bake(
+            &["--verify", bake_target, &dest_str],
+            asset_dest.as_deref(),
+            "bake_shaders --verify",
+        )?;
         world_audit::require_verifier_success(
             verify_status.success(),
             package,
@@ -605,22 +579,22 @@ fn ld_r_args(
     min_version: &str,
     sdk_version: &str,
 ) -> Vec<String> {
-    vec![
-        "ld".into(),
-        "-r".into(),
-        "-arch".into(),
-        arch.into(),
-        "-platform_version".into(),
-        platform.into(),
-        min_version.into(),
-        sdk_version.into(),
-        "-exported_symbol".into(),
-        "_exact_world_*".into(),
-        "-force_load".into(),
-        archive.display().to_string(),
-        "-o".into(),
-        isolated.display().to_string(),
-    ]
+    strings(&[
+        "ld",
+        "-r",
+        "-arch",
+        arch,
+        "-platform_version",
+        platform,
+        min_version,
+        sdk_version,
+        "-exported_symbol",
+        "_exact_world_*",
+        "-force_load",
+        &archive.display().to_string(),
+        "-o",
+        &isolated.display().to_string(),
+    ])
 }
 
 fn xcrun(args: &[impl AsRef<std::ffi::OsStr>], paths: &[&Path]) -> Result<String> {
@@ -725,6 +699,25 @@ pub(super) fn build_archive(
     build_archive_with_options(root, app_dir, worlds, target, out_dir, false, false)
 }
 
+/// Cargo `--config` overrides for release world builds: preserve line tables for `dsymutil`
+/// and enable fat LTO on macOS release builds so `ld -r -force_load` drops dead crate code.
+pub(super) fn world_release_cargo_configs(
+    target: &str,
+    debug_info: bool,
+) -> &'static [&'static str] {
+    const CONFIGS: &[&str] = &[
+        "profile.release.debug=\"line-tables-only\"",
+        "profile.release.strip=false",
+        "profile.release.lto=\"fat\"",
+    ];
+    let len = match (debug_info, target.ends_with("-darwin")) {
+        (true, true) => 3,
+        (true, false) => 2,
+        (false, _) => 0,
+    };
+    &CONFIGS[..len]
+}
+
 pub(super) fn build_archive_with_options(
     root: &Path,
     app_dir: &Path,
@@ -768,20 +761,17 @@ pub(super) fn build_archive_with_options(
         &extra_flags,
     );
     let manifest_str = manifest.display().to_string();
-    let mut cargo_args = vec![
-        "build".to_owned(),
-        "--manifest-path".to_owned(),
-        manifest_str,
-        "--release".to_owned(),
-        "--target".to_owned(),
-        target.to_owned(),
-        "--message-format=json-render-diagnostics".to_owned(),
-    ];
-    if debug_info {
-        cargo_args.push("--config".to_owned());
-        cargo_args.push("profile.release.debug=\"line-tables-only\"".to_owned());
-        cargo_args.push("--config".to_owned());
-        cargo_args.push("profile.release.strip=false".to_owned());
+    let mut cargo_args = strings(&[
+        "build",
+        "--manifest-path",
+        &manifest_str,
+        "--release",
+        "--target",
+        target,
+        "--message-format=json-render-diagnostics",
+    ]);
+    for config in world_release_cargo_configs(target, debug_info) {
+        cargo_args.extend(strings(&["--config", config]));
     }
     let target_sub = if snapshot_capture {
         "world-target-snap"
