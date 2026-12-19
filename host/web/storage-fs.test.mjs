@@ -147,22 +147,21 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
     const store = createFileStore('webkit-private-fallback');
     try {
       const payload = new Uint8Array([1, 2, 3, 4]);
-      const nine = new Uint8Array(9).fill(7);
+      const nine = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8]);
       await store.putBlob('app:/cache/typed.png', new File([payload], 'a.png', { type: 'image/png' }));
       await store.putBlob('app:/cache/untyped.png', new Blob([payload]));
       await store.putBlob('app:/cache/picked-large.bin', new File([nine], 'big.bin', { type: 'application/octet-stream' }));
       await store.writeFile('app:/cache/written-large.bin', nine);
       await store.copyFile('app:/cache/typed.png', 'app:/cache/copied.png');
-      await store.copyFile('app:/cache/picked-large.bin', 'app:/cache/copied-large.bin');
+      const path = 'app:/cache/copied-large.bin', part = 'app:/cache/part';
+      await store.copyFile('app:/cache/picked-large.bin', path);
       await store.appendFile('app:/cache/typed.png', new Uint8Array([5]));
       await store.appendFile('app:/cache/picked-large.bin', new Uint8Array([8]));
       const typed = await store.blob('app:/cache/typed.png', 'application/octet-stream');
       const untyped = await store.blob('app:/cache/untyped.png', 'image/webp');
       const copied = await store.blob('app:/cache/copied.png', '');
-      const pickedBody = (await store.blob('app:/cache/picked-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
-      const copiedBody = (await store.blob('app:/cache/copied-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
-      const pickedImage = await store.blob('app:/cache/picked-large.bin', '', 8).catch(e => e.code);
-      const writtenBody = await store.blob('app:/cache/written-large.bin', '', 8, 'exactBodyFrom', true).catch(e => e.code);
+      const body = async file => (await store.blob(file, '', 8, 'exactBodyFrom', true)).blob;
+      await store.writeFile(part, await store.readRange(path, 3, 3, { expect: await store.stat(path) }));
       const refused = await store.putBlob('app:/cache/refused.png', new Blob([payload]), () => new Error('stopped')).then(() => 'ok', e => e.message);
       // QuotaExceededError must never trigger fallback on a fresh store.
       failMode = 'quota';
@@ -190,14 +189,12 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
         typedType: typed.blob.type,
         untypedType: untyped.blob.type,
         copiedType: copied.blob.type,
-        pickedBody,
-        copiedBody,
-        pickedImage,
-        writtenBody,
-        refused,
-        quotaErr,
-        abortErr,
-        attemptsAfterAbort,
+        part: Array.from(new Uint8Array(await (await body(part)).arrayBuffer())),
+        pickedBody: (await body('app:/cache/picked-large.bin')).size,
+        copiedBody: (await body(path)).size,
+        pickedImage: await store.blob('app:/cache/picked-large.bin', '', 8).catch(e => e.code),
+        writtenBody: await body('app:/cache/written-large.bin').catch(e => e.code),
+        refused, quotaErr, abortErr, attemptsAfterAbort,
       };
     } finally {
       IDBObjectStore.prototype.put = originalPut;
@@ -210,6 +207,7 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
     typedType: 'image/png',
     untypedType: 'image/webp',
     copiedType: 'image/png',
+    part: [3, 4, 5],
     pickedBody: 10,
     copiedBody: 9,
     pickedImage: 'too-large',
