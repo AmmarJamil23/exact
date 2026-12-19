@@ -1014,6 +1014,9 @@ export function completeBuild(app, platform, target, graph, messages, roots, env
   const roleOf = (path) => targetDirs.some(dir => under(dir, path)) ? target : 'host';
   // The Mac companion can build the same crate with different features. Index the host first for shared outputs.
   const generated = scripts.map(m => ({ path: resolve(m.out_dir), pkg: graph.packages.get(m.package_id), role: roleOf(m.out_dir) + (m.cargo?.helper ? ':helper' : '') }));
+  if (platform === 'macos') for (const group of Map.groupBy(generated, g => g.pkg.name).values())
+    if (new Set(group.map(g => g.pkg.version)).size > 1)
+      for (const g of group) if (g.pkg.id !== graph.root.id) g.role += '@' + g.pkg.version;
   const rootOutput = generated.find((g) => g.pkg.id === graph.root.id && g.role === target)?.path;
   if (!rootOutput) throw new Error('Cargo did not report the selected target bake output');
   const baked = existsSync(resolve(rootOutput, 'compat.json')) ? rootOutput : env.EXACT_BAKED /* a bake before Cargo keeps the plan and its receipts apart (linked-plan.mjs) */, compat = parseJson(readFileSync(resolve(baked, 'compat.json'), 'utf8'));
