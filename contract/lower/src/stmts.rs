@@ -59,18 +59,21 @@ impl Lowerer<'_> {
         &mut self,
         action: ActionsId,
         asm: &mut Asm,
-        stmts: &[Stmt],
+        mut stmts: &[Stmt],
         scope: &Scope,
         locals: &mut u16,
-        arguments: usize,
+        mut arguments: usize,
     ) -> Result<(), LowerError> {
         let mut scope = scope.clone();
-        let mut bound = 0;
-        for (i, stmt) in stmts.iter().enumerate() {
+        let start = *locals;
+        while let Some((stmt, rest)) = stmts.split_first() {
+            stmts = rest;
+            let parameter = arguments > 0;
+            arguments = arguments.saturating_sub(1);
             if let Stmt::Let { name, expr, .. } = stmt {
                 // Expanded calls start with a let for each capture and argument.
                 // Collection write sites address those locals outside the plan.
-                if i < arguments && self.origin.is_none() {
+                if parameter && self.origin.is_none() {
                     if let Some((source, ty)) = expr::immutable_binding(self, expr, &scope, *locals)
                     {
                         scope.push(vec![(name.clone(), source, ty.clone())]);
@@ -81,27 +84,30 @@ impl Lowerer<'_> {
                 asm.bind_local();
                 let at = crate::next_local(locals, expr.span())?;
                 scope.push(vec![(name.clone(), Ref::Local(u32::from(at)), ty)]);
-                bound += 1;
                 continue;
             }
             if let Stmt::Command { args, span, .. } = stmt {
                 let shapes = &self.types.shapes;
-                if shapes.named_origin_add(*span) && uses_write_id(&stmts[i + 1..], *span, shapes) {
+                if shapes.named_origin_add(*span) && uses_write_id(stmts, *span, shapes) {
                     self.origin_write(asm, args, *span, &scope, *locals, true)?;
                     let at = crate::next_local(locals, *span)?;
                     scope.push_write_id(*span, u32::from(at));
-                    bound += 1;
                     continue;
                 }
             }
-            // Keep the statement dispatch frame off the stack across expanded calls.
             if let Stmt::Call { args, body, .. } = stmt {
-                self.block(action, asm, body, &scope, locals, args.len())?;
+                // A final call can drop its locals together with the caller's.
+                if stmts.is_empty() {
+                    stmts = body;
+                    arguments = args.len();
+                } else {
+                    self.block(action, asm, body, &scope, locals, args.len())?;
+                }
             } else {
                 self.stmt(action, asm, stmt, &scope, locals)?;
             }
         }
-        for _ in 0..bound {
+        while *locals > start {
             *locals -= 1;
             asm.drop_local();
         }

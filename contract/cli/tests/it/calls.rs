@@ -564,9 +564,13 @@ component Row
 fn a_let_after_a_call_reads_its_own_value_in_the_callees_freed_local() {
     let src = r#"component App
   state out = ""
+  state kept = 0
+  action finish(x: number)
+    kept = x
   action helper(x: number)
     let doubled = x * 2
     out = `${doubled}`
+    finish(doubled)
   action go
     let before = 1
     helper(20)
@@ -576,12 +580,12 @@ fn a_let_after_a_call_reads_its_own_value_in_the_callees_freed_local() {
     column
       button press=go testId="go"
         text "go"
-      text out testId="out"
+      text `${out} ${kept}` testId="out"
 "#;
     let mut r = boot(src);
     press(&mut r, "go");
     // The caller's assignment is the last write.
-    assert_eq!(text_of(&r, "out"), "1 3");
+    assert_eq!(text_of(&r, "out"), "1 3 40");
 }
 
 #[test]
