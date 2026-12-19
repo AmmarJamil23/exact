@@ -13,15 +13,17 @@ public final class IbexCarrierHost: @unchecked Sendable {
   private let queue = DispatchQueue(label: "Exact IbexCarrier")
   private var raw: UnsafeMutableRawPointer?
 
-  private static let key = unsafeBitCast(IbexCarrierHost.self, to: UnsafeRawPointer.self)
+  private static func key() -> UnsafeRawPointer {
+    unsafeBitCast(Self.self, to: UnsafeRawPointer.self)
+  }
 
   public static func attached(to owner: AnyObject) -> IbexCarrierHost? {
-    objc_getAssociatedObject(owner, key) as? IbexCarrierHost
+    objc_getAssociatedObject(owner, key()) as? IbexCarrierHost
   }
 
   public static func attach(_ carrier: IbexCarrierHost?, to owner: AnyObject) {
     if let existing = attached(to: owner), existing !== carrier { existing.close() }
-    objc_setAssociatedObject(owner, key, carrier, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(owner, key(), carrier, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   public static func detach(from owner: AnyObject) {

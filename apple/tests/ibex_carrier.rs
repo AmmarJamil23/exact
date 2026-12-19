@@ -276,7 +276,7 @@ public func exactSwiftVerifyIbexCarrier(\n\
             "-Xlinker",
             "dynamic_lookup",
         ])
-        .args(["-import-objc-header", &s(&header)])
+        .args(["-swift-version", "6", "-import-objc-header", &s(&header)])
         .args(["-module-cache-path", &s(&cache), "-o", &s(&library)])
         .args([s(&swift_host), s(&harness)])
         .output()
