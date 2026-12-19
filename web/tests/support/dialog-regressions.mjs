@@ -201,8 +201,8 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
   // The finite target binds its observed presses before the first focus action.
   // There are no mutation writes to schedule in this fixture.
   const finiteDialogDigests = {
-    release: '12fd1c7c6135b2f2aa670171146568038dd585803df235024b23de38c362bad4',
-    development: 'ba5632349501f031a80c1fbd5b330a62035f388a6dcb904e150c99e0f4f22674',
+    release: '49c3450d34c4a9e2efdb741c34cf5cb231d182267014eacbfe0ec86b7811427e',
+    development: '4be5fb049f57c8f030341759462fc34a3527427532968e98bc37974b214fff5e',
   };
 
   for (const mode of modes) {

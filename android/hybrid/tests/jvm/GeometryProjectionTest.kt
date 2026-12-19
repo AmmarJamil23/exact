@@ -3,15 +3,16 @@ package exact.android
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-internal fun SceneState.applyTextMetadata(tag: Int, traits: Int = 0, right: Float = 7f) {
-    val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
+internal fun SceneState.applyTextMetadata(tag: Int, traits: Int = 0, right: Float = 7f, id: Int = 1) {
+    val buf = ByteBuffer.allocate(112).order(ByteOrder.LITTLE_ENDIAN)
     buf.putLong(revision + 1).putInt(1).put(0.toByte())
     buf.putInt(1).putInt(1).putInt(0).putInt(0)
-    buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
+    buf.putInt(1).putInt(id).put(MASK_META_STR.toByte())
     repeat(4) { buf.putInt(0) }
     buf.put(tag.toByte())
-    if (tag == 1 || tag == 3) buf.putInt(traits).putInt(0)
-    if (tag == 3 || tag == 4) buf.putFloat(3f).putFloat(right).putFloat(5f).putFloat(19f)
+    if (tag == 1 || tag == 3 || tag == 5 || tag == 6) buf.putInt(traits).putInt(0)
+    if (tag == 5 || tag == 6) buf.putFloat(4f).putFloat(20f)
+    if (tag == 3 || tag == 4 || tag == 6) buf.putFloat(3f).putFloat(right).putFloat(5f).putFloat(19f)
     repeat(4) { buf.putInt(0) }
     applyDelta(buf.array().copyOf(buf.position()))
 }
@@ -322,13 +323,39 @@ internal fun testFieldReveal() {
     requireHybridEquals(280f, inner.scrollY, "inner viewport reveals the bottom edge")
     requireHybridEquals(20f, outer.scrollY, "outer viewport uses the new inner offset")
 
+    scene.applyTextMetadata(5, id = field.id)
+    check(reveal())
+    val errorBottom = field.y + field.height + 20f - inner.scrollY
+    requireHybridEquals(inner.height, errorBottom, "the error fits inside the form")
+    requireHybridEquals(outer.height, inner.y + errorBottom - outer.scrollY, "the error clears the keyboard")
     inner.scrollY = 32f
     check(!reveal() && inner.scrollY == 32f)
     inner.height = 280f
+    check(reveal() && inner.scrollY == 320f)
+
+    inner.contentHeight = 900f
+    inner.scrollY = 560f
+    inner.height = 250f
+    check(reveal() && inner.scrollY == 536f)
+    inner.height = 50f
+    check(reveal() && inner.scrollY == field.y)
+    inner.height = 30f
+    check(!reveal() && inner.scrollY == field.y)
+    inner.contentHeight = 585f
+    inner.height = 280f
+    check(reveal() && inner.scrollY == inner.maxScrollY)
+    scene.applyTextMetadata(6, id = field.id)
+    val padded = checkNotNull(field.fieldHints)
+    check(padded.scrollMarginBottom == 20f && padded.top == 3f && padded.left == 19f)
+    scene.applyTextMetadata(1, id = field.id)
+    inner.scrollY = 0f
     check(reveal() && inner.scrollY == 300f)
-    field.generation++
+    field.fieldHints = FieldHints(0, 0, scrollMarginBottom = -10f)
     inner.height = 260f
-    check(!reveal() && inner.scrollY == 300f)
+    check(reveal() && inner.scrollY == 320f)
+    field.generation++
+    inner.height = 240f
+    check(!reveal() && inner.scrollY == 320f)
 }
 
 internal fun testPhotoRelease() {

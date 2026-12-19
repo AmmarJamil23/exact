@@ -156,10 +156,20 @@ mod seeds {
                 <span style="writing-mode:vertical-rl;line-height:22px">Some text</span>
             </div>"#,
         );
+        let flex_after_break = simple(
+            "",
+            r#"First<br>Second<box-row id="t" style="display:flex;width:240px">
+                <box-item style="position:relative;padding-left:25%">
+                    <div style="width:40px;height:10px" data-offset-x="60"></div>
+                </box-item>
+            </box-row>"#,
+        );
         let quirks = |body| simple("", body).replacen("<!DOCTYPE html>", "", 1);
         let ratio = quirks(crate::findings::flex_percentages::RATIO);
         let limits = quirks(crate::findings::flex_percentages::LIMITS);
         let wrappers = quirks(crate::findings::flex_percentages::WRAPPERS);
+        let flex_edit = |body: &str| format!("<!doctype html>{HARNESS}{body}");
+        let auto_height = flex_edit(crate::findings::flex_relayout::AUTO);
         let graphic = simple(
             "",
             r#"<div style="width:240px"><svg id="t" viewBox="0 0 6 1"
@@ -227,6 +237,13 @@ mod seeds {
         let pair = r#"<div class="t" style="height:10px" data-expected-height="10"></div><div class="t" id="u" data-expected-height="0"></div>"#;
         vec![
             same("control", control.clone(), "pass"),
+            same("flex-padding-before-load", flex_edit(crate::findings::flex_relayout::PADDING), "pass"),
+            same("remove-flex-items", flex_edit(crate::findings::flex_relayout::REMOVE), "pass"),
+            same("flex-auto-height", auto_height.clone(), "pass"),
+            Seed {
+                edit: Some(("body.fit>.frame{height:auto!important}", "")),
+                ..same("stale-flex-height", auto_height, "reading-differs")
+            },
             same("subgrid-at-load", subgrid, "pass"),
             same("empty-columns", simple("", crate::findings::containment::COLUMNS), "pass"),
             Seed {
@@ -536,6 +553,20 @@ mod seeds {
                     "reading-differs",
                 )
             },
+            Seed {
+                edit: Some(("flex-basis:stretch;", "flex-basis:auto;")),
+                ..same(
+                    "stretch-flex-basis",
+                    simple(
+                        "",
+                        r#"<p>Row</p><div style="display:flex;width:120px">
+                            <div id="t" style="width:23px;flex:0 1 stretch;margin:10%;border:3px solid"
+                                data-expected-client-width="90"></div>
+                        </div>"#,
+                    ),
+                    "reading-differs",
+                )
+            },
             same(
                 "anonymous-line-overflow",
                 simple(
@@ -547,6 +578,17 @@ mod seeds {
                 ),
                 "fails",
             ),
+            Seed {
+                name: "flex-without-preceding-break",
+                believed: flex_after_break.replace("<br>", " "),
+                original: flex_after_break.clone(),
+                edit: None,
+                status: "reading-differs",
+            },
+            Seed {
+                edit: Some(("padding-left:25%;", "padding-left:0px;")),
+                ..same("flex-without-item-padding", flex_after_break, "reading-differs")
+            },
             same(
                 "two-calls",
                 page(

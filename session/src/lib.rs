@@ -341,11 +341,30 @@ pub fn resolved(scene: &Tables, node: u32, property: &str) -> Result<Option<Stri
     }
 }
 
+fn fnv1a(start: u64, bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(start, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 /// FNV-1a, continued from `from` (zero starts it).
 pub(crate) fn digest(from: u64, bytes: &[u8]) -> u64 {
     const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    let start = if from == 0 { BASIS } else { from };
-    (bytes.iter()).fold(start, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3))
+    fnv1a(if from == 0 { BASIS } else { from }, bytes)
+}
+
+/// FNV-1a over formatted text without allocating an intermediate `String`.
+pub(crate) fn digest_fmt(from: u64, args: std::fmt::Arguments<'_>) -> u64 {
+    struct Hasher(u64);
+    impl std::fmt::Write for Hasher {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0 = fnv1a(self.0, s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut hasher = Hasher(digest(from, b""));
+    std::fmt::Write::write_fmt(&mut hasher, args).expect("writing to the digest cannot fail");
+    hasher.0
 }
 
 pub enum Started {
@@ -393,7 +412,7 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_with(dir, make, Hosts::default())
+    start_in(dir, make, Hosts::default())
 }
 
 /// Start a private engine session for the interim host.
@@ -425,24 +444,11 @@ where
         .parent()
         .filter(|p| p.ends_with(".exact"))
         .and_then(Path::parent);
-    start_engine(app, dir, make, hosts)
+    start_for(app, dir, make, hosts)
 }
 
 /// Start with an explicit app, independently of where the session keeps its state.
 pub fn start_for<E, F>(
-    app: Option<&Path>,
-    dir: &Path,
-    make: F,
-    hosts: Hosts,
-) -> Result<Started, String>
-where
-    E: Carries + Resolved + Provenance + 'static,
-    F: Fn() -> Result<E, String> + Send + 'static,
-{
-    start_engine(app, dir, make, hosts)
-}
-
-fn start_engine<E, F>(
     app: Option<&Path>,
     dir: &Path,
     make: F,
@@ -500,32 +506,30 @@ impl Begun {
         make: Box<dyn Fn() -> Result<E, String>>,
         carried: Option<carried::Hostless>,
     ) {
-        let Begun {
-            app,
-            verifier,
-            test_faults,
-            compile_mode: _,
-            dir,
-            hosts,
-            inbox,
-            ending,
-            tell,
-        } = self;
-        let app = app.as_deref();
-        let board_config = (dir.join("board"), hosts.clone());
-        let hosts = hosts::Running::new(hosts, &dir, app, Some(tell));
-        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned());
+        let app = self.app.as_deref();
+        let board_config = (self.dir.join("board"), self.hosts.clone());
+        let hosts = hosts::Running::new(self.hosts, &self.dir, app, Some(self.tell));
+        let name = self
+            .dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
         let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
-        if let Some(faults) = &test_faults {
+        if let Some(faults) = &self.test_faults {
             state.enable_test_work(&faults.lock());
         }
         state.board_config = Some(board_config);
-        let closing = serve(state, (hosts, verifier), inbox, carried, test_faults);
-        drop(ending);
+        let closing = serve(
+            state,
+            (hosts, self.verifier),
+            self.inbox,
+            carried,
+            self.test_faults,
+        );
+        drop(self.ending);
         // A close leaves nothing of the session's: its hosts' directories went as each
         // closed, and the socket with `ending`. Anything else here is not the session's.
         if let Some((close, reply)) = closing {
-            let _ = std::fs::remove_dir(&dir);
+            let _ = std::fs::remove_dir(&self.dir);
             close.answer(reply);
         }
     }
@@ -721,12 +725,11 @@ fn connection(
         let _ = send(&mut out, &refused(0, Code::Closed, CLOSED));
         return;
     }
-    let (mut lines, mut next) = (BufReader::new(stream), 1);
+    let (mut lines, mut next, mut line) = (BufReader::new(stream), 1, String::new());
     loop {
-        let mut line = String::new();
-        match lines.read_line(&mut line) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+        line.clear();
+        if !matches!(lines.read_line(&mut line), Ok(1..)) {
+            return;
         }
         let (seq, op) = match serde_json::from_str::<Request>(&line) {
             Err(e) => (0, Err((Code::Malformed, format!("not a request: {e}")))),
@@ -745,19 +748,20 @@ fn connection(
                 (r.seq, Ok(r.op))
             }
         };
+        if line.capacity() > 64 * 1024 {
+            line = String::new();
+        }
         let op = op.map_err(|(code, message)| Refused { code, message });
         let (tell, told) = mpsc::channel();
         let call = Msg::Call(seq, op, tell);
-        let sent = if let Some(paint) = paint {
-            paint.send(calls, call)
-        } else {
-            calls.send(call)
+        let sent = match paint {
+            Some(p) => p.send(calls, call),
+            None => calls.send(call),
         };
-        let reply = match sent {
-            Ok(()) => told.recv().ok(),
-            Err(_) => None,
-        };
-        let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
+        let reply = sent
+            .ok()
+            .and_then(|()| told.recv().ok())
+            .unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
         if send(&mut out, &reply).is_err() {
             return;
         }
@@ -800,12 +804,11 @@ fn close_connection(seq: u64, mut out: UnixStream, stream: UnixStream, calls: &m
         written,
         stream,
     };
-    let reply = if calls.send(Msg::Close(close)).is_ok() {
-        told.recv().ok()
-    } else {
-        None
-    };
-    let reply = reply.unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
+    let reply = calls
+        .send(Msg::Close(close))
+        .ok()
+        .and_then(|()| told.recv().ok())
+        .unwrap_or_else(|| refused(seq, Code::Closed, CLOSED));
     #[cfg(test)]
     if matches!(
         reply.result,
@@ -883,25 +886,20 @@ fn serve<E: Carries + Resolved + Provenance>(
                 handles.finish(&handle, verdict, finished)
             }
             Ok(Msg::Call(seq, Ok(Op::StartVerify(request)), tell)) => {
-                let result = handles.verify(
-                    verifier.as_ref(),
-                    state.app.as_deref(),
-                    hosts.dir(),
-                    request,
-                    hosts.owner(),
-                );
-                let _ = tell.send(reply(
-                    state.checkpoint(),
-                    seq,
-                    result.map(api::Answer::Handle),
-                ));
+                let result = handles
+                    .verify(
+                        verifier.as_ref(),
+                        state.app.as_deref(),
+                        hosts.dir(),
+                        request,
+                        hosts.owner(),
+                    )
+                    .map(api::Answer::Handle);
+                let _ = tell.send(reply(state.checkpoint(), seq, result));
             }
             Ok(Msg::Call(seq, Ok(op), tell)) if handles.blocked(&op).is_some() => {
-                let _ = tell.send(reply(
-                    state.checkpoint(),
-                    seq,
-                    Err(handles.blocked(&op).expect("blocked")),
-                ));
+                let err = Err(handles.blocked(&op).expect("blocked"));
+                let _ = tell.send(reply(state.checkpoint(), seq, err));
             }
             Ok(Msg::Call(seq, Ok(Op::StartOpen { host, url }), tell)) => {
                 let owner = hosts.owner();
@@ -911,11 +909,8 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let _ = tell.send(reply(state.checkpoint(), seq, result));
             }
             Ok(Msg::Call(seq, Ok(Op::Handles), tell)) => {
-                let _ = tell.send(reply(
-                    state.checkpoint(),
-                    seq,
-                    handles.list().map(api::Answer::Handles),
-                ));
+                let result = handles.list().map(api::Answer::Handles);
+                let _ = tell.send(reply(state.checkpoint(), seq, result));
             }
             Ok(Msg::Call(seq, Ok(Op::WaitHandle { handle, within_ms }), tell)) => {
                 handles.wait(seq, handle, within_ms, tell, state.checkpoint())
@@ -952,24 +947,23 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let bound = Duration::from_millis(within_ms);
                 let by =
                     (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
+                let refuse = |code| move |e| Refused::new(code, e);
                 let unheld = match host.as_deref() {
                     Some(name) => hosts.admit_wait(name, &mut until).err(),
                     None => match &until {
                         api::Until::TestState { path, .. } => state
                             .observe_test_value(path)
                             .err()
-                            .map(|e| Refused::new(Code::Malformed, e)),
-                        api::Until::State { read, .. } => state
-                            .check_state_schema(read)
-                            .err()
-                            .map(|e| Refused::new(Code::Busy, e)),
+                            .map(refuse(Code::Malformed)),
+                        api::Until::State { read, .. } => {
+                            state.check_state_schema(read).err().map(refuse(Code::Busy))
+                        }
                         _ => None,
                     },
                 };
                 match by.flatten() {
                     _ if unheld.is_some() => {
-                        let result = Err(unheld.expect("refused"));
-                        let _ = tell.send(reply(state.checkpoint(), seq, result));
+                        let _ = tell.send(reply(state.checkpoint(), seq, Err(unheld.unwrap())));
                     }
                     Some(by) => {
                         if let Some(faults) = &test_faults {
@@ -982,13 +976,18 @@ fn serve<E: Carries + Resolved + Provenance>(
                             until,
                             by,
                             tell,
-                        })
+                        });
                     }
                     None => {
-                        let longest = api::LONGEST_WAIT_MS;
-                        let message = format!("a bound of {within_ms} ms is over {longest} ms");
-                        let refused = Err(Refused::new(Code::Malformed, message));
-                        let _ = tell.send(reply(state.checkpoint(), seq, refused));
+                        let msg = format!(
+                            "a bound of {within_ms} ms is over {} ms",
+                            api::LONGEST_WAIT_MS
+                        );
+                        let _ = tell.send(reply(
+                            state.checkpoint(),
+                            seq,
+                            Err(Refused::new(Code::Malformed, msg)),
+                        ));
                     }
                 }
             }
@@ -1025,14 +1024,10 @@ fn serve<E: Carries + Resolved + Provenance>(
                         name,
                         value,
                         range,
-                    }) => (
-                        hosts.edit_token(
-                            &host,
-                            exact_session_host::Record::SetToken { name, value, range },
-                            None,
-                        ),
-                        Some(host),
-                    ),
+                    }) => {
+                        let rec = exact_session_host::Record::SetToken { name, value, range };
+                        (hosts.edit_token(&host, rec, None), Some(host))
+                    }
                     Ok(Op::UndoHost { host, expect }) => {
                         (hosts.undo(&host, expect.as_deref()), Some(host))
                     }
@@ -1056,11 +1051,10 @@ fn serve<E: Carries + Resolved + Provenance>(
         let quiet = !state.waiting_for_calls();
         if let Some((seq, result, host, tell)) = response {
             if host.is_none() && !quiet {
-                let by = Instant::now() + HOLD;
                 held.push(Held {
                     seq,
                     result,
-                    by,
+                    by: Instant::now() + HOLD,
                     tell,
                 });
             } else {
@@ -1073,7 +1067,7 @@ fn serve<E: Carries + Resolved + Provenance>(
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
             let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
         }
-        handles.wake(&state.checkpoint());
+        handles.wake(|| state.checkpoint());
         // Reading one wait can deliver a carrier reply after another wait was checked.
         let mut observed = before;
         loop {
@@ -1248,21 +1242,21 @@ pub fn after_close<T>(
     let (warnings, ways): (Vec<_>, Vec<_>) = cli::not_saved(&left)
         .into_iter()
         .partition(|d| d.severity == exact_diag::Severity::Warning);
-    let said = |findings: Vec<exact_diag::Diagnostic>| -> Vec<String> {
-        let each = |d: exact_diag::Diagnostic| match d.lost {
-            Some(lost) => format!("{}: {lost}", d.message),
-            None => d.message,
-        };
-        findings.into_iter().map(each).collect()
-    };
     if left.unsaved == 0 {
-        return Ok((value, said(warnings)));
+        let msgs = warnings
+            .into_iter()
+            .map(|d| match d.lost {
+                Some(lost) => format!("{}: {lost}", d.message),
+                None => d.message,
+            })
+            .collect();
+        return Ok((value, msgs));
     }
     let ways: Vec<_> = ways.into_iter().map(|d| d.message).collect();
     let edits = if left.unsaved == 1 { "edit" } else { "edits" };
-    let count = format!("{} {edits}", left.unsaved);
     Err(format!(
-        "the session closed with {count} unsaved: {}",
+        "the session closed with {} {edits} unsaved: {}",
+        left.unsaved,
         ways.join("; ")
     ))
 }
@@ -1272,15 +1266,15 @@ pub fn after_close<T>(
 /// and kept across its reopens, so no other session, of this app or another, accepts its
 /// completions (LLP 1172.025 A7).
 pub fn core_engine_for(app: &Path, dir: &Path) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    core_engine_for_with(app, dir, None)
+    core_engine_for_session(app, session_identity(dir), None)
 }
 
 /// Mint a non-zero session identity for a host capture directory, kept across candidate
 /// rebuilds of that host so old capabilities remain distinguishable as stale generations.
 pub fn session_identity(dir: &Path) -> u64 {
     let dir = digest(0, dir.as_os_str().as_encoded_bytes());
-    let now = format!("{:?}", (std::process::id(), SystemTime::now()));
-    (digest(dir, now.as_bytes()) >> 1) | 1
+    let now = format_args!("{:?}", (std::process::id(), SystemTime::now()));
+    (digest_fmt(dir, now) >> 1) | 1
 }
 
 /// An engine maker whose compile and checkpoint replay run on a private capture.
@@ -1302,14 +1296,6 @@ pub fn core_engine_for_capture_session(
     core_engine_for_session(app, session, Some(host))
 }
 
-fn core_engine_for_with(
-    app: &Path,
-    dir: &Path,
-    host: Option<&'static str>,
-) -> impl Fn() -> Result<CoreEngine, String> + Send {
-    core_engine_for_session(app, session_identity(dir), host)
-}
-
 fn core_engine_for_session(
     app: &Path,
     session: u64,
@@ -1317,15 +1303,14 @@ fn core_engine_for_session(
 ) -> impl Fn() -> Result<CoreEngine, String> + Send {
     let app = app.join("app.contract");
     move || {
-        let compiled = Compiled::with_refusal(&app, |error| {
-            if let Some(host) = host {
+        let compiled = Compiled::with_refusal(&app, |error| match host {
+            Some(h) => {
                 let root = app.parent().expect("an app directory");
-                edit::compile_refusal(error, root, Some(host))
+                edit::compile_refusal(error, root, Some(h))
                     .message()
                     .to_owned()
-            } else {
-                error.to_string()
             }
+            None => error.to_string(),
         })?;
         CoreEngine::compiled(&compiled, session)
     }

@@ -1,6 +1,7 @@
 //! A hostless projection of the scene (LLP 1172.023.000).
 #![forbid(unsafe_code)]
 use exact_scene::{Font, Heading, Kind, Paint, Role, Snapshot, Text, TextColour};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 pub type Frame = (f32, f32, f32, f32);
@@ -98,48 +99,67 @@ pub fn read_accessibility(s: &Snapshot) -> Result<Vec<Accessible>, String> {
     roots.map(|&n| accessible(s, n)).collect()
 }
 
-fn control_owner(s: &Snapshot, node: u32) -> Option<u32> {
-    let mut at = s.parent(node);
-    let mut owner = None;
-    while let Some(parent) = at {
-        if Kind::of(s.item(parent)?.node.kind)?.drawn_by_role() {
-            owner = Some(parent);
-        }
-        at = s.parent(parent);
-    }
-    owner
-}
-
 fn face_text(s: &Snapshot, node: u32) -> String {
-    let mut texts = Vec::new();
-    let mut stack = vec![node];
-    while let Some(id) = stack.pop() {
+    let mut out = String::new();
+    let mut has_any = false;
+    let mut inline = [0u32; 16];
+    let mut inline_len = 1usize;
+    inline[0] = node;
+    let mut spill = Vec::new();
+    while let Some(id) = if !spill.is_empty() {
+        spill.pop()
+    } else if inline_len > 0 {
+        inline_len -= 1;
+        Some(inline[inline_len])
+    } else {
+        None
+    } {
         if let Some((_, text)) = s.row::<Text>(id) {
-            texts.push(text.as_str());
+            if has_any {
+                out.push(' ');
+            }
+            out.push_str(text);
+            has_any = true;
         }
-        stack.extend(s.item(id).unwrap().children.iter().rev().copied());
+        for &child in s.item(id).unwrap().children.iter().rev() {
+            if spill.is_empty() && inline_len < inline.len() {
+                inline[inline_len] = child;
+                inline_len += 1;
+            } else {
+                spill.push(child);
+            }
+        }
     }
-    texts.join(" ")
+    out
 }
 
 /// Read the applied records at scroll offset zero; live offsets await observations.
 pub fn read(s: &Snapshot) -> Result<Read, String> {
     s.require_literal_colours("painted")?;
     let accessibility = read_accessibility(s)?;
-    let mut display = Vec::new();
+    let order = s.paint_order();
+    let mut display = Vec::with_capacity(order.len());
     let mut covered = Vec::new();
     let mut owned = Vec::new();
-    for node in s.paint_order() {
+    // Paint order visits parents first. Only control subtrees need an owner.
+    let mut owners = HashMap::new();
+    for node in order {
+        let item = s.item(node).ok_or("missing node; publish the node")?;
+        let kind = Kind::of(item.node.kind).ok_or("missing kind; publish its scene kind")?;
+        let owner = s.parent(node).and_then(|id| owners.get(&id).copied());
+        if !item.children.is_empty() {
+            if let Some(control) = owner.or_else(|| kind.drawn_by_role().then_some(node)) {
+                owners.insert(node, control);
+            }
+        }
         if s.navigation_covered(node) {
             covered.push(node);
             continue;
         }
-        if let Some(control) = control_owner(s, node) {
+        if let Some(control) = owner {
             owned.push((node, control));
             continue;
         }
-        let record = s.item(node).ok_or("missing node; publish the node")?.node;
-        let kind = Kind::of(record.kind).ok_or("missing kind; publish its scene kind")?;
         let rectangle = s
             .window_frame(node)
             .ok_or("missing frame; publish the node")?;
@@ -173,7 +193,7 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
             colour: s.row::<TextColour>(node).map(|(r, _)| *r),
             drawn_by_role: kind.drawn_by_role().then_some(RoleDrawing {
                 role: kind.role(),
-                flags: record.flags,
+                flags: item.node.flags,
             }),
             clip: s.scroll_clip(node).map_or(Clip::Unclipped, Clip::Rectangle),
         });
@@ -190,46 +210,59 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
 impl Read {
     /// Stable text of roles, names, window bounds, gates and the child relation.
     pub fn accessibility_text(&self) -> String {
+        fn push_indent(out: &mut String, depth: usize) {
+            const SPACES: &str = "                                ";
+            let mut rem = depth * 2;
+            while rem > 0 {
+                let take = rem.min(SPACES.len());
+                out.push_str(&SPACES[..take]);
+                rem -= take;
+            }
+        }
         fn write(out: &mut String, nodes: &[Accessible], depth: usize) {
             for n in nodes {
+                push_indent(out, depth);
                 writeln!(
                     out,
-                    "{}{} {:?} {:?} {:?} input={} reachable={}",
-                    "  ".repeat(depth),
-                    n.node,
-                    n.role,
-                    n.name,
-                    n.frame,
-                    n.takes_input,
-                    n.reachable
+                    "{} {:?} {:?} {:?} input={} reachable={}",
+                    n.node, n.role, n.name, n.frame, n.takes_input, n.reachable
                 )
                 .unwrap();
                 if let Some(level) = n.level {
-                    writeln!(out, "{}  level={level}", "  ".repeat(depth)).unwrap();
+                    push_indent(out, depth);
+                    writeln!(out, "  level={level}").unwrap();
                 }
                 if n.platform_name {
-                    writeln!(out, "{}  name=platform", "  ".repeat(depth)).unwrap();
+                    push_indent(out, depth);
+                    writeln!(out, "  name=platform").unwrap();
                 }
                 write(out, &n.children, depth + 1);
             }
         }
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.display.len().saturating_mul(96));
         write(&mut out, &self.accessibility, 0);
         out
     }
 
     /// Stable text, one node per line in paint order.
     pub fn display_text(&self) -> String {
-        let mut out: String = self
-            .display
-            .iter()
-            .map(|d| {
-                format!(
-                    "{} {:?} paint={:?} patterns={} text={:?} font={:?} colour={:?} role={:?} clip={:?}\n",
-                    d.node, d.rectangle, d.paint, d.patterns, d.text, d.font, d.colour, d.drawn_by_role, d.clip
-                )
-            })
-            .collect();
+        let mut out = String::with_capacity(self.display.len().saturating_mul(160));
+        for d in &self.display {
+            writeln!(
+                out,
+                "{} {:?} paint={:?} patterns={} text={:?} font={:?} colour={:?} role={:?} clip={:?}",
+                d.node,
+                d.rectangle,
+                d.paint,
+                d.patterns,
+                d.text,
+                d.font,
+                d.colour,
+                d.drawn_by_role,
+                d.clip
+            )
+            .unwrap();
+        }
         if !self.covered.is_empty() {
             writeln!(out, "covered={:?}", self.covered).unwrap();
         }

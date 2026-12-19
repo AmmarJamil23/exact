@@ -323,3 +323,127 @@ fn shared_chunks_resend_text_at_replaced_generations() {
     assert!(delta.texts.iter().map(|t| t.node).eq(replaced));
     assert_eq!(producer.snapshot().tables(), after);
 }
+
+#[test]
+fn the_largest_node_number_can_be_a_parent() {
+    let root = u32::MAX;
+    let children = [2, u32::MAX - 1, 1_000_042];
+    let mut sparse = Tables { roots: vec![root], ..Tables::default() };
+    let mut parent = make_item(root, 1, Kind::Box, 0, children.to_vec());
+    parent.node.x = 1.25;
+    sparse.items.push(parent);
+    for child in children {
+        sparse.items.push(make_item(child, 1, Kind::Text, 0, vec![]));
+    }
+    let mut producer = Producer::new(10, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&sparse)).unwrap().unwrap();
+    let snap = producer.snapshot();
+    assert_eq!(snap.parent(root), None);
+    for child in children {
+        assert_eq!(snap.parent(child), Some(root));
+    }
+    assert_eq!(snap.tables(), sparse);
+    let mut grid = PixelGrid::default();
+    grid.update(snap, true, 2., &[], []);
+    assert_eq!(grid.frame(Some(root), [0.25, 3.25, 100., 24.]), [0., 3.5, 100., 24.]);
+}
+
+#[test]
+fn retaining_only_the_tail_matches_a_fresh_snapshot_and_pixel_grid() {
+    let window = |start| {
+        let mut t = Tables { roots: vec![1], ..Tables::default() };
+        t.items.push(make_item(1, 1, Kind::Box, 0, (start..=512).collect()));
+        for id in start..=512 {
+            let mut item = make_item(id, 1, Kind::Text, 0, vec![]);
+            item.node.y = id as f32 * 0.375;
+            t.items.push(item);
+        }
+        t
+    };
+    let mut producer = Producer::new(11, 1).unwrap();
+    let mut grid = PixelGrid::default();
+    producer.walked(window(2)).unwrap().unwrap();
+    grid.update(producer.snapshot(), true, 2., &[], []);
+    producer.acknowledge(&Acknowledgement::new(11, 1, 1)).unwrap();
+
+    let tail = window(501);
+    let delta = producer.walked(tail.clone()).unwrap().unwrap();
+    let snap = producer.snapshot();
+    let removed = delta.removals.iter().map(|r| r.key as u32);
+    grid.update(snap, false, 2., &[1], removed);
+    assert_eq!(snap.tables(), tail);
+    assert!(snap.item(250).is_none());
+    assert_eq!(snap.parent(250), None);
+
+    let mut fresh = Producer::new(12, 1).unwrap();
+    fresh.walked(tail).unwrap().unwrap();
+    let mut fresh_grid = PixelGrid::default();
+    fresh_grid.update(fresh.snapshot(), true, 2., &[], []);
+    for id in 501..=512 {
+        assert_eq!(snap.parent(id), Some(1));
+        let rect = [0., 0.125, 100., 24.];
+        assert_eq!(grid.frame(Some(id), rect), fresh_grid.frame(Some(id), rect));
+    }
+}
+
+#[test]
+fn scrolling_between_unchanged_siblings_matches_the_full_diff() {
+    let build = |start| {
+        let mut t = Tables { roots: vec![1], ..Tables::default() };
+        let siblings = (2..=21).chain(500..=520).collect();
+        t.items.push(make_item(1, 1, Kind::Box, 0, siblings));
+        for id in 2..=20 {
+            t.items.push(make_item(id, 1, Kind::Box, 0, vec![]));
+        }
+        let rows = start..start + 160;
+        t.items.push(make_item(21, 1, Kind::Scroll, flag::SCROLLS, rows.clone().collect()));
+        for id in rows.chain(500..=520) {
+            t.items.push(make_item(id, 1, Kind::Text, 0, vec![]));
+        }
+        t
+    };
+    let base = build(100);
+    let scrolled = build(180);
+    let mut producer = Producer::new(13, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&base)).unwrap().unwrap();
+    producer.acknowledge(&Acknowledgement::new(13, 1, 1)).unwrap();
+    let delta = producer.walk_projection(Some(&base), Cow::Borrowed(&scrolled)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..delta.header };
+    assert_eq!(Revision::compared(header, &base, &scrolled).unwrap().unwrap(), delta);
+    assert_eq!(producer.snapshot().tables(), scrolled);
+}
+
+#[test]
+fn unchanged_suffix_resends_a_child_that_moves_to_its_grandparent() {
+    let mut base = Tables { roots: vec![1], ..Tables::default() };
+    for id in 1..=3 {
+        base.items.push(make_item(id, 1, Kind::Box, 0, vec![id + 1]));
+    }
+    base.items.push(make_item(4, 1, Kind::Text, 0, vec![]));
+    let mut moved = base.clone();
+    moved.items[1].children.push(4);
+    moved.items[2].children.clear();
+    let mut producer = Producer::new(14, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&base)).unwrap().unwrap();
+    producer.acknowledge(&Acknowledgement::new(14, 1, 1)).unwrap();
+    let delta = producer.walk_projection(Some(&base), Cow::Borrowed(&moved)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..delta.header };
+    assert_eq!(Revision::compared(header, &base, &moved).unwrap().unwrap(), delta);
+    assert_eq!(producer.snapshot().parent(4), Some(2));
+}
+
+#[test]
+fn a_duplicate_of_an_unchanged_node_cannot_disappear_from_the_diff() {
+    let mut base = Tables { roots: vec![1], ..Tables::default() };
+    base.items.push(make_item(1, 1, Kind::Box, 0, vec![2, 3]));
+    for id in [2, 3] {
+        base.items.push(make_item(id, 1, Kind::Text, 0, vec![]));
+    }
+    let mut producer = Producer::new(15, 1).unwrap();
+    producer.walked(base.clone()).unwrap().unwrap();
+    producer.acknowledge(&Acknowledgement::new(15, 1, 1)).unwrap();
+    let mut dup = base.clone();
+    dup.items.insert(2, base.items[1].clone());
+    assert_eq!(producer.walked(dup).unwrap_err(), "node 2 has two records in one revision");
+    assert_eq!(producer.snapshot().tables(), base);
+}

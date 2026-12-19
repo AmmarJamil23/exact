@@ -429,7 +429,21 @@ fn identity_basis(value: &str) -> Option<&str> {
         .then_some(basis)
 }
 
+// A unitless zero can be a factor. A calculation can also produce a number.
+fn basis_only(word: &str) -> bool {
+    number(word).is_none() && !word.contains('(') && validate("flex-basis", word).is_ok()
+}
+
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    if matches!(name, "flex" | "-webkit-flex") {
+        // Flexbox §7.1 groups the factors. A basis between them invalidates
+        // all three longhands before the cascade compares priorities.
+        if let [grow, basis, shrink] = words(&value.to_ascii_lowercase()).as_slice() {
+            if number(grow).is_some() && basis_only(basis) && number(shrink).is_some() {
+                return Ok(Vec::new());
+            }
+        }
+    }
     if grid_placement(name) {
         // A bare span invalidates the entire declaration before the cascade.
         // An unresolved substitution on another edge still needs validation.
@@ -576,6 +590,8 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
                 ["initial"] => ("0", "1", "auto"),
                 [g] if number(g).is_some() => (*g, "1", "0%"),
                 [b] => ("1", "1", *b),
+                [b, g] if basis_only(b) => (*g, "1", *b),
+                [b, g, s] if basis_only(b) => (*g, *s, *b),
                 [g, s] if number(s).is_some() => (*g, *s, "0%"),
                 [g, b] => (*g, "1", *b),
                 [g, s, b] => (*g, *s, *b),
@@ -779,11 +795,8 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "direction" => one_of(value, "ltr rtl"),
         "float" => one_of(value, "none left right inline-start inline-end"),
         "clear" => one_of(value, "none left right both inline-start inline-end"),
-        "width" | "height" | "min-width" | "min-height" => {
+        "width" | "height" | "min-width" | "min-height" | "flex-basis" => {
             length(value, true, false) || one_of(value, SIZE_KEYWORDS)
-        }
-        "flex-basis" => {
-            length(value, true, false) || one_of(value, "min-content max-content fit-content")
         }
         "max-width" | "max-height" => {
             value == "none" || length(value, false, false) || one_of(value, SIZE_KEYWORDS)

@@ -749,12 +749,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if owner && hooks.window_host {
         out.push_str("@MainActor func refreshMountedOwners(_ view: SessionView) {\n");
         if arranged {
-            out.push_str(
-                r#"  if #available(iOS 27.1, *), let state = Arrangements.installed(view) {
-    for pane in state.roots.values { pane.report() }
-  }
-"#,
-            );
+            out.push_str("  reportArrangedOwners(view)\n");
         }
         out.push_str(
             r#"  reportSearchOwners(view)

@@ -1,6 +1,17 @@
 use super::*;
 
 #[test]
+fn seeded_field_tail_stops_after_one_cell_of_overhang() {
+    let tail = "Wi界é i";
+    let text = format!("{}{tail}", "hidden ".repeat(8));
+    for (secure, shown) in [(false, tail), (true, "******")] {
+        let end = font::width(shown) as i32 + 1;
+        assert_eq!(field_tail(&text, end - 16, secure), (tail, end));
+        assert_eq!(field_tail(tail, end, secure), (tail, end));
+    }
+}
+
+#[test]
 fn seeded_bitmap_batch_falls_back_in_the_middle_of_a_line() {
     let mut frame = Frame::new(40, 18, GROUND);
     let clip = Clip::to(frame.bounds());

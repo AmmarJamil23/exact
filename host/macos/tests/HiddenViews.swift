@@ -111,8 +111,12 @@ private func checkHiddenContainer() {
       makeRevision(&number, whole: whole, roots: [1]) { rev, add in
         rev.presented = [1]
         if whole {
+          rev.header.tables = 1 << SceneTable.node.rawValue
           add(1, .box, 0, 0, 0, 0, 0, [2])
           add(2, .text, 0, 0, 0, 50, 20, [])
+        } else if let row = host.snapshot!.authored[1] {
+          // A side row can arrive without a table mask or any node changes.
+          rev.roles = [row]
         }
       })
   }

@@ -3,11 +3,12 @@
 
 use crate::{
     css::{Rule, Selectors},
-    document::{js_space, skip_comments, Child, Document},
+    document::{hyphenated_name, js_space, skip_comments, Child, Document},
 };
 use regex::Regex;
 use std::{collections::BTreeMap, sync::LazyLock};
 
+pub(crate) mod flex;
 mod grid;
 pub(crate) use grid::resize::grid_load;
 
@@ -18,6 +19,7 @@ pub const STYLE_CHANGE_HELPER_SUFFIX: &str = "support/style-change.js";
 
 /// A single bounded action in a WPT script sequence.
 pub enum ScriptAction {
+    Flex(flex::Edit),
     /// Set inline CSS property `prop` (kebab-case) to `value` on element `target`.
     SetStyle {
         target: ElementRef,
@@ -46,10 +48,15 @@ pub enum ScriptAction {
     /// commits the pending transaction and runs a real incremental relayout step.
     ForceLayout,
     /// `checkLayout(selector, done)` call.
-    Check { selectors: Selectors, done: bool },
+    Check {
+        selectors: Selectors,
+        done: bool,
+    },
     /// A selector whose matches are known by element identity after a rename
     /// or a phase change in the style-change helper.
-    CheckTargets { targets: Vec<ElementRef> },
+    CheckTargets {
+        targets: Vec<ElementRef>,
+    },
 }
 
 /// A statically resolved reference to a DOM element inside a script.
@@ -367,9 +374,45 @@ fn parse_multi_object(s: &str) -> Option<(MultiObj, &str)> {
     }
 }
 
+// The cascade precedes both the helper's writes and the harness log.
+// An authored class must not pick up another element's ::before rule
+// or change the first class match in the reading.
+fn stable_targets(doc: &Document<'_>) -> bool {
+    !doc.rules
+        .iter()
+        .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
+        && !doc
+            .elements
+            .iter()
+            .filter_map(|node| node.attrs.get("class"))
+            .flat_map(|names| names.split(crate::css::space))
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
+}
+
+fn css_name(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 struct Input<'a>(&'a str);
 
 impl<'a> Input<'a> {
+    fn literal(&mut self) -> Option<&'a str> {
+        let (text, tail) = parse_string_lit(skip_comments(self.0).ok()?)?;
+        self.0 = tail;
+        Some(text)
+    }
+
+    fn exact_word(&mut self, word: &str) -> Option<()> {
+        (self.word()? == word).then_some(())
+    }
+
+    fn exact_literal(&mut self, text: &str) -> Option<()> {
+        (self.literal()? == text).then_some(())
+    }
+
     fn eat(&mut self, token: &str) -> bool {
         let Ok(rest) = skip_comments(self.0) else {
             return false;
@@ -428,7 +471,7 @@ pub fn parse_script(
     } else if entry.is_none() && Input(source).word() != Some("function") {
         return parse_mutation_body(source, allow_style_change, doc);
     }
-    if allow_style_change || !grid::stable_targets(doc) {
+    if allow_style_change || !stable_targets(doc) {
         return Err("script".into());
     }
     grid::parse(source, entry, doc).ok_or_else(|| "script".into())
@@ -560,13 +603,10 @@ fn class_loop<'a>(
 
 /// An inert marker on a div, read only by a literal attribute-presence test.
 pub fn guard_name(name: &str) -> bool {
-    name.contains('-')
-        && !name.starts_with("aria-")
+    !name.starts_with("aria-")
         && !name.starts_with("on")
         && !name.starts_with("data-")
-        && name
-            .split('-')
-            .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
+        && hyphenated_name(name)
 }
 
 fn guarded_assignment<'a>(body: &'a str, binding: &str) -> Option<(Option<&'a str>, &'a str)> {

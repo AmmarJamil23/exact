@@ -230,7 +230,7 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(file, mut sources)| {
+    let compiled = loaded.and_then(|(mut file, mut sources)| {
         if let Some(snapshot) = &mut cx.diagnostic_sources {
             snapshot.extend(
                 sources
@@ -241,6 +241,9 @@ pub(crate) fn compile_publication_in(
             );
         }
         sources.allow_web_options = target == Some("web");
+        if target == Some("ios") && file.collections().is_empty() {
+            exact_module_schema::local::bind_ios_calls(&mut file);
+        }
         // All shipping targets (`CoreEngine` on Apple/Android/Desktop and `exact-static-web`)
         // execute Format-6 `FRAMES_FORMAT_DIGEST` framed components natively (`LLP 1243.002` D2/D3).
         // Collection-port builds still keep components inline inside `CollectionPlan` (via

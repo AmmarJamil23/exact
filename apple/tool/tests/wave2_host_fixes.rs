@@ -1021,14 +1021,32 @@ extension SessionView {{
     let pane = arrangement
         .find("private final class MeasuredPane:")
         .unwrap();
-    let end = arrangement[pane..].find("\n}\n").unwrap() + pane + 2;
+    let end = arrangement[pane..].find("@available(iOS 27.1, *)").unwrap() + pane;
+    let sidebar = include_str!("../../swift/TabSidebar.swift");
+    let report = sidebar.find("@MainActor func reportTabOwners(").unwrap();
     let text = format!(
-        "{text}\n@MainActor\n{}\n@MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{ MeasuredPane(host, 30, 1) }}\n",
-        &arrangement[pane..end]
+        r#"{text}
+@MainActor
+{}
+@MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{
+  MeasuredPane(host, 30, 1)
+}}
+@MainActor private struct Arrangements {{
+  let roots: [UInt32: MeasuredPane]
+  static func installed(_ host: SessionView) -> Arrangements? {{
+    guard let pane = host.views[30]?.next as? MeasuredPane else {{ return nil }}
+    return Arrangements(roots: [30: pane])
+  }}
+}}
+{}
+"#,
+        &arrangement[pane..end],
+        &sidebar[report..]
     );
     let seed = tmp.path().join("SearchResults.swift");
     fs::write(&seed, &text).unwrap();
-    compile_swift(&[&seed, &header, &probe], &[], &bin);
+    let margins = root.join("apple/swift/ControllerMargins.swift");
+    compile_swift(&[&seed, &header, &margins, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -1048,7 +1066,7 @@ extension SessionView {{
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, "true")).unwrap();
         let mutant = tmp.path().join("forced_defaults");
-        compile_swift(&[&seed, &changed, &probe], &[], &mutant);
+        compile_swift(&[&seed, &changed, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1066,6 +1084,26 @@ extension SessionView {{
             "view.backgroundColor = .systemBackground\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
             "view.backgroundColor = .systemBackground",
             "missed or repeated pane bar edge",
+        ),
+        (
+            "_ = applyControllerMinimum(host, root, pane)",
+            "",
+            "search ignored its root minimum",
+        ),
+        (
+            "where applyControllerMinimum(host, root, pane)",
+            "where false",
+            "unset left results opted out",
+        ),
+        (
+            "reportSearchOwners(host, in: tabs)",
+            "",
+            "sidebar skipped a mounted pane",
+        ),
+        (
+            "reportSearchOwners(host, in: tabs)",
+            "reportSearchOwners(host)",
+            "another tab controller refreshed the panes",
         ),
         (
             "return [pane] + pages.dropFirst(index + 1)",
@@ -1121,7 +1159,7 @@ extension SessionView {{
         assert_eq!(text.matches(from).count(), 1, "{from}");
         fs::write(&seed, text.replace(from, to)).unwrap();
         let mutant = tmp.path().join("mutant");
-        compile_swift(&[&seed, &header, &probe], &[], &mutant);
+        compile_swift(&[&seed, &header, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(

@@ -355,7 +355,7 @@ def stage_module_guide(core, tracked):
         "llp/1172.008.002-reusing-the-native-host.rfc.md",
     }
     examples = (
-        "apps/shop/modules/", "apps/stocktake/",
+        "apps/process-identity/", "apps/shop/modules/", "apps/stocktake/",
         "android/hybrid/tests/fixtures/scanner/",
         "android/hybrid/tests/fixtures/camera-scanner/",
         "android/hybrid/tests/fixtures/native-calls-demo/",

@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 #[derive(Default)]
 pub struct Packages {
     providers: Vec<Provider>,
+    temporary_files: bool,
     pub(in crate::build) receipt: Option<Vec<u8>>,
     graph: super::sdk::Graph,
     lock: PathBuf,
     operations: Vec<super::calls::Operation>,
     commands: String,
     bindings: String,
-    pub(super) legacy: Vec<PathBuf>,
+    pub(in crate::build) legacy: Vec<PathBuf>,
     pub(super) legacy_root: Option<PathBuf>,
     pub purposes: BTreeMap<String, String>,
     pub(super) routes: BTreeMap<String, String>,
@@ -225,14 +226,22 @@ fn resolve_packages(
         .into_values()
         .filter(|id| id.starts_with("local/"))
     {
-        let slug = local::slug(id)?;
-        let stem = codegen::pascal_slug(slug);
-        let module = format!("Local{stem}");
+        let mut provider =
+            local::apple_provider(app, target, plan, id, &root(), exact_pkg_media::schema)?;
+        let schema = provider.schema;
+        if cfg!(test)
+            && schema.package_id == local::media::PACKAGE_ID
+            && app == root().join("modules/packages/media/tests/ios")
+        {
+            provider.sources.push(app.join("AudioInput.swift"));
+        }
+        let module = codegen::pascal_slug(&schema.package_id);
+        let stem = module.strip_prefix("Local").unwrap_or(&module);
         if let Some(first) = seen.insert(module.clone(), id) {
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
         }
-        let schema = local::load(app, id, target)?;
-        let access = local::apple_access(app, id, target, &schema.slices[0].grants)?;
+        let access = provider.access;
+        result.temporary_files |= provider.temporary_files;
         result.purposes.extend(access.purposes);
         result.callbacks.extend(access.schemes);
         let grants = access
@@ -241,14 +250,8 @@ fn resolve_packages(
             .map(|name| format!("{name:?}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let folder = app.join("modules").join(slug);
-        let sources = schema.slices[0]
-            .adapter_sources(target)
-            .ok_or_else(|| format!("{id} needs Swift sources for {}", target.as_str()))?
-            .iter()
-            .map(|path| folder.join(path))
-            .collect();
-        let mut bindings = codegen::generate_swift6(&schema, "core", "ExactModules")?.content;
+        let mut bindings =
+            codegen::generate_swift6(&schema, &schema.slices[0].name, "ExactModules")?.content;
         bindings.push_str("import Foundation\nimport ExactAppModules\n");
         writeln!(
             bindings,
@@ -258,20 +261,6 @@ fn resolve_packages(
         // Updates may use any public sibling of this package. Generate the
         // complete dispatch table while keeping unselected packages absent.
         result.views |= !schema.views.is_empty();
-        result.calls |= !schema.operations.is_empty()
-            || !schema.published_values.is_empty()
-            || !schema.streams.is_empty()
-            || schema.views.iter().any(|v| !v.commands.is_empty());
-        result.background_calls |= plan.modules.iter().any(|m| {
-            plan.str(m.package) == id
-                && m.send
-                && !m.live
-                && !plan.str(m.declared).contains('.')
-                && schema
-                    .operations
-                    .iter()
-                    .any(|op| op.name == plan.str(m.declared))
-        });
         for decl in &schema.views {
             let tag = local::view_tag(id, &decl.name);
             writeln!(
@@ -300,8 +289,8 @@ fn resolve_packages(
                 return Err(format!("{id} has no view for {tag}").into());
             }
         }
-        super::calls::adapter(&schema, &module, &stem, &mut bindings);
-        super::views::emit(&schema, &module, &stem, &mut bindings);
+        super::calls::adapter(&schema, &module, stem, &mut bindings);
+        super::views::emit(&schema, &module, stem, &mut bindings);
         if bindings.contains("ExactByteLayout.") {
             bindings.push_str(include_str!("../../../../native-views/NativeBytes.swift"));
         }
@@ -328,9 +317,9 @@ fn resolve_packages(
                 }
                 continue;
             }
-            if !schema.operations.iter().any(|op| op.name == name)
-                && !schema.published_values.iter().any(|v| v.name == name)
-            {
+            if schema.operations.iter().any(|op| op.name == name) {
+                result.background_calls |= row.send && schema.package_id.starts_with("local/");
+            } else if !schema.published_values.iter().any(|v| v.name == name) {
                 return Err(format!("{id} does not provide {name}").into());
             }
         }
@@ -348,14 +337,15 @@ fn resolve_packages(
                 grants: grants.clone(),
             });
         }
-        result.graph.select(&folder.join(target.as_str()))?;
+        result.graph.select(&provider.directory)?;
         result.providers.push(Provider {
             module,
-            sources,
-            directory: folder.join(target.as_str()),
+            sources: provider.sources,
+            directory: provider.directory,
             bindings,
         });
     }
+    result.calls |= !result.operations.is_empty() || !result.commands.is_empty();
     result
         .routes
         .retain(|scheme, _| !result.callbacks.contains(scheme));
@@ -381,6 +371,10 @@ enum Product {
     PublicAPI,
     InstalledProvider,
     InstalledRegistration,
+}
+
+fn swift_archive(out: &Path, name: &str) -> PathBuf {
+    out.join(format!("lib{name}.a"))
 }
 
 impl Build<'_> {
@@ -425,7 +419,7 @@ impl Build<'_> {
                 "-emit-library",
                 "-static",
             ]));
-            self.out.join(format!("lib{name}.a"))
+            swift_archive(self.out, name)
         } else {
             command.push("-emit-object".into());
             self.out.join(format!("{name}.o"))
@@ -553,6 +547,13 @@ impl Packages {
         !self.providers.is_empty() || !self.legacy.is_empty()
     }
 
+    pub(in crate::build) fn provider_archives(&self, out: &Path) -> Vec<PathBuf> {
+        self.providers
+            .iter()
+            .map(|p| swift_archive(out, &p.module))
+            .collect()
+    }
+
     pub fn attach(
         &self,
         ctx: &Build<'_>,
@@ -562,7 +563,10 @@ impl Packages {
     }
 
     pub fn can_reuse_host(&self) -> bool {
-        !self.providers.is_empty() && self.legacy.is_empty() && self.legacy_root.is_none()
+        !self.temporary_files
+            && !self.providers.is_empty()
+            && self.legacy.is_empty()
+            && self.legacy_root.is_none()
     }
 
     /// SwiftPM keeps its own checkout and build directory with the app.
@@ -770,6 +774,9 @@ impl Packages {
             // example app. Each service checks the current call and manifest.
             if self.needs_capture_permission() {
                 runtime.push(sdk.join("ExactCapturePermission.swift"));
+            }
+            if self.temporary_files {
+                runtime.push(sdk.join("ExactTemporaryFiles.swift"));
             }
             if self.installed_abi || !self.callbacks.is_empty() {
                 runtime.push(sdk.join("ExactAuthentication.swift"));

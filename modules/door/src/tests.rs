@@ -1083,3 +1083,22 @@ fn seeded_non_user_origins_cannot_open_interactive_auth_even_with_spoofed_flags(
     door.complete_call(&mut coords, ctx.request_id, false)
         .unwrap();
 }
+
+#[test]
+fn nested_argument_errors_keep_the_full_field_path() {
+    let mut schema = door_test_schema();
+    schema.shapes.push(ShapeDecl {
+        name: "Settings".into(),
+        fields: schema.operations[0].args.clone(),
+        doc: String::new(),
+    });
+    let ty = TypeRef::Named {
+        name: "Settings".into(),
+    };
+    for value in [json!({}), json!({"rate": 0})] {
+        assert!(matches!(
+            validate_json_value(&schema, "settings", &ty, &value),
+            Err(DoorError::InvalidArgument { field, .. }) if field == "settings.rate"
+        ));
+    }
+}

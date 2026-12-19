@@ -435,3 +435,25 @@ fn fallback_reuse_releases_large_certification_buffers() {
     shaper.shape(&make_ltr_req(&text[range.clone()], *font, style.features));
     assert!(shaper.scratch.clusters.capacity() <= SCRATCH_HIGH_WATER);
 }
+
+#[test]
+fn rollover_keeps_a_reread_word_and_evicts_its_cold_neighbor() {
+    let mut shaper = CoreTextShaper::default();
+    let req = make_ltr_req("0", FontId(0), FeatureSetId(0));
+    let key = WordCacheKey::from_req(&req);
+    let word = CachedWord {
+        glyphs: Box::default(),
+        cluster_count: 0,
+        safe_interior_clusters: Box::default(),
+        concat_safe: false,
+    };
+    for i in 0..MAX_WORD_CACHE_ENTRIES {
+        shaper.word_cache.insert(key, &i.to_string(), word.clone());
+    }
+    let hit = shaper.try_shape_isolated_run(&req).unwrap();
+    shaper.word_cache.insert(key, "next", word);
+    assert_eq!(shaper.try_shape_isolated_run(&req), Some(hit));
+    assert!(shaper.word_cache.get(&key, "1").is_none());
+    assert!(shaper.word_cache.get(&key, "next").is_some());
+    assert!(shaper.word_cache.len() <= MAX_WORD_CACHE_ENTRIES);
+}

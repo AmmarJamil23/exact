@@ -52,6 +52,46 @@ The mutation's `then` action runs on a successful reply.
 Use lowercase words separated by hyphens for the slug.
 Keep the directory under the app root. Provider files must be regular files.
 
+## Tell a refresh from a relaunch
+
+If your app saves a marker to detect an interrupted run, save the process
+identifier with it. A refresh can start a new runtime in the same process.
+Checking the marker alone can make the refresh look like a crash.
+
+The [example screen](../apps/process-identity/app.contract) reads an
+identifier on startup and when you press **Read again**. Copy
+[the module](../apps/process-identity/modules/diagnostics/) into your
+app's `modules/` directory and add `local/diagnostics` to `packages`
+in [app.json](../apps/process-identity/app.json). In
+[app.ts](../apps/process-identity/app.ts), await the operation each time
+you check the marker.
+
+```ts
+import { processIdentity } from "local/diagnostics";
+
+export async function readHost(): Promise<string> {
+  return await processIdentity();
+}
+```
+
+Keep one immutable random string in the app's native code. Use a
+`static let` in [Swift](../apps/process-identity/modules/diagnostics/apple/Diagnostics.swift)
+on iOS and macOS or a top-level `val` in
+[Kotlin](../apps/process-identity/modules/diagnostics/android/Diagnostics.kt)
+on Android. Storing the value on the module instance gives each session
+its own identifier. Creating it in `app.ts` can give you a new value
+on the next call.
+
+Compare the strings only for equality. A match means the process survived,
+even if the app runtime restarted. Stop the app and launch it again to
+see a new value. A different value alone cannot tell you why the previous
+process ended. If the read fails, leave the result unknown.
+
+On the [web](../apps/process-identity/modules/diagnostics/web/index.mjs),
+the value lasts for one document load. Serve the example over HTTPS or
+localhost. Reloading the page changes the value even when the browser
+process survives.
+
 ## Choose the public interface
 
 Edit `module.contract`. Each package has one public surface. Scope it to
@@ -135,10 +175,15 @@ the same platform. Keep nested executable code out of the bundle.
 The simulator and macOS builders sign the embedded code before the app.
 An iOS device build still needs provisioning and distribution signing.
 
-The Android builder compiles library resources with `aapt2`. Check
-resource names for conflicts across packages. A library that adds
-manifest components, native shared objects, embedded assets, consumer
-shrinker files or a higher minimum SDK is outside this build path.
+An Android AAR can supply compiled classes, resources and permissions
+you approve in `app.json` under `android.permissions`. The builder compiles
+resources with `aapt2`. Check resource names for conflicts across packages.
+
+Choose a library with a minimum SDK of 29 or lower and no manifest
+components, `uses-feature` declarations, native shared objects, embedded
+assets, consumer shrinker rules or Prefab files. The builder reports
+unsupported contributions and missing approvals together. Each entry
+names the package, the path inside the archive and how to resolve it.
 
 To use a Gradle library, keep the Kotlin adapter alongside a standalone
 `android/SDK/` project. Supply a Java library or an Android library with
@@ -269,6 +314,33 @@ call `events.intrinsicSize(width, height)` with positive dimensions in dp
 when its preferred size changes. The host ignores stale mount updates.
 Test navigation away and back, two widgets
 at once, focus, button overlays and denied permission on every target.
+
+#### Show a hosted page on iOS
+
+For a hosted checkout, use an app-owned widget in place of `iframe`.
+Run `exact module new hosted-page` and replace the contents of
+`modules/hosted-page/module.contract` with this declaration.
+
+```text
+module:
+  view hosted-page:
+    prop url: string
+    event navigated(url: string)
+    event navigationFailed(reason: string)
+```
+
+Add `use hosted-page from "local/hosted-page"` to `app.contract`. In
+`ios/HostedPage.swift`, replace the starter `read` method with a view factory
+as in [Shop’s UIKit provider](../apps/shop/modules/item-entry/ios/ItemEntry.swift).
+Return a `WKWebView` from `view`. Load `props.url` on the first update and
+when it changes.
+
+Choose which HTTPS origins to allow. Check the initial URL, links and
+redirects against that list. Use the
+[navigation delegate](https://developer.apple.com/documentation/webkit/wknavigationdelegate)
+to report when the main page loads or fails. Decide whether to allow new
+windows in the [UI delegate](https://developer.apple.com/documentation/webkit/wkuidelegate).
+In `destroy()`, stop loading and set both delegates to `nil`.
 
 ## Ask for access
 

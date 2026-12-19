@@ -314,7 +314,7 @@ pub fn release(
     if !plan
         .package_extensions()
         .values()
-        .any(|pkg| pkg.starts_with("local/"))
+        .any(|pkg| provider_interface(pkg).starts_with("local/"))
     {
         return Ok(None);
     }
@@ -329,7 +329,7 @@ pub fn inspect(app: &Path, plan: &exact_plan::Plan, target: Target) -> Result<Re
     let packages = plan
         .package_extensions()
         .into_values()
-        .filter(|pkg| pkg.starts_with("local/"))
+        .filter(|pkg| provider_interface(pkg).starts_with("local/"))
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();

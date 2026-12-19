@@ -679,49 +679,48 @@ fn build_mobile(
     };
     let host = request.host.unwrap();
     let local_apk = !ios && (profile == DistributionProfile::Direct || app_drop);
+    let plan = request.flag("plan");
     let mut blockers = Vec::new();
+    let mode = plan_host_target(current_target(), platform, detect_host_env(platform));
+    let mut root = None;
     if !local_apk {
         blockers.push(missing.to_owned());
-    } else if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_some() {
-        if request.flag("plan") {
-            if let Err(message) = installed_builder(request, exact_toolchain::Use::AndroidBuild) {
-                blockers.push(message);
-            }
+    } else if std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none() {
+        root = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+    } else if plan || mode.is_ok() {
+        match installed_builder(request, exact_toolchain::Use::AndroidBuild) {
+            Ok(builder) => root = builder,
+            Err(message) => blockers.push(message),
         }
-    } else if !android_builder_root()
-        .join("android/hybrid/build.sh")
-        .is_file()
+    }
+    if root
+        .as_ref()
+        .is_some_and(|p| !p.join("android/hybrid/build.sh").is_file())
     {
         blockers.push("The Android builder is missing from this toolchain.".to_owned());
     }
-    let mode = match plan_host_target(current_target(), platform, detect_host_env(platform)) {
+    let mode = match mode {
         Ok(mode) => Some(mode),
-        Err(e) => {
-            blockers.push(e.reason);
+        Err(error) if local_apk && !plan => return host_unavailable(error),
+        Err(error) => {
+            blockers.push(error.reason);
             None
         }
     };
-    if local_apk && blockers.is_empty() {
-        if !request.flag("plan") {
-            return build_android(request, release, profile, json!(mode), check.findings)
-                .unwrap_or_else(|message| {
-                    Outcome::refused(vec![Diagnostic::new(
-                        ids::BUILD_PRODUCER_UNAVAILABLE,
-                        message,
-                    )
-                    .lost("No new Android APK was published.")])
-                });
-        }
-        outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
-        outcome.result["state"] = json!("prepared");
-        outcome.result["format"] = json!("apk");
-        outcome.result["build_mode"] = json!(mode);
-        outcome.result["blockers"] = json!([]);
-        outcome.findings = check.findings;
-        return outcome;
+    if let Some(root) = root.filter(|_| blockers.is_empty() && !plan) {
+        return build_android(request, root, release, profile, json!(mode), check.findings)
+            .unwrap_or_else(|message| {
+                Outcome::refused(vec![Diagnostic::new(ids::BUILD_ANDROID_REFUSED, message)
+                    .lost("No new Android APK was published.")
+                    .fix(Fix::command(
+                        "Retry after resolving the build errors",
+                        Applicability::None,
+                        request.argv.clone(),
+                    ))])
+            });
     }
-    let missing = &blockers[0];
-    if !request.flag("plan") {
+    if !plan {
+        let missing = &blockers[0];
         let mut fix = vec!["exact", "build", host, "--plan", "--json"];
         if release {
             fix.extend(["--release", "--profile", profile.as_str()]);
@@ -739,12 +738,17 @@ fn build_mobile(
                 fix,
             ))]);
     }
-    outcome.text = format!(
-        "build {host} --plan ({}, {format}): blocked. {}",
-        profile.as_str(),
-        blockers.join(" ")
-    );
-    outcome.result["state"] = json!("blocked");
+    if blockers.is_empty() {
+        outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
+        outcome.result["state"] = json!("prepared");
+    } else {
+        outcome.text = format!(
+            "build {host} --plan ({}, {format}): blocked. {}",
+            profile.as_str(),
+            blockers.join(" ")
+        );
+        outcome.result["state"] = json!("blocked");
+    }
     outcome.result["format"] = json!(format);
     outcome.result["blockers"] = json!(blockers);
     outcome.result["build_mode"] = json!(mode);
@@ -787,12 +791,9 @@ fn installed_builder(
         .ok_or_else(|| format!("No installed {name} for this toolchain."))
 }
 
-fn android_builder_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
-}
-
 fn build_android(
     request: &Request,
+    root: PathBuf,
     release: bool,
     profile: DistributionProfile,
     mode: serde_json::Value,
@@ -801,12 +802,6 @@ fn build_android(
     let app = &request.cwd;
     if !app.join("app.contract").is_file() {
         return Err("Run exact build android in an app directory with app.contract.".into());
-    }
-    let root = installed_builder(request, exact_toolchain::Use::AndroidBuild)?
-        .unwrap_or_else(android_builder_root);
-    let builder = root.join("android/hybrid/build.sh");
-    if !builder.is_file() {
-        return Err("This toolchain has no Android builder. Use a source toolchain with android/hybrid/build.sh and the Android SDK.".into());
     }
     let out = app.join(request.string("out").unwrap_or(".exact/build/android"));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -817,7 +812,7 @@ fn build_android(
     let apk = staged.path().join("app.apk");
     let built = std::process::Command::new("sh")
         .current_dir(&root)
-        .arg(&builder)
+        .arg("android/hybrid/build.sh")
         .arg(app)
         .arg("--out")
         .arg(&apk)
@@ -830,6 +825,10 @@ fn build_android(
         .map_err(|e| format!("Cannot start the Android builder: {e}"))?;
     if !built.status.success() {
         let diagnostic = String::from_utf8_lossy(&built.stderr);
+        // A single module refusal can span every archive in the app.
+        if let Some((_, report)) = diagnostic.split_once("exact-android-tool: ") {
+            return Err(report.trim_end().into());
+        }
         let lines = diagnostic.lines().rev().take(18).collect::<Vec<_>>();
         return Err(format!(
             "Android build failed ({}).\n{}",

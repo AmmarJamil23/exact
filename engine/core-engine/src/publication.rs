@@ -810,19 +810,22 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         #[cfg(exact_native)]
         {
-            let mut site = site;
-            site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
             let linked = self.native.copied();
-            let dynamic_type = row.properties.carried().and_then(|set| {
-                match set.get(exact_core_plan::vocab::PropId::Type as u16) {
-                    Some(exact_core::scene_delta::columns::Value::Str(text)) => {
-                        text.try_string().ok()
+            if kind == Kind::Field {
+                let mut site = site;
+                site.placeholder_colour = paint.as_ref().and_then(|p| p.placeholder);
+                let dynamic_type = row.properties.carried().and_then(|set| {
+                    match set.get(exact_core_plan::vocab::PropId::Type as u16) {
+                        Some(exact_core::scene_delta::columns::Value::Str(text)) => {
+                            text.try_string().ok()
+                        }
+                        _ => None,
                     }
-                    _ => None,
-                }
-            });
-            let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
-            crate::native::field(sides, node, kind, site, control, row, linked)?;
+                });
+                let control = dynamic_type.as_deref().or_else(|| site.control(&self.plan));
+                let margins = extended.map(|e| e.field_margins()).unwrap_or_default();
+                crate::native::field(sides, node, margins, site, control, row, linked)?;
+            }
             if let Some([top, right, bottom, left]) = extended.and_then(|e| e.content_insets()) {
                 side(
                     sides,

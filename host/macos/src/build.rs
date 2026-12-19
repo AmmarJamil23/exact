@@ -20,7 +20,7 @@ use exact_apple_tool::{
     build::{
         build_target_core_archive, build_target_dynamic_core_archive,
         build_target_origin_archive_with_options, build_target_world_archive_with_options,
-        core_archive_recipe, delivery, link_swift_product,
+        compile_macos_release, core_archive_recipe, delivery, link_swift_product,
         native_views::{local, reuse, sign_frameworks},
         prebuilt::compile_clock_object,
         scene_headers,
@@ -795,24 +795,22 @@ fn build_compiled(
     }
     if options.release {
         // The separate object build must resolve each provider's imported SDKs.
-        swift_args.extend(
-            package_links
-                .windows(2)
-                .filter(|pair| matches!(pair[0].as_str(), "-I" | "-F"))
-                .flatten()
-                .cloned(),
-        );
-        // Keep Swift DWARF available to dsymutil until the linked app is stripped.
-        let obj_dir = work_dir.join("obj");
-        let _ = fs::remove_dir_all(&obj_dir);
-        fs::create_dir_all(&obj_dir).map_err(|e| e.to_string())?;
-        let swift_obj = obj_dir.join("host_swift.o");
-        swift_args.extend(strings(&["-o", swift_obj.to_str().unwrap()]));
-        run_swift(&swift_args, &work_dir)
-            .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
+        for pair in package_links.windows(2) {
+            if matches!(pair[0].as_str(), "-I" | "-F") {
+                swift_args.extend_from_slice(pair);
+            }
+        }
+        let link = compile_macos_release(
+            packages,
+            !config.launch.is_empty(),
+            options.unsigned,
+            &work_dir,
+            swift_args,
+        )
+        .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
         swift_args = driver;
         swift_args.extend(clipboard_args);
-        swift_args.push(swift_obj.display().to_string());
+        swift_args.extend(link);
     }
     swift_args.extend(frameworks(&selected));
     swift_args.extend(strings(&["-Xlinker", "-dead_strip"]));

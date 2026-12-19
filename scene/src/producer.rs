@@ -356,7 +356,7 @@ impl Producer {
             )
             .map(Some);
         };
-        Revision::encode_diff(header, last, tables, diff_items_fast(last, tables))
+        Revision::encode_diff(header, last, tables, diff_items_fast(last, tables)?)
     }
 }
 
@@ -413,18 +413,22 @@ impl Revision {
 type ItemDiff<'a> = (Vec<&'a Item>, Vec<Removal>);
 
 /// Omit the tree only when both the roots and the walk are unchanged.
-fn diff_items_fast<'a>(last: &Tables, tables: &'a Tables) -> Option<ItemDiff<'a>> {
+fn diff_items_fast<'a>(last: &Tables, tables: &'a Tables) -> Refused<Option<ItemDiff<'a>>> {
     let (old, new) = (&last.items, &tables.items);
+    let mut prefix = 0;
+    let mut suffix = 0;
     if last.roots == tables.roots {
-        let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
         if prefix == old.len() && prefix == new.len() {
-            return None;
+            return Ok(None);
         }
         if let Some(diff) = local_edits(old, new, prefix) {
-            return Some(diff);
+            return Ok(Some(diff));
         }
+        let (rem_old, rem_new) = (&old[prefix..], &new[prefix..]);
+        suffix = rem_old.iter().rev().zip(rem_new.iter().rev()).take_while(|(a, b)| a == b).count();
     }
-    Some(diff_items(last, tables))
+    diff_items(last, tables, prefix, suffix).map(Some)
 }
 
 /// Avoid both indexes for field edits and a single insertion or deletion in
@@ -499,112 +503,184 @@ fn stripped_diff_slices<'a>(old: &'a [u32], new: &'a [u32]) -> (&'a [u32], &'a [
     (&old[..old.len() - suffix], &new[..new.len() - suffix])
 }
 
+/// Compact lookup from node id to slice index during `diff_items`.
+enum OldIndex {
+    Dense { base: u32, slots: Vec<u32> },
+    Sparse(IdMap<u32, u32>),
+}
+
+impl OldIndex {
+    const MISSING: u32 = u32::MAX;
+
+    fn build(items: &[Item]) -> Option<(Self, u32, u32)> {
+        if items.is_empty() {
+            return Some((Self::Dense { base: 0, slots: Vec::new() }, u32::MAX, 0));
+        }
+        let (mut min_id, mut max_id) = (u32::MAX, 0u32);
+        for item in items {
+            let id = item.node.node;
+            min_id = min_id.min(id);
+            max_id = max_id.max(id);
+        }
+        let span = (max_id - min_id) as usize;
+        if span <= items.len().saturating_mul(4).saturating_add(64) {
+            let mut slots = vec![Self::MISSING; span + 1];
+            for (idx, item) in items.iter().enumerate() {
+                let slot = &mut slots[(item.node.node - min_id) as usize];
+                if *slot != Self::MISSING {
+                    return None;
+                }
+                *slot = idx as u32;
+            }
+            return Some((Self::Dense { base: min_id, slots }, min_id, max_id));
+        }
+        let mut map = IdMap::<u32, u32>::default();
+        #[cfg(not(exact_core_no_std))]
+        map.reserve(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            if map.insert(item.node.node, idx as u32).is_some() {
+                return None;
+            }
+        }
+        Some((Self::Sparse(map), min_id, max_id))
+    }
+
+    #[inline]
+    fn get(&self, id: u32) -> Option<u32> {
+        match self {
+            Self::Dense { base, slots } => {
+                let off = id.checked_sub(*base)? as usize;
+                let idx = *slots.get(off)?;
+                (idx != Self::MISSING).then_some(idx)
+            }
+            Self::Sparse(map) => map.get(&id).copied(),
+        }
+    }
+}
+
 /// Compute node upserts and removals in walk order.
-fn diff_items<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
+fn diff_items<'a>(
+    last: &Tables,
+    tables: &'a Tables,
+    prefix: usize,
+    suffix: usize,
+) -> Refused<ItemDiff<'a>> {
     const MISSING: u32 = u32::MAX;
     const CHILD_DIFF: u32 = 1 << 31;
     const INDEX_MASK: u32 = !CHILD_DIFF;
 
+    let old_mid = &last.items[prefix..last.items.len() - suffix];
+    let new_mid = &tables.items[prefix..tables.items.len() - suffix];
+
     // The top bit marks a changed child list. Leave the all-ones value for missing nodes.
-    if last.items.len() > INDEX_MASK as usize || tables.items.len() > MISSING as usize {
-        return diff_items_placed(last, tables);
+    if old_mid.len() > INDEX_MASK as usize || new_mid.len() > MISSING as usize {
+        return Ok(diff_items_placed(last, tables));
     }
 
-    let mut old_idx = IdMap::<u32, u32>::default();
-    #[cfg(not(exact_core_no_std))]
-    old_idx.reserve(last.items.len());
-    let mut duplicate = false;
-    for (idx, item) in last.items.iter().enumerate() {
-        duplicate |= old_idx.insert(item.node.node, idx as u32).is_some();
-    }
-    if duplicate {
-        return diff_items_placed(last, tables);
-    }
-    let mut new_for_old = vec![MISSING; last.items.len()];
+    let Some((old_idx, mut mid_min, mut mid_max)) = OldIndex::build(old_mid) else {
+        return Ok(diff_items_placed(last, tables));
+    };
+    let mut new_for_old = vec![MISSING; old_mid.len()];
     let mut fresh_idx = IdMap::<u32, ()>::default();
-    let mut old_for_new = Vec::with_capacity(tables.items.len());
-    for (idx, item) in tables.items.iter().enumerate() {
+    let mut old_for_new = Vec::with_capacity(new_mid.len());
+    for (idx, item) in new_mid.iter().enumerate() {
         let id = item.node.node;
-        if let Some(&oi) = old_idx.get(&id) {
+        if let Some(oi) = old_idx.get(id) {
             let slot = &mut new_for_old[oi as usize];
             if *slot != MISSING {
-                return diff_items_placed(last, tables);
+                return Err(format!("node {id} has two records in one revision"));
             }
             *slot = idx as u32;
             old_for_new.push(oi);
         } else {
+            mid_min = mid_min.min(id);
+            mid_max = mid_max.max(id);
             #[cfg(not(exact_core_no_std))]
             if fresh_idx.is_empty() {
-                fresh_idx.reserve(tables.items.len().saturating_sub(last.items.len()).max(64));
+                fresh_idx.reserve(new_mid.len().saturating_sub(old_mid.len()).max(64));
             }
             if fresh_idx.insert(id, ()).is_some() {
-                return diff_items_placed(last, tables);
+                return Err(format!("node {id} has two records in one revision"));
             }
             old_for_new.push(MISSING);
         }
     }
     let has_fresh = !fresh_idx.is_empty();
-    let in_new = |id: u32| -> bool {
-        if let Some(&oi) = old_idx.get(&id) {
-            new_for_old[oi as usize] != MISSING
-        } else {
-            has_fresh && fresh_idx.contains_key(&id)
-        }
-    };
-    let mut removals = Vec::with_capacity(last.items.len().saturating_sub(tables.items.len()));
+    // A held child outside the middle survives in one of the equal runs.
+    let survives = |id| old_idx.get(id).is_none_or(|oi| new_for_old[oi as usize] != MISSING);
+    let retained = |id| !has_fresh || !fresh_idx.contains_key(&id);
+    let mut removals = Vec::with_capacity(old_mid.len().saturating_sub(new_mid.len()));
     let mut parent_diff = IdMap::<u32, (Option<u32>, Option<u32>)>::default();
-    for (oi, old_item) in last.items.iter().enumerate() {
+    for (oi, old_item) in old_mid.iter().enumerate() {
         let id = old_item.node.node;
         let ni = new_for_old[oi];
-        if ni != MISSING && tables.items[ni as usize].node.generation == old_item.node.generation {
-            let new_item = &tables.items[ni as usize];
+        if ni != MISSING && new_mid[ni as usize].node.generation == old_item.node.generation {
+            let new_item = &new_mid[ni as usize];
             if old_item.children != new_item.children {
                 old_for_new[ni as usize] |= CHILD_DIFF;
                 let (old_c, new_c) = stripped_diff_slices(&old_item.children, &new_item.children);
                 for &c in old_c {
-                    if in_new(c) {
+                    if survives(c) {
                         parent_diff.entry(c).or_default().0 = Some(id);
                     }
                 }
                 for &c in new_c {
-                    parent_diff.entry(c).or_default().1 = Some(id);
+                    if retained(c) {
+                        parent_diff.entry(c).or_default().1 = Some(id);
+                    }
                 }
             }
         } else {
             removals.push(Removal { key: old_item.node.key(), table: Table::Node as u32 });
             for &c in &old_item.children {
-                if in_new(c) {
+                if survives(c) {
                     parent_diff.entry(c).or_default().0 = Some(id);
                 }
             }
         }
     }
-    for (ni, new_item) in tables.items.iter().enumerate() {
+    for (ni, new_item) in new_mid.iter().enumerate() {
         let oi = old_for_new[ni];
         let is_fresh = oi == MISSING
-            || last.items[(oi & INDEX_MASK) as usize].node.generation != new_item.node.generation;
+            || old_mid[(oi & INDEX_MASK) as usize].node.generation != new_item.node.generation;
         if is_fresh {
             for &c in &new_item.children {
-                if old_idx.contains_key(&c) {
+                if retained(c) {
                     parent_diff.entry(c).or_default().1 = Some(new_item.node.node);
                 }
             }
         }
     }
-    let mut upserts = Vec::with_capacity(tables.items.len().min(removals.len() + 64));
-    let has_parent_diff = !parent_diff.is_empty();
-    for (ni, new_item) in tables.items.iter().enumerate() {
+    let moved =
+        |id| !parent_diff.is_empty() && parent_diff.get(&id).is_some_and(|&(op, np)| op != np);
+    // An equal record can still have a changed parent. Emit it in walk order
+    // without rebuilding the index for the entire scene.
+    let outer = |items: &'a [Item], upserts: &mut Vec<&'a Item>| -> Refusal {
+        for item in items {
+            let id = item.node.node;
+            if (mid_min..=mid_max).contains(&id) && (old_idx.get(id).is_some() || !retained(id)) {
+                return Err(format!("node {id} has two records in one revision"));
+            }
+            if moved(id) {
+                upserts.push(item);
+            }
+        }
+        Ok(())
+    };
+    let mut upserts = Vec::with_capacity(new_mid.len().min(removals.len() + 64));
+    outer(&tables.items[..prefix], &mut upserts)?;
+    for (ni, new_item) in new_mid.iter().enumerate() {
         let packed = old_for_new[ni];
         let changed = packed == MISSING
             || (packed & CHILD_DIFF) != 0
-            || last.items[(packed & INDEX_MASK) as usize].node != new_item.node
-            || (has_parent_diff
-                && parent_diff.get(&new_item.node.node).is_some_and(|&(op, np)| op != np));
+            || old_mid[(packed & INDEX_MASK) as usize].node != new_item.node
+            || moved(new_item.node.node);
         if changed {
             upserts.push(new_item);
         }
     }
-    (upserts, removals)
+    outer(&tables.items[tables.items.len() - suffix..], &mut upserts)?;
+    Ok((upserts, removals))
 }
 
 fn diff_items_placed<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {

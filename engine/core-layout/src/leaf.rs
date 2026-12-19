@@ -594,11 +594,10 @@ impl super::CoreLayoutDriver {
     }
 
     pub(crate) fn clear_text_runs(&mut self, id: SlotId) {
-        if self.text_runs.contains_key(&id) {
-            if self.txn_active && self.text_runs_before.is_none() {
-                self.text_runs_before = Some(self.text_runs.clone());
+        if let Some(old) = self.text_runs.remove(&id) {
+            if self.txn_active {
+                self.undo.push(super::DriverUndo::TextRuns(id, Some(old)));
             }
-            self.text_runs.remove(&id);
         }
     }
 
@@ -634,13 +633,12 @@ impl super::CoreLayoutDriver {
             return Ok(());
         }
         let key = meta.leaf_key()?;
-        if self.txn_active && self.text_runs_before.is_none() {
-            self.text_runs_before = Some(self.text_runs.clone());
-        }
-        if let Some(runs) = next {
-            self.text_runs.insert(id, runs);
-        } else {
-            self.text_runs.remove(&id);
+        let old = match next {
+            Some(runs) => self.text_runs.insert(id, runs),
+            None => self.text_runs.remove(&id),
+        };
+        if self.txn_active {
+            self.undo.push(super::DriverUndo::TextRuns(id, old));
         }
         if let Some(key) = key {
             if self.is_tier2_text(kind, &meta.style) {
@@ -650,15 +648,6 @@ impl super::CoreLayoutDriver {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn clear_intrinsic(&mut self, id: SlotId) {
-        if self.intrinsic.contains_key(&id) {
-            if self.txn_active && self.intrinsic_before.is_none() {
-                self.intrinsic_before = Some(self.intrinsic.clone());
-            }
-            self.intrinsic.remove(&id);
-        }
     }
 
     pub(crate) fn set_image_intrinsic(
@@ -688,13 +677,12 @@ impl super::CoreLayoutDriver {
             return Ok(());
         }
         let key = meta.leaf_key()?;
-        if self.txn_active && self.intrinsic_before.is_none() {
-            self.intrinsic_before = Some(self.intrinsic.clone());
-        }
-        if let Some(pair) = size {
-            self.intrinsic.insert(id, pair);
-        } else {
-            self.intrinsic.remove(&id);
+        let old = match size {
+            Some(pair) => self.intrinsic.insert(id, pair),
+            None => self.intrinsic.remove(&id),
+        };
+        if self.txn_active {
+            self.undo.push(super::DriverUndo::Intrinsic(id, old));
         }
         if let Some(key) = key {
             self.refresh_leaf(id, key);

@@ -883,10 +883,9 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 3. Native `<button>` face detection ignores zero-sized child text nodes.
     assert!(applier.contains("cn.width > 0.5 && cn.height > 0.5"));
 
-    // 4. `MacMaterialView` stays behind scene children and passes hits through; `z-index` sorts siblings.
-    assert!(applier
-        .contains("let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }"));
-    assert!(applier.contains("let za = a.element.1.layer?.zPosition ?? 0"));
+    // The AppKit window checks the order after a sibling loses its paint rank.
+    assert!(applier.contains("current.filter { isAppBackdropSubview($0) }"));
+    assert!(applier.contains("($0.1.layer?.zPosition ?? 0) < ($1.1.layer?.zPosition ?? 0)"));
     assert!(materials.contains("override func hitTest(_ point: NSPoint) -> NSView?"));
 
     // 5. Rounded multi-color border wedges clip to `own[side]` with `masksToBounds = true`.

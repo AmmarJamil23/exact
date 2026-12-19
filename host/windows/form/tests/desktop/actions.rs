@@ -385,6 +385,28 @@ pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) ->
         assert_eq!(pointer(WM_MOUSEMOVE, green)?, 1..6);
         assert_eq!(pointer(WM_LBUTTONUP, blue)?, 1..12);
         assert_ne!(GetCapture(), hwnd);
+        let shifted = |msg, at| -> Result<_> {
+            const SHIFT_LEFT: WPARAM = WPARAM(0x0005);
+            field.handle(window, msg, SHIFT_LEFT, at)?;
+            Ok(store.selection())
+        };
+        assert_eq!(pointer(WM_LBUTTONDOWN, green)?, 6..6);
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 6..6);
+        assert_eq!(shifted(WM_LBUTTONDOWN, red)?, 1..6);
+        assert_eq!(pointer(WM_LBUTTONUP, red)?, 1..6);
+        assert_eq!(shifted(WM_LBUTTONDOWN, blue)?, 6..12);
+        assert_eq!(pointer(WM_MOUSEMOVE, red)?, 1..6);
+        assert_eq!(pointer(WM_LBUTTONUP, blue)?, 6..12);
+        assert_eq!(shifted(WM_LBUTTONDBLCLK, blue)?, 6..14);
+        assert_eq!(pointer(WM_MOUSEMOVE, red)?, 0..10);
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 4..10);
+        assert_ne!(GetCapture(), hwnd);
+        assert_eq!(pointer(WM_LBUTTONDOWN, blue)?, 12..12);
+        pointer(WM_LBUTTONUP, blue)?;
+        assert_eq!(shifted(WM_LBUTTONDOWN, green)?, 6..12);
+        pointer(WM_LBUTTONUP, green)?;
+        assert_eq!(shifted(WM_LBUTTONDBLCLK, green)?, 4..12);
+        assert_eq!(pointer(WM_LBUTTONUP, green)?, 4..12);
         assert_eq!(pointer(WM_LBUTTONDBLCLK, green)?, 4..10);
         assert_eq!(pointer(WM_LBUTTONUP, red)?, 0..10);
         assert_ne!(GetCapture(), hwnd);

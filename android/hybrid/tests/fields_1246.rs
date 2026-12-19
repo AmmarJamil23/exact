@@ -196,6 +196,47 @@ fn android_field_host_source_contracts_and_line_caps_hold() {
     assert!(jni_rs.contains("const FN_NEW_OBJECT_ARRAY: usize = 172;"));
 }
 
+#[cfg(all(exact_native, exact_android_canvas))]
+#[test]
+fn field_scroll_margins_follow_the_style_without_moving_the_field() {
+    let plan = contract::compile(
+        r#"component App:
+  state invalid = true
+  action clear:
+    invalid = false
+  view:
+    scroll height=300:
+      input type="tel" aria-label="Phone" testId="phone" scroll-margin-bottom=(invalid ? 20 : 0)
+      textarea rows=1 aria-label="Comment" testId="area" padding=4 scroll-margin="-3 0 7.5 0"
+      button "Clear" press=clear testId="clear"
+"#,
+    )
+    .unwrap();
+    let mut session = Session::boot(
+        &plan.encode(),
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+    )
+    .unwrap();
+    let mut scene = Mirror::default();
+    scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    let phone = scene.by_test_id("phone").unwrap();
+    let area = &scene.nodes[&scene.by_test_id("area").unwrap()];
+    let clear = scene.by_test_id("clear").unwrap();
+    let frame = scene.nodes[&phone].frame;
+    assert_eq!(scene.nodes[&phone].field_margins, [0., 20.]);
+    assert_eq!(area.field_margins, [-3., 7.5]);
+    assert_eq!(area.field_insets, [4.; 4]);
+    assert!(session.press(scene.revision, clear, scene.nodes[&clear].generation, 1));
+    let delta = scene.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert!(!delta.whole);
+    assert_eq!(scene.nodes[&phone].frame, frame);
+    assert_eq!(scene.nodes[&phone].field_margins, [0.; 2]);
+    exact_core_link::emit(&plan).expect("Android product admits the same field margins");
+}
+
 #[cfg(exact_native)]
 #[test]
 fn textarea_insets_follow_layout_even_when_the_frame_stays_fixed() {

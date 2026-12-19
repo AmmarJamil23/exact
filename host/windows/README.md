@@ -285,6 +285,12 @@ while the first is still wrapping. The editor can [reuse the first
 layout](editor/src/tsf/prepare.rs) across several keystrokes. Narrow
 the window and check that both paragraphs wrap to the new width.
 
+Paste several paragraphs into Notes. End the last one with a long
+run of English and Hebrew words ending in `parcel`. While the text
+wraps, press Ctrl+Left and Enter. The last word should start a new
+paragraph. Press Ctrl+Z to rejoin it. Check the earlier paragraphs
+for changes.
+
 When a key needs the positions of wrapped lines, the field queues
 the key and following text while Windows measures the paragraph.
 The caret hides until the field paints. A drag can pause for layout.
@@ -411,7 +417,10 @@ The field draws the new text before moving the system caret. If the
 copy fails, the field clears the caret. Try typing while switching focus
 or resizing the window. Check that the caret stays with the focused text.
 
-The fields support clicking, dragging, **Shift** with the arrows and **Ctrl+A**.
+Click to place the caret. Hold **Shift** and click elsewhere to select
+from that point. Shift-click on the other side of the starting point
+to reverse the selection. You can also select with **Shift** and the
+arrow keys or select everything with **Ctrl+A**.
 **Left** and **Right** follow the visible text through Hebrew and Arabic
 runs. Use **Ctrl+Left** or **Ctrl+Right** to move by word.
 Hold **Shift** as well to select. Double-click a word and keep the second
@@ -419,6 +428,12 @@ click held to drag by whole words. Drag back across the starting word to
 select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
+
+In Notes, type `red green blue`. Click between the **r** and the first
+**e** in **green**. Hold **Shift** and double-click **blue**. You should
+see `een blue` selected. Try again and hold the second click as you drag
+back to **red**. The selection should include **red**, **green** and the
+space after **green**.
 
 In Notes, type enough words to wrap onto a second line. Double-click
 the empty space after the first line. The last word on that line

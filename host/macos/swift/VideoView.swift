@@ -43,13 +43,14 @@ final class SceneVideoView: NSView, MacBorderSurface {
     super.init(frame: frame)
     wantsLayer = true
     layer?.masksToBounds = true
+    let n = NSNull()
     snapshotStillLayer.contentsGravity = .resizeAspect
     snapshotStillLayer.actions = [
-      "position": NSNull(), "bounds": NSNull(), "frame": NSNull(), "contents": NSNull(),
+      "position": n, "bounds": n, "frame": n, "contents": n, "contentsGravity": n,
     ]
     playerLayer.videoGravity = .resizeAspect
     playerLayer.frame = bounds
-    playerLayer.actions = ["position": NSNull(), "bounds": NSNull(), "frame": NSNull()]
+    playerLayer.actions = ["position": n, "bounds": n, "frame": n, "videoGravity": n]
     layer?.addSublayer(snapshotStillLayer)
     layer?.addSublayer(playerLayer)
   }
@@ -255,22 +256,16 @@ final class SceneVideoView: NSView, MacBorderSurface {
   }
 
   private func updateVideoLayout() {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
     let natural = player?.currentItem?.presentationSize ?? .zero
     let hasIntrinsic =
       natural.width > 0 && natural.height > 0 && natural.width.isFinite && natural.height.isFinite
     // none centers the natural picture and clips it to bounds. scale-down centers it if it fits.
-    let fits = hasIntrinsic && natural.width <= bounds.width && natural.height <= bounds.height
-    let unscaled = playback.fit == 4 || (playback.fit == 5 && fits)
-    if unscaled && hasIntrinsic {
-      let origin = CGPoint(
-        x: bounds.midX - natural.width * 0.5, y: bounds.midY - natural.height * 0.5)
-      playerLayer.frame = CGRect(origin: origin, size: natural)
-    } else {
-      playerLayer.frame = bounds
-    }
+    let fits = natural.width <= bounds.width && natural.height <= bounds.height
+    let unscaled = playback.fit == 4 || (playback.fit == 5 && hasIntrinsic && fits)
+    let size = unscaled && hasIntrinsic ? natural : bounds.size
+    playerLayer.frame = CGRect(
+      x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+      width: size.width, height: size.height)
     snapshotStillLayer.frame = bounds
     switch playback.fit {
     case 1:  // fill

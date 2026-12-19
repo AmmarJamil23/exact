@@ -2,7 +2,7 @@ use crate::dashes::{Pattern as DashPattern, Stroke, Unit};
 use crate::gradient::{Definition, Kind, STOP_POINTS};
 use crate::image::{IMAGE_BYTES, Image, ImageShade, Tiling};
 use crate::records::*;
-use crate::shapes::{aliased, polyline};
+use crate::shapes::{aliased, flatten_rect, polyline};
 use crate::strokes::{dashed, outlines, undashed};
 use exact_canvas::{
     COMPOSITE,
@@ -369,7 +369,14 @@ impl Context {
             Ok(())
         });
         match result {
-            Ok(()) => Ok(pass.list),
+            Ok(()) => {
+                for g in [&mut self.current, &mut self.temporary] {
+                    if g.verbs.is_empty() && g.verbs.capacity() > 256 {
+                        g.verbs.shrink_to(0);
+                    }
+                }
+                Ok(pass.list)
+            }
             Err(error) => {
                 self.rollback(pass.journal);
                 Err(error)
@@ -426,8 +433,9 @@ impl Context {
     /// The painter starts each list unclipped: rebuild the saved clips.
     fn reestablish(&self, pass: &mut Pass) -> Result<(), CanvasError> {
         let mut below: Option<&Arc<ClipNode>> = None;
+        let mut fresh = vec![];
         for (level, state) in self.stack.iter().chain([&self.state]).enumerate() {
-            let mut fresh = vec![];
+            fresh.clear();
             let mut node = state.clip.as_ref();
             while let Some(n) = node {
                 if below.is_some_and(|b| Arc::ptr_eq(b, n)) {
@@ -436,7 +444,7 @@ impl Context {
                 fresh.push(n);
                 node = n.parent.as_ref();
             }
-            for n in fresh.into_iter().rev() {
+            for n in fresh.iter().rev() {
                 clip(pass, n)?;
             }
             if level < self.stack.len() {
@@ -533,7 +541,7 @@ impl Context {
                 self.clear_path(false, pass);
                 self.clear_path(true, pass);
                 let [w, h] = self.size.map(|v| v as f32);
-                erase(pass, Path::rect(0., 0., w, h));
+                erase(pass, Arc::new(Path::rect(0., 0., w, h)));
             }
             Op::SetTransform => {
                 self.state.matrix =
@@ -969,21 +977,13 @@ impl Context {
                 (y, h) = (finite(r.op, r.at(1) + r.at(3))?, -h);
             }
         }
-        let path = if w != 0. && h != 0. {
-            Path::rect(x, y, w, h)
-        } else if r.op == Op::StrokeRect && (w != 0. || h != 0.) {
-            // With one side zero it is the closed subpath of its two
-            // corners: joins at both, no caps, and dashed there and back.
-            let mut p = Path::new();
-            p.move_to(x, y).line_to(x + w, y + h).close();
-            p
-        } else {
+        if (w == 0. || h == 0.) && (r.op != Op::StrokeRect || (w == 0. && h == 0.)) {
             return Ok(());
-        };
+        }
         let t = transform(self.state.matrix, r.op)?;
         if r.op == Op::ClearRect {
             let rows = aliased([x, y, w, h], t, self.size, &mut pass.left);
-            erase(pass, rows.map_err(spent("a clear"))?);
+            erase(pass, Arc::new(rows.map_err(spent("a clear"))?));
             return Ok(());
         }
         // A shadow's offset is in device pixels, after the matrix.
@@ -996,14 +996,22 @@ impl Context {
         };
         let (shape, shadow) = if r.op == Op::FillRect {
             let mut flat = |t| {
-                let contours = path
-                    .flatten_within(t, &mut pass.left)
-                    .map_err(spent("a flattened rectangle"))?;
-                Ok::<_, CanvasError>(Arc::new(polyline(&contours)))
+                flatten_rect(x, y, w, h, t, &mut pass.left)
+                    .map(Arc::new)
+                    .map_err(spent("a flattened rectangle"))
             };
             let shape = flat(t)?;
             (shape, shadow.map(&mut flat).transpose()?)
         } else {
+            let path = if w != 0. && h != 0. {
+                Path::rect(x, y, w, h)
+            } else {
+                // With one side zero it is the closed subpath of its two
+                // corners: joins at both, no caps, and dashed there and back.
+                let mut p = Path::new();
+                p.move_to(x, y).line_to(x + w, y + h).close();
+                p
+            };
             // A rectangle with two sides is the author's, by its operands.
             let cut = match &self.state.dash {
                 None => undashed(&path, t, &mut pass.left)?,
@@ -1140,11 +1148,9 @@ impl Context {
                 "image rectangle exceeds the painter's finite range",
             ));
         }
-        let path = Path::rect(x, y, w, h);
         let t = transform(self.state.matrix, r.op)?;
-        let contours = path
-            .flatten_within(t, &mut pass.left)
-            .map_err(spent("a flattened image"))?;
+        let path =
+            flatten_rect(x, y, w, h, t, &mut pass.left).map_err(spent("a flattened image"))?;
         let source = Matrix::new(ux, 0., 0., uy, sx - dx * ux, sy - dy * uy);
         let map = source.then(inverse);
         let shade = ImageShade {
@@ -1154,7 +1160,7 @@ impl Context {
             smooth: self.sampling(map)?,
             alpha: self.state.alpha,
         };
-        self.image_draw(pass, polyline(&contours), shade)
+        self.image_draw(pass, path, shade)
     }
 
     /// Whether an image is sampled bilinearly through `map`, from device
@@ -1236,10 +1242,9 @@ impl Context {
         if x0 >= x1 || y0 >= y1 {
             return Ok(());
         }
-        pass.left
-            .take(((x1 - x0) * (y1 - y0)) as usize)
-            .map_err(spent("image data"))?;
-        let mut pixels = vec![];
+        let count = ((x1 - x0) as usize).saturating_mul((y1 - y0) as usize);
+        pass.left.take(count).map_err(spent("image data"))?;
+        let mut pixels = Vec::with_capacity(count);
         for row in y0 as usize..y1 as usize {
             for col in x0 as usize..x1 as usize {
                 let at = (row as f64 - y) * w + (col as f64 - x);
@@ -1258,15 +1263,15 @@ impl Context {
         }
         pass.list.save();
         let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(|v| v as f32);
-        let rect = || Arc::new(Path::rect(x0, y0, x1 - x0, y1 - y0));
-        erase(pass, (*rect()).clone());
+        let rect = Arc::new(Path::rect(x0, y0, x1 - x0, y1 - y0));
+        erase(pass, Arc::clone(&rect));
         let data = ImageData {
             origin: [x0 as u32, y0 as u32],
             width: (x1 - x0) as u32,
             pixels,
         };
         pass.list.0.push(PainterCommand::Draw {
-            path: rect(),
+            path: rect,
             rule: FillRule::NonZero,
             ink: Ink::Shaded(Arc::new(data)),
             op: CompositeOp::Lighter,
@@ -1417,9 +1422,9 @@ pub(crate) fn solid([r, g, b, a]: [f32; 4], global: f32, composite: CompositeOp)
 }
 
 /// Clears ignore paint, alpha and compositing: erase what the path covers.
-fn erase(pass: &mut Pass, path: Path) {
+fn erase(pass: &mut Pass, path: Arc<Path>) {
     pass.list.0.push(PainterCommand::Draw {
-        path: Arc::new(path),
+        path,
         rule: FillRule::NonZero,
         ink: Ink::Solid([1.; 4]),
         op: CompositeOp::DestinationOut,

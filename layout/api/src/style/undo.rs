@@ -327,7 +327,7 @@ impl SimpleTree {
         };
         let index = self.free.pop().unwrap_or_else(|| {
             let i = self.slots.len().try_into().expect("node table exhausted");
-            self.slots.push((0, None));
+            self.slots.push((self.min_generation, None));
             i
         });
         let slot = &mut self.slots[index as usize];
@@ -918,6 +918,43 @@ impl SimpleTree {
     }
     pub(crate) fn will_grow_slots(&self) -> bool {
         self.free.is_empty()
+    }
+    /// Rebuild the free list from high to low so the next insert takes the
+    /// lowest hole. Only a committed turn can change the order of reuse.
+    pub(crate) fn trim_post_burst(&mut self, start: bool, commit: bool) -> bool {
+        if start && commit && !self.free.is_empty() {
+            self.free.clear();
+            self.trim_cursor = self.slots.len() as u32;
+        }
+        if !start && self.trim_cursor == 0 {
+            return true;
+        }
+        let stop = self.trim_cursor.saturating_sub(256);
+        while self.trim_cursor > stop {
+            self.trim_cursor -= 1;
+            let i = self.trim_cursor as usize;
+            let (generation, node) = &self.slots[i];
+            if node.is_none() {
+                if i + 1 == self.slots.len() {
+                    self.min_generation = self.min_generation.max(*generation);
+                    self.slots.pop();
+                } else {
+                    self.free.push(self.trim_cursor);
+                }
+            }
+        }
+        if stop != 0 {
+            return false;
+        }
+        fn shrink<T>(buffer: &mut Vec<T>) {
+            let keep = (buffer.len() + 32).max(64);
+            if buffer.capacity() > keep * 2 {
+                buffer.shrink_to(keep);
+            }
+        }
+        shrink(&mut self.slots);
+        shrink(&mut self.free);
+        true
     }
     /// Remove a single node while capturing everything needed for exact O(1) rollback.
     /// Its children are orphaned after, by `orphan_children`.

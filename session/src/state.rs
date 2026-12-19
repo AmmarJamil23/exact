@@ -45,16 +45,17 @@ enum Entry {
 impl Entry {
     fn digest(&self, prefix: u64) -> u64 {
         // Checkpoint identity depends on the replay input, independent of its ingress reading.
-        let input = match self {
-            Self::Event(event, _) => format!("Event({event:?})"),
-            Self::Clock(firing) => {
-                let (arm, now_ms, step, live) =
-                    (&firing.arm, firing.now_ms, firing.step, &firing.live);
-                format!("Clock(ClockFiring {{ arm: {arm:?}, now_ms: {now_ms:?}, step: {step:?}, live: {live:?} }})")
-            }
-            entry => format!("{entry:?}"),
-        };
-        crate::digest(prefix, input.as_bytes())
+        match self {
+            Self::Event(event, _) => crate::digest_fmt(prefix, format_args!("Event({event:?})")),
+            Self::Clock(f) => crate::digest_fmt(
+                prefix,
+                format_args!(
+                    "Clock(ClockFiring {{ arm: {:?}, now_ms: {:?}, step: {:?}, live: {:?} }})",
+                    f.arm, f.now_ms, f.step, f.live
+                ),
+            ),
+            entry => crate::digest_fmt(prefix, format_args!("{entry:?}")),
+        }
     }
 }
 /// Every capability the engine released, with its work, and the work not yet answered or
@@ -136,9 +137,11 @@ impl<C: Clone> Books<C> {
     }
     /// HTTP work not yet answered or cancelled; a call is the carrier's to answer.
     fn outstanding(&self) -> Vec<Seen> {
-        let seen = |t| self.held[t].1.clone();
-        let work = self.outstanding.iter().filter(|t| !self.is_call(t));
-        work.map(seen).collect()
+        self.outstanding
+            .iter()
+            .filter(|t| !self.is_call(t))
+            .map(|t| self.held[t].1.clone())
+            .collect()
     }
 }
 /// A mount's plan node and optional shared use occupy one key. The low word is
@@ -147,6 +150,13 @@ impl<C: Clone> Books<C> {
 pub(super) struct MountKey {
     address: u64,
     keys: Vec<String>,
+}
+
+fn step_between(count: &mut u64, digest: &mut u64, (at_turn, record): &(usize, Between)) {
+    if let Some(op) = record.call() {
+        *count += u64::from(matches!(op, Op::Studio { .. }));
+        *digest = crate::digest_fmt(*digest, format_args!("{:?}", (at_turn, op)));
+    }
 }
 
 /// What one journal entry mounted and unmounted, and whether it ended its request.
@@ -225,6 +235,8 @@ pub(crate) struct State<E: Engine> {
     /// their digest. Replay sees refused commits too. A refused input that spent a
     /// timer advances the checkpoint with the firing (LLP 1172.005 E12).
     digests: Vec<(u64, u64)>,
+    /// Turn, call cursor, event count and digest. Both journals only grow until a reopen.
+    between_cache: std::cell::Cell<Option<(usize, usize, u64, u64)>>,
     books: Books<E::Capability>,
     #[cfg(test)]
     restore_generation: Option<u64>,
@@ -270,9 +282,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         app: Option<&Path>,
         name: String,
     ) -> Self {
-        let (journal, books) = (vec![], Books::new());
-        let digests = vec![(0, crate::digest(0, b""))];
-        let (work, cancelled) = (vec![], vec![]);
         Self {
             board: None,
             board_generation: std::cell::Cell::new(0),
@@ -280,7 +289,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             engine,
             state_schema: None,
             make,
-            journal,
+            journal: vec![],
             between: vec![],
             design: app.and_then(|app| contract::design_path(&app.join("app.contract"))),
             kept: None,
@@ -296,8 +305,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             ignore_cursor: false,
             #[cfg(test)]
             run_refused_input: false,
-            digests,
-            books,
+            digests: vec![(0, crate::digest(0, b""))],
+            between_cache: Default::default(),
+            books: Books::new(),
             #[cfg(test)]
             restore_generation: None,
             abandoned: AbandonedStore::default(),
@@ -307,11 +317,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             generation_seed: None,
             #[cfg(test)]
             authorization_counts: std::cell::Cell::new([0; 4]),
-            work,
+            work: vec![],
             test_work: None,
             deferred: None,
             pending_failures: None,
-            cancelled,
+            cancelled: vec![],
             name,
             revisions: vec![],
             #[cfg(test)]
@@ -346,27 +356,24 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
 
     fn checkpoint_parts(&self, n: usize, cursor: usize) -> (u64, u64) {
         let (moved, at) = self.digests[n];
-        let digest = self.between[..cursor]
-            .iter()
-            // Reopening a checkpoint resets its presentation and preserves its identity.
-            .filter_map(|(at, record)| record.call().map(|op| (at, op)))
-            .fold(at, |d, op| crate::digest(d, format!("{op:?}").as_bytes()));
-        (moved + self.boards(cursor), digest)
-    }
-
-    fn boards(&self, cursor: usize) -> u64 {
-        self.between[..cursor]
-            .iter()
-            .filter(|(_, record)| matches!(record.call(), Some(Op::Studio { .. })))
-            .count() as u64
+        let (_, start, mut count, mut digest) = self
+            .between_cache
+            .get()
+            .filter(|&(turn, end, ..)| turn == n && end <= cursor)
+            .unwrap_or((n, 0, moved, at));
+        for item in &self.between[start..cursor] {
+            step_between(&mut count, &mut digest, item);
+        }
+        if n == self.journal.len() && cursor == self.between.len() {
+            self.between_cache.set(Some((n, cursor, count, digest)));
+        }
+        (count, digest)
     }
 
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
         use Op::{Acknowledge, Refuse, TakeRevision};
-        if let Op::Studio { op, bounds } = op {
-            return self.studio(op, bounds);
-        }
         match op {
+            Op::Studio { op, bounds } => return self.studio(op, bounds),
             Op::SetStyle { .. } => {
                 let result = self
                     .set_style(op, None, None)
@@ -409,46 +416,39 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let edit = matches!(&op, Op::Sync(Question::SetToken { .. }));
         let host =
             (edit || matches!(&op, Acknowledge(_) | Refuse(_) | TakeRevision)).then(|| op.clone());
-        let file = if edit {
-            if let Some(app) = &self.app {
-                if contract::design_path(&app.join("app.contract")) != self.design {
-                    return Err(Refused::new(
-                        Code::EditRefused,
-                        "The selected design changed since launch. Reopen the app before editing.",
+        let edit_err = |msg: String| Refused::new(Code::EditRefused, msg);
+        let file =
+            if edit {
+                if self.app.as_ref().is_some_and(|app| {
+                    contract::design_path(&app.join("app.contract")) != self.design
+                }) {
+                    return Err(edit_err(
+                        "The selected design changed since launch. Reopen the app before editing."
+                            .into(),
                     ));
                 }
-            }
-            self.check_saved_design()
-                .map_err(|error| Refused::new(Code::EditRefused, error))?;
-            self.design
-                .as_ref()
-                .map(|path| {
-                    std::fs::read(path).map_err(|error| {
-                        Refused::new(
-                            Code::EditRefused,
-                            format!(
-                                "Read {}: {error}. Restore the selected design.",
+                self.check_saved_design().map_err(edit_err)?;
+                self.design
+                    .as_ref()
+                    .map(|path| {
+                        std::fs::read(path).map_err(|e| {
+                            edit_err(format!(
+                                "Read {}: {e}. Restore the selected design.",
                                 path.display()
-                            ),
-                        )
+                            ))
+                        })
                     })
-                })
-                .transpose()?
-        } else {
-            None
-        };
+                    .transpose()?
+            } else {
+                None
+            };
         if let (Op::Sync(Question::SetToken { name, value }), Some(bytes)) = (&op, &file) {
-            let text = std::str::from_utf8(bytes).map_err(|error| {
-                Refused::new(
-                    Code::EditRefused,
-                    format!("Read the selected design as UTF-8: {error}"),
-                )
-            })?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|e| edit_err(format!("Read the selected design as UTF-8: {e}")))?;
             exact_forma::EditNames::parse(text, &contract_lower::forma_vocab())
                 .and_then(|names| names.resolve(name).and_then(|target| target.set(value)))
                 .map_err(|errors| {
-                    Refused::new(
-                        Code::EditRefused,
+                    edit_err(
                         errors
                             .into_iter()
                             .map(|error| error.message)
@@ -921,14 +921,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let not = |message: String| Refused::new(Code::NotReproduced, message);
         let outside = "the session's edits changed its app, and a session outside the app's `.exact` directory keeps no copy of it";
         let source = self.app.as_ref().map(|app| app.join("app.contract"));
+        let kept = self
+            .kept
+            .clone()
+            .map(|(opened, written)| TrackedFile::UnchangedOutside { opened, written });
         let kinds = [
-            (
-                false,
-                self.design.clone(),
-                self.kept
-                    .clone()
-                    .map(|(opened, written)| TrackedFile::UnchangedOutside { opened, written }),
-            ),
+            (false, self.design.clone(), kept),
             (true, source, self.source.clone()),
         ];
         // Each file an edit wrote: as opened, as last written, and as the replay starts.
@@ -957,17 +955,19 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             let Some(path) = path else {
                 return Err(not(outside.into()));
             };
+            let changed = || {
+                not(format!(
+                    "{} changed outside the session since its last edit",
+                    path.display()
+                ))
+            };
             let (opened, written) = match kept {
                 None => return Err(not(outside.into())),
-                Some(TrackedFile::ExternallyChanged) => {
-                    let since = "changed outside the session since its last edit";
-                    return Err(not(format!("{} {since}", path.display())));
-                }
+                Some(TrackedFile::ExternallyChanged) => return Err(changed()),
                 Some(TrackedFile::UnchangedOutside { opened, written }) => (opened, written),
             };
             if std::fs::read(&path).ok().as_ref() != Some(&written) {
-                let since = "changed outside the session since its last edit";
-                return Err(not(format!("{} {since}", path.display())));
+                return Err(changed());
             }
             let at = if typed {
                 self.source_at(&opened, cursor).map_err(not)?
@@ -1020,10 +1020,15 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     fn located_selection(&self, id: &str) -> Option<(usize, usize, usize)> {
-        let (count, _) = api::parse_checkpoint(id)?;
+        let (count, target) = api::parse_checkpoint(id)?;
+        if api::checkpoint(count, target) != id {
+            return None;
+        }
         // Only board operations and selections add to the moved turn count.
         // Refusals can share that count, so keep every matching prefix.
-        let extra = self.boards(self.between.len()) + self.selection.len() as u64;
+        let n_all = self.journal.len();
+        let boards = self.checkpoint_parts(n_all, self.between.len()).0 - self.digests[n_all].0;
+        let extra = boards + self.selection.len() as u64;
         let first = self
             .digests
             .partition_point(|&(moved, _)| moved < count.saturating_sub(extra));
@@ -1032,13 +1037,25 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             // Presentation resets preserve the checkpoint id. Include the latest
             // matching reset so replay can reproduce turns before the next take.
             let last = self.between.partition_point(|(at, _)| *at <= n);
-            (0..=last).rev().find_map(|cursor| {
-                let base = self.checkpoint_parts(n, cursor);
-                let selected = usize::try_from(count.checked_sub(base.0)?).ok()?;
-                (self.selection.includes((n, cursor), selected)
-                    && self.selection.checkpoint(base, selected) == id)
-                    .then_some((n, cursor, selected))
-            })
+            let (mut moved, mut digest) = self.digests[n];
+            let mut found = None;
+            for cursor in 0..=last {
+                if cursor > 0 {
+                    step_between(&mut moved, &mut digest, &self.between[cursor - 1]);
+                }
+                let Some(selected) = count.checked_sub(moved) else {
+                    break;
+                };
+                let Ok(selected) = usize::try_from(selected) else {
+                    continue;
+                };
+                if self.selection.includes((n, cursor), selected)
+                    && self.selection.digest(digest, selected) == target
+                {
+                    found = Some((n, cursor, selected));
+                }
+            }
+            found
         })
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
@@ -1160,6 +1177,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.shown = self.scene();
         self.journal.truncate(n);
         self.between.truncate(cursor);
+        self.between_cache.set(None);
         if reset {
             self.between.push((n, Between::ResetPresentation));
         }
@@ -1185,24 +1203,20 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         mut compile_session: Option<&mut contract::CompileSession>,
     ) -> Result<(E, Books<E::Capability>, Revisions, Vec<Mounts>), String> {
         #[cfg(test)]
-        let cursor = if self.ignore_cursor {
-            self.between.len()
-        } else {
-            cursor
-        };
+        let cursor = self
+            .ignore_cursor
+            .then_some(self.between.len())
+            .unwrap_or(cursor);
         #[cfg(test)]
         if let Some(hook) = &self.before_replay {
             hook();
         }
-        let made = match (compile_session.as_deref_mut(), self.app.as_deref()) {
-            (Some(session), Some(app)) => self.engine.from_session(session, app),
-            _ => None,
-        };
+        let made = compile_session
+            .as_deref_mut()
+            .zip(self.app.as_deref())
+            .and_then(|(session, app)| self.engine.from_session(session, app));
         let (mut engine, mut books, mut seen) = (
-            match made {
-                Some(res) => res?,
-                None => (self.make)()?,
-            },
+            made.unwrap_or_else(&self.make)?,
             Books::new(),
             Revisions::default(),
         );
@@ -1250,12 +1264,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         }
                     }
                     Op::Refuse(recorded) => {
-                        if let Some(stamp) =
-                            taken.filter(|stamp| stamp.revision == recorded.revision)
-                        {
-                            if engine.refuse(stamp) == Verdict::Accepted {
-                                taken = None;
-                            }
+                        if taken.is_some_and(|s| {
+                            s.revision == recorded.revision && engine.refuse(s) == Verdict::Accepted
+                        }) {
+                            taken = None;
                         }
                     }
                     Op::Acknowledge(recorded) => {
@@ -1388,19 +1400,12 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                             h.generation,
                         );
                         self.seen.engine = h.revision;
-                        let between = |op| Between::Call {
-                            op,
-                            edit: None,
-                            source: None,
-                        };
-                        self.between
-                            .push((self.journal.len(), between(Op::TakeRevision)));
+                        self.journal_call(Op::TakeRevision);
                         if self.engine.acknowledge(ack) != Verdict::Accepted {
                             return Err("presentation acknowledgement refused".into());
                         }
                         self.seen.presented = h.revision;
-                        self.between
-                            .push((self.journal.len(), between(Op::Acknowledge(ack))));
+                        self.journal_call(Op::Acknowledge(ack));
                     }
                 }
                 return crate::condition::presented(
@@ -1422,10 +1427,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 };
             }
             Until::Shows { test_id, .. } => {
-                let find = Question::Find {
+                match self.engine.sync(Question::Find {
                     test_id: test_id.clone(),
-                };
-                match self.engine.sync(find) {
+                }) {
                     Ok(Answered::Node(Some(node))) => self.engine.sync(Question::Text { node }),
                     Ok(_) => Err(Verdict::AppRefused),
                     Err(verdict) => Err(verdict),

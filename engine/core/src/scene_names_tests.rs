@@ -97,3 +97,42 @@ fn published_rows_remove_trims_trailing_empty_pages() {
         assert_eq!(rows.index(SlotId::initial(slot)), Some(slot as usize));
     }
 }
+
+#[test]
+fn published_positions_distinguish_overlapping_generations_after_recycling() {
+    let first = SlotId::initial(3);
+    let old = SlotId {
+        generation: 1,
+        ..first
+    };
+    let next = SlotId {
+        generation: 2,
+        ..first
+    };
+    let mut rows = PublishedRows::default();
+    rows.insert(first, 0);
+    rows.insert(old, 1);
+    rows.insert(next, 2);
+    let held = rows.clone();
+
+    assert!(rows.place(old, 8));
+    assert_eq!(rows.index(next), Some(2));
+    rows.remove(old);
+    assert!(!rows.place(old, 9));
+    assert_eq!(rows.index(old), None);
+    assert_eq!(rows.index(first), Some(0));
+    rows.remove(first);
+    rows.insert(next, 0);
+    assert!(!rows.place(next, 0));
+    assert!(!rows.place(first, 1));
+    rows.remove(old);
+    assert_eq!(rows.image(), [(next.bits(), 0)]);
+
+    assert_eq!(held.index(first), Some(0));
+    assert_eq!(held.index(old), Some(1));
+    assert_eq!(held.index(next), Some(2));
+    assert_eq!(
+        held.image(),
+        [(first.bits(), 0), (old.bits(), 1), (next.bits(), 2)]
+    );
+}

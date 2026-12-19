@@ -779,13 +779,12 @@ class SceneState : PlacementOwner() {
                 if (DATE_PICKERS) removePicker(id)
                 node.fieldHints = when (val tag = buf.get().toInt() and 0xFF) {
                     0 -> null
-                    1 -> FieldHints(buf.int, buf.int)
+                    1, 3, 5, 6 -> buf.readFieldHints(tag)
                     2 -> {
                         check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
                         readPicker(node, buf)
                         null
                     }
-                    3 -> FieldHints(buf.int, buf.int, buf.float, buf.float, buf.float, buf.float)
                     4 -> FieldHints(0, 0, buf.float, buf.float, buf.float, buf.float)
                     else -> error("unexpected field_hints tag $tag")
                 }

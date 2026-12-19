@@ -47,6 +47,12 @@ pub struct Scroller {
     pub offset: f32,
 }
 
+pub(crate) fn scroll_limit(scene: &Snapshot, owner: &exact_scene::Node) -> f32 {
+    scene
+        .row::<exact_scene::ScrollExtent>(owner.node)
+        .map_or(0., |(extent, _)| (extent.height - owner.height).max(0.))
+}
+
 /// One painted frame, with what input is aimed at while it is shown.
 #[derive(Clone, Debug)]
 pub struct Painted {
@@ -674,8 +680,7 @@ fn node<'scene, const HARDWARE: bool>(
             }
         }
         if flags & flag::SCROLLS != 0 {
-            let content = meta.and_then(|m| m.content_bottom).unwrap_or(record.height);
-            let most = (content - record.height).max(0.0);
+            let most = scroll_limit(snapshot, &record);
             let offset = view
                 .scroll
                 .get(&id)
@@ -685,7 +690,7 @@ fn node<'scene, const HARDWARE: bool>(
             out.scrollers.push(Scroller {
                 node: id,
                 port: rect.intersect(from.clip.rect),
-                content,
+                content: record.height + most,
                 offset,
             });
             if delegated {
@@ -1059,14 +1064,26 @@ fn face<const HARDWARE: bool>(
             if !bare {
                 draw_face(frame, SQUARE);
             }
-            let value = field_value(view.snapshot, view.companion, view.typed, id);
-            let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
-            let (shown, colour) = match (value.is_empty(), meta.is_some_and(|m| m.secure)) {
-                (true, _) => (placeholder.to_string(), faded(DISABLED_INK, alpha)),
-                (false, true) => ("*".repeat(value.chars().count()), ink),
-                (false, false) => (value.to_string(), ink),
-            };
             let padding = [1, 1 + FIELD_PAD, 1, 1 + FIELD_PAD];
+            let within = rect.inset(padding);
+            let value = field_value(view.snapshot, view.companion, view.typed, id);
+            let secure = meta.is_some_and(|m| m.secure);
+            let caret = view.caret == Some(id);
+            let (value, end) = if caret {
+                field_tail(value, within.w, secure)
+            } else {
+                (value, 0)
+            };
+            let placeholder = meta.and_then(|m| m.placeholder.as_deref()).unwrap_or("");
+            let mask;
+            let (shown, colour) = match (value.is_empty(), secure) {
+                (true, _) => (placeholder, faded(DISABLED_INK, alpha)),
+                (false, true) => {
+                    mask = "*".repeat(value.chars().count());
+                    (mask.as_str(), ink)
+                }
+                (false, false) => (value, ink),
+            };
             if let Some((palette, text)) = native_field {
                 let hint = meta.and_then(|m| m.preferences.as_ref()?.placeholder_colour);
                 let tone = match (value.is_empty(), hint) {
@@ -1074,7 +1091,7 @@ fn face<const HARDWARE: bool>(
                     (false, _) if !disabled => faded(text, alpha),
                     _ => colour,
                 };
-                let label = title(&shown, bounds.inset(padding), tone, Pre);
+                let label = title(shown, bounds.inset(padding), tone, Pre);
                 if native.label(view, frame, label, batch) {
                     return SQUARE;
                 }
@@ -1082,17 +1099,9 @@ fn face<const HARDWARE: bool>(
             if bare {
                 draw_face(frame, SQUARE);
             }
-            let within = rect.inset(padding);
             let inside = clip.within(within);
-            // The caret is at the text's end, which a text too long for the field is
-            // moved left to show.
-            let end = match value.is_empty() {
-                true => 0,
-                false => font::width(&shown) as i32 + 1,
-            };
-            let caret = view.caret == Some(id);
-            let left = within.x - (end + 1 - within.w).max(0) * i32::from(caret);
-            frame.text(&shown, left, middle, 1, inside, colour);
+            let left = within.x - (end + 1 - within.w).max(0);
+            frame.text(shown, left, middle, 1, inside, colour);
             if caret {
                 let bar = Rect::new(left + end, middle + 1, 1, font::LINE as i32 - 2);
                 frame.fill(bar, SQUARE, inside, ink);
@@ -1122,6 +1131,18 @@ fn face<const HARDWARE: bool>(
             CONTROL_RADII
         }
     }
+}
+
+// Keep one bitmap cell beyond the left edge because ink can extend past a glyph's advance.
+fn field_tail(value: &str, width: i32, secure: bool) -> (&str, i32) {
+    let mut end = 0;
+    for (i, ch) in value.char_indices().rev() {
+        end += font::glyph(if secure { '*' } else { ch }).0 as i32;
+        if end - width >= u16::BITS as i32 {
+            return (&value[i..], end);
+        }
+    }
+    (value, end)
 }
 
 /// A field's text: what was last typed into it, until the engine publishes its value.

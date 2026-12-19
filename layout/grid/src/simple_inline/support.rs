@@ -14,7 +14,7 @@ pub(super) enum ColPlace {
     Definite(usize, usize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct PlacedGridItem {
     pub(super) node: NodeKey,
     pub(super) row: usize,
@@ -23,7 +23,6 @@ pub(super) struct PlacedGridItem {
     pub(super) has_kids: bool,
     pub(super) is_leaf: bool,
     pub(super) natural_reusable: bool,
-    pub(super) display: Display,
     /// Natural border-box size measured in Pass 2 (for leaves / empty boxes / prebuilt containers).
     pub(super) nat_size: [LayoutUnit; 2],
     pub(super) nat_padding: LayoutSides,
@@ -35,7 +34,6 @@ pub(super) struct PlacedGridItem {
     pub(super) probe_avail_x: Available,
     pub(super) probe_fixed_x: Option<(LayoutUnit, Definite)>,
     pub(super) probe_percent_x: Option<LayoutUnit>,
-    pub(super) probe_fit_inline: bool,
     pub(super) obs_serial: u64,
     pub(super) obs_reused_prev: bool,
 }
@@ -43,15 +41,12 @@ pub(super) struct PlacedGridItem {
 /// Releases any speculatively built child container fragments if the fast path bails out.
 pub(super) struct PrebuiltGuard<'a> {
     arena: &'a FragmentArena,
-    pub(super) ids: Vec<Option<FragmentId>>,
+    pub(super) ids: &'a mut [Option<FragmentId>],
 }
 
 impl<'a> PrebuiltGuard<'a> {
-    pub(super) fn new(arena: &'a FragmentArena, len: usize) -> Self {
-        Self {
-            arena,
-            ids: vec![None; len],
-        }
+    pub(super) fn new(arena: &'a FragmentArena, ids: &'a mut [Option<FragmentId>]) -> Self {
+        Self { arena, ids }
     }
     #[inline]
     pub(super) fn set(&mut self, idx: usize, id: FragmentId) {
@@ -67,7 +62,7 @@ impl<'a> PrebuiltGuard<'a> {
 
 impl Drop for PrebuiltGuard<'_> {
     fn drop(&mut self) {
-        for slot in &mut self.ids {
+        for slot in self.ids.iter_mut() {
             if let Some(id) = slot.take() {
                 self.arena.release(id);
             }
@@ -113,29 +108,17 @@ pub(crate) fn prepare_grid_frame_for_pool(f: &mut GridFrame) -> bool {
     f.refs.arena = None;
     f.children = ChildList::default();
     f.baselines = Default::default();
-    f.inline_contributions.clear();
-    if f.inline_contributions.capacity() > 64 {
-        f.inline_contributions.shrink_to(64);
+    fn trim<T>(v: &mut Vec<T>) {
+        v.clear();
+        v.shrink_to(64);
     }
-    f.laid_out.clear();
-    if f.laid_out.capacity() > 64 {
-        f.laid_out.shrink_to(64);
-    }
-    f.row_measured.clear();
-    if f.row_measured.capacity() > 64 {
-        f.row_measured.shrink_to(64);
-    }
-    f.out_of_flow.clear();
-    if f.out_of_flow.capacity() > 64 {
-        f.out_of_flow.shrink_to(64);
-    }
+    trim(&mut f.inline_contributions);
+    trim(&mut f.laid_out);
+    trim(&mut f.row_measured);
+    trim(&mut f.out_of_flow);
     f.positioned.clear();
-    if f.positioned.capacity() > 64 {
-        f.positioned.shrink_to(64);
-    }
-    if f.refs.retained.capacity() > 64 {
-        f.refs.retained.shrink_to(64);
-    }
+    f.positioned.shrink_to(64);
+    trim(&mut f.refs.retained);
     true
 }
 

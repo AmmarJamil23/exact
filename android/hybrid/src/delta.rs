@@ -317,7 +317,6 @@ impl Session {
                     }
                 }
             }
-            #[cfg(all(exact_native, exact_android_placement))]
             touched_scrolls.extend(rev.scroll_extents.iter().map(|row| row.node));
             let mut feedback = std::mem::take(&mut self.prev_quiet);
             for (&id, previous) in &mut feedback {
@@ -551,7 +550,6 @@ impl Session {
                     Some(Table::Authored) => MASK_GEOM,
                     #[cfg(exact_native)]
                     Some(Table::ScrollPosition) => MASK_GEOM,
-                    #[cfg(all(exact_native, exact_android_placement))]
                     Some(Table::ScrollExtent) if self.prev_quiet.contains_key(&id) => MASK_SCROLL,
                     #[cfg(exact_native)]
                     Some(Table::SnapPort | Table::SnapArea) if crate::core_engine::SNAP => {
@@ -1093,9 +1091,7 @@ impl Session {
 
             if mask & MASK_SCROLL != 0 {
                 let scroll = if let Some((lo, hi, _)) = feedback {
-                    let (ew, eh) = scroll_extent(&self.snapshot, &item.children, 0.0, 0.0);
-                    #[cfg(all(exact_native, exact_android_placement))]
-                    let eh = self.list_extent_height(id).unwrap_or(eh);
+                    let (ew, eh) = scroll_extent(&self.snapshot, item);
                     [ew.max(n.width), eh.max(n.height), lo, hi]
                 } else {
                     [0.0, 0.0, f32::INFINITY, f32::NEG_INFINITY]
@@ -1334,7 +1330,18 @@ impl Session {
     }
 }
 
-fn scroll_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
+fn scroll_extent(snap: &Snapshot, item: &exact_scene::Item) -> (f32, f32) {
+    let (w, h) = snap
+        .row::<exact_scene::ScrollExtent>(item.node.node)
+        .map_or((0., 0.), |(e, _)| (e.width, e.height));
+    if w > 0. && h > 0. {
+        return (w, h);
+    }
+    let (iw, ih) = child_extent(snap, &item.children, 0., 0.);
+    (if w > 0. { w } else { iw }, if h > 0. { h } else { ih })
+}
+
+fn child_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
     let mut mw = 0.0f32;
     let mut mh = 0.0f32;
     for &id in ids {
@@ -1346,7 +1353,7 @@ fn scroll_extent(snap: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32) {
         mw = mw.max(x + item.node.width);
         mh = mh.max(y + item.node.height);
         if item.node.flags & flag::SCROLLS == 0 && !item.children.is_empty() {
-            let (iw, ih) = scroll_extent(snap, &item.children, x, y);
+            let (iw, ih) = child_extent(snap, &item.children, x, y);
             mw = mw.max(iw);
             mh = mh.max(ih);
         }

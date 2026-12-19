@@ -115,6 +115,14 @@ private final class MeasuredPane: UIViewController {
   }
 }
 
+@MainActor
+func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = nil) {
+  guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return }
+  for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
+    pane.report()
+  }
+}
+
 @available(iOS 27.1, *)
 @MainActor
 private final class Arrangements {

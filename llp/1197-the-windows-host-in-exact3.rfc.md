@@ -1564,14 +1564,26 @@ either side of the requested paragraph. Include the requested
 line, then subtract its text. The remaining bytes, including line
 endings, bound the size of any neighbor. Stop work on a paragraph
 larger than that bound. For an unbounded request use the whole
-document. Keep the usual checks on completed replies.
+document to compute the bound.
+
+For a range of at most 64 lines, check that the pending text could
+fit on one other line. Count bytes including the line ending. A
+candidate line must have the same length as the text or one or two
+more bytes for LF or CRLF. Stop if no line qualifies. A possible fit
+keeps work in progress. Reuse still requires matching text, styles
+and layout settings. For larger ranges keep the aggregate check alone
+to bound work on the input thread.
 
 [Hold the original request](../host/windows/editor/tests/shaping/worker.rs)
 for `東京abcdef` in a five-row field. Keep it beside a new paragraph
 after CRLF and when it moves seven lines past the requested paragraph.
 Cancel it on a split after 東京 and when eight lines away with only
 blank lines between them. Reject the late reply even on return to
-the original text.
+the original text. Repeat with the original after the new paragraph,
+ending in LF, CRLF or no break. Keep the work in each case. Cancel
+it when only four shorter neighbors remain, even though their total
+size exceeds the original.
+In an unbounded request, check both sides of the 64-line limit.
 
 In the [Letter form](../host/windows/form/tests/desktop/reflow.rs),
 submit a paste for layout and press Enter before painting the reply.
@@ -1592,6 +1604,23 @@ at its end after submission took 80.58 ms, down from 81.31 ms.
 All 168 pairs including controls and warmups matched on text, caret
 rectangles and field pixel hashes after Enter and Undo. These times
 exclude desktop presentation.
+
+Repeat the four delayed splits after three paragraphs of 30,000
+ASCII letters each. These paragraphs can keep obsolete work alive
+if only their combined length is checked. Across 80 paired splits,
+the median time from Enter through GDI flush fell from 147.52 to
+92.84 ms. The 95th percentile fell from 193.87 to 129.93 ms.
+Undo took 88.99 and 90.33 ms at the median. The median sum
+of Enter and Undo fell from 238.74 to 185.80 ms.
+
+Use five controls with the first mixed sample. Split before submission,
+add a break at the end, press Ctrl+Left and Enter after appending
+`parcel`, omit the earlier paragraphs or replace them with a copy
+of the original. Across these controls, 47 of 100 splits finished
+sooner. With the copy, median time went from 154.20 to 159.09 ms.
+All 252 pairs including warmups matched on text, selection, caret
+rectangles and field pixel hashes after Enter and Undo. These times
+exclude display refresh.
 
 A jump can change the destination without editing any text. When
 a key returns the active end of the selection to a paragraph in the
@@ -3079,6 +3108,14 @@ dismissal against the picker window itself.
     word drags, release capture if an edit or another selection takes
     over. [Check queued ticks](../host/windows/form/tests/desktop/services.rs)
     after the button lifts in both single-line and multiline fields.
+  - Read Shift from the [button press](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttondown)
+    even if the keyboard state changes while the field takes focus.
+    Shift-click moves the active end and keeps the original anchor.
+    In ordinary text, Shift-double-click extends to the far edge of
+    the word. Once the pointer drags, include the whole word at the
+    anchor. [Reverse across the anchor](../host/windows/form/tests/desktop/actions.rs)
+    in both an input and a textarea, including a release after Shift
+    lifts.
   - Double-clicking ordinary text selects a word. Keep capture while the
     second button press lasts. Extend by whole words and include the
     starting word when reversing direction. The private field keeps its

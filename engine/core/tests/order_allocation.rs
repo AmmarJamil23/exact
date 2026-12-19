@@ -820,8 +820,11 @@ fn staging_host_numbers_shares_both_indexes_and_keeps_the_old_generation() {
             session
                 .turn(|t| old.iter().try_for_each(|&id| t.remove(id)))
                 .unwrap();
+            REQUEST.set(Some((0, usize::MAX)));
             let epoch = session.take_revision().unwrap().epoch;
             session.acknowledge(epoch).unwrap();
+            let (_, left) = REQUEST.replace(None).unwrap();
+            assert_eq!(usize::MAX - left, 0, "freezing and acknowledging removals");
         }
         let ids = session
             .turn(|t| {

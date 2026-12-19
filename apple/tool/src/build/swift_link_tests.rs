@@ -13,6 +13,152 @@ fn packages_with(views: bool, calls: bool) -> super::native_views::local::Packag
 }
 
 #[test]
+fn macos_release_keeps_reflection_for_swift_compiled_with_the_host() {
+    let mut packages = packages_with(false, false);
+    let trims_fields = |packages: &super::native_views::local::Packages, launch| {
+        let compile = super::macos_release_swift_flags(super::has_app_swift(packages, launch));
+        compile
+            .windows(2)
+            .any(|pair| pair == ["-Xfrontend", "-disable-reflection-metadata"])
+    };
+    assert!(trims_fields(&packages, false));
+    assert!(!trims_fields(&packages, true));
+    packages.legacy.push("Panel.swift".into());
+    assert!(!trims_fields(&packages, false));
+}
+
+#[test]
+fn macos_release_passes_options_to_the_right_driver_stage() {
+    for unsigned in [true, false] {
+        let compile = super::macos_release_swift_flags(false);
+        let link = super::macos_release_link_flags(unsigned, &[]).unwrap();
+        for flag in [
+            "-internalize-at-link",
+            "-conditional-runtime-records",
+            "-mergeable-traps",
+        ] {
+            assert!(
+                compile.windows(2).any(|pair| pair == ["-Xfrontend", flag]),
+                "{compile:?}"
+            );
+        }
+        assert!(!compile.iter().any(|arg| arg == "-mergeable-symbols"));
+        assert!(link.iter().any(|arg| arg == "-no-stdlib-rpath"));
+        let passes = |flag: &str| link.windows(2).any(|pair| pair == ["-Xlinker", flag]);
+        for flag in [
+            "-dead_strip_dylibs",
+            "-no_exported_symbols",
+            "-objc_stubs_small",
+            "-no_function_starts",
+        ] {
+            assert!(passes(flag), "{link:?}");
+        }
+        assert_eq!(passes("-no_adhoc_codesign"), !unsigned);
+        // Preserve DWARF for dsymutil and the Rust thread-local zero-fill layout.
+        assert!(!link
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "-S" | "-merge_zero_fill_sections")));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_release_exports_only_compiled_app_and_provider_hooks() {
+    use super::*;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let app = dir.join("App.swift");
+    fs::write(
+        &app,
+        r#"import Darwin
+@_cdecl(/* callback */ "app_hook")
+public func appHook() -> Int32 { 42 }
+@_cdecl("exact_mac_bundled_plan")
+public func hostCallback() {}
+@_cdecl("private_hook")
+private func hidden() -> Int32 { 99 }
+#if os(iOS)
+@_cdecl("ios_only")
+public func inactive() -> Int32 { 23 }
+#endif
+
+struct Entry { let price: Int }
+
+@main struct App {
+  static func main() {
+    let fields = Mirror(reflecting: Entry(price: 13)).children
+    print(fields.first?.label ?? "missing")
+    for name in ["app_hook", "_provider_hook"] {
+      guard let address = dlsym(UnsafeMutableRawPointer(bitPattern: -5), name) else {
+        print("missing", name)
+        continue
+      }
+      let f = unsafeBitCast(address, to: (@convention(c) () -> Int32).self)
+      print(f())
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let provider = dir.join("Provider.swift");
+    fs::write(
+        &provider,
+        r#"@_cdecl("_provider_hook")
+public func providerHook() -> Int32 { 77 }
+public func deadModuleHelper() -> Int32 { 88 }
+"#,
+    )
+    .unwrap();
+    let archive = dir.join("libLocalHook.a");
+    let mut compile = strings(&[
+        "swiftc",
+        "-parse-as-library",
+        "-whole-module-optimization",
+        "-Osize",
+    ]);
+    let mut module = compile.clone();
+    module.extend(strings(&[
+        "-emit-library",
+        "-static",
+        provider.to_str().unwrap(),
+        "-o",
+        archive.to_str().unwrap(),
+    ]));
+    run_swift(&module, dir).unwrap();
+    let obj = dir.join("host_swift.o");
+    compile.extend(strings(&[
+        "-g",
+        "-emit-object",
+        app.to_str().unwrap(),
+        "-o",
+        obj.to_str().unwrap(),
+    ]));
+    compile.extend(macos_release_swift_flags(true));
+    run_swift(&compile, dir).unwrap();
+    let bin = dir.join("release_app");
+    let mut link = strings(&["swiftc", obj.to_str().unwrap(), "-Xlinker", "-dead_strip"]);
+    link.extend(macos_release_link_flags(false, &[obj, archive.clone()]).unwrap());
+    link.extend(strings(&[
+        archive.to_str().unwrap(),
+        "-o",
+        bin.to_str().unwrap(),
+    ]));
+    run_swift(&link, dir).unwrap();
+
+    let path = bin.to_str().unwrap();
+    run("/usr/bin/strip", &strings(&["-S", "-x", path])).unwrap();
+    run("codesign", &strings(&["--force", "--sign", "-", path])).unwrap();
+    let exports = run("/usr/bin/nm", &strings(&["-gUj", path])).unwrap();
+    assert_eq!(
+        exports.lines().collect::<Vec<_>>(),
+        ["__provider_hook", "_app_hook", "_main"]
+    );
+    assert_eq!(run(path, &[]).unwrap(), "price\n42\n77");
+}
+
+#[test]
 fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
     use super::native_views::calls::{HEADER, WORKER};
 

@@ -247,20 +247,26 @@ impl Worker {
 }
 
 /// Forward nested app.ts calls to the thread that owns the plan and engine.
+/// An idle turn leaves the shared inbox unlocked.
 ///
 /// # Safety
 /// The live app worker belongs to the session and is exclusively borrowed on main.
 #[doc(hidden)]
 #[cfg(feature = "app-modules")]
-pub unsafe fn take_worker_modules(raw: *mut c_void, inbox: &mut crate::app_modules::Inbox) -> bool {
+pub unsafe fn take_worker_modules(
+    raw: *mut c_void,
+    push: impl FnOnce(&mut dyn FnMut(&mut crate::app_modules::Inbox)),
+) -> bool {
     #[cfg(feature = "ibex-carrier")]
     if let Some(worker) = raw.cast::<Worker>().as_mut() {
-        let before = inbox.requests.len();
-        inbox.requests.extend(worker.drain_nested());
-        return inbox.requests.len() != before;
+        let mut batch: Vec<_> = worker.drain_nested().collect();
+        if !batch.is_empty() {
+            push(&mut |inbox| inbox.requests.append(&mut batch));
+            return true;
+        }
     }
     #[cfg(not(feature = "ibex-carrier"))]
-    let _ = (raw, inbox);
+    let _ = (raw, push);
     false
 }
 

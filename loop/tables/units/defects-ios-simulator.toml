@@ -4,8 +4,9 @@ check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects -
 # Inactive-route checks took 307 s for both builds and the framebuffer walks. Allow 400 s.
 # Sheet dismissal takes 164 s for four visits on one simulator.
 # Allow 240 s for mixed-direction UIKit composition, including simulator setup.
+# Allow 226 s for native history, including simulator setup and three detail captures.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 3321.0
+hourly_seconds = 3547.0
 # Exit 77 covers occupied simulator slots and missing simulator prerequisites.
 unavailable_exit = 77
 
@@ -14,12 +15,12 @@ platform = "macos"
 whole_tables = true
 cargo_inputs = true
 
-builds = "The candidates build and run the iOS Simulator hosts and check controls, sheet dismissal, accessibility, store durability, route isolation and mixed-direction editing."
+builds = "The candidates build and run the iOS Simulator hosts and check controls, sheet dismissal, accessibility, store durability, route isolation, mixed-direction editing and native history."
 exclusive = ["simulator", "target/skelios/device-hello-release"]
 simulator_slots = 2
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]
 requires = ["xcrun --find simctl", "xcrun --find xcodebuild", "xcrun --find swiftc", "xcrun --sdk iphonesimulator --show-sdk-path", "bun --version"]
 
-paths = ["defects/defects.toml", "loop", "apple", "session/ios", "session/host", "engine", "scene", "loader", "apps/hello/app.json", "apps/product-tabs", "web/tests/controls/model", "store/file-host", "store/api", "store/files", "store/reader", "store/web", "store/faults"]
+paths = ["defects/defects.toml", "loop", "apple", "session/ios", "session/host", "engine", "route", "scene", "loader", "apps/hello/app.json", "apps/product-tabs", "web/tests/controls/model", "store/file-host", "store/api", "store/files", "store/reader", "store/web", "store/faults"]
 
 reason = "Re-run the active iOS simulator defect candidates and require their recorded refusal diagnostics."

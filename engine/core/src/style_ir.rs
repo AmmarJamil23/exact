@@ -1144,6 +1144,15 @@ impl ComputedStyle {
         &self.tokens[..self.tokens.partition_point(|(id, _)| *id < 0x8000)]
     }
 
+    /// Scroll margins take signed lengths without a percentage basis.
+    pub fn scroll_margins(&self) -> [i32; 4] {
+        StylePropId::SCROLL_MARGIN.map(|prop| {
+            self.extension(prop)
+                .and_then(|value| value.length(0).ok().flatten())
+                .unwrap_or(0)
+        })
+    }
+
     /// Track stop changes even when the alignment and frame stay fixed.
     pub fn snap(&self) -> u8 {
         let keyword = |id| match self.extension(id) {

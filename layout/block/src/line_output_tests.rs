@@ -28,3 +28,35 @@ fn a_call_publishes_a_bounded_part_whatever_its_budget() {
         assert!(calls(1_024, 0, units) >= 4, "four chunks");
     }
 }
+
+#[test]
+fn alignment_shifts_each_line_once_at_chunk_boundaries() {
+    for count in [255, 256, 257, 512] {
+        let arena = FragmentArena::default();
+        let mut pending = Pending::default();
+        for i in 0..count {
+            pending.push(LineRecord {
+                bytes: i..i + 1,
+                ..Default::default()
+            });
+        }
+        let (mut index, mut coordinate) = (0, 0);
+        let dy = U::from_raw(64);
+        for _ in 0..count {
+            assert!(pending.shift_one(&mut index, &mut coordinate, dy));
+        }
+        assert!(
+            !pending.shift_one(&mut index, &mut coordinate, dy),
+            "{count}"
+        );
+        let id = (0..16)
+            .find_map(|_| pending.publish(&arena, &mut Budget::new(1)))
+            .expect("two chunks publish within sixteen steps");
+        let lines = arena.lines(id);
+        assert_eq!(lines.len(), count);
+        for (i, line) in lines.iter().enumerate() {
+            assert_eq!(line.bytes, i..i + 1);
+            assert_eq!(line.origin.y, dy);
+        }
+    }
+}
