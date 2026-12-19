@@ -413,13 +413,7 @@ final class MacDialogHost {
     }
 
     func focusInitialField() {
-      if let initial = snapshot.subtree([dialogId]).first(where: { id in
-        guard let node = snapshot.node(id) else { return false }
-        return node.flags & (SceneFlag.autofocus | SceneFlag.disabled) == SceneFlag.autofocus
-          && !snapshot.inert(id)
-      }) {
-        host.focusMacNodeById(initial, notifyEngine: false)
-      }
+      host.applyMacAutofocus(snapshot.subtree([dialogId]), in: snapshot, notifyEngine: false)
     }
 
     let surface = presenter?.contentView ?? host
