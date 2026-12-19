@@ -94,7 +94,12 @@ impl Lowerer<'_> {
                     continue;
                 }
             }
-            self.stmt(action, asm, stmt, &scope, locals)?;
+            // Keep the statement dispatch frame off the stack across expanded calls.
+            if let Stmt::Call { args, body, .. } = stmt {
+                self.block(action, asm, body, &scope, locals, args.len())?;
+            } else {
+                self.stmt(action, asm, stmt, &scope, locals)?;
+            }
         }
         for _ in 0..bound {
             *locals -= 1;
@@ -178,7 +183,7 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let root = self.root;
         match stmt {
-            Stmt::Let { .. } => unreachable!("bound by the block"),
+            Stmt::Let { .. } | Stmt::Call { .. } => unreachable!("handled by the block"),
             Stmt::Assign { target, expr, span } => {
                 let have = expr::compile(self, asm, expr, scope, locals)?;
                 if let Some(Ok(si)) = self.slot_names.get(target.as_str()).copied() {
@@ -250,12 +255,6 @@ impl Lowerer<'_> {
                     };
                     asm.op(op, &[exact_plan::asm::Arg::Idx(r.0)]);
                 }
-            }
-            // A call (LLP 1089 D8): its callee's statements, its parameters'
-            // `let`s first, as a block of their own, whose locals drop before
-            // the next statement. No call opcode: the plan never sees one.
-            Stmt::Call { args, body, .. } => {
-                self.block(action, asm, body, scope, locals, args.len())?
             }
             // Hosts receive records positionally, so the field names are sent
             // as arguments: `observe(name, Shape(a=x), sev)` becomes
