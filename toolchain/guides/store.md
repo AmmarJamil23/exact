@@ -12,9 +12,13 @@ Run with Python 3.9 or newer. In each shell, set `out` to the absolute
 path of a directory outside the app. Use a fresh path under it for each
 export so you keep earlier inputs and receipts. Build from a known revision.
 
+In `app.json`, set `host.ios.bundleId` to match the provisioning profile
+and `host.android.applicationId` to match the Play listing. Both are optional.
+The default is `app.id`, with hyphens replaced by underscores on Android.
+The worker and publisher check the same identifier for each store.
+
 The Android hybrid builder requires a JDK, an installed stable platform
-and `ANDROID_HOME`. Supply a launcher PNG for your own app. The worker
-builds an arm64 core app and converts hyphens in the app ID to underscores.
+and `ANDROID_HOME`. It builds an arm64 core app. Supply a launcher PNG for your app.
 For an embedded game such as Plant Life, set up the hybrid builder's Vulkan
 shader tools. The worker packages the declared world, its renderer and
 its baked files. UI-only apps omit the renderer.
@@ -22,6 +26,10 @@ its baked files. UI-only apps omit the renderer.
 Android `image` decodes raster files only. The build fails with
 `android-svg-image` when a reachable `image` names a literal `.svg`
 path under `assets/`. Use an inline `svg` or a PNG asset instead.
+An iOS build draws each such `.svg` asset to a PNG and keeps the
+original file. It draws static shapes and gradients but no text, and
+loads no external resources or embedded images. The build fails when it
+cannot draw the file or the drawing's longest edge exceeds 4096 pixels.
 
 ```sh
 out="$HOME/exact-release"

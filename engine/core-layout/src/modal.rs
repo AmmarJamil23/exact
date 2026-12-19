@@ -345,13 +345,11 @@ impl CoreLayoutDriver {
     }
 }
 
-fn box_interior(geometry: &Geometry, _kind: LayoutKind) -> Option<LayoutInterior> {
+fn box_interior(geometry: &Geometry, kind: LayoutKind) -> Option<LayoutInterior> {
     let p = geometry.padding;
-    #[cfg(exact_native)]
-    if matches!(
-        _kind,
-        LayoutKind::Text | LayoutKind::AbsentText | LayoutKind::Field | LayoutKind::TextArea
-    ) || (cfg!(exact_select_control) && _kind == LayoutKind::Select)
+    if matches!(kind, LayoutKind::Text | LayoutKind::AbsentText)
+        || cfg!(exact_native) && matches!(kind, LayoutKind::Field | LayoutKind::TextArea)
+        || cfg!(all(exact_native, exact_select_control)) && kind == LayoutKind::Select
     {
         let b = geometry.border;
         let edges = [

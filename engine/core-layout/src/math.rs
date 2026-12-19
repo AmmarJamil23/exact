@@ -120,6 +120,12 @@ impl MathEnv<'_> {
         Some(f64::from(value))
     }
 
+    fn window_region(&self, region: u8, edge: u8) -> Option<f64> {
+        let value = self.regions.inset_or(region, edge, self.safe_area)?;
+        self.mark_read(|r| r.window |= 1 << edge);
+        Some(f64::from(value))
+    }
+
     // Resolve before tracking reads. Scroll credit and view subscriptions
     // always refer to the physical edge that supplied the value.
     fn physical(&self, edge: u8) -> Option<u8> {
@@ -326,14 +332,10 @@ fn px_leaf(op: MathOp, env: &MathEnv<'_>) -> Option<Option<f64>> {
             Some(f64::from(env.pane.map_or(0, |q| q.bar[side])) / 64.)
         }
         MathOp::EnvInset(edge) => env.window_edge(edge),
-        MathOp::Region(region, edge) => env
-            .regions
-            .inset_or(region, edge, env.safe_area)
-            .map(f64::from),
-        MathOp::RegionPlus(region, edge, plus) => env
-            .regions
-            .inset_or(region, edge, env.safe_area)
-            .map(|v| f64::from(v) + f64::from(plus)),
+        MathOp::Region(region, edge) => env.window_region(region, edge),
+        MathOp::RegionPlus(region, edge, plus) => {
+            env.window_region(region, edge).map(|v| v + f64::from(plus))
+        }
         MathOp::Segment(var, x, y) => segment_wide(env, var, x, y),
         MathOp::SegmentPlus(var, x, y, plus) => {
             segment_wide(env, var, x, y).map(|v| v + f64::from(plus))

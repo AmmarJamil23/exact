@@ -3,7 +3,7 @@ component App:
   state origin = 0
   state sample = ""
   action move(e: WheelEvent):
-    sample = `${e.offsetX} ${e.offsetY} ${e.deltaX} ${e.deltaY} ${e.deltaMode} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey}`
+    sample = `${e.offsetX} ${e.offsetY} ${e.deltaX} ${e.deltaY} ${e.deltaMode} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey} ${e.phase} ${e.momentum}`
     if e.ctrlKey || e.metaKey:
       preventDefault()
       origin = e.offsetX - (e.offsetX - origin) * 2

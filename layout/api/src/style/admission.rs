@@ -55,7 +55,9 @@ impl BoxStyle {
             }
         }
         if let LengthValue::Keyword(k) = self.flex_basis {
-            return Some(LayoutRefusal::UnlinkedSolver(k.name()));
+            if k != SizeKeyword::Stretch || self.flex_item_keywords.basis().is_some() {
+                return Some(LayoutRefusal::UnlinkedSolver(k.name()));
+            }
         }
         None
     }
@@ -142,7 +144,10 @@ impl TreeNode {
     #[inline(never)]
     pub(super) fn keyword_uses(&self) -> KeywordUses {
         let mut uses = self.keyword_children;
-        let authored = u32::from(self.style.flex_item_keywords != FlexItemKeywords::default());
+        let authored = u32::from(
+            self.style.flex_item_keywords != FlexItemKeywords::default()
+                || self.style.flex_basis.is_stretch(),
+        );
         match self.style.display {
             Display::Contents => {
                 uses.unread += authored;

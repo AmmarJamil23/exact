@@ -2335,15 +2335,15 @@ summary = "Build Web, Mac or Linux, stamp iOS, or export mobile packages."
 description = """
 Use --release with play or app-store, --store-input, --expect and a fresh
 --out. --plan checks inputs offline without signing. A blocked plan exits zero.
-Linux stamps a movable GTK 4 application. With --release it also builds
-an unsigned Debian package for x86-64. Set its version with --version.
+Linux stamps a portable GTK 4 app. --release adds an unsigned x86-64
+Debian package. Set its version with --version.
 Xcode links Swift modules. Use --profile app-drop for an IPA or APK."""
 handler = "crate::ops::release::build"
 hosts = ["web", "ios", "android", "macos", "windows", "linux"]
 without_host = "builds for the web"
 flags = [
   { name = "release", help = "Request release packaging." },
-  { name = "plan", help = "Show the host and blockers without building or downloading." },
+  { name = "plan", help = "Show the host and blockers without a build or download." },
   { name = "unsigned", help = "Emit an unsigned .app and entitlements.plist." },
   { name = "allow-unpinned-host-pack", help = "Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply)." },
   { name = "export-host-pack", help = "Save this macOS Core archive and manifest in MacHostPack." },
@@ -2367,6 +2367,7 @@ progress = "events"
 cancellation = "per-file"
 refusals = [
   "build.release-requires-catalogue-link",
+  "build.android-refused",
   "build.producer-unavailable",
   "build.signing-unavailable",
   "build.host-unavailable",

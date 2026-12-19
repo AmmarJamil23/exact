@@ -71,7 +71,8 @@ impl SessionArchive {
             features.push(format!("{prefix}ibex-carrier"));
         }
 
-        let mut flags = Vec::new();
+        // Computed timers select a per-app core before session archive selection.
+        let mut flags = vec!["--cfg", "exact_literal_timers"];
         catalogue_flags(&mut flags, catalogue, false);
         for (needed, suffix, flag) in [
             (catalogue.ends_with("-images"), "", "exact_vector_images"),

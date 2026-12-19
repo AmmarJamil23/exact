@@ -17,6 +17,13 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
+    override func adjustedContentInsetDidChange() {
+      super.adjustedContentInsetDidChange()
+      if let host = insetOwner, let id = UInt32(exactly: tag), host.views[id] === self {
+        refitScrollWidth(host, self, id, shrinkOnly: true)
+      }
+    }
+
     // During a fold UITextField can still request its old width. UIKit
     // will animate past the document edge even after the new frame fits.
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
@@ -776,12 +783,19 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         // Padding can trade places with native clearance without changing
         // the applied contribution. The pin still needs the credited amount.
         defer { setHeaderCredit(scroll, deducted.top) }
-        guard old != next else { return }
+        guard old != next else {
+          if returning != nil { refitScrollWidth(self, scroll, id, shrinkOnly: false) }
+          return
+        }
         var position =
           scrollInsets.beforeWindowChange.removeValue(forKey: id) ?? returning ?? positions[id]
           ?? .init(scroll)
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
+        let after = scroll.adjustedContentInset
+        if after.left != before.left || after.right != before.right || marginChanged {
+          refitScrollWidth(self, scroll, id, shrinkOnly: false)
+        }
         // The docked keyboard can settle before this port receives its new inset.
         defer {
           if next.keyboard {
@@ -1075,6 +1089,7 @@ private func scrollPaddingHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScr
 private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
+private func refitScrollWidth(_: some UIView, _: UIScrollView, _: UInt32, shrinkOnly: Bool) {}
 
 @MainActor
 func isFixedCoverViewport(_ session: SessionView) -> Bool {

@@ -139,3 +139,81 @@ impl<'p> PlanView<'p> {
         Ok(self.0)
     }
 }
+
+/// The Format 7 table groups a product can decode. The wire reader and the
+/// validation pass must select the same groups for a given plan.
+pub struct Tables {
+    /// Component and frame records for typed routes or compiled components.
+    pub components: bool,
+    /// Resource pagination metadata, independent of code pool paging.
+    pub paginated: bool,
+    /// Private failure actions for mutations.
+    pub failures: bool,
+    /// Expressions read when gated or keyed one-shots arm.
+    pub timer_delays: bool,
+}
+
+/// Validate a view with the selected table groups and resource page policy.
+pub type Validator = for<'a> fn(PlanView<'a>, bool) -> Result<&'a Plan, PlanError>;
+
+impl Tables {
+    const fn base(components: bool, paginated: bool) -> u128 {
+        use crate::table_id::*;
+        let mut mask = BASE_MASK;
+        if components {
+            mask |= COMPONENT_MASK | FRAMES_MASK;
+        }
+        if paginated {
+            mask |= PAGINATED_MASK;
+        }
+        mask
+    }
+
+    /// Table IDs the wire reader may admit for this product.
+    pub const fn mask(&self) -> u128 {
+        let mut mask = Self::base(self.components, self.paginated);
+        if self.failures {
+            mask |= crate::table_id::FAILURE_MASK;
+        }
+        if self.timer_delays {
+            mask |= crate::table_id::TIMER_MASK;
+        }
+        mask
+    }
+
+    /// Choose a specialized entry so unused tables have no validation code.
+    pub const fn validator(&self) -> Validator {
+        use crate::table_id::{FAILURE_MASK, TIMER_MASK};
+        macro_rules! select {
+            ($extra:expr) => {{
+                const BASE: u128 = Tables::base(false, false) | $extra;
+                const COMPONENT: u128 = Tables::base(true, false) | $extra;
+                const RESOURCES: u128 = Tables::base(false, true) | $extra;
+                const ALL: u128 = Tables::base(true, true) | $extra;
+                match (self.components, self.paginated) {
+                    (false, false) => Self::check::<BASE, BASE>,
+                    (true, false) => Self::check::<COMPONENT, COMPONENT>,
+                    (false, true) => Self::check::<BASE, RESOURCES>,
+                    (true, true) => Self::check::<COMPONENT, ALL>,
+                }
+            }};
+        }
+        match (self.timer_delays && TIMER_MASK != 0, self.failures) {
+            (false, false) => select!(0),
+            (true, false) => select!(TIMER_MASK),
+            (false, true) => select!(FAILURE_MASK),
+            (true, true) => select!(TIMER_MASK | FAILURE_MASK),
+        }
+    }
+
+    fn check<const ORDINARY: u128, const RESOURCES: u128>(
+        input: PlanView<'_>,
+        pages: bool,
+    ) -> Result<&Plan, PlanError> {
+        if pages {
+            input.validated::<RESOURCES>()
+        } else {
+            input.validated::<ORDINARY>()
+        }
+    }
+}

@@ -80,11 +80,17 @@ fn vector_sources(full_text: bool) -> String {
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     let recycle = include_str!("../swift/RowRecycle.swift");
     let cache = &recycle[recycle.find("struct MacTextImageKey").unwrap()..];
+    let plan = contract::compile(include_str!("mail/positions.contract")).unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("rows"), true);
+    assert!(selected.worker_engine);
+    let (_, links) = emit_links(&selected);
+    let base = &links[links.find("typealias MacTextBase =").unwrap()..];
     let source = [
         &vector_sources(true),
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/BitmapCache.swift"),
         cache,
+        &base[..base.find("\n}").unwrap() + 2],
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),

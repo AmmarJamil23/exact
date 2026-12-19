@@ -1864,10 +1864,11 @@ Replace the document before the measurement returns. Its late arrival
 must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
-grapheme boundaries on both sides. Require one strong letter or
-one digit. Limit the grapheme to 64 UTF-16 units. For Latin, Greek,
-Cyrillic, Han and kana letters of class L, Right enters from the leading
-edge. For Hebrew and Arabic letters of class R or AL,
+grapheme boundaries on both sides. Require a letter, digit or
+consonant group as described below. Limit the grapheme to 64
+UTF-16 units. For Latin, Greek, Cyrillic, Han and kana letters of
+class L, Right enters from the leading edge. For Hebrew and
+Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
 turns AL into R. Under [I1](https://www.unicode.org/reports/tr9/#I1)
 and [I2](https://www.unicode.org/reports/tr9/#I2), L ends at an even
@@ -1886,6 +1887,22 @@ join even a syllable that already has a final consonant under
 Wait for layout on decomposed syllables, added jamo, marks and
 directional overrides. Keep the rules for collapsing a selection
 and crossing from a neighboring row unchanged.
+
+For Devanagari and Bengali, Right crosses a whole grapheme from
+its leading edge. Left returns from the trailing edge. A vowel sign
+can appear to the left of its base, as in `कि` and `বি`. Keep it
+with the base in both directions.
+
+[Start with a consonant](../host/windows/editor/src/tsf/edge.rs)
+in U+0900 through U+09FF. Allow one more consonant joined by a
+virama under [UAX #29 GB9c](https://www.unicode.org/reports/tr29/#GB9c).
+Allow one vowel sign (U+093E–094C or U+09BE–09CC), then one mark
+from U+0901–0903 or U+0981–0983. Both are optional. Require the
+same script throughout. Each character has class L or inherits L
+under [UAX #9 W1](https://www.unicode.org/reports/tr9/#W1).
+Wait for layout on longer conjuncts, join controls, a final virama
+or additional marks. These rules apply only when stepping across
+one grapheme. They cannot order the ends of a selection.
 
 For a single ASCII, Arabic-Indic, extended Arabic-Indic or fullwidth
 digit, move Right from the leading edge and Left from the trailing
@@ -1933,6 +1950,51 @@ The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
 reached the form before a layout reply. Every caret matched. The
 interval excludes physical input and display refresh. The final
 layout still exceeds the 16 ms echo target.
+
+[Compare both steps](../host/windows/tests/multiline/bidi.rs) in
+`किताब`, `हिंदी`, `क्षिति`, `বিকেল`, `বাংলা` and `ক্তি`. Include
+an adjacent right-to-left run and a word inside an isolate.
+Check movement into a paragraph from both ends, including before
+and after a CRLF.
+
+In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
+select the first grapheme of `किताब` or `বিকেল` with Ctrl+Left,
+Right and Shift+Left. Type X, undo and repeat on painted text.
+Require the same replacement range, selected text and caret.
+
+On Windows 11 x64, compare 13,524 sequences with DirectWrite.
+For each consonant, combine every allowed vowel sign and final
+mark, including their absence. Also test every consonant pair
+in the same script with a virama, with and without the short i
+sign. Put each sequence between a Hebrew letter and `न` in groups
+of up to 128 after 256 copies of `Latin עברית كتب `. Test widths
+of 6, 31, 201 and 406 pixels at 96, 120, 144 and 192 DPI and
+an unwrapped line at 320 pixels and 96 DPI. All 270,480 Right
+and Left steps with and without Shift matched the painted range,
+active end and caret side.
+
+For timing, paste 4,096 copies of the same mixed text followed
+by `किताब`, `বিকেল` or `हिंदी`. Replace the first grapheme as above.
+For `বাংলা`, use Shift+Left alone to select the last one. Undo
+each replacement. Run four optimized pairs with the new build
+first in the middle two, then repeat with the order reversed.
+Exclude the first two of seven cycles per launch.
+
+All 160 replacements reached the form before the first paint after
+paste, up from none. Median time from paste to delivery fell from
+90.97 to 0.80 ms. Through GDI flush it fell from 189.82 to 93.37 ms.
+Undo then had to lay out the original text. Its median through
+flush rose from 5.71 to 95.50 ms. The caret rectangles and field
+pixels after replacement and the selected text and pixels after
+Undo agreed in every pair. The timings exclude physical input
+and display refresh. Drawing still exceeds the 16 ms target.
+
+The median sum of edit and Undo times through flush went from
+195.50 to 189.62 ms. The same sum for a Latin letter went from
+206.82 to 195.22 ms. For a Hangul syllable joined to a trailing
+jamo it went from 200.68 to 190.28 ms. The Latin edit always went
+through early. The joined syllable always waited. Both controls
+varied more than the change in the combined time.
 
 [Compare the two arrow steps](../host/windows/tests/multiline/bidi.rs)
 with and without Shift in `서울` and `한국`. Test a syllable after a
@@ -2001,7 +2063,8 @@ From the edge itself, also admit a space, a single precomposed Hangul
 syllable, a regional indicator or flag pair, a neutral pictograph
 sequence with joiners, skin tones or emoji presentation selectors, or
 a Latin, Greek, Cyrillic, Han or kana letter with optional nonspacing
-marks. Limit this check to 64 UTF-16 units.
+marks. Admit the same Devanagari and Bengali graphemes described
+above. Limit this check to 64 UTF-16 units.
 In the absence of explicit direction changes, a neutral at a
 level-zero paragraph edge resolves to L under [N1 and N2](https://www.unicode.org/reports/tr9/#N2).
 A [nonspacing mark](https://www.unicode.org/reports/tr9/#W1) follows
@@ -3238,15 +3301,35 @@ dismissal against the picker window itself.
     ends of adjacent groups. Typing the first star to open emphasis
     can then leave the surrounding sections alone.
   - Otherwise try breaks every 32 lines. Use them only if every group
-    rules out escapes and quotes and the parser pairs every marker for
-    emphasis, strikethrough or inline code within its group. If that
-    fails, split only at explicit markers. A possible fence or table
-    alignment line prevents both splits. A pipe in ordinary prose
+    rules out escapes and quotes and the parser pairs every possible
+    delimiter for emphasis, strikethrough or inline code inside the
+    group. Apply the [inline rules](../markdown/src/inline.rs) to skip
+    three literal characters. An underscore between two Unicode letters
+    or numbers cannot start or end emphasis. Neither can a star with
+    whitespace on both sides. Strikethrough requires two tildes.
+    If the check fails, split only at explicit markers. A possible fence or
+    table alignment line prevents both splits. A pipe in ordinary prose
     alone does not. Use the block parser to check fence indentation
     and backticks in the info string. When either kind of block is
     possible, [classify the lines](../markdown/src/block.rs) before
     scanning inline markup. A table row can contain an apparent
     opening fence. A code sample can contain an entire table.
+  - [Compare styles](../host/windows/editor/tests/markdown.rs) with a
+    full parse as edits turn literal characters into the two ends of
+    a span 65 lines apart and back again. Include a star inside a word,
+    where it can still mark emphasis. In a [1 MiB document](../host/windows/form/tests/desktop/device.rs)
+    of 16,384 lines containing `*Report* for order_id: count * price ~20`,
+    replace the first letter of the middle report. Require 32 lines
+    of context, one new layout and the original pixels on restoration.
+    On Windows 11 x64 at 96 DPI, run four pairs of optimized builds.
+    Reverse the order in the middle two.
+    Time 200 replacements per process after 20 warmups. The median
+    of the four p95 times through GDI flush fell from 17.33 ms to
+    0.68 ms. Building the index took 10.46 ms instead of 2.54 ms.
+    Including the first draw, the median fell from 40.62 ms to
+    34.82 ms. These measurements exclude display refresh.
+    In eight separate pairs on emphasized lines without identifiers,
+    the same edit measured 0.67 ms before and 0.73 ms after at p95.
   - A table header and alignment line stay together. Give each data
     row its own layout group. [Style the cells](../markdown/src/style.rs)
     with the same inline parser used for the whole table. Delimiters

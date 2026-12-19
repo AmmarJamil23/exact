@@ -1,5 +1,46 @@
 package exact.android
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+internal fun SceneState.applyTextMetadata(tag: Int, traits: Int = 0, right: Float = 7f) {
+    val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
+    buf.putLong(revision + 1).putInt(1).put(0.toByte())
+    buf.putInt(1).putInt(1).putInt(0).putInt(0)
+    buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
+    repeat(4) { buf.putInt(0) }
+    buf.put(tag.toByte())
+    if (tag == 1 || tag == 3) buf.putInt(traits).putInt(0)
+    if (tag == 3 || tag == 4) buf.putFloat(3f).putFloat(right).putFloat(5f).putFloat(19f)
+    repeat(4) { buf.putInt(0) }
+    applyDelta(buf.array().copyOf(buf.position()))
+}
+
+internal fun testLabelInsets() {
+    val scene = SceneState()
+    val label = SceneNode(1).apply {
+        kind = KIND_TEXT
+        text = "Ready for pickup"
+        width = 134f
+        height = 52f
+    }
+    scene.nodes[1] = label
+    fun change(right: Float?, repaint: Boolean) {
+        label.renderDirty = false
+        label.singleLineState = 1
+        if (right == null) scene.applyTextMetadata(0) else scene.applyTextMetadata(4, right = right)
+        requireHybridEquals(repaint, label.renderDirty, "repaint after right inset becomes $right")
+        requireHybridEquals(if (repaint) 0 else 1, label.singleLineState, "wrap decision after inset update")
+    }
+    change(7f, true)
+    val edges = checkNotNull(label.fieldHints)
+    check(edges.top == 3f && edges.right == 7f && edges.bottom == 5f && edges.left == 19f)
+    change(7f, false)
+    change(24f, true)
+    change(null, true)
+    check(label.fieldHints == null)
+}
+
 internal fun testNativeViewAndVideoGeometryProjectionParity() {
     fun buildScene(leafKind: Int): SceneState {
         val s = SceneState()

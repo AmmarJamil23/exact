@@ -47,6 +47,12 @@ pub struct Scroller {
     pub offset: f32,
 }
 
+pub(crate) fn scroll_limit(scene: &Snapshot, owner: &exact_scene::Node) -> f32 {
+    scene
+        .row::<exact_scene::ScrollExtent>(owner.node)
+        .map_or(0., |(extent, _)| (extent.height - owner.height).max(0.))
+}
+
 /// One painted frame, with what input is aimed at while it is shown.
 #[derive(Clone, Debug)]
 pub struct Painted {
@@ -124,7 +130,9 @@ impl RowRun {
                 // its layout box, or precede the top of its containing row.
                 let lines = i32::try_from(text.len()).ok()?.checked_add(1)?;
                 let line = font::LINE.checked_mul(text_scale(view.snapshot, label))?;
-                let reach = lines.checked_mul(i32::try_from(line).ok()?)?;
+                let top = view.companion.insets.get(&label).map_or(0, |e| pixel(e[0]));
+                let height = lines.checked_mul(i32::try_from(line).ok()?)?;
+                let reach = top.checked_add(height)?;
                 run.above = run.above.max(-(c.y as i32));
                 run.below = run
                     .below
@@ -561,11 +569,12 @@ fn node<'scene, const HARDWARE: bool>(
     out.visited += 1;
     let record = item.node;
     let (change, fill) = sample(id);
-    let origin = (
+    let (x, y) = (
         from.origin.0 + record.x + f32::from(change.dx),
         from.origin.1 + record.y + f32::from(change.dy),
     );
-    let rect = Rect::snap(origin.0, origin.1, record.width, record.height);
+    let (w, h) = (record.width, record.height);
+    let rect = Rect::snap(x, y, w, h);
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
@@ -629,14 +638,15 @@ fn node<'scene, const HARDWARE: bool>(
         );
     } else if kind == Kind::Text && !delegated {
         if let Some((_, text)) = snapshot.row::<Text>(id) {
+            let content = |&[t, r, b, l]: &[f32; 4]| Rect::snap(x + l, y + t, w - l - r, h - t - b);
             let label = Label {
                 id,
                 text,
-                rect,
+                rect: view.companion.insets.get(&id).map_or(rect, content),
                 clip: from.clip,
                 ink: faded(label_ink(), alpha),
                 button: false,
-                white_space: white_space(view.companion.nodes.get(&id)),
+                white_space: white_space(meta),
             };
             if !native.label(view, &mut out.frame, label, batch) {
                 lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
@@ -655,18 +665,13 @@ fn node<'scene, const HARDWARE: bool>(
         let mut below = Inherited {
             palette,
             moving,
-            origin,
+            origin: (x, y),
             ink: ink(),
             alpha,
             ..from
         };
         if let Some((clip, _)) = snapshot.row::<ClipRect>(id) {
-            let port = Rect::snap(
-                origin.0 + clip.x,
-                origin.1 + clip.y,
-                clip.width,
-                clip.height,
-            );
+            let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
             below.clip = from.clip.within(port);
             // Rounded corners clip at the padding edge they round.
             let padding = inner(rect, radii, widths);
@@ -675,8 +680,7 @@ fn node<'scene, const HARDWARE: bool>(
             }
         }
         if flags & flag::SCROLLS != 0 {
-            let content = meta.and_then(|m| m.content_bottom).unwrap_or(record.height);
-            let most = (content - record.height).max(0.0);
+            let most = scroll_limit(snapshot, &record);
             let offset = view
                 .scroll
                 .get(&id)
@@ -686,7 +690,7 @@ fn node<'scene, const HARDWARE: bool>(
             out.scrollers.push(Scroller {
                 node: id,
                 port: rect.intersect(from.clip.rect),
-                content,
+                content: record.height + most,
                 offset,
             });
             if delegated {
@@ -1208,44 +1212,29 @@ fn lines<const HARDWARE: bool>(
     let alignment = snapshot
         .row::<TextStyle>(label.id)
         .map_or(0, |(style, _)| style.alignment);
-    let limit = rect.w.max(0) as u32 / scale;
-    let mut index = 0;
-    wrapped_for_paint(
-        label.text,
-        limit,
-        label.white_space,
-        scale,
-        rect.y,
-        clip.rect.y,
-        |line, width| {
-            let spare = rect.w - (width * scale) as i32;
-            let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
-            let top = rect.y + (index * font::LINE * scale) as i32;
-            caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, label.ink);
-            index += 1;
-        },
-    );
+    wrapped_for_paint(label, scale, |line, width, top| {
+        let spare = rect.w - (width * scale) as i32;
+        let left = rect.x + (spare.max(0) as f32 * font::xalign(alignment, false)) as i32;
+        caption::<HARDWARE>(frame, batch, line, (left, top), scale, clip, label.ink);
+    });
 }
 
-fn wrapped_for_paint(
-    text: &str,
-    limit: u32,
-    space: WhiteSpace,
-    scale: u32,
-    top: i32,
-    clip_top: i32,
-    emit: impl FnMut(&str, u32),
-) {
-    if top < clip_top {
-        // Each additional line consumes at least one byte, even a blank
-        // paragraph. The layout box alone cannot rule out visible overflow.
-        let line = u64::from(font::LINE) * u64::from(scale);
-        let bound = line.saturating_mul(text.len() as u64 + 1);
-        if bound <= u64::from(clip_top.abs_diff(top)) {
-            return;
-        }
+fn wrapped_for_paint(label: Label<'_>, scale: u32, mut emit: impl FnMut(&str, u32, i32)) {
+    let mut top = i64::from(label.rect.y);
+    let clip = label.clip.rect;
+    let bottom = i64::from(clip.y) + i64::from(clip.h);
+    let height = i64::from(font::LINE) * i64::from(scale);
+    // Wrapped text can overflow its box. Each extra line costs at least one byte.
+    let bound = height.saturating_mul(label.text.len() as i64 + 1);
+    if bound <= i64::from(clip.y) - top {
+        return;
     }
-    font::each_line(text, Some(limit), space, emit);
+    let limit = label.rect.w.max(0) as u32 / scale;
+    font::each_line(label.text, Some(limit), label.white_space, |line, width| {
+        emit(line, width, top as i32);
+        top += height;
+        top < bottom
+    });
 }
 
 #[cfg(test)]

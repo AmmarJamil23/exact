@@ -16,7 +16,7 @@ nothing.
 | Built-in | Web | iOS | Android | macOS | Linux |
 |---|---|---|---|---|---|
 | `exactTime`, `exactViewport`, `exactPage` | Yes | Yes | Yes | Yes | Yes |
-| `exactDelivery` | No | Accepted | Accepted | Accepted | Yes |
+| `exactDelivery` | No | Yes | Accepted | Accepted | Yes |
 | `openURL` | Yes | Yes | Standalone only | Yes | No |
 | `share` | Yes | Yes | No | Yes | No |
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
@@ -79,12 +79,14 @@ commands.
 On iOS, include `production: bool` in the shape you read from
 `exactDelivery()`. A release build returns `true`. A development build,
 including a preview installed on a phone, returns `false`. The flag works
-without `delivery.json` and stays the same across updates.
+without `delivery.json` and stays the same across updates. Android, macOS
+and Linux refuse a shape that names `production`.
 
-Add a signed [`delivery.json`](../toolchain/guides/app.md) beside
-`app.contract` to use `deliveryCheck()`. The app checks automatically
-after its first frame. Check Now uses the same origin and joins any check
-in progress. A verified update runs on the next launch.
+On iOS, add a signed [`delivery.json`](../toolchain/guides/app.md) beside
+`app.contract` to use `deliveryCheck()` or read `checkStatus`. The app
+checks automatically after its first frame. Check Now uses the same
+origin and joins any check in progress. A verified update runs on the
+next launch.
 
 ```contract
 type Update = { checkStatus: string, staged: bool, seq: number }

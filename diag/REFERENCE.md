@@ -2193,6 +2193,32 @@ Its record:
 It has no machine-applicable fix: its fixes are steps to complete.
 ```
 
+<a id="build.android-refused"></a>
+### `build.android-refused`
+
+The Android builder could not package the app. finding, error; emitted by cli.
+
+```text
+Check the builder's report. For an app-owned module, use libraries with
+supported contributions and list only permissions the app approves in
+`app.json` under `android.permissions` (LLP 1172.008.003 D3).
+
+Failing input:
+  --- android-stderr
+  exact-android-tool: local/scan -> reader.aar!/proguard.txt: unsupported Android library contribution. Use a library without consumer shrinker rules.
+  local/scan -> reader.aar!/AndroidManifest.xml: missing approval for android.permission.CAMERA. Approve it in app.json android.permissions or use a library without it.
+
+Its record:
+  error[build.android-refused] finding: The Android builder could not package the app
+    local/scan -> reader.aar!/proguard.txt: unsupported Android library contribution. Use a library without consumer shrinker rules.
+  local/scan -> reader.aar!/AndroidManifest.xml: missing approval for android.permission.CAMERA. Approve it in app.json android.permissions or use a library without it.
+    lost      No new Android APK was published.
+    fix       Retry after resolving the build errors: exact build android --json [a step to complete]
+    doc       diag/REFERENCE.md#build.android-refused
+
+It has no machine-applicable fix: its fixes are steps to complete.
+```
+
 <a id="build.producer-unavailable"></a>
 ### `build.producer-unavailable`
 
