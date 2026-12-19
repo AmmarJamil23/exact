@@ -16,6 +16,7 @@ use exact_plan::{strings::MAX_STRING, Opcode, Stdlib, Value};
 use libm as math;
 
 struct Args<'a> {
+    plan: &'a exact_plan::Plan,
     values: &'a [Value],
     scope: &'a mut dyn super::Scope,
     pc: usize,
@@ -75,7 +76,7 @@ macro_rules! roster {
         $(pub fn $name(f: &mut Frame<'_>, step: &Step) -> Result<(), Trap> {
             let n = Stdlib::$id.arity();
             let at = f.stack_len().checked_sub(n).ok_or(Trap::Arity { pc: step.pc, expected: n })? + f.stack_base;
-            let value = Args { scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
+            let value = Args { plan: f.plan, scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
             if n > 0 {
                 f.stack[at] = value;
                 f.stack.truncate(at + 1);
@@ -124,6 +125,7 @@ roster! {
     Top => top, Push => push, Go => go, Select => select, Stack => stack, Open => open,
     Back => back, SearchParam => search_param, Replace => replace, Reset => reset,
     ToFixed => to_fixed, FormatTime => format_time, PerformanceNow => performance_now,
+    T => translate,
     ToString => to_string,
     Length => length,
     Range => range,
@@ -297,13 +299,14 @@ impl Args<'_> {
     fn formatted(&self, value: Option<Value>) -> Result<Value, Trap> {
         value.ok_or_else(|| self.mismatch())
     }
-    /// A localized entry's last argument is its format locale, and the core evaluates
-    /// `en-US`, which the compiler writes as `""`.
-    fn en_us(&self) -> Result<&[Value], Trap> {
-        match self.values.split_last() {
-            Some((locale, _)) if locale.as_str() == Some("") => Ok(self.values),
-            _ => Err(self.mismatch()),
-        }
+    fn translate(&self) -> Result<Value, Trap> {
+        super::localized::text(
+            self.plan,
+            self.text(0)?,
+            self.text(1)?,
+            self.items(2)?,
+            self.pc,
+        )
     }
     fn to_fixed(&self) -> Result<Value, Trap> {
         self.formatted(format::fixed(self.values))
@@ -311,23 +314,21 @@ impl Args<'_> {
     fn format_decimal(&self) -> Result<Value, Trap> {
         self.formatted(format::decimal(self.values))
     }
+    #[inline(always)]
+    fn localized_format(&self, function: Stdlib) -> Result<Value, Trap> {
+        self.formatted(format::formatting(function, self.values, self.plan))
+    }
     fn format_date(&self) -> Result<Value, Trap> {
-        self.formatted(format::format_date(self.en_us()?))
+        self.localized_format(Stdlib::FormatDate)
     }
     fn format_number(&self) -> Result<Value, Trap> {
-        self.formatted(format::format_number(self.en_us()?))
+        self.localized_format(Stdlib::FormatNumber)
     }
     fn format_day(&self) -> Result<Value, Trap> {
-        self.formatted(format::format_day(self.en_us()?))
+        self.localized_format(Stdlib::FormatDay)
     }
     fn format_time(&self) -> Result<Value, Trap> {
-        let two_digit = match (self.text(2)?, self.text(3)?) {
-            ("2-digit", "") => true,
-            ("short", "") => false,
-            _ => return Err(self.mismatch()),
-        };
-        let text = exact_stdlib::time::format_time(self.number(0)?, self.number(1)?, two_digit);
-        Ok(Value::str(&text))
+        self.localized_format(Stdlib::FormatTime)
     }
     fn calendar_diff(&self) -> Result<Value, Trap> {
         let months = match self.text(2)? {

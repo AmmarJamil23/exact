@@ -21,6 +21,7 @@ macro_rules! admission {
         scene_readers { $(($scene_bit:literal, [$($scene_reader:ident),*]),)* }
         native_tables { $($shown:ident,)* }
         scene_nodes { $($node:ident => $kind:ident,)* }
+        localized { $(($locale:literal, $rule_locale:expr),)* }
         constructs { $(($key:literal, $lower:expr),)* }
         unread { $($unread:ident,)* }
         plain_text_none { $($none:ident $(=> uikit($uikit_node:ident))?,)* }
@@ -123,6 +124,9 @@ macro_rules! admission {
             writeln!(out, "pub const PAGE_ZOOM_COMMAND: &str = {PAGE_ZOOM_COMMAND:?};").unwrap();
             writeln!(out, "pub(crate) const ROOT_FONT_COMMAND: &str = {ROOT_FONT_COMMAND:?};\npub(crate) const ROOT_FONT_KEY: &str = \"command.{ROOT_FONT_COMMAND}\";").unwrap();
             writeln!(out, "pub(crate) const APPKIT_EVENTS: &[&str] = &{APPKIT_EVENTS:?};").unwrap();
+            out.push_str("pub(crate) const LOCALIZED: &[(&str, Lower)] = &[\n");
+            $(writeln!(out, "({:?}, {}),", $locale, stringify!($rule_locale)).unwrap();)*
+            out.push_str("];\n");
             out.push_str("pub(crate) const LIST_SUPPORT: &[(&str, Lower)] = &[\n");
             $(writeln!(out, "({:?}, {}),", $list, stringify!($list_rule)).unwrap();)*
             out.push_str("];\n");
@@ -188,6 +192,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
+    println!("cargo:rustc-check-cfg=cfg(exact_localized)");
+    if env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
+        || env::var_os("CARGO_CFG_EXACT_CORE_DYNAMIC").is_some()
+    {
+        println!("cargo:rustc-cfg=exact_localized");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_native)");
     println!("cargo:rustc-check-cfg=cfg(exact_scene_admission)");
     let native = env::var_os("CARGO_CFG_EXACT_NATIVE").is_some();

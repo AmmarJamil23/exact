@@ -56,6 +56,14 @@ admission! {
     scene_nodes {
         Head => Metadata,
     }
+    localized {
+        ("stdlib.t", Literal),
+        ("table.texts", Metadata),
+        ("table.locales", Metadata),
+        ("header.locale", Metadata),
+        ("header.format", Metadata),
+        ("command.setLocale", Metadata),
+    }
     constructs {
         ("style-binding.implied", Metadata),
         ("header.router", Metadata),

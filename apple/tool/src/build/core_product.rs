@@ -590,6 +590,7 @@ impl Selected {
             select_control: self.select_control,
             switch_control: self.switch_control,
             wall_clock: self.wall_clock,
+            localized: false,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
             ..Default::default()
@@ -717,45 +718,25 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     let catalogue = &plan.catalogue;
     let piece = plan.piece.as_str();
     let mut args = core_archive_args(directory, target, piece);
-    let session_feature = |name: &str| match piece {
-        "session" => name.to_owned(),
-        _ => format!("exact-apple-session/{name}"),
-    };
+    let session = piece == "session";
+    let clipboard = matches!(piece, "session" | "inputs" | "shown");
+    let stress = plan.tier2_stress_lab;
+    let views_only = plan.app_module_views && !plan.app_modules;
     let mut features = Vec::new();
-    if plan.tier2 {
-        let name = if plan.tier2_stress_lab {
-            "tier2-stress-lab"
-        } else {
-            "tier2-text"
-        };
-        features.push(session_feature(name));
-    }
-    if plan.gestures {
-        features.push(session_feature("gestures"));
-    }
-    if plan.app_modules || plan.app_module_views {
-        let feature = if plan.app_modules {
-            "app-modules"
-        } else {
-            "app-module-views"
-        };
-        features.push(session_feature(feature));
-    }
-    if plan.ibex_carrier {
-        features.push(session_feature("ibex-carrier"));
-    }
-    if plan.clipboard_writer {
-        features.push(
-            if matches!(piece, "session" | "inputs" | "shown") {
-                "clipboard-writer"
-            } else {
-                "exact-apple-session/clipboard-writer"
-            }
-            .to_owned(),
-        );
-    }
-    if plan.worker_haptics {
-        features.push("worker-haptics".to_owned());
+    for (enabled, local, name) in [
+        (plan.tier2 && stress, session, "tier2-stress-lab"),
+        (plan.tier2 && !stress, session, "tier2-text"),
+        (plan.gestures, session, "gestures"),
+        (plan.app_modules, session, "app-modules"),
+        (views_only, session, "app-module-views"),
+        (plan.ibex_carrier, session, "ibex-carrier"),
+        (plan.clipboard_writer, clipboard, "clipboard-writer"),
+        (plan.worker_haptics, true, "worker-haptics"),
+    ] {
+        if enabled {
+            let prefix = if local { "" } else { "exact-apple-session/" };
+            features.push(format!("{prefix}{name}"));
+        }
     }
     if !features.is_empty() {
         args.push("--features".into());
@@ -788,6 +769,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         for (enabled, flag) in [
             (plan.button_metrics, "exact_button_metrics"),
             (plan.wall_clock, "exact_wall_clock"),
+            (plan.localized, "exact_localized"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
             (plan.bar_menus, "exact_bar_menus"),
@@ -954,6 +936,7 @@ pub struct CoreArchivePlan {
     pub select_control: bool,
     pub switch_control: bool,
     pub wall_clock: bool,
+    pub localized: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
     pub mac_store: Option<PathBuf>,
@@ -1010,6 +993,9 @@ pub fn core_archive_recipe(
         extra_cfgs.push("exact_host_appkit");
         if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
             extra_cfgs.extend([SELECTS, DYNAMIC]);
+            if plan.localized {
+                extra_cfgs.extend(["exact_wall_clock", "exact_localized"]);
+            }
         }
         if plan.geometry_observers {
             extra_cfgs.push("exact_geometry_observers");

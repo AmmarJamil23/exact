@@ -176,7 +176,7 @@ pub(crate) fn node(id: u8) -> Option<Lower> {
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
-            .filter(|f| exact_core_eval::calls::supports(*f))
+            .filter(|f| *f != exact_plan::Stdlib::T && exact_core_eval::calls::supports(*f))
             .map(|_| Literal);
     }
     if key == "slots.init"

@@ -5,6 +5,26 @@
 use crate::build::SelectedPlan;
 use crate::links::swift_link;
 
+/// The language list and regional settings can have different first choices.
+pub(crate) fn emit_locale(swift: &mut String) {
+    swift.push_str(
+        r#"@_cdecl("exact_mac_locale")
+public func exactMacLocale(
+  _ language: UnsafeMutablePointer<CChar>, _ format: UnsafeMutablePointer<CChar>, _ size: Int
+) -> Bool {
+  let current = Locale.current
+  var components = Locale.Components(locale: current)
+  if current.hourCycle != Locale(identifier: current.identifier).hourCycle {
+    components.hourCycle = current.hourCycle
+  }
+  let tag = Locale.preferredLanguages.first ?? current.identifier(.bcp47)
+  let regional = Locale(components: components).identifier(.bcp47)
+  return strlcpy(language, tag, size) < size && strlcpy(format, regional, size) < size
+}
+"#,
+    );
+}
+
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {

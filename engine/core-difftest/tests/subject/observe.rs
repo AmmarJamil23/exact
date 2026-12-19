@@ -577,12 +577,11 @@ pub fn state(
     out: &mut Vec<String>,
 ) -> Result<(), String> {
     for (i, slot) in plan.slots.iter().enumerate() {
-        if slot.owner.is_some() {
+        let id = SlotsId(i as u32);
+        if slot.owner.is_some() || plan.locale == Some(id) || plan.format == Some(id) {
             continue;
         }
-        let v = session
-            .slot(SlotsId(i as u32))
-            .ok_or("unsettled root slot")?;
+        let v = session.slot(id).ok_or("unsettled root slot")?;
         out.push(format!("slot {} {}", plan.str(slot.name), value(v)));
     }
     for (i, derive) in plan.derives.iter().enumerate() {

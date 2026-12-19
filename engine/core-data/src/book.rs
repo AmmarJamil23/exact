@@ -45,6 +45,29 @@ impl dyn Book {
             })
     }
 
+    // Keep the optional projections out of the vtable of every data product.
+    pub fn replace_window_page(
+        &mut self,
+        page: Option<exact_plan::page::Page>,
+    ) -> Option<exact_plan::page::Page> {
+        core::mem::replace(&mut self.host_facts_mut()?.window_page, page)
+    }
+
+    pub fn replace_resolved_locale(&mut self, tag: String) -> Option<String> {
+        Some(core::mem::replace(
+            &mut self.host_facts_mut()?.resolved_locale,
+            tag,
+        ))
+    }
+
+    pub fn replace_host_facts(
+        &mut self,
+        facts: host_facts::HostFacts,
+    ) -> Option<host_facts::HostFacts> {
+        let current = self.host_facts_mut()?;
+        (*current != facts).then(|| core::mem::replace(current, facts))
+    }
+
     pub fn stand_in(&self, index: usize) -> &Value {
         &self.resources().rows[index].placeholder
     }
@@ -109,13 +132,8 @@ pub trait Book: Any {
         sample: terminal_surface::Sample,
     ) -> Option<terminal_surface::Sample>;
     fn host_fact_rows(&self) -> &[usize];
-    fn replace_window_page(
-        &mut self,
-        page: Option<exact_plan::page::Page>,
-    ) -> Option<exact_plan::page::Page>;
     fn host_facts(&self) -> Option<&host_facts::HostFacts>;
-    fn replace_host_facts(&mut self, facts: host_facts::HostFacts)
-        -> Option<host_facts::HostFacts>;
+    fn host_facts_mut(&mut self) -> Option<&mut host_facts::HostFacts>;
     #[cfg(not(exact_core_no_std))]
     fn enable_accounts(&mut self) -> String;
     #[cfg(not(exact_core_no_std))]
@@ -323,25 +341,14 @@ impl<const SENDS: bool, const CALLS: bool, const MEMBERS: bool, const PAGINATED:
         let surf = self.terminal_surface.as_mut()?;
         (surf.sample != sample).then(|| core::mem::replace(&mut surf.sample, sample))
     }
-    fn replace_window_page(
-        &mut self,
-        page: Option<exact_plan::page::Page>,
-    ) -> Option<exact_plan::page::Page> {
-        let facts = &mut self.host_facts.as_mut()?.facts;
-        core::mem::replace(&mut facts.window_page, page)
-    }
     fn host_fact_rows(&self) -> &[usize] {
         self.host_facts.as_ref().map_or(&[], |h| &h.rows)
     }
     fn host_facts(&self) -> Option<&host_facts::HostFacts> {
         self.host_facts.as_ref().map(|h| &h.facts)
     }
-    fn replace_host_facts(
-        &mut self,
-        facts: host_facts::HostFacts,
-    ) -> Option<host_facts::HostFacts> {
-        let host = self.host_facts.as_mut()?;
-        (host.facts != facts).then(|| core::mem::replace(&mut host.facts, facts))
+    fn host_facts_mut(&mut self) -> Option<&mut host_facts::HostFacts> {
+        Some(&mut self.host_facts.as_mut()?.facts)
     }
     #[cfg(not(exact_core_no_std))]
     fn enable_accounts(&mut self) -> String {

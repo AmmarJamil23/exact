@@ -263,6 +263,8 @@ fn wall_clock(
     {
         let (zone, locale) = clock_place::device();
         clock_place::apply(facts, &zone, &locale);
+        #[cfg(all(exact_host_appkit, exact_localized))]
+        clock_place::mac_locale(facts);
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = facts;

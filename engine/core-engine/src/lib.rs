@@ -761,10 +761,11 @@ where
         self.record_with_arrival(cause, verdict, writes, None)
     }
 
-    /// Sample Unix milliseconds, UTC offset and place at open and on host refresh.
+    /// Sample Unix milliseconds, UTC offset and place at open and on host refresh for `exactTime` or a plan locale.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
-        if DATA && self.admitted.used().contains_key("resource.exactTime") {
+        let reads_time = DATA && self.admitted.used().contains_key("resource.exactTime");
+        if reads_time || self.plan.locale.is_some() {
             self.timing.wall_clock = Some(sample);
         }
     }

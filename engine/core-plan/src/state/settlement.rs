@@ -84,6 +84,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let (state, font) = self.state.parts_mut().ok_or(ActionError::MissingRouter)?;
         let mut next_size = None;
+        #[cfg(exact_localized)]
+        let mut previous_locale = None;
+        #[cfg(exact_localized)]
+        let mut locale_override = None;
         let paint_rows = self.styles.as_ref().and_then(|s| s.paint());
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
@@ -150,7 +154,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 mut commands,
                 head,
                 did_reset: action_did_reset,
+                #[cfg(exact_localized)]
+                    locale_override: action_locale_override,
             } = writes(&self.plan, state).map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
+            #[cfg(exact_localized)]
+            {
+                locale_override = action_locale_override;
+            }
             #[cfg(not(exact_core_no_std))]
             if !state.pending_direct_slots.is_empty() {
                 let mut merged = state.pending_direct_slots.clone();
@@ -196,6 +206,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 check_value(&self.plan, row.ty, &value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
                 final_writes.insert(id, value);
+            }
+            #[cfg(exact_localized)]
+            if DATA {
+                previous_locale = locale::project(&self.plan, state, &final_writes, &mut demands);
             }
             // Only the last assignment to the router reaches admission.
             let mut did_reset = false;
@@ -845,6 +859,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
         }
         if result.is_err() {
+            #[cfg(exact_localized)]
+            if let (Some(tag), Some(data)) = (previous_locale, state.data.as_mut()) {
+                data.replace_resolved_locale(tag);
+            }
             if let Some(prev) = pane_styles_before {
                 state.split_saved_styles = prev;
             }
@@ -865,6 +883,10 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if let (Some((resource, value)), Some(data)) = (account_landed, state.data.as_mut()) {
                 data.note_account_answer(resource, &value);
             }
+        }
+        #[cfg(exact_localized)]
+        if let (Some(choice), Some(device)) = (locale_override, state.locale.as_mut()) {
+            device.overridden = choice;
         }
         state.last_turn_reset = turn_did_reset;
         state.settled_guard_resources = settled_view;

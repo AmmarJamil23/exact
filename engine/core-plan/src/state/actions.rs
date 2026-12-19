@@ -146,6 +146,8 @@ impl<'a, const DATA: bool> Image<'a, DATA> {
             commands: self.commands,
             head: None,
             did_reset: self.did_reset,
+            #[cfg(exact_localized)]
+            locale_override: self.locale_override,
         })
     }
 }

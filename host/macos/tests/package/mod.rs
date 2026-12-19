@@ -121,6 +121,54 @@ fn check_damaged_bundle(build_image: bool) {
 }
 
 #[test]
+#[ignore = "builds and launches a localized development app"]
+fn development_window_uses_the_device_language_and_hour_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let strings = app.join("strings");
+    fs::create_dir_all(&strings).unwrap();
+    fs::write(strings.join("en.json"), r#"{"label":"Title"}"#).unwrap();
+    fs::write(strings.join("de.json"), r#"{"label":"Titel"}"#).unwrap();
+    fs::write(
+        app.join("app.contract"),
+        r#"component App:
+  state initial = t("label")
+  action english:
+    setLocale("en")
+  view:
+    column:
+      text initial
+      text t("label")
+      text formatTime(46800000, 0, "short")
+      button "English" press=english testId="english"
+"#,
+    )
+    .unwrap();
+    let host =
+        exact_macos::build::build_or_stamp_dev_host(&app, &dir.path().join("cache")).unwrap();
+    let report = dir.path().join("probe.json");
+    let mut cmd = Command::new(&host.executable);
+    cmd.args([
+        "-AppleLanguages",
+        "(de-AT)",
+        "-AppleLocale",
+        "en_US@hours=h23",
+        "--exact-background",
+        "--exact-script",
+        "press:english",
+        "--exact-exit-after-probe",
+        "--exact-probe",
+    ])
+    .arg(&report);
+    assert!(run_probe_command(&host.executable, &mut cmd).success());
+    let probe = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let texts = probe_texts(&probe);
+    for expected in ["Titel", "Title", "13:00"] {
+        assert!(texts.contains(&expected), "{texts:?}");
+    }
+}
+
+#[test]
 #[ignore = "builds and signs a native macOS Origin app"]
 fn dev_host_keeps_build_products_outside_disposable_generations() {
     let app = workspace_root().join("apps/notes/fixtures/local");

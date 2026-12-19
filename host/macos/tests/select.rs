@@ -737,3 +737,43 @@ fn seeded_appkit_sheet_check_and_build_agree_on_every_branch() {
     assert!(!swift.contains("dialogAttributes("));
     assert!(!swift.contains("MacSheetHeight"));
 }
+
+#[test]
+fn only_a_localized_plan_samples_the_system_language_and_hour_cycle() {
+    let app = tempfile::tempdir().unwrap();
+    let strings = app.path().join("strings");
+    std::fs::create_dir(&strings).unwrap();
+    std::fs::write(strings.join("en.json"), r#"{"title":"Title"}"#).unwrap();
+    let source = app.path().join("app.contract");
+    std::fs::write(
+        &source,
+        r#"component App:
+  action system:
+    setLocale("")
+  view:
+    button t("title") press=system
+"#,
+    )
+    .unwrap();
+    let localized = contract::compile_path(&source).unwrap();
+    let plain = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
+    let clock =
+        contract::compile("component App:\n  view:\n    text formatTime(46800000, 0, \"short\")\n")
+            .unwrap();
+    let config = MacosAppConfig::defaults_for("locale");
+    for release in [false, true] {
+        for (plan, expected) in [(&plain, false), (&clock, false), (&localized, true)] {
+            let (selected, args) =
+                exact_macos::build::preview_recipe_args(plan, &config, release).unwrap();
+            let (_, links) = emit_links(&selected);
+            for flag in ["exact_localized", "exact_wall_clock"] {
+                assert_eq!(
+                    args.iter().any(|arg| arg.contains(flag)),
+                    expected,
+                    "{flag}"
+                );
+            }
+            assert_eq!(links.contains("exact_mac_locale"), expected);
+        }
+    }
+}

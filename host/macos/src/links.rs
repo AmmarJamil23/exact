@@ -109,6 +109,9 @@ func workerTextFrame(
     }
 
     crate::calls::emit(selected, &mut header, &mut swift);
+    if selected.archive_plan.localized {
+        crate::links_desktop::emit_locale(&mut swift);
+    }
     emit_session_and_input_links(selected, &mut header, &mut swift);
     emit_transport_and_clock_links(selected, &mut header, &mut swift);
     emit_feature_flags_and_rows(selected, &mut swift);

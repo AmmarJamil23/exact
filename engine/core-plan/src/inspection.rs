@@ -203,6 +203,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if i.op == Opcode::Command {
                 let name = p.str(i.string.unwrap());
+                #[cfg(exact_localized)]
+                if name == "setLocale" {
+                    let key = if p.locale.is_some() && i.second == 1 {
+                        "command.setLocale"
+                    } else {
+                        "command.setLocale.signature"
+                    };
+                    record(key, count);
+                    return;
+                }
                 // Named actions without a native host entry point contribute no host commands.
                 let copy = i.second == 1 && admits_clipboard(ClipboardSite::Command(name));
                 let dormant_copy = copy && !writer;
