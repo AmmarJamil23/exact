@@ -127,12 +127,13 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
   const rebuild = device ? 'bun host/apple/build.mjs --device' : windows ? windowsRebuild() : android ? androidRebuild(a, reader) : linux ? linuxRebuild(a) : null;
   // `missingBuild`: every test of a run would fail on it alike, so a test run stops at the first (LLP 1156.006.000 D8).
   if (!existsSync(device ? deviceBundle : bin)) throw Object.assign(new Error(rebuild ? `run ${rebuild} first` : `EXACT_MAC_BIN names no file: ${bin}`), { missingBuild: !!rebuild });
+  const productHashes = windows ? new Map() : undefined; // Both receipts check the same files on this launch.
   let backend;
   if (!macBuild) {
     const receipt = portable ? undefined : device ? resolve(deviceBundle, 'receipt.json')
       : /\.app\/Contents\/MacOS\/[^/]+$/.test(resolve(bin)) ? resolve(bin, '../../Resources/receipt.json') : resolve(dirname(bin), 'receipt.json');
     const ordinary = linux && (selectedBin || childEnv.EXACT_LINUX_BIN) ? linuxPlanBinary(a, {}) : null;
-    backend = refuseBinaryBackend(device ? resolve(deviceBundle, artifacts.executable) : bin, a, { receipt, ordinary: ordinary === bin ? null : ordinary, packaged: windows, command: rebuild });
+    backend = refuseBinaryBackend(device ? resolve(deviceBundle, artifacts.executable) : bin, a, { receipt, ordinary: ordinary === bin ? null : ordinary, packaged: windows, productHashes, command: rebuild });
   }
   if (!portable) assertAppleIdentity(a, device ? resolve(deviceBundle, artifacts.executable) : bin);
   if (portable && childEnv.EXACT_PROOF_PRODUCTS) refuseStale(host, bin, proofProductChanges(childEnv.EXACT_PROOF_PRODUCTS, bin, a), 'rerun the proof'); else if (windows && childEnv.EXACT_WINDOWS_BIN) unchecked('windows', 'EXACT_WINDOWS_BIN');
@@ -140,7 +141,7 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
     const check = windowsCheck ?? {};
     check.target ??= bakeTarget('windows');
     const receipt = resolve(bakeOutput(a, childEnv), `windows-${check.target}.build.json`);
-    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, hashes: check.hashes });
+    const changed = packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, hashes: check.hashes, productHashes });
     refuseStale('windows', bin, changed, windowsRebuild());
   }
   else if ((linux && childEnv.EXACT_LINUX_BIN) || (android && childEnv.EXACT_ANDROID_BIN)) unchecked(host, android ? 'EXACT_ANDROID_BIN' : 'EXACT_LINUX_BIN');
