@@ -6,6 +6,7 @@ use crate::item::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
+use crate::FlexMode;
 use alloc::collections::{BTreeMap, VecDeque};
 use exact_layout::*;
 use exact_layout_block::positioned::{PositionedBox, PositionedStep};
@@ -145,6 +146,7 @@ pub(crate) struct Layout {
     in_source_order: SourceOrder,
     admission: Admission,
     fast: bool,
+    mode: FlexMode,
     items: Vec<Item>,
     targets: Vec<Target>,
     lines: SmallLines,
@@ -247,7 +249,7 @@ impl Layout {
         s: &BoxStyle,
         space: ConstraintSpace,
         ctx: &StepContext<'_>,
-        enable_fast: bool,
+        mode: FlexMode,
         resume: Option<Box<dyn crate::resume::Resuming>>,
         children: BoxChildren,
         scratch: FlexScratch,
@@ -275,7 +277,8 @@ impl Layout {
             && s.aspect_ratio.is_none()
             && !s.gap[0].reads_basis(ctx.tree.calc_table())
             && Self::can_skip_row_inline(node, ctx);
-        let independent = enable_fast && ctx.prior.is_some() && crate::resume::column(&c, s);
+        let independent =
+            mode == FlexMode::Fast && ctx.prior.is_some() && crate::resume::column(&c, s);
         let check_text =
             (empty || independent || resume.is_some()) && children.has_raw_text(ctx.tree, node);
         let inline_size = intrinsic_inline
@@ -295,7 +298,8 @@ impl Layout {
             children,
             in_source_order: SourceOrder::default(),
             admission,
-            fast: enable_fast,
+            fast: mode == FlexMode::Fast,
+            mode,
             items: scratch.items,
             targets: scratch.targets,
             lines: SmallLines::default(),
@@ -365,7 +369,7 @@ impl Layout {
             parent,
             self.space.clone(),
             ctx,
-            true,
+            self.mode,
             None,
             self.children.restarted(ctx.node),
             FlexScratch::default(),
@@ -885,48 +889,31 @@ impl Layout {
         match self.phase {
             Phase::BaseAnswer(natural) => {
                 charge!();
+                let last = self.items.len() - 1;
+                let style = ctx.tree.style(self.items[last].node);
                 if natural {
                     let FrameAnswer::Layout(id) = child_answer(ctx) else {
                         unreachable!()
                     };
-                    let last = self.items.len() - 1;
                     self.hold_final(ctx.arena, last, id);
+                    let item = &mut self.items[last];
                     if a == 0 {
-                        let item = &mut self.items[last];
-                        let node = item.node;
-                        let s = ctx.tree.style(node);
                         let size =
-                            logical_size(s.writing, ctx.arena.with(id, |f| f.size))[item.axis];
+                            logical_size(style.writing, ctx.arena.with(id, |f| f.size))[item.axis];
                         item.base = Some((size - item.metrics.edges[item.axis]).max(ZERO));
-                        if item.minimum.is_none() {
-                            item.deferred = true;
-                        }
-                        if item.stretch
-                            && !(parent.flex_wrap == FlexWrap::Nowrap && self.c.definite[1])
-                        {
-                            item.natural_cross = true;
-                        }
-                        self.add_to_line(parent, s);
-                        self.phase = Phase::Base;
+                        item.deferred |= item.minimum.is_none();
+                        item.natural_cross = item.stretch
+                            && !(parent.flex_wrap == FlexWrap::Nowrap && self.c.definite[1]);
                     } else {
-                        if self.items[last].stretch && !self.c.definite[0] {
-                            self.items[last].natural_cross = true;
-                        }
-                        self.proved &= ctx.child_proof != Some(HeightProof::Unproved);
-                        let item = self.items.last_mut().unwrap();
-                        let node = item.node;
-                        item.read_content(ctx, self.space.available[a], &self.c);
-                        self.add_to_line(parent, ctx.tree.style(node));
-                        self.phase = Phase::Base;
+                        item.natural_cross = item.stretch && !self.c.definite[0];
                     }
-                } else {
-                    self.proved &= a != 1 || ctx.child_proof != Some(HeightProof::Unproved);
-                    let item = self.items.last_mut().unwrap();
-                    let node = item.node;
-                    item.read_content(ctx, self.space.available[a], &self.c);
-                    self.add_to_line(parent, ctx.tree.style(node));
-                    self.phase = Phase::Base;
                 }
+                if !natural || a == 1 {
+                    self.proved &= a != 1 || ctx.child_proof != Some(HeightProof::Unproved);
+                    self.items[last].read_content(ctx, self.space.available[a], &self.c);
+                }
+                self.add_to_line(parent, style);
+                self.phase = Phase::Base;
             }
             Phase::CrossAnswer(measure) => {
                 charge!();
@@ -1426,10 +1413,18 @@ impl Layout {
             None
         };
         let stretch = known.filter(|_| item.stretch).map(|v| (v, c.definite[b]));
-        let mut measure = (item.stretch
-            && (growing_ratio_cross || (stretch.is_none() && !self.fast)))
+        item.quirks_bound = self.mode == FlexMode::Quirks
+            && b == 1
+            && item.axis == 0
+            && c.writing.mode == WritingMode::HorizontalTb
+            && (parent.flex_wrap != FlexWrap::Nowrap || c.item_basis()[1].is_none())
+            && style.leaf_sizing.is_replaced()
+            && (style.min_size[1].is_percentage() || style.max_size[1].is_percentage());
+        let mut measure = item.quirks_bound
+            || (item.stretch && (growing_ratio_cross || (stretch.is_none() && !self.fast)))
             || (item.stretch_bound && (growing_ratio_cross || known.is_none() || !c.definite[b]));
         let natural_cross = measure
+            && !item.quirks_bound
             && !item.stretch_bound
             && b == 1
             && item.axis == 0

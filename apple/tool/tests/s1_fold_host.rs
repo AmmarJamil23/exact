@@ -452,6 +452,8 @@ final class SessionView: UIView {
   var rotatingFrom: CGSize?
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
+  var acknowledgement: UInt64?
+  var restoredPlacements: [CGSize] = []
   var contentRect: CGRect { bounds }
   var queries: [UInt32] = []
   var refreshes = 0
@@ -1226,6 +1228,7 @@ struct FoldHostProbeMain {
     check(view.scrollInsets.applied.isEmpty && view.scrollInsets.routes.isEmpty,
       "outgoing list left a contribution on a reusable id")
     rotatingOwner()
+    unchangedPlacement()
     movingScrollGroup()
     movingUnreportedGroup()
     headerSearchOrigin()

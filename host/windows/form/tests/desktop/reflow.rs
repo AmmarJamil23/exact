@@ -981,6 +981,8 @@ pub(super) unsafe fn check(
     // Select the first grapheme from its far edge. Repeat after Undo on painted rows.
     for (prefix, first, rest, step, back) in [
         ("", "d", "raft", VK_RIGHT, VK_LEFT),
+        ("", "서", "울", VK_RIGHT, VK_LEFT),
+        ("", "한", "국", VK_RIGHT, VK_LEFT),
         ("", "2", "048", VK_RIGHT, VK_LEFT),
         ("\u{2067}", "٢", "٠٤٨", VK_RIGHT, VK_LEFT),
         ("", "ש", "לום", VK_LEFT, VK_RIGHT),
@@ -1018,10 +1020,8 @@ pub(super) unsafe fn check(
             paint(hwnd)?;
         }
         assert_eq!(note.store().painted_selection().unwrap().0, selected);
-        assert_eq!(
-            drain(form, None),
-            [(expected..expected + 1, first.to_owned())]
-        );
+        let undo = (expected..expected + 1, first.to_owned());
+        assert_eq!(drain(form, None), [undo]);
         press(VK_END, true, 1)?;
         settle(hwnd)?;
         replace()?;

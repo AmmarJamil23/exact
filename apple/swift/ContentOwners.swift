@@ -75,7 +75,18 @@ extension SessionView {
     report.pending = (node, generation, entry.visit, entry.route)
     guard idle else { return }
     DispatchQueue.main.async { [weak content] in
-      if let content { report.deliver(content) }
+      guard let content else { return }
+      // UIKit can queue page layout before the new window insets arrive.
+      // Yield once to the queued resize, keeping the same pending mount.
+      if let host = report.host, host.viewportUpdatePending, host.bounds.size != host.viewport,
+        host.rotatingFrom == nil
+      {
+        DispatchQueue.main.async { [weak content] in
+          if let content { report.deliver(content) }
+        }
+      } else {
+        report.deliver(content)
+      }
     }
   }
 

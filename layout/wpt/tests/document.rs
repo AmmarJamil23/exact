@@ -295,6 +295,7 @@ pub enum AhemLoad {
 }
 
 pub struct Document<'a> {
+    pub quirks: bool,
     pub rules: Vec<Rule>,
     pub elements: Vec<DomNode>,
     /// One visit list per selected element of each call: its parent, then its subtree in preorder.
@@ -611,17 +612,32 @@ fn harness_after_head(html: &Html, source: &str) -> bool {
     }
     let valid = Html::parse_document(&(inside + &outside + rest));
     // The after-head insertion mode attaches these scripts to the head.
-    // Allocation order can differ. Preorder values and arities determine
-    // the full ordered tree, including text, attributes and comments.
-    fn preorder(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
-        doc.tree
-            .root()
-            .descendants()
-            .map(|n| (n.value(), n.children().count()))
-    }
     valid.errors.is_empty()
         && valid.quirks_mode == html.quirks_mode
         && preorder(&valid).eq(preorder(html))
+}
+
+// Allocation order can differ. Preorder values and arities determine
+// the full ordered tree, including text, attributes and comments.
+fn preorder(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
+    doc.tree
+        .root()
+        .descendants()
+        .map(|n| (n.value(), n.children().count()))
+}
+
+fn only_doctype_error(html: &Html, source: &str) -> bool {
+    if html.errors.len() != 1 {
+        return false;
+    }
+    let source = source.trim_start_matches(css::space);
+    let rest = source.strip_prefix("<!doctype quirks>").unwrap_or(source);
+    let valid = Html::parse_document(&format!("<!doctype html>{rest}"));
+    // The document's arity changes when the missing doctype is inserted.
+    fn contents(doc: &Html) -> impl Iterator<Item = (&scraper::Node, usize)> {
+        preorder(doc).skip(1).filter(|(node, _)| !node.is_doctype())
+    }
+    valid.errors.is_empty() && contents(&valid).eq(contents(html))
 }
 
 impl<'a> Document<'a> {
@@ -652,10 +668,12 @@ impl<'a> Document<'a> {
     }
 
     pub fn parse(html: &'a Html, source: &str, path: &str, files: &Files) -> Result<Self, String> {
-        if html.quirks_mode != Html::new_document().quirks_mode {
+        let quirks = html.quirks_mode != Html::new_document().quirks_mode;
+        if quirks && !only_doctype_error(html, source) {
             return Err("quirks mode".into());
         }
         let mut result = Self {
+            quirks,
             rules: vec![],
             elements: vec![],
             checked: vec![],
@@ -814,6 +832,7 @@ impl<'a> Document<'a> {
         }
         match html.errors.len() {
             0 => (),
+            1 if quirks => (),
             1 if redundant_body_start(html, source) => (),
             n if n == HARNESS.len() && harness_after_head(html, source) => (),
             _ if implied_row_starts(html, source) => (),
@@ -821,7 +840,11 @@ impl<'a> Document<'a> {
         }
         // Try parsing bounded declarative mutation scripts when no static checkLayout matched.
         if !raw_inline_scripts.is_empty() {
-            if !calls.is_empty() || !load_calls.is_empty() || raw_inline_scripts.len() != 1 {
+            if quirks
+                || !calls.is_empty()
+                || !load_calls.is_empty()
+                || raw_inline_scripts.len() != 1
+            {
                 return Err("script".into());
             }
             result.push(html.root_element(), None);
@@ -938,6 +961,20 @@ impl<'a> Document<'a> {
             return Err("checkLayout sequence".into());
         }
         result.push(html.root_element(), None);
+        if quirks
+            && (calls.len() != 1
+                || !calls[0].selectors.quirks_safe()
+                || result.rules.iter().any(|rule| !rule.quirks_safe())
+                || result.elements.iter().any(|node| {
+                    ["id", "class"].iter().any(|&key| {
+                        node.attrs
+                            .get(key)
+                            .is_some_and(|s| s.bytes().any(|b| b.is_ascii_uppercase()))
+                    })
+                }))
+        {
+            return Err("quirks selectors".into());
+        }
         let elements: Vec<_> = result
             .html
             .root_element()

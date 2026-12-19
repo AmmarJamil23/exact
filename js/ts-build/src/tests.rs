@@ -650,6 +650,35 @@ fn seeded_hoisting_is_opt_in_and_never_mixes_versions_of_one_package() {
     assert!(!staged_extra());
 }
 
+#[cfg(unix)]
+#[test]
+fn seeded_package_links_stay_inside_the_app_or_the_hoisted_installation() {
+    use std::os::unix::fs::symlink;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let app = workspace.path().join("app");
+    for root in [app.as_path(), workspace.path()] {
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        let package = root.join("packages/pkg");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("index.ts"), "export {};").unwrap();
+    }
+    fs::write(app.join("app.ts"), "import 'pkg';").unwrap();
+    let stage = || snapshot::stage(&app, "app.ts", None, Some(&mut Default::default()), None);
+    let link = app.join("node_modules/pkg");
+    symlink("../packages/pkg", &link).unwrap();
+    let staged = stage().unwrap();
+    assert!(staged.path().join("node_modules/pkg/index.ts").is_file());
+    fs::remove_file(&link).unwrap();
+    let shared = workspace.path().join("node_modules/pkg");
+    for (link, target) in [(link, "../../packages/pkg"), (shared, "../packages/pkg")] {
+        symlink(target, &link).unwrap();
+        let err = stage().unwrap_err();
+        assert!(err.message.contains("escapes its source root"), "{err}");
+        fs::remove_file(link).unwrap();
+    }
+}
+
 #[test]
 fn seeded_checker_uses_the_reachable_graph_and_rechecks_a_changed_dependency() {
     let app = tempfile::tempdir().unwrap();

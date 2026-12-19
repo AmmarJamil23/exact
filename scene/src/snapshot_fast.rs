@@ -1,5 +1,5 @@
 //! Reuse the node index for a whole tree and child storage for frame changes.
-use super::IdMap;
+use super::compact_map::CompactMap;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -13,17 +13,22 @@ const IN_PLACE_LIMIT: usize = 32;
 pub(super) fn validate_whole_tree(
     roots: &[u32],
     items: &[Item],
-) -> Option<(IdMap<u32, u32>, Vec<u32>)> {
+) -> Option<(CompactMap, Vec<u32>, u32)> {
     if items.len() > WHOLE_ROOT as usize {
         return None;
     }
-    let mut node_idx = IdMap::<u32, u32>::default();
-    #[cfg(not(exact_core_no_std))]
-    node_idx.reserve(items.len());
-    for (idx, item) in items.iter().enumerate() {
-        if node_idx.insert(item.node.node, idx as u32).is_some() {
-            return None;
+    let max_id = items.iter().map(|item| item.node.node).max().unwrap_or(0);
+    let mut duplicate = false;
+    let node_idx = CompactMap::build_indexed(items.len(), max_id, |index| {
+        for (idx, item) in items.iter().enumerate() {
+            if index.insert(item.node.node, idx as u32).is_some() {
+                duplicate = true;
+                break;
+            }
         }
+    });
+    if duplicate {
+        return None;
     }
     let mut parent_idx = vec![WHOLE_UNSET; items.len()];
     let mut list = |node: u32, parent: u32| {
@@ -73,23 +78,46 @@ pub(super) fn validate_whole_tree(
             at = p as usize;
         }
     }
-    Some((node_idx, parent_idx))
+    Some((node_idx, parent_idx, max_id))
 }
 
 impl Snapshot {
-    pub(super) fn install_parents(&mut self, items: &[Item], parents: &[u32], _roots: usize) {
+    pub(super) fn install_parents(
+        &mut self,
+        items: &[Item],
+        parents: &[u32],
+        _roots: usize,
+        max_id: u32,
+    ) {
         #[cfg(test)]
         self.work.count(|work| {
             work.listings += items.len();
             work.parent_writes += items.len() - _roots;
         });
-        #[cfg(not(exact_core_no_std))]
-        self.parents.reserve(items.len() - _roots);
-        for (item, &parent) in items.iter().zip(parents) {
-            if parent != WHOLE_ROOT {
-                self.parents.insert(item.node.node, items[parent as usize].node.node);
+        let count = items.len().saturating_sub(_roots);
+        if count > 0
+            && max_id < u32::MAX
+            && (max_id as usize) <= count.saturating_mul(4).saturating_add(64)
+        {
+            let mut dense = vec![u32::MAX; max_id as usize + 1];
+            let mut installed = 0usize;
+            for (item, &parent) in items.iter().zip(parents) {
+                if parent != WHOLE_ROOT {
+                    let parent_id = items[parent as usize].node.node;
+                    dense[item.node.node as usize] = parent_id;
+                    installed += 1;
+                }
             }
+            self.parents = CompactMap::from_dense(dense, installed);
+            return;
         }
+        self.parents = CompactMap::build_indexed(count, max_id, |map| {
+            for (item, &parent) in items.iter().zip(parents) {
+                if parent != WHOLE_ROOT {
+                    map.insert(item.node.node, items[parent as usize].node.node);
+                }
+            }
+        });
     }
 
     /// Only unchanged edges at held generations can skip tree validation. Keep

@@ -25,7 +25,18 @@ pub(super) fn mount_view_reader(
 }
 
 impl<const SELECT: u32> Sites<SELECT> {
-    pub(super) fn repeated_site(&self, declared: exact_plan::NodesId) -> Option<(Kind, Site)> {
+    pub(crate) fn repeated_site(&self, declaration: u32) -> Option<(Kind, Site)> {
+        if const { SELECT & exact_core_plan::WINDOWS != 0 }
+            && declaration == exact_core_plan::lists::VIEW
+        {
+            let view = Site {
+                declaration,
+                node_type: NodeType::View as u8,
+                ..Site::default()
+            };
+            return Some((Kind::Box, view));
+        }
+        let declared = exact_plan::NodesId(declaration);
         let read = || {
             #[cfg(test)]
             self.repeated_reads.set(self.repeated_reads.get() + 1);

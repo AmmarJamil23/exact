@@ -1009,12 +1009,23 @@ impl super::SwiftHooks {
         if self.grouped_rows {
             out.push_str(
                 r#"
-nonisolated let groupedSeparatorEnd: CGFloat = MainActor.assumeIsolated {
+nonisolated private let groupedInsets: (row: CGFloat, floor: CGFloat?) = MainActor.assumeIsolated {
   let inset = UITableView(frame: .zero, style: .insetGrouped).separatorInset
-  return max(inset.left, inset.right)
+  let row = max(inset.left, inset.right)
+  // Starting in iOS 27 a collection list consumes the space outside its bounds.
+  if #available(iOS 27, *) { return (row, UIView().layoutMargins.left) }
+  return (row, nil)
 }
-@_cdecl("exact_uikit_row_inset")
-public func exactUIKitRowInset() -> Float { Float(groupedSeparatorEnd) }
+nonisolated var groupedSeparatorEnd: CGFloat { groupedInsets.row }
+@_cdecl("exact_uikit_grouped_insets")
+public func exactUIKitGroupedInsets(
+  _ row: UnsafeMutablePointer<Float>, _ floor: UnsafeMutablePointer<Float>
+) -> Bool {
+  row.pointee = Float(groupedInsets.row)
+  guard let local = groupedInsets.floor else { return false }
+  floor.pointee = Float(local)
+  return true
+}
 "#,
             );
             // Only a scene with image records can name a list symbol.

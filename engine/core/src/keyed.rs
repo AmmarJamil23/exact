@@ -269,7 +269,7 @@ impl KeyedRow {
             RowFields::Generic(s) => s.get(key_field),
         }
     }
-    pub(super) fn declaration(&self) -> Option<u32> {
+    pub fn declaration(&self) -> Option<u32> {
         match &self.fields {
             RowFields::Declared(d) => Some(d.declaration),
             RowFields::Generic(s) => match s.get(5)? {

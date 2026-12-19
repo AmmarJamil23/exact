@@ -5,12 +5,17 @@ use exact_text_tables::{
     Script::{Arabic, Cyrillic, Greek, Han, Hebrew, Hiragana, Katakana, Latin},
 };
 
+// A precomposed Hangul syllable has bidi class L. A trailing jamo
+// can join it, so only cross a syllable that fills the grapheme.
+const HANGUL_SYLLABLES: std::ops::RangeInclusive<char> = '\u{ac00}'..='\u{d7a3}';
+
 // A digit resolves to L, EN or AN. All three have even levels
 // without overrides (UAX #9 W2, W7, I1 and I2). Its level can exceed
 // zero, so this step cannot establish the visual order of a selection.
 pub(super) fn step_rtl(mut chars: impl Iterator<Item = char>) -> Option<bool> {
     let c = chars.next()?;
-    if matches!(c, '0'..='9' | '٠'..='٩' | '۰'..='۹' | '０'..='９') {
+    let digit = matches!(c, '0'..='9' | '٠'..='٩' | '۰'..='۹' | '０'..='９');
+    if digit || HANGUL_SYLLABLES.contains(&c) {
         return chars.next().is_none().then_some(false);
     }
     letter_rtl(c, chars)
@@ -50,7 +55,7 @@ pub(super) fn outer_grapheme(mut chars: impl Iterator<Item = char>) -> bool {
     };
     let regional = |c| grapheme_break_class(c) == GraphemeBreakClass::RegionalIndicator;
     let picture = |c| is_extended_pictographic(c) && bidi_class(c) == ON;
-    if base == ' ' {
+    if base == ' ' || HANGUL_SYLLABLES.contains(&base) {
         chars.next().is_none()
     } else if regional(base) {
         chars.all(regional)

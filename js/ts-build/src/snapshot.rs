@@ -210,8 +210,15 @@ impl Stager<'_> {
         let first = comps.next()?;
         if first.as_os_str() == "node_modules" {
             if let Some(roots) = &self.roots {
-                let root = roots.root(rel)?;
-                return Some((root.join(comps.as_path()), root));
+                let modules = roots.root(rel)?;
+                // Local packages can link back into the app. Hoisting grants access
+                // only to the selected node_modules directory in an ancestor.
+                let root = if modules.starts_with(&self.app) {
+                    self.app.as_path()
+                } else {
+                    modules
+                };
+                return Some((modules.join(comps.as_path()), root));
             }
             if let Some(dep_root) = &self.dep_root {
                 return Some((dep_root.join(comps.as_path()), dep_root.as_path()));

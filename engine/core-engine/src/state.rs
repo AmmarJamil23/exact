@@ -273,6 +273,7 @@ pub(super) struct HostConfig {
     #[cfg(exact_switch_control)]
     pub(super) switch_size: Option<[i32; 2]>,
     pub(super) native_button_sizing: bool,
+    pub(super) grouped_card_floor: Option<i32>,
     pub(super) border_grid: Option<exact_core::style_ir::BorderGrid>,
 }
 
@@ -297,6 +298,7 @@ impl HostConfig {
             #[cfg(exact_switch_control)]
             switch_size: None,
             native_button_sizing: false,
+            grouped_card_floor: None,
             border_grid: None,
         }
     }
@@ -314,6 +316,7 @@ impl HostConfig {
             #[cfg(exact_switch_control)]
             switch_size: self.switch_size,
             native_button_sizing: self.native_button_sizing,
+            grouped_card_floor: self.grouped_card_floor,
             border_grid: self.border_grid,
             ..host
         }
