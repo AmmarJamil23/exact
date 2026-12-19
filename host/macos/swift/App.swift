@@ -171,8 +171,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let review = reviewMacQuit()
-    guard review == .terminateNow else { return review }
-    if let win = window { win.sheets.forEach { win.endSheet($0) } }
+    guard review == .terminateNow, let win = window else { return review }
+    for sheet in win.sheets { win.endSheet(sheet) }
     return review
   }
 

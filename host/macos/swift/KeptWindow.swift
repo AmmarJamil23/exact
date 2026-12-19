@@ -33,7 +33,8 @@ struct MacKeptWindow {
 @MainActor func hideMacWindowIfKept(_ window: ExactWindow) -> Bool {
   guard let host = window.sessionView, host.isPrimaryWindow, !host.retired,
     let delegate = NSApp.delegate as? ExactMacAppDelegate,
-    (!macAccessory && ExactWindow.options["keepRunning"] as? Bool == true) || hasMacStatusItems(host)
+    (!macAccessory && ExactWindow.options["keepRunning"] as? Bool == true)
+      || hasMacStatusItems(host)
   else { return false }
   if delegate.keptWindow.window === window { return true }
   delegate.keptWindow.window = window
@@ -45,8 +46,7 @@ struct MacKeptWindow {
   return true
 }
 
-// An accessory has no Dock tile. Decide after status placement and before
-// launch commands, so an explicit focus can still show the first window.
+// Settle status placement before launch commands so explicit focus can show the first window.
 @MainActor func settleMacAccessory(_ host: SessionView) {
   guard macAccessory, host.isPrimaryWindow, !host.retired,
     let window = host.window as? ExactWindow,
