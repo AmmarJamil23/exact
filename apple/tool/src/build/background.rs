@@ -172,6 +172,17 @@ pub(super) fn emit_hooks(out: &mut String, tasks: &[BackgroundTaskSpec]) {
          \x20   let ibcURL = Bundle.main.url(forResource: \"app\", withExtension: \"ibc\"),\n\
          \x20   let ibc = try? Data(contentsOf: ibcURL)\n\
          \x20 else {{ return .retry }}\n\
+         #if BUNDLED_SERVICES || BUNDLED_SECRETS\n\
+         \x20 guard let carrier = IbexCarrierHost.loadBundled(plan: plan) else {{ return .retry }}\n\
+         \x20 defer {{ carrier.close() }}\n\
+         \x20 do {{\n\
+         \x20   let reply = try carrier.callSync(handlerName, args: Data([6, 0, 0, 0, 0]))\n\
+         \x20   return exactDecodeBackgroundReply(reply)\n\
+         \x20 }} catch {{\n\
+         \x20   NSLog(\"Exact background handler %@ failed: %@\", handlerName, error.localizedDescription)\n\
+         \x20   return .retry\n\
+         \x20 }}\n\
+         #else\n\
          \x20 let handle = plan.withUnsafeBytes {{ p in\n\
          \x20   ibc.withUnsafeBytes {{ b in\n\
          \x20     exact_ibex_carrier_create(\n\
@@ -205,6 +216,7 @@ pub(super) fn emit_hooks(out: &mut String, tasks: &[BackgroundTaskSpec]) {
          \x20 }}\n\
          \x20 let reply = (outPtr != nil && outLen > 0) ? Data(bytes: outPtr!, count: outLen) : Data()\n\
          \x20 return exactDecodeBackgroundReply(reply)\n\
+         #endif\n\
          }}\n\
          extension AppDelegate {{\n\
          \x20 func application(\n\
