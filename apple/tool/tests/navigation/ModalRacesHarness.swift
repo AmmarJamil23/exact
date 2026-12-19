@@ -74,6 +74,7 @@ final class SessionView: UIView {
   var pendingModalBarHidden: [UInt32: Bool] = [:]
   var interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:]
   var interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:]
+  var postedPops: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveChromeCoords: [ObjectIdentifier: ObjectIdentifier] = [:]
   var refused: String?

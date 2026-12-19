@@ -110,6 +110,7 @@ final class SessionView: UIView {
   var pendingModalBarHidden: [UInt32: Bool] = [:]
   var interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:]
   var interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:]
+  var postedPops: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveChromeCoords: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveDriver: UIPercentDrivenInteractiveTransition?
@@ -1096,19 +1097,20 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "pop failed to settle cleanly"
       )
 
-      // UIKit-driven pop (swipe-back / native Back) fires didShow -> postBack cleanly, and
-      // the following revision does not animate a second pop.
+      // Publish the destination while UIKit is still sliding the detail away.
       nav.popViewController(animated: true)
-      _ = await waitUntil { nav.transitionCoordinator == nil && host.posts == 1 }
+      nav.view.layoutIfNeeded()
+      let slide = nav.transitionCoordinator
+      check(slide != nil && host.posts == 1, "Back waited for the slide to end")
+      let retained = applyStack([home], removed: [detail.visit])
+      check(retained, "native Back lost the departing page")
       check(
-        host.posts == 1 && host.refused == nil,
-        "UIKit-driven pop failed to postBack cleanly (posts=\(host.posts), refused=\(host.refused ?? "nil"))"
-      )
-      applyStack([home], removed: [detail.visit])
+        nav.transitionCoordinator === slide && nav.viewControllers.count == 1,
+        "revision during UIKit-driven pop replaced the transition")
+      let finished = await waitUntil { nav.transitionCoordinator == nil }
       check(
-        nav.transitionCoordinator == nil && nav.viewControllers.count == 1,
-        "revision after UIKit-driven pop started a duplicate transition"
-      )
+        finished && host.posts == 1 && host.refused == nil,
+        "UIKit-driven pop failed to settle with one Back")
 
       // Already-presented modal UINavigationController animates visible single-route push and pop.
       applyStack([home, sheet])

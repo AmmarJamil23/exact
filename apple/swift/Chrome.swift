@@ -395,7 +395,7 @@ extension SessionView {
     _ nav: UINavigationController, _ page: UIViewController, stack: (UInt32, [ExactSceneEntry])?,
     animated: Bool = true
   ) {
-    // UIKit starts a native pop before didShow commits Back to the router.
+    // Read the destination bar from the stack that still includes the departing page.
     guard let (outlet, entries) = stack,
       navigation[outlet] === nav, searchDetailRoot(nav) == nil,
       let previous = entries.dropLast().last, controllers[previous.visit] === page

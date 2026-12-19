@@ -1,5 +1,5 @@
 use super::{literal_string, native};
-use exact_plan::{BindingKind, BindingsRow, Plan};
+use exact_plan::{BindingKind, BindingsRow, EventKind, NodesRow, Plan};
 use exact_schema::{NodeType, PropId};
 
 /// Whether this Apple product needs date or time input.
@@ -31,18 +31,11 @@ pub(crate) fn field_insets(plan: &Plan) -> bool {
 
 pub(super) fn content_insets(plan: &Plan, kind: NodeType) -> bool {
     use exact_schema::StyleId::*;
-    let edges = [
-        PaddingTop,
-        PaddingRight,
-        PaddingBottom,
-        PaddingLeft,
-        BorderWidthTop,
-        BorderWidthRight,
-        BorderWidthBottom,
-        BorderWidthLeft,
-    ];
-    bindings_for(plan, kind)
-        .any(|b| b.kind == BindingKind::Style && edges.iter().any(|edge| *edge as u16 == b.id))
+    let padding = [PaddingTop, PaddingRight, PaddingBottom, PaddingLeft];
+    bindings_for(plan, kind).any(|b| {
+        super::border_width(&b)
+            || (b.kind == BindingKind::Style && padding.iter().any(|edge| *edge as u16 == b.id))
+    })
 }
 
 fn bindings_for(plan: &Plan, kind: NodeType) -> impl Iterator<Item = BindingsRow> + '_ {
@@ -122,37 +115,40 @@ pub fn growing_textarea(plan: &Plan) -> bool {
     })
 }
 
-/// A field with a value and only an input handler already uses the ordinary editor.
-pub(crate) fn field_policy(plan: &Plan) -> bool {
-    use exact_plan::EventKind;
-    let observes_focus =
-        focus_listener(plan, EventKind::Focus) || focus_listener(plan, EventKind::Blur);
+pub(super) fn inputs(plan: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
     plan.nodes
         .iter()
         .filter(|node| node.node_type == NodeType::TextInput as u8)
-        .any(|node| {
-            if observes_focus {
-                return true;
+}
+
+fn handles(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
+    node.handlers
+        .iter()
+        .any(|id| plan.handler(id).event == event)
+}
+
+/// A field with a value and only an input handler already uses the ordinary editor.
+pub(crate) fn field_policy(plan: &Plan) -> bool {
+    let observes_focus =
+        focus_listener(plan, EventKind::Focus) || focus_listener(plan, EventKind::Blur);
+    inputs(plan).any(|node| {
+        if observes_focus || node.handlers.len != 1 || !handles(plan, &node, EventKind::Input) {
+            return true;
+        }
+        let mut has_value = false;
+        for b in node.bindings.iter().map(|id| plan.binding(id)) {
+            if b.kind != BindingKind::Prop {
+                continue;
             }
-            let mut has_value = false;
-            for id in node.bindings.iter() {
-                let binding = plan.binding(id);
-                if binding.kind == BindingKind::Prop {
-                    match PropId::from_wire(binding.id) {
-                        Some(PropId::Value) => has_value = true,
-                        Some(PropId::Editable) => return true,
-                        Some(PropId::Type) if field_type_may_be_secure(plan, binding.expr) => {
-                            return true;
-                        }
-                        _ => {}
-                    }
-                }
+            match PropId::from_wire(b.id) {
+                Some(PropId::Value) => has_value = true,
+                Some(PropId::Editable) => return true,
+                Some(PropId::Type) if field_type_may_be_secure(plan, b.expr) => return true,
+                _ => {}
             }
-            let mut handlers = node.handlers.iter();
-            !has_value
-                || !matches!((handlers.next(), handlers.next()),
-                    (Some(id), None) if plan.handler(id).event == EventKind::Input)
-        })
+        }
+        !has_value
+    })
 }
 
 fn field_type_may_be_secure(plan: &Plan, expr: exact_plan::Code) -> bool {
@@ -165,7 +161,7 @@ pub(crate) fn secure_field_text(plan: &Plan) -> bool {
     })
 }
 
-fn focus_listener(plan: &Plan, event: exact_plan::EventKind) -> bool {
+fn focus_listener(plan: &Plan, event: EventKind) -> bool {
     use exact_plan::EventKind::{Blur, Focus, Focusin, Focusout};
     let observer = match event {
         Focus => Focusin,
@@ -176,30 +172,16 @@ fn focus_listener(plan: &Plan, event: exact_plan::EventKind) -> bool {
 }
 
 /// The scene selects individual fields once the containing groups are mounted.
-pub(crate) fn field_handles(plan: &Plan, event: exact_plan::EventKind) -> bool {
+pub(crate) fn field_handles(plan: &Plan, event: EventKind) -> bool {
     let observed = focus_listener(plan, event);
-    plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
-            && (observed
-                || node
-                    .handlers
-                    .iter()
-                    .any(|id| plan.handler(id).event == event))
-    })
+    inputs(plan).any(|node| observed || handles(plan, &node, event))
 }
 
 pub(crate) fn field_submit(plan: &Plan) -> bool {
-    field_handles(plan, exact_plan::EventKind::Submit)
+    field_handles(plan, EventKind::Submit)
 }
 
 pub(crate) fn field_completion(plan: &Plan) -> bool {
-    use exact_plan::EventKind::{Change, Input};
-    plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
-            && [Input, Change].into_iter().all(|event| {
-                node.handlers
-                    .iter()
-                    .any(|handler| plan.handler(handler).event == event)
-            })
-    })
+    use EventKind::{Change, Input};
+    inputs(plan).any(|node| handles(plan, &node, Input) && handles(plan, &node, Change))
 }

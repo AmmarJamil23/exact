@@ -21,6 +21,8 @@ pub(super) mod button;
 mod reservation;
 #[cfg(exact_select_control)]
 mod select;
+mod width_cache;
+use width_cache::TypographicLeaf;
 
 pub(crate) struct CoreLeaf {
     kind: LayoutKind,
@@ -124,21 +126,25 @@ impl CoreLeaf {
             runs,
         };
         let u = LayoutUnit::from_raw;
-        // An explicit size changes the box, but intrinsic contributions keep the fitted size.
-        let control = |w, h| {
-            let mut metrics = LeafMetrics::fixed([u(w), u(h)]);
-            metrics.size = [known[0].unwrap_or(u(w)), known[1].unwrap_or(u(h))];
-            metrics.baseline = Some(u(h).min(metrics.size[1]));
-            metrics
+        // Offers constrain the returned size. Contributions still describe the natural box.
+        let constrained = |w, h| {
+            let mut m = LeafMetrics::fixed([w, h]);
+            m.size = [known[0].unwrap_or(w), known[1].unwrap_or(h)];
+            m
+        };
+        let with_baseline = |w, h, baseline: LayoutUnit| {
+            let mut m = constrained(w, h);
+            m.baseline = Some(baseline.min(m.size[1]));
+            m
+        };
+        let control = |w, h| with_baseline(u(w), u(h), u(h));
+        let units = |p: f32| {
+            LayoutUnit::saturating_from_f64(f64::from(p), Rounding::NearestAway)
+                .map_err(|_| LeafFailure::InvalidReply)
         };
         match self.kind {
             LayoutKind::Button => {
                 let [def_w, def_h] = native_button_size();
-                let button = |w, h| {
-                    let mut metrics = control(w, h);
-                    metrics.contributions[0].min_content = u(w.min(def_w));
-                    metrics
-                };
                 // A symbol caption has no independent box. The platform measures
                 // the whole face, including spacing between the symbol and title.
                 let points = |p: f32| {
@@ -148,6 +154,8 @@ impl CoreLeaf {
                     .natural()
                     .map(|(w, h)| (points(w), points(h)))
                     .unwrap_or_default();
+                let mut w = def_w.max(face_w);
+                let mut h = def_h.max(face_h);
                 if let Some(chrome) = self.button_chrome() {
                     let label = self.text.trim();
                     if !label.is_empty() {
@@ -157,18 +165,10 @@ impl CoreLeaf {
                             let mut text_h = measured.height.max(0);
                             if let Some(p) = pts {
                                 if p[0] >= 0.0 {
-                                    if let Ok(rw) =
-                                        LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil)
-                                    {
-                                        text_w = text_w.max(rw.raw());
-                                    }
+                                    text_w = text_w.max(points(p[0]));
                                 }
                                 if p[1] >= 0.0 {
-                                    if let Ok(rh) =
-                                        LayoutUnit::from_f64(f64::from(p[1]), Rounding::Ceil)
-                                    {
-                                        text_h = text_h.max(rh.raw());
-                                    }
+                                    text_h = text_h.max(points(p[1]));
                                 }
                             }
                             // Native titles round outward. A fractional button can round
@@ -177,13 +177,14 @@ impl CoreLeaf {
                             if chrome.standard && pts.is_some() {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            let max_w = text_w.saturating_add(chrome_x).max(face_w);
-                            let h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
-                            return Ok(button(max_w, h));
+                            w = text_w.saturating_add(chrome_x).max(face_w);
+                            h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
                         }
                     }
                 }
-                return Ok(button(def_w.max(face_w), def_h.max(face_h)));
+                let mut m = control(w, h);
+                m.contributions[0].min_content = u(w.min(def_w));
+                return Ok(m);
             }
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
@@ -204,99 +205,45 @@ impl CoreLeaf {
                 return Ok(control(h.saturating_mul(10), h));
             }
             LayoutKind::Svg | LayoutKind::Video => {
-                let iw = u(300 * 64);
-                let ih = u(150 * 64);
-                let mut m = LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
+                let mut m = constrained(u(300 * 64), u(150 * 64));
                 m.has_natural_size = false;
-                m.contributions[0] = MinMaxSizes {
-                    min_content: LayoutUnit::ZERO,
-                    max_content: iw,
-                };
-                m.contributions[1] = MinMaxSizes::fixed(ih);
+                m.contributions[0].min_content = LayoutUnit::ZERO;
                 m.ratio = self.natural().map(|(w, h)| f64::from(w) / f64::from(h));
                 return Ok(m);
             }
-            LayoutKind::NativeView => {
-                let (iw, ih, has_natural) = if let Some((w, h)) = self.natural() {
-                    (
-                        LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
-                            .map_err(|_| LeafFailure::InvalidReply)?,
-                        LayoutUnit::saturating_from_f64(f64::from(h), Rounding::NearestAway)
-                            .map_err(|_| LeafFailure::InvalidReply)?,
-                        true,
-                    )
+            LayoutKind::NativeView | LayoutKind::WebView => {
+                let native = self.kind == LayoutKind::NativeView;
+                let natural = self.natural();
+                let (iw, ih) = if let Some((w, h)) = natural {
+                    (units(w)?, units(h)?)
+                } else if native {
+                    (LayoutUnit::ZERO, LayoutUnit::ZERO)
                 } else {
-                    (LayoutUnit::ZERO, LayoutUnit::ZERO, false)
+                    (u(300 * 64), u(150 * 64))
                 };
-                let mut m = LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
-                m.has_natural_size = has_natural;
-                m.contributions[0] = MinMaxSizes {
-                    min_content: LayoutUnit::ZERO,
-                    max_content: iw,
-                };
-                m.contributions[1] = MinMaxSizes::fixed(ih);
-                m.ratio = self
-                    .natural()
-                    .filter(|&(w, h)| w > 0.0 && h > 0.0)
+                let mut m = constrained(iw, ih);
+                m.has_natural_size = natural.is_some();
+                m.contributions[0].min_content = LayoutUnit::ZERO;
+                m.ratio = natural
+                    .filter(|&(w, h)| !native || (w > 0.0 && h > 0.0))
                     .map(|(w, h)| f64::from(w) / f64::from(h));
-                return Ok(m);
-            }
-            LayoutKind::WebView => {
-                if let Some((w, h)) = self.natural() {
-                    let iw = LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
-                        .map_err(|_| LeafFailure::InvalidReply)?;
-                    let ih = LayoutUnit::saturating_from_f64(f64::from(h), Rounding::NearestAway)
-                        .map_err(|_| LeafFailure::InvalidReply)?;
-                    let mut m =
-                        LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
-                    m.has_natural_size = true;
-                    m.contributions[0] = MinMaxSizes {
-                        min_content: LayoutUnit::ZERO,
-                        max_content: iw,
-                    };
-                    m.contributions[1] = MinMaxSizes::fixed(ih);
-                    m.ratio = Some(f64::from(w) / f64::from(h));
-                    return Ok(m);
-                }
-                let iw = u(300 * 64);
-                let ih = u(150 * 64);
-                let mut m = LeafMetrics::fixed([known[0].unwrap_or(iw), known[1].unwrap_or(ih)]);
-                m.has_natural_size = false;
-                m.contributions[0] = MinMaxSizes {
-                    min_content: LayoutUnit::ZERO,
-                    max_content: iw,
-                };
-                m.contributions[1] = MinMaxSizes::fixed(ih);
                 return Ok(m);
             }
             LayoutKind::Image => {
                 let Some((w, h)) = self.natural() else {
-                    let mut m = LeafMetrics::fixed([
-                        known[0].unwrap_or(LayoutUnit::ZERO),
-                        known[1].unwrap_or(LayoutUnit::ZERO),
-                    ]);
+                    let mut m = constrained(LayoutUnit::ZERO, LayoutUnit::ZERO);
                     m.has_natural_size = false;
-                    m.contributions = [MinMaxSizes::fixed(LayoutUnit::ZERO); 2];
                     return Ok(m);
                 };
-                let iw = LayoutUnit::saturating_from_f64(f64::from(w), Rounding::NearestAway)
-                    .map_err(|_| LeafFailure::InvalidReply)?;
-                let ih = LayoutUnit::saturating_from_f64(f64::from(h), Rounding::NearestAway)
-                    .map_err(|_| LeafFailure::InvalidReply)?;
-                let mut m = LeafMetrics::fixed([iw, ih]);
+                let mut m = LeafMetrics::fixed([units(w)?, units(h)?]);
                 m.ratio = Some(f64::from(w) / f64::from(h));
                 return m.measure(known);
             }
             LayoutKind::AbsentText if runs.is_none() => {
                 let measurer = self.measurer.borrow();
                 if measurer.point_geometry() {
-                    let mut m = LeafMetrics::fixed([
-                        known[0].unwrap_or(LayoutUnit::ZERO),
-                        known[1].unwrap_or(LayoutUnit::ZERO),
-                    ]);
+                    let mut m = constrained(LayoutUnit::ZERO, LayoutUnit::ZERO);
                     m.baseline = Some(LayoutUnit::ZERO);
-                    m.contributions[0] = MinMaxSizes::fixed(LayoutUnit::ZERO);
-                    m.contributions[1] = MinMaxSizes::fixed(LayoutUnit::ZERO);
                     return Ok(m);
                 }
             }
@@ -331,37 +278,23 @@ impl CoreLeaf {
                     }
                     m
                 };
-                let nat_h = if multiline {
-                    if let Some((rows, _)) = self.natural() {
-                        if rows.is_finite() && rows >= 1.0 && (rows - 2.0).abs() > f32::EPSILON {
-                            ((f64::from(nat.height) * f64::from(rows) / 2.0) + 0.5) as i32
-                        } else {
-                            nat.height
-                        }
-                    } else {
-                        nat.height
-                    }
-                } else {
-                    nat.height
-                };
-                let size = [
-                    known[0].unwrap_or(u(nat.width)),
-                    known[1].unwrap_or(u(nat_h)),
-                ];
-                let mut out = LeafMetrics::fixed(size);
-                out.baseline = Some(u(nat.baseline).min(size[1]));
+                let nat_h = self
+                    .natural()
+                    .filter(|&(r, _)| {
+                        multiline && r.is_finite() && r >= 1.0 && (r - 2.0).abs() > f32::EPSILON
+                    })
+                    .map_or(nat.height, |(r, _)| {
+                        ((f64::from(nat.height) * f64::from(r) / 2.0) + 0.5) as i32
+                    });
                 self.first_line.set(nat.baseline);
-                out.contributions[0] = MinMaxSizes::fixed(u(nat.width));
-                out.contributions[1] = MinMaxSizes::fixed(u(nat_h));
-                return Ok(out);
+                return Ok(with_baseline(u(nat.width), u(nat_h), u(nat.baseline)));
             }
             _ => {}
         }
 
         // Plain Text (or hostless AbsentText): fast path when inline width is already known.
         if let Some(w) = known[0] {
-            let m = if let Some((_, cached)) = self.at_width.get().filter(|(cw, _)| *cw == w.raw())
-            {
+            let m = if let Some(cached) = self.cached_at_width(w, typography, runs.is_none()) {
                 cached
             } else {
                 self.asked.set(self.asked.get() + 1);
@@ -374,13 +307,8 @@ impl CoreLeaf {
                 }
                 m
             };
-            let size = [w, known[1].unwrap_or(u(m.height))];
-            let mut out = LeafMetrics::fixed(size);
-            out.baseline = Some(u(m.baseline).min(size[1]));
             self.first_line.set(m.baseline);
-            out.contributions[0] = MinMaxSizes::fixed(w);
-            out.contributions[1] = MinMaxSizes::fixed(u(m.height));
-            return Ok(out);
+            return Ok(with_baseline(w, u(m.height), u(m.baseline)));
         }
 
         let (nat, min_w) = if let Some((nat, Some(min))) = self.intrinsic.get() {
@@ -414,15 +342,9 @@ impl CoreLeaf {
             self.intrinsic.set(Some((nat, Some(min_w))));
             (nat, min_w)
         };
-        let size = [u(nat.width), known[1].unwrap_or(u(nat.height))];
-        let mut out = LeafMetrics::fixed(size);
-        out.baseline = Some(u(nat.baseline).min(size[1]));
         self.first_line.set(nat.baseline);
-        out.contributions[0] = MinMaxSizes {
-            min_content: u(min_w),
-            max_content: u(nat.width),
-        };
-        out.contributions[1] = MinMaxSizes::fixed(u(nat.height));
+        let mut out = with_baseline(u(nat.width), u(nat.height), u(nat.baseline));
+        out.contributions[0].min_content = u(min_w);
         Ok(out)
     }
 }
@@ -519,6 +441,10 @@ impl MeasureLeaf for CoreLeaf {
         ) && !self.measurer.borrow().uses_custom_measurer()
     }
 
+    fn width_invariant_from(&self) -> Option<LayoutUnit> {
+        self.width_invariant_floor(None)
+    }
+
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         self.measure_with(known, None, None)
     }
@@ -576,8 +502,9 @@ impl super::CoreLayoutDriver {
         let label = matches!(kind, LayoutKind::Text | LayoutKind::AbsentText);
         let transform = style.text_transform();
         let text = if label && transform != 0 {
-            let transformed = exact_core::style_ir::apply_text_transform(text, transform);
-            DriverText::from_owned(transformed.into_owned())
+            DriverText::from_owned(
+                exact_core::style_ir::apply_text_transform(text, transform).into_owned(),
+            )
         } else {
             text.clone()
         };
@@ -611,20 +538,12 @@ impl super::CoreLayoutDriver {
             self.measurer.clone(),
             self.asked.clone(),
         );
-        if let Some(runs) = self
-            .text_runs
-            .get(&id)
-            .filter(|_| matches!(kind, LayoutKind::Text | LayoutKind::AbsentText))
-        {
-            let typography = self
-                .typography
-                .is_some()
-                .then(|| style.measurement_typography())
-                .flatten();
-            Rc::new(MultiRunLeaf {
+        if let Some(runs) = self.text_runs.get(&id).filter(|_| label) {
+            let typography = self.typography.and_then(|_| style.measurement_typography());
+            Rc::new(TypographicLeaf {
                 base: leaf,
                 typography,
-                runs: runs.clone(),
+                runs: Some(runs.clone()),
             })
         } else {
             match self.typography {
@@ -695,25 +614,22 @@ impl super::CoreLayoutDriver {
         if !matches!(kind, LayoutKind::Text | LayoutKind::AbsentText) {
             return Err(CoreFault::TypeMismatch);
         }
-        let next: Option<Rc<[OwnedTextRun]>> = match runs {
-            Some(boxed) => {
-                if boxed.is_empty() {
-                    None
-                } else {
-                    for run in boxed.iter() {
-                        if !run.size.is_finite()
-                            || run.size <= 0.
-                            || run.leading.is_some_and(|l| !l.is_finite() || l < 0.)
-                            || !run.letter_spacing.is_finite()
-                        {
-                            return Err(CoreFault::MalformedStyle);
-                        }
-                    }
-                    Some(Rc::from(boxed))
-                }
-            }
-            None => None,
-        };
+        let next: Option<Rc<[OwnedTextRun]>> = runs
+            .filter(|b| !b.is_empty())
+            .map(|boxed| {
+                let valid = |r: &OwnedTextRun| {
+                    r.size.is_finite()
+                        && r.size > 0.
+                        && r.leading.is_none_or(|l| l.is_finite() && l >= 0.)
+                        && r.letter_spacing.is_finite()
+                };
+                boxed
+                    .iter()
+                    .all(valid)
+                    .then(|| Rc::from(boxed))
+                    .ok_or(CoreFault::MalformedStyle)
+            })
+            .transpose()?;
         if self.text_runs.get(&id).map(|r| r.as_ref()) == next.as_deref() {
             return Ok(());
         }
@@ -721,13 +637,10 @@ impl super::CoreLayoutDriver {
         if self.txn_active && self.text_runs_before.is_none() {
             self.text_runs_before = Some(self.text_runs.clone());
         }
-        match next {
-            Some(runs) => {
-                self.text_runs.insert(id, runs);
-            }
-            None => {
-                self.text_runs.remove(&id);
-            }
+        if let Some(runs) = next {
+            self.text_runs.insert(id, runs);
+        } else {
+            self.text_runs.remove(&id);
         }
         if let Some(key) = key {
             if self.is_tier2_text(kind, &meta.style) {
@@ -768,10 +681,8 @@ impl super::CoreLayoutDriver {
         ) {
             return Err(CoreFault::TypeMismatch);
         }
-        if let Some((w, h)) = size {
-            if !(w.is_finite() && h.is_finite() && w > 0. && h > 0.) {
-                return Err(CoreFault::MalformedStyle);
-            }
+        if size.is_some_and(|(w, h)| !(w.is_finite() && h.is_finite() && w > 0. && h > 0.)) {
+            return Err(CoreFault::MalformedStyle);
         }
         if self.intrinsic.get(&id).copied() == size {
             return Ok(());
@@ -798,7 +709,11 @@ pub(crate) type Typography = fn(CoreLeaf, &ComputedStyle) -> Rc<dyn MeasureLeaf>
 
 pub(crate) fn enable_typography(driver: &mut super::CoreLayoutDriver) {
     driver.typography = Some(|base, style| match style.measurement_typography() {
-        Some(typography) => Rc::new(TypographicLeaf { base, typography }),
+        Some(t) => Rc::new(TypographicLeaf {
+            base,
+            typography: Some(t),
+            runs: None,
+        }),
         None => Rc::new(base),
     });
 }
@@ -902,50 +817,14 @@ pub fn with_typography(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDr
     Ok(driver)
 }
 
-struct TypographicLeaf {
-    base: CoreLeaf,
-    typography: TypographyRows,
-}
-
 /// The leaf a node with these measurement typography rows is given.
 #[cfg(test)]
 pub(crate) fn styled(base: CoreLeaf, typography: TypographyRows) -> Rc<dyn MeasureLeaf> {
-    Rc::new(TypographicLeaf { base, typography })
-}
-
-impl MeasureLeaf for TypographicLeaf {
-    fn first_line(&self) -> i32 {
-        self.base.first_line()
-    }
-
-    fn natural_block_is_final(&self) -> bool {
-        self.base.natural_block_is_final()
-    }
-
-    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
-        self.base.measure_with(known, Some(&self.typography), None)
-    }
-}
-
-struct MultiRunLeaf {
-    base: CoreLeaf,
-    typography: Option<TypographyRows>,
-    runs: Rc<[OwnedTextRun]>,
-}
-
-impl MeasureLeaf for MultiRunLeaf {
-    fn first_line(&self) -> i32 {
-        self.base.first_line()
-    }
-
-    fn natural_block_is_final(&self) -> bool {
-        self.base.natural_block_is_final()
-    }
-
-    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
-        self.base
-            .measure_with(known, self.typography.as_ref(), Some(&self.runs))
-    }
+    Rc::new(TypographicLeaf {
+        base,
+        typography: Some(typography),
+        runs: None,
+    })
 }
 
 #[cfg(test)]

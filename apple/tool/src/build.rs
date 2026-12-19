@@ -562,6 +562,9 @@ fn build_at(
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
         let growing_textarea =
             textarea && (reloadable || crate::selection::growing_textarea(&plan));
+        let textarea_selection =
+            textarea && (reloadable || crate::selection::textarea_selection(&plan));
+        own.selection_events = textarea_selection;
         field_policy = reloadable || crate::selection::field_policy(&plan);
         let resident_submit = resident.is_some() && !canvas;
         let field_submit = resident_submit
@@ -615,6 +618,7 @@ fn build_at(
             field && origin.is_none(),
             reloadable || canvas_field_events,
             native_interactions
+                || textarea_selection
                 || growing_textarea
                 || canvas_field_events
                 || hosts.native_views
@@ -1078,6 +1082,7 @@ fn build_at(
             field_input: field_input || resident.is_some_and(|(_, _, kind)| kind.draws()),
             field_keys,
             textarea,
+            textarea_selection,
             growing_textarea,
             native_hints,
             vectors,

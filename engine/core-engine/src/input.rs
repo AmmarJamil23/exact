@@ -301,7 +301,7 @@ where
                 return true;
             }
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                || cfg!(exact_mac_selection)
+                || cfg!(exact_selection_events)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);
             let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || field_event && node.kind == Kind::Field as u32;
@@ -566,7 +566,7 @@ where
                     }
                     (EventKind::Press, None)
                 };
-                #[cfg(exact_mac_selection)]
+                #[cfg(exact_selection_events)]
                 if matches!(event, Event::Text { .. }) {
                     self.session.as_mut().unwrap().forget_selection_frame();
                 }
@@ -628,6 +628,10 @@ where
         let Some(event_kind) = native_kind(kind) else {
             return self.dispatch_native_size(target, request, value);
         };
+        let listener = || {
+            self.live_native_slot(target, true)
+                .filter(|&id| session.handler(id, event_kind).is_some())
+        };
         match kind {
             NativeEvent::Navigate => {
                 let Some(id) = self.live_native_slot(target, true) else {
@@ -659,7 +663,7 @@ where
                 let Some(id) = self.live_native_slot(target, check) else {
                     return Verdict::Dropped;
                 };
-                #[cfg(exact_mac_selection)]
+                #[cfg(exact_selection_events)]
                 self.session.as_mut().unwrap().forget_selection_frame();
                 self.dispatch_focus(id, check, writes, Verdict::Accepted)
             }
@@ -749,7 +753,7 @@ where
                 };
                 self.deliver_action(id, event_kind, payload, writes)
             }
-            #[cfg(exact_mac_selection)]
+            #[cfg(exact_selection_events)]
             NativeEvent::SelectionChange | NativeEvent::RangeReplacement => {
                 self.dispatch_selection(target, event_kind, request, value, writes)
             }
@@ -786,17 +790,14 @@ where
             | NativeEvent::Pan
             | NativeEvent::PanCancel
             | NativeEvent::PanRelease => {
-                let Some((event_kind, args)) =
-                    gesture_commit::parse_core_gesture_commit(kind, value)
-                else {
+                let Some(args) = gesture_commit::parse_core_gesture_commit(kind, value) else {
                     return Verdict::AppRefused;
                 };
-                let Some(id) = self.live_native_slot(target, true) else {
+                let Some(id) = listener() else {
                     return Verdict::Dropped;
                 };
-                if session.handler(id, event_kind).is_none()
-                    || (kind == NativeEvent::HeightRelease
-                        && !gesture_commit::height_release_allowed(session, id))
+                if kind == NativeEvent::HeightRelease
+                    && !gesture_commit::height_release_allowed(session, id)
                 {
                     return Verdict::Dropped;
                 }
@@ -817,14 +818,11 @@ where
                 self.deliver_key(id, EventKind::Key, event, writes)
             }
             NativeEvent::HoverEnter | NativeEvent::HoverLeave => {
-                let Some(id) = self
-                    .live_native_slot(target, true)
-                    .filter(|&id| session.handler(id, EventKind::Hover).is_some())
-                else {
+                let Some(id) = listener() else {
                     return Verdict::Dropped;
                 };
                 let entered = kind == NativeEvent::HoverEnter;
-                self.deliver_action(id, EventKind::Hover, Some(Value::Bool(entered)), writes)
+                self.deliver_action(id, event_kind, Some(Value::Bool(entered)), writes)
             }
             NativeEvent::ReorderDrop => self.dispatch_native_reorder_drop(target, value, writes),
             #[allow(unreachable_patterns)]
@@ -1361,5 +1359,5 @@ pub(super) mod controls;
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
 
-#[cfg(exact_mac_selection)]
+#[cfg(exact_selection_events)]
 mod selection;

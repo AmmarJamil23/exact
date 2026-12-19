@@ -11,8 +11,62 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 43] {
+) -> [(PathBuf, &'static str, bool); 52] {
     [
+        (
+            "window_adjustment",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "scroll.contentInsetAdjustmentBehavior == .automatic",
+            "window padding moved an adjusted reader",
+        ),
+        (
+            "window_manual",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "true",
+            "window padding undid a manual scroll",
+        ),
+        (
+            "window_motion",
+            "scroll.contentInsetAdjustmentBehavior != .never, scroll.canRestoreReader",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "window padding replayed live motion",
+        ),
+        (
+            "window_horizontal",
+            "horizontal: axes & 1 != 0 ? current : prior",
+            "horizontal: prior",
+            "window padding lost scrollLeft",
+        ),
+        (
+            "window_vertical",
+            "vertical: axes & 2 != 0 ? current : prior",
+            "vertical: current",
+            "window padding lost scrollLeft",
+        ),
+        (
+            "window_edge",
+            "top = y.top",
+            "top = false",
+            "window padding lost the first row",
+        ),
+        (
+            "search_new_bottom",
+            "scrollInsets.floatingSearch[id] = nil\n        _ = takeSearchOrigin(self, id, scroll)",
+            "scrollInsets.floatingSearch[id] = nil",
+            "header overrode a new bottom request",
+        ),
+        (
+            "find_new_bottom",
+            "scrollInsets.floatingSearch[id] = nil",
+            "",
+            "find overrode a new bottom request",
+        ),
+        (
+            "search_horizontal",
+            "if axes & 2 != 0 {",
+            "if axes & 1 != 0 { _ = takeSearchOrigin(self, id, scroll) }\n      if axes & 2 != 0 {",
+            "header lost its reader on a horizontal request",
+        ),
         (
             "unchanged_outlet",
             "settleWindowPlacement(self, from: previous)",

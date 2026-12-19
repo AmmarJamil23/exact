@@ -40,6 +40,26 @@ extension FoldHostProbeMain {
       host.terms.keyboard.bottom = height
       host.applyReportedInsets()
     }
+    func requestAtClamp(_ label: String, _ focus: () -> Void, from y: Float, keyboard: Float) {
+      let requests = Snapshot()
+      list.contentSize.width += 50
+      requests.publish(host, left: 0, top: y)
+      focus()
+      requests.publish(host, left: 20, top: y)
+      apply(keyboard)
+      check(
+        list.contentOffset == CGPoint(x: 20, y: CGFloat(y)),
+        "\(label) lost its reader on a horizontal request")
+      focus()
+      // The new request reaches the same end as UIKit's clamp.
+      requests.publish(host, left: 20, top: 1330)
+      apply(keyboard)
+      check(
+        list.contentOffset == CGPoint(x: 20, y: 1330 + CGFloat(keyboard)),
+        "\(label) overrode a new bottom request")
+      list.contentSize.width -= 50
+      list.contentOffset.x = 0
+    }
     func focusAtEnd() {
       apply(0)
       list.contentInset.bottom = 86
@@ -65,6 +85,7 @@ extension FoldHostProbeMain {
     list.contentOffset.y = 400
     apply(347)
     check(list.contentOffset.y == 400, "search overrode a new reading position")
+    requestAtClamp("header", focusAtEnd, from: 1350, keyboard: 347)
     focusAtEnd()
     list.contentSize.height -= 48
     list.contentOffset.y = 1282
@@ -121,6 +142,7 @@ extension FoldHostProbeMain {
     list.contentOffset.y = 507
     apply(320)
     check(list.contentOffset.y == 507, "find overrode a new reading position")
+    requestAtClamp("find", clampAtFocus, from: 1364, keyboard: 320)
     clampAtFocus()
     list.contentSize.height -= 20
     list.contentOffset.y = 1310

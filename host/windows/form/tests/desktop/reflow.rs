@@ -515,7 +515,7 @@ pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
 fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
-        .replace("A walk by the river?", r"``\n\n*future*");
+        .replace("A walk by the river?", r"``\n\n*future* ~~past~~ **now**");
     run(&source, Trial::Markdown)
 }
 
@@ -525,17 +525,17 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
     window.activate(1);
     let store = note.store();
     let text = actions::text_provider(note)?;
-    let word = text
-        .DocumentRange()?
-        .FindText(&"future".into(), false, false)?;
+    let full = text.DocumentRange()?;
+    let find = |s: &str| full.FindText(&s.into(), false, false);
+    let words = [find("future")?, find("past")?, find("now")?];
     let row = |ticks: &str| -> Result<_> {
         InvalidateRect(Some(note.hwnd), None, false).ok()?;
         UpdateWindow(note.hwnd).ok()?;
-        let expected = format!("{ticks}\n\n*future*");
+        let expected = format!("{ticks}\n\n*future* ~~past~~ **now**");
         assert_eq!(store.value()?, expected);
-        actions::check_italics(&text, &word, &expected)?;
+        actions::check_styles(&text, &words, &expected)?;
         let offset = ticks.len() + 2;
-        let rows = store.span_rects(offset..offset + 8)?;
+        let rows = store.span_rects(offset..expected.len())?;
         assert_eq!(rows.len(), 1);
         let mut area = RECT::default();
         GetClientRect(note.hwnd, &mut area)?;

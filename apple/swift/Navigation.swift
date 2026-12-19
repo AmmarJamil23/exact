@@ -62,6 +62,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
   private func clearModalInteractiveState(_ group: UInt32, _ nav: UINavigationController) {
     let id = ObjectIdentifier(nav)
+    postedPops[id] = nil
     (interactiveDivergedNavs[id], interactiveChromeCoords[id]) = (nil, nil)
     if modals.navigation[group] == nil || modals.navigation[group] === nav {
       (interactiveReconcileModals[group], pendingModalBarHidden[group]) = (nil, nil)
@@ -89,6 +90,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     pendingPops[outlet] = nil
     pendingBarHidden[outlet] = nil
     interactiveReconcileOutlets[outlet] = nil
+    postedPops[id] = nil
     interactiveDivergedNavs.removeValue(forKey: id)
     interactiveChromeCoords[id] = nil
   }
@@ -333,10 +335,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
   }
   private func transitionAwaitsBack(
-    _ nav: UINavigationController?, from: UIViewController?, to: UIViewController?
+    _ nav: UINavigationController?, from: UIViewController?, to: UIViewController?,
+    entries: [ExactSceneEntry]? = nil
   ) -> Bool {
     guard let nav, let from, let to, nav.topViewController === to,
-      let entries = popStack(nav)?.1, let top = entries.last, let previous = entries.dropLast().last
+      let entries = entries ?? popStack(nav)?.1, let top = entries.last,
+      let previous = entries.dropLast().last
     else { return false }
     return controllers[top.visit] === from && controllers[previous.visit] === to
   }
@@ -832,19 +836,21 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       let mainGroups = entryGroups()
       let mainUncovered =
         modalGroups.isEmpty && hostViewController()?.presentedViewController == nil
-      var interactiveFrom = Set<ObjectIdentifier>()
+      var departing = Set<ObjectIdentifier>()
       for nav in Array(navigation.values) + Array(modals.navigation.values) + splitColumnNavs() {
         guard nav.viewIfLoaded?.window != nil, !nav.view.isHidden,
-          let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator),
+          let coordinator = nav.transitionCoordinator,
+          isInteractiveTransition(coordinator)
+            || postedPops[ObjectIdentifier(nav)] == ObjectIdentifier(coordinator),
           let from = coordinator.viewController(forKey: .from)
         else { continue }
-        interactiveFrom.insert(ObjectIdentifier(from))
+        departing.insert(ObjectIdentifier(from))
       }
       for visit in visits {
         guard let controller = controllers[visit], let layer = controller.viewIfLoaded?.layer else {
           continue
         }
-        if interactiveFrom.contains(ObjectIdentifier(controller)) {
+        if departing.contains(ObjectIdentifier(controller)) {
           retained.insert(layer)
           continue
         }
@@ -1227,25 +1233,40 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
   }
-  #if BACK_GUARDS || NAV_CHROME
-    func navigationController(
-      _ nav: UINavigationController, willShow page: UIViewController, animated: Bool
-    ) {
-      #if BACK_GUARDS
-        (nav as? GuardedNavigationController)?.expectCompletion(page)
-      #endif
-      #if NAV_CHROME
-        guard !installing else { return }
-        preparePopChrome(nav, page, stack: popStack(nav), animated: animated)
-      #endif
+  func navigationController(
+    _ nav: UINavigationController, willShow page: UIViewController, animated: Bool
+  ) {
+    #if BACK_GUARDS
+      (nav as? GuardedNavigationController)?.expectCompletion(page)
+    #endif
+    let id = ObjectIdentifier(nav)
+    let change = nav.transitionCoordinator
+    if let posted = postedPops[id], change.map(ObjectIdentifier.init) != posted {
+      postedPops[id] = nil
     }
-  #endif
+    guard !installing else { return }
+    let stack = popStack(nav)
+    #if NAV_CHROME
+      preparePopChrome(nav, page, stack: stack, animated: animated)
+    #endif
+    // A Back tap commits before the slide ends. A swipe can still cancel after lift.
+    guard animated, let change, !isInteractiveTransition(change), !change.isCancelled,
+      postedPops[id] == nil, interactiveDivergedNavs[id] == nil,
+      change.viewController(forKey: .to) === page,
+      let from = change.viewController(forKey: .from), !guardsPop(from),
+      let (outlet, entries) = stack,
+      transitionAwaitsBack(nav, from: from, to: page, entries: entries)
+    else { return }
+    postedPops[id] = ObjectIdentifier(change)
+    postBack(outlet)
+  }
   func navigationController(
     _ navigationController: UINavigationController, didShow viewController: UIViewController,
     animated: Bool
   ) {
     // A later revision may have replaced the stack before this transition completed.
     guard navigationController.topViewController === viewController else { return }
+    let posted = postedPops.removeValue(forKey: ObjectIdentifier(navigationController)) != nil
     #if BACK_GUARDS
       let guardedNavigation = navigationController as? GuardedNavigationController
       guardedNavigation?.updatePopGuard()
@@ -1258,7 +1279,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       else { return }
     }
     refreshSystemBars(self)
-    guard let (outlet, entries) = popStack(navigationController) else { return }
+    guard !posted, let (outlet, entries) = popStack(navigationController) else { return }
     // Compare the shown platform destination with the entries; the native array is never the stack.
     guard let top = entries.last, controllers[top.visit] !== viewController else { return }
     let previous = entries.dropLast().last
@@ -1309,7 +1330,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     #if DEVELOPMENT
       if let session = session {
         navigationTrace.append([
-          "phase": "didShow", "url": stringBytes { exact_session_url(session, $0) },
+          "phase": "postBack", "url": stringBytes { exact_session_url(session, $0) },
         ])
       }
       if let sink = backSink {

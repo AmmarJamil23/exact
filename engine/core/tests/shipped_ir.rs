@@ -762,3 +762,85 @@ fn custom_property_chains_match_a_plain_cascade_on_drawn_declarations() {
         }
     }
 }
+
+#[test]
+fn relative_lengths_use_the_final_font_and_keep_inherited_values_on_removal() {
+    let em_props = [
+        P::WIDTH,
+        P::HEIGHT,
+        P::MIN_WIDTH,
+        P::MIN_HEIGHT,
+        P::MAX_WIDTH,
+        P::MAX_HEIGHT,
+        P::PAD_TOP,
+        P::PAD_RIGHT,
+        P::PAD_BOTTOM,
+        P::PAD_LEFT,
+        P::MARGIN_TOP,
+    ];
+    let mut child_rules: Vec<StyleRule> = em_props
+        .iter()
+        .enumerate()
+        .map(|(i, &prop)| declaration(prop, V::Em(((i + 1) as f32 * 0.5).to_bits())))
+        .collect();
+    child_rules.extend([
+        declaration(P::FONT_SIZE, V::Points(20.0f32.to_bits())),
+        declaration(P::custom(0).unwrap(), V::Color(0xaabb_ccff)),
+        var(P::MARGIN_RIGHT, 2, V::Em(1.25f32.to_bits())),
+    ]);
+    let parent_rules = [
+        declaration(P::custom(0).unwrap(), V::Color(0x1122_33ff)),
+        declaration(P::custom(1).unwrap(), V::Color(0x4455_66ff)),
+        declaration(P::WHITE_SPACE, V::Keyword(2)),
+        declaration(P::POINTER_EVENTS, V::Keyword(0)),
+    ];
+    let mut s = CoreSession::new(99);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let child = s
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                site(&parent_rules),
+            )?;
+            let child = t.layout_node(
+                "hi",
+                Some(root),
+                LayoutKind::Text,
+                Constraints::default(),
+                site(&child_rules),
+            )?;
+            t.set_style_value(
+                child,
+                P::MARGIN_BOTTOM,
+                Some(StyleOperand::Value(V::Length(128))),
+            )?;
+            t.set_style_value(
+                child,
+                P::MARGIN_LEFT,
+                Some(StyleOperand::Value(V::Length(256))),
+            )?;
+            Ok(child)
+        })
+        .unwrap();
+    let st = s.computed_style(child).unwrap();
+    assert_eq!(st.width, V::Points(10.0f32.to_bits()));
+    assert_eq!(st.margin[0], V::Points(110.0f32.to_bits()));
+    assert_eq!(st.margin[2], V::Length(128));
+    assert_eq!(st.margin[3], V::Length(256));
+    assert_eq!(st.token(0), Some(V::Color(0xaabb_ccff)));
+    assert_eq!(st.token(1), Some(V::Color(0x4455_66ff)));
+    assert_eq!(st.measurement_typography().unwrap().whitespace, 2);
+    assert_eq!(st.interactive(), Some(false));
+    drop(st);
+
+    s.turn(|t| t.set_style_value(child, P::MARGIN_BOTTOM, None))
+        .unwrap();
+    let st = s.computed_style(child).unwrap();
+    assert_eq!(st.margin[2], V::Length(0));
+    assert_eq!(st.margin[3], V::Length(256));
+    assert_eq!(st.margin[1], V::Points(25.0f32.to_bits()));
+    assert_eq!(st.measurement_typography().unwrap().whitespace, 2);
+}

@@ -31,21 +31,19 @@ final class WorkerCoreTextMeasurer {
       text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
     }
   }
-  private struct CacheKey: Hashable {
+  private struct SingleLineKey: Hashable {
     let text: TextBytes
     let font: FontKey
+    let lineHeightBits, clamp, spacingBits, whitespace, alignment, direction: UInt32
+  }
+  private struct CacheKey: Hashable {
+    let base: SingleLineKey
     let widthBits: UInt32
-    let lineHeightBits: UInt32
-    let clamp: UInt32
-    let spacingBits: UInt32
-    let whitespace: UInt32
-    let alignment: UInt32
-    let direction: UInt32
   }
   private var fonts: [FontKey: CTFont] = [:]
   // A stream of long previews must not evict the short labels beside them.
-  private static let labelLimit = 256
-  private static let previewLimit = 64 * 1024
+  private static let labelLimit = 256, previewLimit = 64 * 1024
+  private var singleLine: [SingleLineKey: (advance: CGFloat, metrics: ExactSceneMetrics)] = [:]
   private var labels: [CacheKey: ExactSceneMetrics] = [:]
   private var previews: [CacheKey: ExactSceneMetrics] = [:]
   private var previousPreviews: [CacheKey: ExactSceneMetrics] = [:]
@@ -81,50 +79,39 @@ final class WorkerCoreTextMeasurer {
     if let custom = resolveWorkerCustomFontHook(
       self, style.family, points, style.weight, style.slant)
     {
-      var resolved = custom
-      if style.numeric == 1 {
-        let feat: [[CFString: Any]] = [
-          [kCTFontFeatureTypeIdentifierKey: 6, kCTFontFeatureSelectorIdentifierKey: 0]
-        ]
-        let desc = CTFontDescriptorCreateWithAttributes(
-          [kCTFontFeatureSettingsAttribute: feat] as CFDictionary)
-        resolved = CTFontCreateCopyWithAttributes(custom, points, nil, desc)
-      }
+      let resolved =
+        style.numeric == 1
+        ? CTFontCreateCopyWithAttributes(custom, points, nil, Self.tabularDescriptor) : custom
       if fonts.count >= 64 { fonts.removeAll(keepingCapacity: true) }
       fonts[key] = resolved
       return resolved
     }
     let wTrait = cssWeightTrait(style.weight)
-    let base: CTFont
-    if style.family == 5 || style.family == 6 {
-      base =
-        CTFontCreateUIFontForLanguage(.userFixedPitch, points, nil)
-        ?? CTFontCreateUIFontForLanguage(.system, points, nil)!
-    } else {
-      base = CTFontCreateUIFontForLanguage(.system, points, nil)!
-    }
+    let base =
+      ((style.family == 5 || style.family == 6)
+        ? CTFontCreateUIFontForLanguage(.userFixedPitch, points, nil) : nil)
+      ?? CTFontCreateUIFontForLanguage(.system, points, nil)!
     var resolved = base
     var traits: [CFString: Any] = [:]
     if wTrait != 0 { traits[kCTFontWeightTrait] = wTrait }
-    if style.slant == 1 {
-      traits[kCTFontSymbolicTrait] = CTFontSymbolicTraits.traitItalic.rawValue
-    }
+    if style.slant == 1 { traits[kCTFontSymbolicTrait] = CTFontSymbolicTraits.traitItalic.rawValue }
     var attrs: [CFString: Any] = [:]
     if !traits.isEmpty { attrs[kCTFontTraitsAttribute] = traits }
-    if style.numeric == 1 {
-      let feat: [[CFString: Any]] = [
-        [kCTFontFeatureTypeIdentifierKey: 6, kCTFontFeatureSelectorIdentifierKey: 0]
-      ]
-      attrs[kCTFontFeatureSettingsAttribute] = feat
-    }
+    if style.numeric == 1 { attrs[kCTFontFeatureSettingsAttribute] = Self.tabularFeature }
     if !attrs.isEmpty {
-      let desc = CTFontDescriptorCreateWithAttributes(attrs as CFDictionary)
-      resolved = CTFontCreateCopyWithAttributes(base, points, nil, desc)
+      resolved = CTFontCreateCopyWithAttributes(
+        base, points, nil, CTFontDescriptorCreateWithAttributes(attrs as CFDictionary))
     }
     if fonts.count >= 64 { fonts.removeAll(keepingCapacity: true) }
     fonts[key] = resolved
     return resolved
   }
+
+  private static let tabularFeature: [[CFString: Any]] = [
+    [kCTFontFeatureTypeIdentifierKey: 6, kCTFontFeatureSelectorIdentifierKey: 0]
+  ]
+  private static let tabularDescriptor: CTFontDescriptor = CTFontDescriptorCreateWithAttributes(
+    [kCTFontFeatureSettingsAttribute: tabularFeature] as CFDictionary)
 
   private func cssWeightTrait(_ css: UInt32) -> CGFloat {
     if css == 0 || css == 400 { return 0.0 }
@@ -135,10 +122,8 @@ final class WorkerCoreTextMeasurer {
     return stops[lo] + (stops[hi] - stops[lo]) * (p - CGFloat(lo))
   }
 
-  private static let whiteSpacePreWrap: UInt32 = 1
-  private static let whiteSpaceNoWrap: UInt32 = 2
-  private static let whiteSpacePreLine: UInt32 = 3
-  private static let whiteSpacePre: UInt32 = 4
+  private static let whiteSpacePreWrap: UInt32 = 1, whiteSpaceNoWrap: UInt32 = 2
+  private static let whiteSpacePreLine: UInt32 = 3, whiteSpacePre: UInt32 = 4
 
   private func normalizeWhitespace(_ text: String, _ whitespace: UInt32) -> String {
     guard !text.isEmpty else { return "" }
@@ -153,19 +138,13 @@ final class WorkerCoreTextMeasurer {
     var needsCollapse = false
     var prevSpace = true
     for u in text.utf16 {
-      if u == 0x20 {
+      if u == 0x20 || (u == 0x0A && whitespace == Self.whiteSpacePreLine) {
         if prevSpace {
           needsCollapse = true
           break
         }
         prevSpace = true
-      } else if u == 0x0A {
-        if whitespace != Self.whiteSpacePreLine || prevSpace {
-          needsCollapse = true
-          break
-        }
-        prevSpace = true
-      } else if u == 0x09 || u == 0x0C || u == 0x0D {
+      } else if u == 0x0A || u == 0x09 || u == 0x0C || u == 0x0D {
         needsCollapse = true
         break
       } else {
@@ -178,18 +157,11 @@ final class WorkerCoreTextMeasurer {
     var inSpace = false
     for ch in text {
       if ch == "\r" { continue }
-      if ch == "\n" {
-        if whitespace == Self.whiteSpacePreLine {
-          if out.last == " " { out.removeLast() }
-          out.append("\n")
-          inSpace = true
-        } else {
-          if !inSpace && !out.isEmpty {
-            out.append(" ")
-            inSpace = true
-          }
-        }
-      } else if ch == " " || ch == "\t" || ch == "\u{000C}" {
+      if ch == "\n" && whitespace == Self.whiteSpacePreLine {
+        if out.last == " " { out.removeLast() }
+        out.append("\n")
+        inSpace = true
+      } else if ch == "\n" || ch == " " || ch == "\t" || ch == "\u{000C}" {
         if !inSpace && !out.isEmpty {
           out.append(" ")
           inSpace = true
@@ -240,12 +212,20 @@ final class WorkerCoreTextMeasurer {
         family: run.style.family, numeric: run.style.numeric)
       let cacheKey: CacheKey?
       if text.utf8.count <= Self.previewLimit {
-        let key = CacheKey(
-          text: TextBytes(value: text), font: fontKey, widthBits: cacheWidth.bitPattern,
+        let base = SingleLineKey(
+          text: TextBytes(value: text), font: fontKey,
           lineHeightBits: Float(fixedLH ?? -1).bitPattern, clamp: UInt32(clamp),
           spacingBits: run.style.spacing.bitPattern, whitespace: paragraph.whitespace,
           alignment: paragraph.alignment, direction: paragraph.direction)
-        if key.text.value.utf8.count <= Self.labelLimit {
+        let key = CacheKey(base: base, widthBits: cacheWidth.bitPattern)
+        if text.utf8.count <= Self.labelLimit {
+          // Only the Mac hook can switch to a frame for fallback glyphs in a title.
+          if let entry = singleLine[base], cacheWidth > 0, entry.advance <= CGFloat(cacheWidth),
+            !(hostText != nil && clamp == 1 && cacheWidth.isFinite
+              && Self.hasNonAsciiPrefix64(text))
+          {
+            return entry.metrics
+          }
           if let hit = labels[key] { return hit }
         } else if let hit = previews[key] ?? previousPreviews[key] {
           return hit
@@ -260,28 +240,23 @@ final class WorkerCoreTextMeasurer {
       if let measured = workerSingleLabel(
         self, text, label, ctFont, run.style.spacing, CGFloat(labelWidth), clamp, fixedLH)
       {
-        storeCache(cacheKey, measured)
-        return measured
+        storeCache(cacheKey, measured.metrics, advance: measured.singleLineAdvance)
+        return measured.metrics
       }
-      let ascent = CTFontGetAscent(ctFont)
-      let descent = CTFontGetDescent(ctFont)
-      let leading = CTFontGetLeading(ctFont)
-      let naturalLH = ceil(ascent + descent + leading)
-      let baselineShift = fixedLH.map { ($0 - ascent - descent) * 0.5 } ?? 0
-      let baseAscender = ascent + baselineShift
+      let (naturalLH, baseAscender) = Self.fontMetrics(ctFont, fixedLH)
 
       if !text.contains("\n") {
         let line = CTLineCreateWithAttributedString(label)
         let lineW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        if clamp == 1 || !measureWidth.isFinite
-          || workerTextAdvance(self, lineW) <= CGFloat(measureWidth)
-        {
+        let advance = workerTextAdvance(self, lineW)
+        let fitsUnwrapped = measureWidth.isInfinite || advance <= CGFloat(measureWidth)
+        if clamp == 1 || fitsUnwrapped {
           let h = Float(ceil(fixedLH ?? naturalLH))
           let w = Float(
             workerTextAdvance(self, width.isFinite ? min(lineW, CGFloat(width)) : lineW))
           let result = ExactSceneMetrics(
             width: w, height: h, baseline: clampBaseline(baseAscender, height: h))
-          storeCache(cacheKey, result)
+          storeCache(cacheKey, result, advance: advance <= CGFloat(width) ? advance : nil)
           return result
         }
       }
@@ -303,11 +278,8 @@ final class WorkerCoreTextMeasurer {
       let rawText = String(
         decoding: UnsafeBufferPointer(rebasing: bytes[start..<(start + len)]), as: UTF8.self)
       let ctFont = resolveFont(run.style)
-      let a = CTFontGetAscent(ctFont)
-      let d = CTFontGetDescent(ctFont)
-      let l = CTFontGetLeading(ctFont)
-      maxNaturalLH = max(maxNaturalLH, ceil(a + d + l))
-      maxAscender = max(maxAscender, a + (fixedLH.map { ($0 - a - d) * 0.5 } ?? 0))
+      let (lh, asc) = Self.fontMetrics(ctFont, fixedLH)
+      (maxNaturalLH, maxAscender) = (max(maxNaturalLH, lh), max(maxAscender, asc))
       let part = attributed(rawText, ctFont, run.style.spacing)
       CFAttributedStringReplaceAttributedString(
         combined, CFRange(location: CFAttributedStringGetLength(combined), length: 0), part)
@@ -315,6 +287,11 @@ final class WorkerCoreTextMeasurer {
     return measureMultilineAttr(
       combined: combined, width: measureWidth, clamp: clamp, fixedLH: fixedLH,
       naturalLH: maxNaturalLH, baseAscender: maxAscender)
+  }
+
+  private static func fontMetrics(_ font: CTFont, _ fixedLH: CGFloat?) -> (CGFloat, CGFloat) {
+    let (a, d, l) = (CTFontGetAscent(font), CTFontGetDescent(font), CTFontGetLeading(font))
+    return (ceil(a + d + l), a + (fixedLH.map { ($0 - a - d) * 0.5 } ?? 0))
   }
 
   private func applyingLineHeight(_ height: CGFloat?, to label: CFAttributedString)
@@ -385,12 +362,24 @@ final class WorkerCoreTextMeasurer {
       baseline: clampBaseline(baseAscender, height: mh))
   }
 
-  private func storeCache(_ key: CacheKey?, _ val: ExactSceneMetrics) {
+  private static func hasNonAsciiPrefix64(_ text: String) -> Bool {
+    text.utf8.withContiguousStorageIfAvailable { $0.prefix(64).contains { $0 >= 128 } }
+      ?? text.utf8.prefix(64).contains { $0 >= 128 }
+  }
+
+  private func storeCache(_ key: CacheKey?, _ val: ExactSceneMetrics, advance: CGFloat? = nil) {
     guard let key else { return }
-    let bytes = key.text.value.utf8.count
+    let bytes = key.base.text.value.utf8.count
     if bytes <= Self.labelLimit {
-      if labels.count >= 4_096 { labels.removeAll(keepingCapacity: true) }
-      labels[key] = val
+      if labels.count + singleLine.count >= 4_096 {
+        labels.removeAll(keepingCapacity: true)
+        singleLine.removeAll(keepingCapacity: true)
+      }
+      if let advance {
+        singleLine[key.base] = (advance, val)
+      } else {
+        labels[key] = val
+      }
       return
     }
     // Keep recent rows across a rotation so a small scroll back can reuse them.
@@ -407,32 +396,24 @@ final class WorkerCoreTextMeasurer {
 /// Session-owned off-main worker host bridge (`LLP 1250.001` D1/D3, `P2`, `P12`).
 /// Attached to `SessionView` via associated object; installs a GCD main-queue wake callback
 /// that triggers `SessionView.take()` whenever the worker publishes a new revision.
-private final class WorkerHostAssocKey {
-  static let token = WorkerHostAssocKey()
-}
-
+private final class WorkerHostAssocKey { static let token = WorkerHostAssocKey() }
 final class WorkerSessionHost {
   private weak var owner: SessionView?
   private let wakeBox: Unmanaged<WorkerWakeTarget>
-
   private final class WorkerWakeTarget {
     weak var host: WorkerSessionHost?
     weak var view: SessionView?
     init(_ view: SessionView) { self.view = view }
   }
-
   init(owner: SessionView, rawSession: UnsafeMutableRawPointer) {
     self.owner = owner
     let target = WorkerWakeTarget(owner)
     self.wakeBox = Unmanaged.passRetained(target)
     target.host = self
-    let ctx = self.wakeBox.toOpaque()
     exact_worker_set_wake(
-      rawSession,
-      ctx,
+      rawSession, self.wakeBox.toOpaque(),
       { rawCtx in
         guard let rawCtx else { return }
-        // Retain target for the async dispatch block so teardown cannot UAF.
         let retained = Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).retain()
         DispatchQueue.main.async {
           let target = retained.takeRetainedValue()
@@ -442,21 +423,16 @@ final class WorkerSessionHost {
         }
       },
       { rawCtx in
-        guard let rawCtx else { return }
-        Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).release()
-      }
-    )
+        if let rawCtx { Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).release() }
+      })
   }
-
   private static func assocKey() -> UnsafeRawPointer {
     UnsafeRawPointer(Unmanaged.passUnretained(WorkerHostAssocKey.token).toOpaque())
   }
-
   static func attach(to view: SessionView, session: UnsafeMutableRawPointer) {
     let host = WorkerSessionHost(owner: view, rawSession: session)
     objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
-
   static func detach(from view: SessionView) {
     objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
@@ -466,33 +442,25 @@ final class WorkerSessionHost {
 func createWorkerCoreTextContext() -> UnsafeMutableRawPointer? {
   Unmanaged.passRetained(WorkerCoreTextMeasurer()).toOpaque()
 }
-
 func dropWorkerCoreTextContext(_ raw: UnsafeMutableRawPointer?) {
-  guard let raw else { return }
-  Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(raw).release()
+  if let raw { Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(raw).release() }
 }
-
 func measureWorkerCoreText(
-  _ ctx: UnsafeMutableRawPointer?,
-  _ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: Int,
-  _ paragraph: UnsafePointer<ExactSceneMeasureParagraph>?,
-  _ bytes: UnsafePointer<UInt8>?, _ byteCount: Int,
-  _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?
+  _ ctx: UnsafeMutableRawPointer?, _ runs: UnsafePointer<ExactSceneMeasureRun>?, _ count: Int,
+  _ paragraph: UnsafePointer<ExactSceneMeasureParagraph>?, _ bytes: UnsafePointer<UInt8>?,
+  _ byteCount: Int, _ width: Float, _ output: UnsafeMutablePointer<ExactSceneMetrics>?
 ) {
   guard let ctx, let runs, let paragraph, let bytes, let output else { return }
   let measurer = Unmanaged<WorkerCoreTextMeasurer>.fromOpaque(ctx).takeUnretainedValue()
-  let styles = UnsafeBufferPointer(start: runs, count: count)
-  let arena = UnsafeBufferPointer(start: bytes, count: byteCount)
-  output.pointee = measurer.measure(styles, paragraph.pointee, arena, width)
+  output.pointee = measurer.measure(
+    UnsafeBufferPointer(start: runs, count: count), paragraph.pointee,
+    UnsafeBufferPointer(start: bytes, count: byteCount), width)
 }
-@inline(__always) private func workerLabelText<T: AnyObject>(
-  _: T, _: String, _: UInt32
-) -> String? { nil }
-
+@inline(__always) private func workerLabelText<T: AnyObject>(_: T, _: String, _: UInt32) -> String?
+{ nil }
 @inline(__always) private func workerSingleLabel<T: AnyObject>(
   _: T, _: String, _: CFAttributedString, _: CTFont, _: Float, _: CGFloat, _: Int, _: CGFloat?
-) -> ExactSceneMetrics? { nil }
-
+) -> (metrics: ExactSceneMetrics, singleLineAdvance: CGFloat?)? { nil }
 @inline(__always) private func workerTextFrame<T: AnyObject>(
   _: T, _ text: CFAttributedString, _ width: CGFloat, _: Int
 ) -> CTFrame {
@@ -500,14 +468,10 @@ func measureWorkerCoreText(
   let path = CGPath(rect: CGRect(x: 0, y: 0, width: width, height: 100_000), transform: nil)
   return CTFramesetterCreateFrame(setter, CFRange(location: 0, length: 0), path, nil)
 }
-
 // AppKit supplies a concrete overload to keep the cached advance independent of the display.
-@inline(__always) private func workerTextAdvance<T: AnyObject>(_ owner: T, _ width: CGFloat)
-  -> CGFloat
-{
+@inline(__always) private func workerTextAdvance<T: AnyObject>(_: T, _ width: CGFloat) -> CGFloat {
   ceil(width)
 }
-
 @inline(__always) private func resolveWorkerCustomFontHook<T: AnyObject>(
   _: T, _: UInt32, _: CGFloat, _: UInt32, _: UInt32
 ) -> CTFont? { nil }
