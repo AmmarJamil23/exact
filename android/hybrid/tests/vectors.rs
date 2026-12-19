@@ -284,6 +284,9 @@ fn role_and_href_choices_respect_a_shared_condition() {
         ("active", "active", "button", "link", true),
         ("active", "separate", "button", "", true),
         ("enabled", "enabled", "button", "", false),
+        ("negated", "negated", "button", "", false),
+        ("ready", "active", "button", "", false),
+        ("active", "ready", "button", "", false),
         ("enabled", "active", "button", "", false),
         ("active", "enabled", "button", "", false),
         ("enabled", "enabled", "", "button", true),
@@ -307,6 +310,8 @@ fn role_and_href_choices_respect_a_shared_condition() {
   state separate = false
   derive other = separate
   derive enabled = active
+  derive ready = enabled
+  derive negated = !active
   derive displayRole = {guard} ? "{yes}" : "{no}"
   derive address = {href_guard} ? "https://example.com" : ""
   view
