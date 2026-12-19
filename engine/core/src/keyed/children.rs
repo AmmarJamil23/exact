@@ -113,19 +113,30 @@ impl CoreSession {
         &mut self,
         p: SlotId,
         id: SlotId,
-        before: Option<SlotId>,
+        before: Option<&mut InsertPoint>,
     ) -> Result<(), CoreFault> {
         self.scratch.journal.before_keyed(&self.keyed)?;
         let order = self.keyed.children(p);
-        let at = match before {
-            Some(anchor) => order.rank_logical(anchor)?,
+        let at = match before.as_deref() {
+            Some(InsertPoint::Before(anchor)) => order.rank_logical(*anchor)?,
+            Some(InsertPoint::Next { at, .. }) => *at,
             None => order.len(),
         };
         let index = order.insert_in_turn(at, id, 1)?;
         // Mount appended the physical box. Only a following rendered sibling
         // changes its placement; a trailing zero-width site is already in place.
-        if index + 1 < order.rendered_len() {
-            let next = order.select_rendered(index + 1)?.0;
+        let following = match before.as_deref() {
+            Some(InsertPoint::Next { following, .. }) => *following,
+            _ if index + 1 < order.rendered_len() => Some(order.select_rendered(index + 1)?.0),
+            _ => None,
+        };
+        if let Some(point) = before {
+            *point = InsertPoint::Next {
+                at: at + 1,
+                following,
+            };
+        }
+        if let Some(next) = following {
             self.layout.place_before(
                 id,
                 p,
@@ -213,35 +224,58 @@ impl CoreSession {
         &mut self,
         parent: SlotId,
         edits: &[KeyedEdit],
+        positioned: bool,
     ) -> Result<usize, CoreFault> {
         if !matches!(edits, [KeyedEdit::Delete(_), KeyedEdit::Delete(_), ..]) {
             return Ok(0);
         }
         let mut detached = 0;
         let (mut start, mut len) = (0, 0);
-        for edit in edits {
-            let KeyedEdit::Delete(id) = *edit else { break };
-            if self.layout.parent(id) != Ok(Some(parent)) {
+        let mut ids = [SlotId::initial(0); crate::order_tree::FANOUT];
+        for chunk in edits.chunks(ids.len()) {
+            let mut count = 0;
+            for edit in chunk {
+                let KeyedEdit::Delete(id) = *edit else { break };
+                if self.layout.parent(id) != Ok(Some(parent)) {
+                    break;
+                }
+                ids[count] = id;
+                count += 1;
+            }
+            // Position bindings must still see each intermediate collection.
+            if !positioned {
+                let order = &mut self.keyed.edit(parent).order;
+                let mut rows = &ids[..count];
+                while !rows.is_empty() {
+                    let (_, n) = order.remove_rows(rows)?;
+                    rows = &rows[n..];
+                }
+            }
+            let mut rows = &ids[..count];
+            while !rows.is_empty() {
+                let (index, n) = self.keyed.children(parent).remove_rows(rows)?;
+                if len > 0 && index != start {
+                    self.stage_children(parent, [cut(start, len)])?;
+                    len = 0;
+                }
+                // Check each handle at its original position before the cut.
+                start = index;
+                for &handle in &rows[..n] {
+                    self.stage_children(
+                        parent,
+                        [SpliceEdit::Require {
+                            index: start + len,
+                            handle,
+                        }],
+                    )?;
+                    len += 1;
+                }
+                rows = &rows[n..];
+            }
+            detached += count;
+            if count < chunk.len() {
                 break;
             }
-            let (index, width) = self.keyed.children(parent).remove_in_turn(id)?;
-            debug_assert_eq!(width, 1);
-            if len > 0 && index != start {
-                self.stage_children(parent, [cut(start, len)])?;
-                len = 0;
-            }
-            // In the mixed order each removal exposes its successor at the same
-            // index. The reader checks all the handles before cutting the run.
-            start = index;
-            self.stage_children(
-                parent,
-                [SpliceEdit::Require {
-                    index: start + len,
-                    handle: id,
-                }],
-            )?;
-            len += 1;
-            detached += 1;
         }
         if len > 0 {
             self.stage_children(parent, [cut(start, len)])?;
