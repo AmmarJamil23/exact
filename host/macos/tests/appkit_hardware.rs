@@ -1358,8 +1358,8 @@ fn build_window_fixture(
             "WorkspaceRules",
         ),
         (config.store || app.join("app.ts").is_file(), "Calls"),
-        (selected.scroll, "ScrollClip"),
         (selected.scroll, "Scroll"),
+        (selected.scroll, "ScrollReports"),
         (selected.scroll, "RowRecycle"),
         (menus, "Menus"),
         (selected.field, "DragDrop"),
@@ -1434,11 +1434,11 @@ fn build_window_fixture(
     home
 }
 
-fn run_window(home: &tempfile::TempDir, name: &str, argument: Option<&str>) {
+fn run_window<'a>(home: &tempfile::TempDir, name: &str, args: impl IntoIterator<Item = &'a str>) {
     let root = home.path().canonicalize().unwrap();
     let executable = root.join(format!("{name}.app/Contents/MacOS/{name}"));
     let result = Command::new(executable)
-        .args(argument)
+        .args(args)
         .current_dir(&root)
         .env("HOME", &root)
         .env("CFFIXED_USER_HOME", &root)

@@ -82,6 +82,7 @@ pub(super) struct Change {
     projections: RefCell<BTreeMap<usize, Value>>,
     aggregate: OnceCell<Value>,
     request: Option<Question>,
+    replacement: Option<Vec<Value>>,
 }
 
 impl State {
@@ -203,6 +204,7 @@ impl Pages {
             projections: RefCell::default(),
             aggregate: OnceCell::new(),
             request: None,
+            replacement: None,
         }
     }
 
@@ -433,14 +435,20 @@ pub(super) fn prepare<const F: usize>(
     let mut change = update
         .downcast::<Change>()
         .map_err(|_| CoreFault::InvalidPlan)?;
-    if let Delta::Put { .. } = change.delta {
-        resource
+    if let Delta::Put { index, .. } = change.delta {
+        let chunks = &mut resource
             .family
             .as_deref_mut()
             .and_then(|p| p.downcast_mut::<Pages>())
             .ok_or(CoreFault::InvalidPlan)?
-            .chunks
-            .try_reserve(1)?;
+            .chunks;
+        if index == 0 && chunks.capacity() > 8 {
+            let mut replacement = Vec::new();
+            replacement.try_reserve_exact(1)?;
+            change.replacement = Some(replacement);
+        } else if index == chunks.len() {
+            chunks.try_reserve(1)?;
+        }
     }
     // Reuse the ordinary resource outbox so mixed page and scalar requests
     // are released in declaration order. A landing consumes its own ticket.
@@ -486,12 +494,11 @@ pub(super) fn install(resource: &mut Resource, update: Box<dyn Any>) {
         Delta::Keep => unreachable!(),
         Delta::Clear => pages.chunks = Vec::new(),
         Delta::Put { index, page, costs } => {
-            if index == 0 && pages.chunks.capacity() > 8 {
-                pages.chunks = vec![page];
-            } else {
-                pages.chunks.truncate(index);
-                pages.chunks.push(page);
+            if let Some(replacement) = change.replacement {
+                pages.chunks = replacement;
             }
+            pages.chunks.truncate(index);
+            pages.chunks.push(page);
             pages.projection.install(costs);
         }
     }

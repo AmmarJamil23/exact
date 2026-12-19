@@ -267,7 +267,7 @@ pub trait Sole {
     fn tracks_owned(&self) -> bool {
         false
     }
-    /// A window can keep reactive checks that read cells separately from its children.
+    /// A window can check bindings that read cells in the row frame before rendering its children.
     fn row_style(&mut self, _region: u32) -> Option<&mut Option<RowStyle>> {
         None
     }
@@ -444,36 +444,11 @@ pub(crate) fn address_numbered(path: &str, occ: usize, key: &str) -> String {
 /// Reactive bindings and conditions of a window row, before theme resolution.
 #[derive(Default)]
 pub struct RowStyle {
-    checks: Vec<(ExecBody, Value)>,
+    pub(super) checks: Vec<(ExecBody, Value)>,
     pub reads: alloc::collections::BTreeSet<usize>,
 }
 
 impl RowStyle {
-    // Keep captured reads separate until the rest of the row has run. Uncaptured
-    // reads return to `prior` so the row never skips on cells outside `checks`.
-    pub(crate) fn capture(
-        slot: &mut Option<Self>,
-        scope: &mut dyn Scope,
-        prior: Option<alloc::collections::BTreeSet<usize>>,
-        body: &ExecBody,
-        value: &Value,
-    ) {
-        let (Some(reads), Some(mut prior)) = (scope.reads(), prior) else {
-            return;
-        };
-        if !reads.is_empty() {
-            let entry = slot.get_or_insert_with(Self::default);
-            let dst = if entry.checks.len() < 16 {
-                entry.checks.push((body.clone(), value.clone()));
-                &mut entry.reads
-            } else {
-                &mut prior
-            };
-            dst.extend(core::mem::take(reads));
-        }
-        *reads = prior;
-    }
-
     /// A different branch may return the same value but read different cells.
     pub fn unchanged(
         &self,
@@ -807,8 +782,16 @@ impl Forest {
         if !delivered::own(&p.code_at(p.regions[region as usize].key)) {
             return Ok(None);
         }
+        let mut budget = Budget(bytes);
         program
-            .append_keys(suffix, key, p, scope, region, kept, len, Budget(bytes))
+            .end_keys(suffix, key, p, scope, region, kept, len, &mut budget)
+            .map(|keyed| {
+                keyed.map(|keyed| Occurrences {
+                    len: len + suffix.len(),
+                    keyed,
+                    runs: (!suffix.is_empty()).then(|| vec![(0, 0, len)]),
+                })
+            })
             .map_err(|e| e.at(ReadSite::Region(region)))
     }
 

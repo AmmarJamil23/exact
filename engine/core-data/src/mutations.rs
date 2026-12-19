@@ -255,12 +255,6 @@ impl<
         }
     }
 
-    pub(crate) fn set_follow(&mut self, index: usize, armed: bool, now: f64) {
-        let mut row = core::mem::take(&mut self.mutations[index]);
-        row.follow = armed;
-        self.install_row(index, row, now);
-    }
-
     pub(crate) fn install_row(&mut self, index: usize, mut row: Mutation<F>, now: f64) {
         let desired = if row.follow {
             Some(match row.front() {

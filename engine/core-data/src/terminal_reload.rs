@@ -20,7 +20,7 @@ pub struct SettledResourceArgs {
 
 struct Snapshot<'a> {
     resources: &'a [super::Resource],
-    live: &'a super::BTreeMap<u64, (super::Capability, super::Target)>,
+    live: &'a super::FastMap<u64, (super::Capability, super::Target)>,
     queued: usize,
 }
 

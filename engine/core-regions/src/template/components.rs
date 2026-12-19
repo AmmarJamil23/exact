@@ -160,6 +160,45 @@ impl Call {
 }
 
 impl Forest {
+    /// Check each reachable arm once, following the same definitions and fills as rendering.
+    pub fn any_binding_under(
+        &self,
+        p: &Plan,
+        nodes: &[u32],
+        test: impl Fn(BindingsId) -> bool,
+    ) -> bool {
+        let mut stack: Vec<_> = nodes.iter().copied().map(Group::Node).collect();
+        let mut seen = Vec::new();
+        while let Some(group) = stack.pop() {
+            match group {
+                Group::Node(id) if p.node(NodesId(id)).bindings.iter().any(&test) => return true,
+                Group::Arm(id) if !store::mark_bit(&mut seen, p.arms.len(), id as usize) => {
+                    continue
+                }
+                _ => {}
+            }
+            for child in self.tree.children(group) {
+                match child.unpack() {
+                    Site::Node(id) => stack.push(Group::Node(id)),
+                    Site::Branch(id) => {
+                        stack.extend(p.regions[id as usize].arms.iter().map(|a| Group::Arm(a.0)))
+                    }
+                    Site::Use(id) => {
+                        let caller = &p.component_uses[id as usize];
+                        stack.push(Group::Arm(p.component_def(caller.def).arm.0));
+                        if let Some(fill) =
+                            ComponentScope::unpack(self.scopes[id as usize]).slot_arm
+                        {
+                            stack.push(Group::Arm(fill.0));
+                        }
+                    }
+                    Site::Slot(_) => {}
+                }
+            }
+        }
+        false
+    }
+
     pub(super) fn ensure_call(&self, p: &Plan, id: u32) -> Result<Rc<Call>, Trap> {
         self.calls
             .borrow_mut()

@@ -209,11 +209,7 @@ fn collect(
     count: usize,
     build: fn(exact_plan::Items) -> Value,
 ) -> Result<(), Trap> {
-    let at = f
-        .stack_len()
-        .checked_sub(count)
-        .ok_or_else(|| Trap::StackUnderflow { pc })?
-        + f.stack_base;
+    let at = f.arguments(count).ok_or(Trap::StackUnderflow { pc })?;
     let value = build(f.stack.drain(at..).into());
     bounds::check(&value, pc)?;
     f.stack.push(value);
@@ -250,11 +246,9 @@ pub fn pop(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
 }
 pub fn unwrap(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let top = f.top_mut(s.pc)?;
-    match top {
-        Value::Option(Some(_)) => {
-            if let Value::Option(Some(rc)) = core::mem::take(top) {
-                *top = alloc::rc::Rc::unwrap_or_clone(rc);
-            }
+    match core::mem::take(top) {
+        Value::Option(Some(value)) => {
+            *top = alloc::rc::Rc::unwrap_or_clone(value);
             Ok(())
         }
         Value::Option(None) => Err(Trap::UnwrapNone { pc: s.pc }),

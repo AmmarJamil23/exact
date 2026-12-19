@@ -149,10 +149,10 @@ pub fn occurrence<G: Gate>(
     gate: &mut G,
     hook: &mut Hook<'_>,
 ) -> Result<Rendered, Trap> {
-    let row_region = forest
-        .arm_slots(p.regions[region as usize].arms.start)
-        .is_empty()
-        .then_some(region);
+    let row_region = hook
+        .as_deref_mut()
+        .and_then(|h| h.row_style(region))
+        .map(|_| region);
     let mut walk = Walk::new(forest, p, previous, writes, live, gate, row_region);
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
@@ -208,7 +208,7 @@ fn single_when_wrapper(forest: &Forest, p: &Plan, region: u32) -> Option<(usize,
     }
     let a0 = r.arms.start;
     let empty = |b: u32| b >= r.arms.len || forest.tree.children(Group::Arm(a0 + b)).is_empty();
-    (0..2u32).find_map(|b| {
+    (0..r.arms.len).find_map(|b| {
         (empty(1 - b) && forest.arm_slots(a0 + b).is_empty())
             .then(|| single_node(forest, Group::Arm(a0 + b)).map(|id| (b as usize, id)))
             .flatten()
@@ -246,7 +246,9 @@ impl<G: Gate> Walk<'_, G> {
         };
         let prefix = at.prefix;
         run.charge(p, prefix.len(), at.subject_pc)?;
-        self.without_row(!forest.arm_slots(arm.0).is_empty(), |this| {
+        // Checks replay in the row frame. Even a stateless branch shifts item depth.
+        let nested = self.row_region != Some(at.region) || !forest.arm_slots(arm.0).is_empty();
+        self.without_row(nested, |this| {
             frame.context = if forest.scoped(arm.0 as usize) {
                 this.live.enter_in(
                     this.previous,
@@ -318,11 +320,9 @@ impl<G: Gate> Walk<'_, G> {
                     return Ok(Some(value.clone()));
                 }
             }
-            let watch = self.row_region.filter(|_| body.is_some());
-            let mut prior = watch.and_then(|_| scope.reads().map(core::mem::take));
             let (value, pc) = match body {
                 Some(body) => (
-                    body.run_with_scratch(p, scope, &mut run.scratch),
+                    run.evaluate(body, p, scope, self.row_region),
                     body.return_pc(),
                 ),
                 None => (super::eval_literal(p, expr), expr.len as usize - 1),
@@ -331,11 +331,9 @@ impl<G: Gate> Walk<'_, G> {
                 Ok(v) if !text => exact_core_eval::one_nan(v),
                 Ok(v) if v.is_str() => v,
                 Err(e) if text && e.refused() => {
-                    run.record_row(scope, prior.take(), None, None, &Value::Unit);
                     return Ok(None);
                 }
                 result => {
-                    run.record_row(scope, prior.take(), None, None, &Value::Unit);
                     let err = result.err().unwrap_or(Trap::TypeMismatch {
                         pc,
                         op: Opcode::Return,
@@ -343,7 +341,6 @@ impl<G: Gate> Walk<'_, G> {
                     return Err(err.at(ReadSite::Binding(bid)));
                 }
             };
-            run.record_row(scope, prior.take(), watch, body, &value);
             run.charge(p, value.text_len(), pc)
                 .map_err(|e| e.at(ReadSite::Binding(bid)))?;
             if !text && reuse {
@@ -451,61 +448,54 @@ impl<G: Gate> Walk<'_, G> {
                         let mut guard = split_rows.then(|| forest.empty_guard(i, p)).flatten();
                         let is_when = p.regions[i as usize].kind == RegionKind::When;
                         let watch_row = is_when.then_some(self.row_region).flatten();
-                        self.without_row(!is_when, |this| {
-                            region.visit(
-                                p,
-                                scope,
-                                (i, &path, watch_row),
-                                run,
-                                |branch, prefix, frame, run| {
-                                    let row = frame.index.filter(|_| split_rows);
-                                    if let Some(index) = row {
-                                        let unchanged = guard
-                                            .as_mut()
-                                            .is_some_and(|g| g.still_empty(p, frame, index));
-                                        if run.reuse(
-                                            frame.outer,
-                                            index,
-                                            &prefix,
-                                            rows.len(),
-                                            unchanged,
-                                        ) {
-                                            return Ok(());
-                                        }
-                                        this.first_branch = None;
-                                    } else {
-                                        this.first_branch.get_or_insert(branch);
-                                        if split_when.is_some_and(|(b, _)| b != branch) {
-                                            if let Some((parts, _)) = frame.outer.siblings() {
-                                                parts.occurrences(
-                                                    &[],
-                                                    &[],
-                                                    exact_core_eval::equivalent,
-                                                );
-                                            }
+                        region.visit(
+                            p,
+                            scope,
+                            (i, &path, watch_row),
+                            run,
+                            |branch, prefix, frame, run| {
+                                let row = frame.index.filter(|_| split_rows);
+                                if let Some(index) = row {
+                                    let unchanged = guard
+                                        .as_mut()
+                                        .is_some_and(|g| g.still_empty(p, frame, index));
+                                    if run.reuse(frame.outer, index, &prefix, rows.len(), unchanged)
+                                    {
+                                        return Ok(());
+                                    }
+                                    self.first_branch = None;
+                                } else {
+                                    self.first_branch.get_or_insert(branch);
+                                    if split_when.is_some_and(|(b, _)| b != branch) {
+                                        if let Some((parts, _)) = frame.outer.siblings() {
+                                            parts.occurrences(
+                                                &[],
+                                                &[],
+                                                exact_core_eval::equivalent,
+                                            );
                                         }
                                     }
-                                    let at = Arm {
-                                        region: i,
-                                        branch,
-                                        prefix,
-                                        subject_pc,
-                                    };
-                                    let split_node =
-                                        split_when.and_then(|(b, id)| (b == branch).then_some(id));
-                                    this.arm(at, frame, context, rows, run, slots, split_node)?;
-                                    if let Some(index) = row {
-                                        run.finish(
-                                            frame.outer,
-                                            index,
-                                            rows.len(),
-                                            this.first_branch == Some(1),
-                                        );
-                                    }
-                                    Ok(())
-                                },
-                            )
-                        })
+                                }
+                                let at = Arm {
+                                    region: i,
+                                    branch,
+                                    prefix,
+                                    subject_pc,
+                                };
+                                let split_node =
+                                    split_when.and_then(|(b, id)| (b == branch).then_some(id));
+                                self.arm(at, frame, context, rows, run, slots, split_node)?;
+                                if let Some(index) = row {
+                                    run.finish(
+                                        frame.outer,
+                                        index,
+                                        rows.len(),
+                                        self.first_branch == Some(1),
+                                    );
+                                }
+                                Ok(())
+                            },
+                        )
                     })
                     .map_err(|e| e.at(ReadSite::Region(i)))?,
                 Site::Use(id) => self.without_row(true, |this| {

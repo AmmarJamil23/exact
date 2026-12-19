@@ -140,8 +140,8 @@ extension SessionView {
     case _ where isMacImageView(view): resetRecycledMacImage(view, newId: newId, in: snapshot)
     case _ where isMacVectorView(view): resetRecycledMacVector(view, newId: newId)
     case _ where isMacVideoView(view): resetRecycledMacVideo(view, newId: newId)
-    case _ where isMacScrollView(view):
-      resetRecycledMacScroll(view, oldId: oldId, newId: newId, host: self)
+    case let scroll as SceneScrollView:
+      scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)
     default:
       // Only the container changes identity. Drop the child and invalidate its callbacks.
       retireMacNativeView(view)

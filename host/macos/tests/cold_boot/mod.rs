@@ -1,5 +1,11 @@
-use super::{build_window_fixture, workspace_root, WindowMode};
+use super::{build_window_fixture, run_window, workspace_root, WindowMode};
 use std::{fs, process::Command};
+
+const APPEARANCES: [&[&str]; 3] = [
+    &["--exact-background"],
+    &["--exact-background", "--exact-appearance", "dark"],
+    &["--exact-background", "--exact-appearance", "light"],
+];
 
 #[test]
 fn appkit_cold_boot_launch_order_and_initial_appearance() {
@@ -15,6 +21,7 @@ fn appkit_cold_boot_launch_order_and_initial_appearance() {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+  <key>LSBackgroundOnly</key><true/>
   <key>CFBundleIdentifier</key><string>org.example.coldboot</string>
   <key>CFBundleName</key><string>ColdBoot</string>
   <key>CFBundleExecutable</key><string>ColdBoot</string>
@@ -45,6 +52,7 @@ fn appkit_cold_boot_launch_order_and_initial_appearance() {
             "5",
         ])
         .arg(host.join("App.swift"))
+        .arg(host.join("ActualSize.swift"))
         .arg(host.join("Viewport.swift"))
         .arg(host.join("WindowInsets.swift"))
         .arg(host.join("SystemScheme.swift"))
@@ -58,57 +66,45 @@ fn appkit_cold_boot_launch_order_and_initial_appearance() {
         "compile ColdBoot harness:\n{}",
         String::from_utf8_lossy(&compiled.stderr)
     );
-    let run = |extra: &[&str], name: &str| {
-        let log = root.join(format!("{name}.log"));
-        let _ = fs::remove_file(&log);
+    let run = |args: &[&str], success: bool, expected: &str| {
         let out = Command::new(&executable)
-            .args(["--exact-background", "--boot-log"])
-            .arg(&log)
-            .args(extra)
+            .args(args)
+            .env("HOME", root)
+            .env("CFFIXED_USER_HOME", root)
             .output()
             .unwrap();
-        let events = fs::read_to_string(&log).unwrap_or_default();
-        (out, events)
-    };
-    for (name, extra) in [
-        ("default", &[][..]),
-        (
-            "dark",
-            &["--exact-appearance", "dark", "--verify-toggle"][..],
-        ),
-        (
-            "light",
-            &["--exact-appearance", "light", "--verify-toggle"][..],
-        ),
-    ] {
-        let (out, events) = run(extra, name);
-        assert!(
-            out.status.success(),
-            "{name} failed:\n{}\n{events}",
-            String::from_utf8_lossy(&out.stderr)
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(if success { 0 } else { 1 }),
+            "{args:?} {stderr}"
         );
         assert_eq!(
-            events, "launch1.start\nlaunch2.start\nplan.load\nlaunch2.stop\nlaunch1.stop\n",
-            "{name}"
+            String::from_utf8_lossy(&out.stdout),
+            expected,
+            "{args:?} {stderr}"
+        );
+        stderr.into_owned()
+    };
+    for args in APPEARANCES {
+        run(
+            args,
+            true,
+            "launch1.start\nlaunch2.start\nmenu\nplan.read\nplan.load\nopen\nclose\nlaunch2.stop\nlaunch1.stop\n",
         );
     }
-    let (refused, refused_events) = run(&["--fail-launch2"], "refused");
-    assert!(!refused.status.success());
-    assert_eq!(
-        refused_events,
-        "launch1.start\nlaunch2.start\nlaunch1.stop\ndelivery.refused\n"
+    run(
+        &["--exact-background", "--fail-launch2"],
+        false,
+        "launch1.start\nlaunch2.start\nlaunch1.stop\ndelivery.refused\n",
     );
     fs::remove_file(&plan).unwrap();
-    let (missing, missing_events) = run(&[], "missing-plan");
-    let missing_err = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        missing_err.contains("missing Resources/plan.bin"),
-        "{missing_err}"
+    let error = run(
+        &["--exact-background"],
+        false,
+        "launch1.start\nlaunch2.start\nmenu\nlaunch2.stop\nlaunch1.stop\n",
     );
-    assert_eq!(
-        missing_events,
-        "launch1.start\nlaunch2.start\nlaunch2.stop\nlaunch1.stop\n"
-    );
+    assert!(error.contains("cannot read Resources/plan.bin"), "{error}");
 }
 
 #[test]
@@ -117,32 +113,41 @@ fn appkit_commit0_appearance_parity_direct_and_worker() {
     for worker in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path();
-        let list = if worker {
-            "\n      list virtualized=true width=240 height=120 estimated-item-height=30:\n        for i in range(60) key=`r${i}`:\n          row height=30:\n            text `Row ${i}`"
-        } else {
-            ""
-        };
-        fs::write(
-            app.join("app.contract"),
-            format!(
-                r#"type Viewport = {{ prefersColorScheme: string }}
-component App:
+        let mut source = String::from("type Viewport = { prefersColorScheme: string }\n");
+        if worker {
+            source.push_str("routes nav:\n  home \"/\"\n  rows \"/rows\" window=reuse\n");
+        }
+        source.push_str(
+            r#"component App:
   resource vp = exactViewport() as shape Viewport
   view:
     column width="100%" height="100%" background-color="light-dark(#f8fafc, #0f172a)" testId="root":
-      text vp.prefersColorScheme color="light-dark(#111827, #f9fafb)" testId="scheme"{list}
-"#
-            ),
-        )
-        .unwrap();
-        fs::write(
-            app.join("app.json"),
-            format!(
-                r#"{{"app":{{"id":"org.example.commit0","name":"Commit0"}},"host":{{"macos":{{"workerEngine":{worker}}}}}}}"#
-            ),
-        )
-        .unwrap();
-        let out = dir.path().join("out");
+      text vp.prefersColorScheme color="light-dark(#111827, #f9fafb)" testId="scheme"
+"#,
+        );
+        if worker {
+            // Select the worker without a list measurement publishing a second opening scene.
+            source.push_str(
+                r#"      if top(nav).name == "rows":
+        list virtualized=true width=240 height=120 estimated-item-height=30:
+          for i in range(60) key=i:
+            row height=30:
+              text i
+"#,
+            );
+        }
+        fs::write(app.join("app.contract"), &source).unwrap();
+        let manifest = serde_json::json!({
+            "app": { "id": "org.example.commit0", "name": "Commit0" },
+            "host": { "macos": { "workerEngine": worker } }
+        });
+        fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+        let plan = contract::compile(&source).unwrap();
+        let config = exact_macos::MacosAppConfig::load(app).unwrap();
+        let selected = exact_macos::select::select_for_plan(&plan, &config, true);
+        assert_eq!(selected.worker_engine, worker);
+        assert_eq!(selected.multi_window, worker);
+        let out = workspace_root().join(format!("target/macos-cold-boot-{worker}"));
         let home = build_window_fixture(
             app,
             &out,
@@ -150,26 +155,8 @@ component App:
             include_str!("Commit0Appearance.swift"),
             WindowMode::Offscreen,
         );
-        let root = home.path().canonicalize().unwrap();
-        let executable = root.join("Commit0.app/Contents/MacOS/Commit0");
-        for args in [
-            &["--exact-background"][..],
-            &["--exact-background", "--exact-appearance", "dark"][..],
-            &["--exact-background", "--exact-appearance", "light"][..],
-        ] {
-            let result = Command::new(&executable)
-                .args(args)
-                .current_dir(&root)
-                .env("HOME", &root)
-                .env("CFFIXED_USER_HOME", &root)
-                .env("TMPDIR", &root)
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "worker={worker} args={args:?} failed:\n{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+        for args in APPEARANCES {
+            run_window(&home, "Commit0", args.iter().copied());
         }
     }
 }

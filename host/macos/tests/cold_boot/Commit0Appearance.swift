@@ -2,60 +2,53 @@ extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
     startIfNeeded()
     guard let win = window, let host = sessionView else { fatalError("missing boot window") }
-    let deadline = Date().addingTimeInterval(10)
-    while host.snapshot == nil {
-      precondition(Date() < deadline, "timed out waiting for commit 0")
-      RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+    func waitFor(_ ready: () -> Bool) {
+      let deadline = Date().addingTimeInterval(10)
+      while !ready() {
+        precondition(Date() < deadline, "timed out waiting for the first frame")
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+      }
     }
-    let commit0Revision = host.snapshot!.header.revision
-    let commit0Texts = host.snapshot!.all.compactMap { id -> String? in
-      let t = host.snapshot!.text(id)
-      return t.isEmpty ? nil : t
+    waitFor { host.snapshot != nil }
+    let first = host.snapshot!
+    guard first.header.revision == 1 else {
+      fatalError("opened at revision \(first.header.revision)")
     }
+    let args = ProcessInfo.processInfo.arguments
+    let systemDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let dark = args.contains("dark") || (!args.contains("light") && systemDark)
+    let scheme = host.testIds.first { $0.value == "scheme" }!.key
+    guard first.text(scheme) == (dark ? "dark" : "light"), host.isDarkAppearance == dark else {
+      fatalError(
+        "viewport \(first.text(scheme)), window dark=\(host.isDarkAppearance), args \(args)")
+    }
+
     win.layoutIfNeeded()
     host.layoutSubtreeIfNeeded()
     host.displayIfNeeded()
-    for view in host.views.values where view is SceneBoxView { view.updateLayer() }
-    RunLoop.main.run(mode: .default, before: Date())
-    let settledRevision = host.snapshot!.header.revision
-    let args = ProcessInfo.processInfo.arguments
-    let expectedDark: Bool
-    if let i = args.firstIndex(of: "--exact-appearance"), i + 1 < args.count {
-      expectedDark = args[i + 1].lowercased() == "dark"
-    } else {
-      expectedDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let root = host.testIds.first { $0.value == "root" }!.key
+    let box = host.views[root] as! SceneBoxView
+    func checkPaint(_ expectedDark: Bool) {
+      box.updateLayer()
+      let color = packedCGColor(expectedDark ? 0x0F17_2AFF : 0xF8FA_FCFF)
+      guard box.layer?.backgroundColor == color else {
+        fatalError(
+          "expected dark=\(expectedDark), got \(String(describing: box.layer?.backgroundColor)), args \(args)"
+        )
+      }
     }
-    let expectedScheme = expectedDark ? "dark" : "light"
-    precondition(
-      commit0Texts.contains(expectedScheme),
-      "commit 0 texts \(commit0Texts) missing \(expectedScheme)")
-    precondition(
-      settledRevision == commit0Revision,
-      "redundant appearance revision after commit 0: \(commit0Revision) -> \(settledRevision)")
-    precondition(
-      host.isDarkAppearance == expectedDark,
-      "host.isDarkAppearance \(host.isDarkAppearance) != \(expectedDark)")
-    precondition(win.backgroundColor == .windowBackgroundColor, "non-adaptive window background")
-    let rootId = host.testIds.first(where: { $0.value == "root" })!.key
-    let rootView = host.views[rootId] as! SceneBoxView
-    let darkBg = packedCGColor(0x0F17_2AFF)
-    let lightBg = packedCGColor(0xF8FA_FCFF)
-    precondition(
-      rootView.layer?.backgroundColor == (expectedDark ? darkBg : lightBg),
-      "commit 0 root bg \(String(describing: rootView.layer?.backgroundColor)) wrong for dark=\(expectedDark)"
-    )
-    // Runtime dark <-> light toggle still updates painted light-dark() colors cleanly.
+    checkPaint(dark)
+    waitFor { macEditsSettled(host) }
+    guard host.snapshot!.header.revision == 1 else {
+      fatalError("redundant revision after opening")
+    }
+
+    // A window override changes paint. Resetting it restores the launch preference.
     var reveal = MacReveal()
-    host.applyMacHostCommand(1, expectedDark ? 1 : 2, &reveal)
-    rootView.updateLayer()
-    precondition(
-      rootView.layer?.backgroundColor == (expectedDark ? lightBg : darkBg),
-      "runtime toggled root bg wrong")
-    host.applyMacHostCommand(1, expectedDark ? 2 : 1, &reveal)
-    rootView.updateLayer()
-    precondition(
-      rootView.layer?.backgroundColor == (expectedDark ? darkBg : lightBg),
-      "runtime restored root bg wrong")
+    host.applyMacHostCommand(1, dark ? 1 : 2, &reveal)
+    checkPaint(!dark)
+    host.applyMacHostCommand(1, 0, &reveal)
+    checkPaint(dark)
     NSApp.terminate(nil)
   }
 }

@@ -671,7 +671,7 @@ struct Data<
     // Terminal cancellations must still answer late deliveries by their original identity.
     retired: Retired,
     // Each live ticket's target, read at delivery from the issuing record.
-    live: BTreeMap<u64, (Capability, Target)>,
+    live: FastMap<u64, (Capability, Target)>,
     pending_failures: Vec<(Target, u64, Failure)>,
     events: Events,
     mutations: Vec<mutations::Mutation<F>>,
@@ -729,6 +729,7 @@ struct PreparedQuestion {
 struct Prepared<const F: usize> {
     lists: Vec<(usize, Box<dyn core::any::Any>)>,
     changes: Vec<PreparedQuestion>,
+    sample_args: Option<Items>,
     cancelled: Vec<u64>,
     next: u64,
     member_rows: usize,
@@ -832,6 +833,17 @@ impl<
             {
                 prepared.retire(turn, cap)?;
             }
+            if matches!(question, Question::Sample(_)) {
+                prepared.sample_args.get_or_insert_with(|| {
+                    self.resources[index]
+                        .held
+                        .asked
+                        .as_ref()
+                        .filter(|args| args.is_empty())
+                        .cloned()
+                        .unwrap_or_default()
+                });
+            }
             let mut early = Vec::new();
             if let Question::Ask { work, .. } = &question {
                 for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
@@ -883,6 +895,8 @@ impl<
         self.issued.try_reserve(calls)?;
         self.http.try_reserve(http)?;
         self.events.released.try_reserve(calls + http)?;
+        #[cfg(not(exact_core_no_std))]
+        self.live.try_reserve(calls + http)?;
         self.cancelled.try_reserve(prepared.cancelled.len())?;
         self.events
             .cancelled
@@ -932,8 +946,8 @@ impl<
                     unreachable!("prepared list change")
                 }
                 Question::Sample(_) => {
-                    row.held.answered = Some(Items::default());
-                    Some(Items::default())
+                    row.held.answered = prepared.sample_args.clone();
+                    prepared.sample_args.clone()
                 }
                 Question::Baked { args, .. } => {
                     row.held.answered = Some(args.clone());
@@ -1237,14 +1251,17 @@ fn lower<
             mutations::Mutation::default();
             if SENDS { plan.mutations.len() } else { 0 }
         ],
-        due: (SENDS
+        due: if SENDS
             && (F != 0 && !plan.mutation_failures.is_empty()
                 || plan
                     .mutations
                     .iter()
-                    .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some())))
-        .then(|| mutations::Deadlines::new(plan.mutations.len()))
-        .unwrap_or_default(),
+                    .any(|r| r.mode == exact_plan::MutationMode::Queue || r.then.is_some()))
+        {
+            mutations::Deadlines::new(plan.mutations.len())
+        } else {
+            Default::default()
+        },
         refresh_writers: vec![0; plan.resources.len()],
         fetch_by_source,
         fetch_link: fetch,

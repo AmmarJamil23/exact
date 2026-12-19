@@ -97,14 +97,11 @@ fn enter<const FILTER: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     };
     f.stack_base = f.stack.len();
     f.callback_end = end;
-    f.callbacks
-        .get_or_insert_with(Default::default)
-        .push(callback);
+    f.callbacks.push(callback);
     Ok(())
 }
 fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> {
-    let cbs = f.callbacks.as_deref_mut().unwrap();
-    let c = cbs.last_mut().unwrap();
+    let c = f.callbacks.last_mut().unwrap();
     if f.stack.len() != f.stack_base + 1 || f.locals.len() != c.locals + 2 {
         return Err(Trap::Malformed { pc });
     }
@@ -144,7 +141,7 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
     }
     f.locals.truncate(c.locals);
     let kept_all = FILTER && c.out.len() == items.len();
-    let c = f.callbacks.as_deref_mut().unwrap().pop().unwrap();
+    let c = f.callbacks.pop().unwrap();
     f.stack_base = c.caller_stack_base;
     f.callback_end = f.active_callback().map_or(usize::MAX, |c| c.end);
     // A filter that kept every item is that list, shared, as it is on the runner's VM.

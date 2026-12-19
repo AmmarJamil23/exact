@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
-use exact_plan::{Plan, Value};
+use exact_plan::{Plan, ResourcesRow, Value};
 
 /// Magic header for `CoreEngine` kept-answer images (`LLP 1240.002` D4).
 const MAGIC: &[u8; 4] = b"EXKP";
@@ -26,15 +26,16 @@ pub const KEPT_IMAGE_BYTES: usize = 512 * 1024;
 /// Maximum UTF-8 bytes for an `ETag` or `Last-Modified` validator stored in `EXKP` (`LLP 1240.004` D2).
 pub const KEPT_VALIDATOR_BYTES: usize = 512;
 
+fn eligible(row: &ResourcesRow) -> bool {
+    row.keep && !row.transient && row.each.len == 0
+}
+
 /// Whether resource `i` is a root declared-source resource eligible for `keep`.
 #[inline]
 pub fn kept_declared(plan: &Plan, i: usize) -> bool {
-    plan.resources.get(i).is_some_and(|row| {
-        row.keep
-            && !row.transient
-            && row.each.len == 0
-            && plan.fetch_named(plan.str(row.source)).is_some()
-    })
+    plan.resources
+        .get(i)
+        .is_some_and(|row| eligible(row) && plan.fetch_named(plan.str(row.source)).is_some())
 }
 
 /// Whether `plan` declares any `keep` declared-source resource.
@@ -247,10 +248,7 @@ impl KeptImage {
 
     /// Look up the full `KeptEntry` for resource `i` whose evaluated arguments match `args`.
     pub fn match_entry(&self, plan: &Plan, i: usize, args: &[Value]) -> Option<&KeptEntry> {
-        let row = plan
-            .resources
-            .get(i)
-            .filter(|r| r.keep && !r.transient && r.each.len == 0)?;
+        let row = plan.resources.get(i).filter(|r| eligible(r))?;
         let entry = self.entries.get(plan.str(row.name))?;
         let expected_key = request_key_scoped(plan, i, args, self.account_key.as_deref())?;
         (entry.key == expected_key && entry.value.conforms(plan, row.ty)).then_some(entry)
@@ -323,11 +321,7 @@ impl KeptImage {
         etag: Option<String>,
         last_modified: Option<String>,
     ) -> bool {
-        let Some(row) = plan
-            .resources
-            .get(i)
-            .filter(|r| r.keep && !r.transient && r.each.len == 0)
-        else {
+        let Some(row) = plan.resources.get(i).filter(|r| eligible(r)) else {
             return false;
         };
         let Some(fetch) = plan.fetch_named(plan.str(row.source)) else {
@@ -444,20 +438,23 @@ impl KeptImage {
         };
         let count = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
         pos += 2;
-        let fetches_by_source: crate::FastMap<u32, _> = plan
+        let fetches_by_source: crate::FastMap<&str, _> = plan
             .fetches
             .iter()
             .rev()
-            .map(|f| (plan.sources[f.source.0 as usize].name.0, f))
+            .map(|f| (plan.str(plan.sources[f.source.0 as usize].name), f))
             .collect();
         let kept_by_name: crate::FastMap<&str, _> = plan
             .resources
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, r)| r.keep && !r.transient && r.each.len == 0)
+            .filter(|(_, r)| eligible(r))
             .filter_map(|(i, r)| {
-                Some((plan.str(r.name), (i, *fetches_by_source.get(&r.source.0)?)))
+                Some((
+                    plan.str(r.name),
+                    (i, *fetches_by_source.get(plan.str(r.source))?),
+                ))
             })
             .collect();
         let mut entries = BTreeMap::new();

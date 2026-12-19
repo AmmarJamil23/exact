@@ -33,6 +33,10 @@ pub(crate) struct View {
 }
 
 impl View {
+    fn committed(&self, chunks: &[Value]) -> &Value {
+        self.value.get_or_init(|| self.collect_iter(chunks.iter()))
+    }
+
     fn collect_iter<'a>(&self, pages: impl Iterator<Item = &'a Value> + Clone) -> Value {
         #[cfg(debug_assertions)]
         self.reads.set(self.reads.get() + 1);
@@ -197,10 +201,10 @@ impl Cache {
 
     pub fn committed(&self, derive: usize, pages: &Value) -> Option<&Value> {
         let view = self.views.get(&derive)?;
-        Some(view.value.get_or_init(|| match pages {
-            Value::List(pages) => view.collect_iter(pages.iter()),
-            _ => unreachable!("page aggregate"),
-        }))
+        let Value::List(chunks) = pages else {
+            return None;
+        };
+        Some(view.committed(chunks))
     }
 }
 
@@ -212,6 +216,13 @@ fn within_steps(pages: usize, items: usize) -> bool {
 pub fn resource_at(local_slots: usize, cell: usize) -> Option<usize> {
     let offset = cell.checked_sub(local_slots)?;
     (offset % 4 == ResourcePart::Value as usize).then_some(offset / 4)
+}
+
+/// Read the settled flattened derive without building a second list of whole pages.
+pub fn committed(book: &dyn Book, resource: usize, derive: usize) -> Option<&Value> {
+    let pages = book.resources().rows.get(resource)?.pages()?;
+    let view = pages.projection.views.get(&derive)?;
+    Some(view.committed(&pages.chunks))
 }
 
 pub(crate) fn read(
@@ -243,11 +254,7 @@ pub(crate) fn read(
                 .clone(),
         );
     }
-    Some(
-        view.value
-            .get_or_init(|| view.collect_iter(pages.chunks.iter()))
-            .clone(),
-    )
+    Some(view.committed(&pages.chunks).clone())
 }
 
 /// Only a page chain remembers prefix charges. An item-local key has the

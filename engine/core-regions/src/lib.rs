@@ -457,23 +457,37 @@ impl<'a, 'h> Run<'a, 'h> {
         }
     }
 
-    fn record_row(
+    fn evaluate(
         &mut self,
+        body: &template::ExecBody,
+        p: &Plan,
         scope: &mut dyn Scope,
-        prior: Option<BTreeSet<usize>>,
-        watch: Option<u32>,
-        body: Option<&template::ExecBody>,
-        value: &Value,
-    ) {
-        if let (Some(r), Some(body)) = (watch, body) {
-            if let Some(slot) = self.hook.as_deref_mut().and_then(|k| k.row_style(r)) {
-                template::RowStyle::capture(slot, scope, prior, body, value);
-                return;
+        row: Option<u32>,
+    ) -> Result<Value, Trap> {
+        if matches!(body, template::ExecBody::Literal(_)) {
+            return body.run_with_scratch(p, scope, &mut self.scratch);
+        }
+        let capture = row.and_then(|r| self.hook.as_deref_mut()?.row_style(r));
+        let Some(slot) = capture.filter(|s| s.as_ref().is_none_or(|s| s.checks.len() < 16)) else {
+            return body.run_with_scratch(p, scope, &mut self.scratch);
+        };
+        let Some(mut prior) = scope.reads().map(core::mem::take) else {
+            return body.run_with_scratch(p, scope, &mut self.scratch);
+        };
+        let result = body.run_with_scratch(p, scope, &mut self.scratch);
+        let reads = scope.reads().unwrap();
+        if let Ok(value) = &result {
+            if !reads.is_empty() {
+                let style = slot.get_or_insert_with(Default::default);
+                style
+                    .checks
+                    .push((body.clone(), exact_core_eval::one_nan(value.clone())));
+                style.reads.append(reads);
             }
         }
-        if let (Some(reads), Some(prior)) = (scope.reads(), prior) {
-            reads.extend(prior);
-        }
+        prior.append(reads);
+        *reads = prior;
+        result
     }
 
     fn reuse(
@@ -533,15 +547,19 @@ impl Region {
         run: &mut Run<'_, '_>,
         mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
-        let watch = watch_row.filter(|_| {
-            self.key.is_none()
-                && p.regions[region as usize].kind == exact_plan::RegionKind::When
-                && !matches!(self.subject, template::ExecBody::Literal(_))
-        });
-        let mut prior = watch.and_then(|_| scope.reads().map(core::mem::take));
-        let subject = self
-            .subject(p, scope, &mut run.scratch)
-            .inspect_err(|_| run.record_row(scope, prior.take(), None, None, &Value::Unit))?;
+        let subject = match (&self.subject, watch_row) {
+            (template::ExecBody::Literal(_), _) | (_, None) => {
+                self.subject(p, scope, &mut run.scratch)?
+            }
+            (body, Some(_)) => {
+                let subject = run.evaluate(body, p, scope, watch_row)?;
+                if self.computed {
+                    exact_core_eval::one_nan(subject)
+                } else {
+                    subject
+                }
+            }
+        };
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.return_pc(),
             op: Opcode::Return,
@@ -553,11 +571,7 @@ impl Region {
                     _ => return Err(mismatch),
                 },
                 _ => {
-                    let Some(cond) = subject.as_bool() else {
-                        run.record_row(scope, prior.take(), None, None, &Value::Unit);
-                        return Err(mismatch);
-                    };
-                    run.record_row(scope, prior.take(), watch, Some(&self.subject), &subject);
+                    let cond = subject.as_bool().ok_or(mismatch)?;
                     (usize::from(!cond), None)
                 }
             };
@@ -705,15 +719,15 @@ impl Region {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn end_run_keys(
+    fn end_keys(
         &self,
         slice: &[Value],
-        base: usize,
         key: &template::ExecBody,
         p: &Plan,
         scope: &mut dyn Scope,
         region: u32,
         kept: &dyn template::Kept,
+        start_index: usize,
         budget: &mut Budget,
     ) -> Result<Option<Vec<(usize, template::Keyed)>>, Trap> {
         let delta = slice.len();
@@ -723,7 +737,7 @@ impl Region {
         let mut scratch = exact_core_eval::Scratch::default();
         let key_pc = key.return_pc();
         for (offset, value) in slice.iter().enumerate() {
-            let index = base + offset;
+            let index = start_index + offset;
             let mut frame = Own {
                 frame: Item::row(scope, Some(region), value, index),
                 beyond: core::cell::Cell::new(false),
@@ -756,31 +770,6 @@ impl Region {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn append_keys(
-        &self,
-        suffix: &[Value],
-        key: &template::ExecBody,
-        p: &Plan,
-        scope: &mut dyn Scope,
-        region: u32,
-        kept: &dyn template::Kept,
-        old_len: usize,
-        mut budget: Budget,
-    ) -> Result<Option<template::Occurrences>, Trap> {
-        let Some(keyed) =
-            self.end_run_keys(suffix, old_len, key, p, scope, region, kept, &mut budget)?
-        else {
-            return Ok(None);
-        };
-        let delta = suffix.len();
-        Ok(Some(template::Occurrences {
-            len: old_len + delta,
-            keyed,
-            runs: (delta > 0).then(|| vec![(0, 0, old_len)]),
-        }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn try_end_runs(
         &self,
         items: &[Value],
@@ -795,50 +784,39 @@ impl Region {
         if new_len == 0 {
             return Ok(None);
         }
-        let key_pc = key.return_pc();
-        if new_len > old_len {
-            let delta = new_len - old_len;
-            // Pure append: `0..old_len` stand unchanged, `old_len..new_len` are fresh.
-            if let Some(kept_bytes) = stands_bytes(kept, 0, &items[..old_len]) {
-                let mut budget = Budget(0);
-                budget.charge_pc(kept_bytes, key_pc)?;
-                return self.append_keys(
-                    &items[old_len..],
-                    key,
-                    p,
-                    scope,
-                    region,
-                    kept,
-                    old_len,
-                    budget,
-                );
+        let count = old_len.min(new_len);
+        // Try a change at the back, then one at the front. Charge keys in document order.
+        for (old, new) in [(0, 0), (old_len - count, new_len - count)] {
+            let Some(bytes) = stands_bytes(kept, old, &items[new..new + count]) else {
+                continue;
+            };
+            let mut budget = Budget(0);
+            if new == 0 {
+                budget.charge_pc(bytes, key.return_pc())?;
             }
-            // Pure prepend: `delta..new_len` stand unchanged, `0..delta` are fresh.
-            if let Some(kept_bytes) = stands_bytes(kept, 0, &items[delta..]) {
-                let mut budget = Budget(0);
-                if let Some(keyed) =
-                    self.end_run_keys(&items[..delta], 0, key, p, scope, region, kept, &mut budget)?
-                {
-                    budget.charge_pc(kept_bytes, key_pc)?;
-                    return Ok(Some(template::Occurrences {
-                        len: new_len,
-                        keyed,
-                        runs: Some(vec![(0, delta, old_len)]),
-                    }));
-                }
+            let keyed = if new_len > count {
+                let (start, fresh) = if new == 0 {
+                    (count, &items[count..])
+                } else {
+                    (0, &items[..new])
+                };
+                let Some(rows) =
+                    self.end_keys(fresh, key, p, scope, region, kept, start, &mut budget)?
+                else {
+                    return Ok(None);
+                };
+                rows
+            } else {
+                Vec::new()
+            };
+            if new != 0 {
+                budget.charge_pc(bytes, key.return_pc())?;
             }
-        } else {
-            // Pure pop_back (`0..new_len`) or pop_front (`delta..old_len`).
-            for old_start in [0, old_len - new_len] {
-                if let Some(kept_bytes) = stands_bytes(kept, old_start, items) {
-                    Budget(0).charge_pc(kept_bytes, key_pc)?;
-                    return Ok(Some(template::Occurrences {
-                        len: new_len,
-                        keyed: Vec::new(),
-                        runs: Some(vec![(old_start, 0, new_len)]),
-                    }));
-                }
-            }
+            return Ok(Some(template::Occurrences {
+                len: new_len,
+                keyed,
+                runs: Some(vec![(old, new, count)]),
+            }));
         }
         Ok(None)
     }

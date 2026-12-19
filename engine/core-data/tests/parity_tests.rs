@@ -1,7 +1,8 @@
 use exact_core::CoreSession;
 use exact_core_data::kept::{self, KeptImage, KEPT_ENTRY_BYTES};
 use exact_core_data::{
-    paginated, stand_in_fits, Demand, FetchLink, HttpRequest, Question, Target, TicketState,
+    paginated, stand_in_fits, Book, Demand, FetchLink, HttpRequest, Question, Target, TicketState,
+    Work,
 };
 use exact_core_eval::{ResourcePart, Scope, Step, Trap};
 use exact_plan::asm::Asm;
@@ -24,6 +25,32 @@ impl Scope for TestScope {
     fn cut(&self, _region: Option<u32>) -> Option<u16> {
         None
     }
+}
+
+fn lower(plan: &Plan, fetch: Option<FetchLink>) -> Box<dyn Book> {
+    paginated(true, true, true)(
+        plan,
+        exact_core_eval::lower,
+        fetch,
+        vec![],
+        &[],
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+fn install(
+    core: &mut CoreSession,
+    book: &mut dyn Book,
+    plan: &Plan,
+    questions: BTreeMap<usize, Question>,
+) {
+    let prepared = core
+        .turn(|turn| book.prepare(plan, turn, questions, None, &|_| None))
+        .unwrap();
+    book.install(prepared, 0.);
 }
 
 fn reference_type_print(
@@ -116,7 +143,7 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
     let bool_ty = b.primitive(TypeKind::Bool);
     let opt_str_ty = b.option(str_ty);
     let leaf_ty = b.record("Leaf", &[("id", str_ty), ("score", num_ty)]);
-    // Shared `leaf_ty` referenced twice inside `node_ty` exercises type backreferences.
+    // Both fields reference the same leaf type to exercise backreferences.
     let list_ty = b.list_with_maximum(leaf_ty, NonZeroU32::new(32));
     let node_ty = b.record(
         "Node",
@@ -193,11 +220,9 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
         );
     }
 
-    // Secret-bearing resource fails closed without non-empty account_key.
     assert!(kept::request_key(&plan, sec_res.0 as usize, &args_sec).is_none());
     assert!(kept::request_key_scoped(&plan, sec_res.0 as usize, &args_sec, Some("")).is_none());
 
-    // Roundtrip encode/decode + dedup + exact KEPT_ENTRY_BYTES boundary check.
     let node_val = Value::record(vec![
         leaf.clone(),
         leaf.clone(),
@@ -215,7 +240,7 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
         Some("\"etag-1\"".into()),
         Some("Wed, 21 Oct 2026 07:28:00 GMT".into()),
     ));
-    // Identical re-record returns false.
+
     assert!(!img.record_with_validators(
         &plan,
         pub_res.0 as usize,
@@ -235,7 +260,14 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
         .entry_by_key(&plan, pub_res.0 as usize, pub_key)
         .is_some());
 
-    // Exact boundary check: Value::str(s) encodes as 5 + s.len() bytes; leaf record adds 5 + 9 bytes.
+    // A decoded string pool can have equal text at distinct indices.
+    let mut aliased = plan.clone();
+    let id = exact_plan::StrId(aliased.strings.len() as u32);
+    aliased.strings.push("pub_src");
+    aliased.resources[pub_res.0 as usize].source = id;
+    let aliased = Plan::decode(&aliased.encode()).unwrap();
+    assert_eq!(KeptImage::decode(&aliased, &encoded), Some(img));
+
     let overhead = Value::record(vec![Value::str(""), Value::Number(0.0)])
         .to_bytes()
         .len();
@@ -292,16 +324,7 @@ fn member_family_same_order_targeted_switch_divergence_and_land_parity() {
     let mut b = PlanBuilder::new(0, 0);
     let num_ty = b.primitive(TypeKind::Number);
     let str_ty = b.primitive(TypeKind::String);
-    let bool_ty = b.primitive(TypeKind::Bool);
-    let entry_ty = b.record(
-        "Entry",
-        &[
-            ("k", str_ty),
-            ("rev", num_ty),
-            ("knum", num_ty),
-            ("kbool", bool_ty),
-        ],
-    );
+    let entry_ty = b.record("Entry", &[("k", str_ty), ("rev", num_ty), ("knum", num_ty)]);
     let list_ty = b.list(entry_ty);
     let out_list_ty = b.list(num_ty);
     let init_list = b.constant(&Value::list(vec![]));
@@ -325,7 +348,6 @@ fn member_family_same_order_targeted_switch_divergence_and_land_parity() {
     arg_tag.load_slot(tag_slot);
     let arg_tag_expr = b.code(arg_tag);
 
-    // Family 0: string keys (short <= 14B, exact 14B, long > 14B), 2 args
     let src0 = b.source("m_str", &[num_ty, str_ty], num_ty);
     b.fetch(
         src0,
@@ -347,40 +369,36 @@ fn member_family_same_order_targeted_switch_divergence_and_land_parity() {
     );
     b.set_resource_each(fam0, list_expr, key_str_expr);
 
-    // Family 1: numeric keys exercising -0.0 == +0.0 collapsing
+    // Signed zero selects one numeric member.
     b.source("m_num", &[num_ty], num_ty);
     let fam1 = b.resource("fam_num", "m_num", &[arg_rev_expr], out_list_ty, None);
     b.set_resource_each(fam1, list_expr, key_num_expr);
 
     let plan = b.finish().expect("valid plan");
-    let mut book = paginated(true, true, true)(
-        &plan,
-        exact_core_eval::lower,
-        Some(mock_http_link()),
-        vec![],
-        &[],
-        None,
-        None,
-        None,
-    )
-    .expect("lower");
+    let mut book = lower(&plan, Some(mock_http_link()));
     let mut core = CoreSession::new(256);
 
     let entry = |k: &str, rev: f64, kn: f64| {
-        Value::record(vec![
-            Value::str(k),
-            Value::Number(rev),
-            Value::Number(kn),
-            Value::Bool(true),
-        ])
+        Value::record(vec![Value::str(k), Value::Number(rev), Value::Number(kn)])
     };
     let k_short = "k0";
-    let k_14 = "exact_14_chars"; // 14 bytes
-    let k_15 = "exact_15_chars!"; // 15 bytes -> Long
+    let k_14 = "exact_14_chars";
+    let k_15 = "exact_15_chars!";
     assert_eq!(k_14.len(), 14);
     assert_eq!(k_15.len(), 15);
 
-    // Turn 1: initial population including duplicate key (k_14 repeated) and -0.0 / +0.0 numeric keys.
+    let observe = |book: &dyn Book, scope: &mut TestScope, family, prior: Option<&Question>| {
+        book.ask(
+            family,
+            &plan,
+            exact_core_eval::run,
+            scope,
+            Demand::Observe,
+            prior,
+            None,
+        )
+        .unwrap()
+    };
     let mut scope = TestScope {
         slots: vec![
             Value::list(vec![
@@ -392,45 +410,15 @@ fn member_family_same_order_targeted_switch_divergence_and_land_parity() {
             Value::str("v0"),
         ],
     };
-    let q0 = book
-        .ask(
-            0,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None,
-        )
-        .unwrap()
-        .expect("initial fam0");
-    let q1 = book
-        .ask(
-            1,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None,
-        )
-        .unwrap()
-        .expect("initial fam1");
+    let q0 = observe(&*book, &mut scope, 0, None).unwrap();
+    let q1 = observe(&*book, &mut scope, 1, None).unwrap();
     assert!(q0.pending() && q1.pending());
-    let mut qs = BTreeMap::new();
-    qs.insert(0, q0);
-    qs.insert(1, q1);
-    let prep = core
-        .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    book.install(prep, 1.0);
+    install(&mut core, &mut *book, &plan, [(0, q0), (1, q1)].into());
     let http0 = book.take_http();
-    let calls1 = book.take_calls();
-    // 3 unique string keys (k_short, k_14, k_15); 2 unique numeric keys (+0.0/-0.0 collapsed + 2.5).
     assert_eq!(http0.len(), 3);
-    assert_eq!(calls1.len(), 2);
+    assert_eq!(book.take_calls().len(), 2);
 
-    // Turn 2: settle member 0 and member 1 of fam0 (leave member 2 in-flight).
+    // The third string member stays in flight.
     let mut qs = BTreeMap::new();
     for (idx, issued) in http0.iter().take(2).enumerate() {
         let Target::Member { family, id } = book.target(issued.capability).unwrap() else {
@@ -446,23 +434,8 @@ fn member_family_same_order_targeted_switch_divergence_and_land_parity() {
         qs.insert(family, q);
         book.spent(issued.capability, None, Ok(()));
     }
-    // Check simultaneous Land + unchanged re-ask returns None (keeps Land).
-    let reask = book
-        .ask(
-            0,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            qs.get(&0),
-            None,
-        )
-        .unwrap();
-    assert!(reask.is_none());
-    let prep = core
-        .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    book.install(prep, 2.0);
+    assert!(observe(&*book, &mut scope, 0, qs.get(&0)).is_none());
+    install(&mut core, &mut *book, &plan, qs);
     assert_eq!(
         book.aggregate(0, None),
         Some(&Value::list(vec![
@@ -473,138 +446,70 @@ fn member_family_same_order_targeted_switch_divergence_and_land_parity() {
         ]))
     );
 
-    // Turn 3: no-op re-ask returns None on both families.
-    assert!(book
-        .ask(
-            0,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None
-        )
-        .unwrap()
-        .is_none());
-    assert!(book
-        .ask(
-            1,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None
-        )
-        .unwrap()
-        .is_none());
+    for family in 0..2 {
+        assert!(observe(&*book, &mut scope, family, None).is_none());
+    }
 
-    // Turn 4: targeted 1-of-N argument switch (same_order stays true!).
-    // Change ONLY k_14's rev from 1.0 -> 2.0; k_short stays settled, k_15 stays in-flight!
+    // Change one argument while preserving all keys and their order.
     scope.slots[0] = Value::list(vec![
         entry(k_short, 1.0, 0.0),
         entry(k_14, 2.0, -0.0),
         entry(k_15, 1.0, 2.5),
         entry(k_14, 99.0, 0.0),
     ]);
-    let q0 = book
-        .ask(
-            0,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None,
-        )
-        .unwrap()
-        .expect("targeted edit");
-    assert!(q0.pending());
-    assert!(!q0.list_changed());
-    let mut qs = BTreeMap::new();
-    qs.insert(0, q0);
-    let prep = core
-        .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    book.install(prep, 3.0);
-    let issued_t4 = book.take_http();
-    let cancelled_t4 = book.take_cancelled();
-    assert_eq!(issued_t4.len(), 1);
-    assert_eq!(cancelled_t4.len(), 0);
-    // Member 2 (k_15) is still live!
+    let edit = observe(&*book, &mut scope, 0, None).unwrap();
+    assert!(edit.pending());
+    assert!(!edit.list_changed());
+    install(&mut core, &mut *book, &plan, [(0, edit)].into());
+    let changed = book.take_http();
+    assert_eq!(changed.len(), 1);
+    assert!(book.take_cancelled().is_empty());
     assert!(matches!(book.state(http0[2].capability), TicketState::Live));
 
-    // Turn 5: mid-loop divergence! Index 0 changes argument (rev 1.0 -> 3.0) while still matching
-    // same_order, then index 1 changes key (drops k_14 and k_15, adds k_new)!
-    // Verifies BOTH index 0's argument edit AND deterministic cancellation of dropped active tickets.
-    scope.slots[0] = Value::list(vec![entry(k_short, 3.0, 0.0), entry("k_new", 1.0, 5.0)]);
-    let q0 = book
-        .ask(
-            0,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None,
-        )
-        .unwrap()
-        .expect("mid-loop divergence edit");
-    assert!(q0.list_changed());
-    let mut qs = BTreeMap::new();
-    qs.insert(0, q0);
-    let prep = core
-        .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    book.install(prep, 4.0);
-    let issued_t5 = book.take_http();
-    let cancelled_t5 = book.take_cancelled();
-    // Both k_short (rev changed) and k_new (added) issued!
-    assert_eq!(issued_t5.len(), 2);
-    // Both dropped active tickets (id=1 from T4 and id=2 from T1) cancelled!
-    let mut expected_cancelled = vec![
-        http0[2].capability.ticket(),
-        issued_t4[0].capability.ticket(),
-    ];
-    expected_cancelled.sort_unstable();
-    assert_eq!(cancelled_t5, expected_cancelled);
-    assert!(matches!(
-        book.state(http0[2].capability),
-        TicketState::Cancelled
-    ));
-    assert!(matches!(
-        book.state(issued_t4[0].capability),
-        TicketState::Cancelled
-    ));
-    // First hole is id=1 (k_14 was dropped in T5, Wait: id=1 was NOT free at T5 start, so k_new took id=3;
-    // then k_14 (id=1) and k_15 (id=2) were dropped at T5 end; next turn reuses id=1 first!).
+    // Keeping the length starts the fast path. A new key after an argument
+    // change must preserve that edit and rebuild the preceding positions.
+    scope.slots[0] = Value::list(vec![
+        entry(k_short, 3.0, 0.0),
+        entry("k_new", 1.0, 5.0),
+        entry(k_short, 3.0, 0.0),
+        entry("k_new", 1.0, 5.0),
+    ]);
+    let edit = observe(&*book, &mut scope, 0, None).unwrap();
+    assert!(edit.list_changed());
+    install(&mut core, &mut *book, &plan, [(0, edit)].into());
+    let issued = book.take_http();
+    assert_eq!(issued.len(), 2);
+    let dropped = [http0[2].capability, changed[0].capability];
+    assert_eq!(book.take_cancelled(), dropped.map(|cap| cap.ticket()));
+    for cap in dropped {
+        assert!(matches!(book.state(cap), TicketState::Cancelled));
+    }
+    assert_eq!(
+        book.aggregate(0, None),
+        Some(&Value::list([10., 0., 10., 0.].map(Value::Number).to_vec()))
+    );
+
+    // The new member used slot 3. Its reply lands while the edit reuses
+    // the first slot vacated by the preceding turn.
+    let cap = issued[1].capability;
+    assert_eq!(book.target(cap), Some(Target::Member { family: 0, id: 3 }));
+    let reply = book.member_answer(0, 3, Ok(Value::Number(42.)), None);
+    book.spent(cap, None, Ok(()));
     scope.slots[0] = Value::list(vec![
         entry(k_short, 3.0, 0.0),
         entry("k_new", 1.0, 5.0),
         entry("k_reuse_hole", 1.0, 6.0),
     ]);
-    let q0 = book
-        .ask(
-            0,
-            &plan,
-            exact_core_eval::run,
-            &mut scope,
-            Demand::Observe,
-            None,
-            None,
-        )
-        .unwrap()
-        .expect("hole reuse edit");
-    let mut qs = BTreeMap::new();
-    qs.insert(0, q0);
-    let prep = core
-        .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    book.install(prep, 5.0);
-    let issued_t6 = book.take_http();
-    assert_eq!(issued_t6.len(), 1);
+    let edit = observe(&*book, &mut scope, 0, Some(&reply)).unwrap();
+    assert!(edit.pending() && !edit.failed());
+    let expected = Value::list([10., 42., 0.].map(Value::Number).to_vec());
+    assert_eq!(book.aggregate(0, Some(&edit)), Some(&expected));
+    install(&mut core, &mut *book, &plan, [(0, edit)].into());
+    assert_eq!(book.aggregate(0, None), Some(&expected));
+    let issued = book.take_http();
+    assert_eq!(issued.len(), 1);
     assert_eq!(
-        book.target(issued_t6[0].capability),
+        book.target(issued[0].capability),
         Some(Target::Member { family: 0, id: 1 })
     );
 }
@@ -660,23 +565,13 @@ fn page_projection_reads_flattened_views_without_materializing_aggregate() {
     }
 
     let plan = b.finish().expect("valid page plan");
-    let mut book = paginated(true, true, true)(
-        &plan,
-        exact_core_eval::lower,
-        None,
-        vec![],
-        &[],
-        None,
-        None,
-        None,
-    )
-    .expect("lower");
+    let mut book = lower(&plan, None);
     let mut core = CoreSession::new(64);
     let mut scope = TestScope {
         slots: vec![Value::Number(1.0)],
     };
 
-    // Land 3 pages on resource 1 (testing multi-resource pre-grouped Cache too).
+    // The second resource must select its own derive.
     let r = res_ids[1];
     let d = derive_ids[1];
     let cell = book.cell(r, ResourcePart::Value);
@@ -699,12 +594,7 @@ fn page_projection_reads_flattened_views_without_materializing_aggregate() {
             )
             .unwrap()
             .expect("page ask");
-        let mut qs = BTreeMap::new();
-        qs.insert(r, q);
-        let prep = core
-            .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-            .unwrap();
-        book.install(prep, page_idx as f64);
+        install(&mut core, &mut *book, &plan, [(r, q)].into());
         let calls = book.take_calls();
         assert_eq!(calls.len(), 1);
         let cap = calls[0].capability;
@@ -725,17 +615,14 @@ fn page_projection_reads_flattened_views_without_materializing_aggregate() {
             .unwrap();
         let mut qs = BTreeMap::new();
         qs.insert(r, ans_q);
-        // Draft projection read BEFORE install must match expected AND not materialize aggregate!
+
         assert_eq!(
             book.projected(cell, d, Some(&qs)),
             Some(Value::list(expected.clone()))
         );
         book.spent(cap, None, Ok(()));
-        let prep = core
-            .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-            .unwrap();
-        book.install(prep, (page_idx + 10) as f64);
-        // Committed projection read AFTER install matches expected AND never materializes aggregate!
+        install(&mut core, &mut *book, &plan, qs);
+
         assert_eq!(
             book.projected(cell, d, None),
             Some(Value::list(expected.clone()))
@@ -744,7 +631,6 @@ fn page_projection_reads_flattened_views_without_materializing_aggregate() {
         assert_eq!(book.page_materialized(r), Some(false));
     }
 
-    // Query key change resets chunks (Delta::Clear) and projection immediately reflects empty list.
     scope.slots[0] = Value::Number(2.0);
     let reset_q = book
         .ask(
@@ -764,10 +650,7 @@ fn page_projection_reads_flattened_views_without_materializing_aggregate() {
         book.projected(cell, d, Some(&qs)),
         Some(Value::list(vec![]))
     );
-    let prep = core
-        .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    book.install(prep, 20.0);
+    install(&mut core, &mut *book, &plan, qs);
     assert_eq!(book.projected(cell, d, None), Some(Value::list(vec![])));
     #[cfg(debug_assertions)]
     assert_eq!(book.page_materialized(r), Some(false));
@@ -781,34 +664,26 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
     let slot = b.slot("x", num_ty, init_0);
     let mut load_x = Asm::new();
     load_x.load_slot(slot);
-    let x_expr = b.code(load_x);
+    let mut arguments = vec![b.code(load_x)];
+    for n in 1..6 {
+        arguments.push(b.constant(&Value::Number(n as f64)));
+    }
 
-    // 7 scalar resources with 0..=6 args (covers every stack arm 0..=4 and heap path 5, 6).
     for arity in 0..=6 {
         let params = vec![num_ty; arity];
-        let args = vec![x_expr; arity];
+        let args = &arguments[..arity];
         let src_name = format!("s_{arity}");
         b.source(&src_name, &params, num_ty);
-        b.resource(&format!("r_{arity}"), &src_name, &args, num_ty, None);
+        b.resource(&format!("r_{arity}"), &src_name, args, num_ty, None);
     }
     let plan = b.finish().expect("valid plan");
-    let mut book = paginated(true, true, true)(
-        &plan,
-        exact_core_eval::lower,
-        None,
-        vec![],
-        &[],
-        None,
-        None,
-        None,
-    )
-    .expect("lower");
+    let mut book = lower(&plan, None);
     let mut core = CoreSession::new(32);
     let mut scope = TestScope {
         slots: vec![Value::Number(0.0)],
     };
 
-    // Issue and cancel > 100 tickets across words 0, 1, 2, 3 (> 192).
+    // Interleave spent tickets and cancellations across four words.
     let mut cancelled_caps = Vec::new();
     let mut consumed_caps = Vec::new();
     let mut last_live = None;
@@ -826,12 +701,7 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
             )
             .unwrap()
             .expect("ask");
-        let mut qs = BTreeMap::new();
-        qs.insert(6, q);
-        let prep = core
-            .turn(|t| book.prepare(&plan, t, qs, None, &|_| None))
-            .unwrap();
-        book.install(prep, round as f64);
+        install(&mut core, &mut *book, &plan, [(6, q)].into());
         let issued = book.take_calls();
         assert_eq!(issued.len(), 1);
         let cap = issued[0].capability;
@@ -867,19 +737,8 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
         );
     }
 
-    // Refused turn must NOT mark an active ticket as Cancelled in the Retired bitset.
-    let mut tiny_core = CoreSession::new(1);
-    let mut small_book = paginated(true, true, true)(
-        &plan,
-        exact_core_eval::lower,
-        None,
-        vec![],
-        &[],
-        None,
-        None,
-        None,
-    )
-    .expect("lower");
+    let mut tiny_core = CoreSession::new(8);
+    let mut small_book = lower(&plan, None);
     scope.slots[0] = Value::Number(1.0);
     let q0 = small_book
         .ask(
@@ -893,15 +752,10 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
         )
         .unwrap()
         .expect("ask 0");
-    let mut qs = BTreeMap::new();
-    qs.insert(0, q0);
-    let prep = tiny_core
-        .turn(|t| small_book.prepare(&plan, t, qs, None, &|_| None))
-        .unwrap();
-    small_book.install(prep, 1.0);
+    install(&mut tiny_core, &mut *small_book, &plan, [(0, q0)].into());
     let cap0 = small_book.take_calls()[0].capability;
     assert!(matches!(small_book.state(cap0), TicketState::Live));
-    // Turn retires cap0 during prepare, then aborts before install; cap0 must remain Live.
+
     scope.slots[0] = Value::Number(2.0);
     let q_r0 = small_book
         .ask(
@@ -918,15 +772,21 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
     let mut qs = BTreeMap::new();
     qs.insert(0, q_r0);
     let aborted = tiny_core.turn(|t| -> Result<(), exact_core::CoreFault> {
-        let _prepared = small_book.prepare(&plan, t, qs, None, &|_| None)?;
+        small_book
+            .prepare(&plan, t, qs, None, &|_| None)
+            .expect("prepare the replacement before refusing the turn");
         Err(exact_core::CoreFault::InvalidPlan)
     });
     assert!(aborted.is_err());
     assert!(matches!(small_book.state(cap0), TicketState::Live));
 
-    // Exercise arities 0..=5 as well (including non-finite argument rejection).
+    // A live ticket masks premature retirement until it is spent.
+    small_book.spent(cap0, None, Ok(()));
+    assert!(matches!(small_book.state(cap0), TicketState::Consumed));
+    assert!(small_book.take_cancelled().is_empty());
+
     scope.slots[0] = Value::Number(42.0);
-    for arity in 0..=5 {
+    for arity in 0..=6 {
         let q = book
             .ask(
                 arity,
@@ -939,7 +799,20 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
             )
             .unwrap()
             .expect("arity ask");
-        assert!(matches!(q, Question::Ask { .. }));
+        let Question::Ask {
+            args,
+            work: Work::Call(call),
+        } = q
+        else {
+            panic!("expected a call")
+        };
+        let expected: Vec<_> = [42., 1., 2., 3., 4., 5.][..arity]
+            .iter()
+            .copied()
+            .map(Value::Number)
+            .collect();
+        assert_eq!(&args[..], expected);
+        assert_eq!(call.args, Value::list(expected).to_bytes());
     }
     scope.slots[0] = Value::Number(f64::NAN);
     assert!(matches!(
@@ -960,14 +833,12 @@ fn retired_bitset_spans_multiple_words_and_scalar_args_zero_to_six() {
 fn stand_in_fits_handles_shared_dags_and_bounds() {
     let mut b = PlanBuilder::new(0, 0);
     let num_ty = b.primitive(TypeKind::Number);
-    // Build a diamond DAG of depth 10 where each level has 2 fields pointing to the previous level:
-    // total expanded stand-in size = 2^11 - 1 = 2047 <= 4096 (fits!).
+    // Each level shares one type but doubles the expanded value count.
     let mut prev = num_ty;
     for level in 0..10 {
         prev = b.record(&format!("D{level}"), &[("a", prev), ("b", prev)]);
     }
     let fits_dag = prev;
-    // Two more levels: 2^13 - 1 = 8191 > 4096 (exceeds STAND_IN_VALUES!).
     let over_1 = b.record("Over1", &[("a", fits_dag), ("b", fits_dag)]);
     let over_2 = b.record("Over2", &[("a", over_1), ("b", over_1)]);
     let plan = b.finish().expect("valid plan");

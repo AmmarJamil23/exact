@@ -3,7 +3,7 @@ use super::{Trap, Value};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap as HashMap;
+use alloc::collections::BTreeMap;
 use exact_plan::bytecode::{MAX_STRING, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
 #[derive(Clone, Copy)]
 pub struct Size {
@@ -56,7 +56,7 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
         v: &Value,
         level: usize,
         through_option: bool,
-        seen: &mut Option<HashMap<usize, Size>>,
+        seen: &mut BTreeMap<usize, Size>,
         pc: usize,
     ) -> Result<Size, Trap> {
         if level > MAX_VALUE_DEPTH as usize {
@@ -69,7 +69,7 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
                 out.add(measure(inner, level + 1, true, seen, pc)?, pc)?;
             }
             Value::List(xs) | Value::Record(xs) => {
-                if let Some(size) = seen.as_ref().and_then(|s| s.get(&xs.addr())) {
+                if let Some(size) = seen.get(&xs.addr()) {
                     return Ok(*size);
                 }
                 if !xs.is_empty() && level == MAX_VALUE_DEPTH as usize {
@@ -90,14 +90,14 @@ pub(crate) fn size(value: &Value, pc: usize) -> Result<Size, Trap> {
                     && out.nodes >= 64
                     && (through_option || exact_plan::Items::strong_count(xs) > 1)
                 {
-                    seen.get_or_insert_with(HashMap::new).insert(xs.addr(), out);
+                    seen.insert(xs.addr(), out);
                 }
             }
             v => out.bytes = v.text_len(),
         }
         Ok(out)
     }
-    measure(value, 0, false, &mut None, pc)
+    measure(value, 0, false, &mut BTreeMap::new(), pc)
 }
 pub(crate) fn check(value: &Value, pc: usize) -> Result<(), Trap> {
     size(value, pc).map(|_| ())

@@ -75,7 +75,7 @@ macro_rules! roster {
     (@steps $($id:ident => $name:ident),+) => {
         $(pub fn $name(f: &mut Frame<'_>, step: &Step) -> Result<(), Trap> {
             let n = Stdlib::$id.arity();
-            let at = f.stack_len().checked_sub(n).ok_or(Trap::Arity { pc: step.pc, expected: n })? + f.stack_base;
+            let at = f.arguments(n).ok_or(Trap::Arity { pc: step.pc, expected: n })?;
             let value = Args { plan: f.plan, scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
             if n > 0 {
                 f.stack[at] = value;
@@ -439,7 +439,10 @@ impl Args<'_> {
         self.step(self.items(0)?.len())?;
         let (items, separator) = (self.items(0)?, self.text(1)?);
         if let [only] = items {
-            if only.is_str() && only.text_len() <= MAX_STRING {
+            if only.is_str() {
+                if only.text_len() > MAX_STRING {
+                    return Err(Trap::StringTooLong { pc: self.pc });
+                }
                 return Ok(only.clone());
             }
         }

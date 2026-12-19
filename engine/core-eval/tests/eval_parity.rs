@@ -47,9 +47,8 @@ fn test_plan() -> (Plan, SlotsId, SlotsId) {
 }
 
 #[test]
-fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
+fn growing_stacks_isolate_derives_and_callbacks() {
     let (plan, s0, _) = test_plan();
-    // 1. Push 20 values (> inline stack cap) and collect into a List.
     let mut a = Asm::new();
     for i in 0..20 {
         a.number(i as f64);
@@ -66,7 +65,6 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
         Value::list((0..20).map(|i| Value::Number(i as f64)).collect())
     );
 
-    // 2. Bind 6 locals (> inline locals cap) and sum them.
     let mut a = Asm::new();
     for i in 1..=6 {
         a.number(i as f64).bind_local();
@@ -84,8 +82,7 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
         Value::Number(21.0)
     );
 
-    // 3. Nested unsettled derives with leftover stack values, locals, and map callback isolation.
-    // d0: leaves extra 99.0 on stack + binds local 42.0, returns slot(0) + 1.0
+    // Leave an unused operand and local in the innermost derive.
     let d0_wire = {
         let mut a = Asm::new();
         a.number(99.0)
@@ -96,7 +93,6 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
             .simple(Opcode::Add);
         a.finish()
     };
-    // d1: calls d0 twice + sums them, ensuring d0's leftover stack/local did not leak.
     let d1_wire = {
         let mut a = Asm::new();
         a.load_derive(exact_plan::DerivesId(0))
@@ -104,7 +100,6 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
             .simple(Opcode::Add);
         a.finish()
     };
-    // d2: tries to read caller's local 0 -> must trap BadScope!
     let d2_wire = {
         let mut a = Asm::new();
         a.load_local(0);
@@ -134,7 +129,7 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
         a.finish()
     };
     let map_steps = lower(&map_wire).unwrap();
-    // d0 = 7 + 1 = 8, d1 = 16; items: 10+0+16=26, 20+1+16=37, 30+2+16=48
+    // Each callback adds its index and twice the derived value of 8.
     assert_eq!(
         run(&map_steps, &plan, &mut scope).unwrap(),
         Value::list(vec![
@@ -144,7 +139,7 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
         ])
     );
 
-    // Caller binds local 0, calls d2 -> d2 must NOT see caller's local 0.
+    // A derive cannot read a local in its caller.
     let bad_wire = {
         let mut a = Asm::new();
         a.number(5.0)
@@ -158,7 +153,6 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
         Err(Trap::BadScope { pc: 0, depth: 0 })
     );
 
-    // Scratch reuse after spill and after error.
     let mut scratch = Scratch::default();
     assert_eq!(
         scratch.run(&list_steps, &plan, &mut scope).unwrap(),
@@ -174,7 +168,7 @@ fn inline_stack_and_locals_spill_cleanly_and_isolate_nested_derives() {
 }
 
 #[test]
-fn concat_compare_and_string_order_preserve_all_edge_cases() {
+fn concat_equality_and_order_keep_string_and_number_semantics() {
     let (plan, _, s1) = test_plan();
     let long_a = "é😀".repeat(80); // 480 bytes (> 256)
     let long_b = "次-".repeat(60); // 240 bytes
@@ -187,7 +181,6 @@ fn concat_compare_and_string_order_preserve_all_edge_cases() {
         };
         run(&lower(&a.finish()).unwrap(), &plan, &mut scope)
     };
-    // Empty fast paths (inline & heap)
     assert_eq!(
         eval_concat(Value::str("hello"), Value::str("")).unwrap(),
         Value::str("hello")
@@ -200,7 +193,6 @@ fn concat_compare_and_string_order_preserve_all_edge_cases() {
         eval_concat(Value::str(&long_a), Value::str("")).unwrap(),
         Value::str(&long_a)
     );
-    // <= 256 and > 256 UTF-8 multi-byte concat
     assert_eq!(
         eval_concat(Value::str("prefix-é😀-"), Value::str("suffix-次")).unwrap(),
         Value::str("prefix-é😀-suffix-次")
@@ -210,7 +202,6 @@ fn concat_compare_and_string_order_preserve_all_edge_cases() {
         Value::str(&format!("{long_a}{long_b}"))
     );
 
-    // equal / equivalent across InlineStr vs HeapStr, NaN, -0.0, shared Rc<Option>
     let inline_s = Value::str("short");
     let shared_s = Value::str_shared_for_tests("short");
     assert_eq!(equal(&inline_s, &shared_s), Some(true));
@@ -263,7 +254,6 @@ fn string_stdlib_and_native_props_match_unicode_and_number_edges() {
         };
         run(&lower(&a.finish()).unwrap(), &plan, &mut scope).unwrap()
     };
-    // toLowerCase / toUpperCase ASCII <= 256, > 256, already cased, and Unicode
     let long_upper = "ABC-DEF-".repeat(40);
     let long_lower = long_upper.to_ascii_lowercase();
     assert_eq!(
@@ -290,7 +280,6 @@ fn string_stdlib_and_native_props_match_unicode_and_number_edges() {
         eval_call(Value::str("ΟΣ"), Stdlib::ToLowerCase),
         Value::str("ος")
     );
-    // length on ASCII vs astral
     assert_eq!(
         eval_call(Value::str("hello"), Stdlib::Length),
         Value::Number(5.0)
@@ -300,7 +289,6 @@ fn string_stdlib_and_native_props_match_unicode_and_number_edges() {
         Value::Number(4.0)
     );
 
-    // native_props untyped numbers/bools/strings + typed schema JSON parser
     let props = native_props::serialize(&[
         Value::str("n1"),
         Value::Number(-0.0),
@@ -328,7 +316,6 @@ fn string_stdlib_and_native_props_match_unicode_and_number_edges() {
 #[test]
 fn bounds_depth_limit_is_exact_at_64_vs_65() {
     let (plan, s0, _) = test_plan();
-    // Build a 63-deep list of lists containing an empty list (depth 64 -> ok) vs scalar (depth 65 -> trap).
     let mut empty_deep = Value::list(vec![]);
     let mut scalar_deep = Value::list(vec![Value::Number(1.0)]);
     for _ in 0..63 {
@@ -353,4 +340,54 @@ fn bounds_depth_limit_is_exact_at_64_vs_65() {
         run(&steps, &plan, &mut scope_too_deep),
         Err(Trap::ValueTooDeep { pc: 5 })
     );
+}
+
+#[test]
+fn missing_jump_target_never_resumes_a_callback() {
+    let (plan, _, _) = test_plan();
+    let mut scope = TestScope {
+        slots: vec![],
+        derives: vec![],
+    };
+    let steps = [Step {
+        run: exact_core_eval::op::jump,
+        pc: 0,
+        operand: usize::MAX as u64,
+    }];
+    assert_eq!(run(&steps, &plan, &mut scope), Err(Trap::NoResult));
+    assert_eq!(
+        exact_core_eval::run_marked(&steps, &[], &plan, &mut scope, &[], |_, _, _, _| Ok(None)),
+        Err(Trap::NoResult)
+    );
+}
+
+#[test]
+fn a_short_callback_cannot_use_its_callers_operands() {
+    let (plan, _, _) = test_plan();
+    let mut scope = TestScope {
+        slots: vec![],
+        derives: vec![],
+    };
+    for call in [true, false] {
+        let mut a = Asm::new();
+        let end = a.label();
+        a.number(9.0)
+            .number(2.0)
+            .list(1)
+            .each_item(Opcode::Map, end)
+            .load_local(0);
+        let pc = a.position() as usize;
+        let trap = if call {
+            a.call(Stdlib::Max);
+            Trap::Arity { pc, expected: 2 }
+        } else {
+            a.list(2);
+            Trap::StackUnderflow { pc }
+        };
+        a.place(end);
+        assert_eq!(
+            run(&lower(&a.finish()).unwrap(), &plan, &mut scope),
+            Err(trap)
+        );
+    }
 }

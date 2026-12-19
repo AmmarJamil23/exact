@@ -451,7 +451,9 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
         && !windows.is_empty()
         && (root
             || windows.binary_search(&span.parent.0).is_ok()
-            || windows_inform_tabs(p, &windows)))
+            || forest(program.as_ref())
+                .map_err(|_| "regions.container")?
+                .any_binding_under(p, &windows, |id| informs_tabs(p, id))))
     .then_some(WindowLink(window_selection));
     Ok(Box::new(Tabbed {
         forest: program,
@@ -466,58 +468,18 @@ fn lower<const ROWS: u32, const WINDOWS: bool>(
     }))
 }
 
-/// True when any virtualized window template can emit a tab, tablist, tabpanel,
-/// or navigation root that affects panel selection.
-fn windows_inform_tabs(p: &Plan, windows: &[u32]) -> bool {
-    let mut arms = vec![false; p.arms.len()];
-    let under = |arms: &[bool], mut node: Option<NodesId>, mut arm: Option<exact_plan::ArmsId>| loop {
-        if let Some(n) = node {
-            if windows.binary_search(&n.0).is_ok() {
-                return true;
-            }
-            let row = p.node(n);
-            (node, arm) = (row.parent, row.arm);
-        } else if let Some(a) = arm {
-            if arms[a.0 as usize] {
-                return true;
-            }
-            let r = p.region(p.arm(a).region);
-            (node, arm) = (r.parent, r.arm);
-        } else {
-            return false;
-        }
-    };
-    let mut grew = true;
-    while core::mem::take(&mut grew) {
-        for (i, u) in p.component_uses.iter().enumerate() {
-            if under(&arms, u.parent, u.arm) {
-                grew |= !core::mem::replace(&mut arms[p.component_def(u.def).arm.0 as usize], true);
-                for f in &p.component_use_frames {
-                    if let Some(slot) = f.slot_arm.filter(|_| f.use_id.0 as usize == i) {
-                        grew |= !core::mem::replace(&mut arms[slot.0 as usize], true);
-                    }
-                }
-            }
-        }
+// An id affects selection only on a panel. A dynamic role can become a panel on any turn.
+fn informs_tabs(p: &Plan, id: exact_plan::BindingsId) -> bool {
+    let b = p.binding(id);
+    if b.kind != BindingKind::Prop {
+        return false;
     }
-    let tab_prop = |id: exact_plan::BindingsId| {
-        let b = p.binding(id);
-        let pos = (b.kind == BindingKind::Prop)
-            .then(|| READ.iter().position(|r| *r as u16 == b.id))
-            .flatten();
-        match pos {
-            Some(ROLE) => !matches!(
-                crate::direct(p.code(b.expr), Opcode::Str).map(|s| p.str(StrId(s))),
-                Some(r) if !matches!(r, "tab" | "tablist" | "tabpanel")
-            ),
-            Some(ID) | None => false,
-            Some(_) => true,
-        }
-    };
-    (0..p.nodes.len() as u32).any(|i| {
-        let n = p.node(NodesId(i));
-        n.bindings.iter().any(tab_prop) && under(&arms, Some(NodesId(i)), n.arm)
-    })
+    match READ.iter().position(|r| *r as u16 == b.id) {
+        Some(ROLE) => crate::direct(&p.code_at(b.expr), Opcode::Str)
+            .is_none_or(|s| matches!(p.str(StrId(s)), "tab" | "tablist" | "tabpanel")),
+        Some(ID) | None => false,
+        Some(_) => true,
+    }
 }
 
 /// Holds an unmade panel's children back; a panel made or asked for at its site is made.

@@ -9,26 +9,20 @@ let readsWindowContent = false
 let readsScreen = false
 let readsNativeChain = false
 
-private var bootEvents: [String] = []
-private var schemeReports: [Bool] = []
-private var commit0Dark: Bool?
-private var openings = 0
-
 private enum FirstLaunch: ExactLaunchPart {
   static func launch() throws -> () -> Void {
-    atexit { flushBootLog() }
-    bootEvents.append("launch1.start")
-    return { bootEvents.append("launch1.stop") }
+    print("launch1.start")
+    return { print("launch1.stop") }
   }
 }
 
 private enum SecondLaunch: ExactLaunchPart {
   static func launch() throws -> () -> Void {
-    bootEvents.append("launch2.start")
+    print("launch2.start")
     if ProcessInfo.processInfo.arguments.contains("--fail-launch2") {
       throw CocoaError(.userCancelled)
     }
-    return { bootEvents.append("launch2.stop") }
+    return { print("launch2.stop") }
   }
 }
 
@@ -53,11 +47,6 @@ struct Revision {
 }
 enum SceneTable: Int { case viewportfit }
 struct MacKeptWindow { var active: Bool { false } }
-func loadBundledPlan(_ raw: NSData) -> NSData? { raw }
-struct MacPageZoom {
-  var factor: CGFloat { 1 }
-  func insets(_ safe: NSEdgeInsets) -> NSEdgeInsets { safe }
-}
 
 final class ExactWindow: NSWindow {
   weak var sessionView: SessionView?
@@ -66,7 +55,7 @@ final class ExactWindow: NSWindow {
 @MainActor func openingViewportCover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func exact_session_viewport_cover(_ raw: UnsafeMutableRawPointer) -> Bool { false }
 @MainActor func refreshNavigationInsets(_ view: SessionView) {}
-@MainActor func installMacDocumentCommands() {}
+@MainActor func installMacDocumentCommands() { print("menu") }
 @MainActor func addMacPlainPaste(to menu: NSMenu) {}
 @MainActor func closeMacUpdates(_ app: ExactMacAppDelegate) {}
 @MainActor func reviewMacQuit() -> NSApplication.TerminateReply { .terminateNow }
@@ -81,12 +70,16 @@ final class ExactWindow: NSWindow {
 @MainActor func startMacCalls(_ view: SessionView, _ plan: Data) -> Bool { true }
 
 @MainActor func macDeliveryRefused() {
-  bootEvents.append("delivery.refused")
-  flushBootLog()
+  print("delivery.refused")
+}
+
+func loadBundledPlan(_ data: NSData) -> NSData? {
+  print("plan.read")
+  return data
 }
 
 @MainActor func loadMacLaunchPlan(_ app: ExactMacAppDelegate, embedded: Data) -> Data {
-  bootEvents.append("plan.load")
+  print("plan.load")
   return embedded
 }
 
@@ -96,15 +89,10 @@ final class ExactWindow: NSWindow {
   _ hasScreen: Bool, _ screen: ExactSafeAreaInsets, _ frames: UnsafePointer<ExactWindowFrames>?,
   _ hasScheme: Bool, _ dark: Bool
 ) -> Int32 {
-  if hasScheme { schemeReports.append(dark) }
+  precondition(hasScheme)
+  let view = Unmanaged<SessionView>.fromOpaque(raw).takeUnretainedValue()
+  view.schemes.append(dark)
   return 1
-}
-
-private func flushBootLog() {
-  let args = ProcessInfo.processInfo.arguments
-  guard let i = args.firstIndex(of: "--boot-log"), i + 1 < args.count else { return }
-  try? (bootEvents.joined(separator: "\n") + "\n").write(
-    toFile: args[i + 1], atomically: true, encoding: .utf8)
 }
 
 private func resolvedLuminance(_ color: NSColor, under appearance: NSAppearance) -> CGFloat {
@@ -119,28 +107,23 @@ private func resolvedLuminance(_ color: NSColor, under appearance: NSAppearance)
 
 final class SessionView: NSView {
   let viewport = AppViewport()
-  var pageZoom = MacPageZoom()
+  let pageZoom = MacPageZoom()
   func updateWindowTextScale() {}
   var routeSheets: SessionView { self }
   func fitChanged() {}
   private var booted = false
+  var schemes: [Bool] = []
 
   init(
     planData: Data, startURL: String, frame: NSRect, appHandle: UnsafeMutableRawPointer?,
     sessionId: UInt64, isPrimary: Bool, rooted: Bool
   ) {
     super.init(frame: frame)
-    wantsLayer = true
   }
 
   required init?(coder: NSCoder) { fatalError() }
 
   private var raw: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
-
-  private var isDark: Bool {
-    let ap = window?.appearance ?? appearance ?? effectiveAppearance
-    return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-  }
 
   func bootIfNeeded() {
     guard !booted else { return }
@@ -156,69 +139,35 @@ final class SessionView: NSView {
 
   func finishBoot(_ session: UnsafeMutableRawPointer) {
     precondition(session == raw)
-    openings += 1
-    // Commit 0: verify scheme was already delivered before open.
-    precondition(
-      schemeReports.count == 1, "expected exactly 1 pre-open scheme report: \(schemeReports)")
-    commit0Dark = schemeReports[0]
-    let dark = isDark
-    layer?.backgroundColor =
-      NSColor(
-        srgbRed: dark ? 0.06 : 0.97, green: dark ? 0.09 : 0.98, blue: dark ? 0.16 : 0.99, alpha: 1
-      )
-      .cgColor
-    DispatchQueue.main.async { [weak self] in
-      self?.verifyAndExit()
+    print("open")
+    let args = ProcessInfo.processInfo.arguments
+    let systemDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let dark = args.contains("dark") || (!args.contains("light") && systemDark)
+    precondition(schemes == [dark], "pre-open schemes \(schemes), expected [\(dark)]")
+    DispatchQueue.main.async {
+      guard let win = self.window else { fatalError("missing window") }
+      win.layoutIfNeeded()
+      precondition(self.schemes == [dark], "redundant reports \(self.schemes)")
+      self.checkAppearance(win, dark)
+      for next in [!dark, dark] {
+        win.appearance = NSAppearance(named: next ? .darkAqua : .aqua)
+        self.appearance = win.appearance
+        self.checkAppearance(win, next)
+      }
+      NSApp.terminate(nil)
     }
   }
 
-  private func verifyAndExit() {
-    guard let win = window else { fatalError("missing window") }
-    win.layoutIfNeeded()
-    let args = ProcessInfo.processInfo.arguments
-    let expectedDark: Bool
-    if let i = args.firstIndex(of: "--exact-appearance"), i + 1 < args.count {
-      expectedDark = args[i + 1].lowercased() == "dark"
-    } else {
-      expectedDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-    }
+  private func checkAppearance(_ win: NSWindow, _ dark: Bool) {
     precondition(
-      bootEvents == ["launch1.start", "launch2.start", "plan.load"],
-      "unexpected startup order: \(bootEvents)")
-    precondition(openings == 1, "expected 1 opening, got \(openings)")
-    precondition(
-      commit0Dark == expectedDark,
-      "commit 0 scheme \(String(describing: commit0Dark)) != expected \(expectedDark)")
-    precondition(
-      schemeReports == [expectedDark],
-      "unexpected redundant appearance reports: \(schemeReports)")
-    precondition(isDark == expectedDark, "view isDark \(isDark) != expected \(expectedDark)")
-    precondition(
-      win.backgroundColor == .windowBackgroundColor,
-      "window background must remain adaptive windowBackgroundColor")
+      effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == (dark ? .darkAqua : .aqua))
+    precondition(win.backgroundColor == .windowBackgroundColor)
     let lum = resolvedLuminance(win.backgroundColor, under: win.effectiveAppearance)
-    precondition(
-      expectedDark ? lum < 0.35 : lum > 0.75,
-      "window background luminance \(lum) mismatched dark=\(expectedDark)")
-    if args.contains("--verify-toggle") {
-      let toggled = !expectedDark
-      let next = NSAppearance(named: toggled ? .darkAqua : .aqua)
-      win.appearance = next
-      appearance = next
-      precondition(isDark == toggled, "toggle to dark=\(toggled) failed")
-      let toggledLum = resolvedLuminance(win.backgroundColor, under: win.effectiveAppearance)
-      precondition(
-        toggled ? toggledLum < 0.35 : toggledLum > 0.75,
-        "toggled window background luminance \(toggledLum) mismatched dark=\(toggled)")
-      let restored = NSAppearance(named: expectedDark ? .darkAqua : .aqua)
-      win.appearance = restored
-      appearance = restored
-      precondition(isDark == expectedDark, "restore to dark=\(expectedDark) failed")
-    }
-    NSApp.terminate(nil)
+    precondition(dark ? (0..<0.35).contains(lum) : lum > 0.75, "background \(lum), dark=\(dark)")
   }
 
   func teardownForTermination() {
     viewport.stop()
+    print("close")
   }
 }

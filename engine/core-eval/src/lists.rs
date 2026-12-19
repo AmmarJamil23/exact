@@ -120,6 +120,8 @@ pub fn sum(xs: &[Value]) -> Option<f64> {
         .try_fold(0.0, |total, x| Some(total + x.as_number()?))
 }
 
+/// Merge adjacent runs of doubling width. Taking the left index on a tie
+/// preserves input order in either direction, including ties at NaN and zero.
 #[inline]
 fn merge_sort_indices(n: usize, before: impl Fn(usize, usize) -> bool) -> Vec<usize> {
     let mut src: Vec<usize> = (0..n).collect();

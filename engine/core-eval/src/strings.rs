@@ -249,36 +249,24 @@ pub(crate) fn replace_all_opt(
     with: &str,
     limit: usize,
 ) -> Result<Option<String>, TooLong> {
+    let mut b = Built::new(limit);
     if !find.is_empty() && !with.contains('$') {
-        let mut matches = s.match_indices(find).peekable();
-        if matches.peek().is_none() {
-            return (s.len() <= limit).then_some(None).ok_or(TooLong);
-        }
-        let mut out = String::with_capacity(s.len().min(limit));
         let mut end = 0;
-        for (at, m) in matches {
-            let chunk = &s[end..at];
-            if out
-                .len()
-                .saturating_add(chunk.len())
-                .saturating_add(with.len())
-                > limit
-            {
-                return Err(TooLong);
+        for (at, m) in s.match_indices(find) {
+            if end == 0 {
+                b.out.reserve(s.len().min(limit));
             }
-            out.push_str(chunk);
-            out.push_str(with);
+            b.text(&s[end..at])?;
+            b.text(with)?;
             end = at + m.len();
         }
-        let tail = &s[end..];
-        if out.len().saturating_add(tail.len()) > limit {
-            return Err(TooLong);
+        if end == 0 {
+            return (s.len() <= limit).then_some(None).ok_or(TooLong);
         }
-        out.push_str(tail);
-        return Ok(Some(out));
+        b.text(&s[end..])?;
+        return b.finish().map(Some);
     }
     let parts = template(with);
-    let mut b = Built::new(limit);
     if find.is_empty() {
         let units: Vec<u16> = s.encode_utf16().collect();
         for at in 0..=units.len() {

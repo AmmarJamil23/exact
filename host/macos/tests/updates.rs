@@ -37,13 +37,14 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
         .unwrap();
     let (refusal, after_launch) = launch.split_once('}').unwrap();
     assert!(refusal.contains("macDeliveryRefused()") && !refusal.contains("closeMacUpdates"));
-    assert!(
-        after_launch.contains("guard let bundledPlan else {")
-            && after_launch.contains("launchParts.stop()")
-            && after_launch.contains("loadMacLaunchPlan("),
-        "launchParts.start() must precede plan loading and unwind on missing plan"
-    );
-    assert!(window.contains("win.backgroundColor = .windowBackgroundColor"));
+    let (menus, read) = after_launch
+        .split_once("guard let bundledPlan else {")
+        .unwrap();
+    assert!(menus.contains("installStandardMenuBar()"));
+    let (missing, load) = read.split_once('}').unwrap();
+    assert!(missing.contains("launchParts.stop()") && missing.contains("exit(EXIT_FAILURE)"));
+    assert!(load.contains("loadMacLaunchPlan("));
+    assert!(setup.contains("backgroundColor = .windowBackgroundColor"));
     assert!(!include_str!("../src/calls.rs").contains("Bundle.main.url(forResource: \"app\""));
 }
 

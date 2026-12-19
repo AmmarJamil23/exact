@@ -36,19 +36,23 @@ impl Navigation {
     pub fn visit(&mut self, host: &HostRow, facts: u32, scrolls: bool) -> Result<(), CoreFault> {
         let props = &host.row.properties;
         let name = props.owned(StringProperty::Id)?;
-        let key = props.owned(StringProperty::NavigationKey)?;
-        let bar = props.owned(StringProperty::NavigationBar)?;
+        let key = props.string(StringProperty::NavigationKey);
+        let bar = props.string(StringProperty::NavigationBar);
         let scroll = props.owned(StringProperty::NavigationScroll)?;
         if self.nodes.contains_key(&host.node) {
             return Err(CoreFault::StaleBase);
         }
         if key.is_some() || bar.is_some() || scroll.is_some() {
+            let mode = match &bar {
+                Some(b) => b.with_str(Properties::navigation_mode)?,
+                None => 0,
+            };
             self.routes.push((
                 ChromeRoute {
                     node: host.node,
-                    key: key.and_then(|s| s.parse().ok()),
+                    key: key.and_then(|s| s.with_str(|s| s.parse().ok())),
                     back: props.owned(StringProperty::NavigationBack)?,
-                    mode: Properties::navigation_mode(bar.as_deref().unwrap_or("auto"))?,
+                    mode,
                     scroll: 0,
                 },
                 scroll,
@@ -57,14 +61,19 @@ impl Navigation {
         let start = self.order.len();
         self.order.push(host.node);
         if let Some(id) = &name {
-            self.names
-                .entry(id.clone())
-                .or_default()
-                .push((start, host.node, scrolls));
-            self.named_nodes
-                .entry(id.clone())
-                .or_default()
-                .insert(host.node, scrolls);
+            if let Some(entries) = self.names.get_mut(id.as_str()) {
+                entries.push((start, host.node, scrolls));
+            } else {
+                self.names
+                    .insert(id.clone(), alloc::vec![(start, host.node, scrolls)]);
+            }
+            if let Some(entries) = self.named_nodes.get_mut(id.as_str()) {
+                entries.insert(host.node, scrolls);
+            } else {
+                let mut entries = BTreeMap::new();
+                entries.insert(host.node, scrolls);
+                self.named_nodes.insert(id.clone(), entries);
+            }
         }
         for &child in &host.children {
             self.parents.insert(child, host.node);
@@ -107,21 +116,29 @@ impl Navigation {
     pub fn upsert(&mut self, host: &HostRow, facts: u32, scrolls: bool) -> Result<(), CoreFault> {
         let props = &host.row.properties;
         let name = props.owned(StringProperty::Id)?;
-        let key = props.owned(StringProperty::NavigationKey)?;
-        let bar = props.owned(StringProperty::NavigationBar)?;
+        let key = props.string(StringProperty::NavigationKey);
+        let bar = props.string(StringProperty::NavigationBar);
         let scroll = props.owned(StringProperty::NavigationScroll)?;
-        let back = props.owned(StringProperty::NavigationBack)?;
-        let mode = Properties::navigation_mode(bar.as_deref().unwrap_or("auto"))?;
+        let mode = match &bar {
+            Some(b) => b.with_str(Properties::navigation_mode)?,
+            None => 0,
+        };
+        let has_route = key.is_some() || bar.is_some() || scroll.is_some();
+        let back = if has_route {
+            props.owned(StringProperty::NavigationBack)?
+        } else {
+            None
+        };
         let existing_parent = self.parents.get(&host.node).copied();
         self.remove(host.node);
         if let Some(parent) = existing_parent {
             self.parents.insert(host.node, parent);
         }
-        if key.is_some() || bar.is_some() || scroll.is_some() {
+        if has_route {
             self.routes.push((
                 ChromeRoute {
                     node: host.node,
-                    key: key.and_then(|s| s.parse().ok()),
+                    key: key.and_then(|s| s.with_str(|s| s.parse().ok())),
                     back,
                     mode,
                     scroll: 0,
@@ -130,10 +147,13 @@ impl Navigation {
             ));
         }
         if let Some(id) = &name {
-            self.named_nodes
-                .entry(id.clone())
-                .or_default()
-                .insert(host.node, scrolls);
+            if let Some(entries) = self.named_nodes.get_mut(id.as_str()) {
+                entries.insert(host.node, scrolls);
+            } else {
+                let mut entries = BTreeMap::new();
+                entries.insert(host.node, scrolls);
+                self.named_nodes.insert(id.clone(), entries);
+            }
         }
         for &child in &host.children {
             self.parents.insert(child, host.node);
@@ -172,8 +192,14 @@ impl Navigation {
     /// Resolve every route's `navigationScroll` target against `named_nodes` and `parents`
     /// without walking untouched subtrees.
     pub fn resolve_incremental(&mut self) -> Result<(), String> {
-        let mut resolved = Vec::with_capacity(self.routes.len());
-        for (route, selector) in &self.routes {
+        const INLINE: usize = 16;
+        let mut inline = [0u32; INLINE];
+        let mut overflow = if self.routes.len() > INLINE {
+            Vec::with_capacity(self.routes.len())
+        } else {
+            Vec::new()
+        };
+        for (idx, (route, selector)) in self.routes.iter().enumerate() {
             let mut scroll_id = 0;
             if let Some(name) = selector {
                 if let Some(ids) = self.named_nodes.get(name) {
@@ -193,9 +219,18 @@ impl Navigation {
                     }
                 }
             }
-            resolved.push(scroll_id);
+            if self.routes.len() <= INLINE {
+                inline[idx] = scroll_id;
+            } else {
+                overflow.push(scroll_id);
+            }
         }
-        for ((route, _), scroll_id) in self.routes.iter_mut().zip(resolved) {
+        let resolved = if self.routes.len() <= INLINE {
+            &inline[..self.routes.len()]
+        } else {
+            &overflow[..]
+        };
+        for ((route, _), &scroll_id) in self.routes.iter_mut().zip(resolved) {
             route.scroll = scroll_id;
         }
         Ok(())
