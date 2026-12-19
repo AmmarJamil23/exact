@@ -91,6 +91,29 @@ MainActor.assumeIsolated {
   precondition(scroll.insetWrites == native.insetWrites)
   native.removeFromSuperview()
 
+  // An embedded column adds its own edges after the window has been scaled.
+  let column = NSView(frame: host.bounds)
+  host.addSubview(column)
+  column.additionalSafeAreaInsets = NSEdgeInsets(top: 12, left: 7, bottom: 17, right: 11)
+  column.addSubview(scroll)
+  scroll.frame = column.bounds.insetBy(dx: 4, dy: 6)
+  host.layoutSubtreeIfNeeded()
+  let nested = clip.contentInsets
+  precondition(nested.top == top + 12 && nested.left == 19, "nested \(nested) from \(edges)")
+  precondition(nested.bottom == 26 && nested.right == 19, "lower \(nested)")
+  column.additionalSafeAreaInsets = NSEdgeInsets()
+  host.layoutSubtreeIfNeeded()
+  precondition(
+    NSEdgeInsetsEqual(clip.contentInsets, edges),
+    "restored \(clip.contentInsets), wanted \(edges), safe \(scroll.safeAreaInsets)")
+
+  // A child extending past its container inherits at most the full edge.
+  scroll.frame = column.bounds.insetBy(dx: -24, dy: -14)
+  host.layoutSubtreeIfNeeded()
+  precondition(
+    NSEdgeInsetsEqual(clip.contentInsets, host.pageZoom.insets(host.safeAreaInsets)),
+    "overhang \(clip.contentInsets)")
+
   let sheet = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
   let pane = NSView(frame: frame)
   sheet.contentView = pane

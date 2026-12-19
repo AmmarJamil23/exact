@@ -211,7 +211,7 @@ where
         let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
         let root = Some(edges(frames.content_safe));
         let mut chain = [
-            band(0, g.pane, Some(edges(report.safe_area))),
+            band(0, g.pane, Some(edges(g.pane_safe))),
             band(0, g.presenter, Some(edges(g.presenter_safe))),
             band(2, g.session, Some(edges(g.session_safe))),
             band(3, frames.content, root),

@@ -6,8 +6,8 @@ Every Rust block below is the exact text between a named marker in `game/guide/s
 
 ## Pinned Bun
 
-- Install the version in the root `package.json` with `curl -fsSL https://bun.com/install | BUN_INSTALL="$HOME/.bun-<version>" bash -s "bun-v<version>"`, replacing both `<version>`s.
-- Run commands with `$HOME/.bun-<version>/bin/bun`, after `bun install --frozen-lockfile` at the repository root: a page build refuses a bundler other than the `rolldown` that `package.json` pins.
+- **Install Bun.** Replace `<version>` with the number after `bun@` in the engine root's `package.json`. In Bash, run `curl -fsSL https://bun.com/install | BUN_INSTALL="$HOME/.bun-<version>" bash -s "bun-v<version>"`. On Windows, download the matching Windows ZIP for your processor from [Bun releases](https://github.com/oven-sh/bun/releases) and extract `bun.exe` to `%USERPROFILE%\.bun-<version>\bin\bun.exe`.
+- **Install the pinned bundler.** Page builds require the exact version of `rolldown` in `package.json`. From the engine root, run `"$HOME/.bun-<version>/bin/bun" install --frozen-lockfile` in Bash or `& "$env:USERPROFILE\.bun-<version>\bin\bun.exe" install --frozen-lockfile` in Windows PowerShell. Use the same executable for the Bun commands below.
 
 ## A new game
 

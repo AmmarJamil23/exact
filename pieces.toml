@@ -1497,6 +1497,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [1, "Carry raw AppKit pane insets independently of the zoomed layout allocation (LLP 1263.000 D6)."],
   [3, "Publish the selected route’s navigation settings through its existing native data row (LLP 1245.000 S4)."],
   [20, "Resolve inline insets before physical clipping and scroll credit (LLP 1263.000 D2)."],
   [24, "Resolve controller navigation widths in the reading direction before layout (LLP 1263.000 D2)."],
@@ -4087,6 +4088,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [37, "Share zoomed window and local clearance between AppKit columns and lists and follow the acknowledged split frame (LLP 1252 D3)."],
   [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],
   [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
   [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],

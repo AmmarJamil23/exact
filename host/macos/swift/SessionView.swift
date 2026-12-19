@@ -144,6 +144,7 @@ final class SessionView: SessionViewBase {
     retireMacStatusItems(self)
     scrollReports.cancel()
     fieldStorage = nil
+    boxShadowHostStorage = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
@@ -190,8 +191,7 @@ final class SessionView: SessionViewBase {
 
   /// AppKit propagates the window's appearance on the next display pass.
   var isDarkAppearance: Bool {
-    let ap = window?.appearance ?? appearance ?? effectiveAppearance
-    return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    macAppearanceIsDark(window?.appearance ?? appearance ?? effectiveAppearance)
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {

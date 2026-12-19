@@ -108,6 +108,7 @@ private final class ResultPane: UIViewController {
       }
       priorBar = nil
       blank = nil
+      host?.refreshChromeTitles(nil, restored: nav)
       return
     }
     guard parent != nil else { return }

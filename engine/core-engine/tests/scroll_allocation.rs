@@ -227,6 +227,29 @@ fn retiring_a_window_packs_removals_without_per_node_allocations() {
 }
 
 #[test]
+fn applying_frame_changes_to_a_window_allocates_nothing() {
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut consumer = exact_scene::Snapshot::default();
+    let whole = producer.next(rows(32)).unwrap().unwrap();
+    consumer.apply(&whole).unwrap();
+    producer
+        .acknowledge(&exact_scene::Acknowledgement::new(1, 1, 1))
+        .unwrap();
+    let mut moved = rows(32);
+    for row in moved.items.iter_mut().skip(1).step_by(2) {
+        row.node.y += 10.0;
+    }
+    let delta = producer.next(moved.clone()).unwrap().unwrap();
+    assert_eq!(delta.nodes.len(), 32);
+    ALLOCATIONS.with(|c| c.set(Some(0)));
+    let applied = consumer.apply(&delta);
+    let allocated = ALLOCATIONS.with(|c| c.replace(None)).unwrap();
+    applied.unwrap();
+    assert_eq!(consumer.tables(), moved);
+    assert_eq!(allocated, 0);
+}
+
+#[test]
 fn packing_a_window_allocates_for_arenas_instead_of_each_child_list_and_string() {
     fn pack(count: u32, clone_children: bool, clone_text: bool) -> usize {
         let tables = rows(count);

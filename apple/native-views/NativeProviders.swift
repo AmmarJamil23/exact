@@ -5,10 +5,6 @@ import ObjectiveC
   import AppKit
 #endif
 
-private final class AppModuleHostAssocKey {
-  static let token = AppModuleHostAssocKey()
-}
-
 @MainActor
 protocol ModuleServiceLifetime: AnyObject {
   func retire(_ ticket: UInt64)
@@ -17,6 +13,8 @@ protocol ModuleServiceLifetime: AnyObject {
 
 @MainActor
 final class AppModuleHost {
+  private static let token = NSObject()
+  private static let key = UnsafeRawPointer(Unmanaged.passUnretained(token).toOpaque())
   private weak var owner: AnyObject?
   var services: ModuleServiceLifetime?
   private var modules: [ObjectIdentifier: ExactModule] = [:]
@@ -67,12 +65,7 @@ final class AppModuleHost {
     return { [weak self, weak target] in
       guard let target, self?.unique(key) === target, let instance = target.instance
       else { return false }
-      do {
-        try instance.command(command, args: args)
-        return true
-      } catch {
-        return false
-      }
+      return (try? instance.command(command, args: args)) != nil
     }
   }
 
@@ -80,22 +73,18 @@ final class AppModuleHost {
     if let existing = attached(to: owner) { return existing }
     let host = AppModuleHost()
     host.owner = owner
-    objc_setAssociatedObject(owner, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(owner, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(AppModuleHostAssocKey.token).toOpaque())
-  }
-
   static func attached(to owner: AnyObject) -> AppModuleHost? {
-    objc_getAssociatedObject(owner, assocKey()) as? AppModuleHost
+    objc_getAssociatedObject(owner, key) as? AppModuleHost
   }
 
   static func detach(from owner: AnyObject) {
     guard let host = attached(to: owner) else { return }
     host.close()
-    objc_setAssociatedObject(owner, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(owner, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   func module(_ type: ExactModule.Type) -> ExactModule? {
@@ -109,6 +98,10 @@ final class AppModuleHost {
     let instance = type.init(context: context)
     modules[id] = instance
     return instance
+  }
+
+  func forEachModule(_ visit: (ExactModule) -> Void) {
+    for module in modules.values where !closed { visit(module) }
   }
 
   private func close() {

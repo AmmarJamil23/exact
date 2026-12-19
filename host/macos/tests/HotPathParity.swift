@@ -225,6 +225,7 @@ final class Snapshot {
   var entries: [ExactSceneEntry] = []
   var transforms: [UInt32: ExactSceneTransform] = [:]
   var shadows = Set<UInt32>()
+  var wire = shadowWire
   var header = ExactSceneHeader()
   var nodes: [UInt32: ExactSceneNode] = [:]
   var childMap: [UInt32: [UInt32]] = [:]
@@ -424,7 +425,10 @@ let macValuedMask: UInt32 = 1
 struct MacBackground {
   var active = false
   var configurations = 0
-  mutating func configure(_ s: Snapshot, _ n: ExactSceneNode) { configurations += 1 }
+  mutating func configure(_ s: Snapshot, _ n: ExactSceneNode) {
+    configurations += 1
+    active = (s.transforms[n.node]?.transitions ?? 0) & 64 != 0
+  }
   mutating func reset() { configurations = 0 }
   mutating func detach() {}
   func painted(_ l: CALayer) {}
@@ -465,6 +469,7 @@ struct ExactSceneEntry {
 
 struct ExactSceneTransform {
   var node: UInt32
+  var transitions: UInt32 = 0
   var scale: Float = 1
   var axis_z: Float = 1
   var angle: Float = 0
@@ -497,9 +502,8 @@ func finishAppFieldComposition(_ host: SessionView) -> Bool { false }
 func postAppBack(_ session: UnsafeMutableRawPointer) -> Bool { false }
 
 struct ExactSceneBoxShadow {}
-func stringBytes(_ body: (Int) -> String) -> String { body(0) }
-func exact_snapshot_side_text(_ raw: Int, _ table: UInt32, _ id: UInt64, _ target: Int) -> String {
-  shadowWire
+extension Snapshot {
+  func sideText(_ id: UInt32, _ table: SceneTable) -> String { wire }
 }
 
 struct MacRouteOwners {
@@ -552,8 +556,7 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   ) {
     configurations += 1
   }
-  func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {}
-  func resetForRecycle() { configurations = 0 }
+  func resetForRecycle(live: Bool = false) { configurations = 0 }
 }
 
 final class SceneLinkTextView: SceneControlView {
@@ -568,7 +571,8 @@ final class SessionView: NSView {
   var geometryObservers: SessionView { self }
   func moved(_ host: SessionView, _ root: UInt32) {}
 
-  override var isFlipped: Bool { true }
+  var flip = true
+  override var isFlipped: Bool { flip }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: NSView] = [:]
@@ -581,7 +585,7 @@ final class SessionView: NSView {
   let routeRoots = AppRouteRoots()
   let routeSheets = AppRouteSheets()
   let retired = false
-  let isDarkAppearance = false
+  var isDarkAppearance = false
   let shadows = MacBoxShadowHost()
   func activeFocusedMacNodeId() -> UInt32? { nil }
   var routeOwners = MacRouteOwners()
@@ -1441,6 +1445,16 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
       rev.raising = [2]
     })
   precondition(host.lastApplyPlacementCount == 1 && horizontal.configurations == 1)
+  for policy: UInt32 in [64, 0] {
+    try! host.apply(
+      makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
+        rev.transforms = [2, 4].map { .init(node: $0, transitions: policy) }
+        rev.raising = [2, 4]
+      })
+    precondition(tick.backgroundTransition.active == (policy != 0), "stale box transition policy")
+    precondition(
+      horizontal.backgroundTransition.active == (policy != 0), "stale text transition policy")
+  }
   try! host.apply(
     makeRevision(&revNum, whole: false, roots: [1]) { _, add in
       add(1, .box, SceneFlag.authoredInert, 0, 0, 240, 100, [2, 3, 4])
@@ -1459,4 +1473,6 @@ MainActor.assumeIsolated {
   checkRouteVisibility()
   checkBoxLayerPixelParity()
   checkKeyListenersFocusPlacementAndScrollExtent()
+  checkLiveRecycleAndRetiredSubtreeLeaves()
+  checkOuterShadows()
 }

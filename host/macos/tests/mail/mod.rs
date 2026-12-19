@@ -6,6 +6,7 @@ mod placement;
 mod retained;
 mod store;
 mod video;
+mod zoom;
 
 use super::*;
 use exact_engine_api::Reply;

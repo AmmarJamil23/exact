@@ -120,7 +120,7 @@ extension SessionView {
     } else {
       currentCursor = .arrow
     }
-    currentCursor.set()
+    if NSCursor.current !== currentCursor { currentCursor.set() }
   }
 
   func refreshPointerTarget() {

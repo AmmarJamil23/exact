@@ -440,13 +440,7 @@ impl Args<'_> {
                 return Ok(only.clone());
             }
         }
-        let est = items.iter().fold(
-            separator
-                .len()
-                .saturating_mul(items.len().saturating_sub(1)),
-            |n, v| n.saturating_add(v.text_len().max(4)),
-        );
-        let mut out = String::with_capacity(est.min(MAX_STRING).min(4096));
+        let mut out = String::new();
         lists::join_into(items, separator, MAX_STRING, &mut out).map_err(|e| match e {
             lists::JoinError::Type => self.mismatch(),
             lists::JoinError::TooLong => Trap::StringTooLong { pc: self.pc },
