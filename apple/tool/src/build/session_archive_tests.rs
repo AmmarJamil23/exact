@@ -66,6 +66,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             .iter()
             .find(|arg| arg.starts_with("build.rustflags="))
             .unwrap();
+        assert!(flags.contains("exact_literal_timers"), "{flags}");
         for flag in [
             "exact_vectors",
             "exact_typography",

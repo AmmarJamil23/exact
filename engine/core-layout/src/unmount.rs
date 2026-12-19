@@ -160,11 +160,8 @@ impl CoreLayoutDriver {
         self.clear_intrinsic(id);
         self.clear_reservation(id);
         self.clear_text_runs(id);
-        if !self.covered.is_empty() && self.covered.contains(&id) {
-            if self.txn_active && self.covered_before.is_none() {
-                self.covered_before = Some(self.covered.clone());
-            }
-            self.covered.remove(&id);
+        if !self.covered.is_empty() && self.covered.remove(&id) && self.txn_active {
+            self.undo.push(DriverUndo::Covered(id, true));
         }
         let captions = old.captions.clone();
         if self.txn_active {

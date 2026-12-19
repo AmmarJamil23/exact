@@ -38,6 +38,14 @@ pub(super) enum DriverUndo {
     MathReader(SlotId, bool),
     InlineLines(SlotId, Option<LinesId>),
     RunChildren(SlotId, Option<Vec<NodeKey>>),
+    Intrinsic(SlotId, Option<(f32, f32)>),
+    Reservation(SlotId, Option<alloc::rc::Rc<str>>),
+    TextRuns(
+        SlotId,
+        Option<alloc::rc::Rc<[exact_core::layout_seam::OwnedTextRun]>>,
+    ),
+    Covered(SlotId, bool),
+    DirtyButton(SlotId, bool),
     ButtonChanged {
         key: NodeKey,
         old: Option<(bool, Solver)>,

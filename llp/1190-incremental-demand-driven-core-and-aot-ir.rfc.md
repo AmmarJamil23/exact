@@ -685,7 +685,7 @@ A numeric or pixel box length between layout units keeps its binary32 point valu
 
 A painted border keeps its authored binary32 width on each side. A literal, a choice between fixed widths and a width computed at runtime enter layout when the width rounds to a nonnegative signed layout unit. A product with a runtime edge expression links the scalar parser and records the result on the host row, including inside a conditional region. The solver rounds each side to the nearest 1/64 px, with ties up. A 0.333 px side takes 21 units and still paints at 0.333 px. A change to 0.334 px changes the host row even when the box stays put. An edge beyond the coordinate range remains refused.
 
-Native single-line fields and text areas retain each edge of the content box, including border and padding, through layout and publication. A restyle can move text inside fixed bounds. Publish the changed `FieldInsets` or remove the row when all four edges return to zero. The AppKit field appearance is independent of the presence of either insets or paint (LLP 1172.023.000 R3).
+Text labels, native single-line fields and text areas retain each edge of the content box, including border and padding, through layout and publication. A restyle can move text inside fixed bounds. Publish the changed `FieldInsets` or remove the row when all four edges return to zero. The compact display carries label insets in its companion for the same revision. The AppKit field appearance is independent of the presence of either insets or paint (LLP 1172.023.000 R3).
 
 A native flex container passes all four directions to the layout solver
 (LLP 1186.000 S5). `row-reverse` and `column-reverse` reverse the main axis

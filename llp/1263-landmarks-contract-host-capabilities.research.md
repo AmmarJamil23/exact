@@ -721,6 +721,14 @@ At the end of a list, focus the header search field or a floating find field. In
 
 On the Duo and SE simulators, discard the saved search row when the list accepts a new vertical request (LLP 1263.002 D2). With 347 points of keyboard clearance for header search and 320 for the floating field, the list followed the bottom to 1,677 and 1,650 respectively. Changing only `scrollLeft` to 20 kept that horizontal position and restored the original row in each case.
 
+### R97. Can two searches start at the same row and scroll different distances?
+
+On the open Duo simulator running iOS 27.2, start at `/` and enter `e`. Drag from (600, 315) to (600, 75) slowly and hold for a quarter second before release. Measure result 1004 in window coordinates. In both apps it started at 356⅓ points. The list top moved from 82 to 24 as the title collapsed. The reference row moved 230 points to 126⅓. In the port it moved 288 points to 68⅓. Both returned the first row to 122⅓ after Clear and a new query.
+
+Put `-exact-safe-area-ignore="container top"` on the results column. Two alternating comparisons measured 288 points of travel without the declaration and 230 with it. Putting it on the list itself started the first row at 40⅓ in the window, under the bar. For empty results, wrap the message in a stationary column with `padding-top="var(--exact-safe-area-inset-top, 0px)"`. Using that inset as the message’s own margin moved its measurement edge and the engine refused the edit.
+
+With the wrapper, appending `zxzz` to `a` in one operation and one letter at a time both produced the full query. In both runs the message started at 82 and result 1011 after the drag was 414⅓ points below the list top, matching R39. The held drag missed the original 340-point travel bound in the reference as well. Keep that gesture check separate. The port’s list ended at the keyboard and its cell started at x = 320. The reference list continued behind the keyboard and its cell started at x = 340. These are settled simulator observations (LLP 1263.002 D2).
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

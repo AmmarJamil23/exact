@@ -754,13 +754,19 @@ where
 
     /// Display a refused input after rollback, even when the host has no turn inspector.
     pub fn turn_error(&self, verdict: Verdict) -> String {
-        if const { SELECT & (exact_core_plan::MOUNTED_STYLE | exact_core_plan::BOUND_STYLE) != 0 }
-            && verdict == Verdict::CommitRefused
-        {
+        let styles = SELECT & (exact_core_plan::MOUNTED_STYLE | exact_core_plan::BOUND_STYLE) != 0;
+        if (styles || cfg!(not(exact_literal_timers))) && verdict == Verdict::CommitRefused {
             let last = self.action_refusal(self.recorded().saturating_sub(1));
-            if let Some(ActionError::MalformedStyle { binding }) = last.map(|r| &r.error) {
-                let detail = exact_core_plan::style_refusal(&self.plan, *binding);
-                return format!("turn {verdict:?}. {detail}");
+            match last.map(|r| &r.error) {
+                Some(ActionError::MalformedStyle { binding }) if styles => {
+                    let detail = exact_core_plan::style_refusal(&self.plan, *binding);
+                    return format!("turn {verdict:?}. {detail}");
+                }
+                #[cfg(not(exact_literal_timers))]
+                Some(ActionError::TaskInterval) => {
+                    return "TaskInterval: use a whole delay from 1 through 4294967295 ms".into();
+                }
+                _ => {}
             }
         }
         format!("turn {verdict:?}; inspect the engine record")

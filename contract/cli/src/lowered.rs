@@ -873,6 +873,8 @@ fn compile_file_lowered_with_holes<'a>(
                     LoweredPlan::Ordinary(p) => p,
                     LoweredPlan::Collection(p, _) => p.plan(),
                 };
+                crate::vnext::check_delays(plan, &checked.expanded.root)
+                    .map_err(|all| each(all, |e| e))?;
                 for row in plan.resources.iter() {
                     if plan.str(row.source) != exact_plan_analysis::page::SOURCE {
                         continue;

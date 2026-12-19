@@ -275,22 +275,19 @@ impl Mirror {
                 node.placeholder = r.string();
                 let has_hints = r.u8();
                 node.picker = None;
-                node.field_insets = [0.; 4];
                 node.field_hints = match has_hints {
-                    0 => None,
-                    1 | 3 => {
-                        let packed = r.u32();
-                        let color = r.u32();
-                        if has_hints == 3 {
-                            node.field_insets = std::array::from_fn(|_| r.f32());
-                        }
-                        Some(exact_android::fields::unpack_traits(packed, color))
-                    }
+                    0 | 4 => None,
+                    1 | 3 => Some(exact_android::fields::unpack_traits(r.u32(), r.u32())),
                     2 => {
                         node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
                         None
                     }
                     other => panic!("unexpected field_hints tag {other}"),
+                };
+                node.field_insets = if matches!(has_hints, 3 | 4) {
+                    std::array::from_fn(|_| r.f32())
+                } else {
+                    [0.; 4]
                 };
             }
         }

@@ -13,6 +13,7 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     let mut base_mask: u128 = 0;
     let mut comp_mask: u128 = 0;
     let mut frames_mask: u128 = 0;
+    let mut timer_mask: u128 = 0;
     let mut failure_mask: u128 = 0;
     let mut paginated_mask: u128 = 0;
     let mut core_mask: u128 = 0;
@@ -54,6 +55,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             frames_mask |= bit;
         } else if t.component_extension {
             comp_mask |= bit;
+        } else if t.timer_extension {
+            timer_mask |= bit;
         } else if t.failure_extension {
             failure_mask |= bit;
         } else if t.paginated_extension {
@@ -67,7 +70,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             core_mask |= bit;
         }
     }
-    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask;
+    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask | timer_mask;
+    let _ = writeln!(w, "    /// Mask admitting delays evaluated at arm time.\n    pub const TIMER_MASK: u128 = {timer_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting mutation failure handlers.\n    pub const FAILURE_MASK: u128 = {failure_mask:#034x};");
     let _ = writeln!(
         w,

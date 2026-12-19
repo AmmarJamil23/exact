@@ -210,6 +210,9 @@ component App:
       button "Next" press=advance testId="next"
       textarea rows=1 font-size=14 aria-label="Plain" testId="plain"
       textarea rows=1 font-size=14 padding=8 aria-label="Padded" testId="padded"
+      text "Ready for pickup" width=200 height=48 box-sizing="border-box" testId="label"
+        border-left-style="solid" border-left-color="#123456" border-left-width=(stage < 2 ? 4 : 0)
+        padding=(stage == 0 ? 8 : stage == 1 ? 2 : 0)
       textarea rows=1 font-size=14 height=36 width=200 box-sizing="border-box" aria-label="Fixed" testId="fixed"
         border-style="solid" border-color="#123456" border-width=(stage == 1 ? 1 : 0)
         padding-top=(stage == 0 ? 8 : stage == 1 ? 2 : 0)
@@ -235,8 +238,11 @@ component App:
     assert_eq!(padded.frame[3] - 16., plain.frame[3]);
 
     let fixed = scene.by_test_id("fixed").unwrap();
+    let label = scene.by_test_id("label").unwrap();
     let next = scene.by_test_id("next").unwrap();
     let frame = scene.nodes[&fixed].frame;
+    let label_frame = scene.nodes[&label].frame;
+    assert_eq!(scene.nodes[&label].field_insets, [8., 8., 8., 12.]);
     assert_eq!(scene.nodes[&fixed].field_insets, [8.; 4]);
     for (time, edges) in [(1, [3., 7., 5., 19.]), (2, [0.; 4])] {
         assert!(session.press(scene.revision, next, scene.nodes[&next].generation, time));
@@ -244,6 +250,9 @@ component App:
         assert!(!delta.whole);
         assert_eq!(scene.nodes[&fixed].frame, frame);
         assert_eq!(scene.nodes[&fixed].field_insets, edges);
+        assert_eq!(scene.nodes[&label].frame, label_frame);
+        let expected = if time == 1 { [2., 2., 2., 6.] } else { [0.; 4] };
+        assert_eq!(scene.nodes[&label].field_insets, expected);
     }
 }
 

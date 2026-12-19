@@ -177,14 +177,13 @@ impl LayoutRow {
                 0
             },
             border: borders.map_or_else(Default::default, |read| read(style)),
-            #[cfg(exact_native)]
-            field_insets: match self.interior.as_deref() {
-                Some([LayoutInterior::FieldInsets(edges)]) => *edges,
-                _ => [0; 4],
-            },
-            scroll_bounds: match self.interior.as_deref() {
+            bounds: match self.interior.as_deref() {
                 Some([LayoutInterior::Scroll(bounds)]) => *bounds,
-                _ => ScrollBounds::default(),
+                Some([LayoutInterior::FieldInsets(edges)]) => ScrollBounds {
+                    padding: *edges,
+                    ..Default::default()
+                },
+                None => ScrollBounds::default(),
             },
             typography: style.typography(),
             interactive: style.interactive(),

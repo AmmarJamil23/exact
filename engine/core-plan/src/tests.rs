@@ -29,7 +29,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
-    decoder: Decoder::with_failures(u32::MAX, true),
+    decoder: Decoder::with_timer_delays(u32::MAX, true, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -472,6 +472,8 @@ component App:
     change(tick)
   task frameBeat mount:
     every(frame, tick)
+  task retry key=count:
+    after(count + 1, tick)
   view:
     column contextmenu=tick:
       text `${count}/${reading.timestamp}`
@@ -501,7 +503,17 @@ component App:
     let poll_plan = Plan::decode(&poll_builder.finish().unwrap().encode()).unwrap();
     let clock = &poll_plan.resources[0];
     assert_eq!((clock.args.len, clock.context), (1, 1));
+    let literals = Links {
+        decoder: Decoder::new(TIMERS, false),
+        ..DYNAMIC
+    };
+    assert_eq!(
+        literals.admitted_tables_mask() & exact_plan::table_id::TIMER_MASK,
+        0
+    );
+    assert!(literals.admit(&poll_plan).is_err());
     let poll_adm = DYNAMIC.admit(&poll_plan).unwrap();
+    assert_eq!(poll_adm.used.get("table.timer_delays"), Some(&1));
     assert_eq!(poll_adm.used.get("resources.context"), Some(&1));
     let refresh_src = r#"
 component App:

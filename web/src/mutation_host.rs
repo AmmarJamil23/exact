@@ -386,7 +386,7 @@ pub(super) fn route_turn(
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
         // Only the enclosing turn can release requests, timers and persisted writes.
-        // A successful blur supplies the timer keys for the final view.
+        // A successful blur supplies the timer keys and delays for the final view.
         let (outer, nested) = if plan.timers.is_empty() {
             ("", "")
         } else {

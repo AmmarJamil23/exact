@@ -230,7 +230,12 @@ impl super::LayoutRow {
 impl super::Extended {
     /// A box without its own scroll geometry is its own port.
     pub fn scroll(&self) -> Option<ScrollBounds> {
-        (self.scroll_flags & 2 != 0).then_some(self.scroll_bounds)
+        (self.scroll_flags & 2 != 0).then_some(self.bounds)
+    }
+
+    pub fn content_insets(&self) -> Option<[f32; 4]> {
+        let edges = self.bounds.padding;
+        (self.scroll().is_none() && edges != [0; 4]).then(|| edges.map(super::points))
     }
 
     pub fn scrollbar_width(&self) -> u8 {
@@ -243,8 +248,10 @@ impl super::Extended {
 
     #[cfg(test)]
     pub(crate) fn clear_scroll(&mut self) {
-        self.scroll_flags &= !2;
-        self.scroll_bounds = ScrollBounds::default();
+        if self.scroll().is_some() {
+            self.scroll_flags &= !2;
+            self.bounds = ScrollBounds::default();
+        }
     }
 }
 
@@ -264,7 +271,6 @@ impl ScrollBounds {
 pub enum LayoutInterior {
     Scroll(ScrollBounds),
     /// Top, right, bottom and left distances from the border box to the content, in 1/64 px.
-    #[cfg(exact_native)]
     FieldInsets([i32; 4]),
 }
 

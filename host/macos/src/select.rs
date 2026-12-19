@@ -141,6 +141,7 @@ selection_flags! {
         localized: false,
         button_metrics: false,
         root_settings: false,
+        timer_delays: true,
     }
     swift {
         worker_engine: false,
@@ -517,14 +518,13 @@ pub(crate) fn select_with_modules(
         app_modules,
         app_module_views: local_views,
         wakelock: exact_core_plan::wakelock_required(plan),
-        orientationlock: false,
-        audio: false,
         clipboard_writer: exact_core_plan::clipboard_writer_required(plan),
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
         wall_clock: selection::reads_wall_clock(plan) || plan.locale.is_some(),
         localized: plan.locale.is_some(),
         root_settings: plan.root_settings_required(),
+        timer_delays: plan.has_timer_delays(),
         mac_store: config.store.then(|| "store.rs".into()),
         mac_store_sources: if config.store && config.store_sources.is_empty() {
             exact_core_plan::app_sources(plan)

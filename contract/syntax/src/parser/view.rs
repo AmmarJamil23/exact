@@ -7,15 +7,9 @@ type IfBranch = (Span, Expr, Vec<Node>);
 impl Parser<'_> {
     #[inline(never)]
     pub(super) fn record_extent(&mut self, span: Span) {
-        let end = self.tokens[..self.pos].iter().rev().find(|t| {
-            !matches!(
-                t.kind,
-                TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
-            )
-        });
         self.names
             .extents
-            .insert(span, end.map_or(span, |t| t.span));
+            .insert(span, self.last_content_span.unwrap_or(span));
     }
 
     pub(super) fn view_block(&mut self) -> R<Vec<Node>> {

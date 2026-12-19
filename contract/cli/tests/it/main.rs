@@ -27,6 +27,7 @@ mod collection_bounds;
 mod color_scheme;
 mod color_spaces;
 mod compose;
+mod computed_delay;
 mod control_roles;
 mod current;
 mod dataset;

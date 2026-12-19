@@ -124,7 +124,9 @@ impl RowRun {
                 // its layout box, or precede the top of its containing row.
                 let lines = i32::try_from(text.len()).ok()?.checked_add(1)?;
                 let line = font::LINE.checked_mul(text_scale(view.snapshot, label))?;
-                let reach = lines.checked_mul(i32::try_from(line).ok()?)?;
+                let top = view.companion.insets.get(&label).map_or(0, |e| pixel(e[0]));
+                let height = lines.checked_mul(i32::try_from(line).ok()?)?;
+                let reach = top.checked_add(height)?;
                 run.above = run.above.max(-(c.y as i32));
                 run.below = run
                     .below
@@ -561,11 +563,12 @@ fn node<'scene, const HARDWARE: bool>(
     out.visited += 1;
     let record = item.node;
     let (change, fill) = sample(id);
-    let origin = (
+    let (x, y) = (
         from.origin.0 + record.x + f32::from(change.dx),
         from.origin.1 + record.y + f32::from(change.dy),
     );
-    let rect = Rect::snap(origin.0, origin.1, record.width, record.height);
+    let (w, h) = (record.width, record.height);
+    let rect = Rect::snap(x, y, w, h);
     let alpha =
         (from.alpha as f32 * meta.map_or(1.0, |m| m.opacity.clamp(0.0, 1.0))).round() as u32;
     let kind = Kind::of(record.kind).unwrap_or(Kind::Box);
@@ -629,14 +632,15 @@ fn node<'scene, const HARDWARE: bool>(
         );
     } else if kind == Kind::Text && !delegated {
         if let Some((_, text)) = snapshot.row::<Text>(id) {
+            let content = |&[t, r, b, l]: &[f32; 4]| Rect::snap(x + l, y + t, w - l - r, h - t - b);
             let label = Label {
                 id,
                 text,
-                rect,
+                rect: view.companion.insets.get(&id).map_or(rect, content),
                 clip: from.clip,
                 ink: faded(label_ink(), alpha),
                 button: false,
-                white_space: white_space(view.companion.nodes.get(&id)),
+                white_space: white_space(meta),
             };
             if !native.label(view, &mut out.frame, label, batch) {
                 lines::<HARDWARE>(view.snapshot, &mut out.frame, label, batch);
@@ -655,18 +659,13 @@ fn node<'scene, const HARDWARE: bool>(
         let mut below = Inherited {
             palette,
             moving,
-            origin,
+            origin: (x, y),
             ink: ink(),
             alpha,
             ..from
         };
         if let Some((clip, _)) = snapshot.row::<ClipRect>(id) {
-            let port = Rect::snap(
-                origin.0 + clip.x,
-                origin.1 + clip.y,
-                clip.width,
-                clip.height,
-            );
+            let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
             below.clip = from.clip.within(port);
             // Rounded corners clip at the padding edge they round.
             let padding = inner(rect, radii, widths);

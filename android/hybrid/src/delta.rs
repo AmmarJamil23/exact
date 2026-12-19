@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[cfg(exact_dynamic_colours)]
 use crate::dynamic_colours;
 #[cfg(exact_native)]
-use crate::material;
+use crate::{fields::uses_insets, material};
 use crate::{
     Session, AX_VALUE_MAX, AX_VALUE_TAIL_MAGIC, FLAG_AX_CHECKED, FLAG_AX_COLLAPSED,
     FLAG_AX_EXPANDED, FLAG_AX_HIDDEN, FLAG_AX_INVALID, FLAG_AX_LIVE_ASSERTIVE, FLAG_AX_LIVE_OFF,
@@ -537,7 +537,7 @@ impl Session {
             }
             #[cfg(exact_native)]
             for row in &rev.field_insets {
-                if crate::fields::is_textarea(snapshot, row.node) {
+                if uses_insets(snapshot, row.node) {
                     add_mask(row.node, MASK_META_STR);
                 }
             }
@@ -575,9 +575,7 @@ impl Session {
                     #[cfg(exact_native)]
                     Some(Table::FieldHints) => MASK_META_STR,
                     #[cfg(exact_native)]
-                    Some(Table::FieldInsets) if crate::fields::is_textarea(snapshot, id) => {
-                        MASK_META_STR
-                    }
+                    Some(Table::FieldInsets) if uses_insets(snapshot, id) => MASK_META_STR,
                     #[cfg(all(exact_native, exact_date_input))]
                     Some(Table::FormControl) => MASK_META_STR,
                     #[cfg(exact_canvas_images)]

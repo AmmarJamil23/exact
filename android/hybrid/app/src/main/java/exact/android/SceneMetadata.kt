@@ -115,7 +115,7 @@ internal fun applyAccessibilityNodeRoleAndRange(info: AccessibilityNodeInfo, nod
     }
 }
 
-internal class FieldHints(
+internal data class FieldHints(
     val traits: Int,
     val placeholderColor: Int,
     val top: Float = 0f,

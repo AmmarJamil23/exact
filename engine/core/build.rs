@@ -4,6 +4,7 @@ use exact_schema::metrics;
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_button_metrics)");
     println!("cargo:rustc-check-cfg=cfg(exact_core_product)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
@@ -60,13 +61,9 @@ fn main() {
         (h * 64.) as i32
     )
     .unwrap();
-    let mark = metrics::length_in(exact_schema::metric::MARK_SIZE, Web, 16., 16.).unwrap_or(13.);
-    let sw_w = metrics::length_in(exact_schema::metric::SWITCH_WIDTH, Web, 16., 16.).unwrap_or(38.);
-    let sw_h =
-        metrics::length_in(exact_schema::metric::SWITCH_HEIGHT, Web, 16., 16.).unwrap_or(22.);
-    let range_h =
-        metrics::length_in(exact_schema::metric::RANGE_HEIGHT, Web, 16., 16.).unwrap_or(16.);
     let to_u = |v: f32| (v * 64. + 0.5) as i32;
+    let web_units = |id, fallback| to_u(metrics::length_in(id, Web, 16., 16.).unwrap_or(fallback));
+    let mark = web_units(exact_schema::metric::MARK_SIZE, 13.);
     writeln!(
         out,
         "pub(crate) const CONTROL_SIZES: [[i32; 2]; 8] = [\n\
@@ -79,14 +76,14 @@ fn main() {
          [{}, {}], // Time\n\
          [{}, {}], // DateTimeLocal\n\
          ];",
-        to_u(mark),
-        to_u(mark),
-        to_u(sw_w),
-        to_u(sw_h),
+        mark,
+        mark,
+        web_units(exact_schema::metric::SWITCH_WIDTH, 38.),
+        web_units(exact_schema::metric::SWITCH_HEIGHT, 22.),
         to_u(46.0),
         to_u(36.0),
         to_u(129.0),
-        to_u(range_h),
+        web_units(exact_schema::metric::RANGE_HEIGHT, 16.),
         to_u(347.0),
         to_u(25.0),
         to_u(164.0),
