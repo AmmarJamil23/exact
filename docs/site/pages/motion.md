@@ -191,6 +191,8 @@ component Photo:
 - **Scroll:** `scroll=` takes `yield`, `block`, `simultaneous`, `directional` or `handoff`, and sets how the gesture shares a touch with an enclosing scroll view.
 - **Limits:** 16 detents in a clause, 16 touches at once, and `sequence` and `require-failure` chains at most 8 deep. On release, the host settles the element with its own spring (stiffness, damping, mass): 300, 32, 1 on iOS, 320, 34, 1 on Android and 280, 30, 1 on the web.
 
+To page through photos on a one-finger drag, use `gesture="pan(x); photo-transform(); pinch(min-delta=0); simultaneous(0,1); simultaneous(1,2); exclusive(2,0)"`. The photo owns pan and zoom. A second touch cancels the horizontal pan for that drag, even if the photo returns to fit. Declare the pan first so `panrelease` can set a flag before `transformrelease`. In `transformrelease`, change pages only when the flag is set, the photo fits and the horizontal travel passes your threshold. Clear the flag on every release.
+
 The web runs gestures in a WebAssembly runtime, `motion.wasm`. A release can supply the `web-motion` part. In a checkout, `exact check web` and web builds reuse a compatible runtime or build it offline with Cargo for `wasm32-unknown-unknown`. You can also set `EXACT_WEB_MOTION_WASM` to a matching `exact_web_motion.wasm`. See [Publish gestures](../../@main/web/AUTHORING.md#publish-gestures).
 
 On iOS, gestures require a standalone app build. The shared Simulator host omits them. Android runs every clause with the system's touch slop. macOS accepts gestures but does not deliver them yet.
