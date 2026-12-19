@@ -4,6 +4,38 @@ pub type Session<E> = crate::SessionState<E>;
 #[cfg(exact_native)]
 pub use crate::native::native_input;
 
+#[cfg(all(exact_native, exact_host_appkit))]
+pub type DialogReceiver = extern "C" fn(*mut core::ffi::c_void, u32, u32, u32, u32, u32);
+#[cfg(all(exact_native, not(exact_host_appkit)))]
+pub type DialogReceiver = extern "C" fn(*mut core::ffi::c_void, u32, bool);
+
+#[cfg(exact_native)]
+pub fn deliver_dialog_commands(
+    commands: Vec<exact_engine_api::DialogCommand>,
+    context: *mut core::ffi::c_void,
+    receive: DialogReceiver,
+) -> Result<(), String> {
+    #[cfg(not(exact_host_appkit))]
+    {
+        use exact_engine_api::DialogAction;
+        if commands
+            .iter()
+            .any(|c| !matches!(c.action, DialogAction::ShowModal | DialogAction::Close))
+        {
+            return Err("UIKit requires showModal or close for a dialog command".into());
+        }
+        for c in commands {
+            receive(context, c.target, c.action == DialogAction::ShowModal);
+        }
+    }
+    #[cfg(exact_host_appkit)]
+    for c in commands {
+        let (action, generation, source, mount) = c.native_arguments();
+        receive(context, c.target, action, generation, source, mount);
+    }
+    Ok(())
+}
+
 #[doc(hidden)]
 pub unsafe fn read<'a>(bytes: *const u8, len: usize) -> Result<&'a str, String> {
     super::read(bytes, len)
@@ -63,6 +95,28 @@ macro_rules! core_entries {
         ) -> bool {
             $crate::exact_session_orientationlock(raw, sample, out)
         }
+        /// # Safety
+        /// The session is live and exclusive.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "take_delivery_check")]
+        pub unsafe extern "C" fn exact_session_take_delivery_check(
+            raw: *mut $crate::Session,
+        ) -> bool {
+            $crate::exact_session_take_delivery_check(raw)
+        }
+        /// # Safety
+        /// The session is live and exclusive.
+        #[cfg(not(exact_apple_canvas))]
+        #[export_name = concat!($prefix, "delivery_checked")]
+        pub unsafe extern "C" fn exact_session_delivery_checked(
+            raw: *mut $crate::Session,
+            status: u8,
+            seq: u64,
+            staged: bool,
+        ) -> bool {
+            $crate::exact_session_delivery_checked(raw, status, seq, staged)
+        }
+
         // Canvas drains haptics from its drawing session through the unprefixed entry.
         #[cfg(not(exact_apple_canvas))]
         #[export_name = concat!($prefix, "take_haptics")]

@@ -577,19 +577,16 @@ macro_rules! host_entries {
         }
         /// # Safety
         /// Supply the live, exclusive session for this constructor family
-        /// and a null or writable pointer for each placement output.
+        /// and a null or writable end tolerance.
         #[cfg(exact_host_appkit)]
-        #[export_name = concat!($prefix, "list_placement_v2")]
-        pub unsafe extern "C" fn list_placement(raw: *mut c_void, node: u32, shift: *mut f64, end_slack: *mut f64) -> usize {
+        #[export_name = concat!($prefix, "list_rows")]
+        pub unsafe extern "C" fn list_rows(raw: *mut c_void, node: u32, end_slack: *mut f64) -> usize {
             let s = &mut *raw.cast::<Session<$e>>();
-            let placement = s.engine().ok().and_then(|e| e.engine.list_placement(node)).unwrap_or_default();
-            if !shift.is_null() {
-                *shift = placement.shift;
-            }
+            let rows = s.engine().ok().and_then(|e| e.engine.list_rows(node)).unwrap_or_default();
             if !end_slack.is_null() {
-                *end_slack = placement.end_slack;
+                *end_slack = rows.end_slack;
             }
-            placement.count
+            rows.count
         }
         /// # Safety
         /// Session is live and exclusive.
@@ -933,30 +930,7 @@ exact_apple_session::native_input_installers!(
 );
 
 #[cfg(exact_native)]
-pub fn deliver_dialog_commands(
-    commands: Vec<DialogCommand>,
-    context: *mut c_void,
-    receive: extern "C" fn(*mut c_void, u32, bool),
-) -> Result<(), String> {
-    if commands.iter().any(|command| {
-        !matches!(
-            command.action,
-            DialogAction::ShowModal | DialogAction::Close
-        )
-    }) {
-        return Err(
-            "dialog acknowledgement returned a popover action; publish ShowModal or Close".into(),
-        );
-    }
-    for command in commands {
-        receive(
-            context,
-            command.target,
-            command.action == DialogAction::ShowModal,
-        );
-    }
-    Ok(())
-}
+pub use exact_apple_session::captured_session::{deliver_dialog_commands, DialogReceiver};
 
 #[cfg(exact_native)]
 pub fn select_dialog_carrier(
@@ -1039,7 +1013,7 @@ pub(crate) mod dialogs {
         raw: *mut c_void,
         ack: *const Acknowledgement,
         context: *mut c_void,
-        receive: extern "C" fn(*mut c_void, u32, bool),
+        receive: DialogReceiver,
     ) -> bool {
         let session = &mut *raw.cast::<DialogSession>();
         let result = session.engine().and_then(|loaded| {

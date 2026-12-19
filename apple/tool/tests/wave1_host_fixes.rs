@@ -1,17 +1,7 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator regression tests for Wave 1 Apple host fixes (`LLP 1241`):
-//! compiles the real production Swift files (`Style.swift`, `App.swift`, `Dialogs.swift`,
-//! `Applier.swift`, `ModalPresent.swift`) for `iphonesimulator` and executes them on a real
-//! iOS Simulator via `xcrun simctl spawn` to verify:
-//! 1. `Style.swift` `sceneHit` respects `layer.zPosition` ordering (descending `zPosition`,
-//!    reverse subview tie-breaking, zero-allocation fast path).
-//! 2. `App.swift` `ScreenController.fitViewport` applies keyboard avoidance even when
-//!    `viewport-fit="cover"` is true while keeping full-bleed geometry when keyboard is closed.
-//! 3. `Dialogs.swift` updates open `UIAlertAction.isEnabled` in place when only `disabled`
-//!    changes, still refuses structural action-list edits, and retries `DialogHost.show()` when
-//!    the presenting controller is mid-transition.
-//! 4. `Applier.swift` `SessionView.dispose()` clears held delegates/caches/collections cleanly.
+//! Exercise the production UIKit host in the iOS Simulator (LLP 1241).
+//! Run each seeded variant against the same probe as the original host.
 
 #[path = "navigation/applier_helpers.rs"]
 mod applier_helpers;
@@ -21,12 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
+    tool.ancestors().nth(2).unwrap().to_owned()
 }
 
 struct SimulatorLease {
@@ -513,6 +499,7 @@ final class FakeRootView: UIView {
 final class SessionView: UIView {
   let identity: UInt64
   var viewportCover = true
+  var rotatingFrom: CGSize?
   var lastResize: CGRect = .zero
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -669,20 +656,18 @@ struct ViewportKeyboardMain {
 fn viewport_cover_applies_keyboard_avoidance_and_refuses_bypass_seed() {
     let sdk = sim_sdk();
     let triple = sim_target();
-    let app_src = fs::read_to_string(repo_root().join("apple/swift/App.swift"))
-        .unwrap()
-        .replacen(
-            "@main\nfinal class AppDelegate",
-            "final class AppDelegate",
-            1,
-        );
+    let app_src = include_str!("../../swift/App.swift").replacen("@main\n", "", 1);
+    let (rotation, _) = include_str!("../../swift/Viewport.swift")
+        .split_once("#if SCROLL && VIEWPORT")
+        .unwrap();
 
+    let harness = format!("{rotation}\n{VIEWPORT_KB_HARNESS_SWIFT}");
     let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
         let app_path = dir.join("App.swift");
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&app_path, src).unwrap();
-        fs::write(&harness_path, VIEWPORT_KB_HARNESS_SWIFT).unwrap();
+        fs::write(&harness_path, &harness).unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -996,7 +981,7 @@ struct DisposeMain {
     view.entryByNode[1] = ExactSceneEntry(node: 1, visit: 1, outlet: 1)
     view.orderIndex = [ObjectIdentifier(view): [ObjectIdentifier(field): 0]]
     view.orderKeeps = [ObjectIdentifier(view): [ObjectIdentifier(field)]]
-    view.rowArchetypePool[1] = [UIView()]
+    view.recyclePool = NSObject()
     view.navigation[1] = nav
     view.routeDetents[1] = [.medium()]
     view.windowHost = delegateObj
@@ -1012,7 +997,7 @@ struct DisposeMain {
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")
-    check(view.rowArchetypePool.isEmpty, "dispose must clear rowArchetypePool")
+    check(view.recyclePool == nil, "dispose must release the view and layer pool")
     check(view.routeDetents.isEmpty, "dispose must clear routeDetents")
     check(view.fieldValues.isEmpty && view.dirtyFields.isEmpty && view.composingFields.isEmpty, "dispose must clear orphaned field maps")
     check(view.dialogues.controllers.isEmpty && view.dialogues.handlers.isEmpty && view.dialogues.actionShapes.isEmpty, "dispose must dispose DialogHost collections")
@@ -1331,6 +1316,18 @@ const TAB_SWITCH_PROBE_SWIFT: &str = include_str!("navigation/TabSwitchProbe.swi
 /// Edits to `TabBarHost.swift` that bring back a tab bar glitch, with the failure the probe gives.
 const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
+        "forces-tab-layout",
+        "    if tbc.view.frame != targetBounds {",
+        "    tbc.view.layoutIfNeeded()\n    if tbc.view.frame != targetBounds {",
+        "resize: forced child layout",
+    ),
+    (
+        "forces-stack-layout",
+        "          nav.view.frame = container.view.bounds",
+        "          nav.view.frame = container.view.bounds\n          nav.view.layoutIfNeeded()",
+        "resize: forced child layout",
+    ),
+    (
         // A stack entering a route that hides the bar shows it for the iPhone Duo fix.
         "shows-hidden-bar",
         "    if entered, bar.hidden == 0, #available(iOS 18.0, *)",
@@ -1497,3 +1494,6 @@ fn check_simulator_probe(source: &str, success: &str) {
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains(success));
 }
+
+#[path = "audio/playback.rs"]
+mod playback;

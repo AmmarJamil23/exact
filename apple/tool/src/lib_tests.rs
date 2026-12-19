@@ -5,7 +5,8 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
     for (style, accepts_passive_view) in [
         (r#"visibility="hidden""#, false),
         (r#"user-select="none""#, true),
-        (r#"outline-style="none""#, false),
+        (r#"outline-style="none""#, true),
+        (r#"outline="none""#, true),
     ] {
         for (element, accepted) in [
             (r#"text "hello""#, true),
@@ -20,6 +21,27 @@ fn plain_label_styles_agree_in_per_app_and_stamped_hosts() {
             assert_eq!(stamped, per_app, "{source}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn apple_tool_refusals_keep_the_status_and_both_streams() {
+    use std::os::unix::process::ExitStatusExt;
+    let output = |code| Output {
+        status: std::process::ExitStatus::from_raw(code << 8),
+        stdout: b" ready\n".to_vec(),
+        stderr: b"FAIL: changed selection\n".to_vec(),
+    };
+    let args = ["spawn", "device", "probe"];
+    assert_eq!(checked_output("simctl", &args, output(0)).unwrap(), "ready");
+    let error = checked_output("simctl", &args, output(2)).unwrap_err();
+    let Failure::Internal(message) = error else {
+        panic!("expected a tool refusal, got {error}");
+    };
+    assert_eq!(
+        message,
+        "simctl spawn device probe refused (exit status: 2):\n ready\n\nFAIL: changed selection\n"
+    );
 }
 
 #[test]
@@ -246,6 +268,54 @@ fn build_request_checks_the_plan_before_prebuilding() {
         "UIKit cannot present corner_shape on plan node 0; remove those styles or add their scene and applier translation"
     );
 
+    let details = r#"component App:
+  state expanded = false
+  action show:
+    expanded = true
+  view:
+    column:
+      button "Show details" press=show
+      if expanded:
+        p testId="details":
+          text "Details"
+"#;
+    fs::write(&unsupported, details).unwrap();
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    let [paragraph] = refused.findings.as_slice() else {
+        panic!("{:?}", refused.findings);
+    };
+    assert_eq!(
+        paragraph.actual.as_deref(),
+        Some("host.ios.unpresented-role.paragraph"),
+        "{paragraph:?}"
+    );
+    let site = paragraph.range.as_ref().unwrap();
+    assert_eq!((site.line, site.column), (9, 9));
+    assert_eq!(&details[site.start..site.end], "p");
+    assert!(paragraph.expected.as_deref().unwrap().contains("`text`"));
+    fs::write(&unsupported, details.replace("p testId", "text testId")).unwrap();
+    let repaired = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(repaired.findings[0].message, PREBUILD);
+
+    let frame = r#"component App:
+  view:
+    iframe "data:text/html,Hello" sandbox=""
+"#;
+    fs::write(&unsupported, frame).unwrap();
+    let resident = build::resident::Resident::preflight("frame", &staging).unwrap_err();
+    let plan = contract::compile(frame).unwrap();
+    let issues = admit_ios_plan(&plan, &staging, false).unwrap_err();
+    let [issue] = issues.as_slice() else {
+        panic!("{issues:?}");
+    };
+    assert_eq!(issue.nodes, [exact_plan::NodesId(0)]);
+    assert_eq!(issue.key.as_deref(), Some("host.ios.unpresented-iframe"));
+    assert!(issue.message.contains("iframe"), "{issue:?}");
+    assert_eq!(resident.to_string(), issue.message);
+    let refused = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(refused.findings[0].id, "apple.check-failed");
+    assert_eq!(refused.findings[0].message, issue.message);
+
     let menu = r#"component App:
   state picked = false
   action pick:
@@ -348,4 +418,88 @@ pub(crate) fn link_directory(
             String::from_utf8_lossy(&output.stderr).into_owned(),
         ))
     }
+}
+
+use crate::sign::Signer;
+use exact_apple_stamp::SdkTarget;
+
+#[cfg(unix)]
+#[test]
+fn a_signer_is_explicit_then_rcodesign_on_the_path() {
+    use crate::sign::{resolve, SIGNER_VARIABLE};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let unusable = tmp.path().join("rcodesign");
+    fs::write(&unusable, b"").unwrap();
+    let rcodesign = bin.join("rcodesign");
+    fs::write(&rcodesign, b"").unwrap();
+    fs::set_permissions(&rcodesign, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([tmp.path(), &bin]).unwrap();
+
+    for program in [&unusable, &tmp.path().join("missing"), &bin] {
+        let reason = resolve(Some(program.clone().into_os_string()), Some(&path)).unwrap_err();
+        assert!(reason.contains(SIGNER_VARIABLE), "{reason}");
+        assert!(reason.contains(&program.display().to_string()), "{reason}");
+    }
+    assert_eq!(
+        resolve(None, Some(&path)).unwrap(),
+        Signer::Rcodesign(rcodesign.clone())
+    );
+    let reason = resolve(None, Some(tmp.path().as_os_str())).unwrap_err();
+    assert!(
+        reason.contains(SIGNER_VARIABLE) && reason.contains("--unsigned"),
+        "{reason}"
+    );
+    assert_eq!(
+        resolve(Some(rcodesign.clone().into_os_string()), None).unwrap(),
+        Signer::Rcodesign(rcodesign.clone())
+    );
+    let codesign = bin.join("codesign");
+    fs::copy(rcodesign, &codesign).unwrap();
+    assert_eq!(
+        resolve(Some(codesign.clone().into_os_string()), Some(&path)).unwrap(),
+        Signer::Codesign(codesign)
+    );
+}
+
+#[test]
+fn rcodesign_signs_where_codesign_takes_flags() {
+    let bundle = Path::new("/build/App.app");
+    let entitlements = Path::new("/build/entitlements.plist");
+    let arguments = |signer: Signer, sdk: SdkTarget| {
+        signer
+            .command(sdk, bundle, entitlements)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let rcodesign = Signer::Rcodesign(std::path::PathBuf::from("/usr/local/bin/rcodesign"));
+    assert_eq!(
+        arguments(rcodesign.clone(), SdkTarget::Device),
+        [
+            "sign",
+            "--entitlements-xml-file",
+            "/build/entitlements.plist",
+            "/build/App.app"
+        ]
+    );
+    // The simulator reads its entitlements from the linker sections.
+    assert_eq!(
+        arguments(rcodesign, SdkTarget::Simulator),
+        ["sign", "/build/App.app"]
+    );
+    assert_eq!(
+        arguments(Signer::codesign(), SdkTarget::Device),
+        [
+            "--force",
+            "--sign",
+            "-",
+            "--entitlements",
+            "/build/entitlements.plist",
+            "/build/App.app"
+        ]
+    );
 }

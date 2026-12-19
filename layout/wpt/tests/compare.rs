@@ -1,6 +1,9 @@
+mod margins;
+
 use crate::{
     document::{js_space, Document, DomNode},
     model::{display_name, Case, LaidOut},
+    mutations::{ElementRef, ScriptAction},
 };
 use exact_layout::*;
 use regex::Regex;
@@ -77,15 +80,31 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
-pub fn only_item_offsets(doc: &Document<'_>, container: usize, axis: usize) -> bool {
+fn only_item_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {
             let node = &doc.elements[i];
             ATTRIBUTES.iter().all(|&(name, metric)| {
-                !node.attrs.contains_key(name)
-                    || (node.parent == Some(container) && metric == Metric::Offset(axis))
+                !node.attrs.contains_key(name) || node.parent.is_some_and(|p| allow(p, metric))
             })
         })
+}
+
+pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
+    only_item_metrics(
+        doc,
+        |parent, metric| matches!(metric, Metric::Offset(axis) if accepts(parent, axis)),
+    )
+}
+
+pub fn only_item_widths(doc: &Document<'_>, container: usize) -> bool {
+    only_item_metrics(doc, |parent, metric| {
+        parent == container
+            && matches!(
+                metric,
+                Metric::Client(0) | Metric::OffsetSize(0) | Metric::Bounds(0)
+            )
+    })
 }
 
 pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize) -> bool) -> bool {
@@ -100,16 +119,19 @@ pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize)
     )
 }
 
-// Client sizes can depend on the pixel-snapped origin even when the
-// border-box size and the offset from a moving ancestor stay constant.
+// The size predicate covers only the border box. CSSOM View §6 gives
+// client sizes separate rules for inline boxes and scrollbars.
+fn local_metric(metric: Metric, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
+    match metric {
+        Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
+        Metric::Offset(_) => offset(),
+        _ => false,
+    }
+}
+
 fn local_metrics(node: &DomNode, size: impl Fn(usize) -> bool, offset: impl Fn() -> bool) -> bool {
     ATTRIBUTES.iter().all(|&(name, metric)| {
-        !node.attrs.contains_key(name)
-            || match metric {
-                Metric::OffsetSize(axis) | Metric::Bounds(axis) => size(axis),
-                Metric::Offset(_) => offset(),
-                _ => false,
-            }
+        !node.attrs.contains_key(name) || local_metric(metric, &size, &offset)
     })
 }
 
@@ -134,8 +156,7 @@ pub fn only_local_geometry(
         !doc.actions.iter().any(|action| {
             matches!(
                 action,
-                crate::mutations::ScriptAction::SetDataAttr { .. }
-                    | crate::mutations::ScriptAction::SetViewportSize { .. }
+                ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. }
             )
         }) && (0..doc.elements.len()).all(local)
     }
@@ -146,13 +167,61 @@ pub fn only_subtree_geometry(
     local_size: impl Fn(usize, usize) -> bool,
     offset_parent: impl Fn(usize) -> bool,
 ) -> bool {
-    doc.elements.iter().enumerate().all(|(i, node)| {
-        local_metrics(
-            node,
-            |axis| local_size(i, axis),
-            || doc.ancestors(i).any(&offset_parent),
-        )
+    let offset = |i| doc.ancestors(i).any(&offset_parent);
+    doc.elements
+        .iter()
+        .enumerate()
+        .all(|(i, node)| local_metrics(node, |axis| local_size(i, axis), || offset(i)))
+        && doc.actions.iter().all(|action| match action {
+            ScriptAction::SetDataAttr {
+                target: ElementRef::Index(i),
+                attr,
+                ..
+            } => ATTRIBUTES.iter().any(|&(name, metric)| {
+                name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
+            }),
+            ScriptAction::SetDataAttr { .. } => false,
+            ScriptAction::SetViewportSize { target, axis, .. } => {
+                target.resolve(doc).is_some_and(|i| local_size(i, *axis))
+            }
+            _ => true,
+        })
+}
+
+pub fn only_item_edges(doc: &Document<'_>, grid: usize) -> bool {
+    doc.elements.iter().all(|node| {
+        ATTRIBUTES.iter().all(|&(name, metric)| {
+            !node.attrs.contains_key(name)
+                || (node.parent == Some(grid)
+                    && matches!(metric, Metric::Margin(_) | Metric::Padding(_)))
+        })
     })
+}
+
+pub fn checked_size_axis(
+    doc: &Document<'_>,
+    body: usize,
+    local_offset: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let mut axis = None;
+    for (i, node) in doc.elements.iter().enumerate() {
+        for &(name, metric) in &ATTRIBUTES {
+            if !node.attrs.contains_key(name) {
+                continue;
+            }
+            let current = match metric {
+                Metric::OffsetSize(a) | Metric::Bounds(a) => a,
+                Metric::Offset(0) if local_offset(i) => 0,
+                Metric::Client(1) if node.parent == Some(body) => 1,
+                _ => return None,
+            };
+            if i <= body || axis.is_some_and(|previous| previous != current) {
+                return None;
+            }
+            axis = Some(current);
+        }
+    }
+    axis
 }
 
 pub fn only_table_widths(doc: &Document<'_>) -> bool {
@@ -167,14 +236,14 @@ pub fn only_table_widths(doc: &Document<'_>) -> bool {
         })
 }
 
-/// A vertical translation of a body child can change its snapped client
-/// height. Descendants snap both axes relative to their own parent.
-pub fn only_local_client_sizes(doc: &Document<'_>, body: usize) -> bool {
+pub fn only_replaced_sizes(doc: &Document<'_>, body: usize) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
         ATTRIBUTES.iter().all(|&(name, metric)| {
             !node.attrs.contains_key(name)
                 || (i > body && matches!(metric, Metric::Client(0)))
-                || (i > body && node.parent != Some(body) && matches!(metric, Metric::Client(1)))
+                || (i > body
+                    && node.parent != Some(body)
+                    && matches!(metric, Metric::Client(1) | Metric::Bounds(_)))
         })
     })
 }
@@ -242,7 +311,7 @@ fn px_string(value: f32) -> String {
     }
 }
 
-fn integer_px(value: LengthValue) -> bool {
+pub(crate) fn integer_px(value: LengthValue) -> bool {
     matches!(value, LengthValue::Px(value) if value.fract() == 0.)
 }
 
@@ -323,6 +392,18 @@ impl Checks {
             }
             let style = tree.style(nodes[index]);
             let mut assertions = Vec::new();
+            let serializable_edge = |value: LengthValue| {
+                integer_px(value)
+                    || (value.is_percentage()
+                        && !hidden[index]
+                        && matches!(style.position, Position::Static | Position::Relative)
+                        && node.parent.is_some_and(|p| {
+                            matches!(
+                                tree.style(nodes[p]).display,
+                                Display::Grid | Display::InlineGrid
+                            )
+                        }))
+            };
             for (attribute, metric) in ATTRIBUTES {
                 let raw = overrides
                     .and_then(|m| m.get(attribute))
@@ -344,10 +425,15 @@ impl Checks {
                 {
                     return Err("inline CSSOM geometry".into());
                 }
-                if matches!(metric, Metric::Margin(side) if !integer_px(style.margin[side])) {
-                    return Err("margin serialization".into());
+                if let Metric::Margin(side) = metric {
+                    let margin = style.margin[side];
+                    let automatic = margin == LengthValue::Auto && !hidden[index];
+                    if !automatic && !serializable_edge(margin) {
+                        return Err("margin serialization".into());
+                    }
                 }
-                if matches!(metric, Metric::Padding(side) if !integer_px(style.padding[side])) {
+                if matches!(metric, Metric::Padding(side) if !serializable_edge(style.padding[side]))
+                {
                     return Err("padding serialization".into());
                 }
                 if matches!(metric, Metric::Scroll) && (!hidden[index] || index == 0) {
@@ -416,7 +502,7 @@ impl Checks {
             let index = *index;
             let mut count_element = false;
             for check in checks.iter().filter(|check| select(check.attribute)) {
-                let actual = observe(doc, nodes, hidden, laid, &frames, index, check.metric);
+                let actual = observe(doc, nodes, hidden, laid, &frames, index, check.metric)?;
                 count_element = true;
                 reading.expectations += 1;
                 let (equal, expected) = match &check.value {
@@ -456,25 +542,26 @@ impl Checks {
 struct BoxGeometry {
     fragment: Rc<Fragment>,
     origin: [f64; 2],
-    offset_in_parent: [f64; 2],
+    parent: Option<NodeKey>,
+    offset_in_parent: [LayoutUnit; 2],
     inside_scrollport: bool,
     sticky: LayoutPoint,
 }
 
 fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
     let mut frames = HashMap::new();
-    let mut stack = vec![(laid.root, [0., 0.], [0., 0.], false)];
-    while let Some((id, origin, offset_in_parent, inside_scrollport)) = stack.pop() {
+    let mut stack = vec![(laid.root, [0., 0.], None, [LayoutUnit::ZERO; 2], false)];
+    while let Some((id, origin, parent, offset_in_parent, inside_scrollport)) = stack.pop() {
         let fragment = laid.job.arena().get(id);
         stack.extend(fragment.children.iter().map(|child| {
-            let offset_in_parent = [child.offset.x.to_f64(), child.offset.y.to_f64()];
             (
                 laid.job.published_child(child.fragment),
                 [
-                    origin[0] + offset_in_parent[0],
-                    origin[1] + offset_in_parent[1],
+                    origin[0] + child.offset.x.to_f64(),
+                    origin[1] + child.offset.y.to_f64(),
                 ],
-                offset_in_parent,
+                Some(fragment.node),
+                [child.offset.x, child.offset.y],
                 inside_scrollport || fragment.scroll.is_some(),
             )
         }));
@@ -483,6 +570,7 @@ fn frames(laid: &LaidOut) -> HashMap<NodeKey, BoxGeometry> {
             BoxGeometry {
                 fragment,
                 origin,
+                parent,
                 offset_in_parent,
                 inside_scrollport,
                 sticky: LayoutPoint::default(),
@@ -551,14 +639,10 @@ impl Actual {
     }
 }
 
-// CSSOM View returns integers for the offset and client properties. Pixel
-// snapping for sizes rounds both edges in the containing box's coordinates.
+// In the pinned browser, offset and client sizes round the length itself.
+// Rounding the two edges separately can add a pixel to a scrollbar measurement.
 fn round(value: f64) -> f64 {
     (value + 0.5).floor()
-}
-
-fn snap(length: f64, start: f64) -> f64 {
-    round(start + length) - round(start)
 }
 
 /// The largest a margin can be: a percentage or `calc()` resolves against a
@@ -627,15 +711,9 @@ pub fn width_difference(
     laid: &LaidOut,
     id: &str,
 ) -> Result<f64, String> {
-    let mut matches = doc
-        .elements
-        .iter()
-        .enumerate()
-        .filter(|(_, element)| element.attrs.get("id").is_some_and(|value| value == id));
-    let (index, element) = matches.next().ok_or("script")?;
+    let index = doc.unique_id(id).ok_or("script")?;
     let style = laid.job.tree().style(nodes[index]);
-    if matches.next().is_some()
-        || matches!(element.name.as_str(), "html" | "body")
+    if matches!(doc.elements[index].name.as_str(), "html" | "body")
         || hidden[index]
         || style.display != Display::Block
         || style.overflow != [Overflow::Scroll; 2]
@@ -644,10 +722,17 @@ pub fn width_difference(
     }
     let frames = frames(laid);
     let read = |metric| observe(doc, nodes, hidden, laid, &frames, index, metric);
-    match (read(Metric::OffsetSize(0)), read(Metric::Client(0))) {
+    match (read(Metric::OffsetSize(0))?, read(Metric::Client(0))?) {
         (Actual::Number(offset), Actual::Number(client)) => Ok(offset - client),
         _ => Err("script".into()),
     }
+}
+
+fn whole_pixels(value: f64, reason: &'static str) -> Result<Actual, &'static str> {
+    if value.fract() != 0. {
+        return Err(reason);
+    }
+    Ok(Actual::Text(value.to_string()))
 }
 
 fn observe(
@@ -658,32 +743,47 @@ fn observe(
     frames: &HashMap<NodeKey, BoxGeometry>,
     index: usize,
     metric: Metric,
-) -> Actual {
+) -> Result<Actual, &'static str> {
     let tree = laid.job.tree();
     let style = tree.style(nodes[index]);
     if metric == Metric::Display {
-        return Actual::Text(display_name(&doc.elements[index].name, style.display).into());
+        return Ok(Actual::Text(
+            display_name(&doc.elements[index].name, style.display).into(),
+        ));
     }
     let frame = frames.get(&nodes[index]);
     if let Metric::Margin(side) = metric {
-        let LengthValue::Px(value) = style.margin[side] else {
-            unreachable!()
-        };
-        return Actual::Text(px_string(value));
+        if let LengthValue::Px(value) = style.margin[side] {
+            return Ok(Actual::Text(px_string(value)));
+        }
+        if style.margin[side] == LengthValue::Auto {
+            let parent = doc.elements[index].parent.ok_or("margin serialization")?;
+            return margins::automatic(laid, frames, nodes[index], nodes[parent], side)
+                .map(Actual::Text)
+                .ok_or("margin serialization");
+        }
+        // A grid area is the item's containing block. Its inline size
+        // survives in the published fragment's space, even for a zero-width item.
+        let fragment = &frame.ok_or("margin serialization")?.fragment;
+        let basis = laid.job.arena().space(fragment.key.0).padding_basis();
+        let value = resolve_length(style.margin[side], basis, tree.calc_table())
+            .ok()
+            .flatten()
+            .ok_or("margin serialization")?;
+        return whole_pixels(value.to_f64(), "margin serialization");
     }
     if hidden[index] {
-        return if let Metric::Padding(side) = metric {
-            match style.padding[side] {
-                LengthValue::Px(value) => Actual::Text(px_string(value)),
-                _ => unreachable!(),
-            }
-        } else {
-            Actual::Number(0.)
-        };
+        if let Metric::Padding(side) = metric {
+            let LengthValue::Px(value) = style.padding[side] else {
+                return Err("padding serialization");
+            };
+            return Ok(Actual::Text(px_string(value)));
+        }
+        return Ok(Actual::Number(0.));
     }
     if let Metric::Client(axis) = metric {
         if index == 0 {
-            return Actual::Number(f64::from(crate::VIEWPORT[axis]));
+            return Ok(Actual::Number(f64::from(crate::VIEWPORT[axis])));
         }
     }
     if matches!(metric, Metric::Client(_) | Metric::Scroll)
@@ -691,10 +791,10 @@ fn observe(
         && !style.leaf_sizing.is_replaced()
     {
         // A client box excludes inlines. Non-client inline geometry is refused at admission.
-        return Actual::Number(0.);
+        return Ok(Actual::Number(0.));
     }
     let Some(frame) = frame else {
-        return Actual::Missing;
+        return Ok(Actual::Missing);
     };
     let f = &frame.fragment;
     let size = [f.size.width.to_f64(), f.size.height.to_f64()];
@@ -738,13 +838,10 @@ fn observe(
         Some(round(frame.origin[axis] - origin + shift.to_f64()))
     };
     let value = match metric {
-        // Blink computes `offsetWidth` / `offsetHeight` as `LayoutUnit::Round()` of the
-        // border-box size (`round(size)`), matching `Element::offsetWidth` on subpixel
-        // vertical-rl boxes (e.g., `x = 37.5, width = 12.5 -> offsetWidth = 13`).
         Metric::OffsetSize(axis) => round(size[axis]),
         Metric::Offset(axis) | Metric::Total(axis) => {
             let Some(offset) = offset(axis) else {
-                return Actual::Missing;
+                return Ok(Actual::Missing);
             };
             offset
                 + if matches!(metric, Metric::Total(_)) {
@@ -753,10 +850,12 @@ fn observe(
                     0.
                 }
         }
-        Metric::Client(axis) => snap(client(axis), frame.offset_in_parent[axis] + edge[axis]),
+        Metric::Client(axis) => round(client(axis)),
         Metric::Bounds(axis) => size[axis],
-        Metric::Padding(side) => return Actual::Text(raw_sides(f.padding)[side].to_string()),
+        Metric::Padding(side) => {
+            return whole_pixels(raw_sides(f.padding)[side], "padding serialization")
+        }
         Metric::Display | Metric::Margin(_) | Metric::Scroll => unreachable!(),
     };
-    Actual::Number(value)
+    Ok(Actual::Number(value))
 }

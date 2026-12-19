@@ -222,6 +222,7 @@ admission! {
         ("style.scroll_margin_bottom", Style(P::SCROLL_MARGIN[2])),
         ("style.scroll_margin_left", Style(P::SCROLL_MARGIN[3])),
         ("style.scroll_snap_type", Style(P::SCROLL_SNAP_TYPE)),
+        ("style.scroll_snap_stop", Style(P::SCROLL_SNAP_STOP)),
         ("style.scroll_snap_align", Style(P::SCROLL_SNAP_ALIGN)),
         ("style.aspect_ratio", Style(P::ASPECT_RATIO)),
         ("style.safe_area", Style(P::SAFE_AREA)),
@@ -232,6 +233,7 @@ admission! {
         ("style.stroke_miterlimit", Metadata),
         ("style.fill_rule", Metadata),
         ("style.clip_rule", Metadata),
+        ("style.transform", Metadata),
         ("style.fill_opacity", Metadata),
         ("style.cx", Metadata),
         ("style.cy", Metadata),
@@ -324,6 +326,7 @@ admission! {
         ("handlers.event.change", Metadata),
         ("handlers.event.submit", Metadata),
         ("handlers.event.close", Metadata),
+        ("handlers.event.toggle", Metadata),
         ("handlers.event.cancel", Metadata),
         ("handlers.event.focus", Metadata),
         ("handlers.event.blur", Metadata),
@@ -332,6 +335,8 @@ admission! {
         ("handlers.event.key", Metadata),
         ("handlers.event.keycapture", Metadata),
         ("handlers.event.keyup", Metadata),
+        ("handlers.event.resize", Metadata),
+        ("handlers.event.intersect", Metadata),
         ("handlers.event.scroll", Metadata),
         ("handlers.event.scrollend", Metadata),
         ("handlers.event.refresh", Metadata),
@@ -356,6 +361,8 @@ admission! {
         ("handlers.event.keyboardgeometrychange", Metadata),
         ("handlers.event.panrelease", Metadata),
         ("command.showModal", Metadata),
+        ("command.showPopover", Metadata),
+        ("command.hidePopover", Metadata),
         ("command.close", Metadata),
         ("command.focus", Metadata),
         ("command.blur", Metadata),
@@ -375,7 +382,8 @@ admission! {
         ContainIntrinsicHeight,
     }
     // Literal none leaves plain labels and the listed UIKit controls unchanged.
-    // A passive box can exclude its contents from a UIKit selection group.
+    // A passive box can suppress its outline or exclude its contents
+    // from a UIKit selection group.
     plain_text_none {
         UserSelect,
         OutlineStyle => uikit(TextInput),
@@ -458,6 +466,12 @@ admission! {
     field_events {
     }
 }
+
+// Only a signed UIKit product or a live GTK presenter has an updater.
+const DELIVERY_CHECK: &str = "deliveryCheck";
+
+// AppKit selects this window command through the ordered host drain.
+const PAGE_ZOOM_COMMAND: &str = "setPageZoom";
 
 // This command changes layout in the action's own turn.
 const ROOT_FONT_COMMAND: &str = "setRootFontSize";

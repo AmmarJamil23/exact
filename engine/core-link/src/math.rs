@@ -217,6 +217,21 @@ fn lower_node(node: &Node, ops: &mut Vec<MathOp>) -> Option<u16> {
             ops,
             Op::WindowInset(*screen, *edge as u8, fallback.map(f32::from_bits)),
         ),
+        Node::Env(EnvTerm::Inline(source, end, fallback)) => {
+            use exact_kernel_style::style::env::InlineInset;
+            let edge = if *end { 5 } else { 4 };
+            push(
+                ops,
+                match source {
+                    InlineInset::SafeArea => Op::LocalInset(edge),
+                    InlineInset::Region(r) => Op::LocalRegion(*r as u8, edge),
+                    InlineInset::Window { screen } => {
+                        Op::WindowInset(*screen, edge, fallback.map(f32::from_bits))
+                    }
+                },
+            )
+        }
+        Node::Env(EnvTerm::Bar(end)) => push(ops, Op::Bar(*end)),
         Node::Env(EnvTerm::KeyboardBottom) => push(ops, Op::KeyboardBottom),
         Node::Env(EnvTerm::TitleBar(var)) => push(ops, Op::TitleBar(*var as u8, None)),
         Node::Env(EnvTerm::TitleBarOr(var, p, px)) => {
@@ -301,6 +316,7 @@ fn emit_sub_into(ops: &mut Vec<MathOp>, sub_ops: &[MathOp], sub_root: u16) -> Op
         | Op::ViewportF64(..)
         | Op::Container(..)
         | Op::EnvInset(_)
+        | Op::Bar(_)
         | Op::KeyboardBottom
         | Op::LocalInset(_)
         | Op::WindowInset(..)
@@ -380,6 +396,7 @@ pub(crate) fn reads_env(ops: &[MathOp]) -> bool {
             op,
             MathOp::Env(..)
                 | MathOp::EnvInset(_)
+                | MathOp::Bar(_)
                 | MathOp::KeyboardBottom
                 | MathOp::LocalInset(_)
                 | MathOp::WindowInset(..)
@@ -418,6 +435,7 @@ pub(crate) fn format_op(op: MathOp) -> String {
         Op::PercentF64(v) => format!("Op::PercentF64({})", f64_lit(v)),
         Op::Container(a, v) => format!("Op::Container({}, {})", axis(a), f64_lit(v)),
         Op::ViewportF64(a, v) => format!("Op::ViewportF64({}, {})", axis(a), f64_lit(v)),
+        Op::Bar(end) => format!("Op::Bar({end})"),
         Op::KeyboardBottom => "Op::KeyboardBottom".into(),
         Op::LocalInset(e) => format!("Op::LocalInset({e})"),
         Op::WindowInset(screen, edge, fallback) => {
