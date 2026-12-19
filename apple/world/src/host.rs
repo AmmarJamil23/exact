@@ -10,7 +10,7 @@ use exact_game_mount::{Closure, FrameHost, Output, Reading};
 use exact_gpu_device::{Presentation, SurfaceId};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
 type Pending = Arc<Mutex<Option<Arc<Vec<u8>>>>>;
@@ -115,7 +115,7 @@ pub(crate) struct Status {
     untaken: Mutex<VecDeque<Refusal>>,
     saved: Mutex<Option<Arc<Vec<u8>>>>,
     store: Mutex<Option<Arc<SaveStore>>>,
-    clocks: OnceLock<AppleClocks>,
+    clocks: Mutex<Option<AppleClocks>>,
     writer: Mutex<Option<Writer>>,
     write_failed: AtomicBool,
     aside: Mutex<Option<Vec<u8>>>,
@@ -171,7 +171,7 @@ impl Status {
     }
     fn opened(&self, store: Option<SaveStore>, clocks: AppleClocks) {
         *lock(&self.store) = store.map(Arc::new);
-        self.clocks.get_or_init(|| clocks);
+        lock(&self.clocks).get_or_insert(clocks);
     }
 
     fn written(&self, result: Result<(), Refusal>, wake: &dyn Fn()) {
@@ -205,7 +205,7 @@ impl Status {
         wake: &Arc<dyn Fn() + Send + Sync>,
         capture: impl FnOnce(WallTime) -> Result<Vec<u8>, Refusal>,
     ) -> bool {
-        let Some(clock) = self.clocks.get() else {
+        let Some(clock) = *lock(&self.clocks) else {
             return false;
         };
         if let Err(why) = capture(clock.wall()).and_then(|bytes| self.enqueue(bytes, wake)) {
