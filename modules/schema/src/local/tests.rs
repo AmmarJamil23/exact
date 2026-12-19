@@ -318,31 +318,40 @@ fn android_library_source_and_locks_are_selected_but_gradle_outputs_are_not() {
 #[test]
 fn apple_receipt_includes_only_the_used_permission_purposes_and_schemes() {
     let app = App::new();
-    app.file(
-        "modules/scanner/module.contract",
-        "module:\n  requires media.camera\n  requires auth.redirect\n  present scan() -> string\n",
-    );
-    let manifest = |camera: &str, microphone: &str, scheme: &str| {
-        let doc = serde_json::json!({
-            "packages":["local/scanner"],"grants":["media.camera","auth.redirect"],
-            "host":{"ios":{"urlSchemes":[scheme]}},
-            "apple":{"permissions":{"NSCameraUsageDescription":camera,"NSMicrophoneUsageDescription":microphone}}
-        });
-        app.file("app.json", &doc.to_string());
-    };
-    let record = || release_for(&app.0, Target::Ios, "shop", &["local/scanner"]);
-    manifest("Scan", "Input", "auth");
-    let linked = record().unwrap();
-    manifest("Scan", "Updated", "auth");
-    assert_eq!(linked, record().unwrap());
-    manifest("Scan", "Input", "changed");
-    assert!(linked.check(&record().unwrap()).is_err());
-    manifest("Other", "Input", "auth");
-    assert!(linked.check(&record().unwrap()).is_err());
-    manifest("", "Input", "auth");
-    assert!(record().unwrap_err().contains("NSCameraUsageDescription"));
-    manifest("Scan", "Input", "");
-    assert!(record().unwrap_err().contains("host.ios.urlSchemes"));
+    for (grant, key) in [
+        ("media.camera", "NSCameraUsageDescription"),
+        (
+            "media.speech-recognition",
+            "NSSpeechRecognitionUsageDescription",
+        ),
+        ("photos.library", "NSPhotoLibraryUsageDescription"),
+    ] {
+        app.file(
+            "modules/scanner/module.contract",
+            &format!("module:\n  requires {grant}\n  requires auth.redirect\n  present scan() -> string\n"),
+        );
+        let record = |purpose: &str, microphone: &str, scheme: &str| {
+            let doc = serde_json::json!({
+                "packages":["local/scanner"],"grants":[grant,"auth.redirect"],
+                "host":{"ios":{"urlSchemes":[scheme]}},
+                "apple":{"permissions":{(key):purpose,"NSMicrophoneUsageDescription":microphone}}
+            });
+            app.file("app.json", &doc.to_string());
+            release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
+        };
+        let linked = record("Use", "Input", "auth").unwrap();
+        assert_eq!(linked, record(" Use ", "Updated", "auth").unwrap());
+        assert!(linked
+            .check(&record("Use", "Input", "changed").unwrap())
+            .is_err());
+        assert!(linked
+            .check(&record("Other", "Input", "auth").unwrap())
+            .is_err());
+        assert!(record("  ", "Input", "auth").unwrap_err().contains(key));
+        assert!(record("Use", "Input", "")
+            .unwrap_err()
+            .contains("host.ios.urlSchemes"));
+    }
 }
 
 #[test]
@@ -660,28 +669,4 @@ fn ios_location_requires_when_in_use_and_pins_its_purpose() {
         doc["grants"] = serde_json::json!([grant]);
         assert!(record(&doc).unwrap_err().contains("When In Use"));
     }
-}
-
-#[test]
-fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
-    let app = App::new();
-    app.file(
-        "modules/scanner/module.contract",
-        "module:\n  requires photos.library\n  present scan() -> string\n",
-    );
-    let record = |purpose: &str| {
-        let doc = serde_json::json!({
-            "packages":["local/scanner"],"grants":["photos.library"],
-            "apple":{"permissions":{"NSPhotoLibraryUsageDescription":purpose}}
-        });
-        app.file("app.json", &doc.to_string());
-        release_for(&app.0, Target::Ios, "shop", &["local/scanner"])
-    };
-    let reader = record("Read test album").unwrap();
-    assert!(reader
-        .check(&record("Read a different album").unwrap())
-        .is_err());
-    assert!(record("  ")
-        .unwrap_err()
-        .contains("NSPhotoLibraryUsageDescription"));
 }

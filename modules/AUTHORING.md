@@ -321,6 +321,10 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
+On iOS, `media.speech-recognition` needs a nonblank
+`apple.permissions.NSSpeechRecognitionUsageDescription`. Request
+`media.microphone` separately if the provider also records audio.
+
 For When In Use location on iOS, declare `requires geolocation`, add
 `geolocation` to the app's `grants` and supply a nonblank purpose in
 `apple.permissions.NSLocationWhenInUseUsageDescription`. The selected

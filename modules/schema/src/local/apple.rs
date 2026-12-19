@@ -65,6 +65,9 @@ pub fn apple_access(
             }
             "media.camera" => "NSCameraUsageDescription",
             "photos.library" => "NSPhotoLibraryUsageDescription",
+            "media.speech-recognition" if target == Target::Ios => {
+                "NSSpeechRecognitionUsageDescription"
+            }
             "media.microphone" => "NSMicrophoneUsageDescription",
             "geolocation" if target == Target::Ios => {
                 for key in [
