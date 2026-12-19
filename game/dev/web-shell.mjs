@@ -353,8 +353,9 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       return record({ ok: false, outcome: 'refused', error });
     }
     const old = active;
-    const page = documentPage ?? old?.genInfo.pageDigest;
-    const refresh = (old || documentPage) && genInfo.pageDigest !== page;
+    // An empty marker is a preview awaiting its first snapshot. A custom host can omit the marker.
+    const page = documentPage || old?.genInfo.pageDigest;
+    const refresh = (old || documentPage !== undefined) && genInfo.pageDigest !== page;
     if (refresh && !fromServer) {
       return record({ ok: false, outcome: 'refused', error: 'different page files' });
     }

@@ -748,7 +748,7 @@ function publish({ bridgeWire, publications, messagesOut }, options, data, repor
           ? readFileSync(htmlPath, 'utf8')
           : '<!doctype html><meta charset="utf-8"><canvas id="game" width="640" height="360"></canvas>');
         const html = rawHtml + `
-${pageDigest ? `<meta name="exact-page" content="${pageDigest}">` : ''}
+<meta name="exact-page" content="${pageDigest ?? ''}">
 <script type="module">
 window.addEventListener('load', async () => {
   const canvas = document.querySelector('canvas');

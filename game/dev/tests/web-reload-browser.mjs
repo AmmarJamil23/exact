@@ -109,6 +109,27 @@ try {
     args: ['--headless=new', ...chromiumSandboxArgs()],
   });
   const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
+  // A missing page file can leave the first tab on the fallback canvas.
+  const htmlFile = 'web/index.html';
+  const startup = startWebReloadServer({
+    game: { ...game, dir: cacheRoot }, cacheRoot, htmlFile, defaultArgs: { paused: false, stride: 4 },
+  });
+  const waiting = await context.newPage();
+  try {
+    await waiting.goto(startup.url);
+    await waiting.waitForFunction(() => window.__exactReload);
+    assert.equal(await waiting.title(), '');
+    const repaired = '<title>Ready</title><canvas width="640" height="360"></canvas>';
+    startup.setPage(new Map([[htmlFile, repaired]]), 'ready');
+    startup.broadcast('generation', {
+      gen: 1, pageDigest: 'ready', wasmUrl: '/gen/1/fixture.wasm', schemaUrl: '/gen/1/schema.mjs',
+    });
+    await waiting.waitForFunction(() => window.__exactReload?.activeGen() === 1);
+    assert.equal(await waiting.title(), 'Ready', 'the repaired entry must replace the fallback page');
+  } finally {
+    await waiting.close();
+    startup.stop();
+  }
   const page = await context.newPage();
 
   // Observe messages at the worker boundary without changing the game or its input.
