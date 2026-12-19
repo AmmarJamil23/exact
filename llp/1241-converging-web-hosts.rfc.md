@@ -103,9 +103,9 @@ module subject to the same export checks.
 An `iframe` accepts a literal `frame-sizing` through the compiler’s reserved CSS declaration table.
 The default `auto` preserves the existing box. With `content-height`, the browser sizes the frame
 when the guest [permits the editor origin](https://developer.chrome.com/blog/responsive-iframes).
-The managed preview sizes a single grid row to fit the guest within the authored bounds. The test in
-`web/tests/mounted-taps-browser.test.mjs` checks a 480 px document, a 240 px cap and a
-replacement that withholds permission. The sandbox and source policy are unchanged.
+The managed preview uses the guest’s natural height even in a taller grid track. Its internal row
+keeps a block preview within the authored bounds. `web/tests/mounted-taps-browser.test.mjs`
+checks pixel and percentage caps, hidden frames and replacement without permission.
 
 A standalone publication may embed a literal HTTPS or loopback HTTP URL with a literal sandbox. A passive frame emits an iframe directly. The publisher admits the sandbox tokens `allow-scripts`, `allow-forms` and `allow-same-origin`. Bound URLs and frames that retain their origin require a dedicated preview origin declared in the app manifest. The manifest sets either `web_previews.origin` or a nonempty `web_previews.origins` list. A literal URL contributes its own origin to the document policy. A bound URL admits the fixed list, including on pages with only scalar state and buttons. The document sets `frame-src` to the approved origins before the first frame. A frame that retains its origin loads only on a separate origin. An HTTP preview that retains its origin requires an HTTP editor.
 

@@ -67,10 +67,10 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
         }
         let selector = format!(r#"[{name}="{value}"]"#);
         rules.insert(format!("iframe{selector}{{{property}:{value}}}"));
-        // Size the wrapper once. Inheriting a percentage height would resolve it twice.
+        // Beat the wrapper default but let authored classes set height or hide the preview.
         rules.insert(format!(
             "@supports ({property}:{value}){{\
-             :where(exact-preview){selector}{{display:inline-grid;grid-template-rows:minmax(0,1fr)}}\
+             exact-preview:where({selector}){{display:inline-grid;--exact-preview-display:grid;height:max-content;grid-template-rows:minmax(0,1fr)}}\
              exact-preview{selector}::part(frame){{{property}:{value};height:auto;align-self:stretch}}}}"
         ));
     } else if property == "transition" {

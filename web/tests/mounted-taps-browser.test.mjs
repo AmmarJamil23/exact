@@ -245,7 +245,9 @@ test('sandboxed previews size and deliver readiness only from their current docu
     url = "${secondOrigin}/selected"
   view:
     column:
-      iframe src=url sandbox="" frame-sizing="content-height" max-height=240
+      column display="grid" height=350:
+        iframe src=url sandbox="" frame-sizing="content-height" max-height=240
+      iframe src=url title="Block" sandbox="" display="block" max-height=180 frame-sizing="content-height"
       iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
       iframe src="${origin}/message" sandbox="" frame-sizing="auto"
       iframe src="${origin}/bare" sandbox="" frame-sizing="content-height"
@@ -253,6 +255,9 @@ test('sandboxed previews size and deliver readiness only from their current docu
         iframe src="${origin}/message" sandbox="" height="40%"
       column height=200:
         iframe src=url title="Bounded" sandbox="" height="40%" frame-sizing="content-height"
+      column height=200:
+        iframe src=url title="Capped" sandbox="" max-height="40%" frame-sizing="content-height"
+${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="content-height" width="100%" max-height=240 display="none"').join('\n')}
       button "Switch project" press=next
 `);
       publish();
@@ -266,8 +271,12 @@ test('sandboxed previews size and deliver readiness only from their current docu
         return (host?.shadowRoot?.querySelector('iframe') ?? host)?.clientHeight === expected;
       }, [selector, expected], {timeout:5000});
       await height('exact-preview', 240);
+      await height('exact-preview[title="Block"]', 180);
       await height('exact-preview[title="Bounded"]', 80);
+      await height('exact-preview[title="Capped"]', 80);
       await height('iframe', 480);
+      expect(await page.locator('exact-preview[title="Hidden"]').evaluateAll(
+        hosts => hosts.map(host => host.clientHeight))).toEqual(Array(8).fill(0));
       expect(await page.evaluate(() => Array.from(document.querySelectorAll('iframe'),
         f => [f.clientHeight, f.getAttribute('sandbox')]))).toEqual([[480, ''], [150, ''], [150, ''], [80, '']]);
       await Promise.all([

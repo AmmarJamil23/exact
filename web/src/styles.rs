@@ -461,6 +461,19 @@ pub(crate) fn node_styles(
             declaration(node.style, id, plan)
         };
         let declaration = match declaration {
+            // A block preview still needs its internal row to constrain the guest.
+            Ok(_)
+                if id == StyleId::Display
+                    && node.style.display == exact_kernel_style::Display::Block
+                    && crate::preview::managed(plan, &plan.node(exact_plan::NodesId(site)))
+                    && node
+                        .props
+                        .str(exact_kernel_style::PropId::Dataset)
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                        .is_some_and(|data| data["exact-frame-sizing"] == "content-height") =>
+            {
+                "display:var(--exact-preview-display,block);".into()
+            }
             Ok(css) => css,
             Err(reason) => {
                 let owner =
