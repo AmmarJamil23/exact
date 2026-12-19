@@ -484,8 +484,14 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
 
 #[test]
 fn photo_paging_only_commits_a_one_finger_pan() {
-    use PointerPhase::{Down, Move, Up};
-    for pinch in [None, Some(false), Some(true)] {
+    use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
+    for (pinch, end) in [
+        (None, Up),
+        (Some(false), Up),
+        (Some(true), Up),
+        (Some(true), Cancel),
+        (Some(true), LostCapture),
+    ] {
         let mut engine = Engine::new();
         let mut rt = GestureRuntime::new();
         seed_all(&mut engine, 1, None);
@@ -500,7 +506,7 @@ fn photo_paging_only_commits_a_one_finger_pan() {
         engine.frame();
         rt.register_dsl(
             1,
-            "pan(x); photo-transform(cx=100,cy=50); pinch(min-delta=0);
+            "pan(x,pointers=1..2); photo-transform(cx=100,cy=50); pinch(min-delta=0);
              simultaneous(0,1); simultaneous(1,2); exclusive(2,0)",
         )
         .unwrap();
@@ -525,6 +531,16 @@ fn photo_paging_only_commits_a_one_finger_pan() {
             if spread {
                 assert!(step(2, Move, 224., 0.3) > 2.);
                 step(2, Move, 128., 0.4);
+            }
+            if end != Up {
+                // A new contact replaces the first while the second stays on the photo.
+                step(1, end, 48., 0.5);
+                step(3, Down, 224., 0.6);
+                step(3, Move, 120., 0.7);
+                step(3, Up, 120., 0.8);
+                step(2, Up, start, 0.9);
+                assert!(releases.is_empty(), "{releases:?}");
+                continue;
             }
             step(2, Up, start, 0.5);
         }
