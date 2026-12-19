@@ -71,6 +71,13 @@ const recovery = {
     await key(p,'Tab','red');
     await key(p,'Tab','one',8);
   },
+  async 'explicit blur keeps the next tab reachable without focusing it'(p) {
+    await focus(p,'two');
+    await p.evaluate(`${node('after')}.click()`);
+    assert.equal(await p.evaluate(node('two')),null);
+    assert.equal(await p.evaluate('document.activeElement===document.body'),true);
+    await stop(p,'tablist','three');
+  },
   async 'disable the last tab'(p) {
     await focus(p,'one');
     await key(p,'ArrowLeft','three');

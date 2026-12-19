@@ -15,6 +15,9 @@ const eligible=n=>!n.closest(':disabled,[inert],[aria-disabled=true],dialog:not(
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);
 const state=new WeakMap();
 let focused=doc.activeElement;
+(root.body??root)._blurTabs=id=>{
+    if(id===undefined||focused?.id===id)focused=null;
+};
 function update(p){
     if(!p?.isConnected||!root.contains(p)||p.hasAttribute('data-exact-key')||
         p.closest('[data-exact-tabs]')!==mount)return;

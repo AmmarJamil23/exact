@@ -18,6 +18,9 @@ component App:
     tools = tools.filter((_, i) => i != active)
   action remove:
     removed = true
+  action dismiss:
+    removed = true
+    blur()
   action disable:
     blocked = true
   action choose:
@@ -40,4 +43,4 @@ component App:
       column role="menu" aria-label="File":
         button "Open" role="menuitem" testId="open"
         button "Save" role="menuitem" testId="save"
-      button "After" testId="after"
+      button "After" testId="after" press=dismiss
