@@ -481,3 +481,62 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         GestureCommitKind::PanRelease { vx, vy } if vx.is_finite() && vy.is_finite()
     ));
 }
+
+#[test]
+fn photo_paging_only_commits_a_one_finger_pan() {
+    use PointerPhase::{Down, Move, Up};
+    for pinch in [None, Some(false), Some(true)] {
+        let mut engine = Engine::new();
+        let mut rt = GestureRuntime::new();
+        seed_all(&mut engine, 1, None);
+        engine
+            .observe(Change {
+                node: 1,
+                property: Property::Translate,
+                value: Value::new(25., 0.),
+                velocity: None,
+            })
+            .unwrap();
+        engine.frame();
+        rt.register_dsl(
+            1,
+            "pan(x); photo-transform(cx=100,cy=50); pinch(min-delta=0);
+             simultaneous(0,1); simultaneous(1,2); exclusive(2,0)",
+        )
+        .unwrap();
+        let mut releases = Vec::new();
+        let mut step = |id, phase, x, t| {
+            let sample = PointerSample::new(id, phase, x, 50., t);
+            let events = if phase == Down {
+                rt.step_down(sample, &[1], &mut engine)
+            } else {
+                rt.step(sample, &mut engine)
+            }
+            .unwrap();
+            releases.extend(commits(&events).into_iter().map(|c| c.kind));
+            engine.value(1, Property::Scale).unwrap().x
+        };
+        step(1, Down, 150., 0.);
+        step(1, Move, 144., 0.01);
+        step(1, Move, 48., 0.1);
+        if let Some(spread) = pinch {
+            let start = if spread { 128. } else { 48. };
+            step(2, Down, start, 0.2);
+            if spread {
+                assert!(step(2, Move, 224., 0.3) > 2.);
+                step(2, Move, 128., 0.4);
+            }
+            step(2, Up, start, 0.5);
+        }
+        step(1, Up, 48., 0.7);
+        assert!(matches!(
+            releases.pop(),
+            Some(GestureCommitKind::TransformRelease { x, scale, .. })
+                if (x + 71.).abs() < 1e-6 && (scale - 1.).abs() < 1e-6
+        ));
+        assert_eq!(releases.len(), usize::from(pinch.is_none()));
+        assert!(releases
+            .iter()
+            .all(|c| matches!(c, GestureCommitKind::PanRelease { .. })));
+    }
+}

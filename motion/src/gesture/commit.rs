@@ -348,16 +348,13 @@ pub(crate) fn apply_recognizer_event(
                 }
             }
             GestureEventKind::Ended => {
-                let vx = if velocity[0].is_finite() {
-                    velocity[0].clamp(-12_000.0, 12_000.0)
-                } else {
-                    0.0
-                };
-                let vy = if velocity[1].is_finite() {
-                    velocity[1].clamp(-12_000.0, 12_000.0)
-                } else {
-                    0.0
-                };
+                let [vx, vy] = velocity.map(|v| {
+                    if v.is_finite() {
+                        v.clamp(-12_000., 12_000.)
+                    } else {
+                        0.
+                    }
+                });
                 if let Some(tok) = active.take() {
                     let _ = engine.advance(now_s);
                     let _ = engine.observe(Change {
@@ -374,16 +371,16 @@ pub(crate) fn apply_recognizer_event(
                         },
                         Some(crate::SpringConfig::default()),
                     );
+                    out.push(GestureProgramEvent::Lifecycle {
+                        program_id: pid,
+                        node,
+                        property: Property::Translate,
+                        kind: GestureEventKind::Ended,
+                        committed_target: Some(Value::new(0.0, 0.0)),
+                        committed: true,
+                        velocity: [vx, vy],
+                    });
                 }
-                out.push(GestureProgramEvent::Lifecycle {
-                    program_id: pid,
-                    node,
-                    property: Property::Translate,
-                    kind: GestureEventKind::Ended,
-                    committed_target: Some(Value::new(0.0, 0.0)),
-                    committed: true,
-                    velocity: [vx, vy],
-                });
                 out.push(GestureProgramEvent::Commit(GestureCommit {
                     node,
                     kind: GestureCommitKind::PanRelease { vx, vy },

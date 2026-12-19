@@ -226,7 +226,7 @@ impl GestureArena {
                         }
                     }
                 }
-                GestureSpec::Pinch { .. } => {
+                GestureSpec::Pinch { min_scale_delta } => {
                     let rec = self.recognizers.get_mut(&id).unwrap();
                     if rec.bound.len() >= 2 {
                         continue; // Ignore 3rd finger while pinned pair lives.
@@ -252,9 +252,9 @@ impl GestureArena {
                                 *focal = f;
                                 if span >= MIN_PINCH_SPAN {
                                     *anchor = Some((span, f));
-                                    if rec.photo_handle {
-                                        newly_qualified.push(id);
-                                    }
+                                }
+                                if min_scale_delta == 0. || (rec.photo_handle && anchor.is_some()) {
+                                    newly_qualified.push(id);
                                 }
                             }
                             tracker.reset();
