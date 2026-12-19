@@ -225,7 +225,7 @@ pub(super) fn defaults<const REGIONAL: bool>(p: &Plan, n: &NodesRow, rules: &mut
 
 /// Only a lone heading at the top of a sheet gets the platform layout. A
 /// branch or component beside the heading can introduce another child later.
-pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
+pub(crate) fn sheet_headers(p: &Plan) -> Vec<u32> {
     use crate::sites::literal_prop;
     let word = |node: &NodesRow, prop| literal_prop(p, node, prop).map(|id| p.str(id));
     let plain = |node: &NodesRow| {
@@ -236,13 +236,10 @@ pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
                     || b.kind == BindingKind::Prop && b.id == PropId::FontShorthand as u16)
         })
     };
-    let mut headers = alloc::collections::BTreeSet::new();
+    let mut headers = Vec::new();
     for title in p.nodes.iter() {
         let Some(id) = title.parent else { continue };
-        if title.order != 0
-            || title.node_type != NodeType::Text as u8
-            || word(&title, PropId::AccessibilityRole) != Some("heading")
-        {
+        if title.order != 0 || title.node_type != NodeType::Text as u8 {
             continue;
         }
         let header = p.node(id);
@@ -250,6 +247,7 @@ pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
             continue;
         };
         if header.order != 0
+            || word(&title, PropId::AccessibilityRole) != Some("heading")
             || word(&header, PropId::SemanticTag) != Some("header")
             || !plain(&header)
             || !plain(&title)
@@ -257,10 +255,12 @@ pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
             continue;
         }
         if crate::native_tables::sheet_dialog(p, &p.node(parent)) {
-            headers.insert(id.0);
+            headers.push(id.0);
         }
     }
     if !headers.is_empty() {
+        headers.sort_unstable();
+        headers.dedup();
         for parent in p
             .nodes
             .iter()
@@ -270,7 +270,12 @@ pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
             .chain(p.component_uses.iter().filter_map(|u| u.parent))
             .chain(p.component_slots.iter().filter_map(|s| s.parent))
         {
-            headers.remove(&parent.0);
+            if let Ok(at) = headers.binary_search(&parent.0) {
+                headers.remove(at);
+                if headers.is_empty() {
+                    break;
+                }
+            }
         }
     }
     headers
@@ -281,7 +286,7 @@ pub(crate) type PrepareHeaders = fn(&Plan) -> Option<Box<SheetHeaders>>;
 
 pub(crate) fn prepare_headers(p: &Plan) -> Option<Box<SheetHeaders>> {
     use exact_core::style_ir::{Align, Display};
-    let declarations = sheet_headers(p);
+    let declarations = sheet_headers(p).into_boxed_slice();
     if declarations.is_empty() {
         return None;
     }
@@ -309,6 +314,9 @@ pub(crate) fn prepare_headers(p: &Plan) -> Option<Box<SheetHeaders>> {
     });
     let style = StyleSite::new(StyleIr::compile(&rules).expect("sheet header defaults"));
     Some(Box::new(move |id| {
-        declarations.contains(&id).then(|| style.clone())
+        declarations
+            .binary_search(&id)
+            .is_ok()
+            .then(|| style.clone())
     }))
 }

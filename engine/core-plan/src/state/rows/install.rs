@@ -27,9 +27,8 @@ struct Order {
 }
 
 enum Moves {
-    /// New occurrences pushed after the kept ones, into room the kept order has: the
-    /// patch's entries for them, in order.
-    Appended(Vec<usize>),
+    /// New occurrences pushed after the kept ones, optionally moving into a pre-sized buffer.
+    Appended(Vec<usize>, Option<Vec<Kept>>),
     /// The order cut to its first occurrences.
     Truncated(usize, Option<Vec<Kept>>),
     /// Each position filled from where its occurrence stands or from the patch's entry.
@@ -100,16 +99,19 @@ impl Rows {
                 self.get(id)
             };
             let new = new.as_ref();
-            readers.change(
-                id,
-                old.map_or(&empty, |k| &k.reads),
-                new.map_or(&empty, |k| &k.reads),
-            );
-            inner.change(
-                id,
-                &nested_cells(old.map_or(&[], |k| &k.nested)),
-                &nested_cells(new.map_or(&[], |k| &k.nested)),
-            );
+            if !matches!((old, new), (Some(o), Some(n)) if alloc::rc::Rc::ptr_eq(&o.reads, &n.reads))
+            {
+                readers.change(
+                    id,
+                    old.map_or(&empty, |k| &k.reads),
+                    new.map_or(&empty, |k| &k.reads),
+                );
+            }
+            let old_nested = old.map_or(&[][..], |k| &k.nested);
+            let new_nested = new.map_or(&[][..], |k| &k.nested);
+            if !old_nested.is_empty() || !new_nested.is_empty() {
+                inner.change(id, &nested_cells(old_nested), &nested_cells(new_nested));
+            }
         }
         let mut nested_edits = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (id, at, nested) in &mut patch.nested {
@@ -139,12 +141,21 @@ impl Rows {
         if patch.order.is_none() && patch.runs.is_none() {
             return None;
         }
-        let entries: BTreeMap<&str, usize> = (patch.kept.iter().enumerate())
-            .filter(|(_, (_, kept))| kept.is_some())
-            .map(|(j, (id, _))| (&**id, j))
+        let mut entries: Vec<(&str, usize)> = patch
+            .kept
+            .iter()
+            .enumerate()
+            .filter_map(|(j, (id, k))| k.as_ref().map(|_| (&**id, j)))
             .collect();
-        let source = |position: usize| match entries.get(&*self.kept[position].identity) {
-            Some(&j) => Source::Patch(j),
+        entries.sort_unstable_by_key(|&(id, _)| id);
+        let find = |id: &str| {
+            entries
+                .binary_search_by_key(&id, |&(k, _)| k)
+                .ok()
+                .map(|i| entries[i].1)
+        };
+        let source = |position: usize| match find(&self.kept[position].identity) {
+            Some(j) => Source::Patch(j),
             None => Source::Kept(position),
         };
         let moved = |sources: Vec<Source>, room: usize| {
@@ -165,8 +176,8 @@ impl Rows {
                 at.insert(id.clone(), i);
             }
             let sources = (order.iter())
-                .map(|id| match entries.get(&**id) {
-                    Some(&j) => Source::Patch(j),
+                .map(|id| match find(id) {
+                    Some(j) => Source::Patch(j),
                     None => Source::Kept(self.position(id)),
                 })
                 .collect();
@@ -191,16 +202,14 @@ impl Rows {
         };
         let moves = if runs.runs == [(0, 0, old)] {
             inserted(&mut at);
-            let mut fresh = runs.inserted.clone();
-            fresh.sort_unstable_by_key(|&(position, _)| position);
-            let fresh = fresh.iter().map(|(_, id)| entries[&**id]);
-            if self.kept.capacity() >= new {
-                Moves::Appended(fresh.collect())
-            } else {
-                // Room for as many again, as a vector grows, so appends stay O(1) each.
-                let sources = (0..old).map(source).chain(fresh.map(Source::Patch));
-                moved(sources.collect(), 2 * old)
-            }
+            let mut fresh: Vec<_> = runs
+                .inserted
+                .iter()
+                .map(|(p, id)| (*p, find(id).unwrap()))
+                .collect();
+            fresh.sort_unstable_by_key(|&(p, _)| p);
+            let grow = (self.kept.capacity() < new).then(|| Vec::with_capacity(new.max(2 * old)));
+            Moves::Appended(fresh.into_iter().map(|(_, j)| j).collect(), grow)
         } else if runs.inserted.is_empty() && runs.runs == [(0, 0, new)] && new <= old {
             let compact =
                 compact_after_trim(self.kept.capacity(), new).then(|| Vec::with_capacity(new));
@@ -217,7 +226,7 @@ impl Rows {
             }
             inserted(&mut at);
             for (position, id) in &runs.inserted {
-                sources[*position] = Source::Patch(entries[&**id]);
+                sources[*position] = Source::Patch(find(id).unwrap());
             }
             moved(sources, 0)
         };
@@ -270,9 +279,13 @@ impl Rows {
                 moves,
             }) => {
                 match moves {
-                    Moves::Appended(entries) => {
+                    Moves::Appended(entries, grow) => {
                         let len = self.kept.len();
                         self.replace(&mut fresh, len);
+                        if let Some(mut after) = grow {
+                            after.append(&mut self.kept);
+                            self.kept = after;
+                        }
                         for j in entries {
                             let kept = fresh[j].1.take().expect("an inserted occurrence");
                             self.kept.push(kept);

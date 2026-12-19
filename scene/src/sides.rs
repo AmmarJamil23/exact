@@ -169,7 +169,7 @@ impl Visit for Feed<'_> {
 }
 
 /// A revision's side rows by key, with their strings.
-struct Decode<'a>(&'a Revision, Sides, Refusal);
+struct Decode<'a>(&'a Revision, Option<&'a str>, Sides, Refusal);
 
 impl Visit for Decode<'_> {
     fn side<R: Side>(&mut self) {
@@ -177,14 +177,53 @@ impl Visit for Decode<'_> {
         if rows.is_empty() {
             return;
         }
-        let target = R::of_mut(&mut self.1);
+        let utf8 = &self.0.utf8;
+        let utf8_str = self.1;
+        let target = R::of_mut(&mut self.2);
+        #[cfg(any(test, exact_chunked_rows))]
+        {
+            let mut prev: Option<u64> = None;
+            let mut fast = true;
+            for row in rows {
+                let key = row.key();
+                if prev.is_some_and(|p| key <= p) || row.validate().is_err() {
+                    fast = false;
+                    break;
+                }
+                let (offset, count) = row.text();
+                if R::HAS_TEXT || offset != 0 || count != 0 {
+                    let ok = text_slice(utf8, utf8_str, offset, count)
+                        .and_then(|t| row.validate_text(t))
+                        .is_ok();
+                    if !ok {
+                        fast = false;
+                        break;
+                    }
+                }
+                prev = Some(key);
+            }
+            if fast {
+                target.extend_sorted_text(rows.iter().map(|row| {
+                    let mut r = *row;
+                    let (offset, count) = r.text();
+                    r.set_text((0, 0));
+                    let text = if count == 0 {
+                        ""
+                    } else {
+                        text_slice(utf8, utf8_str, offset, count).unwrap()
+                    };
+                    (r.key(), r, text)
+                }));
+                return;
+            }
+        }
         for row in rows {
             if let Err(e) = row.validate() {
-                self.2 = Err(e);
+                self.3 = Err(e);
                 continue;
             }
             let (offset, count) = row.text();
-            let text = text_slice(&self.0.utf8, None, offset, count).and_then(|t| {
+            let text = text_slice(utf8, utf8_str, offset, count).and_then(|t| {
                 row.validate_text(t)
                     .map(|()| if t.is_empty() { String::new() } else { t.to_owned() })
             });
@@ -192,8 +231,8 @@ impl Visit for Decode<'_> {
             r.set_text((0, 0));
             match text.map(|t| target.insert(r.key(), (r, t))) {
                 Ok(None) => {}
-                Ok(Some(_)) => self.2 = Err(duplicate(R::TABLE, r.key())),
-                Err(e) => self.2 = Err(e),
+                Ok(Some(_)) => self.3 = Err(duplicate(R::TABLE, r.key())),
+                Err(e) => self.3 = Err(e),
             }
         }
     }
@@ -307,9 +346,10 @@ pub(crate) fn decode_nodes(r: &Revision) -> Refused<(Vec<u32>, Vec<Item>)> {
 
 pub(crate) fn decode(r: &Revision) -> Refused<Decoded> {
     let (roots, items) = decode_nodes(r)?;
-    let mut decode = Decode(r, Sides::default(), Ok(()));
+    let utf8_str = core::str::from_utf8(&r.utf8).ok();
+    let mut decode = Decode(r, utf8_str, Sides::default(), Ok(()));
     each_side(&mut decode);
-    decode.2.map(|()| (roots, items, decode.1))
+    decode.3.map(|()| (roots, items, decode.2))
 }
 
 pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<&str>)> {
@@ -318,6 +358,15 @@ pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<
     each_side(&mut check);
     check.result?;
     let mut entries = Rows::new();
+    #[cfg(any(test, exact_chunked_rows))]
+    if !r.entries.is_empty() && r.entries.windows(2).all(|w| w[0].key() < w[1].key()) {
+        entries.extend_sorted_text(r.entries.iter().map(|row| {
+            let mut clean = *row;
+            clean.set_text((0, 0));
+            (clean.key(), clean, "")
+        }));
+        return Ok((check.present_mask, entries, utf8_str));
+    }
     for row in &r.entries {
         let mut clean = *row;
         clean.set_text((0, 0));

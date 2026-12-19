@@ -97,7 +97,7 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
 ) {
     let block_token = crate::theme::any_token(p, "block").is_some();
     let none_token = crate::theme::any_token(p, "none").is_some();
-    let mut panels = alloc::collections::BTreeMap::new();
+    let mut panels = Vec::new();
     for (index, node) in p.nodes.iter().enumerate() {
         if let Some((id, none)) = node
             .bindings
@@ -113,12 +113,18 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
                 })
                 && local_display::<OPTIONAL>(p, &p.binding(id), column)
                 && flow_box(p, &node);
-            panels.insert(exact_plan::NodesId(index as u32), (id, safe));
+            panels.push((exact_plan::NodesId(index as u32), id, safe));
         }
     }
+    if panels.is_empty() {
+        return;
+    }
     for node in p.nodes.iter() {
-        if let Some((_, safe)) = node.parent.and_then(|id| panels.get_mut(&id)) {
-            *safe &= flow_box(p, &node);
+        if let Some(at) = node
+            .parent
+            .and_then(|id| panels.binary_search_by_key(&id, |&(nid, ..)| nid).ok())
+        {
+            panels[at].2 &= flow_box(p, &node);
         }
     }
     // A region, component or outlet can insert children without a direct node edge.
@@ -129,11 +135,11 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
         .chain(p.component_uses.iter().filter_map(|u| u.parent))
         .chain(p.component_slots.iter().filter_map(|s| s.parent))
     {
-        if let Some((_, safe)) = panels.get_mut(&parent) {
-            *safe = false;
+        if let Ok(at) = panels.binary_search_by_key(&parent, |&(nid, ..)| nid) {
+            panels[at].2 = false;
         }
     }
-    for &(id, safe) in panels.values() {
+    for &(_, id, safe) in &panels {
         if !safe {
             refuse(id);
         }
