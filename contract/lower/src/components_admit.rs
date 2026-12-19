@@ -421,8 +421,7 @@ fn use_contexts<'a>(
                 out.entry(name.as_str())
                     .or_default()
                     .push((*span, site, reason));
-                // A slot fill can land under a bare button in the callee.
-                (plain, pop, merged, bad, true)
+                context
             }
             Node::WithStyle { .. } => (plain, pop, merged, bad || !allow_with_style, display),
             Node::Element { tag, attrs, .. } => {
@@ -576,15 +575,7 @@ pub(crate) fn prepare_with_expanded_tier(
         };
         let own = c.states.is_empty()
             && c.actions.is_empty()
-            && c.resources.is_empty()
-            && c.mutations.is_empty()
-            && c.tasks.is_empty()
-            && c.sequences.is_empty()
-            && c.tools.is_empty()
-            && c.provides.is_empty()
-            && c.injects.is_empty()
-            && c.params.list.is_empty()
-            && c.anatomy.is_empty();
+            && crate::components_frames::local_declarations(c);
         let typed = (ct.props.iter())
             .all(|t| !matches!(t, contract_types::Ty::Action(_)) && t.is_complete())
             && ct.derives.iter().all(contract_types::Ty::is_complete);

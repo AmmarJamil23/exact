@@ -37,15 +37,8 @@ fn framed_placed(a: &Attr, local_actions: bool) -> bool {
     a.name == "wheel" || crate::components_admit::placement_sensitive(a)
 }
 
-/// Check the closed interface before pruning nested uses. The result records
-/// whether the body needs a frame or why it must stay inline.
-pub(crate) fn framed_candidate(
-    c: &Component,
-    ct: &ComponentTypes,
-    classes: bool,
-) -> Result<bool, &'static str> {
-    // Disallow constructs that require root-lifted host infrastructure or ambient context.
-    let own = c.resources.is_empty()
+pub(super) fn local_declarations(c: &Component) -> bool {
+    c.resources.is_empty()
         && c.mutations.is_empty()
         && c.tasks.is_empty()
         && c.sequences.is_empty()
@@ -53,8 +46,17 @@ pub(crate) fn framed_candidate(
         && c.provides.is_empty()
         && c.injects.is_empty()
         && c.params.list.is_empty()
-        && c.anatomy.is_empty();
-    if !own {
+        && c.anatomy.is_empty()
+}
+
+/// Check the closed interface before pruning nested uses. The result records
+/// whether the body needs a frame or why it must stay inline.
+pub(crate) fn framed_candidate(
+    c: &Component,
+    ct: &ComponentTypes,
+    classes: bool,
+) -> Result<bool, &'static str> {
+    if !local_declarations(c) {
         return Err("has-host-or-ambient-decls");
     }
     // Check that all value props, action prop parameters, local states, derives, and local
@@ -96,7 +98,10 @@ pub(crate) fn framed_candidate(
             }
             Node::Element { tag, attrs, .. } => {
                 saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
-                // Native buttons require the caller's popover or dialog context.
+                // A fill can include a literal button as well as a component call.
+                if c.slot && tag == "button" && yields_slot(std::slice::from_ref(n)) {
+                    return Err("button-slot");
+                }
                 if tag == "button"
                     && attrs.iter().any(|a| {
                         a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto")
@@ -161,7 +166,11 @@ fn stmts_pure_local(stmts: &[Stmt]) -> bool {
 
 /// Whether `c` has any `Node::Children` slot yield site.
 pub(crate) fn has_children_slot(c: &Component) -> bool {
-    Node::walk(&c.view).any(|n| matches!(n, Node::Children { .. }))
+    yields_slot(&c.view)
+}
+
+fn yields_slot(view: &[Node]) -> bool {
+    Node::walk(view).any(|n| matches!(n, Node::Children { .. }))
 }
 
 /// Collect all `Node::Use` target component names referenced directly inside `c`'s view.
@@ -195,15 +204,7 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
         };
         c.states.is_empty()
             && c.actions.is_empty()
-            && c.resources.is_empty()
-            && c.mutations.is_empty()
-            && c.tasks.is_empty()
-            && c.sequences.is_empty()
-            && c.tools.is_empty()
-            && c.provides.is_empty()
-            && c.injects.is_empty()
-            && c.params.list.is_empty()
-            && c.anatomy.is_empty()
+            && local_declarations(c)
             && direct_use_targets(c).is_empty()
             && !has_children_slot(c)
             // A wheel veto depends on the caller's action, even through a wrapper.

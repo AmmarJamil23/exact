@@ -399,6 +399,12 @@ component App
         )
     };
 
+    let call = "Wrap()\n  button \"Nested\" appearance=\"auto\" press=go";
+    let source = app(&format!("{call}\n{call}"))
+        + "component Wrap\n  slot\n  view\n    button appearance=\"none\"\n      children\n";
+    let errors = lower_all_with_design(&source, None).expect_err("slot lost its enclosing button");
+    assert_eq!(errors[0].id, "lower-button-context");
+
     for body in [
         "column popover=\"auto\"\n  column popover=\"auto\"\n    button appearance=\"auto\" press=go\n      text \"Inner\"\n  button appearance=\"auto\" press=go\n    text \"Outer\"",
         "column popover=\"auto\"\n  column role=\"group\"\n    button appearance=\"auto\" press=go\n      text \"Section item\"",
