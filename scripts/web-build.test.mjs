@@ -410,14 +410,14 @@ const hostCrate = target => ({
 test.skipIf(process.platform !== 'darwin')('a Mac companion comes from the data crate and shares the app build receipt', () => {
   const dir = pinned(realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-companion-'))));
   const target = bakeTarget('macos'), host = hostCrate(target);
-  const manifest = { app: { id: 'test.receipt', name: 'Receipt' }, rust: { data: { crate: 'tools', type: 'tools::Data' } }, host: { macos: {} } };
+  const manifest = { app: { id: 'test.receipt', name: 'Receipt' }, rust: { data: { crate: 'mcp', type: 'mcp::Data' } }, host: { macos: {} } };
   const app = { dir, workspace: dir, target: resolve(dir, 'target'), name: 'receipt', id: manifest.app.id, manifest, crate: () => 'receipt-apple' };
   const bake = () => buildBake(app, 'macos', target, { profile: 'dev', env: { FIXTURE_APP: app.id, EXACT_UPDATE_TRUST: 'development' } });
   try {
     for (const [path, text] of Object.entries({
-      ...host, 'Cargo.toml': host['Cargo.toml'] + '[workspace]\nmembers=["data"]\n[dependencies]\ntools={path="data"}\n',
+      ...host, 'Cargo.toml': host['Cargo.toml'] + '[workspace]\nmembers=["data"]\n[dependencies]\nmcp={path="data"}\n',
       'app.contract': 'component App\n  text "Receipt"\n',
-      'data/Cargo.toml': '[package]\nname="tools"\nversion="0.1.0"\nedition="2021"\n',
+      'data/Cargo.toml': '[package]\nname="mcp"\nversion="0.1.0"\nedition="2021"\n[lib]\ncrate-type=["rlib","staticlib"]\n',
       'data/src/lib.rs': 'pub struct Data;',
       'data/src/bin/mcp.rs': 'fn main() { println!("ready {}", std::io::stdin().lines().next().unwrap().unwrap()); }',
     })) {
@@ -429,7 +429,7 @@ test.skipIf(process.platform !== 'darwin')('a Mac companion comes from the data 
     expect(existsSync(bin)).toBe(false);
     manifest.host.macos.helper = 'mcp';
     const receipt = bake();
-    expect(receipt.products.some(p => p.path === bin)).toBe(true);
+    expect(receipt.products.map(p => p.path)).toEqual([bin, resolve(dirname(bin), 'libreceipt_apple.a')]);
     const bundle = resolve(app.target, 'Receipt.app'), helper = resolve(bundle, 'Contents/Helpers/mcp'), signed = [];
     captureMacHelper(manifest, receipt, dirname(bin), app.target);
     signNativeCode(bundle, manifest, app.target, receipt.compat, path => signed.push(path));

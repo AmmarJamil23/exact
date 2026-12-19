@@ -1214,7 +1214,7 @@ export function completeBuild(app, platform, target, graph, messages, roots, env
     {name:'app',path:app.dir}, {name:'exact',path:ROOT}, {name:'workspace',path:graph.metadata.workspace_root},
     ...packages.filter(pkg => pkg.source === null).map(pkg => ({name:'workspace',path:graph.metadata.workspace_root, contains:dirname(pkg.manifest_path)})),
   ], watchOutputs);
-  const products=roots.flatMap((r)=>messages.filter((m)=>m.reason==='compiler-artifact'&&m.package_id===r.package&&m.target.name===r.name).flatMap((m)=>m.filenames)).filter((p)=>!p.endsWith('.d')&&!p.endsWith('.dSYM')).map((path)=>prepared.get(path)??path).map((path)=>{const info=statSync(path);return {path,bytes:info.size,sha256:hashes.of(path,info)};})
+  const products=roots.flatMap((r)=>messages.filter((m)=>m.reason==='compiler-artifact'&&m.package_id===r.package&&m.target.name===r.name&&(!r.bin||m.target.kind.includes('bin'))).flatMap((m)=>m.filenames)).filter((p)=>!p.endsWith('.d')&&!p.endsWith('.dSYM')).map((path)=>prepared.get(path)??path).map((path)=>{const info=statSync(path);return {path,bytes:info.size,sha256:hashes.of(path,info)};})
     .concat(generatedInputs.products);
   hashes.save();
   const sourceRecord = platform === 'windows' ? {sourceInputs:bakeSourceInputs(app, sourceInputs, watchOutputs)} : {};
@@ -1366,7 +1366,7 @@ export function buildBake(app, platform, target, options = {}) {
       if (a && existsSync(a) && readNativeStaticLibs(a) === null) { rmSync(a, { force: true }); ({ dir, stderr, output } = compile()); }
     }
     if (archive) archiveStderr = stderr;
-    messages.push(...output); roots.push({package:pkg.id,name:unit.name});
+    messages.push(...output); roots.push({package:pkg.id,name:unit.name,bin:unit.kind.includes('bin')});
     recordInputs(output, { wholeLock: env.EXACT_BAKE_WHOLE_LOCK === '1', lockReaders: lockRead?.files ?? [], lockReaderPackages: lockRead?.packages ?? [] });
     if (dir) env.EXACT_BAKED = dir;
     else if (env.EXACT_BAKED) recordRustBake(env, outputs);
