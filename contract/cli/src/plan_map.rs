@@ -18,13 +18,26 @@ impl SourceMap {
             doc["moduleUses"] = json!(uses);
         }
         let mut lines = Default::default();
+        let mut tag = |span: contract_syntax::Span| {
+            let [a, b] = self.source_range(span, span, &mut lines).ok()?;
+            self.sources.texts[span.source_id as usize].get(a as usize..b as usize)
+        };
+        doc["regions"] = self
+            .sites
+            .region_spans
+            .iter()
+            .map(|&(span, _)| {
+                json!({
+                    "file": self.sources.path(span).to_string_lossy(),
+                    "line": span.line, "col": span.col, "tag": tag(span)
+                })
+            })
+            .collect();
         for (i, node) in plan.nodes.iter().enumerate() {
             let entry = &mut doc["nodes"][i];
             place(entry, node.parent, node.arm, node.order);
             let span = self.sites.nodes[i].span;
-            let text = &self.sources.texts[span.source_id as usize];
-            let range = self.source_range(span, span, &mut lines).ok();
-            entry["tag"] = json!(range.and_then(|[a, b]| text.get(a as usize..b as usize)));
+            entry["tag"] = json!(tag(span));
             entry["props"] = json!({});
             entry["styles"] = json!({});
             for id in node.bindings.iter() {

@@ -20,7 +20,16 @@ fn detailed_map_keeps_each_slot_fill_in_its_callers_branch() {
         Card():
           Label()
           text "Other" font-size=size
-      text "Plain"
+      match Load.Ready:
+        Ready:
+          if active:
+            text "Plain"
+        Failed:
+          empty
+        Waiting:
+          empty
+
+enum Load = Ready | Failed | Waiting
 
 component Card:
   slot
@@ -46,6 +55,14 @@ component Label:
     assert_eq!(outputs, detailed);
     assert!(plain["nodes"][0].get("tag").is_none());
     assert_eq!(plain["walk_steps"], map["walk_steps"]);
+    assert!(plain.get("regions").is_none());
+    let regions = map["regions"].as_array().unwrap();
+    let nested = &regions[regions.len() - 3..];
+    assert_eq!(nested[0]["tag"], "match");
+    assert_eq!(nested[0]["line"], 14);
+    assert_eq!(nested[0], nested[2]);
+    assert_eq!(nested[1]["tag"], "if");
+    assert_eq!(nested[1]["line"], 16);
     let nodes = &map["nodes"];
     assert_eq!(nodes[0]["tag"], "column");
     assert_eq!(nodes[0].get("parent"), Some(&Value::Null));
