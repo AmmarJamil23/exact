@@ -517,16 +517,54 @@ impl Selection<'_> {
 /// Locations under a condition supplied by a caller. Keep this information
 /// before inlining replaces props and injections with their arguments.
 pub(super) fn forwarded(file: &File) -> BTreeSet<(u32, u32)> {
+    fn depends(expr: &Expr, names: &BTreeSet<&str>) -> bool {
+        expr.walk()
+            .any(|part| matches!(part, Expr::Ident(n, _) if names.contains(n.as_str())))
+    }
+    fn visit<'a>(
+        nodes: &'a [Node],
+        inputs: &mut BTreeSet<&'a str>,
+        out: &mut BTreeSet<(u32, u32)>,
+    ) {
+        for n in nodes {
+            match n {
+                Node::When { cond, .. } if depends(cond, inputs) => {
+                    for child in n.child_lists().flat_map(Node::walk) {
+                        let span = child.span();
+                        out.insert((span.source_id, span.line));
+                        if let Node::Element { attrs, .. } = child {
+                            out.extend(attrs.iter().map(|a| (a.span.source_id, a.span.line)));
+                        }
+                    }
+                }
+                Node::Let {
+                    name, value, body, ..
+                } if depends(value, inputs) => {
+                    let added = inputs.insert(name);
+                    visit(body, inputs, out);
+                    if added {
+                        inputs.remove(name.as_str());
+                    }
+                }
+                _ => {
+                    for children in n.child_lists() {
+                        visit(children, inputs, out);
+                    }
+                }
+            }
+        }
+    }
     let mut out = BTreeSet::new();
     for c in &file.components {
-        let mut inputs: BTreeSet<_> = c.props.iter().chain(&c.injects).map(|p| &p.name).collect();
+        let mut inputs: BTreeSet<_> = c
+            .props
+            .iter()
+            .chain(&c.injects)
+            .map(|p| p.name.as_str())
+            .collect();
         if inputs.is_empty() {
             continue;
         }
-        let depends = |e: &Expr, names: &BTreeSet<&String>| {
-            e.walk()
-                .any(|part| matches!(part, Expr::Ident(n, _) if names.contains(n)))
-        };
         loop {
             let before = inputs.len();
             for d in &c.derives {
@@ -538,17 +576,7 @@ pub(super) fn forwarded(file: &File) -> BTreeSet<(u32, u32)> {
                 break;
             }
         }
-        for n in Node::walk(&c.view) {
-            if matches!(n, Node::When {cond, ..} if depends(cond, &inputs)) {
-                for child in n.child_lists().flat_map(Node::walk) {
-                    let span = child.span();
-                    out.insert((span.source_id, span.line));
-                    if let Node::Element { attrs, .. } = child {
-                        out.extend(attrs.iter().map(|a| (a.span.source_id, a.span.line)));
-                    }
-                }
-            }
-        }
+        visit(&c.view, &mut inputs, &mut out);
     }
     out
 }
@@ -557,8 +585,13 @@ impl crate::SourceMap {
     /// Explain why a host must support both arms at this authored location.
     pub fn platform_hint(&self, file: &str, line: usize) -> Option<&'static str> {
         let (_, sources) = self.parts();
-        sources.forwarded.iter().any(|&(id, at)| {
-            at as usize == line && sources.paths().get(id as usize).is_some_and(|p| p.ends_with(file))
-        }).then_some(" The condition depends on a prop or injection and was not proven false for this host. Compare page.platform locally using this component's own exactPage() resource.")
+        let forwarded = sources.forwarded.iter().any(|&(id, at)| {
+            at as usize == line
+                && sources
+                    .paths()
+                    .get(id as usize)
+                    .is_some_and(|p| p.ends_with(file))
+        });
+        forwarded.then_some(" The condition depends on a prop or injection and was not proven false for this host. Compare page.platform locally using this component's own exactPage() resource.")
     }
 }

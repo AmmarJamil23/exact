@@ -22,16 +22,12 @@ component App:
       text "end"
 "##;
 
+const MANIFEST: &[u8] = br#"{"name":"Shell","app":{"id":"dev.exact.shell","name":"Shell"}}"#;
+
 fn check(host: &str, source: &str) -> Envelope {
     run(
         &format!("exact check {host}"),
-        &[
-            ("app.contract", source.as_bytes()),
-            (
-                "app.json",
-                br#"{"name":"Shell","app":{"id":"dev.exact.shell","name":"Shell"}}"#,
-            ),
-        ],
+        &[("app.contract", source.as_bytes()), ("app.json", MANIFEST)],
     )
     .0
 }
@@ -78,9 +74,15 @@ fn platform_neutral_checks_both_arms() {
 
 #[test]
 fn platform_forwarded_condition_explains_admission() {
-    for (decl, call) in [("props", "Child(web=isWeb)"), ("inject", "Child()")] {
-        let source = SHARED.replace("  state busy", &format!("  provide:\n    web = isWeb\n  view:\n    {call}\ncomponent Child:\n  {decl}:\n    web: bool\n  state busy"))
-            .replace("if isWeb:", "if web:").replace("if page.platform == \"ios\":", "if !web:");
+    for (decl, call, guard) in [
+        ("props", "Child(web=isWeb)", "let yes = web\n      if yes:"),
+        ("inject", "Child()", "if web:"),
+    ] {
+        let child = format!("  provide:\n    web = isWeb\n  view:\n    {call}\ncomponent Child:\n  {decl}:\n    web: bool\n  state busy");
+        let source = SHARED
+            .replace("  state busy", &child)
+            .replace("if isWeb:", guard)
+            .replace("if page.platform == \"ios\":", "if !web:");
         for host in ["ios", "web"] {
             let out = check(host, &source);
             assert!(
@@ -187,7 +189,7 @@ fn platform_publication_checks_dead_arm() {
         ("text \"Pull\"", "text ("),
     ] {
         let source = SHARED.replace(from, to);
-        let app = Scratch::new(&[("app.contract", source.as_bytes())]);
+        let app = Scratch::new(&[("app.contract", source.as_bytes()), ("app.json", MANIFEST)]);
         let out = app.0.join("out");
         let result = exact_static_web::build(&exact_static_web::Build {
             app: app.0.clone(),
@@ -195,7 +197,7 @@ fn platform_publication_checks_dead_arm() {
             development: false,
             fragment: None,
         });
-        assert_ne!(result.exit_code, 0, "{source}");
+        assert_eq!(result.exit_code, 1, "{source} {:?}", result.findings);
         assert!(!out.join("index.html").exists());
     }
 }
