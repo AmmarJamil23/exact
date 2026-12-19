@@ -117,7 +117,10 @@
     const fraction = keyboard || !rect.width ? 0.5 : Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     const entry = {anchor, tip, keyboard, fraction, dialog: anchor.closest('dialog')};
     current = entry;
-    timer = setTimeout(() => {
+    const reveal = keyboard && new Promise(requestAnimationFrame);
+    timer = setTimeout(async () => {
+      if (keyboard) await reveal;
+      if (entry !== current) return;
       if (!valid(entry)) return dismiss();
       /*chord{*/if (anchor.getAttribute('aria-controls')?.split(/\s+/).includes(tip.id)) {
         const label = shortcutLabel(anchor);

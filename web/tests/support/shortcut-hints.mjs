@@ -136,6 +136,22 @@ async function visitHints(build, visit, name, contract, run, policy = {}) {
 
 export async function followingHints(build, visit) {
   const contract = source.replace('Use the preview controls to zoom in or out. '.repeat(12), 'Fit graph');
+  await visitHints(build, visit, 'immediate-hints', contract, async (page, tip) => {
+    const anchor = page.getByRole('button', {name:'Read help'});
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    // Deliver the focus scroll after the zero-delay timer but before the first frame.
+    await page.clock.runFor(0);
+    await anchor.evaluate(node => node.parentElement.dispatchEvent(new Event('scroll')));
+    await page.clock.runFor(16);
+    expect(await tip.allTextContents()).toEqual(['Fit graph']);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await page.clock.runFor(0);
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(16);
+    expect(await tip.count()).toBe(0);
+  }, {focus_delay_ms:0});
   await visitHints(build, visit, 'following-hints', contract, async (page, tip, center, resize) => {
     await page.addStyleTag({content:'button[aria-controls]{width:160px;margin-left:15vw;padding:0;border:0}'});
     const change = async text => tip.evaluate((node, text) => new Promise(resolve => {
