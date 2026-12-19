@@ -74,44 +74,38 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
         *i += 4;
         Some(value)
     }
-    let parse_str = |i: &mut usize| -> Option<String> {
-        if *i >= bytes.len() || bytes[*i] != b'"' {
+    // Only "id" and UUIDs can match. Keep one extra byte to detect overlong
+    // tokens. Validate all escapes even when skipping a string (limit 0).
+    fn ascii_string(bytes: &[u8], i: &mut usize, limit: usize) -> Option<String> {
+        if bytes.get(*i) != Some(&b'"') {
             return None;
         }
         *i += 1;
         let mut out = String::new();
-        while *i < bytes.len() {
-            let b = bytes[*i];
+        loop {
+            let b = *bytes.get(*i)?;
             *i += 1;
-            match b {
+            let ch = match b {
                 b'"' => return Some(out),
                 b'\\' => {
                     let esc = *bytes.get(*i)?;
                     *i += 1;
                     match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{08}'),
-                        b'f' => out.push('\u{0c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => out.push(char::from_u32(hex_escape(bytes, i)?)?),
+                        b'u' => hex_escape(bytes, i)?,
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => 0,
                         _ => return None,
                     }
                 }
                 0x00..=0x1f => return None,
-                _ => {
-                    let start = *i - 1;
-                    let ch = input.get(start..)?.chars().next()?;
-                    *i = start + ch.len_utf8();
-                    out.push(ch);
-                }
+                _ => u32::from(b),
+            };
+            if out.len() < limit {
+                // NUL makes simple escapes and non-ASCII units (including
+                // surrogate pairs) fail both comparisons.
+                out.push(if ch < 128 { ch as u8 as char } else { '\0' });
             }
         }
-        None
-    };
+    }
     fn skip_value(bytes: &[u8], i: &mut usize, depth: usize) -> Option<()> {
         if depth > 16 {
             return None;
@@ -119,31 +113,7 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
         skip_ws(bytes, i);
         let b = *bytes.get(*i)?;
         match b {
-            b'"' => {
-                *i += 1;
-                while *i < bytes.len() {
-                    let c = bytes[*i];
-                    *i += 1;
-                    if c == b'"' {
-                        return Some(());
-                    }
-                    if c == b'\\' {
-                        let esc = *bytes.get(*i)?;
-                        *i += 1;
-                        if esc == b'u' {
-                            hex_escape(bytes, i)?;
-                        } else if !matches!(
-                            esc,
-                            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't'
-                        ) {
-                            return None;
-                        }
-                    } else if c < 0x20 {
-                        return None;
-                    }
-                }
-                None
-            }
+            b'"' => ascii_string(bytes, i, 0).map(drop),
             b'{' => {
                 *i += 1;
                 skip_ws(bytes, i);
@@ -277,7 +247,7 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
     let mut found_id = None;
     loop {
         skip_ws(bytes, &mut i);
-        let key = parse_str(&mut i)?;
+        let key = ascii_string(bytes, &mut i, 3)?;
         skip_ws(bytes, &mut i);
         if bytes.get(i) != Some(&b':') {
             return None;
@@ -285,7 +255,7 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
         i += 1;
         skip_ws(bytes, &mut i);
         if key == "id" && bytes.get(i) == Some(&b'"') {
-            found_id = Some(parse_str(&mut i)?);
+            found_id = Some(ascii_string(bytes, &mut i, 37)?);
         } else {
             skip_value(bytes, &mut i, 0)?;
             if key == "id" {
@@ -568,6 +538,19 @@ mod tests {
             let malformed = valid.replace(digits, &format!("+{}", &digits[1..]));
             assert!(AckRequest::from_json(&malformed).is_err(), "{malformed}");
         }
+    }
+
+    #[test]
+    fn ack_ignores_surrogate_pairs_outside_the_final_id() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        for field in [r#""\ud83d\ude80":0"#, r#""id":"\ud83d\ude80""#] {
+            let body = format!(r#"{{{field},"id":"{id}"}}"#);
+            assert_eq!(AckRequest::from_json(&body).unwrap().id, id);
+        }
+        let extra_key = format!(r#"{{"id":"{id}","id\ud83d\ude80":null}}"#);
+        assert_eq!(AckRequest::from_json(&extra_key).unwrap().id, id);
+        let extra_digit = format!(r#"{{"id":"{id}0"}}"#);
+        assert!(AckRequest::from_json(&extra_digit).is_err());
     }
 
     #[test]
