@@ -26,6 +26,7 @@ macro_rules! selection_flags {
             pub archive_plan: CoreArchivePlan,
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
+            pub route_heights: Vec<(u32, String)>,
             pub reader_loads: Vec<usize>,
             pub reader_messages: Vec<usize>,
             pub reader_closes: Vec<usize>,
@@ -56,6 +57,7 @@ macro_rules! selection_flags {
                     load: true,
                     error: true,
                 },
+                route_heights: Vec::new(),
                 reader_loads: Vec::new(),
                 reader_messages: Vec::new(),
                 reader_closes: Vec::new(),
@@ -91,6 +93,7 @@ macro_rules! selection_flags {
                 add("captured_shown", self.captured.is_some_and(|c| c.shown));
                 add("store", mac_store.is_some() || mac_store_package.is_some() || !mac_store_sources.is_empty());
                 add("launch", !self.launch.is_empty());
+                add("route_heights", !self.route_heights.is_empty());
                 add("reader", !self.reader_loads.is_empty() || !self.reader_messages.is_empty() || !self.reader_closes.is_empty());
                 flags
             }
@@ -126,6 +129,7 @@ selection_flags! {
         clipboard_writer: false,
         bar_menus: false,
         arrangement: false,
+        hatches: false,
         key_routes: false,
         file_picker: false,
         bound_path: true,
@@ -286,11 +290,9 @@ pub fn macos_target_triple() -> &'static str {
 
 /// Swift target triple for `xcrun --sdk macosx swiftc`.
 pub fn swift_target_triple(minimum_os: &str) -> String {
-    let arch = if cfg!(target_arch = "x86_64") {
-        "x86_64"
-    } else {
-        "arm64"
-    };
+    let arch = cfg!(target_arch = "x86_64")
+        .then_some("x86_64")
+        .unwrap_or("arm64");
     format!("{arch}-apple-macos{minimum_os}")
 }
 
@@ -592,6 +594,17 @@ pub(crate) fn select_with_modules(
     s.heading = selection::heading(plan);
     s.route_inspectors = !plan.route_inspectors.is_empty();
     s.route_sheets = s.router && selection::route_sheets(plan);
+    if s.route_sheets {
+        for (index, route) in plan.routes.iter().enumerate() {
+            let first = plan
+                .str(route.detents)
+                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                .find(|word| !word.is_empty());
+            if let Some(word) = first.filter(|word| exact_schema::detents::detent_word(word)) {
+                s.route_heights.push((index as u32 + 1, word.to_owned()));
+            }
+        }
+    }
     s.dock = s.menus && plan_uses_menu_placement(plan, "dock");
     s.status_items = s.menus && plan_uses_menu_placement(plan, "status");
     s.opening_keys = s.worker_engine && (keyboard || can_focus);

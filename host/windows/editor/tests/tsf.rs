@@ -73,6 +73,18 @@ fn seeded_paragraph_edge_distinguishes_neutral_emoji_from_digits_and_marks() {
     }
 }
 
+#[test]
+fn seeded_numeric_steps_do_not_establish_selection_order() {
+    for digit in ['0', '9', '٠', '٩', '۰', '۹', '０', '９'] {
+        assert_eq!(edge::step_rtl([digit].into_iter()), Some(false));
+        assert!(!edge::base_letter(digit));
+        assert_eq!(edge::step_rtl([digit, '\u{301}'].into_iter()), None);
+    }
+    for text in ["1️⃣", "١\u{651}", "\u{600}2", ".", "²", "٪"] {
+        assert_eq!(edge::step_rtl(text.chars()), None);
+    }
+}
+
 fn field() -> Document {
     Document::new(
         Field {

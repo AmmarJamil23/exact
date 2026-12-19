@@ -70,9 +70,7 @@ fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> 
     if word == "fit-content" {
         let id = format!("exact.route.{route}.fit.{idx}");
         return Some(SwiftDetent {
-            expr: format!(
-                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-            ),
+            expr: format!("fittedRouteDetent(self, visit, .init(\"{id}\"))"),
             identifier: format!(".init(\"{id}\")"),
             kind: DetentKind::FitContent,
             value: 0.0,
@@ -899,17 +897,23 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }}"#
             );
         }
+        out.push_str(include_str!("../../../swift/RouteFit.swift"));
         let _ = writeln!(
             out,
-            r#"@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
+            r#"@MainActor func refreshFitOwner(_ view: SessionView, _ id: UInt32) {{
+  guard let entry = view.entryByNode[id], entry.modal_group != 0,
+    ({fit:?} as [UInt32]).contains(entry.route),
+    let nav = view.modals.navigation[entry.modal_group], !nav.isBeingDismissed,
+    let page = view.controllers[entry.visit], page.navigationController === nav,
+    let sheet = nav.sheetPresentationController,
+    let fit = objc_getAssociatedObject(sheet, RouteFit.key) as? RouteFit,
+    fit.visit == entry.visit, fit.measure(view, page)
+  else {{ return }}
+  sheet.invalidateDetents()
+}}
+@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
   guard !view.modals.navigation.isEmpty else {{ return }}
-  for id in geometry {{
-    guard let entry = view.entryByNode[id], entry.modal_group != 0,
-      ({fit:?} as [UInt32]).contains(entry.route),
-      let nav = view.modals.navigation[entry.modal_group],
-      !nav.isBeingDismissed else {{ continue }}
-    nav.sheetPresentationController?.invalidateDetents()
-  }}
+  for id in geometry {{ refreshFitOwner(view, id) }}
 }}"#
         );
     }

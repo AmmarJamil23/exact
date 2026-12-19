@@ -19,6 +19,8 @@ func applyMacSectionHeaders(
 ) {}
 
 struct ExactContentOwnerId { let node, generation: UInt32 }
+struct ExactSceneTransform {}
+enum SceneTable { case transform }
 struct ExactSceneNode {
   let frame: CGRect
   var x: CGFloat { frame.minX }
@@ -27,6 +29,7 @@ struct ExactSceneNode {
 }
 struct Snapshot {
   let entries = [(node: UInt32(1), modal_group: 1, column: 0)]
+  func row(_ id: UInt32, _ table: SceneTable) -> ExactSceneTransform? { nil }
   func node(_ id: UInt32) -> ExactSceneNode? {
     ExactSceneNode(
       frame: id == 3
@@ -36,6 +39,15 @@ struct Snapshot {
   func children(_ id: UInt32) -> [UInt32] { id < 3 ? [id + 1] : [] }
   func subtree(_ ids: [UInt32]) -> [UInt32] { ids.flatMap { [$0] + subtree(children($0)) } }
 }
+
+final class SceneNativeViewContainer: NSView {
+  let instance: NSView? = nil
+}
+extension SessionView {
+  var firstFrameTime: Double? { 0 }
+  func deferNativeView(_ view: SceneNativeViewContainer, _ id: UInt32) { preconditionFailure() }
+}
+
 final class AppRoutePane: NSView {
   let splitOwner: ExactContentOwnerId? = nil
   func belongs(to document: NSWindow, owner: ExactContentOwnerId) -> Bool { window != nil }
@@ -100,19 +112,28 @@ MainActor.assumeIsolated {
     host.snapshot = scene
     let page = NSView()
     let container = ShiftedDocument()
-    let rule = NSView()
+    let rule = SceneNativeViewContainer()
     host.views = [1: page, 2: container, 3: rule]
     host.addSubview(page)
     page.addSubview(container)
     container.addSubview(rule)
     container.setBoundsOrigin(CGPoint(x: 0, y: 8))
-    rule.frame = host.appliedFrame(3, scene)
+    let pageFrame = host.appliedFrame(3, scene)
+    rule.frame = pageFrame
     precondition(rule.frame.width == 0)
     let id = ExactContentOwnerId(node: 1, generation: 1)
     precondition(host.attachRoute(id, to: pane) && rule.window === sheet)
     precondition(host.placement(1, in: scene).grid.scale == backing)
     precondition(rule.frame.minY == 8 && host.appliedFrame(3, scene).minY == 8)
     let moved = rule.frame.width
+
+    try! rule.configure(nodeId: 3, payload: "", sessionView: host)
+    precondition(rule.window === sheet, "a matching replacement detached from the sheet")
+    rule.frame = pageFrame
+    try! rule.configure(nodeId: 3, payload: "", sessionView: host)
+    precondition(rule.superview == nil, "a replacement kept the page's zero-width frame")
+    container.addSubview(rule)
+
     container.removeFromSuperview()
     let placed = host.appliedFrame(3, scene).width
     page.addSubview(container)

@@ -111,9 +111,11 @@ final class AppRouteSheets {
         if index == windows.count {
           let parent = front ?? document
           let available = parent.contentView?.frame.size ?? host.frame.size
+          var height = MacRouteHeight()
+          let initial = height.open(root.route, CGFloat(node.height), parent)
           let size = CGSize(
             width: min(available.width, max(1, CGFloat(node.width))),
-            height: min(available.height, max(1, CGFloat(node.height))))
+            height: min(available.height, max(1, initial)))
           // AppKit constrains resizable sheets to the available screen.
           var style: NSWindow.StyleMask = [.titled]
           if parent.screen != nil && parent.styleMask.contains(.resizable) {
@@ -125,6 +127,7 @@ final class AppRouteSheets {
           let previous = host.pointerRoot
           host.shortcutInput.cancel()
           windows.append(sheet)
+          sheet.sizing = height
           sheet.start(host, root, parent)
           host.movePointerTracking(from: previous)
         }
@@ -165,6 +168,7 @@ final class AppRouteSheets {
 final class MacRouteSheet: NSWindow {
   weak var host: SessionView?
   var toolbarStorage: AnyObject?
+  fileprivate var sizing = MacRouteHeight()
   private let pane = AppRoutePane()
   private(set) var visit: UInt64 = 0
   private var pages: [ExactContentOwnerId] = []
@@ -236,6 +240,7 @@ final class MacRouteSheet: NSWindow {
       guard let host = self.host, !host.retired, let id = self.pages.last,
         host.routeOwners.pane(id.node, id.generation) === self.pane
       else { return }
+      if self.pages.count == 1 { self.sizing.fit(self, self.pane, id) }
       host.reportRoute(id, content: self.pane)
     }
   }
@@ -249,6 +254,7 @@ final class MacRouteSheet: NSWindow {
   func end(live: Bool) {
     host?.shortcutInput.cancel()
     if let host, host.pointerRoot === pane { host.pointerInput.cancel() }
+    sizing = MacRouteHeight()
     appearanceObservation = nil
     observation = nil
     pane.onLayout = nil

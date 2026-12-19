@@ -37,21 +37,20 @@ fn ios_admission_accepts_native_view_with_swift_module_and_refuses_without() {
     .unwrap();
     let plan = contract::compile_path(&app.join("app.contract")).unwrap();
 
-    // W1 negative control: missing modules/apple/*.swift must refuse iOS admission.
-    let missing = exact_apple_tool::admit_ios_plan(&plan, &app, false);
-    assert!(
-        missing.is_err(),
-        "iOS admission must refuse NativeView without modules/apple/*.swift"
+    let missing = exact_apple_tool::admit_ios_plan(&plan, &app, false).unwrap_err();
+    let [issue] = missing.as_slice() else {
+        panic!("{missing:?}");
+    };
+    assert_eq!(
+        issue.key.as_deref(),
+        Some("host.ios.native-views.missing-module")
     );
-    let err_msgs: Vec<_> = missing
-        .unwrap_err()
-        .into_iter()
-        .map(|r| r.message)
-        .collect();
-    assert!(
-        err_msgs.iter().any(|m| m.contains("modules/apple/*.swift")),
-        "unexpected refusal: {err_msgs:?}"
-    );
+    assert!(issue.message.contains("modules/apple/*.swift"));
+    assert!(issue
+        .guidance
+        .as_deref()
+        .unwrap()
+        .contains("modules/apple/"));
 
     // Adding a Swift module under modules/apple/ admits the plan.
     fs::create_dir_all(app.join("modules/apple")).unwrap();

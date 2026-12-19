@@ -595,16 +595,16 @@ extension SessionView {
     }
     // AppKit keeps the responder only when both parents are in the same window.
     // Attach new containers bottom-up in document order before moving retained children.
-    let orderedNew = orderedSubtree(
+    var placementIds = orderedSubtree(
       newlyMountedIds, bottomUp: true, in: snapshot, revision: revision)
-    placementSet.subtract(newlyMountedIds)
-    let placementIds: [UInt32]
-    if whole {
-      let newSet = orderedNew.count == updates.count ? [] : Set(orderedNew)
-      placementIds =
-        newSet.isEmpty ? orderedNew : orderedNew + updates.filter { !newSet.contains($0) }
-    } else {
-      placementIds = orderedNew + placementSet
+    if !whole {
+      placementSet.subtract(newlyMountedIds)
+      placementIds.append(contentsOf: placementSet)
+    } else if placementIds.isEmpty {
+      placementIds = updates
+    } else if placementIds.count < updates.count {
+      let newSet = Set(placementIds)
+      placementIds.append(contentsOf: updates.lazy.filter { !newSet.contains($0) })
     }
 
     var parentCache: [UInt32: (NSView, CGPoint, CGPoint)] = [:]
@@ -674,6 +674,7 @@ extension SessionView {
           attachedOrMoved = true
         }
       }
+      if attachedOrMoved && hasSurfaces { fitRouteContent(self, targetParent, id) }
       if node.kind == SceneKind.field.rawValue { fieldMaterials.place(view, node, snapshot) }
       if let box = view as? SceneBoxView, attachedOrMoved || whole || touched.contains(id) {
         applyAppBoxShadow(box, id, snapshot, self)
@@ -1400,3 +1401,5 @@ struct MacUpdateFonts {
     return font
   }
 }
+
+@inline(__always) private func fitRouteContent(_: some NSView, _: NSView, _: UInt32) {}

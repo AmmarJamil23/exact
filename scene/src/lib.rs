@@ -145,8 +145,10 @@ scene_headers!(NATIVE_C_HEADER, NATIVE_SWIFT, "-native");
 scene_headers!(NATIVE_IMAGES_C_HEADER, NATIVE_IMAGES_SWIFT, "-images-native");
 
 #[cfg(feature = "native_headers")]
-pub fn audio_headers(selection: (bool, bool, bool, bool)) -> (&'static str, &'static str) {
-    include!(concat!(env!("OUT_DIR"), "/audio_headers.rs"))
+pub fn optional_headers(
+    selection: (bool, bool, bool, bool, bool, bool),
+) -> (&'static str, &'static str) {
+    include!(concat!(env!("OUT_DIR"), "/optional_headers.rs"))
 }
 
 #[cfg(feature = "native_headers")]

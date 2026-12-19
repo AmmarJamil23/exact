@@ -462,6 +462,31 @@ fn prepare<V>(
     Ok((inline, len))
 }
 
+fn same_prefix<V>(node: &Node<V>, prior: &[(Field, Option<V>)], n: usize, same: Same<V>) -> bool {
+    !matches!(
+        node.fields.get(n),
+        Some((Field::Style(..) | Field::Border { .. }, _))
+    ) && prior.len() >= n
+        && node.fields.get(..n).is_some_and(|fields| {
+            fields.iter().zip(prior).all(|((a, x), (b, y))| {
+                a == b && x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| same(x, y))
+            })
+        })
+}
+
+struct Prepared {
+    id: SlotId,
+    count: usize,
+    inline: InlineStyle,
+}
+
+impl Prepared {
+    fn matches<V>(&self, node: &Node<V>, next: &Instances<V>, same: Same<V>) -> bool {
+        !matches!(node.fields.get(self.count), Some((Field::Role, _)))
+            && same_prefix(node, next.fields(self.id), self.count, same)
+    }
+}
+
 fn initial_style<V>(
     turn: &Turn<'_>,
     edits: &[Placed<V>],
@@ -482,15 +507,7 @@ fn initial_style<V>(
     let shared = |other: &Node<V>| {
         other.declaration == first.declaration
             && other.kind == first.kind
-            && !matches!(
-                other.fields.get(n),
-                Some((Field::Style(..) | Field::Border { .. }, _))
-            )
-            && other.fields.get(..n).is_some_and(|fields| {
-                fields.iter().zip(&first.fields).all(|((a, x), (b, y))| {
-                    a == b && x.as_ref().zip(y.as_ref()).is_some_and(|(x, y)| same(x, y))
-                })
-            })
+            && same_prefix(other, &first.fields, n, same)
     };
     if n == 0 || !shared(second) || !inserted.all(shared) {
         return Ok(Default::default());
@@ -752,6 +769,7 @@ fn populate_one<V>(
     text: fn(&V) -> &str,
     ids: &mut Vec<SlotId>,
     inline: InlineStyle,
+    peer: Option<SlotId>,
 ) -> Result<(), CoreFault> {
     let parent = base.parent;
     let row = &mut node.row;
@@ -774,6 +792,7 @@ fn populate_one<V>(
         node.kind,
         None,
         inline,
+        peer,
     )?;
     turn.body_paint(id, Some(node.declaration))?;
     turn.text_present(id, row.text.is_some())?;
@@ -814,6 +833,9 @@ fn descend<V: Clone>(
 ) -> Result<(), CoreFault> {
     // One recent slot per bucket for this walk only. A collision costs a miss.
     let mut peers = [None; 32];
+    // A single entering row has no sibling to reuse its prepared block.
+    let mut blocks: Option<[Option<Prepared>; 8]> =
+        (literals.is_some() && pending.len() > 1).then(|| [const { None }; 8]);
     let mut ids = Vec::new();
     let mut inserts = Vec::new();
     let mut replaced = siblings::Replaced::default();
@@ -846,12 +868,33 @@ fn descend<V: Clone>(
                     .ok_or(CoreFault::InvalidPlan)?
                     .base();
                 if let [node] = nodes.as_mut_slice() {
-                    let (inline, n) = match literals {
-                        Some(read) => prepare(turn, node, read, true)?,
-                        None => Default::default(),
+                    let at = node.declaration as usize;
+                    let peer = peers[at % peers.len()];
+                    let block = blocks.as_mut().map(|b| &mut b[at % b.len()]);
+                    let (inline, n) = match (literals, block.as_deref().and_then(Option::as_ref)) {
+                        (_, Some(held))
+                            if peer == Some(held.id) && held.matches(node, next, same) =>
+                        {
+                            (held.inline.clone(), held.count)
+                        }
+                        (Some(read), _) => prepare(turn, node, read, true)?,
+                        _ => Default::default(),
                     };
                     skip = n;
-                    populate_one(turn, base, node, text, &mut ids, inline)?;
+                    if let Some(block) = block.filter(|_| skip > 0) {
+                        let inline = match inline {
+                            InlineStyle::Owned(values) => InlineStyle::Shared(Rc::from(values)),
+                            style => style,
+                        };
+                        populate_one(turn, base, node, text, &mut ids, inline.clone(), peer)?;
+                        *block = Some(Prepared {
+                            id: ids[0],
+                            count: skip,
+                            inline,
+                        });
+                    } else {
+                        populate_one(turn, base, node, text, &mut ids, inline, peer)?;
+                    }
                     // The style was installed at mount. Keep every field in
                     // its original position for subsequent updates.
                     for (field, value) in &node.fields[..skip] {
@@ -891,9 +934,6 @@ fn descend<V: Clone>(
                 ..
             } = node;
             let at = declaration as usize % peers.len();
-            if skip > 0 {
-                turn.share_inline_style(id, peers[at]);
-            }
             publish_from(
                 turn, id, peers[at], skip, fields, previous, next, same, publish,
             )?;

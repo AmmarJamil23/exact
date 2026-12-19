@@ -332,10 +332,12 @@ release window and a virtualized list on the worker.
      The AppKit wire and reuse test claims one of 32 siblings through
      the other parent and takes the other 31 in order.
    - **First mount.** Assemble new subtrees from the leaves up in sibling
-     order. On a whole revision into an empty host this already gives the
-     final paint order unless a nonzero z rank, an outer shadow or a
-     material can interleave views. In those cases run the usual ordering
-     pass. Only newly allocated views can rely on AppKit defaults.
+     order. A whole revision then places every retained view, even when
+     all containers survived a refused update. In an empty host, sibling
+     order already gives the final paint order unless a nonzero z rank,
+     an outer shadow or a material can interleave views. In those cases
+     run the usual ordering pass. Only newly allocated views can rely on
+     AppKit defaults.
      The cold mount window compares pixels and accessibility with a full
      refresh and checks focus after moving a field and opening a modal.
      With 664 list rows in `ColdMount.contract` (2,016 views), the median
@@ -601,8 +603,45 @@ eligible and in the foreground window, and focus is free.
 Fit the initial page to the presenting content. Let a resizable presenter
 on a screen open resizable sheets. Without a screen AppKit can constrain
 a resizable sheet to one pixel. After opening, measure the native content
-view after layout. Coalesce intermediate safe-area changes. A measurement
-cannot resize the window that supplied it.
+view after layout. Coalesce intermediate safe-area changes. Never use
+the measured window height as a new content request.
+
+For a route with declared detents, open at the first height. Resolve it
+like a dialog against the immediate presenter. Keep the route table in
+the app’s links. Select a dedicated development host when the shared
+template lacks the table (LLP 1258.002 D2). A route without detents
+keeps its opening size until AppKit resizes it.
+
+While the declared height governs the sheet, observe changes in the
+immediate presenter’s `contentLayoutRect` height. Resolve the same detent
+in the next pane measurement. This keeps a large inspector below the
+toolbar and lets a fitted form regain its height after a window grows.
+Ignore width-only changes. Stop observing on dismissal or a native
+height override.
+
+Only `fit-content` follows changes to the intrinsic page height. Use the
+placed root and the same settled pane callback that measures safe edges.
+Add vertical clearance for a contained page. A covering page consumes
+that space itself. Round once to the backing grid. Keep the native width
+and stop fitting if AppKit or the user has chosen another height. Leave
+the window alone while another page occupies the sheet.
+
+In `mail::dialog::route_heights` exercise both engine placements. With a
+240 point form add 9 points above and 17 below. Grow the form to 288,
+remove only the bottom inset and clear the rest. Check the last button
+against the safe edge each time. Toggle window cover and check the
+form against the full pane. Limit the fitted form to a 210 point
+presenter and restore it to 288. Reduce the sheet width by 80 points
+and open a half-height sheet on the form. Require 144 points. Return
+and shrink the form. Keep the narrower width. Resize the sheet height
+to 350 points and grow the form again. The sheet must stay at 350.
+
+Open the nested sheet again. Resize the form from 350 to 310 and 360
+points. The child must follow at 175, 155 and 180 points. Set the child
+to 194 points and resize the form to 330. Keep the child at 194.
+In the inspector window tests, change the compact window height from
+430 to 635 points and back. Keep the same sheet, picker and focus.
+Its large detent must follow the unobscured height at both sizes.
 
 Keep the document toolbar in the document. Read the heading, actions and
 Back for each sheet from its visible page. Only the foreground window
@@ -676,6 +715,13 @@ percentages and local inset reads inside the sheet. Each nested sheet
 reports its own allocation and the actual presenter when a hierarchy
 reader is present.
 
+Use the same `contentLayoutRect` observation as a route sheet. A toolbar
+can change the usable document height without a new scene. A bottom
+inset can grow a fitted presenter while its article stays the same size.
+Queue the child pane’s usual measurement when its immediate presenter’s
+height changes, even without a hierarchy reader. Stop observing when
+the pane detaches.
+
 For `fit-content`, add the sheet content view’s top and bottom safe
 insets to the measured content height before applying the presenter’s
 limit. Without a declared detent, use the opening height plus those
@@ -690,6 +736,13 @@ point article ends with a button. Adding 24 points below it makes a
 204 point sheet. Grow the article to 268 points, move 17 points of the
 clearance to the top, shrink the article and remove the insets. The
 button’s lower edge must stay on the safe edge throughout.
+
+Keep a medium child open while the same article stays at 180 points.
+With 0, 24 and 12 points below the article, the child must measure
+90, 102 and 96 points in the same window. For a medium sheet directly
+on the document, resize the document, then show and hide the toolbar
+with content extending under the title bar. Use half the unobscured
+height each time.
 
 Share measurement and worker retries with route sheets. Coalesce layout
 notifications until scene application finishes and skip equal samples.
@@ -1235,6 +1288,8 @@ A zoom command can change the session bounds before the next scene supplies a ne
 
 Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The raw hierarchy in LLP 1263.000 D6 reports window points independently of the logical viewport.
 
+Before mounting a replacement native child, compare the container’s frame with the rectangle snapped on that grid in the target parent’s coordinates. On 1× and 2× sheets, `page_zoom` checks that a matching container stays attached in a document shifted by 8 points and that one with the page’s zero-width frame detaches.
+
 The `page_zoom` tests exercise selection, two independent windows, toolbar and auxiliary window sizing, sheet placement, raw insets, pointer conversion, native child geometry, scroll position and reset. At 150% zoom, `status_popover_follows_its_button` checks that the same 240-point popover stays 240 points wide on the menu bar and spans 360 points on the page, including after a resize.
 
 The navigation inset test checks toolbar changes, fixed frames, all four edges, padding credit and a move to another window. `zoomed_navigation_scroll` compares the first row, clip inset and geometry reading with the window’s content layout rectangle on direct and worker sessions.
@@ -1247,6 +1302,10 @@ For an accessibility URL query, read the destination from the displayed
 snapshot and apply the same scheme check as a press. Only a mounted,
 accessible link in a live session can supply a URL. Keep no URL on the
 view between uses. An internal route has no external destination.
+
+For spring loading, read the internal destination from the same displayed
+snapshot as a press. Cancel the pending activation when the destination
+bytes change, even if the view and generation are unchanged.
 
 #### Scroll snapping
 

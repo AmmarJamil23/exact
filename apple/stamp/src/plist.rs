@@ -1199,7 +1199,7 @@ fn valid_handler_name(raw: &str) -> bool {
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
 }
 
-fn physical_slot_suffix(
+pub fn physical_slot_suffix(
     processing: bool,
     requires_network: bool,
     requires_external_power: bool,

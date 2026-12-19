@@ -8,6 +8,7 @@ import AppKit
   pane.dialog = true
   host.routeOwners.mounts[id.node] = .init(generation: id.generation, pane: pane)
   let observation = pane.observe(\.safeAreaInsets) { view, _ in view.needsLayout = true }
+  let presenter = opening.surface?.window.map { pane.observeHeight(of: $0) }
   var queued = false
   pane.onLayout = { [weak host, weak pane, weak opening] in
     guard !queued else { return }
@@ -37,6 +38,7 @@ import AppKit
   }
   opening.detach = { [weak host, weak pane] in
     observation.invalidate()
+    presenter?.invalidate()
     guard let host, let pane, host.routeOwners.pane(id.node, id.generation) === pane else { return }
     pane.onLayout = nil
     host.routeOwners.mounts[id.node] = nil

@@ -4695,6 +4695,34 @@
       }
     },
     {
+      "name": "Hatch",
+      "rows": "hatches",
+      "feature": "hatches",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "payload",
+          "str"
+        ]
+      ],
+      "rules": {
+        "payload": "hatch name NUL dataset_json (LLP 1075.003.000)"
+      },
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5450,6 +5478,7 @@
     ]
   },
   "audio_version_bit": 65536,
+  "hatches_version_bit": 131072,
   "native_version": 267,
   "admission_version": 268,
   "field_traits": {

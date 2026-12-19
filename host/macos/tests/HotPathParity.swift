@@ -1395,6 +1395,8 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   host.textScale = 2 * scale
   host.routeOwners.mount = (40, sheet.contentView!)
   moveRows(106, whole: true)
+  precondition(
+    button.window === sheet && button.frame == local, "whole scene skipped retained rows")
   moveRows(106 + Float(0.5 / scale))
   precondition(list.flippedDoc.bounds.minY == 0, "fractional sheet shift moved the document")
   precondition(button.frame.minY == 106 + 1 / scale)
