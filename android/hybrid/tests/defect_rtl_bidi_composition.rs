@@ -104,21 +104,19 @@ class BidiProbeInstrumentation : Instrumentation() {
                 conn.endBatchEdit()
             }
             Thread.sleep(250L)
-            var live1 = ""
-            var selStart1 = -1
-            var selEnd1 = -1
-            var compStart1 = -1
-            runOnMainSync {
-                live1 = edit.text?.toString() ?: ""
-                selStart1 = edit.selectionStart
-                selEnd1 = edit.selectionEnd
-                val editable = edit.text
-                compStart1 = if (editable != null) BaseInputConnection.getComposingSpanStart(editable) else -1
+            var live = ""
+            fun expectComposition(value: String, caret: Int, composing: Boolean, reason: String) = runOnMainSync {
+                val text = checkNotNull(edit.text)
+                val start = BaseInputConnection.getComposingSpanStart(text)
+                live = text.toString()
+                if (live != value || edit.selectionStart != caret ||
+                    edit.selectionEnd != caret || (start >= 0) != composing
+                ) {
+                    errors.add("$reason: live=$text sel=(${edit.selectionStart},${edit.selectionEnd}) comp=$start")
+                }
             }
+            expectComposition("\u0645\u0631\u062d\u0628 Exact", 10, true, "atomic BiDi batch corrupted live/selection/composing")
             val stateAfterBatch = readStateText(canvas)
-            if (live1 != "\u0645\u0631\u062d\u0628 Exact" || selStart1 != 10 || selEnd1 != 10 || compStart1 < 0) {
-                errors.add("atomic BiDi batch corrupted live/selection/composing: live=$live1 sel=($selStart1,$selEnd1) comp=$compStart1")
-            }
             if (stateAfterBatch != "State | v= | n=0") {
                 errors.add("mid-batch commit leaked during mixed-direction composition: $stateAfterBatch")
             }
@@ -138,20 +136,7 @@ class BidiProbeInstrumentation : Instrumentation() {
             val stateAfterCommit = waitForStateText(canvas, 5_000L) {
                 it.startsWith("State | v=$expectedMixed | n=")
             }
-            var live2 = ""
-            var selStart2 = -1
-            var selEnd2 = -1
-            var compStart2 = -1
-            runOnMainSync {
-                live2 = edit.text?.toString() ?: ""
-                selStart2 = edit.selectionStart
-                selEnd2 = edit.selectionEnd
-                val editable = edit.text
-                compStart2 = if (editable != null) BaseInputConnection.getComposingSpanStart(editable) else -1
-            }
-            if (live2 != expectedMixed || selStart2 != expectedMixed.length || selEnd2 != expectedMixed.length || compStart2 >= 0) {
-                errors.add("mixed-direction commit wrong: live=$live2 sel=($selStart2,$selEnd2) comp=$compStart2")
-            }
+            expectComposition(expectedMixed, expectedMixed.length, false, "mixed-direction commit wrong")
             if (stateAfterCommit != "State | v=$expectedMixed | n=1") {
                 errors.add("mixed-direction delivery mismatch: $stateAfterCommit")
             }
@@ -198,22 +183,40 @@ class BidiProbeInstrumentation : Instrumentation() {
             val stateAfterReplace = waitForStateText(canvas, 5_000L) {
                 it.startsWith("State | v=$expectedReplaced | n=")
             }
-            var live4 = ""
-            var selStart4 = -1
-            var selEnd4 = -1
-            runOnMainSync {
-                live4 = edit.text?.toString() ?: ""
-                selStart4 = edit.selectionStart
-                selEnd4 = edit.selectionEnd
-            }
-            if (live4 != expectedReplaced || selStart4 != 9 || selEnd4 != 9) {
-                errors.add("mid-string BiDi replacement wrong: live=$live4 sel=($selStart4,$selEnd4)")
-            }
+            expectComposition(expectedReplaced, 9, false, "mid-string BiDi replacement wrong")
             if (stateAfterReplace != "State | v=$expectedReplaced | n=2") {
                 errors.add("mid-string BiDi replacement delivery wrong: $stateAfterReplace")
             }
 
-            results.putString("final_live", live4)
+            results.putString("final_live", live)
+
+            // A closed connection may never balance its nested batch.
+            runOnMainSync {
+                val first = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+                first.setSelection(expectedReplaced.length, expectedReplaced.length)
+                check(first.beginBatchEdit() && first.beginBatchEdit())
+                check(first.commitText("!", 1))
+                first.closeConnection()
+                check(!edit.inImeBatchEdit)
+            }
+            val closed = "State | v=$expectedReplaced! | n=3"
+            if (waitForStateText(canvas, 5_000L) { it == closed } != closed) errors.add("lost edit on close")
+
+            // A late end belongs to the previous connection.
+            runOnMainSync {
+                val old = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+                check(old.beginBatchEdit())
+                val next = checkNotNull(edit.onCreateInputConnection(EditorInfo()))
+                check(!edit.inImeBatchEdit)
+                check(next.beginBatchEdit())
+                old.endBatchEdit()
+                check(edit.inImeBatchEdit)
+                check(next.commitText("?", 1))
+                next.endBatchEdit()
+                next.closeConnection()
+            }
+            val afterSwap = "State | v=$expectedReplaced!? | n=4"
+            if (waitForStateText(canvas, 5_000L) { it == afterSwap } != afterSwap) errors.add("lost edit on swap")
             results.putString("final_state", stateAfterReplace)
             if (errors.isEmpty()) {
                 results.putString("status", "ok")
@@ -910,7 +913,9 @@ fn verify_outside_process_shipping_bidi(serial: &str, shipping_apk: &Path) {
         }
         thread::sleep(Duration::from_millis(250));
     }
-    panic!("outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}");
+    panic!(
+        "outside-process uiautomator dump did not observe expected BiDi state {expected_state:?}; last xml={last_xml:?}"
+    );
 }
 
 #[test]
@@ -957,7 +962,7 @@ fn android_rtl_bidi_composition_and_selection_witnesses() {
         "seeded",
         Some(&|src: &str| {
             let a = "if (edit is ExactEditText && edit.inImeBatchEdit) return true";
-            let b = "if (imeBatchDepth == 0) onCompositionChanged?.invoke()";
+            let b = "if (source === connection && !inImeBatchEdit) onCompositionChanged?.invoke()";
             let c = "edit.inImeBatchEdit || (s != null";
             let d = "edit.setSelection(selection.first, selection.second)";
             assert!(src.contains(a), "anchor a missing");
