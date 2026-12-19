@@ -97,10 +97,9 @@ pub(crate) fn wire(
     let frames = plan.timers.iter().any(|t| t.frame);
     for t in plan.timers.iter() {
         let body = plan.action(t.action).body;
-        let timer_clock = reads(plan, body);
-        reads_clock |= timer_clock;
         let mut scope = Scope::default();
-        scope.timer_clock = timer_clock;
+        scope.timer_clock = reads(plan, body);
+        reads_clock |= scope.timer_clock;
         rows.push(format!(
             "{{d:{},{}k:null,at:Infinity,f:({})=>{{{}{}}}}}",
             if t.frame {
@@ -116,9 +115,9 @@ pub(crate) fn wire(
                 "repeat:true,"
             },
             crate::window_mode::argument(plan),
-            if timer_clock && t.frame {
+            if scope.timer_clock && t.frame {
                 "const $clockAt=frameNow-$clockOrigin;"
-            } else if timer_clock {
+            } else if scope.timer_clock {
                 "const $clockAt=c.now()-$clockOrigin;"
             } else {
                 ""
@@ -127,7 +126,8 @@ pub(crate) fn wire(
         ));
         let gate = resource::expr(plan, t.gate)?;
         keys.push(if t.keyed {
-            format!("({gate})?({}):null", resource::expr(plan, t.key)?)
+            let key = resource::key_expr(plan, t.key, &Scope::default())?;
+            format!("({gate})?({key}):null")
         } else {
             format!("({gate})||null")
         });
