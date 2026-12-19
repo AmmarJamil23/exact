@@ -34,15 +34,33 @@ const RESERVED: [&str; 8] = [
 /// and not reserved. The same string is the source spelling, the DOM tag
 /// and the module table's key; the hosts check it again on plan bytes.
 pub fn is_module_tag(name: &str) -> bool {
-    let word = |w: &str| {
-        let mut chars = w.chars();
-        chars.next().is_some_and(|c| c.is_ascii_lowercase())
-            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    let bytes = name.as_bytes();
+    let Some(first_dash) = bytes.iter().position(|&b| b == b'-') else {
+        return false;
     };
-    name.contains('-')
-        && name.split('-').all(word)
-        && !RESERVED.contains(&name)
-        && tags::tag(name).is_none()
+    if first_dash == 0 || first_dash + 1 >= bytes.len() {
+        return false;
+    }
+    let mut seg_start = true;
+    for &b in bytes {
+        if b == b'-' {
+            if seg_start {
+                return false;
+            }
+            seg_start = true;
+        } else if seg_start {
+            if !b.is_ascii_lowercase() {
+                return false;
+            }
+            seg_start = false;
+        } else if !(b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
+            return false;
+        }
+    }
+    if seg_start {
+        return false;
+    }
+    !RESERVED.contains(&name) && tags::tag(name).is_none()
 }
 
 /// The tag a module name lowers to: a leaf `NativeView` that declares

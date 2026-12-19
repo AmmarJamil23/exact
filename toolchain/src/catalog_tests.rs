@@ -659,3 +659,34 @@ fn verified_catalog_text_handles_short_and_non_ascii_hashes_without_panicking() 
     assert!(rendered.contains("core=sha256:ééééééé"));
     assert!(rendered.contains("core=sha256:ab"));
 }
+
+#[test]
+fn derive_rows_linear_withdrawal_matches_multiple_rollbacks() {
+    let mut records = std::collections::BTreeMap::new();
+    let mut heads = Vec::new();
+    for (idx, tag) in ["a", "b", "c", "a", "d", "e", "d", "f"].iter().enumerate() {
+        let (commit, core_sha) = (tag.repeat(40), format!("{:064x}", idx + 1));
+        let rec = serde_json::json!({
+            "commit": commit, "target": "aarch64-apple-darwin",
+            "version": format!("1.0.{idx}"), "hash": core_sha,
+            "archive_bytes": 1024 + idx as u64, "parts": {}
+        })
+        .to_string()
+        .into_bytes();
+        let record_sha256 = crate::digest(&rec);
+        records.insert(idx as u64 + 1, rec);
+        heads.push(crate::release::ReleaseHead {
+            sequence: idx as u64 + 1,
+            signed_at: 1_700_000_000 + idx as u64,
+            target: "aarch64-apple-darwin".into(),
+            commit,
+            record_sha256,
+            core_sha256: core_sha,
+            signature: "0".repeat(128),
+        });
+    }
+    let rows = derive_rows(&heads, |h| Ok(records[&h.sequence].clone())).unwrap();
+    let got: Vec<_> = rows.iter().map(|r| r.status).collect();
+    use CatalogReleaseStatus::{Active as A, Withdrawn as W};
+    assert_eq!(got, vec![A, W, W, A, A, W, A, A]);
+}

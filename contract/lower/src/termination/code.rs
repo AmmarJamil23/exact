@@ -1,5 +1,6 @@
 use super::values::{prefer, Form, Literal, Op, Quantity, Remedy, Value, ONE, ZERO};
 use super::{Input, Pass};
+use crate::sharing::FnvBuildHasher;
 use exact_plan::bytes::Reader;
 use exact_plan::{
     ActionsId, ArmsId, Code, DerivesId, Opcode, Operand, Plan, RegionKind, RegionsId, ResourcesId,
@@ -63,7 +64,7 @@ impl Scope<'_> {
 /// A contextual body has one reading per scope that uses it.
 #[derive(Default)]
 pub(super) struct Cached {
-    scopes: HashMap<ScopeKey, Result<Evaluation, Input>>,
+    scopes: HashMap<ScopeKey, Result<Evaluation, Input>, FnvBuildHasher>,
     general: Option<Result<Evaluation, Input>>,
 }
 
@@ -257,15 +258,16 @@ impl Pass<'_> {
 
     fn arrival(
         &mut self,
-        targets: &mut HashMap<usize, State>,
+        targets: &mut Vec<(usize, State)>,
         target: usize,
         state: State,
     ) -> Option<()> {
-        let state = match targets.remove(&target) {
-            Some(previous) => self.merge(previous, state)?,
-            None => state,
-        };
-        targets.insert(target, state);
+        if let Some(pos) = targets.iter().position(|(pc, _)| *pc == target) {
+            let previous = std::mem::take(&mut targets[pos].1);
+            targets[pos].1 = self.merge(previous, state)?;
+        } else {
+            targets.push((target, state));
+        }
         Some(())
     }
 
@@ -279,16 +281,19 @@ impl Pass<'_> {
         reads_scope: &mut bool,
     ) -> Option<Evaluation> {
         let mut state = Some(state);
-        let mut targets = HashMap::new();
+        let mut targets: Vec<(usize, State)> = Vec::new();
         let mut returned: Option<Value> = None;
         let mut returned_steps = ZERO;
         while reader.position() < end {
             let pc = reader.position();
-            if let Some(arrived) = targets.remove(&pc) {
-                state = Some(match state.take() {
-                    Some(previous) => self.merge(previous, arrived)?,
-                    None => arrived,
-                });
+            if !targets.is_empty() {
+                if let Some(pos) = targets.iter().position(|(t, _)| *t == pc) {
+                    let (_, arrived) = targets.swap_remove(pos);
+                    state = Some(match state.take() {
+                        Some(previous) => self.merge(previous, arrived)?,
+                        None => arrived,
+                    });
+                }
             }
             self.graph.count(1);
             #[cfg(test)]
@@ -527,11 +532,14 @@ impl Pass<'_> {
         if reader.position() != end {
             return None;
         }
-        if let Some(arrived) = targets.remove(&end) {
-            state = Some(match state {
-                Some(work) => self.merge(work, arrived)?,
-                None => arrived,
-            });
+        if !targets.is_empty() {
+            if let Some(pos) = targets.iter().position(|(t, _)| *t == end) {
+                let (_, arrived) = targets.swap_remove(pos);
+                state = Some(match state {
+                    Some(work) => self.merge(work, arrived)?,
+                    None => arrived,
+                });
+            }
         }
         let completed = state.as_ref().map_or(ZERO, |work| work.steps);
         let steps = self.graph.pair(Op::Maximum, returned_steps, completed);
