@@ -852,71 +852,40 @@ impl LayoutDriver for CoreLayoutDriver {
             return Ok(false);
         };
         let text = text.expect("a mount has no previous text");
-        if is_caption {
-            let meta = NodeMeta {
-                key: None,
-                parent,
-                kind,
-                style: Rc::new(style.clone()),
-                text,
-                root: NodeMeta::root(root_space, None),
-                is_caption: true,
-                markdown: false,
-                captions: None,
-                placed_parent: None,
-                placed_offset: LayoutPoint::default(),
-                size: LayoutSize::default(),
-                baseline: LayoutUnit::ZERO,
-                interior: None,
-                participates: false,
-                first_baseline: 0,
-                leaf_stale: false,
-                last_delta: None,
+        let (key, viewport, shared, meta_space) = if is_caption {
+            (None, None, Rc::new(style.clone()), root_space)
+        } else {
+            let parent_key = parent
+                .map(|p| self.key_of(p).ok_or(CoreFault::StaleSlot))
+                .transpose()?;
+            let meta_space = match parent {
+                Some(p) if kind.is_top_layer() => {
+                    Some(self.document(p).ok_or(CoreFault::StaleSlot)?.1)
+                }
+                _ => root_space,
             };
-            self.nodes.insert(slot_key(id), Box::new(meta));
-            if self.txn_active {
-                self.meta_saved.insert(slot_key(id));
-                self.undo.push(DriverUndo::Insert {
-                    slot: id,
-                    key: None,
-                    was_root: false,
-                    was_abs: false,
-                });
+            let space = meta_space.unwrap_or_default();
+            if parent.is_none() {
+                self.set_viewport_space(space);
             }
-            if let Some(p) = parent {
-                self.captions_mut(p)?.push(id);
-                self.mark_button_dirty(p);
+            let (key, viewport, shared) =
+                self.new_box(id, kind, style, &text, false, parent_key, space)?;
+            if viewport.is_some() {
+                self.roots.push(id);
             }
-            return Ok(true);
-        }
-        let parent_key = parent
-            .map(|p| self.key_of(p).ok_or(CoreFault::StaleSlot))
-            .transpose()?;
-        let meta_space = match parent {
-            Some(p) if kind.is_top_layer() => Some(self.document(p).ok_or(CoreFault::StaleSlot)?.1),
-            _ => root_space,
+            self.key_to_slot.insert(key, id);
+            (Some(key), viewport, shared, meta_space)
         };
-        let space = meta_space.unwrap_or_default();
-        if parent.is_none() {
-            self.set_viewport_space(space);
-        }
-        let (key, viewport, shared) =
-            self.new_box(id, kind, style, &text, false, parent_key, space)?;
-        let was_root = viewport.is_some();
-        if was_root {
-            self.roots.push(id);
-        }
-        self.key_to_slot.insert(key, id);
         self.nodes.insert(
             slot_key(id),
             Box::new(NodeMeta {
-                key: Some(key),
+                key,
                 parent,
                 kind,
                 style: shared,
                 text,
                 root: NodeMeta::root(meta_space, viewport),
-                is_caption: false,
+                is_caption,
                 markdown: false,
                 captions: None,
                 placed_parent: None,
@@ -934,10 +903,17 @@ impl LayoutDriver for CoreLayoutDriver {
             self.meta_saved.insert(slot_key(id));
             self.undo.push(DriverUndo::Insert {
                 slot: id,
-                key: Some(key),
-                was_root,
+                key,
+                was_root: viewport.is_some(),
                 was_abs: false,
             });
+        }
+        if is_caption {
+            if let Some(p) = parent {
+                self.captions_mut(p)?.push(id);
+                self.mark_button_dirty(p);
+            }
+            return Ok(true);
         }
         if kind == LayoutKind::Button {
             self.mark_button_dirty(id);
