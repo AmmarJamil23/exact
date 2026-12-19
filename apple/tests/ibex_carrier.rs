@@ -234,15 +234,19 @@ public func exactSwiftVerifyIbexCarrier(\n\
   _ argsPtr: UnsafePointer<UInt8>, _ argsLen: Int,\n\
   _ outPtr: UnsafeMutablePointer<UInt8>, _ outCap: Int\n\
 ) -> Int {\n\
-  let host = IbexCarrierHost(\n\
-    plan: Data(bytes: planPtr, count: planLen),\n\
-    ibc: Data(bytes: ibcPtr, count: ibcLen))\n\
+  let plan = Data(bytes: planPtr, count: planLen)\n\
+  let ibc = Data(bytes: ibcPtr, count: ibcLen)\n\
+  let host = IbexCarrierHost(plan: plan, ibc: ibc)\n\
   let args = Data(bytes: argsPtr, count: argsLen)\n\
   guard let first = try? host.callSync(\"formatNote\", args: args),\n\
         let second = try? host.callSync(\"formatNote\", args: args),\n\
         first == second, first.count <= outCap\n\
   else { host.close(); return -1 }\n\
   do { _ = try host.callSync(\"missingExport\", args: args); host.close(); return -2 } catch {}\n\
+  host.reload(plan: plan, ibc: Data())\n\
+  do { _ = try host.callSync(\"formatNote\", args: args); return -4 } catch {}\n\
+  host.reload(plan: plan, ibc: ibc)\n\
+  guard (try? host.callSync(\"formatNote\", args: args)) == first else { return -5 }\n\
   host.close()\n\
   do { _ = try host.callSync(\"formatNote\", args: args); return -3 } catch {}\n\
   first.copyBytes(to: outPtr, count: first.count)\n\
@@ -259,6 +263,8 @@ public func exactSwiftVerifyIbexCarrier(\n\
     let out = Command::new("xcrun")
         .args([
             "swiftc",
+            "-swift-version",
+            "6",
             "-emit-library",
             "-parse-as-library",
             "-module-name",
