@@ -256,22 +256,7 @@ Bind `WheelTravel` with `bind_axis` for signed wheel lines per tick. A downward 
 
 Build one `Bindings` table per control scheme, and state it once, as `pub fn bindings() -> Bindings` beside the game's `IDENTITY`: the window's `Options` takes it as `Some(bindings())`, and so will the page's export. A game that states none (`None`) takes no device input; `Some` of empty bindings takes pointer contacts and binds no action. A host hands the session its device events (keys by `code`, the pointer in the host's pixels, a pad's buttons and axes, focus), and the session applies the bindings: what they mean is admitted at the next tick, a loss of focus releases everything held, and a rebinding (`Session::rebind`) releases what it no longer binds as it was, at the tick it is applied. A rebinding is the host's, not the world's: store it with the game's settings (`to_text` and `Bindings::parse` natively) and rebind with it when the game starts. Loading, restoring, rewinding and entering playback withdraw the device rules. The restored world releases actions, zeros axes and cancels contacts. A live host then presses the keys and buttons still down under its current bindings. Capture requires a fresh gesture. `pressed` and `released` are edges, `held` is a level, and `axis` returns two components. Use `pressed` for fast taps. `Player(0)` is merely the first player; bind every participating player.
 
-Use W3C `KeyboardEvent.code` names for keys and `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack` or `MouseForward` for pointer buttons. Standard gamepads use `Gamepad*` names. On a device page, pair `gamepad: true` with `exact_game_web::export_gamepad!();` beside `export_devices!`. Export `gamepadShape` from `exact_game_web::devices::Physical::shape()` in the page schema as Grey box does. `Control::ALL` lists every accepted name. A refusal suggests the nearest spelling, such as `Space` for `KeySpace`.
-
-For a native window, register one controller adapter before calling `exact_game_native::run(options)`.
-For example, set `options.start = options.start.gamepads(connect)` on the result of
-`exact_game_greybox::window()`. The window keeps its event loop and audio consumer.
-Supply `connect` as a function taking `exact_game_native::Wake` and returning
-`Result<Box<dyn std::any::Any>, String>`. It runs once on the world thread.
-Return a subscription whose drop stops the adapter. Report a setup failure with `Err`.
-
-On Windows, use one XInput source for physical pads and Steam Input gamepad emulation.
-Forward changes with `wake.pad(index, event)` using `exact_game_session::Pad`.
-Send the left stick as normalized `Pad::Axis` values with up positive, and
-`Pad::Button` edges for South and East. The first sample joins player zero.
-Send `Pad::Left` on disconnect and reset the adapter's previous state for that index.
-Focus loss releases held controls. Samples arriving without focus cannot press them again.
-Stop sending when `pad` returns false. Held and scripted runs ignore the adapter.
+Use W3C `KeyboardEvent.code` names for keys and `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack` or `MouseForward` for pointer buttons. Standard gamepads use `Gamepad*` names. For a native window, [register one controller source](guide/GAMEPADS.md). On a device page, pair `gamepad: true` with `exact_game_web::export_gamepad!();` beside `export_devices!`. Export `gamepadShape` from `exact_game_web::devices::Physical::shape()` in the page schema as Grey box does. `Control::ALL` lists every accepted name. A refusal suggests the nearest spelling, such as `Space` for `KeySpace`.
 
 Read raw contacts beside actions and axes with `input.player(player).pointers()`. It yields this tick's events in order. Each has `Down`, `Move`, `Up`, or `Cancel`; a `view` id; position and view size in integer sixty-fourths of a point; and an optional quantized world ray. Divide the two integer coordinates by 64 for points, as `pointer_in_points` does below. The coordinates use the named view and do not change with pixel scale. A UIKit game can also read two independent contacts on one surface. See [two-finger input on iOS](guide/TWO-FINGER.md).
 
