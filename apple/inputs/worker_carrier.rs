@@ -1,31 +1,70 @@
 //! Worker transport and clock C FFI entries (`LLP 1250.001`).
 use super::*;
 
-pub(super) fn parse_fixture_rows(text: &str) -> Result<Vec<exact_loader::faults::Row>, String> {
-    use exact_loader::faults::{Action, Row};
-    let rows: Vec<serde_json::Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let field = |v: &serde_json::Value, key: &str| {
-        v[key]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| format!("fixture needs {key}"))
-    };
-    rows.iter()
-        .map(|v| {
-            Ok(Row {
-                prefix: field(v, "prefix")?,
-                method: Some(field(v, "method")?),
-                action: Action::Answer(Reply::Response {
-                    status: 200,
-                    headers: vec![],
-                    body: field(v, "body")?.into_bytes(),
-                }),
-                after: 0,
-                park: false,
-                times: None,
-            })
-        })
-        .collect()
+/// Shared clock state between the main thread and worker thread.
+/// Keeps the worker on one monotonic epoch before and after `exact_worker_live_clock`
+/// so switching to `hostNow()` never produces an epoch jump.
+pub(super) struct SharedClock {
+    pub(super) now_fn: Option<unsafe extern "C" fn() -> f64>,
+    pub(super) boot: std::time::Instant,
+    pub(super) host_origin: Option<f64>,
+    pub(super) last_ms: f64,
+}
+
+impl Default for SharedClock {
+    fn default() -> Self {
+        Self {
+            now_fn: None,
+            boot: std::time::Instant::now(),
+            host_origin: None,
+            last_ms: 0.0,
+        }
+    }
+}
+
+impl SharedClock {
+    #[cfg(test)]
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn set_host(
+        &mut self,
+        now: unsafe extern "C" fn() -> f64,
+    ) -> Result<(), &'static str> {
+        let host_now = exact_apple_session::validate_live_clock_sample(unsafe { now() })?;
+        self.now_fn = Some(now);
+        // Align host uptime samples back to the worker's boot epoch so deadlines,
+        // wakes, and launch wall time share one monotonic origin even before open.
+        if self.host_origin.is_none() {
+            let local_now = (self.boot.elapsed().as_secs_f64() * 1000.0).max(self.last_ms);
+            self.host_origin = Some(host_now - local_now);
+        }
+        Ok(())
+    }
+
+    pub(super) fn sample(&mut self) -> f64 {
+        let raw = match self.now_fn {
+            Some(f) => self.to_engine_ms(unsafe { f() }),
+            None => self.boot.elapsed().as_secs_f64() * 1000.0,
+        };
+        if raw.is_finite() {
+            self.last_ms = raw.max(self.last_ms);
+        }
+        self.last_ms
+    }
+
+    pub(super) fn project_deadline(
+        &self,
+        deadline: exact_engine_api::Deadline,
+        host_now: f64,
+    ) -> (f64, f64) {
+        crate::entries::project_deadline(deadline, host_now, self.host_origin.unwrap_or(0.0))
+    }
+
+    pub(super) fn to_engine_ms(&self, host_ms: f64) -> f64 {
+        host_ms - self.host_origin.unwrap_or(0.0)
+    }
 }
 
 impl WorkerSession {
@@ -36,6 +75,11 @@ impl WorkerSession {
     ) {
         self.work_queue.extend(work);
         if !cancelled.is_empty() {
+            if cancelled.len() == 1 && self.work_queue.is_empty() && self.pending_replies.is_empty()
+            {
+                self.cancelled_queue.push_back(cancelled[0]);
+                return;
+            }
             // A request and its cancellation can arrive between carrier polls.
             // Only abort requests the host has actually started.
             let mut retired: std::collections::BTreeSet<_> = cancelled.iter().copied().collect();
@@ -68,6 +112,7 @@ impl WorkerSession {
             if let Err(error) = worker.deliver_pending(&mut self.pending_replies) {
                 self.error = format!("response delivery refused: {error:?}");
             }
+            trim_deque(&mut self.pending_replies);
         }
     }
 }
@@ -87,9 +132,11 @@ pub unsafe extern "C" fn exact_worker_carrier_poll(
     while let Some(ticket) = s.cancelled_queue.pop_front() {
         abort(context, ticket);
     }
+    trim_deque(&mut s.cancelled_queue);
     while let Some(request) = s.work_queue.pop_front() {
         start(context, Box::into_raw(Box::new(request)).cast());
     }
+    trim_deque(&mut s.work_queue);
 }
 
 #[no_mangle]
@@ -192,22 +239,22 @@ pub unsafe extern "C" fn exact_worker_carrier_deliver(
     let s = &mut *raw.cast::<WorkerSession>();
     let reply = *Box::from_raw(reply.cast::<Reply>());
     let req = &*request.cast::<Work<WorkerCapability>>();
-    let value = match &s.worker {
+    let bytes: &[u8] = match &s.worker {
         Some(w) => {
-            s.pending_replies.push_back((req.capability.clone(), reply));
-            match w.deliver_pending(&mut s.pending_replies) {
-                Ok(()) => "Accepted".into(),
+            let res = w.deliver_or_push(&mut s.pending_replies, req.capability.clone(), reply);
+            trim_deque(&mut s.pending_replies);
+            match res {
+                Ok(()) => b"Accepted",
                 Err(v) => {
-                    s.pending_replies.pop_back();
-                    format!("{v:?}")
+                    s.output = format!("{v:?}");
+                    s.output.as_bytes()
                 }
             }
         }
-        None => "Ended".into(),
+        None => b"Ended",
     };
-    s.output = value;
-    *len = s.output.len();
-    s.output.as_ptr()
+    *len = bytes.len();
+    bytes.as_ptr()
 }
 
 #[no_mangle]
@@ -374,38 +421,13 @@ pub unsafe extern "C" fn exact_worker_image_sizes_try(
         return 0;
     }
     let s = &mut *raw.cast::<WorkerSession>();
-    if records.is_null() || (arena.is_null() && len != 0) {
-        s.error =
-            "image size records and source arena must be present; report the shown source".into();
-        return 0;
-    }
-    let recs = slice::from_raw_parts(records, n);
-    let bytes = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(arena, len)
-    };
-    let mut decoded = Vec::with_capacity(n);
-    for r in recs {
-        let Some(source) = bytes
-            .get(r.source_offset as usize..)
-            .and_then(|b| b.get(..r.source_count as usize))
-            .and_then(|b| core::str::from_utf8(b).ok())
-        else {
-            s.error =
-                "image size source is outside its UTF-8 arena; report the shown source".into();
+    let decoded = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
+        Ok(d) => d,
+        Err(msg) => {
+            s.error = msg.into();
             return 0;
-        };
-        decoded.push(exact_apple_session::ImageSize {
-            session: r.session,
-            revision: r.revision,
-            node: r.node,
-            generation: r.generation,
-            width: r.width,
-            height: r.height,
-            source: source.into(),
-        });
-    }
+        }
+    };
     match s.queue_signal(WorkerSignal::ImageSizes(decoded)) {
         Ok(_) => 1,
         Err(Verdict::QueueFull) => -1,

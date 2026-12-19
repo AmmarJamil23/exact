@@ -80,8 +80,8 @@ pub fn device() -> (String, String) {
     }
 }
 
-#[cfg(all(exact_host_appkit, exact_localized))]
-pub(crate) fn mac_locale(facts: &mut HostFacts) {
+#[cfg(all(any(exact_wall_clock, test), exact_host_appkit, exact_localized))]
+pub(crate) fn mac_locale(facts: &mut exact_core_plan::host_facts::HostFacts) {
     use core::ffi::{c_char, CStr};
     unsafe extern "C" {
         fn exact_mac_locale(language: *mut c_char, format: *mut c_char, size: usize) -> bool;

@@ -617,34 +617,49 @@ impl ReaderProjection {
         let mut texts = Vec::new();
         let mut pending: Vec<_> = root.into_iter().collect();
         while let Some(id) = pending.pop() {
-            let leaf = self
+            // Release the `self.nodes` page borrow before invoking `role`,
+            // which may clone and drop a reader handle over the same storage.
+            let present = self
                 .nodes
-                .at(id.slot, |h| {
-                    let row = self.nodes.read_row(h);
-                    if row.id != id {
-                        return Ok::<_, CoreFault>(None);
-                    }
-                    match role(row.id) {
-                        Some(TextQuery::Text) => {
-                            texts.push(row.text.try_string()?);
-                            Ok(Some(false))
-                        }
-                        Some(TextQuery::Field { mask }) => {
-                            if let Some(value) = row.properties.string(StringProperty::Value) {
+                .at(id.slot, |h| self.nodes.read_row(h).id == id)
+                .unwrap_or(false);
+            if !present {
+                return Err(CoreFault::StaleSlot);
+            }
+            let leaf = match role(id) {
+                Some(TextQuery::Text) => {
+                    self.nodes
+                        .at(id.slot, |h| {
+                            texts.push(self.nodes.read_row(h).text.try_string()?);
+                            Ok::<_, CoreFault>(())
+                        })
+                        .transpose()?
+                        .ok_or(CoreFault::StaleSlot)?;
+                    false
+                }
+                Some(TextQuery::Field { mask }) => {
+                    self.nodes
+                        .at(id.slot, |h| {
+                            if let Some(value) = self
+                                .nodes
+                                .read_row(h)
+                                .properties
+                                .string(StringProperty::Value)
+                            {
                                 let text = match mask.filter(|_| value != "") {
                                     Some(mask) => owned_text(mask)?,
                                     None => value.try_string()?,
                                 };
                                 texts.push(text);
                             }
-                            Ok(Some(true))
-                        }
-                        None => Ok(Some(false)),
-                    }
-                })
-                .transpose()?
-                .flatten()
-                .ok_or(CoreFault::StaleSlot)?;
+                            Ok::<_, CoreFault>(())
+                        })
+                        .transpose()?
+                        .ok_or(CoreFault::StaleSlot)?;
+                    true
+                }
+                None => false,
+            };
             if leaf {
                 continue;
             }

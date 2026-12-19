@@ -1484,3 +1484,6 @@ mod system_scheme;
 
 #[path = "worker_batch_tests.rs"]
 mod batch_tests;
+
+#[path = "worker_retention_tests.rs"]
+mod retention;

@@ -29,6 +29,7 @@ impl Drop for HostWake {
 
 impl WorkerCore {
     pub(super) fn publish_host_commands(&mut self) -> bool {
+        self.refresh_meta();
         #[allow(unused_mut)]
         let mut wake = false;
         #[cfg(any(exact_host_appkit, test))]
