@@ -52,12 +52,12 @@ impl SelectionTable {
         visits: &mut usize,
     ) -> Result<Option<OmittedReader>, String> {
         *visits += 1;
-        let Some(record) = self.2.omitted.get(&key) else {
+        let Some(record) = self.1.omitted.get(&key) else {
             return Ok(None);
         };
         #[cfg(test)]
-        if self.1["seed_scan"] == true {
-            *visits += self.2.omitted.len();
+        if self.1.seed_scan {
+            *visits += self.1.omitted.len();
         }
         let record = record.as_ref().map_err(Clone::clone)?;
         *visits += 2;

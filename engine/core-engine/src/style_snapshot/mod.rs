@@ -382,6 +382,7 @@ impl Scope for DevScope<'_> {
                 self.extra_derives.insert(index, s.clone());
                 s
             };
+            // Track the derive as a single dependency of the caller.
             let mut inner = DevScope {
                 plan: self.plan,
                 state: self.state,
@@ -481,21 +482,18 @@ impl Scope for DevScope<'_> {
     }
 
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
-        if let Some(steps) = self
-            .component_arg(id)
-            .and_then(|c| self.state.index.steps(*c).ok())
-        {
-            return Some(steps);
+        let index = &self.state.index;
+        if let Some(code) = self.component_arg(id) {
+            return index.steps(*code).ok();
         }
-        if std::ptr::eq(self.plan, self.state.index.plan.as_ref()) {
-            if let Some(s) = self.state.index.derive_steps(id as usize) {
-                return Some(s);
-            }
+        if std::ptr::eq(self.plan, index.plan.as_ref()) {
+            return index.derive_steps(id as usize);
         }
-        self.plan
-            .derives
-            .get(id as usize)
-            .and_then(|row| self.state.index.steps(row.body).ok())
+        // A selection program can extend the mounted plan's bytecode pool.
+        let body = self.plan.derives.get(id as usize)?.body;
+        exact_core_eval::lower(&self.plan.code_at(body))
+            .ok()
+            .map(Into::into)
     }
 
     fn cut(&self, region: Option<u32>) -> Option<u16> {
@@ -924,6 +922,7 @@ impl DevStyleSnapshot {
             .eval_in(program, code, self.site_entry(view).map_or(&[], |(_, f)| f))
     }
 
+    /// Evaluate code in the view's committed lexical frame.
     pub fn eval_at_view(&self, view: ViewId, code: Code) -> Result<Value, String> {
         self.eval.eval_in(
             &self.plan,
@@ -932,6 +931,7 @@ impl DevStyleSnapshot {
         )
     }
 
+    /// First mounted node with the given test ID.
     pub fn find_by_test_id(&self, test_id: &str) -> Option<Node> {
         self.tree
             .find_by_test_id(test_id)
@@ -939,6 +939,7 @@ impl DevStyleSnapshot {
             .find_map(|id| self.mapping.to_core(id))
     }
 
+    /// Events handled at the view's declaration.
     pub fn handlers_of_view(&self, view: ViewId) -> Vec<exact_plan::EventKind> {
         self.site_entry(view).map_or_else(Vec::new, |(site, _)| {
             self.plan

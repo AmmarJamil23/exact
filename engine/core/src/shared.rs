@@ -121,37 +121,14 @@ impl<T> Pool<T> {
         check_first: bool,
         mut matches: impl FnMut(&T) -> bool,
     ) -> Option<Handle<T>> {
-        if handles.is_empty() {
-            return None;
-        }
         let storage = self.0.borrow();
         let start = handles.len().saturating_sub(window);
-        if check_first && start > 0 {
-            let first = &handles[0];
-            if Rc::ptr_eq(&first.pool.0, &self.0) {
-                let (count, value) = storage.held(first.slot);
-                if matches(value) {
-                    count.set(count.get().saturating_add(1));
-                    return Some(Handle {
-                        pool: self.clone(),
-                        slot: first.slot,
-                    });
-                }
-            }
-        }
-        for handle in handles[start..].iter().rev() {
-            if Rc::ptr_eq(&handle.pool.0, &self.0) {
-                let (count, value) = storage.held(handle.slot);
-                if matches(value) {
-                    count.set(count.get().saturating_add(1));
-                    return Some(Handle {
-                        pool: self.clone(),
-                        slot: handle.slot,
-                    });
-                }
-            }
-        }
-        None
+        let first = handles[..start].first().filter(|_| check_first);
+        first
+            .into_iter()
+            .chain(handles[start..].iter().rev())
+            .find(|h| Rc::ptr_eq(&h.pool.0, &self.0) && matches(storage.value(h)))
+            .cloned()
     }
 }
 pub(crate) struct Handle<T> {

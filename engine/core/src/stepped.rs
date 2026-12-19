@@ -191,7 +191,7 @@ impl CoreSession {
             if start != mark.writes {
                 yield_checkpoint().await;
             }
-            self.prepare_writes(start..(start + WRITE_CHUNK).min(writes_end), epoch, false)?;
+            self.prepare_writes(start..(start + WRITE_CHUNK).min(writes_end), epoch, None)?;
         }
         if writes_end > mark.writes {
             yield_checkpoint().await;
@@ -235,7 +235,7 @@ impl CoreSession {
         Ok(changed)
     }
 
-    fn settle_prepared_node(
+    pub(crate) fn settle_prepared_node(
         &mut self,
         id: SlotId,
         reader: &mut ReaderProjection,
@@ -261,7 +261,7 @@ impl CoreSession {
             if seeds.clip_blind {
                 e.clear_scroll();
             }
-            (e.bits() != 0).then_some(e)
+            (e.bits() != 0 || e.has_extra()).then_some(e)
         });
         let node_entry = self.nodes.get(id);
         let extended = node_entry.and(extended);

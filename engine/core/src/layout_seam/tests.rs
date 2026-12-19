@@ -1073,7 +1073,11 @@ fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
                 Constraints::default(),
                 inset_site.clone(),
             )?;
-            // Second mount under identical parent + site exercises the mount memo with insets active.
+            assert!(t.session.layout.styles.iter().any(|entry| {
+                entry
+                    .memo
+                    .is_some_and(|key| key.site == inset_site.ptr_key())
+            }));
             let b = t.layout_node(
                 "",
                 Some(root),
@@ -1081,7 +1085,6 @@ fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
                 Constraints::default(),
                 inset_site.clone(),
             )?;
-            // Changing safe-area insets mid-turn must invalidate the mount memo for subsequent mounts.
             t.set_safe_area([40 * 64, 0, 0, 0])?;
             let c = t.layout_node(
                 "",
@@ -1099,11 +1102,16 @@ fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
         assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
     }
 
-    // Refused inset update must restore both computed styles and memo state cleanly.
-    let _ = session.turn(|t| {
+    let refused = session.turn(|t| {
         t.set_safe_area([10 * 64, 0, 0, 0])?;
         Err::<(), _>(CoreFault::InvalidPlan)
     });
+    assert_eq!(
+        refused,
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::InvalidPlan
+        )))
+    );
     for id in [a, b, c] {
         assert_eq!(session.computed_style(id).unwrap().padding[0], expected);
     }

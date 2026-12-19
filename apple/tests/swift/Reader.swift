@@ -16,12 +16,13 @@ struct Held: SceneRevision {
 }
 
 struct MaskedHeld: SceneRevision {
-  let raw: UnsafeRawPointer
-  let header: Header
-  let read: Rows
-  var tableMask: UInt64 { sceneTableMask(header(raw)!.pointee.tables) }
+  let held: Held
+  let tableMask: UInt64
+  let probe: () -> Void
+
   func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
-    read(raw, array.rawValue, &count)
+    probe()
+    return held.rows(array, &count)
   }
 }
 
@@ -31,15 +32,22 @@ public func checkRevisionParity(
   _ out: UnsafeMutablePointer<UInt8>, _ capacity: Int
 ) -> Int {
   let unmasked = Held(raw: raw, read: read)
-  let masked = MaskedHeld(raw: raw, header: header, read: read)
+  let hdr = header(raw)!
+  let mask = sceneTableMask(hdr.pointee.tables)
+  var reads = 0
+  let masked = MaskedHeld(held: unmasked, tableMask: mask) { reads += 1 }
   var failures: [String] = []
-  if masked.presented != unmasked.presented {
-    failures.append("presented mismatch: masked=\(masked.presented) unmasked=\(unmasked.presented)")
+  let presented = masked.presented
+  let presentedReads = reads
+  reads = 0
+  let raising = masked.raising
+  let raisingReads = reads
+  if presented != unmasked.presented || raising != unmasked.raising {
+    failures.append("Masked and full scans produced different node IDs")
   }
-  if masked.raising != unmasked.raising {
-    failures.append("raising mismatch: masked=\(masked.raising) unmasked=\(unmasked.raising)")
+  if sceneLiveTables(hdr) != (hdr.pointee.whole != 0 ? mask : ~0) || sceneTableMask(0) != ~0 {
+    failures.append("A delta or unknown mask cannot exclude retained rows")
   }
-  // Empty and multi-byte UTF-8 sceneString parity.
   let sample = Array("hi 🚀 한글".utf8)
   sample.withUnsafeBufferPointer { buf in
     if !sceneString(buf, 0, 0).isEmpty || !sceneString(buf, 3, 0).isEmpty {
@@ -49,7 +57,6 @@ public func checkRevisionParity(
       failures.append("sceneString UTF-8 mismatch")
     }
   }
-  // ExactSceneNode.tier(activeTables:row:) vs tier(_ has:) parity and probe-count bound.
   var paint = ExactScenePaint()
   var order = ExactScenePaintOrder()
   var box = ExactSceneNode()
@@ -86,17 +93,41 @@ public func checkRevisionParity(
       failures.append("paintorder tier mismatch for (\(rank), \(isolated))")
     }
   }
-  // Hidden roots compaction check after draining > 32 entries.
-  var hidden = Set<UInt32>(1...80)
-  let capBefore = hidden.capacity
-  let hdrPtr = header(raw)!
-  _ = sceneApplyHiddenRoots(masked, hdrPtr, into: &hidden)
-  if hdrPtr.pointee.whole != 0 && hidden.isEmpty && hidden.capacity >= capBefore {
-    failures.append("hiddenRoots did not release capacity on whole reset")
+  if hdr.pointee.whole != 0 {
+    let nodes = unmasked.nodes
+    let ids: [UInt32] = [4, 99, 2]
+    let found = ids.withUnsafeBufferPointer { buffer in
+      sceneNodes({
+        $0.pointee = buffer.count
+        return buffer.baseAddress
+      }) { id in
+        nodes.firstIndex { $0.node == id }.map { nodes.baseAddress!.advanced(by: $0) }
+      }
+    }
+    if found.map(\.node) != [4, 2] { failures.append("Snapshot node order or missing ID") }
+    var hidden = Set<UInt32>(1...80)
+    let before = hidden.capacity
+    let changes = sceneApplyHiddenRoots(masked, hdr, into: &hidden)
+    if !hidden.isEmpty || !changes.isEmpty || hidden.capacity >= before {
+      failures.append("Whole reset retained hidden roots or their storage")
+    }
+  } else if unmasked.removals.first?.table == SceneTable.node.rawValue {
+    var hidden = Set<UInt32>(minimumCapacity: 80)
+    hidden.formUnion([3, 4])
+    let before = hidden.capacity
+    let changes = sceneApplyHiddenRoots(masked, hdr, into: &hidden)
+    if hidden != [4] || changes != [3] || hidden.capacity >= before {
+      failures.append(
+        "Partial drain left \(hidden) in \(hidden.capacity) of \(before) slots, changed \(changes)")
+    }
+  } else if mask & SceneTable.authoredBit != 0 {
+    var hidden = Set<UInt32>()
+    let changes = sceneApplyHiddenRoots(masked, hdr, into: &hidden)
+    if hidden != [2] || changes != [2] { failures.append("Authored hidden state was lost") }
   }
   let summary =
     failures.isEmpty
-    ? "ok presented=\(masked.presented.count) raising=\(masked.raising.count)"
+    ? "presented=\(presented)/\(presentedReads) raising=\(raising)/\(raisingReads)"
     : failures.joined(separator: "; ")
   let bytes = Array(summary.utf8)
   out.update(from: bytes, count: min(bytes.count, capacity))

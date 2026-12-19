@@ -5,7 +5,9 @@
 use crate::no_std_prelude::*;
 #[cfg(test)]
 use crate::sides::decode;
-use crate::sides::{decode_nodes, validate_sides, GoneSet, Pass};
+use crate::sides::{decode_nodes, validate_sides, GoneSet};
+#[path = "snapshot_fast.rs"]
+mod fast;
 #[path = "pixel_grid.rs"]
 pub mod pixel_grid;
 use crate::*;
@@ -27,6 +29,12 @@ enum Ancestry {
 }
 
 type Upserts = IdMap<u32, Ancestry>;
+
+enum AfterNodes<'a> {
+    Held,
+    Whole(&'a IdMap<u32, u32>),
+    Delta(&'a Upserts),
+}
 
 /// Test-only mutation seeds for W1 (refusal isolation) and W10 (excess work).
 #[cfg(test)]
@@ -146,6 +154,26 @@ impl ItemStore {
             }
         }
         inert
+    }
+
+    #[inline]
+    pub(crate) fn update_node_in_place(&mut self, n: &Node) -> (bool, bool) {
+        let idx = *self.index.get(&n.node).expect("in-place node exists") as usize;
+        let item = &mut self.dense[idx];
+        let was_inert = item.node.flags & flag::AUTHOREDINERT != 0;
+        let is_inert = n.flags & flag::AUTHOREDINERT != 0;
+        item.node = Node { children_offset: 0, children_count: 0, ..*n };
+        (was_inert, is_inert)
+    }
+
+    #[inline]
+    pub(crate) fn node_at(&self, idx: usize) -> u32 {
+        self.dense[idx].node.node
+    }
+
+    pub(crate) fn replace_whole_indexed(&mut self, items: Vec<Item>, index: IdMap<u32, u32>) {
+        self.dense = items;
+        self.index = index;
     }
 
     pub(crate) fn replace_whole(&mut self, items: Vec<Item>) {
@@ -284,6 +312,20 @@ impl Snapshot {
             self.header = *h;
             return Ok(());
         }
+        #[cfg(test)]
+        let fast_seed = seed == ApplySeed::None;
+        #[cfg(not(test))]
+        let fast_seed = true;
+        let no_node_removals = removal_mask & Header::table_bit(Table::Node as u32) == 0;
+        if fast_seed
+            && !whole
+            && no_node_removals
+            && h.roots as usize == self.roots.len()
+            && r.children.get(..self.roots.len()) == Some(self.roots.as_slice())
+            && self.is_in_place_node_delta(r)
+        {
+            return self.apply_in_place_nodes(r, removal_mask);
+        }
         // A side-only change can borrow the validated roots through both passes.
         let (roots, items) = if !whole
             && r.nodes.is_empty()
@@ -297,7 +339,11 @@ impl Snapshot {
             (Some(roots), items)
         };
         let (present_mask, entries, utf8_str) = validate_sides(r)?;
-        let gone = self.removed_nodes(&r.removals)?;
+        let gone = if no_node_removals {
+            GoneSet::from_sorted(Vec::new())
+        } else {
+            self.removed_nodes(&r.removals)?
+        };
         let insertions = self.generations_check(&items, |n| gone.contains(n), whole)?;
         // A whole snapshot is checked and installed against an empty scene; a refusal puts the
         // held one back.
@@ -345,6 +391,33 @@ impl Snapshot {
         let walk_all = false;
         let roots = new_roots.as_deref().unwrap_or(&self.roots);
         let active_mask = present_mask | removal_mask;
+        // Cold-start whole snapshot fast path: build the node index once and validate tree
+        // connectivity and acyclicity on flat dense arrays without temporary hash maps.
+        if !walk_all
+            && self.items.is_empty()
+            && self.roots.is_empty()
+            && gone.is_empty()
+            && !items.is_empty()
+        {
+            let roots_len = roots.len();
+            if let Some((node_idx, parent_idx)) = fast::validate_whole_tree(roots, &items)? {
+                return self.commit_whole_tree(
+                    r,
+                    new_roots,
+                    roots_len,
+                    items,
+                    node_idx,
+                    parent_idx,
+                    &entries,
+                    utf8_str,
+                    removal_mask,
+                    active_mask,
+                    gone,
+                    #[cfg(test)]
+                    seed,
+                );
+            }
+        }
         let single_in_place = !walk_all
             && gone.is_empty()
             && roots == self.roots
@@ -374,76 +447,22 @@ impl Snapshot {
                 Err(e) => return Err(check(true).err().unwrap_or(e)),
             }
         };
-        let after =
-            |n: u32| upserts.contains_key(&n) || (self.items.contains_key(&n) && !gone.contains(n));
         #[cfg(any(test, exact_canvas_measure))]
         let mut touched = 0usize;
-        #[cfg(test)]
-        let _copied = (seed == ApplySeed::CopySides).then(|| self.sides.clone());
-        #[cfg(test)]
-        let _texts = (seed == ApplySeed::CopyTexts).then(|| self.sides.texts.clone());
-        let pass =
-            |held: &mut Sides,
-             commit: bool,
-             #[cfg(any(test, exact_canvas_measure))] touched: &mut usize| {
-                if active_mask == 0 {
-                    return Ok(());
-                }
-                let mut pass = Pass {
-                    held,
-                    revision: r,
-                    utf8_str,
-                    removals: &r.removals,
-                    removal_mask,
-                    active_mask,
-                    gone,
-                    after: &after,
-                    commit,
-                    result: Ok(()),
-                    #[cfg(any(test, exact_canvas_measure))]
-                    touched,
-                    #[cfg(test)]
-                    defer_label: seed == ApplySeed::DeferLabelCheckToCommit,
-                };
-                each_side(&mut pass);
-                pass.result
-            };
-        pass(
-            &mut self.sides,
-            false,
-            #[cfg(any(test, exact_canvas_measure))]
-            &mut touched,
-        )?;
-        if let Some(visit) = self.unbound_entry(
+        self.check_and_commit_sides(
+            r,
             &entries,
-            &r.removals,
+            utf8_str,
             removal_mask,
+            active_mask,
             gone,
             &upserts,
-            &after,
+            AfterNodes::Delta(&upserts),
             #[cfg(any(test, exact_canvas_measure))]
             &mut touched,
             #[cfg(test)]
             seed,
-        ) {
-            return Err(format!("entry {visit} names a node with no record; publish it"));
-        }
-        let entry_changes = self.navigation_changes(&entries, &r.removals, removal_mask);
-        #[cfg(test)]
-        let entry_changes =
-            NavigationChanges { keep_empty_top: seed == ApplySeed::KeepEmptyTop, ..entry_changes };
-        let _removed_reads = self.sides.remove_gone(gone);
-        #[cfg(any(test, exact_canvas_measure))]
-        {
-            touched += _removed_reads;
-        }
-        pass(
-            &mut self.sides,
-            true,
-            #[cfg(any(test, exact_canvas_measure))]
-            &mut touched,
         )?;
-        self.update_navigation(entry_changes);
         // A new generation may reuse the same parent link. Retire its old record in full.
         if !gone.is_empty() {
             self.authored_inert -= self.items.remove_many(gone);

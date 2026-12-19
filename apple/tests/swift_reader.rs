@@ -126,7 +126,7 @@ fn a_swift_reader_walks_a_tree_and_reads_a_removal() {
     let ((reader, parity), mut producer) = (reader_fns(), Producer::new(1, 1).unwrap());
     let whole = producer.next(tables(true, "deep")).unwrap().unwrap();
     assert_eq!(read(reader, &whole), "1 \n  2 \n    4 deep\n  3 ");
-    assert_eq!(read(parity, &whole), "ok presented=1 raising=0");
+    assert_eq!(read(parity, &whole), "presented=[4]/1 raising=[]/0");
     producer
         .acknowledge(&Acknowledgement::new(1, 1, 1))
         .unwrap();
@@ -138,42 +138,47 @@ fn a_swift_reader_walks_a_tree_and_reads_a_removal() {
             3u64 | 1 << 32
         )
     );
-    assert_eq!(read(parity, &change), "ok presented=0 raising=0");
+    assert_eq!(read(parity, &change), "presented=[]/0 raising=[]/0");
     producer
         .acknowledge(&Acknowledgement::new(1, 2, 1))
         .unwrap();
 
-    // Single raising table upsert (1-bit fast path): Paint on node 2.
+    // Two rows exercise the stride of the single-table scan.
     let mut painted = tables(false, "deep");
-    painted.sides.paints.insert(
-        2,
-        (
-            Paint {
-                node: 2,
-                background_light: 0x1122_33ff,
-                ..Paint::default()
-            },
-            String::new(),
-        ),
-    );
+    for node in [2, 4] {
+        painted.sides.paints.insert(
+            node,
+            (
+                Paint {
+                    node: node as u32,
+                    background_light: 0x1122_33ff,
+                    ..Paint::default()
+                },
+                String::new(),
+            ),
+        );
+    }
     let paint_delta = producer.next(painted.clone()).unwrap().unwrap();
-    assert_eq!(read(parity, &paint_delta), "ok presented=1 raising=1");
-    assert_eq!(paint_delta.raising(), vec![2]);
+    assert_eq!(
+        read(parity, &paint_delta),
+        "presented=[2, 4]/1 raising=[2, 4]/2"
+    );
+    assert_eq!(paint_delta.raising(), vec![2, 4]);
     producer
         .acknowledge(&Acknowledgement::new(1, paint_delta.header.revision, 1))
         .unwrap();
 
-    // Multi-table upsert (Text + PaintOrder + Paint removal).
+    // Upserts precede removals. Check the IDs as well as the number of row reads.
     painted.sides.paints.remove(&2);
     painted
         .sides
         .texts
         .insert(4, (Text::new(4), "updated".into()));
     painted.sides.stacking.insert(
-        2,
+        1,
         (
             PaintOrder {
-                node: 2,
+                node: 1,
                 rank: 4,
                 isolated: 0,
                 policy: 0,
@@ -181,6 +186,25 @@ fn a_swift_reader_walks_a_tree_and_reads_a_removal() {
             String::new(),
         ),
     );
-    let multi = producer.next(painted).unwrap().unwrap();
-    assert_eq!(read(parity, &multi), "ok presented=2 raising=2");
+    let multi = producer.next(painted.clone()).unwrap().unwrap();
+    assert_eq!(read(parity, &multi), "presented=[4, 1]/3 raising=[1, 2]/3");
+    producer
+        .acknowledge(&Acknowledgement::new(1, multi.header.revision, 1))
+        .unwrap();
+    painted.sides.paints.remove(&4);
+    let removed = producer.next(painted.clone()).unwrap().unwrap();
+    assert_eq!(read(parity, &removed), "presented=[]/1 raising=[4]/2");
+    producer
+        .acknowledge(&Acknowledgement::new(1, removed.header.revision, 1))
+        .unwrap();
+    painted.sides.stacking.remove(&1);
+    painted.sides.roles.insert(
+        2,
+        (
+            Authored::new(2, Role::Text as u32, state::HIDDEN, 0),
+            String::new(),
+        ),
+    );
+    let hidden = producer.next(painted).unwrap().unwrap();
+    assert_eq!(read(parity, &hidden), "presented=[2]/2 raising=[1]/2");
 }

@@ -218,17 +218,16 @@ fn a_paint_order_row_raises_transparent_box_to_uikit_view_and_tracks_removal() {
             assert_eq!(rev.raising(), expected_scope);
         }
     }
-    let raising_decl = SWIFT
-        .split_once("var raising: [UInt32]")
-        .expect("generated Swift must define SceneRevision.raising")
-        .1
-        .split_once("return out")
-        .expect("generated raising scope must return the collected nodes")
-        .0;
+    let mask = SWIFT
+        .split_once("var raising: [UInt32] { nodeIDs(tableMask & 0x")
+        .and_then(|(_, tail)| tail.split_once(','))
+        .and_then(|(hex, _)| u64::from_str_radix(hex, 16).ok())
+        .expect("generated Swift raising mask");
+    assert_ne!(mask & Header::table_bit(Table::PaintOrder as u32), 0);
     assert!(
-        raising_decl.contains("for r in stacking { out.append(r.node) }")
-            && raising_decl.contains("SceneTable.paintorder.rawValue"),
-        "SceneRevision.raising must include stacking upserts and removals: {raising_decl}"
+        SWIFT.contains("collect(.stacking, MemoryLayout<ExactScenePaintOrder>.stride)")
+            && SWIFT.contains("SceneTable.paintorder.rawValue"),
+        "SceneRevision.raising must include stacking upserts and removals"
     );
     assert!(
         SWIFT.contains("if t.rawValue < SceneTier.view.rawValue && has(.paintorder)"),

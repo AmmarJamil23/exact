@@ -411,8 +411,7 @@ impl<'a> Builder<'a> {
         }
         let mut style_patch = tpl.static_style.clone();
         let mut has_style = style_patch.is_some();
-        for dyn_i in 0..tpl.dynamic_bindings.len() {
-            let b_id = self.templates[&(node_id, tuple)].dynamic_bindings[dyn_i];
+        for &b_id in &tpl.dynamic_bindings {
             let b = self.plan.binding(b_id);
             let val = match self.eval.eval_in(self.plan, b.expr, &self.frames) {
                 Ok(val) => val,

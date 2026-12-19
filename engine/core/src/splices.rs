@@ -566,56 +566,14 @@ impl PendingSplices {
     pub(crate) fn parent(&self) -> SlotId {
         self.parent
     }
-    pub fn records(&self) -> Vec<D2Splice> {
-        let mut out = Vec::new();
-        let (mut old, mut pos, mut kept) = (0, 0, 0);
-        let mut emit = |start: u32, end: u32, remove: u32| {
-            if remove != 0 || start != end {
-                let mut inserted_slice = Vec::with_capacity((end - start) as usize);
-                self.order.children(start, end - start, &mut inserted_slice);
-                out.push(D2Splice {
-                    parent: self.parent,
-                    index: start,
-                    remove_count: remove,
-                    inserted_slice,
-                });
-            }
-        };
-        self.visit_spans(&mut |s, _, len| {
-            if matches!(s.source, Source::Base) {
-                emit(kept, pos, s.start - old);
-                old = s.start + len;
-                kept = pos + len;
-            }
-            pos += len;
-        });
-        emit(kept, pos, self.base_len - old);
-        out
-    }
-    pub(crate) fn encode_into(&self, bytes: &mut Vec<u8>) {
+    fn visit_replacements(&self, mut visit: impl FnMut(u32, u32, u32)) {
         if matches!(self.origins, Origins::Base) {
             return;
         }
         let (mut old, mut pos, mut kept) = (0, 0, 0);
         let mut emit = |start: u32, end: u32, remove: u32| {
             if remove != 0 || start != end {
-                let count = end - start;
-                bytes.push(9);
-                for v in [
-                    self.parent.slot,
-                    self.parent.generation,
-                    start,
-                    remove,
-                    count,
-                ] {
-                    bytes.extend_from_slice(&v.to_le_bytes());
-                }
-                self.order.visit_children(start, count, |slice| {
-                    for id in slice {
-                        bytes.extend_from_slice(&id.slot.to_le_bytes());
-                        bytes.extend_from_slice(&id.generation.to_le_bytes());
-                    }
-                });
+                visit(start, remove, end - start);
             }
         };
         self.visit_spans(&mut |s, _, len| {
@@ -628,16 +586,49 @@ impl PendingSplices {
         });
         emit(kept, pos, self.base_len - old);
     }
+    pub fn records(&self) -> Vec<D2Splice> {
+        let mut out = Vec::new();
+        self.visit_replacements(|index, remove_count, count| {
+            let mut inserted_slice = Vec::with_capacity(count as usize);
+            self.order.children(index, count, &mut inserted_slice);
+            out.push(D2Splice {
+                parent: self.parent,
+                index,
+                remove_count,
+                inserted_slice,
+            });
+        });
+        out
+    }
+    pub(crate) fn encode_into(&self, bytes: &mut Vec<u8>) {
+        self.visit_replacements(|index, remove, count| {
+            bytes.push(9);
+            for v in [
+                self.parent.slot,
+                self.parent.generation,
+                index,
+                remove,
+                count,
+            ] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+            self.order.visit_children(index, count, |slice| {
+                for id in slice {
+                    bytes.extend_from_slice(&id.slot.to_le_bytes());
+                    bytes.extend_from_slice(&id.generation.to_le_bytes());
+                }
+            });
+        });
+    }
 }
 /// A list's output head is past its input head, so the output never names the base the list
 /// was taken against and no list is taken twice (`1190/splice-replay`).
-fn advances(pending: &PendingSplices, turn: &TurnSplices<'_>) -> bool {
+fn advances(pending: &PendingSplices, head: u64) -> bool {
     #[cfg(test)]
     if pending.replays {
-        return turn.head >= turn.base.head;
+        return head >= pending.base.head;
     }
-    let _ = pending;
-    turn.head > turn.base.head
+    head > pending.base.head
 }
 pub fn coalesce_splices(
     pending: &PendingSplices,
@@ -660,22 +651,15 @@ pub(crate) fn coalesce_splices_batches(
     anchors: &[(u32, SlotId)],
     batches: &[&[SpliceEdit]],
 ) -> Result<PendingSplices, CoreFault> {
-    let check_turn = TurnSplices {
-        base,
-        parent,
-        anchors,
-        edits: &[],
-        head,
-    };
     if pending.base != base
         || pending.parent != parent
-        || !advances(pending, &check_turn)
+        || !advances(pending, head)
         || anchors
             .iter()
             .any(|&(i, h)| pending.order.get(i) != Some(h))
     {
         #[cfg(test)]
-        if pending.misnames && !advances(pending, &check_turn) {
+        if pending.misnames && !advances(pending, head) {
             return Err(CoreFault::InvalidPlan);
         }
         return Err(CoreFault::StaleBase);
@@ -704,67 +688,37 @@ pub(crate) fn coalesce_splices_batches(
             }
         }
     }
-    // Fast path: appending into an empty parent in ascending index order builds one
-    // inline or single-leaf order without intermediate ropes or single-item Rc slices.
-    if p.base_len == 0
-        && p.order.is_empty()
-        && matches!(p.origins, Origins::Base | Origins::Inserted)
-    {
-        let mut total = 0u64;
-        let mut pure_append = true;
-        'scan: for &edits in batches {
-            for edit in edits {
-                match edit {
-                    SpliceEdit::Replace {
-                        index,
-                        remove: 0,
-                        insert,
-                    } if u64::from(*index) == total => {
-                        total += insert.len() as u64;
-                    }
-                    _ => {
-                        pure_append = false;
-                        break 'scan;
-                    }
-                }
-            }
-        }
-        if pure_append {
+    let edits = || batches.iter().copied().flatten();
+    // A mount can alternate between the parent and each new child's subtree.
+    // Join the parent's consecutive appends into one leaf.
+    if p.order.is_empty() && p.base_len == 0 {
+        let total = edits().try_fold(0usize, |n, edit| match edit {
+            SpliceEdit::Replace {
+                index,
+                remove: 0,
+                insert,
+            } if *index as usize == n => n.checked_add(insert.len()),
+            _ => None,
+        });
+        if let Some(total) = total {
             let len = u32::try_from(total).map_err(|_| CoreFault::IntegerOverflow)?;
-            p.order = match len {
-                0 => ChildOrder(OrderRepr::Empty),
-                1 | 2 => {
-                    let mut pair = [SlotId::initial(0); 2];
-                    let mut at = 0usize;
-                    for &edits in batches {
-                        for edit in edits {
-                            if let SpliceEdit::Replace { insert, .. } = edit {
-                                for &id in insert {
-                                    pair[at] = id;
-                                    at += 1;
-                                }
-                            }
-                        }
-                    }
-                    if len == 1 {
-                        ChildOrder(OrderRepr::One(pair[0]))
-                    } else {
-                        ChildOrder(OrderRepr::Two(pair))
-                    }
-                }
+            let mut handles = edits().flat_map(|edit| {
+                let SpliceEdit::Replace { insert, .. } = edit else {
+                    unreachable!()
+                };
+                insert.iter().copied()
+            });
+            p.order = ChildOrder(match len {
+                0 => OrderRepr::Empty,
+                1 => OrderRepr::One(handles.next().unwrap()),
+                2 => OrderRepr::Two([handles.next().unwrap(), handles.next().unwrap()]),
                 _ => {
                     let mut ids = Vec::new();
-                    ids.try_reserve_exact(len as usize)?;
-                    for &edits in batches {
-                        for edit in edits {
-                            if let SpliceEdit::Replace { insert, .. } = edit {
-                                ids.extend_from_slice(insert);
-                            }
-                        }
-                    }
-                    ChildOrder(OrderRepr::Rope(Rope::children_span(&ids, len)))
+                    ids.try_reserve_exact(total)?;
+                    ids.extend(handles);
+                    OrderRepr::Rope(Rope::children_span(&ids, len))
                 }
-            };
+            });
             p.origins = Origins::Inserted;
             return Ok(p);
         }
@@ -775,32 +729,8 @@ pub(crate) fn coalesce_splices_batches(
         whole => (Rope::leaf(whole.span(p.order.len())), None),
     };
     let mut order_rope = p.order.to_rope();
-    let mut bi = 0usize;
-    let mut ei = 0usize;
-    let next_edit = |bi: &mut usize, ei: &mut usize| -> Option<&SpliceEdit> {
-        while *bi < batches.len() {
-            if let Some(edit) = batches[*bi].get(*ei) {
-                *ei += 1;
-                return Some(edit);
-            }
-            *bi += 1;
-            *ei = 0;
-        }
-        None
-    };
-    let peek_edit = |bi: usize, ei: usize| -> Option<&SpliceEdit> {
-        let mut b = bi;
-        let mut e = ei;
-        while b < batches.len() {
-            if let Some(edit) = batches[b].get(e) {
-                return Some(edit);
-            }
-            b += 1;
-            e = 0;
-        }
-        None
-    };
-    while let Some(edit) = next_edit(&mut bi, &mut ei) {
+    let mut edits = edits().peekable();
+    while let Some(edit) = edits.next() {
         if let SpliceEdit::Require { index, handle } = edit {
             let mut found = None;
             if *index < order_rope.len() {
@@ -839,18 +769,20 @@ pub(crate) fn coalesce_splices_batches(
                     index: at,
                     remove: 0,
                     insert: more,
-                }) = peek_edit(bi, ei)
+                }) = edits.peek().copied()
                 {
                     if u64::from(*at) != end {
                         break;
                     }
                     if !joined {
+                        run.try_reserve(insert.len())?;
                         run.extend_from_slice(insert);
                         joined = true;
                     }
+                    run.try_reserve(more.len())?;
                     run.extend_from_slice(more);
                     end += more.len() as u64;
-                    let _ = next_edit(&mut bi, &mut ei);
+                    edits.next();
                 }
                 let insert: &[SlotId] = if joined { &run } else { insert };
                 let len = u32::try_from(insert.len()).map_err(|_| CoreFault::IntegerOverflow)?;

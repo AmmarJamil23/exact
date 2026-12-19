@@ -67,6 +67,8 @@ fn routes_canonical_url_and_entity_key_match_plan_and_linear_table_on_edge_cases
         "/legacy/acme/55/",
         "/old-msg/77?filter=new",
         "/sec/acme/items/42?_context=abc",
+        "/sec/acme/items/42?_context=%2Finbox",
+        "/sec/acme/items/42?%5Fcontext=%2Finbox",
         "/sec/acme/items/42?_outlet.side=foo",
         "/sec/acme/items/42?undeclared=1",
         "/unknown/path/here",
@@ -87,11 +89,9 @@ fn routes_canonical_url_and_entity_key_match_plan_and_linear_table_on_edge_cases
             "canonical_url linear mismatch for {raw:?}"
         );
 
-        assert_eq!(
-            indexed.resolve_redirect(raw),
-            linear.resolve_redirect(raw),
-            "resolve_redirect mismatch for {raw:?}"
-        );
+        let resolved = from_plan.unwrap_or_else(|_| raw.to_owned());
+        assert_eq!(indexed.resolve_redirect(raw), resolved, "indexed {raw:?}");
+        assert_eq!(linear.resolve_redirect(raw), resolved, "linear {raw:?}");
 
         for reuse_override in [None, Some(true), Some(false)] {
             for origin in [
@@ -101,6 +101,13 @@ fn routes_canonical_url_and_entity_key_match_plan_and_linear_table_on_edge_cases
             ] {
                 let k_idx = indexed.entity_key(raw, reuse_override, origin);
                 let k_lin = linear.entity_key(raw, reuse_override, origin);
+                // The first lookup uses the full location table on either index setting.
+                let cold = Routes::with_index(&plan, false).unwrap();
+                assert_eq!(
+                    k_idx,
+                    cold.entity_key(raw, reuse_override, origin),
+                    "cold {raw:?}"
+                );
                 assert_eq!(
                     k_idx, k_lin,
                     "entity_key mismatch for raw={raw:?} override={reuse_override:?} origin={origin:?}"
@@ -109,13 +116,12 @@ fn routes_canonical_url_and_entity_key_match_plan_and_linear_table_on_edge_cases
         }
     }
 
-    // `reuse_override == Some(false)` must still validate and refuse unknown/invalid routes.
-    assert!(indexed
-        .entity_key("/unknown/path", Some(false), None)
-        .is_err());
-    assert!(indexed
-        .entity_key("/sec/acme/items/bad", Some(false), None)
-        .is_err());
+    // A fresh window needs no identity. Its launch handles URL admission.
+    for url in ["/unknown/path", "/sec/acme/items/bad"] {
+        assert_eq!(indexed.entity_key(url, Some(false), None), Ok(None));
+        assert!(indexed.entity_key(url, Some(true), None).is_err());
+        assert!(indexed.entity_key(url, None, None).is_err());
+    }
     assert_eq!(
         indexed
             .entity_key("/sec/acme/items/42", Some(false), None)
@@ -197,4 +203,31 @@ fn routes_spelled_and_router_cache_match_fresh_reads_and_reject_malformed_values
     let ev = routes.entry_value(t);
     assert_eq!(routes.entry(&ev), Some(t.clone()));
     assert_eq!(routes.entry(&ev), fresh.entry(&ev));
+}
+
+#[test]
+fn escaped_page_slug_keeps_the_declared_window_policy() {
+    let plan = contract::compile(
+        r#"routes nav:
+  home "/"
+  guide "/docs/:slug" render=build pages=["intro"] window=single
+  other "/docs/:id" window=reuse
+  notfound
+component App:
+  view:
+    text(top(nav).url)
+"#,
+    )
+    .unwrap();
+    for indexed in [true, false] {
+        let routes = Routes::with_index(&plan, indexed).unwrap();
+        for slug in ["intro", "%69ntro"] {
+            let url = format!("/docs/{slug}");
+            assert_eq!(
+                routes.entity_key(&url, None, None),
+                Ok(Some("exact:route:guide".into())),
+                "{url}"
+            );
+        }
+    }
 }

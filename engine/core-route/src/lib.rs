@@ -18,7 +18,7 @@ pub(crate) mod no_std_prelude {
 use alloc::borrow::Cow;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
-use core::cell::{OnceCell, RefCell};
+use core::cell::{Cell, RefCell};
 use exact_plan::{Plan, RoutePresentation, Value};
 pub use exact_route::{
     active_split_layout, compute_column_rects, encode_uri_component, open,
@@ -46,9 +46,11 @@ pub fn canonical_url(plan: &Plan, raw: Option<&str>) -> Result<String, exact_loc
     use loc::{canonical_resolved, undeclared, Declared, Redirect};
     let mut ty = plan.slot(plan.router.ok_or_else(undeclared)?).ty;
     for name in ["tabs", "stack", "params"] {
-        let f = plan.type_(ty).fields.iter().map(|id| plan.field(id));
-        ty = f
-            .into_iter()
+        ty = plan
+            .type_(ty)
+            .fields
+            .iter()
+            .map(|id| plan.field(id))
             .find(|f| plan.str(f.name) == name)
             .ok_or_else(undeclared)?
             .ty;
@@ -216,7 +218,7 @@ pub struct Routes {
     redirects: Vec<StoredRedirect>,
     refused: Option<String>,
     rooted: bool,
-    location_valid: OnceCell<Result<(), String>>,
+    location_valid: Cell<bool>,
     /// The router value last read, one allocation, and what it read as. A turn reads its
     /// router once for the step, once for each admission, once for each `top` or `stack`
     /// a binding calls and once for the projection, and matches every visit each time.
@@ -351,7 +353,7 @@ impl Routes {
             redirects,
             refused: None,
             rooted: false,
-            location_valid: OnceCell::new(),
+            location_valid: Cell::new(false),
             last: RefCell::new(None),
         };
         routes.check_shape(p)?;
@@ -456,10 +458,10 @@ impl Routes {
         if raw.contains("_context") || raw.contains("_outlet.") {
             return None;
         }
-        let cand = if self.redirects.is_empty() {
+        let candidate = if self.redirects.is_empty() {
             Cow::Borrowed(raw)
         } else {
-            let (out, status) = self
+            let (out, _) = self
                 .with_redirects(|rules| {
                     loc::RedirectTable::rewrite(rules, raw, |name| {
                         let i = self.table.index_named(name).ok_or_else(loc::undeclared)?;
@@ -467,28 +469,23 @@ impl Routes {
                     })
                 })
                 .ok()?;
-            status.map_or(Cow::Borrowed(raw), |_| Cow::Owned(out))
+            Cow::Owned(out)
         };
-        let path = cand.split(['#', '?']).next().unwrap_or("");
+        let path = candidate.split(['#', '?']).next().unwrap_or("");
         if !is_fast_path(path) {
             return None;
         }
         let idx = self
             .table
             .index_named(&self.table.matches_pattern(path)?.name)?;
-        if self.table.routes[idx].notfound {
-            return None;
-        }
+        // CheckedTable has already rejected cyclic and missing parents.
         let (mut cur, mut chain) = (Some(idx), Vec::new());
         while let Some(i) = cur {
-            if chain.contains(&i) {
-                return None;
-            }
             chain.push(i);
             cur = self.table.routes[i].parent;
         }
         chain.reverse();
-        Some((cand, chain))
+        Some((candidate, chain))
     }
 
     fn eval_url<T>(
@@ -496,22 +493,20 @@ impl Routes {
         raw: &str,
         eval: impl Fn(DeclaredArgs<'_>, &str) -> Result<T, loc::Refusal>,
     ) -> Result<T, String> {
-        self.location_valid
-            .get_or_init(|| {
-                self.with_declared(None, |(r, p, q, t, rd, _)| {
-                    loc::canonical_resolved(r, p, q, t, rd, true, None)
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                })
-            })
-            .clone()?;
-        if let Some((cand, chain)) = self.fast_chain(raw) {
-            if let Ok(v) = self.with_declared(Some(&chain), |args| eval(args, &cand)) {
-                return Ok(v);
+        if self.location_valid.get() {
+            if let Some((candidate, chain)) = self.fast_chain(raw) {
+                if let Ok(value) = self.with_declared(Some(&chain), |args| eval(args, &candidate)) {
+                    return Ok(value);
+                }
             }
         }
-        self.with_declared(None, |args| eval(args, raw))
-            .map_err(|e| e.to_string())
+        // The first successful full lookup also validates the declarations. A
+        // refused URL alone tells us nothing about the rest of the table.
+        let value = self
+            .with_declared(None, |args| eval(args, raw))
+            .map_err(|e| e.to_string())?;
+        self.location_valid.set(true);
+        Ok(value)
     }
 
     /// Resolve static redirects and validate/canonicalize `raw` (`LLP 1212.000` D3 pre-commit check).
@@ -529,15 +524,24 @@ impl Routes {
         reuse_override: Option<bool>,
         webpage_origin: Option<&str>,
     ) -> Result<Option<String>, String> {
-        self.eval_url(raw, |(r, p, q, t, rd, pol), url| match reuse_override {
-            Some(reuse) => {
-                let over = alloc::vec![
-                    if reuse { loc::WindowPolicy::Reuse } else { loc::WindowPolicy::New };
-                    r.len()
-                ];
-                loc::canonical_entity_key(r, p, q, t, rd, &over, webpage_origin, url)
+        if reuse_override == Some(false) {
+            return Ok(None);
+        }
+        self.eval_url(raw, |(r, p, q, t, rd, policies), url| {
+            if reuse_override == Some(true) {
+                loc::canonical_entity_key_for_policy(
+                    r,
+                    p,
+                    q,
+                    t,
+                    rd,
+                    loc::WindowPolicy::Reuse,
+                    webpage_origin,
+                    url,
+                )
+            } else {
+                loc::canonical_entity_key(r, p, q, t, rd, policies, webpage_origin, url)
             }
-            None => loc::canonical_entity_key(r, p, q, t, rd, pol, webpage_origin, url),
         })
     }
 
@@ -561,47 +565,47 @@ impl Routes {
     }
     fn check_shape(&self, p: &Plan) -> Result<(), String> {
         use exact_plan::{TypeKind, TypesId};
-        let rec = |id, name: &str, keys: &[&str]| -> Option<Vec<TypesId>> {
-            let row = p.type_(id);
-            if row.kind != TypeKind::Record
-                || p.str(row.name) != name
-                || row.fields.len as usize != keys.len()
-            {
-                return None;
-            }
-            row.fields
-                .iter()
-                .zip(keys)
-                .map(|(id, k)| {
-                    let f = p.field(id);
-                    (p.str(f.name) == *k).then_some(f.ty)
-                })
-                .collect()
-        };
-        let elem = |id| {
-            let row = p.type_(id);
-            (row.kind == TypeKind::List).then_some(row.elem).flatten()
-        };
-        let ok = (|| -> Option<()> {
-            let r = rec(p.slot(p.router?).ty, "Router", &["tab", "tabs", "next"])?;
-            let t = rec(elem(r[1])?, "Tab", &["name", "stack"])?;
-            let e = rec(
-                elem(t[1])?,
+        let check = || -> Option<()> {
+            let fields = |id, name: &str, keys: &[&str]| -> Option<Vec<TypesId>> {
+                let row = p.type_(id);
+                if row.kind != TypeKind::Record
+                    || p.str(row.name) != name
+                    || row.fields.len as usize != keys.len()
+                {
+                    return None;
+                }
+                row.fields
+                    .iter()
+                    .zip(keys)
+                    .map(|(id, key)| {
+                        let f = p.field(id);
+                        (p.str(f.name) == *key).then_some(f.ty)
+                    })
+                    .collect()
+            };
+            let element = |id| {
+                let row = p.type_(id);
+                (row.kind == TypeKind::List).then_some(row.elem).flatten()
+            };
+            let router = fields(p.slot(p.router?).ty, "Router", &["tab", "tabs", "next"])?;
+            let tab = fields(element(router[1])?, "Tab", &["name", "stack"])?;
+            let e = fields(
+                element(tab[1])?,
                 "Entry",
                 &["id", "name", "url", "tab", "params", "fragment"],
             )?;
             let keys: Vec<_> = self.names.iter().map(String::as_str).collect();
-            let params = rec(e[4], "Params", &keys)?;
-            let strs = [r[0], t[0], e[1], e[2], e[3], e[5]];
-            (p.type_(r[2]).kind == TypeKind::Number
+            let params = fields(e[4], "Params", &keys)?;
+            let strings = [router[0], tab[0], e[1], e[2], e[3], e[5]];
+            (p.type_(router[2]).kind == TypeKind::Number
                 && p.type_(e[0]).kind == TypeKind::Number
-                && strs
+                && strings
                     .iter()
                     .chain(&params)
                     .all(|id| p.type_(*id).kind == TypeKind::String))
             .then_some(())
-        })();
-        ok.ok_or_else(|| {
+        };
+        check().ok_or_else(|| {
             "router slot requires the declared Router, Tab, Entry and Params shapes".into()
         })
     }
@@ -718,16 +722,26 @@ impl Routes {
     /// A router value's selected tab, read where the value holds it: none where the tab is
     /// not a declared one. `read` is told each declaration read.
     pub fn selected<'a>(&self, value: &'a Value, read: impl Fn()) -> Option<Selected<'a>> {
-        let [tab, ..] = fields(value)? else {
+        let [tab, Value::List(tabs), _] = fields(value)? else {
             return None;
         };
         let tab = tab.as_str()?;
-        let found = self.table.routes.iter().any(|r| {
+        let declared = |route: &exact_route::Route| {
             read();
-            r.tab && r.name == tab
-        });
-        let (before, stack) = found.then(|| Self::selected_stack(value))??;
-        Some(Selected { before, stack })
+            route.tab && route.name == tab
+        };
+        self.table.routes.iter().any(declared).then_some(())?;
+        let mut before = 0;
+        for held in tabs.iter() {
+            let [name, Value::List(stack)] = fields(held)? else {
+                return None;
+            };
+            if name.as_str()? == tab {
+                return Some(Selected { before, stack });
+            }
+            before += stack.len();
+        }
+        None
     }
     /// Only a retained secondary root can return to the first tab without a pop.
     pub fn tab_return<'a>(&'a self, value: &Value) -> Option<(u64, &'a str)> {
@@ -735,35 +749,29 @@ impl Routes {
             return None;
         }
         let first = self.table.routes.iter().find(|r| r.tab)?.name.as_str();
-        let [only] = self.selected(value, || {})?.stack else {
-            return None;
-        };
+        let selected = self.selected(value, || {})?;
+        let [only] = selected.stack else { return None };
         let [id, name, _, tab, ..] = fields(only)? else {
             return None;
         };
         (name.as_str()? == tab.as_str()? && tab.as_str()? != first).then_some((integer(id)?, first))
     }
 
-    fn selected_stack(value: &Value) -> Option<(usize, &[Value])> {
+    fn current_stack(value: &Value) -> Option<&[Value]> {
         let [tab, Value::List(tabs), _] = fields(value)? else {
             return None;
         };
         let tab = tab.as_str()?;
-        let mut before = 0;
-        for held in tabs.iter() {
+        tabs.iter().find_map(|held| {
             let [name, Value::List(stack)] = fields(held)? else {
                 return None;
             };
-            if name.as_str()? == tab {
-                return Some((before, stack.as_slice()));
-            }
-            before += stack.len();
-        }
-        None
+            (name.as_str()? == tab).then_some(stack.as_slice())
+        })
     }
     /// Read the selected visit without cloning the router on every drag update.
     pub fn top_visit(&self, value: &Value) -> Option<u64> {
-        fields(Self::selected_stack(value)?.1.last()?)?
+        fields(Self::current_stack(value)?.last()?)?
             .first()
             .and_then(integer)
     }
@@ -771,24 +779,29 @@ impl Routes {
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {
-        let stack = Self::selected_stack(value)?.1;
+        let stack = Self::current_stack(value)?;
         (stack.len() > 1).then(|| fields(stack.last()?)?.first().and_then(integer))?
     }
     /// Borrowed visit ids removed by `CoreEngine::back` on the selected stack, matching
     /// `exact_route::back` (top entry when depth > 1) or `exact_route::dismiss_group`
     /// when `dismiss_root` names a live inspector's detail root above the tab root.
     pub fn back_popped_visits(&self, value: &Value, dismiss_root: Option<u64>) -> Vec<u64> {
-        let Some((_, stack)) = Self::selected_stack(value) else {
+        let Some(stack) = Self::current_stack(value) else {
             return Vec::new();
         };
         let visit_of = |e: &Value| fields(e)?.first().and_then(integer);
-        let start = match dismiss_root {
-            Some(root) => match stack.iter().rposition(|e| visit_of(e) == Some(root)) {
-                Some(pos) if pos > 0 => pos,
-                _ => return Vec::new(),
-            },
-            None if stack.len() > 1 => stack.len() - 1,
-            None => return Vec::new(),
+        let start = if let Some(root) = dismiss_root {
+            let Some(pos) = stack.iter().rposition(|e| visit_of(e) == Some(root)) else {
+                return Vec::new();
+            };
+            if pos == 0 {
+                return Vec::new();
+            }
+            pos
+        } else if stack.len() > 1 {
+            stack.len() - 1
+        } else {
+            return Vec::new();
         };
         stack[start..].iter().filter_map(visit_of).collect()
     }
@@ -864,19 +877,16 @@ impl Routes {
         exact_route::top(&r).is_some().then_some(r)
     }
 }
+// The route index compares encoded segments, while location decodes before
+// checking page membership. Only narrow the table for unambiguous spellings.
 fn is_fast_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.contains("//")
-        && !path.contains('\\')
-        && (path.len() <= 1 || !path.ends_with('/'))
+        && (path.len() == 1 || !path.ends_with('/'))
         && !path.split('/').any(|s| s == "." || s == "..")
-        && !path.as_bytes().split(|&b| b == b'%').skip(1).any(|s| {
-            s.len() < 2
-                || matches!(
-                    (s[0].to_ascii_lowercase(), s[1].to_ascii_lowercase()),
-                    (b'2', b'f' | b'e') | (b'5', b'c')
-                )
-        })
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
 }
 fn fields(value: &Value) -> Option<&[Value]> {
     match value {

@@ -75,9 +75,9 @@ component App:
   view:
     column gap="space.pad" -exact-mode="density=roomy" testId="root":
       column color="brand.accent" testId="mid1":
-        column testId="mid2":
+        column:
           text "Leaf" testId="leaf"
-      text "Cond" class=(isActive ? Active : Idle) testId="cond"
+      text "Cond" max-width=100000000000000000000 class=(isActive ? Active : Idle) testId="cond"
 "##,
     )
     .unwrap();
@@ -108,7 +108,6 @@ component App:
 
     let root = find(&mut engine, "root");
     let mid1 = find(&mut engine, "mid1");
-    let mid2 = find(&mut engine, "mid2");
     let leaf = find(&mut engine, "leaf");
     let cond = find(&mut engine, "cond");
 
@@ -128,7 +127,6 @@ component App:
         color_trace[1].origin,
         StyleOrigin::Token { ref name, ref links, .. } if name == "brand.accent" && !links.is_empty()
     ));
-    let _ = mid2;
 
     // Token mode selection parity: public `token_selection` JSON agrees with `read_trace`.
     let gap_trace = read_trace(&snap, snap.plan(), root, "row_gap", &table).unwrap();
@@ -145,6 +143,9 @@ component App:
         .token_selection(token_idx, snap.tuple_at(root) as usize, false)
         .expect("token_selection json");
     assert_eq!(tok_json["winner"].as_u64(), sel.winner.map(|w| w as u64));
+
+    let width = read_trace(&snap, snap.plan(), cond, "max_width", &table).unwrap();
+    assert_eq!(width[0].value, "1.0000000200408773e+20px");
 
     // Conditional selection through a derive (`isActive` -> `active`)
     let cond_trace = read_trace(&snap, snap.plan(), cond, "opacity", &table).unwrap();
@@ -211,7 +212,7 @@ fn read_trace_reports_omitted_dial_chain_with_default_origin() {
 }
 
 #[test]
-fn selection_table_handles_corrupt_payload_and_legacy_version() {
+fn selection_table_rejects_truncation_and_bad_digest() {
     assert!(SelectionTable::read(b"XST\x02short", b"").is_err());
     let mut bad_hash = vec![0u8; 80];
     bad_hash[..4].copy_from_slice(b"XST\x02");

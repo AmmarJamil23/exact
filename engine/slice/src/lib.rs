@@ -3,7 +3,7 @@
 use exact_engine_api::*;
 use exact_scene::Snapshot;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::path::Path;
 type Checked<T> = Result<T, String>;
 type Tokens = Vec<(String, String)>;
@@ -171,12 +171,11 @@ fn run_steps<E: Engine>(
             }
         }
         if let Some(url) = &step.open {
-            let v = if engine.open(url).is_ok() {
-                "Accepted"
-            } else {
-                "Refused"
-            };
-            verdicts.push(v.into());
+            verdicts.push(
+                engine
+                    .open(url)
+                    .map_or("Refused".into(), |_| "Accepted".into()),
+            );
         }
         // Every node of a batch is resolved before any of it is posted: a question
         // asked between two posts would drain the first.
@@ -245,10 +244,12 @@ fn run_steps<E: Engine>(
         {
             fail("do", format!("{posted:?}"));
         }
-        while !step.posted {
-            match engine.run() {
-                Verdict::Idle => break,
-                verdict => verdicts.push(format!("{verdict:?}")),
+        if !step.posted {
+            loop {
+                match engine.run() {
+                    Verdict::Idle => break,
+                    verdict => verdicts.push(format!("{verdict:?}")),
+                }
             }
         }
         if let Some((width, height, font)) = step.resize {
@@ -406,10 +407,12 @@ fn run_steps<E: Engine>(
                 fail("reads", format!("{seen:?}"));
             }
         }
-        if let Some(ref f) = step.restored {
-            if read(f).ok().as_ref() != kept.get(f) {
-                fail("restored", "differs from its bytes at the start".into());
-            }
+        if step
+            .restored
+            .as_ref()
+            .is_some_and(|f| read(f).ok().as_ref() != kept.get(f))
+        {
+            fail("restored", "differs from its bytes at the start".into());
         }
         if let Some(want) = step.revision {
             match take(engine, &mut snapshot, !step.withhold).map(|s| s.or(presented)) {
@@ -457,10 +460,11 @@ fn at<E: Engine>(
     }
     let idx = s.file as usize;
     let file = files.get(idx)?;
-    if !texts.contains_key(&idx) {
-        texts.insert(idx, std::fs::read_to_string(app.join(file)).ok()?);
-    }
-    let text = texts[&idx].get(s.start as usize..s.end as usize)?;
+    let contents = match texts.entry(idx) {
+        Entry::Occupied(entry) => entry.into_mut(),
+        Entry::Vacant(entry) => entry.insert(std::fs::read_to_string(app.join(file)).ok()?),
+    };
+    let text = contents.get(s.start as usize..s.end as usize)?;
     Some((file.clone(), text.into()))
 }
 fn ask<E: Engine>(engine: &mut E, question: Question) -> Checked<Answered> {
@@ -469,12 +473,10 @@ fn ask<E: Engine>(engine: &mut E, question: Question) -> Checked<Answered> {
         .map_err(|v| format!("{v:?}: {}", v.fix()))
 }
 fn find<E: Engine>(engine: &mut E, test_id: &str) -> Checked<u32> {
-    match ask(
-        engine,
-        Question::Find {
-            test_id: test_id.into(),
-        },
-    )? {
+    let question = Question::Find {
+        test_id: test_id.into(),
+    };
+    match ask(engine, question)? {
         Answered::Node(Some(node)) => Ok(node),
         other => Err(format!("no node has test id {test_id}: {other:?}")),
     }

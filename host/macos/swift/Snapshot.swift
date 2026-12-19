@@ -1,10 +1,6 @@
 import AppKit
 import Foundation
 
-extension Revision {
-  var tableMask: UInt64 { sceneTableMask(exact_revision_header(raw).pointee.tables) }
-}
-
 extension Snapshot {
   func sideText(_ id: UInt32, _ table: SceneTable) -> String {
     stringBytes { exact_snapshot_side_text(raw, table.rawValue, UInt64(id), $0) }
@@ -50,13 +46,13 @@ extension Snapshot {
       }
     }
     let isBox = n.kind == SceneKind.box.rawValue
-    if isBox && MacHeaderFace.pins(n) || n.tier == .view { return .view }
-    let live = sceneLiveTables(exact_snapshot_header(raw))
-    let base = n.tier(activeTables: live) { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) }
+    if n.tier == .view || (isBox && MacHeaderFace.pins(n)) { return .view }
+    let live = liveTables
+    let base = baseTier(n, live)
     if base != .view && isBox {
       if live & SceneTable.authoredBit != 0 {
-        let r = role(n.node)
-        if r == .listbox || (r != .none && macTabContainer(self, n.node)) { return .view }
+        let role = role(n.node)
+        if role == .listbox || macTabContainer(role) { return .view }
       }
       if macosHasScroll && base == .nothing && scrollColumn(n.node) { return .view }
       if (live & SceneTable.advisoryTitleBit != 0 && macHasTitle(self, n.node))

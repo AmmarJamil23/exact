@@ -245,6 +245,13 @@ impl CoreLayoutDriver {
         core::mem::take(&mut self.key_to_slot).retire(arena);
         core::mem::take(&mut self.undo).retire(arena);
         arena.retire_values(core::mem::take(&mut self.abs_nodes));
+        if let Some(math) = self.math.take() {
+            arena.retire_values(math.nodes);
+        }
+        if let Some(inline) = self.inline.take() {
+            arena.retire_values(inline.lines);
+            arena.retire_values(inline.run_children);
+        }
         self.meta_saved.reclaim(arena);
         self.text_saved.reclaim(arena);
         if let Some(edit) = self.text_edit.take() {
@@ -276,22 +283,18 @@ impl CoreLayoutDriver {
         if self.styled.capacity() > KEPT_STYLES * 2 {
             self.styled.shrink_to(KEPT_STYLES);
         }
-        macro_rules! clear { ($($f:ident),* $(,)?) => { $(self.$f = None;)* }; }
-        clear!(
-            observations_before,
-            styled_before,
-            intrinsic_before,
-            reservations_before,
-            text_runs_before,
-            viewport_space_before,
-            safe_area_before,
-            env_before,
-            covered_before,
-            tables_before,
-            dirty_buttons_before,
-        );
+        self.observations_before = None;
+        self.styled_before = None;
+        self.intrinsic_before = None;
+        self.reservations_before = None;
+        self.text_runs_before = None;
+        self.viewport_space_before = None;
+        self.safe_area_before = None;
+        self.env_before = None;
+        self.covered_before = None;
+        self.tables_before = None;
+        self.dirty_buttons_before = None;
         self.commit_math();
-        self.commit_inline();
         self.meta_saved.reclaim(self.job.arena());
         self.text_saved.reclaim(self.job.arena());
         self.undo.settle();
@@ -338,13 +341,20 @@ impl CoreLayoutDriver {
             dirty_buttons <- dirty_buttons_before,
         );
         self.rollback_math();
-        self.rollback_inline();
         self.undo.settle();
         self.poll_releases();
         self.rollback_count.take().map(|n| n as u64)
     }
 
     fn undo_one(&mut self, item: DriverUndo) {
+        fn restore<T>(map: &mut BTreeMap<SlotId, T>, slot: SlotId, old: Option<T>) {
+            if let Some(value) = old {
+                map.insert(slot, value);
+            } else {
+                map.remove(&slot);
+            }
+        }
+
         match item {
             DriverUndo::Insert {
                 slot,
@@ -402,6 +412,20 @@ impl CoreLayoutDriver {
             }
             DriverUndo::AbsRemoved(slot) => {
                 self.abs_nodes.insert(slot);
+            }
+            DriverUndo::MathReader(slot, present) => {
+                let nodes = &mut self.math.as_mut().unwrap().nodes;
+                if present {
+                    nodes.insert(slot);
+                } else {
+                    nodes.remove(&slot);
+                }
+            }
+            DriverUndo::InlineLines(slot, old) => {
+                restore(&mut self.inline.as_mut().unwrap().lines, slot, old);
+            }
+            DriverUndo::RunChildren(slot, old) => {
+                restore(&mut self.inline.as_mut().unwrap().run_children, slot, old);
             }
             DriverUndo::Keyed(key) => {
                 self.key_to_slot.remove(&key);
@@ -744,11 +768,14 @@ impl CoreLayoutDriver {
         let next = match self.solve_uncached(id, kind, &style, space)? {
             Some(solved) if self.job.tree().style(key) == &solved => return Ok(false),
             Some(solved) => Rc::new(solved),
-            None => self.styled_cached(kind, &style, Some(&style))?.1,
+            None => {
+                let next = self.styled_cached(kind, &style, Some(&style))?.1;
+                if self.job.tree().style(key) == &*next {
+                    return Ok(false);
+                }
+                next
+            }
         };
-        if self.job.tree().style(key) == &*next {
-            return Ok(false);
-        }
         self.job.txn_set_shared_style(key, next);
         Ok(true)
     }

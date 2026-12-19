@@ -25,6 +25,14 @@ pub(super) struct Observations {
     pub(super) views: BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>,
 }
 
+// An ancestor scroll port stops the walk. A path to the document keeps
+// only its offset, since the reading slot determines which regions to use.
+#[derive(Default)]
+struct AllocationCache<'a> {
+    ancestors: HashMap<SlotId, Option<(Option<&'a OwnerBlock>, i64, i64)>>,
+    chain: Vec<(SlotId, LayoutPoint)>,
+}
+
 impl Observations {
     pub(crate) fn affects(&self, id: SlotId) -> bool {
         self.expansions.contains_key(&id)
@@ -244,9 +252,14 @@ impl CoreLayoutDriver {
         {
             return;
         }
-        let s = Rc::make_mut(state);
-        macro_rules! rm { ($($m:ident),*) => { $(s.$m.remove(&slot);)* }; }
-        rm!(containers, queries, owners, expansions, padding, readers, views);
+        let state = Rc::make_mut(state);
+        state.containers.remove(&slot);
+        state.queries.remove(&slot);
+        state.owners.remove(&slot);
+        state.expansions.remove(&slot);
+        state.padding.remove(&slot);
+        state.readers.remove(&slot);
+        state.views.remove(&slot);
     }
 
     fn changed_depth(
@@ -315,52 +328,52 @@ impl CoreLayoutDriver {
         pos
     }
 
-    fn allocation(
+    async fn allocation<'a>(
         &self,
-        observations: &Observations,
+        observations: &'a Observations,
         slot: SlotId,
-        cache: &mut HashMap<SlotId, Option<(Option<OwnerBlock>, i64, i64)>>,
-        chain: &mut Vec<(SlotId, (i64, i64))>,
+        cache: &mut AllocationCache<'a>,
+        slices: &LayoutCheckpoints,
     ) -> Option<(OwnerBlock, i64, i64)> {
-        chain.clear();
-        let (mut id, mut acc) = (slot, Some((None, 0i64, 0i64)));
-        loop {
+        let mut id = slot;
+        let mut acc = loop {
             if id != slot {
-                if let Some(&known) = cache.get(&id) {
-                    acc = known;
-                    break;
+                if let Some(&known) = cache.ancestors.get(&id) {
+                    break known;
                 }
+                slices.charge().await;
             }
             let Some(meta) = self.nodes.find(&slot_key(id)) else {
-                acc = None;
-                break;
+                break None;
             };
             if id != slot && matches!(meta.interior.as_deref(), Some(LayoutInterior::Scroll(_))) {
-                cache.insert(id, None);
-                acc = None;
-                break;
+                cache.ancestors.insert(id, None);
+                break None;
             }
-            let off = self.placed_box_offset(id, meta);
-            let step = (i64::from(off.x.raw()), i64::from(off.y.raw()));
-            if let Some(&owner) = observations.owners.get(&id) {
-                acc = Some((Some(owner), step.0, step.1));
-                if id != slot {
-                    cache.insert(id, acc);
-                }
-                break;
+            cache.chain.push((id, self.placed_box_offset(id, meta)));
+            if let Some(owner) = observations.owners.get(&id) {
+                break Some((Some(owner), 0i64, 0i64));
             }
-            chain.push((id, step));
-            let Some(parent) = meta.parent else { break };
+            let Some(parent) = meta.parent else {
+                break Some((None, 0, 0));
+            };
             id = parent;
-        }
-        while let Some((node, (dx, dy))) = chain.pop() {
-            acc = acc.map(|(owner, x, y)| (owner, x + dx, y + dy));
+        };
+        while let Some((node, off)) = cache.chain.pop() {
+            acc = acc.map(|(owner, x, y)| {
+                (
+                    owner,
+                    x + i64::from(off.x.raw()),
+                    y + i64::from(off.y.raw()),
+                )
+            });
             if node != slot {
-                cache.insert(node, acc);
+                slices.charge().await;
+                cache.ancestors.insert(node, acc);
             }
         }
         let (owner, x, y) = acc?;
-        let owner = owner.unwrap_or_else(|| OwnerBlock {
+        let owner = owner.copied().unwrap_or_else(|| OwnerBlock {
             size: self.viewport_space,
             band: self.safe_area,
             cover: true,
@@ -389,11 +402,11 @@ impl CoreLayoutDriver {
         else {
             return Ok(false);
         };
-        let (mut changed, mut alloc_cache, mut chain) =
-            (Vec::new(), HashMap::default(), Vec::new());
+        let mut changed = Vec::new();
+        let mut cache = AllocationCache::default();
         for (&id, &old) in &state.expansions {
             slices.charge().await;
-            let alloc = self.allocation(state, id, &mut alloc_cache, &mut chain);
+            let alloc = self.allocation(state, id, &mut cache, slices).await;
             let mut new = self.expansion_at(state, id, old, alloc)?;
             // If crediting padding moves the edge clear and releasing it
             // restores contact, keep that padding in flow. The retry belongs
@@ -409,11 +422,7 @@ impl CoreLayoutDriver {
                     }
                 }
             }
-            let depth = state
-                .readers
-                .contains_key(&id)
-                .then(|| self.changed_depth(state, id, alloc))
-                .flatten();
+            let depth = self.changed_depth(state, id, alloc);
             if old != new || depth.is_some() {
                 changed.push((id, Some(new), depth));
             }
@@ -421,14 +430,16 @@ impl CoreLayoutDriver {
         for &id in state.readers.keys() {
             slices.charge().await;
             if !state.expansions.contains_key(&id) {
-                let alloc = self.allocation(state, id, &mut alloc_cache, &mut chain);
+                let alloc = self.allocation(state, id, &mut cache, slices).await;
                 if let Some(depth) = self.changed_depth(state, id, alloc) {
                     changed.push((id, None, Some(depth)));
                 }
             }
         }
+        drop(cache);
         let mut dirty = false;
         for (id, expansion, depth) in changed {
+            slices.charge().await;
             let state = Rc::make_mut(self.observations.as_mut().unwrap());
             if let Some(new) = expansion {
                 let old = state.expansions.insert(id, new).unwrap();

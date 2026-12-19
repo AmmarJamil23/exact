@@ -33,7 +33,12 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
     let mut viewport_sample = initial_env.as_ref().map_or_else(
         || exact_core_data::viewport::Sample {
             points,
-            safe_area: insets.map(|v| v as f32 / 64.0),
+            safe_area: [
+                insets[0] as f32 / 64.0,
+                insets[1] as f32 / 64.0,
+                insets[2] as f32 / 64.0,
+                insets[3] as f32 / 64.0,
+            ],
             ..exact_core_data::viewport::Sample::from_points(points)
         },
         exact_core_data::viewport::Sample::from_env,
@@ -48,10 +53,11 @@ pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bo
         now_ms,
         journal: Vec::new(),
         core: inputs.with_links(
-            links
-                .styles
-                .filter(|_| SELECT & crate::BORDERS != 0)
-                .and_then(|s| s.borders),
+            if SELECT & crate::BORDERS != 0 {
+                links.styles.and_then(|s| s.borders)
+            } else {
+                None
+            },
             root_font::readers::<SELECT>(links, used),
         ),
         styles: None,
@@ -172,12 +178,21 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .collect();
     let lower = links.body.lower;
     let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
-    let failure_readers = (DATA && used.contains_key("opcode.FailureResource"))
-        .then(|| data::failure_readers(p))
-        .unwrap_or_default();
-    let pages = usize::from(DATA && SELECT & crate::PAGINATED != 0) * p.resource_pages.len();
-    let resource_slots = usize::from(DATA)
-        * (p.resources.len() * 4 + pages * exact_core_data::PAGE_CELLS + failure_readers.len());
+    let failure_readers = if DATA && used.contains_key("opcode.FailureResource") {
+        data::failure_readers(p)
+    } else {
+        Vec::new()
+    };
+    let pages = if DATA && SELECT & crate::PAGINATED != 0 {
+        p.resource_pages.len()
+    } else {
+        0
+    };
+    let resource_slots = if DATA {
+        p.resources.len() * 4 + pages * exact_core_data::PAGE_CELLS + failure_readers.len()
+    } else {
+        0
+    };
     let mutations = delivered::mutations::<DATA, SELECT>(p);
     let (root_order, dependent_joins) = crate::code::derive_order::<DATA, SELECT>(
         p,
@@ -244,9 +259,13 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
                     host_facts.as_ref(),
                 ))
             }),
-        kept_seed: kept_seed
-            .filter(|k| DATA && !k.entries.is_empty())
-            .map(|k| Box::new(k.clone())),
+        kept_seed: if DATA {
+            kept_seed
+                .filter(|k| !k.entries.is_empty())
+                .map(|k| Box::new(k.clone()))
+        } else {
+            None
+        },
         ..State::default()
     };
     if let (true, Some(facts), Some(data)) = (DATA, host_facts, state.data.as_mut()) {
@@ -583,7 +602,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         let link = links.regions.ok_or("link the declared region")?;
         let columns = links.selected_columns::<SELECT>();
         let has_lists = used.contains_key("node.List");
-        let template = if has_lists && SELECT & links.property_mask & crate::LISTS != 0 {
+        let select_lists = has_lists && SELECT & links.property_mask & crate::LISTS != 0;
+        let template = if select_lists {
             Some(crate::regions::shape::<true, SELECT> as crate::regions::RegionTemplate)
         } else if SELECT & links.property_mask & crate::IMAGES != 0 {
             Some(crate::regions::shape::<false, SELECT> as crate::regions::RegionTemplate)
@@ -591,15 +611,16 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             None
         };
         let program = (link.lower)(p, lower, links.styles, columns, template)?;
-        let (mut link, program) =
-            if has_lists && SELECT & crate::LISTS != 0 && links.property_mask & crate::LISTS != 0 {
-                crate::lists::cells::select(p, &links, link, program)
-            } else {
-                (link, program)
-            };
-        let window_link = (SELECT & crate::WINDOWS != 0)
-            .then(|| crate::tabs::window_link(crate::lists::cells::authored(program.as_ref())))
-            .flatten();
+        let (mut link, program) = if select_lists {
+            crate::lists::cells::select(p, &links, link, program)
+        } else {
+            (link, program)
+        };
+        let window_link = if const { SELECT & crate::WINDOWS != 0 } {
+            crate::tabs::window_link(crate::lists::cells::authored(program.as_ref()))
+        } else {
+            None
+        };
         let contextual = crate::theme::contextual(links);
         let windowed = has_lists
             && windowed_parent::<SELECT>(p, parent)
@@ -907,24 +928,25 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         if !p.route_splits.is_empty() || state.split_saved_styles.requests.is_some() {
             splits::apply_column_styles(p, &mut state, router.as_ref(), turn, split_geom)?;
         }
-        let live_times = state
-            .live_times
-            .as_deref()
-            .map(|lt| {
-                lt.stage(turn, &mut mounted.names, state.now_ms, &lt.context)
-                    .map(|(next, _)| Box::new(next))
-            })
-            .transpose()?;
-        let work = state
-            .data
-            .as_mut()
-            .filter(|_| DATA)
-            .map(|data| {
-                data.prepare(p, turn, questions, None, &|i| {
-                    data::root_reads(&state.graph, None, i)
+        let live_times = if let Some(lt) = state.live_times.as_deref() {
+            let (next, _) = lt.stage(turn, &mut mounted.names, state.now_ms, &lt.context)?;
+            Some(Box::new(next))
+        } else {
+            None
+        };
+        let work = if DATA {
+            state
+                .data
+                .as_mut()
+                .map(|data| {
+                    data.prepare(p, turn, questions, None, &|i| {
+                        data::root_reads(&state.graph, None, i)
+                    })
                 })
-            })
-            .transpose()?;
+                .transpose()?
+        } else {
+            None
+        };
         Ok((work, live_times))
     };
     let baked = session.styles.as_ref().and_then(|s| s.values());

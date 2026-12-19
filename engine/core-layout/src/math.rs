@@ -351,14 +351,18 @@ fn eval_scalar(ops: &[MathOp], idx: u16, env: &MathEnv<'_>) -> Option<f64> {
             out
         }
         MathOp::Clamp(lo, val, hi) => {
+            // Visit the arms in eval_calc order so an undefined arm stops
+            // observation at the same inset in either evaluator.
             let mut v = eval_scalar(ops, val, env)?;
+            let lower = if lo == u16::MAX {
+                None
+            } else {
+                Some(eval_scalar(ops, lo, env)?)
+            };
             if hi != u16::MAX {
                 v = pick_f64(v, eval_scalar(ops, hi, env)?, false);
             }
-            if lo != u16::MAX {
-                v = pick_f64(eval_scalar(ops, lo, env)?, v, true);
-            }
-            Some(v)
+            Some(lower.map_or(v, |min| pick_f64(min, v, true)))
         }
         MathOp::Percent(p) => env.font_percent(f64::from(p)),
         MathOp::PercentF64(p) => env.font_percent(p),
@@ -646,8 +650,7 @@ pub(super) struct BoxMath {
     resolve: MathResolver,
     pub root: BodyFont,
     pub before: Option<BodyFont>,
-    nodes: BTreeSet<SlotId>,
-    nodes_undo: Vec<(SlotId, bool)>,
+    pub(super) nodes: BTreeSet<SlotId>,
 }
 
 /// Attach a CSS math/environment length resolver to a `CoreLayoutDriver` or terminal driver.
@@ -672,7 +675,6 @@ pub fn with_math(
             root: BodyFont::default(),
             before: None,
             nodes,
-            nodes_undo: Vec::new(),
         })
     };
     if let Some(inner) =
@@ -819,15 +821,18 @@ impl CoreLayoutDriver {
         } else {
             !math.nodes.is_empty() && math.nodes.remove(&slot)
         };
+        if changed && !present {
+            // A shared fixed style skips conversion, including its padding read.
+            self.record_padding(slot, [None; 4]);
+        }
         if changed && self.txn_active {
-            math.nodes_undo.push((slot, !present));
+            self.undo.push(DriverUndo::MathReader(slot, !present));
         }
     }
 
     pub(crate) fn commit_math(&mut self) {
         if let Some(math) = &mut self.math {
             math.before = None;
-            math.nodes_undo.clear();
         }
     }
 
@@ -835,13 +840,6 @@ impl CoreLayoutDriver {
         if let Some(math) = &mut self.math {
             if let Some(root) = math.before.take() {
                 math.root = root;
-            }
-            while let Some((slot, had)) = math.nodes_undo.pop() {
-                let _ = if had {
-                    math.nodes.insert(slot)
-                } else {
-                    math.nodes.remove(&slot)
-                };
             }
         }
     }
@@ -892,3 +890,6 @@ impl CoreLayoutDriver {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

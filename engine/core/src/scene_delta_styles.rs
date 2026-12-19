@@ -9,7 +9,6 @@ pub(crate) trait Part: Any + fmt::Debug {
     fn same(&self, other: &dyn Part) -> bool;
     fn bytes(&self) -> usize;
     fn encode(&self, bytes: &mut Vec<u8>);
-    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 impl PartialEq for dyn Part {
     fn eq(&self, other: &Self) -> bool {
@@ -84,12 +83,10 @@ impl Retained {
         let Self::Extended { parts, .. } = self else {
             return None;
         };
-        for p in parts.iter_mut() {
-            if (&**p as &dyn Any).is::<T>() {
-                return Rc::get_mut(p)?.as_any_mut().downcast_mut();
-            }
-        }
-        None
+        parts.iter_mut().find_map(|p| {
+            let part: &mut dyn Any = Rc::get_mut(p)?;
+            part.downcast_mut()
+        })
     }
     pub(crate) fn replace(
         &mut self,
@@ -154,9 +151,6 @@ impl Part for Choices {
             bytes.extend(field.to_le_bytes());
             bytes.extend(choice.to_le_bytes());
         }
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 
@@ -233,9 +227,6 @@ impl Part for ChoicePairs {
             bytes.extend(pair[0].to_le_bytes());
             bytes.extend(pair[1].to_le_bytes());
         }
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 

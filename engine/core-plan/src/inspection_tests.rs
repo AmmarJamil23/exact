@@ -75,9 +75,10 @@ fn deferred_overflow_reports_once_per_used_wire_binding_across_pages() {
     )
     .unwrap();
     let row = plan.binding(exact_plan::BindingsId(0));
-    plan.bindings.to_mut().resize(4100, row);
+    let page = inspection::PAGE as u32;
+    plan.bindings.to_mut().resize(inspection::PAGE + 1, row);
     let mut node = plan.node(exact_plan::NodesId(0));
-    for i in [4096, 0, 4095, 4096] {
+    for i in [page, 0, page - 1, page] {
         node.bindings.start = i;
         plan.nodes.to_mut().push(node);
     }
@@ -90,7 +91,7 @@ fn deferred_overflow_reports_once_per_used_wire_binding_across_pages() {
         .admit_with_binding_sites(&plan, |id, key| sites.push((id.0, key.to_owned())))
         .unwrap();
     let key = "style-binding.computed";
-    assert_eq!(sites, [0, 4096, 4095].map(|i| (i, key.to_owned())));
+    assert_eq!(sites, [0, page, page - 1].map(|i| (i, key.to_owned())));
     assert_eq!(report.missing, [(key.to_owned(), 3)].into());
 }
 
@@ -128,10 +129,10 @@ fn repeated_caption_styles_keep_the_same_verdict_across_binding_pages() {
         verdict(&plan);
     });
     let initial = plan.bindings.len();
-    plan.bindings.to_mut().resize(4095, rows[0]);
+    plan.bindings.to_mut().resize(inspection::PAGE - 1, rows[0]);
     plan.bindings.to_mut().extend(rows);
     let within = verdict(&plan);
-    plan.nodes.to_mut()[last].bindings.start = 4095;
+    plan.nodes.to_mut()[last].bindings.start = (inspection::PAGE - 1) as u32;
     let (_, after) = state::work_tests::allocation_work(|| {
         assert_eq!(within, verdict(&plan));
     });
@@ -145,52 +146,60 @@ fn repeated_caption_styles_keep_the_same_verdict_across_binding_pages() {
 }
 
 #[test]
-fn large_plan_box_cache_and_node_checks_preserve_exact_refusals_and_sites() {
-    use exact_core::style_ir::StylePropId;
-    use exact_plan::{BindingKind, BindingsId, NodesId};
+fn repeated_boxes_replay_gaps_and_distinguish_nested_images() {
+    use exact_plan::{BindingKind, NodesId};
     use vocab::StyleId;
 
-    // 140+ nodes activate BoxCache (>= 128) while mixing distinct text literals,
-    // direct vs nested images, border colours, display scope across arms, and
-    // duplicate computed styles.
     let mut source = String::from(
-        "component App:\n  state open = false\n  state show = true\n  state dir = \"rtl\"\n  view:\n    view display=\"flex\" flex-direction=\"column\":\n",
+        r##"component App:
+  state open = false
+  state show = true
+  state dir = "rtl"
+  view:
+    view display="flex" flex-direction="column":
+"##,
     );
     for i in 0..130 {
         source.push_str(&format!(
-            "      view padding=8 background-color=\"#ffffff\":\n        text \"item-{i}\" color=\"#111827\"\n"
+            r##"      view padding=8 background-color="#ffffff":
+        text "item-{i}" color="#111827"
+"##
         ));
     }
     source.push_str(
-        "      image \"a.png\" width=16 height=16\n      view:\n        image \"b.png\" width=16 height=16\n        image \"c.png\" width=16 height=16\n      view border-width=2 border-color=\"#112233\"\n      view border-width=2\n      view direction=dir:\n        button \"Go\"\n      if open:\n        view display=(show ? \"flex\" : \"none\"):\n          text \"arm-a\"\n      if !open:\n        view display=(show ? \"flex\" : \"none\"):\n          text \"arm-b\"\n",
+        r##"      image "a.png" width=16 height=16
+      view:
+        image "b.png" width=16 height=16
+        image "c.png" width=16 height=16
+      view border-width=2 border-color="#112233"
+      view border-width=2
+      view direction=dir:
+        button "Go"
+      if open:
+        view display=(show ? "flex" : "none"):
+          text "arm-a"
+      if !open:
+        view display=(show ? "flex" : "none"):
+          text "arm-b"
+"##,
     );
     let mut plan = contract::compile(&source).unwrap();
     assert!(plan.nodes.len() >= 128);
 
-    // Mutate one cached text node's parent view to carry duplicate computed width
-    // so BoxCache records and replays the gap, and verify a second identical node
-    // also counts it.
-    let dynamic_width = plan
+    // Reuse a computed expression to give two boxes the same invalid declarations.
+    let mut dup_row = plan
         .bindings
         .iter()
-        .enumerate()
-        .find_map(|(i, b)| {
-            (b.kind == BindingKind::Style && b.id == StyleId::Direction as u16)
-                .then_some(BindingsId(i as u32))
-        })
+        .find(|b| b.kind == BindingKind::Style && b.id == StyleId::Direction as u16)
         .unwrap();
-    let mut dup_row = plan.binding(dynamic_width);
     dup_row.id = StyleId::Width as u16;
     let dup_start = plan.bindings.len() as u32;
-    plan.bindings.to_mut().push(dup_row);
-    plan.bindings.to_mut().push(dup_row);
+    plan.bindings.to_mut().extend([dup_row; 2]);
     let mut dup_node = plan.node(NodesId(1));
     dup_node.bindings.start = dup_start;
     dup_node.bindings.len = 2;
-    plan.nodes.to_mut().push(dup_node);
-    plan.nodes.to_mut().push(dup_node);
+    plan.nodes.to_mut().extend([dup_node; 2]);
 
-    // Re-encode and decode so fact_slots() deduplication exercises the full path.
     let encoded = plan.encode();
     let decoded = Plan::decode(&encoded).unwrap();
     let report = DYNAMIC
@@ -216,12 +225,10 @@ fn large_plan_box_cache_and_node_checks_preserve_exact_refusals_and_sites() {
         Some(&133),
         "all 130 distinct text literals plus button caption and 2 arm texts must be counted"
     );
-    // Sanity check that StylePropId::WIDTH is still open-supported for dynamic lookup.
-    assert!(crate::computed::open_style_supported(StylePropId::WIDTH));
 }
 
 #[test]
-fn lazy_baked_operands_resolve_cold_when_region_open_styles_and_clear() {
+fn a_closed_arm_reads_live_width_and_line_height_when_opened() {
     use exact_core::{
         layout_seam::Constraints,
         style_ir::{literal::Literal, StylePropId, StyleValue},
@@ -254,29 +261,28 @@ fn lazy_baked_operands_resolve_cold_when_region_open_styles_and_clear() {
     let decoded = Plan::decode(&encoded).unwrap();
     let bounds = Constraints::new(400 * 64, 600 * 64);
 
-    // Boot while the When region is closed (cold).
     let admitted = state::Admitted::<true, { u32::MAX }>::new(decoded.clone(), DYNAMIC).unwrap();
     let mut session = admitted.boot(1, bounds, "/", 0.0).unwrap();
     assert!(session.target("cold-bar").is_none());
 
-    // Record canonical_encode before and after opening the cold region.
     let root = session.reader().node_at(0).unwrap().id;
-    let mut before_bytes = Vec::new();
-    let mut opaque = Vec::new();
-    let mut violations = Vec::new();
-    let mut work = 0;
-    session.canonical_encode(
-        &[root],
-        Default::default(),
-        &mut before_bytes,
-        &mut opaque,
-        &mut violations,
-        &mut work,
-    );
-    assert!(before_bytes.starts_with(b"EXC1"));
-    assert!(work > 0);
+    let snapshot = |session: &Session| {
+        let mut bytes = Vec::new();
+        let mut work = 0;
+        session.canonical_encode(
+            &[root],
+            Default::default(),
+            &mut bytes,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut work,
+        );
+        assert!(bytes.starts_with(b"EXC1"));
+        assert!(work > 0);
+        bytes
+    };
+    let before = snapshot(&session);
 
-    // Dynamically open the cold region and verify lazy open-style resolution.
     session.action(ActionsId(0), &[]).unwrap();
     let bar = session.target("cold-bar").unwrap();
     assert_eq!(
@@ -284,7 +290,6 @@ fn lazy_baked_operands_resolve_cold_when_region_open_styles_and_clear() {
         StyleValue::Percent(3333)
     );
 
-    // Update open dynamic width -> Clear keyword -> new percent value.
     session
         .action(ActionsId(1), &[Value::str("unset")])
         .unwrap();
@@ -298,7 +303,6 @@ fn lazy_baked_operands_resolve_cold_when_region_open_styles_and_clear() {
         StyleValue::Percent(7500)
     );
 
-    // Update dynamic line-height inside the opened region.
     session.action(ActionsId(2), &[Value::Number(2.0)]).unwrap();
     let cold_text = session.target("cold-text").unwrap();
     assert_eq!(
@@ -312,85 +316,121 @@ fn lazy_baked_operands_resolve_cold_when_region_open_styles_and_clear() {
         Some(32.0)
     );
 
-    // Verify canonical_encode changes after state mutation and stays deterministic.
-    let (mut after_a, mut after_b) = (Vec::new(), Vec::new());
-    session.canonical_encode(
-        &[root],
-        Default::default(),
-        &mut after_a,
-        &mut opaque,
-        &mut violations,
-        &mut work,
-    );
-    session.canonical_encode(
-        &[root],
-        Default::default(),
-        &mut after_b,
-        &mut opaque,
-        &mut violations,
-        &mut work,
-    );
-    assert_eq!(after_a, after_b);
-    assert_ne!(before_bytes, after_a);
+    let after = snapshot(&session);
+    assert_ne!(before, after);
+    assert_eq!(after, snapshot(&session));
 
-    // Verify direct baked::mount_operands lookup for both literal (None) and dynamic (set/clear)
-    // nodes inside the cold region.
-    let (lit_node, bar_node) = (
+    let width_site = |literal| {
         decoded
             .nodes
             .iter()
             .enumerate()
             .find_map(|(i, n)| {
-                (n.arm.is_some()
-                    && n.bindings.iter().any(|id| {
-                        let b = decoded.binding(id);
-                        b.kind == BindingKind::Style
-                            && b.id == StyleId::Width as u16
-                            && crate::code::Scan::scalar(&decoded.code_at(b.expr)).is_some()
-                    }))
-                .then_some(i as u32)
+                let id = n.bindings.iter().find(|&id| {
+                    let b = decoded.binding(id);
+                    b.kind == BindingKind::Style
+                        && b.id == StyleId::Width as u16
+                        && code::Scan::scalar(&decoded.code_at(b.expr)).is_some() == literal
+                })?;
+                n.arm.is_some().then_some((i, decoded.binding(id)))
             })
-            .unwrap(),
-        decoded
-            .nodes
-            .iter()
-            .enumerate()
-            .find_map(|(i, n)| {
-                (n.arm.is_some()
-                    && n.bindings.iter().any(|id| {
-                        let b = decoded.binding(id);
-                        b.kind == BindingKind::Style
-                            && b.id == StyleId::Width as u16
-                            && crate::code::Scan::scalar(&decoded.code_at(b.expr)).is_none()
-                    }))
-                .then_some(i as u32)
-            })
-            .unwrap(),
-    );
-    let operands = crate::baked::mount_operands(&PlanRef::new(decoded), DYNAMIC, true).unwrap();
+            .unwrap()
+    };
+    let (lit_node, literal) = width_site(true);
+    let (bar_node, dynamic) = width_site(false);
+    let mount = |p| baked::mount_operands(&PlanRef::new(p), DYNAMIC, true).unwrap();
+    let operands = mount(decoded.clone());
     let values = operands.values().unwrap();
-    assert_eq!(
+    let read = |values: &dyn exact_core::style_ir::literal::Baked, node: usize| {
         values.get(
-            Some(lit_node),
+            Some(node as u32),
             StylePropId::WIDTH,
             true,
-            Literal::Str("66.67%")
-        ),
-        None
-    );
-    assert_eq!(
-        values.get(
-            Some(bar_node),
-            StylePropId::WIDTH,
-            true,
-            Literal::Str("66.67%")
-        ),
-        Some(StyleValue::Percent(6667))
-    );
+            Literal::Str("66.67%"),
+        )
+    };
+    assert_eq!(read(values, lit_node), None);
+    assert_eq!(read(values, bar_node), Some(StyleValue::Percent(6667)));
     assert!(values.clears(
-        Some(bar_node),
+        Some(bar_node as u32),
         StylePropId::WIDTH,
         true,
         Literal::Str("unset")
     ));
+
+    // A later literal shadows only declarations with the same written bit.
+    for (written, expected) in [(true, None), (false, Some(StyleValue::Percent(6667)))] {
+        let mut p = decoded.clone();
+        let start = p.bindings.len() as u32;
+        p.bindings
+            .to_mut()
+            .extend([dynamic, exact_plan::BindingsRow { written, ..literal }]);
+        let span = &mut p.nodes.to_mut()[bar_node].bindings;
+        span.start = start;
+        span.len = 2;
+        let operands = mount(p);
+        assert_eq!(read(operands.values().unwrap(), bar_node), expected);
+    }
+}
+
+#[test]
+fn scalar_text_admission_leaves_the_dispatch_cache_cold() {
+    let mut plan = hello();
+    plan.code_mut().resize(64 * 1024, 0);
+    let input =
+        PlanInput::decode::<{ DYNAMIC.inspection_tables::<{ u32::MAX }>() }>(&plan.encode())
+            .unwrap();
+    assert!(input.plan().is_code_paged());
+    let admitted = Admitted::<true, { u32::MAX }>::new(input, DYNAMIC).unwrap();
+    assert_eq!(admitted.used()["prop.text"], 1);
+    assert_eq!(admitted.plan().code_cache_pages(), 0);
+    assert!(!admitted.plan().is_code_materialized());
+}
+
+#[test]
+fn closed_arm_operand_storage_is_independent_of_node_count() {
+    use exact_core::style_ir::{literal::Literal, StylePropId, StyleValue};
+    let measure = |n| {
+        let rows = "        view width=raw\n".repeat(n);
+        let plan = contract::compile(&format!(
+            "component App:\n  state open = false\n  state raw = \"20%\"\n  view:\n    view:\n      if open:\n{rows}"
+        ))
+        .unwrap();
+        // Isolate the dynamic reader from the separate paint and constant tables.
+        let links = Links {
+            styles: Some(&StyleUnit {
+                parse: dynamic_style::parse,
+                ..SCALAR_STYLES
+            }),
+            ..DYNAMIC
+        };
+        let plan = PlanRef::new(plan);
+        let mut mounted = None;
+        let work = state::work_tests::allocation_work(|| {
+            mounted = baked::mount_operands(&plan, links, true);
+        });
+        let operands = mounted.unwrap();
+        let values = operands.values().unwrap();
+        let last = (plan.nodes.len() - 1) as u32;
+        assert_eq!(
+            values.get(Some(last), StylePropId::WIDTH, true, Literal::Str("75%")),
+            Some(StyleValue::Percent(7500))
+        );
+        println!("closed nodes={n} allocations={work:?} (blocks, bytes)");
+        work
+    };
+    assert_eq!(measure(1), measure(256));
+}
+
+#[test]
+fn a_short_body_does_not_expand_a_large_paged_pool() {
+    let mut plan = hello();
+    plan.code_mut().resize(1024 * 1024, 0);
+    let input = PlanInput::decode::<{ exact_plan::table_id::ALL_MASK }>(&plan.encode()).unwrap();
+    assert!(input.plan().is_code_paged());
+    let (_, bytes) = state::work_tests::allocation_work(|| {
+        Admitted::<true, { u32::MAX }>::new(input, DYNAMIC).unwrap();
+    });
+    println!("sparse pool admission allocated {bytes} bytes");
+    assert!(bytes < plan.code_len() / 2, "{bytes} bytes");
 }

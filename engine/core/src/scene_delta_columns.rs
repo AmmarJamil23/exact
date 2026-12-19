@@ -121,9 +121,6 @@ impl super::properties::Part for Carried {
             .downcast_ref::<Self>()
             .is_some_and(|rhs| Rc::ptr_eq(&self.0, &rhs.0) || self.0.same(&*rhs.0))
     }
-    fn as_any_mut(&mut self) -> &mut dyn core::any::Any {
-        self
-    }
 }
 pub(super) fn held(record: &super::properties::Retained) -> Option<Rc<dyn Set>> {
     record.part::<Carried>().map(|c| c.0.clone())

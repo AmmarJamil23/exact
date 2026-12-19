@@ -193,7 +193,7 @@ impl<T> PagedColumn<T> {
             .filter(|(g, _)| *g == id.generation)
             .map(|(_, value)| value)
     }
-    pub fn get_mut(&mut self, id: SlotId) -> Option<&mut T> {
+    pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut T> {
         self.rows
             .get_mut(id.slot)?
             .as_mut()

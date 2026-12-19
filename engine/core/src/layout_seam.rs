@@ -564,7 +564,7 @@ pub struct LayoutSeam {
 }
 impl LayoutSeam {
     #[inline]
-    pub(super) fn clear_mount_memo(&mut self) {
+    fn clear_mount_memo(&mut self) {
         if !self.has_mount_memo {
             return;
         }
@@ -851,22 +851,23 @@ impl LayoutSeam {
             self.counters.restyle_visits += 1;
         }
         let inline = InlineStyle::default();
-        let mount_key = Some(MountKey {
+        let mount_key = MountKey {
             site: site.ptr_key(),
             parent_style: parent
                 .and_then(|p| self.rows.get(p))
                 .map_or(0, |r| r.style.ptr_key()),
             kind,
             is_last: parent.is_some(),
-        });
-        let memo_hit = if self.has_mount_memo {
-            mount_key.and_then(|key| {
+        };
+        let memo_hit = self
+            .has_mount_memo
+            .then(|| {
                 let mut at = usize::from(self.last);
                 for _ in 0..self.styles.len() {
                     if at >= self.styles.len() {
                         at = 0;
                     }
-                    if self.styles[at].memo == Some(key) {
+                    if self.styles[at].memo == Some(mount_key) {
                         self.last = at as u8;
                         return Some(self.styles[at].style.clone());
                     }
@@ -874,20 +875,15 @@ impl LayoutSeam {
                 }
                 None
             })
-        } else {
-            None
-        };
+            .flatten();
         let (style, named, inherits) = if let Some(hit) = memo_hit {
-            let (named, inherits, reads_insets) = {
-                let s = hit.get();
-                (s.named, s.inherits, s.inset_readers() != 0)
-            };
-            if reads_insets {
+            let (named, inherits) = {
+                let style = hit.get();
                 if let Some(insets) = &mut self.insets {
-                    let s = hit.get();
-                    insets.mark(id, None, Some(&s), j)?;
+                    insets.mark(id, None, Some(&style), j)?;
                 }
-            }
+                (style.named, style.inherits)
+            };
             (hit, named, inherits)
         } else {
             let parent_style = parent.and_then(|p| self.style(p));
@@ -902,9 +898,11 @@ impl LayoutSeam {
                 self.insets.as_deref(),
                 self.border_grid,
             )?;
-            let cacheable = mount_key.filter(|_| {
-                !style.has_tokens() && parent_style.as_deref().is_none_or(|p| !p.has_tokens())
-            });
+            let cacheable = (!style.has_custom_tokens()
+                && parent_style
+                    .as_deref()
+                    .is_none_or(|p| !p.has_custom_tokens()))
+            .then_some(mount_key);
             drop(parent_style);
             let (named, inherits) = (style.named, style.inherits);
             if let Some(insets) = &mut self.insets {

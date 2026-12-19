@@ -50,14 +50,30 @@ struct Flight {
     scene: Option<Acknowledgement>,
 }
 
-type CoreStamp = ([u64; 10], exact_core::layout_seam::Constraints, [i32; 4]);
+// Core methods reached through DerefMut can commit changes outside run().
+#[derive(Clone, Copy, PartialEq)]
+struct CoreStamp {
+    plan: usize,
+    clocks: (
+        exact_core::journal::Revision,
+        exact_core::journal::DedupStamp,
+    ),
+    epoch: u64,
+    turn: u64,
+    time: u64,
+    font: u32,
+    dark: bool,
+    accent: Option<u32>,
+    viewport: exact_core::layout_seam::Constraints,
+    insets: [i32; 4],
+}
 
 #[derive(Default)]
 struct ObserveCache {
     tracked: Vec<(exact_core::SlotId, u32, u32)>,
     arg_values: Vec<Option<exact_plan::Value>>,
     observed: Option<CoreStamp>,
-    laid_out: Option<CoreStamp>,
+    laid_out: bool,
 }
 
 struct SurfacePlanCache {
@@ -99,7 +115,8 @@ impl SurfacePlanCache {
         in_component: bool,
     ) -> Option<Vec<exact_plan::SlotsId>> {
         use exact_plan::{bytecode::instructions, Opcode as Op, SlotsId, Stdlib as S};
-        let (mut deps, mut seen) = (Vec::new(), Vec::new());
+        let mut deps = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut stack: Vec<_> = plan
             .surfaces
             .iter()
@@ -119,12 +136,11 @@ impl SurfacePlanCache {
                     }
                     Op::LoadDerive => {
                         let idx = inst.args[0] as usize;
-                        let row = (!in_component).then(|| plan.derives.get(idx))??;
-                        if row.owner.is_some() {
+                        let row = plan.derives.get(idx)?;
+                        if in_component || row.owner.is_some() {
                             return None;
                         }
-                        if !seen.contains(&idx) {
-                            seen.push(idx);
+                        if seen.insert(idx) {
                             stack.push(row.body);
                         }
                     }
@@ -251,7 +267,6 @@ where
         core.view.last = None;
         core.view.status.changed(true);
         self.surface_cache = SurfacePlanCache::new(&core.plan, &self.drawers);
-        (self.observe.observed, self.observe.laid_out) = (None, None);
         self.draws.rescale();
         self.committed_inputs();
         Ok(())
@@ -413,7 +428,7 @@ where
         self.flight = None;
         self.shown = None;
         self.previous = None;
-        (self.observe.observed, self.observe.laid_out) = (None, None);
+        self.observe.observed = None;
         self.draws.repaint();
         true
     }
@@ -468,23 +483,18 @@ where
     fn current_stamp(&self) -> Option<CoreStamp> {
         let session = self.core.session.as_ref()?;
         let core = session.core();
-        let (rev, dedup) = core.clocks();
-        Some((
-            [
-                alloc::sync::Arc::as_ptr(&self.core.plan) as usize as u64,
-                session as *const _ as usize as u64,
-                rev.0,
-                dedup.0,
-                core.reader().epoch(),
-                self.core.next_turn_index(),
-                session.now().to_bits(),
-                u64::from(core.body_font().points().to_bits()),
-                u64::from(self.core.platform_dark()),
-                self.platform_accent.map_or(u64::MAX, u64::from),
-            ],
-            self.core.window.viewport,
-            self.core.window.insets,
-        ))
+        Some(CoreStamp {
+            plan: alloc::sync::Arc::as_ptr(&self.core.plan) as usize,
+            clocks: core.clocks(),
+            epoch: core.reader().epoch(),
+            turn: self.core.next_turn_index(),
+            time: session.now().to_bits(),
+            font: core.body_font().points().to_bits(),
+            dark: self.core.platform_dark(),
+            accent: self.platform_accent,
+            viewport: self.core.window.viewport,
+            insets: self.core.window.insets,
+        })
     }
 
     fn evaluate_bindings(
@@ -537,26 +547,32 @@ where
     }
 
     fn committed_inputs(&mut self) {
+        self.observe.laid_out = false;
         let Some(session) = self.core.session.as_ref() else {
-            (self.observe.observed, self.observe.laid_out) = (None, None);
+            self.observe.observed = None;
             return;
         };
         let now_ms = session.now();
-        self.observe.arg_values = self
-            .surface_cache
-            .arg_dep_slots
-            .as_deref()
-            .map_or_else(Vec::new, |deps| {
-                deps.iter().map(|&sid| session.slot(sid).cloned()).collect()
-            });
-        let mut tracked = Vec::new();
+        self.observe.arg_values.clear();
+        if let Some(deps) = &self.surface_cache.arg_dep_slots {
+            self.observe
+                .arg_values
+                .extend(deps.iter().map(|&sid| session.slot(sid).cloned()));
+        }
+        let mut tracked = core::mem::take(&mut self.observe.tracked);
+        tracked.clear();
         let (live, unnumbered) = self.evaluate_bindings(&self.drawers, |s, n, g| {
             tracked.push((s, n, g));
         });
         self.observe.tracked = tracked;
         self.draws.observe(live, now_ms);
         self.wake_ready();
-        self.observe.observed = (!unnumbered).then(|| self.current_stamp()).flatten();
+        // Revisit a recycled slot once publication installs its host number.
+        self.observe.observed = if unnumbered {
+            None
+        } else {
+            self.current_stamp()
+        };
     }
 
     fn try_skip_observe_after_run(&self) -> bool {
@@ -708,7 +724,6 @@ where
         };
         if self.observe.observed != Some(stamp) {
             self.committed_inputs();
-            self.observe.laid_out = None;
         } else {
             self.wake_ready();
         }
@@ -716,12 +731,12 @@ where
         let force_layout = self.draws.seed_scan;
         #[cfg(not(debug_assertions))]
         let force_layout = false;
-        if force_layout || self.observe.laid_out != Some(stamp) {
+        if force_layout || !self.observe.laid_out {
             let core = &self.core;
             self.draws.laid_out(core.platform_dark(), |key| {
                 Self::drawing_inputs_for(core, key, self.platform_accent)
             });
-            self.observe.laid_out = Some(stamp);
+            self.observe.laid_out = true;
         }
     }
 
@@ -1065,6 +1080,7 @@ where
             if clean_before && self.try_skip_observe_after_run() {
                 self.wake_ready();
                 self.observe.observed = self.current_stamp();
+                self.observe.laid_out = false;
             } else {
                 self.committed_inputs();
             }
@@ -1147,7 +1163,6 @@ where
 
     fn open(&mut self, url: &str) -> Result<String, Refusal> {
         let canonical = self.core.open(url)?;
-        (self.observe.observed, self.observe.laid_out) = (None, None);
         self.committed_inputs();
         Ok(canonical)
     }
@@ -1253,7 +1268,7 @@ where
             self.whole = true;
         }
         self.flight = None;
-        self.observe.laid_out = None;
+        self.observe.laid_out = false;
         self.draws.repaint();
         Verdict::Accepted
     }

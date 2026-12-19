@@ -69,10 +69,12 @@ impl Mounted {
         value: Literal<'_>,
     ) -> Option<Declaration> {
         let &(unit, span, check_product) = self.dynamic.as_ref()?;
-        let row = crate::computed::open_style_supported(prop)
-            .then(|| self.plan.nodes.get(node? as usize))
-            .flatten()
-            .filter(|&row| crate::regions::in_forest(&self.plan, span, row))?;
+        let row = self.plan.nodes.get(node? as usize)?;
+        if !crate::computed::open_style_supported(prop)
+            || !crate::regions::in_forest(&self.plan, span, row)
+        {
+            return None;
+        }
         // The last binding wins. A literal removes an earlier dynamic entry.
         let binding = (row.bindings.start..row.bindings.start + row.bindings.len)
             .rev()
@@ -109,13 +111,17 @@ impl Baked for Mounted {
         written: bool,
         value: Literal<'_>,
     ) -> Option<StyleValue> {
-        self.values
+        if let Some(typed) = self
+            .values
             .as_ref()
             .and_then(|b| b.get(node, prop, written, value))
-            .or_else(|| match self.dynamic_decl(node, prop, written, value)? {
-                Declaration::Set(value) => Some(value),
-                _ => None,
-            })
+        {
+            return Some(typed);
+        }
+        match self.dynamic_decl(node, prop, written, value)? {
+            Declaration::Set(value) => Some(value),
+            _ => None,
+        }
     }
     fn clears(
         &self,

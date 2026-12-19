@@ -1,110 +1,55 @@
-use super::{EditRecord, Link, Page, SceneDelta, StoredEdit, Tree};
-use crate::{slot::SlotId, CoreFault};
+use super::{EditRecord, Page, SceneDelta, StoredEdit, Tree, ROOT_SHIFT};
+use crate::{shared::Handle, slot::SlotId, CoreFault};
 use alloc::vec::Vec;
 
+// The root and each child consume one nibble of a slot number.
+const LEVELS: usize = ROOT_SHIFT as usize / 4 + 1;
 pub(super) struct TreeCursor<'a, T> {
     tree: &'a Tree<T>,
-    stack: [Option<(Link<T>, u8)>; 4],
+    stack: [Option<(Handle<Page<T>>, usize)>; LEVELS],
     depth: usize,
 }
 
 impl<'a, T: Clone> TreeCursor<'a, T> {
     pub(super) fn new(tree: &'a Tree<T>) -> Self {
-        let mut cursor = Self {
+        let mut stack = [const { None }; LEVELS];
+        stack[0] = tree.root.as_ref().map(|link| (link.page.clone(), 0));
+        Self {
             tree,
-            stack: [const { None }; 4],
-            depth: 0,
-        };
-        if let Some(root) = tree.root.clone() {
-            cursor.descend(root);
+            stack,
+            depth: usize::from(tree.root.is_some()),
         }
-        cursor
     }
 
-    fn descend(&mut self, mut link: Link<T>) {
-        loop {
-            let next = link.page.read(|p| match p {
-                Page::Branch(b) => {
-                    for (i, child) in b.iter().enumerate() {
-                        if let Some(c) = child {
-                            return Some((i as u8, c.clone()));
-                        }
+    pub(super) fn next_mapped<R>(&mut self, map: impl FnOnce(&T) -> R) -> Option<R> {
+        while self.depth != 0 {
+            let top = self.depth - 1;
+            let (page, next) = self.stack[top].as_mut().unwrap();
+            let child = match &*page.get() {
+                Page::Branch(links) => links[*next..].iter().find_map(|link| {
+                    *next += 1;
+                    link.as_ref().map(|child| child.page.clone())
+                }),
+                Page::Leaf { occupied, rows } => {
+                    let remaining = occupied.checked_shr(*next as u32).unwrap_or(0);
+                    if remaining != 0 {
+                        let at = *next + remaining.trailing_zeros() as usize;
+                        *next = at + 1;
+                        let row = rows[at].as_ref().expect("occupied row");
+                        return Some(map(&self.tree.read_row(row)));
                     }
                     None
                 }
-                Page::Leaf { .. } => None,
-            });
-            match next {
-                Some((i, child)) => {
-                    self.stack[self.depth] = Some((link, i + 1));
-                    self.depth += 1;
-                    link = child;
-                }
-                None => {
-                    self.stack[self.depth] = Some((link, 0));
-                    self.depth += 1;
-                    break;
-                }
-            }
-        }
-    }
-}
-
-impl<T: Clone> TreeCursor<'_, T> {
-    pub(super) fn next_mapped<R>(&mut self, mut map: impl FnMut(&T) -> R) -> Option<R> {
-        while self.depth > 0 {
-            let top = self.depth - 1;
-            let (link, idx) = self.stack[top].as_mut()?;
-            let step = link.page.read(|p| match p {
-                Page::Leaf { occupied, rows } => {
-                    let start = *idx;
-                    if start >= 16 {
-                        return Err(None);
-                    }
-                    let mask = *occupied >> start;
-                    if mask == 0 {
-                        return Err(None);
-                    }
-                    let pos = start + mask.trailing_zeros() as u8;
-                    *idx = pos + 1;
-                    Ok(rows[pos as usize]
-                        .as_ref()
-                        .map(|r| map(&self.tree.read_row(r))))
-                }
-                Page::Branch(b) => {
-                    let mut i = usize::from(*idx);
-                    while i < 16 {
-                        if let Some(child) = &b[i] {
-                            *idx = (i + 1) as u8;
-                            return Err(Some(child.clone()));
-                        }
-                        i += 1;
-                    }
-                    Err(None)
-                }
-            });
-            match step {
-                Ok(Some(item)) => return Some(item),
-                Ok(None) => {
-                    self.stack[top] = None;
-                    self.depth -= 1;
-                }
-                Err(Some(child)) => self.descend(child),
-                Err(None) => {
-                    self.stack[top] = None;
-                    self.depth -= 1;
-                }
+            };
+            if let Some(child) = child {
+                self.stack[self.depth] = Some((child, 0));
+                self.depth += 1;
+            } else {
+                self.stack[top] = None;
+                self.depth -= 1;
             }
         }
         None
-    }
-}
-
-impl<T: Clone> Iterator for TreeCursor<'_, T> {
-    type Item = T;
-
-    fn next(&mut self) -> Option<T> {
-        self.next_mapped(Clone::clone)
     }
 }
 

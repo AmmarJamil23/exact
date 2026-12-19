@@ -132,7 +132,7 @@ pub fn read_trace(
         row_json(row, computed, &mut encoded);
         let mut value = match encoded.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
             Some(inner) if !inner.contains('\\') => inner.to_owned(),
-            _ if !encoded.is_empty() && encoded.bytes().all(|b| b.is_ascii_digit()) => encoded,
+            _ if encoded.parse::<u64>().is_ok() => encoded,
             _ => match serde_json::from_str::<Json>(&encoded).map_err(|e| e.to_string())? {
                 Json::String(s) => s,
                 other => other.to_string(),
@@ -208,7 +208,7 @@ pub fn read_trace(
                     let tuple = snapshot.tuple_at(node) as usize;
                     let dark = n.color_scheme_dark().unwrap_or(snapshot.viewport_dark());
                     let links = if let Some((cands, winner, tok_links)) =
-                        table.token_selection_ref(index, tuple, dark)?
+                        table.token_selection_ref(index, tuple, dark)
                     {
                         if cands.get(winner) != tok_links.first() {
                             return Err("losing declaration claimed as token winner; rebuild development sites".into());

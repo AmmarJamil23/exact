@@ -7,9 +7,7 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-#[cfg(exact_native)]
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::scene_delta::PendingChange;
 use exact_core::scene_names::StagedNumbers;
 use exact_scene::{Entry, Removal, Rows, Sides, Table};
@@ -364,7 +362,8 @@ impl Built {
     /// every created row and rebuilt side upsert.
     #[cfg(exact_native)]
     pub(crate) fn retain_native_rows(&mut self, rows: Sides) {
-        self.fresh_rows = Some(Box::new(rows));
+        self.fresh_rows = None;
+        self.rows = rows;
     }
 
     #[allow(clippy::type_complexity)]
@@ -613,19 +612,18 @@ impl<const SELECT: u32> Sites<SELECT> {
             defects: self.defects,
             ..Built::default()
         };
-        // Every node holding a changed parent: its ancestors, by slot, and the parent.
-        // With a single changed parent, no child of that parent can hold it or its ancestors.
-        let mut holds_change = Vec::new();
+        // A child holding another changed parent must stay outside its parent's splices.
+        let mut holds_change = BTreeSet::new();
         if change.parents.len() > 1 {
-            for &(mut x) in &change.parents {
-                holds_change.push(x);
-                while let Some(id) = reader.get(x).and_then(|r| r.layout?.parent) {
-                    holds_change.push(id);
-                    x = id;
+            for &parent in &change.parents {
+                let mut next = Some(parent);
+                while let Some(id) = next {
+                    if !holds_change.insert(id) {
+                        break;
+                    }
+                    next = reader.get(id).and_then(|r| r.layout?.parent);
                 }
             }
-            holds_change.sort_unstable();
-            holds_change.dedup();
         }
         // Each changed parent's run, found with provisional numbers: a number staged for a
         // created node never equals a held one, and the held ones are the numbers' values.
@@ -665,8 +663,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                     let places: Vec<Option<usize>> =
                         came_numbers.iter().map(|n| was.get(n).copied()).collect();
                     let weight = |i: usize| {
-                        u64::from(holds_change.binary_search(&came[i]).is_ok()) * came.len() as u64
-                            + 1
+                        if holds_change.contains(&came[i]) {
+                            came.len() as u64 + 1
+                        } else {
+                            1
+                        }
                     };
                     #[allow(unused_mut)]
                     let mut stays = heaviest_increasing(&places, weight, gone.len());
@@ -720,7 +721,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             runs.push(Run {
                 x,
                 ix,
-                depth: depth(x),
+                depth: if change.parents.len() > 1 {
+                    depth(x)
+                } else {
+                    0
+                },
                 ids,
                 splices,
             });
@@ -749,7 +754,8 @@ impl<const SELECT: u32> Sites<SELECT> {
         // Stage the numbers as the walk issues them, a node's children when it is visited in
         // the new preorder: no changed parent is in a run, so a parent's place is its held
         // index, and a created child's is its run's, after every held item before the run.
-        let mut events: Vec<((usize, usize, usize), usize, Option<(usize, usize)>)> = Vec::new();
+        type Event = ((usize, usize, usize), usize, Option<(usize, usize)>);
+        let mut events: Vec<Event> = Vec::new();
         for (r, run) in runs.iter().enumerate() {
             events.push(((2 * run.ix + 1, 0, 0), r, None));
             for (si, (at_, _, parts)) in run.splices.iter().enumerate() {
@@ -824,8 +830,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         built.removed.sort_unstable();
         let mut rows = last.rows.changes(change.updated).map_err(fault)?;
+        rows.sort_unstable_by_key(|(_, row)| row.id);
+        let updated = rows.len();
         for &(x, _) in &parents {
-            if !rows.iter().any(|(_, r)| r.id == x) {
+            if rows[..updated]
+                .binary_search_by_key(&x, |(_, row)| row.id)
+                .is_err()
+            {
                 let row = reader.get(x).ok_or("a changed parent is not mounted")?;
                 rows.push((at(x)?, row));
             }
@@ -843,7 +854,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 }
             }
         }
-        rows.sort_unstable_by_key(|(_, r)| r.id);
+        if rows.len() != updated {
+            rows.sort_unstable_by_key(|(_, row)| row.id);
+        }
+        parents.sort_unstable_by_key(|(id, _)| *id);
+        let mut parents = parents.into_iter().peekable();
         let mut scratch_sides = Sides::default();
         for (i, row) in rows {
             let id = row.id;
@@ -867,9 +882,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                 built.keyed.insert(node, key.zip(outlet));
             }
             let children = parents
-                .iter()
-                .position(|(pid, _)| *pid == id)
-                .map(|pos| parents.swap_remove(pos).1);
+                .next_if(|(parent, _)| *parent == id)
+                .map(|(_, children)| children);
             self.rebuild(
                 core,
                 last,
@@ -896,7 +910,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         core: &exact_core_plan::paint::Reader<'_>,
         node: u32,
         host: &HostRow,
-        nav_children: Option<Vec<u32>>,
+        nav_children: Option<&[u32]>,
         built: &mut Built,
     ) -> Result<(), String> {
         if self.navigation {
@@ -906,7 +920,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 &host.row,
                 site,
                 &self.plan,
-                nav_children,
+                nav_children.map(<[u32]>::to_vec),
             )?;
             built.nav_updates.push((node, update));
         }
@@ -986,7 +1000,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 key: None,
             };
             #[cfg(exact_native)]
-            self.stage_native_host(core, node, &host, Some(host.children.clone()), built)?;
+            self.stage_native_host(core, node, &host, Some(&host.children), built)?;
             let sides = built.fresh_rows.get_or_insert_with(Box::default);
             let item = self.row(core, host, sides)?;
             core.table_work().count(|c| c.sites_projected += 1);
@@ -1020,7 +1034,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             .collect();
         let host = HostRow::update(node, row, read).map_err(fault)?;
         #[cfg(exact_native)]
-        self.stage_native_host(core, node, &host, children.clone(), built)?;
+        self.stage_native_host(core, node, &host, children.as_deref(), built)?;
         let record = self.row(core, host, fresh)?.node;
         self.keep_paint_order(node, &last.tables.sides, fresh);
         core.table_work().count(|c| {
@@ -1071,15 +1085,15 @@ impl<const SELECT: u32> Sites<SELECT> {
             built.fresh_runs(|(at, j, offset), range| {
                 for (i, row) in built.fresh[range].iter().enumerate() {
                     let n = row.item.node.node;
-                    if built.keyed.contains_key(&n) {
-                        fresh.insert(n, (at, j, offset + i));
+                    if self.back_guards || built.keyed.contains_key(&n) {
+                        fresh.insert(n, ((at, j, offset + i), row.id));
                     }
                 }
             });
         }
         let mut entries = core::mem::take(&mut built.entries);
         let place = |node: u32| -> Result<(usize, usize, usize), String> {
-            if let Some(&p) = fresh.get(&node) {
+            if let Some(&(p, _)) = fresh.get(&node) {
                 return Ok(p);
             }
             let id = numbers.id(node).ok_or("a keyed number names no node")?;
@@ -1122,23 +1136,9 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         built.entries = entries;
         if self.back_guards && !built.entries.is_empty() {
-            let has_nav = !built.keyed.is_empty() || !built.backs.is_empty();
-            let reader = core.reader();
-            let slot_of = |n| {
-                has_nav
-                    .then(|| {
-                        built
-                            .fresh
-                            .iter()
-                            .find(|f| f.item.node.node == n)
-                            .map(|f| f.id)
-                    })
-                    .flatten()
-                    .or_else(|| numbers.id(n))
-            };
             apply_back_guards(
-                &reader,
-                slot_of,
+                &core.reader(),
+                |n| fresh.get(&n).map(|&(_, id)| id).or_else(|| numbers.id(n)),
                 |slot, allow_pop| self.guards_back(core, slot, allow_pop),
                 &mut built.entries,
             );
@@ -1187,13 +1187,10 @@ fn entry_back_guarded(
     node: u32,
     outlet: u32,
 ) -> bool {
-    let (Some(outlet_row), Some(entry_slot)) = (
-        (node != 0 && outlet != 0)
-            .then(|| slot_of(outlet))
-            .flatten()
-            .and_then(|s| reader.get(s)),
-        slot_of(node),
-    ) else {
+    if node == 0 || outlet == 0 {
+        return false;
+    }
+    let Some(outlet_row) = slot_of(outlet).and_then(|s| reader.get(s)) else {
         return false;
     };
     let Ok(Some(back_id)) = outlet_row.properties.owned(StringProperty::NavigationBack) else {
@@ -1202,6 +1199,9 @@ fn entry_back_guarded(
     if back_id.is_empty() {
         return false;
     }
+    let Some(entry_slot) = slot_of(node) else {
+        return false;
+    };
     let mut stack = alloc::vec![entry_slot];
     while let Some(slot) = stack.pop() {
         let Some(row) = reader.get(slot) else {

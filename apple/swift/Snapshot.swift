@@ -1,8 +1,5 @@
 import Foundation
 
-extension Revision {
-  var tableMask: UInt64 { sceneTableMask(exact_revision_header(raw).pointee.tables) }
-}
 extension Snapshot {
   func apply(_ revision: Revision) throws { try applyRows(revision) }
   var nodes: [ExactSceneNode] {
@@ -11,13 +8,13 @@ extension Snapshot {
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
       if n.flags & SceneFlag.stickyTopHeader != 0 || n.tier == .view { return .view }
-      let base = n.tier(activeTables: sceneLiveTables(exact_snapshot_header(raw))) {
-        exact_snapshot_row(raw, $0.rawValue, UInt64(n.node))
+      let base = baseTier(n, liveTables)
+      if base != .view, n.kind == SceneKind.box.rawValue, let container = node(parent(n.node)),
+        container.flags & SceneFlag.scrolls != 0
+      {
+        return .view
       }
-      guard base != .view, n.kind == SceneKind.box.rawValue, let c = node(parent(n.node)) else {
-        return base
-      }
-      return c.flags & SceneFlag.scrolls != 0 ? .view : base
+      return base
     }
   #endif
   func updateGrid(_ revision: Revision, _ scale: CGFloat, _ geometry: inout [UInt32]) {
@@ -29,7 +26,8 @@ extension Snapshot {
   }
   func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect {
     let r = exact_snapshot_pixel_rect(
-      raw, parent, .init(x: box.minX, y: box.minY, width: box.width, height: box.height))
+      raw, parent,
+      ExactPixelRect(x: box.origin.x, y: box.origin.y, width: box.width, height: box.height))
     return CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
   }
 }

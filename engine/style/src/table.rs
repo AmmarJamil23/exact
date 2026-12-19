@@ -3,44 +3,56 @@ use exact_style_api::StyleRange;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-type TokenSides = Vec<Vec<(usize, Vec<StyleRange>)>>;
-type TokenEntry = Result<(Vec<StyleRange>, TokenSides), String>;
+struct TokenEntry {
+    candidates: Vec<StyleRange>,
+    tuples: Vec<[(usize, Vec<StyleRange>); 2]>,
+}
 
 fn take_map<K: std::str::FromStr + Ord, V>(
     obj: &mut Map<String, Value>,
     key: &str,
-    f: impl Fn(Value) -> V,
-) -> BTreeMap<K, V> {
-    match obj.remove(key) {
-        Some(Value::Object(m)) => m
-            .into_iter()
-            .filter_map(|(k, v)| Some((k.parse().ok()?, f(v))))
-            .collect(),
-        _ => BTreeMap::new(),
-    }
-}
-fn parse_token(mut v: Value) -> TokenEntry {
-    let err = || "invalid selected token".to_owned();
-    let ranges = |o: &mut Map<String, Value>, k| {
-        serde_json::from_value(o.remove(k).unwrap_or_default()).map_err(|e| e.to_string())
+    decode: impl Fn(Value) -> Result<V, String>,
+) -> Result<BTreeMap<K, V>, String> {
+    let entries = match obj.remove(key) {
+        None => return Ok(BTreeMap::new()),
+        Some(Value::Object(m)) => m,
+        _ => return Err(format!("invalid {key} table; rebuild development sites")),
     };
-    let o = v.as_object_mut().ok_or_else(err)?;
-    let c = ranges(o, "candidates")?;
-    let raw: Vec<Vec<Map<String, Value>>> =
-        serde_json::from_value(o.remove("tuples").unwrap_or_default()).map_err(|_| err())?;
+    let invalid = || format!("invalid {key} key; rebuild development sites");
+    entries
+        .into_iter()
+        .map(|(k, v)| {
+            // The wire keys are decimal. Alternate spellings could replace another row.
+            if k.starts_with('+') || (k.starts_with('0') && k.len() > 1) {
+                return Err(invalid());
+            }
+            Ok((k.parse().map_err(|_| invalid())?, decode(v)?))
+        })
+        .collect()
+}
+
+fn parse_token(mut value: Value) -> Result<TokenEntry, String> {
+    let invalid = || "invalid selected token; rebuild development sites".to_owned();
+    let ranges = |obj: &mut Map<String, Value>, key| {
+        serde_json::from_value(obj.remove(key).ok_or_else(invalid)?).map_err(|_| invalid())
+    };
+    let obj = value.as_object_mut().ok_or_else(invalid)?;
+    let candidates = ranges(obj, "candidates")?;
+    let raw: Vec<[Map<String, Value>; 2]> =
+        serde_json::from_value(obj.remove("tuples").ok_or_else(invalid)?).map_err(|_| invalid())?;
+    let side = |mut entry: Map<String, Value>| -> Result<_, String> {
+        let winner = entry
+            .get("winner")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .ok_or_else(invalid)?;
+        Ok((winner, ranges(&mut entry, "links")?))
+    };
     let mut tuples = Vec::with_capacity(raw.len());
-    for sides in raw {
-        let mut row = Vec::with_capacity(sides.len());
-        for mut s in sides {
-            let w = s
-                .remove("winner")
-                .and_then(|v| v.as_u64())
-                .ok_or_else(err)? as usize;
-            row.push((w, ranges(&mut s, "links")?));
-        }
-        tuples.push(row);
+    for [light, dark] in raw {
+        tuples.push([side(light)?, side(dark)?]);
     }
-    Ok((c, tuples))
+    Ok(TokenEntry { candidates, tuples })
 }
 
 #[derive(Default)]
@@ -48,15 +60,13 @@ pub(super) struct Decoded {
     pub(super) omitted: super::omitted::Records,
     rows: BTreeMap<u64, Value>,
     tokens: BTreeMap<usize, TokenEntry>,
-    program: Option<Result<exact_plan::Plan, String>>,
+    program: Option<Result<Box<exact_plan::Plan>, String>>,
+    #[cfg(test)]
+    pub(super) seed_scan: bool,
 }
 
 /// The optional selection decoder owns its payload beside the location-only table.
-pub struct SelectionTable(
-    contract::DevelopmentTable,
-    #[cfg_attr(not(test), allow(dead_code))] pub(super) Value,
-    pub(super) Decoded,
-);
+pub struct SelectionTable(contract::DevelopmentTable, pub(super) Decoded);
 impl std::ops::Deref for SelectionTable {
     type Target = contract::DevelopmentTable;
     fn deref(&self) -> &Self::Target {
@@ -66,7 +76,7 @@ impl std::ops::Deref for SelectionTable {
 impl SelectionTable {
     /// Compiler selection programs, keyed by node and style row.
     pub fn selection(&self, key: u64) -> Option<&Value> {
-        self.2.rows.get(&key)
+        self.1.rows.get(&key)
     }
     /// Borrow pre-decoded token candidates, winner and alias links without JSON cloning.
     pub(super) fn token_selection_ref(
@@ -74,24 +84,21 @@ impl SelectionTable {
         token: usize,
         tuple: usize,
         dark: bool,
-    ) -> Result<Option<(&[StyleRange], usize, &[StyleRange])>, String> {
-        let Some(entry) = self.2.tokens.get(&token) else {
-            return Ok(None);
-        };
-        let (c, t) = entry.as_ref().map_err(Clone::clone)?;
-        let side = t.get(tuple).and_then(|s| s.get(usize::from(dark)));
-        Ok(side.map(|(w, l)| (c.as_slice(), *w, l.as_slice())))
+    ) -> Option<(&[StyleRange], usize, &[StyleRange])> {
+        let entry = self.1.tokens.get(&token)?;
+        let (winner, links) = &entry.tuples.get(tuple)?[usize::from(dark)];
+        Some((&entry.candidates, *winner, links))
     }
     /// Token candidates and selected alias chains for one tuple and colour scheme.
     pub fn token_selection(&self, token: usize, tuple: usize, dark: bool) -> Option<Value> {
-        let (candidates, winner, links) = self.token_selection_ref(token, tuple, dark).ok()??;
+        let (candidates, winner, links) = self.token_selection_ref(token, tuple, dark)?;
         Some(serde_json::json!({"candidates": candidates, "winner": winner, "links": links}))
     }
     pub(super) fn selection_program_ref(&self) -> Result<Option<&exact_plan::Plan>, String> {
-        self.2
+        self.1
             .program
             .as_ref()
-            .map(|r| r.as_ref().map_err(Clone::clone))
+            .map(|r| r.as_deref().map_err(Clone::clone))
             .transpose()
     }
     /// The separate development evaluator, never linked into a release app.
@@ -143,7 +150,7 @@ impl SelectionTable {
         let invalid = "development sites: corrupt table; rebuild the development bundle";
         if bytes.get(..4) != Some(b"XST\x02") {
             let t = contract::SourceMap::read_development_table(bytes, plan)?;
-            return Ok(SelectionTable(t, Value::Null, Decoded::default()));
+            return Ok(SelectionTable(t, Decoded::default()));
         }
         let end = bytes
             .len()
@@ -162,18 +169,21 @@ impl SelectionTable {
         original.extend_from_slice(&Sha256::digest(&original));
         let locations = contract::SourceMap::read_development_table(&original, plan)?;
         let mut selections = serde_json::from_slice(payload).map_err(|_| invalid)?;
-        let mut decoded = Decoded {
-            omitted: super::omitted::decode(&mut selections)?,
-            ..Default::default()
+        let omitted = super::omitted::decode(&mut selections)?;
+        let obj = selections.as_object_mut().ok_or(invalid)?;
+        let decoded = Decoded {
+            omitted,
+            rows: take_map(obj, "rows", Ok)?,
+            tokens: take_map(obj, "tokens", parse_token)?,
+            program: obj.remove("program").map(|raw| {
+                let bytes: Vec<u8> = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+                exact_plan::Plan::decode(&bytes)
+                    .map(Box::new)
+                    .map_err(|e| e.to_string())
+            }),
+            #[cfg(test)]
+            seed_scan: false,
         };
-        if let Some(obj) = selections.as_object_mut() {
-            decoded.rows = take_map(obj, "rows", |v| v);
-            decoded.tokens = take_map(obj, "tokens", parse_token);
-            decoded.program = obj.remove("program").map(|raw| {
-                let b: Vec<u8> = serde_json::from_value(raw).map_err(|e| e.to_string())?;
-                exact_plan::Plan::decode(&b).map_err(|e| e.to_string())
-            });
-        }
-        Ok(SelectionTable(locations, Value::Null, decoded))
+        Ok(SelectionTable(locations, decoded))
     }
 }

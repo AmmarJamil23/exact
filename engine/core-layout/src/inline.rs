@@ -85,9 +85,7 @@ pub(crate) struct InlineState {
     pub(crate) env_revision: u64,
     inline_box: Rc<BoxStyle>,
     pub(crate) lines: BTreeMap<SlotId, LinesId>,
-    lines_undo: Vec<(SlotId, Option<LinesId>)>,
     pub(crate) run_children: BTreeMap<SlotId, Vec<NodeKey>>,
-    run_children_undo: Vec<(SlotId, Option<Vec<NodeKey>>)>,
 }
 
 impl InlineState {
@@ -102,9 +100,7 @@ impl InlineState {
                 ..BoxStyle::default()
             }),
             lines: BTreeMap::new(),
-            lines_undo: Vec::new(),
             run_children: BTreeMap::new(),
-            run_children_undo: Vec::new(),
         }
     }
 }
@@ -562,13 +558,10 @@ impl CoreLayoutDriver {
         !self.is_tier2_text(kind, style) && Self::is_measured_leaf(kind)
     }
 
-    fn set_transformed_text(&mut self, key: NodeKey, text: &str, transform: u8) {
-        let tr =
-            (transform != 0).then(|| exact_core::style_ir::apply_text_transform(text, transform));
-        let wanted = tr.as_deref().unwrap_or(text);
-        if self.job.tree().text(key) != wanted {
-            let owned = tr.map_or_else(|| String::from(text), alloc::borrow::Cow::into_owned);
-            self.job.txn_set_text(key, owned);
+    fn set_transformed_text(job: &mut LayoutJob, key: NodeKey, text: &str, transform: u8) {
+        let wanted = exact_core::style_ir::apply_text_transform(text, transform);
+        if job.tree().text(key) != wanted {
+            job.txn_set_text(key, wanted.into_owned());
         }
     }
 
@@ -586,7 +579,7 @@ impl CoreLayoutDriver {
             self.job.txn_set_text_style(key, text_style(kind, style));
             self.job
                 .txn_set_paragraph_limit(key, core::num::NonZeroU32::new(style.typography().clamp));
-            self.set_transformed_text(key, text, style.text_transform());
+            Self::set_transformed_text(&mut self.job, key, text, style.text_transform());
         } else {
             self.job.txn_set_paragraph_limit(key, None);
             if !self.job.tree().text(key).is_empty() {
@@ -655,18 +648,19 @@ impl CoreLayoutDriver {
         if !self.is_tier2_text(kind, style) {
             return;
         }
-        let Some(inline_box) = self.inline.as_ref().map(|i| i.inline_box.clone()) else {
-            return;
-        };
         let base_ts = text_style(kind, style);
         self.job.txn_set_text_style(key, base_ts.clone());
         self.job
             .txn_set_paragraph_limit(key, core::num::NonZeroU32::new(style.typography().clamp));
-        let runs = self.text_runs.get(&id).cloned().filter(|r| !r.is_empty());
-        let Some(runs) = runs else {
+        let Some(runs) = self.text_runs.get(&id).filter(|r| !r.is_empty()) else {
             self.clear_inline_run_children(id);
             if kind == LayoutKind::Text {
-                self.set_transformed_text(key, fallback_text, style.text_transform());
+                Self::set_transformed_text(
+                    &mut self.job,
+                    key,
+                    fallback_text,
+                    style.text_transform(),
+                );
             } else if !self.job.tree().text(key).is_empty() {
                 self.job.txn_set_text(key, String::new());
             }
@@ -676,39 +670,29 @@ impl CoreLayoutDriver {
             self.job.txn_set_text(key, String::new());
         }
         let para_transform = style.text_transform();
-        let prev = self.inline.as_mut().unwrap().run_children.remove(&id);
-        let old_len = prev.as_ref().map_or(0, Vec::len);
-        if self.txn_active && old_len != runs.len() {
-            self.inline
-                .as_mut()
-                .unwrap()
-                .run_children_undo
-                .push((id, prev.clone()));
+        let inline = self.inline.as_mut().unwrap();
+        let previous = inline.run_children.get(&id);
+        if self.txn_active && previous.map_or(0, Vec::len) != runs.len() {
+            self.undo
+                .push(DriverUndo::RunChildren(id, previous.cloned()));
         }
-        let mut children = prev.unwrap_or_default();
+        let children = inline.run_children.entry(id).or_default();
         while children.len() > runs.len() {
-            let child = children.pop().unwrap();
-            self.job.txn_remove_begin(child);
+            self.job.txn_remove_begin(children.pop().unwrap());
             while !self.job.txn_remove_step() {}
         }
         children.reserve(runs.len().saturating_sub(children.len()));
-        for (idx, run) in runs.iter().enumerate() {
-            let child = if idx < children.len() {
-                children[idx]
-            } else {
-                let c = self.job.txn_insert_shared(Some(key), inline_box.clone());
-                children.push(c);
-                c
-            };
+        while children.len() < runs.len() {
+            children.push(
+                self.job
+                    .txn_insert_shared(Some(key), inline.inline_box.clone()),
+            );
+        }
+        for (&child, run) in children.iter().zip(runs.iter()) {
             self.job
                 .txn_set_text_style(child, run_text_style(&base_ts, run));
-            self.set_transformed_text(child, &run.text, para_transform);
+            Self::set_transformed_text(&mut self.job, child, &run.text, para_transform);
         }
-        self.inline
-            .as_mut()
-            .unwrap()
-            .run_children
-            .insert(id, children);
     }
 
     pub(crate) fn record_inline_lines(&mut self, slot: SlotId, lines: Option<LinesId>) {
@@ -723,7 +707,7 @@ impl CoreLayoutDriver {
             return;
         }
         if self.txn_active {
-            inline.lines_undo.push((slot, prev));
+            self.undo.push(DriverUndo::InlineLines(slot, prev));
         }
         if let Some(id) = lines {
             inline.lines.insert(slot, id);
@@ -743,14 +727,13 @@ impl CoreLayoutDriver {
         let Some(old_children) = inline.run_children.remove(&slot) else {
             return;
         };
-        if self.txn_active {
-            inline
-                .run_children_undo
-                .push((slot, Some(old_children.clone())));
-        }
-        for child in old_children {
+        for &child in &old_children {
             self.job.txn_remove_begin(child);
             while !self.job.txn_remove_step() {}
+        }
+        if self.txn_active {
+            self.undo
+                .push(DriverUndo::RunChildren(slot, Some(old_children)));
         }
     }
 
@@ -773,29 +756,6 @@ impl CoreLayoutDriver {
                     self.job.txn_set_text(key, String::new());
                 }
             }
-        }
-    }
-
-    pub(crate) fn commit_inline(&mut self) {
-        if let Some(inline) = self.inline.as_mut() {
-            inline.lines_undo.clear();
-            inline.run_children_undo.clear();
-        }
-    }
-
-    pub(crate) fn rollback_inline(&mut self) {
-        fn replay<T>(map: &mut BTreeMap<SlotId, T>, undo: &mut Vec<(SlotId, Option<T>)>) {
-            while let Some((slot, prev)) = undo.pop() {
-                if let Some(v) = prev {
-                    map.insert(slot, v);
-                } else {
-                    map.remove(&slot);
-                }
-            }
-        }
-        if let Some(inline) = self.inline.as_mut() {
-            replay(&mut inline.lines, &mut inline.lines_undo);
-            replay(&mut inline.run_children, &mut inline.run_children_undo);
         }
     }
 

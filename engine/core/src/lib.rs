@@ -522,93 +522,24 @@ impl CoreSession {
         reader: &mut ReaderProjection,
         pending: &mut Pending,
     ) -> Result<bool, CoreFault> {
-        let mut changed = self.apply_splices(epoch, reader, pending)?;
-        self.prepare_writes(mark.writes..self.scratch.writes.len(), epoch, true)?;
-        let geometry = self
-            .scratch
-            .journal
-            .layout_touched(mark)
-            .filter(|id| !self.scratch.journal.node_touched(id.slot));
-        for &id in self.scratch.touched[mark.touched..].iter().chain(geometry) {
-            #[cfg(debug_assertions)]
-            {
-                self.counters.settlement_row_visits += 1;
+        self.apply_splices(epoch, reader, pending)?;
+        let mut changed = false;
+        let mut recent_props = scene_delta::RecentProperties::default();
+        self.prepare_writes(
+            mark.writes..self.scratch.writes.len(),
+            epoch,
+            Some(&mut recent_props),
+        )?;
+        drop(recent_props);
+        for i in mark.touched..self.scratch.touched.len() {
+            let id = self.scratch.touched[i];
+            changed |= self.settle_prepared_node(id, reader, pending)?;
+        }
+        for i in mark.layout_rows..self.scratch.journal.layout_rows_len() {
+            let id = self.scratch.journal.layout_row_id(i);
+            if !self.scratch.journal.node_touched(id.slot) {
+                changed |= self.settle_prepared_node(id, reader, pending)?;
             }
-            let (layout, extended) = match self
-                .layout
-                .output_and_extended(id, self.layout_links.borders)
-            {
-                Some((l, e)) => (Some(l), e),
-                None => (None, None),
-            };
-            #[cfg(test)]
-            let extended = extended.and_then(|mut e| {
-                let seeds = &self.seeds;
-                if seeds.paint_blind {
-                    e.border = Default::default();
-                }
-                if seeds.clip_blind {
-                    e.clear_scroll();
-                }
-                (e.bits() != 0 || e.has_extra()).then_some(e)
-            });
-            let node_entry = self.nodes.get(id);
-            let extended = node_entry.and(extended);
-            let (same_row, ids) = match node_entry {
-                Some((text, properties)) => {
-                    let mount_generation = self.arena.mount(id);
-                    let number = self.arena.number(id);
-                    (
-                        self.scene.reader.matches_row(
-                            id,
-                            mount_generation,
-                            number,
-                            text,
-                            properties,
-                            layout,
-                        ),
-                        Some((mount_generation, number)),
-                    )
-                }
-                None => (self.scene.reader.row_absent(id), None),
-            };
-            if same_row && extended == self.scene.reader.extended(id) {
-                continue;
-            }
-            changed = true;
-            let new = node_entry
-                .zip(ids)
-                .map(|((text, properties), (mg, num))| TextNode {
-                    properties: properties.clone(),
-                    mount_generation: mg,
-                    number: num,
-                    id,
-                    text: text.clone(),
-                    layout,
-                });
-            let directed = new.as_ref().and_then(|n| n.layout?.parent).is_some();
-            reader.set_directed(
-                id,
-                directed,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
-            let new = reader.set(
-                id.slot,
-                new,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
-            reader.set_extended(id, extended);
-            pending.compose(
-                &self.scene.reader,
-                id,
-                new,
-                extended,
-                directed,
-                #[cfg(debug_assertions)]
-                &mut self.counters,
-            )?;
         }
         // Every splice has already been validated and staged. Comparing
         // orders again matters only if no node advanced the head.

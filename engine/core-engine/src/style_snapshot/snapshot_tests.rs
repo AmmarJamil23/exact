@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn literal_values_match_the_evaluator_byte_for_byte() {
+    let plan = contract::compile("component App:\n  view:\n    text \"literal\"\n").unwrap();
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+    let codes = [
+        Value::Unit,
+        Value::NONE,
+        Value::Bool(false),
+        Value::Bool(true),
+        Value::Number(-0.0),
+        Value::str("a long literal string"),
+    ]
+    .map(|value| builder.constant(&value));
+    let plan = builder.finish().unwrap();
+    let snapshot = project_static_snapshot(&plan, &[]).unwrap();
+    for code in codes {
+        let plan = snapshot.plan();
+        let expected = snapshot.eval.eval_program(plan, code, &[], None).unwrap();
+        let literal = index::eval_literal(plan, code).unwrap();
+        assert_eq!(literal.to_bytes(), expected.to_bytes());
+    }
+}
+
+#[test]
 fn views_in_one_row_share_a_frame() {
     let plan = contract::compile(
         r#"component App:
@@ -13,12 +36,12 @@ fn views_in_one_row_share_a_frame() {
     )
     .unwrap();
     let snapshot = project_static_snapshot(&plan, &[]).unwrap();
-    let frame = |view: u32| -> &DevFrame { snapshot.site_entry(view).unwrap().1.last().unwrap() };
+    let frames = |view| &snapshot.site_entry(view).unwrap().1;
     let a = snapshot.find_views_by_test_id("a")[0];
     let b = snapshot.find_views_by_test_id("b")[0];
     let child = snapshot.view_node(a).unwrap().children()[0];
-    assert!(std::ptr::eq(frame(a), frame(child)));
-    assert!(!std::ptr::eq(frame(a), frame(b)));
+    assert!(Rc::ptr_eq(frames(a), frames(child)));
+    assert!(!Rc::ptr_eq(frames(a), frames(b)));
 }
 
 #[test]
