@@ -178,7 +178,6 @@ impl<C> State<C> {
         if !matches!(group.phase, GroupPhase::InFlight) {
             return Verdict::Consumed;
         }
-        let key_to_unindex = group.key.clone();
         let wire_id = group.wire_id;
 
         if let Reply::Response {
@@ -241,7 +240,11 @@ impl<C> State<C> {
             at: now,
             remembered: false,
         };
-        self.remove_index_if_owner(&key_to_unindex, wire_id);
+        if let Some(index) = self.wire_index.as_mut() {
+            if index.get(&group.key) == Some(&wire_id) {
+                index.remove(&group.key);
+            }
+        }
         self.ready.push_back(x.id);
         #[cfg(any(debug_assertions, test))]
         self.assert_invariants();

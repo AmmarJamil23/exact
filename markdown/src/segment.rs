@@ -136,23 +136,31 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
     if !target.ends_with(')') {
         return None;
     }
-    let cs: Vec<_> = target.char_indices().collect();
-    let target = if target.starts_with('<') {
-        let (close, range) = angle_destination(&cs, 0, cs.len())?;
-        if close + 1 != cs.len() {
-            return None;
-        }
-        decode_destination(&target[range])
+    let target = if !target.starts_with('<')
+        && !target[..target.len() - 1]
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'"' | b'\'' | b'\\'))
+    {
+        Cow::Borrowed(&target[..target.len() - 1])
     } else {
-        let target = match titled_destination(&cs, 0, cs.len()) {
-            Some((close, _)) if close + 1 != cs.len() => return None,
-            Some((_, range)) => &target[range],
-            None => target.strip_suffix(')')?,
-        };
-        if target.contains([')', '(']) {
-            return None;
+        let cs: Vec<_> = target.char_indices().collect();
+        if target.starts_with('<') {
+            let (close, range) = angle_destination(&cs, 0, cs.len())?;
+            if close + 1 != cs.len() {
+                return None;
+            }
+            decode_destination(&target[range])
+        } else {
+            let target = match titled_destination(&cs, 0, cs.len()) {
+                Some((close, _)) if close + 1 != cs.len() => return None,
+                Some((_, range)) => &target[range],
+                None => target.strip_suffix(')')?,
+            };
+            if target.contains([')', '(']) {
+                return None;
+            }
+            decode_destination(target.split_whitespace().next().unwrap_or(""))
         }
-        decode_destination(target.split_whitespace().next().unwrap_or(""))
     };
     if !image
         && (target.is_empty()
@@ -167,10 +175,10 @@ pub(crate) fn figure(text: &str) -> Option<(&str, Cow<'_, str>, bool)> {
 pub fn video(target: &str) -> bool {
     let path = target.split(['?', '#']).next().unwrap_or("");
     path.rsplit_once('.').is_some_and(|(_, ext)| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "mp4" | "mov" | "m4v" | "webm"
-        )
+        ext.eq_ignore_ascii_case("mp4")
+            || ext.eq_ignore_ascii_case("mov")
+            || ext.eq_ignore_ascii_case("m4v")
+            || ext.eq_ignore_ascii_case("webm")
     })
 }
 
@@ -200,15 +208,45 @@ pub fn embed(url: &str) -> Option<Embed> {
     let rest = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))?;
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.to_ascii_lowercase();
-    let host = ["www.", "m.", "mobile."]
-        .iter()
-        .find_map(|p| host.strip_prefix(p))
-        .unwrap_or(&host);
+    let (raw_host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if raw_host.len() > 28 {
+        return None;
+    }
+    let mut host_buf = [0u8; 28];
+    let hb = &mut host_buf[..raw_host.len()];
+    hb.copy_from_slice(raw_host.as_bytes());
+    hb.make_ascii_lowercase();
+    let host = [b"www.".as_slice(), b"m.".as_slice(), b"mobile.".as_slice()]
+        .into_iter()
+        .find_map(|p| hb.strip_prefix(p))
+        .unwrap_or(&*hb);
+    if !matches!(
+        host,
+        b"youtube.com"
+            | b"youtube-nocookie.com"
+            | b"youtu.be"
+            | b"twitter.com"
+            | b"x.com"
+            | b"instagram.com"
+            | b"tiktok.com"
+            | b"vm.tiktok.com"
+            | b"vt.tiktok.com"
+    ) {
+        return None;
+    }
     let (path, query) = path.split_once('?').unwrap_or((path, ""));
     let query = query.split('#').next().unwrap_or("");
-    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    let mut parts_buf = [""; 3];
+    let mut parts_len = 0usize;
+    for part in path.split('/').filter(|p| !p.is_empty()) {
+        if parts_len < parts_buf.len() {
+            parts_buf[parts_len] = part;
+            parts_len += 1;
+        } else {
+            break;
+        }
+    }
+    let parts = &parts_buf[..parts_len];
     let made = |provider, id: &str, frame: String, poster: String| {
         Some(Embed {
             provider,
@@ -219,9 +257,9 @@ pub fn embed(url: &str) -> Option<Embed> {
         })
     };
     match host {
-        "youtube.com" | "youtube-nocookie.com" | "youtu.be" => {
-            let id = match (host, parts.as_slice()) {
-                ("youtu.be", [id, ..]) => identifier(id),
+        b"youtube.com" | b"youtube-nocookie.com" | b"youtu.be" => {
+            let id = match (host, parts) {
+                (b"youtu.be", [id, ..]) => identifier(id),
                 (_, ["watch"]) => query
                     .split('&')
                     .find_map(|p| p.strip_prefix("v="))
@@ -234,17 +272,21 @@ pub fn embed(url: &str) -> Option<Embed> {
                 .split('&')
                 .find_map(|p| p.strip_prefix("t=").or_else(|| p.strip_prefix("start=")))
                 .map(|t| t.trim_end_matches('s'))
-                .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()))
-                .map(|t| format!("?start={t}"))
-                .unwrap_or_default();
-            made(
-                Provider::YouTube,
-                id,
-                format!("https://www.youtube-nocookie.com/embed/{id}{start}"),
-                format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
-            )
+                .filter(|t| !t.is_empty() && t.bytes().all(|c| c.is_ascii_digit()));
+            let mut frame = String::with_capacity(38 + id.len() + start.map_or(0, |t| 7 + t.len()));
+            frame.push_str("https://www.youtube-nocookie.com/embed/");
+            frame.push_str(id);
+            if let Some(t) = start {
+                frame.push_str("?start=");
+                frame.push_str(t);
+            }
+            let mut poster = String::with_capacity(38 + id.len());
+            poster.push_str("https://i.ytimg.com/vi/");
+            poster.push_str(id);
+            poster.push_str("/hqdefault.jpg");
+            made(Provider::YouTube, id, frame, poster)
         }
-        "twitter.com" | "x.com" => match parts.as_slice() {
+        b"twitter.com" | b"x.com" => match parts {
             [_, "status", id, ..] if id.bytes().all(|c| c.is_ascii_digit()) && !id.is_empty() => {
                 made(
                     Provider::X,
@@ -255,7 +297,7 @@ pub fn embed(url: &str) -> Option<Embed> {
             }
             _ => None,
         },
-        "instagram.com" => match parts.as_slice() {
+        b"instagram.com" => match parts {
             [kind @ ("p" | "reel" | "tv"), id, ..] => {
                 let id = identifier(id)?;
                 made(
@@ -267,7 +309,7 @@ pub fn embed(url: &str) -> Option<Embed> {
             }
             _ => None,
         },
-        "tiktok.com" => match parts.as_slice() {
+        b"tiktok.com" => match parts {
             [user, "video", id, ..]
                 if user.starts_with('@')
                     && !id.is_empty()
@@ -283,7 +325,7 @@ pub fn embed(url: &str) -> Option<Embed> {
             _ => None,
         },
         // A short link names the content only after a redirect.
-        "vm.tiktok.com" | "vt.tiktok.com" => made(
+        b"vm.tiktok.com" | b"vt.tiktok.com" => made(
             Provider::TikTok,
             identifier(parts.first()?)?,
             String::new(),
@@ -313,13 +355,13 @@ fn cells(line: &str) -> Vec<&str> {
         .strip_suffix('|')
         .filter(|s| !s.ends_with('\\'))
         .unwrap_or(t);
-    let (mut out, mut start, mut escaped) = (Vec::new(), 0, false);
-    for (i, c) in t.char_indices() {
-        if c == '|' && !escaped {
+    let (mut out, mut start, mut escaped) = (Vec::with_capacity(4), 0, false);
+    for (i, &b) in t.as_bytes().iter().enumerate() {
+        if b == b'|' && !escaped {
             out.push(t[start..i].trim());
             start = i + 1;
         }
-        escaped = c == '\\' && !escaped;
+        escaped = b == b'\\' && !escaped;
     }
     out.push(t[start..].trim());
     out
@@ -327,10 +369,12 @@ fn cells(line: &str) -> Vec<&str> {
 
 fn is_widget_fence_lang(lang: &str) -> bool {
     let token = lang.split_whitespace().next().unwrap_or("");
-    matches!(
-        token.to_ascii_lowercase().as_str(),
-        "widget" | "x3wd" | "exact-widget" | "exact-chart" | "exact-math" | "exact-diagram"
-    )
+    token.eq_ignore_ascii_case("widget")
+        || token.eq_ignore_ascii_case("x3wd")
+        || token.eq_ignore_ascii_case("exact-widget")
+        || token.eq_ignore_ascii_case("exact-chart")
+        || token.eq_ignore_ascii_case("exact-math")
+        || token.eq_ignore_ascii_case("exact-diagram")
 }
 
 /// Cuts `source` at block boundaries. Images, embeds, tables, and streamed widget fences
@@ -473,27 +517,18 @@ pub fn plain_with(source: &str, atoms: &crate::Atoms) -> String {
 /// replacement, or nothing.
 fn plain_in(source: &str, within: std::ops::Range<usize>, atoms: &crate::Atoms) -> String {
     let analysis = crate::style::analyze_with(source, None, atoms);
-    let labels: Vec<String> = analysis
-        .atoms
-        .iter()
-        .map(|a| {
-            atoms
-                .face(&source[a.range.clone()])
-                .map(|f| f.label.as_str())
-                .filter(|l| !l.is_empty())
-                .unwrap_or(&a.default)
-                .to_string()
-        })
-        .collect();
-    let mut skips: Vec<(std::ops::Range<usize>, &str)> =
-        analysis.hidden.iter().map(|r| (r.clone(), "")).collect();
-    skips.extend(
-        analysis
-            .atoms
-            .iter()
-            .zip(&labels)
-            .map(|(a, l)| (a.range.clone(), l.as_str())),
+    let mut skips: Vec<(std::ops::Range<usize>, &str)> = Vec::with_capacity(
+        analysis.hidden.len() + analysis.atoms.len() + analysis.replaced.len() + 4,
     );
+    skips.extend(analysis.hidden.iter().map(|r| (r.clone(), "")));
+    skips.extend(analysis.atoms.iter().map(|a| {
+        let label = atoms
+            .face(&source[a.range.clone()])
+            .map(|f| f.label.as_str())
+            .filter(|l| !l.is_empty())
+            .unwrap_or(&a.default);
+        (a.range.clone(), label)
+    }));
     skips.extend(analysis.replaced.iter().map(|(r, with)| {
         (
             r.clone(),

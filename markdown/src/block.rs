@@ -418,8 +418,17 @@ pub(crate) fn footnote_def(s: &str) -> Option<(&str, usize)> {
 }
 
 fn table_rule(s: &str) -> bool {
-    let t = s.trim();
-    t.contains('-') && t.contains('|') && t.chars().all(|c| matches!(c, '|' | '-' | ':' | ' '))
+    let mut has_dash = false;
+    let mut has_pipe = false;
+    for &b in s.trim().as_bytes() {
+        match b {
+            b'-' => has_dash = true,
+            b'|' => has_pipe = true,
+            b':' | b' ' => {}
+            _ => return false,
+        }
+    }
+    has_dash && has_pipe
 }
 
 struct Line<'a> {
