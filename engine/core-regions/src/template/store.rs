@@ -160,8 +160,26 @@ pub(crate) enum DirectOp {
     Index(u16),
     Bound(u16),
     Slot(u32),
+    SlotField(u32, u16),
     Derive(u32),
+    DeriveField(u32, u16),
     Prop(u32),
+    Resource(u32, exact_core_eval::ResourcePart),
+    ResourceField(u32, u16),
+}
+
+#[inline]
+fn record_field(value: Value, field: u16, pc: usize) -> Result<Value, Trap> {
+    match value {
+        Value::Record(fields) => fields
+            .get(field as usize)
+            .cloned()
+            .ok_or(Trap::BadField { pc, index: field }),
+        _ => Err(Trap::TypeMismatch {
+            pc,
+            op: Opcode::Field,
+        }),
+    }
 }
 
 impl DirectOp {
@@ -170,46 +188,50 @@ impl DirectOp {
         match self {
             Self::Item(_) | Self::Index(_) | Self::Bound(_) => 3,
             Self::ItemField(_, _) => 6,
-            Self::Slot(_) | Self::Derive(_) | Self::Prop(_) => 5,
+            Self::Slot(_) | Self::Derive(_) | Self::Prop(_) | Self::Resource(_, _) => 5,
+            Self::SlotField(_, _) | Self::DeriveField(_, _) | Self::ResourceField(_, _) => 8,
         }
+    }
+
+    #[inline]
+    fn load_slot(p: &Plan, scope: &mut dyn Scope, id: u32, depth: usize) -> Result<Value, Trap> {
+        if depth != 0
+            && p.slot(SlotsId(id))
+                .owner
+                .is_some_and(|o| scope.cut(Some(p.arm(o).region.0)).is_none())
+        {
+            return Err(Trap::BadScope { pc: 0, depth: 0 });
+        }
+        scope.slot(SlotsId(id), 0)
     }
 
     #[inline]
     pub(crate) fn run(self, p: &Plan, scope: &mut dyn Scope, depth: usize) -> Result<Value, Trap> {
         match self {
             Self::Item(d) => scope.item(d, 0),
-            Self::ItemField(d, field) => match scope.item(d, 0)? {
-                Value::Record(fields) => {
-                    fields.get(field as usize).cloned().ok_or(Trap::BadField {
-                        pc: 3,
-                        index: field,
-                    })
-                }
-                _ => Err(Trap::TypeMismatch {
-                    pc: 3,
-                    op: Opcode::Field,
-                }),
-            },
+            Self::ItemField(d, field) => record_field(scope.item(d, 0)?, field, 3),
             Self::Index(d) => scope.index(d, 0),
             Self::Bound(d) => scope.bound(d, 0),
-            Self::Slot(id) => {
-                if depth != 0
-                    && p.slot(SlotsId(id))
-                        .owner
-                        .is_some_and(|o| scope.cut(Some(p.arm(o).region.0)).is_none())
-                {
-                    return Err(Trap::BadScope { pc: 0, depth: 0 });
-                }
-                scope.slot(SlotsId(id), 0)
+            Self::Slot(id) => Self::load_slot(p, scope, id, depth),
+            Self::SlotField(id, field) => {
+                record_field(Self::load_slot(p, scope, id, depth)?, field, 5)
             }
             Self::Derive(id) => scope.derive(id, 0),
+            Self::DeriveField(id, field) => record_field(scope.derive(id, 0)?, field, 5),
             Self::Prop(id) => exact_core_eval::op::direct_derive(p, scope, id, depth),
+            Self::Resource(id, part) => scope.resource(id, part, 0),
+            Self::ResourceField(id, field) => record_field(
+                scope.resource(id, exact_core_eval::ResourcePart::Value, 0)?,
+                field,
+                5,
+            ),
         }
     }
 }
 
 #[inline]
 fn direct_op(p: &Plan, bytes: &[u8]) -> Option<DirectOp> {
+    use exact_core_eval::ResourcePart;
     const RET: u8 = Opcode::Return as u8;
     const FIELD: u8 = Opcode::Field as u8;
     const ITEM: u8 = Opcode::LoadItem as u8;
@@ -218,6 +240,22 @@ fn direct_op(p: &Plan, bytes: &[u8]) -> Option<DirectOp> {
             u16::from_le_bytes([a, b]),
             u16::from_le_bytes([c, d]),
         )),
+        [op, a, b, c, d, FIELD, e, f, RET] => {
+            let id = u32::from_le_bytes([a, b, c, d]);
+            let field = u16::from_le_bytes([e, f]);
+            match Opcode::from_wire(op)? {
+                Opcode::LoadSlot if (id as usize) < p.slots.len() => {
+                    Some(DirectOp::SlotField(id, field))
+                }
+                Opcode::LoadDerive if p.derives.get(id as usize).is_some_and(|d| !d.unsettled) => {
+                    Some(DirectOp::DeriveField(id, field))
+                }
+                Opcode::LoadResource if (id as usize) < p.resources.len() => {
+                    Some(DirectOp::ResourceField(id, field))
+                }
+                _ => None,
+            }
+        }
         [op, a, b, RET] => {
             let depth = u16::from_le_bytes([a, b]);
             match Opcode::from_wire(op)? {
@@ -235,6 +273,20 @@ fn direct_op(p: &Plan, bytes: &[u8]) -> Option<DirectOp> {
                     p.component_prop(id).map(|_| DirectOp::Prop(id))
                 }
                 Opcode::LoadDerive => Some(DirectOp::Derive(id)),
+                op if (id as usize) < p.resources.len() => Some(DirectOp::Resource(
+                    id,
+                    match op {
+                        Opcode::LoadResource => ResourcePart::Value,
+                        Opcode::PendingResource => ResourcePart::Pending,
+                        Opcode::FailedResource => ResourcePart::Failed,
+                        Opcode::CurrentResource => ResourcePart::Current,
+                        Opcode::HasMoreResource => ResourcePart::HasMore,
+                        Opcode::CappedResource => ResourcePart::Capped,
+                        Opcode::PendingMoreResource => ResourcePart::PendingMore,
+                        Opcode::FailedMoreResource => ResourcePart::FailedMore,
+                        _ => return None,
+                    },
+                )),
                 _ => None,
             }
         }

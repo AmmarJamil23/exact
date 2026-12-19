@@ -431,7 +431,10 @@ impl JobState {
     pub(crate) fn trim_post_burst(&mut self) -> bool {
         let live = self.caches.len();
         self.caches_peak = self.caches_peak.max(live);
-        if self.caches_peak >= 128 && live.saturating_mul(2) < self.caches_peak {
+        if self.caches_peak >= 128
+            && (live.saturating_mul(2) < self.caches_peak
+                || self.caches_peak.saturating_sub(live) >= 256)
+        {
             self.caches_peak = live;
             if let Some(work) = &mut self.spare_work {
                 work.dirty_prev.shrink_to(32);

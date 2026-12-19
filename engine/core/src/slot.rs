@@ -199,12 +199,13 @@ impl<T> Default for PagedColumn<T> {
     }
 }
 impl<T> PagedColumn<T> {
-    pub(crate) fn drop_empty_page(&mut self, page: usize) {
-        if let Some(rows) = self.rows.pages.get_mut(page) {
+    pub(crate) fn reclaim_empty_pages(&mut self) {
+        for rows in &mut self.rows.pages {
             if rows.as_ref().is_some_and(|r| r.iter().all(Option::is_none)) {
                 *rows = None;
             }
         }
+        self.rows.trim();
     }
     pub fn get(&self, id: SlotId) -> Option<&T> {
         let (g, v) = self.rows.get(id.slot)?.as_ref()?;
@@ -240,14 +241,9 @@ pub(crate) struct Heads {
     /// Last removal epoch in the unpublished suffix.
     pending: Option<u64>,
 }
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) enum Membership {
-    #[default]
-    Retired,
-    Live,
-    Free(Option<u32>),
-    Waiting,
-}
+// Membership encoding: 0=Retired, 1=Live, 2=Waiting, 3=Free(None), 4+slot=Free(Some(slot)).
+const LIVE: u32 = 1;
+const WAITING: u32 = 2;
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Meta {
     generation: u32,
@@ -255,12 +251,12 @@ pub(crate) struct Meta {
     number: u32,
     // The released generation stack uses one cell per slot, addressed by stack depth.
     released_mount: u32,
-    membership: Membership,
+    membership: u32,
 }
 
 struct Frozen {
     epoch: u64,
-    first: u32,
+    first_plus_one: core::num::NonZeroU32,
     last: u32,
 }
 
@@ -269,6 +265,7 @@ pub struct SlotAllocator {
     pub(crate) heads: Heads,
     pub(crate) rows: Pages<Meta>,
     frozen: Option<Frozen>,
+    pub(crate) reclaim_pages: bool,
 }
 impl SlotAllocator {
     pub(crate) fn mount(&self, id: SlotId) -> u32 {
@@ -278,9 +275,9 @@ impl SlotAllocator {
         self.rows.get(id.slot).expect("live mount").number
     }
     pub fn contains(&self, id: SlotId) -> bool {
-        self.rows.get(id.slot).is_some_and(|m| {
-            m.generation == id.generation && matches!(m.membership, Membership::Live)
-        })
+        self.rows
+            .get(id.slot)
+            .is_some_and(|m| m.generation == id.generation && m.membership == LIVE)
     }
     /// The delta visits removals in slot order. A replacement for a refused
     /// revision also covers the slots already frozen for that revision.
@@ -288,44 +285,29 @@ impl SlotAllocator {
         let epoch = self.heads.pending.take()?;
         Some(move |id: SlotId| {
             let row = self.rows.get_mut(id.slot).expect("removed slot");
-            if matches!(row.membership, Membership::Retired) {
+            if row.membership == 0 {
                 return;
             }
-            debug_assert!(matches!(row.membership, Membership::Waiting));
-            row.membership = Membership::Free(None);
+            debug_assert_eq!(row.membership, WAITING);
+            row.membership = 3;
             if let Some(batch) = &mut self.frozen {
-                self.rows.get_mut(batch.last).unwrap().membership = Membership::Free(Some(id.slot));
+                self.rows.get_mut(batch.last).unwrap().membership = id.slot + 4;
                 batch.last = id.slot;
                 batch.epoch = epoch;
             } else {
                 self.frozen = Some(Frozen {
                     epoch,
-                    first: id.slot,
+                    first_plus_one: core::num::NonZeroU32::new(id.slot + 1).unwrap(),
                     last: id.slot,
                 });
             }
         })
     }
-    pub(crate) fn frozen_pages(&self) -> impl Iterator<Item = usize> + '_ {
-        let mut slot = self.frozen.as_ref().map(|batch| batch.first);
-        core::iter::from_fn(move || {
-            let page = slot? as usize / PAGE_SIZE;
-            while let Some(i) = slot {
-                if i as usize / PAGE_SIZE != page {
-                    break;
-                }
-                let Membership::Free(next) = self.rows.get(i).unwrap().membership else {
-                    unreachable!("frozen slot")
-                };
-                slot = next;
-            }
-            Some(page)
-        })
-    }
     pub fn advance_ack(&mut self, epoch: u64) {
         if let Some(batch) = self.frozen.take_if(|batch| batch.epoch <= epoch) {
-            self.rows.get_mut(batch.last).unwrap().membership = Membership::Free(self.heads.ready);
-            self.heads.ready = Some(batch.first);
+            self.rows.get_mut(batch.last).unwrap().membership =
+                self.heads.ready.map_or(3, |s| s + 4);
+            self.heads.ready = Some(batch.first_plus_one.get() - 1);
         }
     }
     fn write(&mut self, slot: u32, value: Meta, journal: &mut TxnJournal) -> Result<(), CoreFault> {
@@ -348,14 +330,10 @@ impl SlotAllocator {
             &mut self.heads.ready
         };
         let slot = if let Some(slot) = *head {
-            let Some(Meta {
-                membership: Membership::Free(next),
-                ..
-            }) = self.rows.get(slot)
-            else {
+            let Some(m) = self.rows.get(slot).filter(|m| m.membership >= 3) else {
                 return Err(CoreFault::StaleSlot);
             };
-            *head = *next;
+            *head = m.membership.checked_sub(4);
             slot
         } else {
             let slot = self.heads.next;
@@ -389,7 +367,7 @@ impl SlotAllocator {
             self.heads.issued = issued;
             number
         };
-        meta.membership = Membership::Live;
+        meta.membership = LIVE;
         self.write(slot, meta, journal)?;
         Ok(SlotId {
             slot,
@@ -429,17 +407,17 @@ impl SlotAllocator {
             self.heads.released_mounts += 1;
         }
         let mut meta = *self.rows.get(id.slot).ok_or(CoreFault::StaleSlot)?;
-        meta.membership = Membership::Retired;
+        meta.membership = 0;
         if let Some(generation) = id.generation.checked_add(1) {
             meta.generation = generation;
             if let Some(epoch) = epoch {
                 self.heads.pending = Some(epoch);
-                meta.membership = Membership::Waiting;
+                meta.membership = WAITING;
             } else {
-                meta.membership = Membership::Free(self.heads.free);
-                self.heads.free = Some(id.slot);
+                meta.membership = self.heads.free.replace(id.slot).map_or(3, |s| s + 4);
             }
         }
+        self.reclaim_pages = true;
         self.write(id.slot, meta, journal)
     }
 }

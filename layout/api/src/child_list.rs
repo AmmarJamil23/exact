@@ -258,15 +258,7 @@ impl FromIterator<PlacedChild> for ChildList {
         let mut buf = [ZERO_PLACED; INLINE_LIST_CAP];
         let mut len = 0usize;
         while len < INLINE_LIST_CAP {
-            let Some(item) = iter.next() else {
-                return Self(Chunks::Inline {
-                    len: len as u8,
-                    held: false,
-                    hint: 0,
-                    arena: Weak::new(),
-                    buf,
-                });
-            };
+            let Some(item) = iter.next() else { break };
             buf[len] = item;
             len += 1;
         }
@@ -279,9 +271,13 @@ impl FromIterator<PlacedChild> for ChildList {
                 buf,
             });
         }
-        let mut first_vec = Vec::with_capacity(CHUNK_SIZE);
+        let lo = iter.size_hint().0.saturating_add(INLINE_LIST_CAP);
+        let mut first_vec = Vec::with_capacity(lo.clamp(INLINE_LIST_CAP + 1, CHUNK_SIZE));
         first_vec.extend_from_slice(&buf);
         first_vec.extend(iter.by_ref().take(CHUNK_SIZE - INLINE_LIST_CAP));
+        if iter.peek().is_none() && first_vec.capacity() > first_vec.len() + 4 {
+            first_vec.shrink_to_fit();
+        }
         let mut total = first_vec.len();
         let first = Rc::new(Chunk::new(first_vec));
         if iter.peek().is_none() {

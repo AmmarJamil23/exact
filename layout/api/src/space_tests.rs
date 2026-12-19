@@ -20,9 +20,10 @@ fn space_interner_shrinks_after_post_burst_release() {
     for id in ids {
         assert!(interner.release(id));
     }
-    assert!(
-        interner.by_value.capacity() <= 64,
-        "retained {} slots",
+    assert_eq!(
+        interner.by_value.capacity(),
+        0,
+        "retained {} slots when empty",
         interner.by_value.capacity()
     );
     let space = ConstraintSpace {
@@ -33,8 +34,10 @@ fn space_interner_shrinks_after_post_burst_release() {
         ..Default::default()
     };
     let reused = interner.intern(&space, &SubtreeDeps::default());
+    assert_eq!(reused.0, 0, "empty interner rewinds space id allocator");
     assert_eq!(interner.get(reused), Some(&space));
     assert!(interner.release(reused));
+    assert_eq!(interner.by_value.capacity(), 0);
 }
 
 #[test]

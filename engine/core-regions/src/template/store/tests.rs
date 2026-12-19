@@ -398,3 +398,95 @@ fn step_arena_hash_deduplicates_identical_spans_and_separates_distinct_programs(
     assert_eq!(arena.intern(&p, item_a).unwrap(), id_a);
     assert_eq!(arena.intern(&p, zero).unwrap(), LITERAL_BODY);
 }
+
+#[test]
+fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
+    use exact_core_eval::ResourcePart;
+    assert!(core::mem::size_of::<DirectOp>() <= 8);
+    assert!(core::mem::size_of::<ExecBody>() <= 24);
+
+    struct ResourceScope {
+        record: Value,
+    }
+    impl Scope for ResourceScope {
+        fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
+            Ok(self.record.clone())
+        }
+        fn derive(&mut self, _: u32, _: usize) -> Result<Value, Trap> {
+            Ok(self.record.clone())
+        }
+        fn resource(&mut self, index: u32, part: ResourcePart, _: usize) -> Result<Value, Trap> {
+            assert_eq!(index, 0);
+            Ok(match part {
+                ResourcePart::Value => self.record.clone(),
+                ResourcePart::Pending => Value::Bool(true),
+                ResourcePart::Failed => Value::Bool(false),
+                ResourcePart::Current => Value::Bool(true),
+                _ => Value::Bool(false),
+            })
+        }
+        fn executable(&self, _: u32) -> Option<Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
+
+    let (mut b, _) = conditional();
+    let num = b.primitive(exact_plan::TypeKind::Number);
+    let zero = b.constant(&Value::Number(0.0));
+    let slot = b.slot("rec", num, zero);
+    let derive = b.derive("drec", num, zero);
+    let res = b.resource("items", "api", &[], num, None);
+    let mut emit = |f: &dyn Fn(&mut exact_plan::asm::Asm)| {
+        let mut a = exact_plan::asm::Asm::new();
+        f(&mut a);
+        b.code(a)
+    };
+    let cases = [
+        emit(&|a| {
+            a.load_slot(slot).field(1);
+        }),
+        emit(&|a| {
+            a.load_slot(slot).field(9);
+        }),
+        emit(&|a| {
+            a.load_derive(derive).field(0);
+        }),
+        emit(&|a| {
+            a.load_resource(res);
+        }),
+        emit(&|a| {
+            a.load_resource(res).field(1);
+        }),
+        emit(&|a| {
+            a.pending_resource(res);
+        }),
+        emit(&|a| {
+            a.failed_resource(res);
+        }),
+        emit(&|a| {
+            a.current_resource(res);
+        }),
+    ];
+    let p = b.finish().unwrap();
+    let mut arena = StepArena::new(exact_core_eval::lower);
+    let mut scope = ResourceScope {
+        record: Value::record(vec![Value::Number(7.0), Value::str("ok")]),
+    };
+    for code in cases {
+        let steps = exact_core_eval::lower(p.code(code)).unwrap();
+        let id = arena.intern(&p, code).unwrap();
+        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(_))));
+        let body = arena.exec(id, code);
+        assert_eq!(body.return_pc(), steps.last().unwrap().pc);
+        assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
+    }
+    scope.record = Value::Number(1.0);
+    for &code in &[cases[0], cases[2], cases[4]] {
+        let steps = exact_core_eval::lower(p.code(code)).unwrap();
+        let body = arena.program(&p, code).unwrap();
+        assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
+    }
+}

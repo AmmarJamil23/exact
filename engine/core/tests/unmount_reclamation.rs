@@ -294,3 +294,92 @@ fn small_post_burst_scroll_reuses_low_slots_and_bounds_retention() {
         );
     }
 }
+
+#[test]
+fn ack_before_release_records_reclaims_empty_node_and_layout_pages() {
+    let (mut session, root, _chrome) = new_session();
+    let (cold_bytes, cold_allocs) = live_stats();
+    let burst = session
+        .turn(|turn| {
+            let container = turn.layout_node(
+                "",
+                Some(root),
+                LayoutKind::Container,
+                Constraints::default(),
+                Default::default(),
+            )?;
+            let mut ids = Vec::with_capacity(1_501);
+            ids.push(container);
+            for i in 0..1_500 {
+                let id = turn.layout_node(
+                    &format!("post-ack-row-{i}"),
+                    Some(container),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+                turn.set_string_property(id, StringProperty::Label, &format!("lbl-{i}"))?;
+                ids.push(id);
+            }
+            Ok(ids)
+        })
+        .unwrap();
+    if let Some(rev) = session.take_revision() {
+        let ep = rev.epoch;
+        drop(rev);
+        session.acknowledge(ep).unwrap();
+        session.release_records();
+    }
+    let (peak_bytes, _) = live_stats();
+    session
+        .turn(|turn| {
+            for id in burst.into_iter().rev() {
+                turn.remove(id)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    if let Some(rev) = session.take_revision() {
+        let ep = rev.epoch;
+        drop(rev);
+        session.acknowledge(ep).unwrap();
+        session.release_records();
+    }
+    let (post_bytes, post_allocs) = live_stats();
+    let peak_growth = peak_bytes - cold_bytes;
+    let retained_bytes = post_bytes - cold_bytes;
+    let retained_allocs = post_allocs - cold_allocs;
+    assert!(
+        retained_bytes * 4 < peak_growth,
+        "ack-before-release retained {retained_bytes} B above cold idle (peak {peak_growth} B)"
+    );
+    assert!(
+        retained_allocs <= 32,
+        "ack-before-release leaked {retained_allocs} allocations above cold idle"
+    );
+}
+
+#[test]
+fn counted_order_tree_demotes_and_releases_storage_when_emptied() {
+    use exact_core::order_tree::CountedOrderTree;
+    let mut trees: Vec<CountedOrderTree> = (0..64).map(|_| CountedOrderTree::default()).collect();
+    let (before_bytes, before_allocs) = live_stats();
+    for tree in &mut trees {
+        for i in 0..24u32 {
+            tree.insert_at(i, SlotId::initial(i), 1).unwrap();
+        }
+        assert_eq!(tree.len(), 24);
+        for i in 0..24u32 {
+            tree.remove(SlotId::initial(i)).unwrap();
+        }
+        assert!(tree.is_empty());
+    }
+    let (after_bytes, after_allocs) = live_stats();
+    assert_eq!(after_bytes - before_bytes, 0);
+    assert_eq!(after_allocs - before_allocs, 0);
+    // Remounting into demoted trees works cleanly.
+    for tree in &mut trees {
+        tree.insert_at(0, SlotId::initial(7), 1).unwrap();
+        assert_eq!(tree.select_logical(0).unwrap(), SlotId::initial(7));
+    }
+}

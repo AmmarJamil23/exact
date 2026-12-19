@@ -60,3 +60,44 @@ fn bounded_body_cache_evicts_oldest_and_relowers_identically() {
     assert_eq!(first[0].operand, reloaded[0].operand);
     assert_eq!(bodies.cache.borrow().0.len(), BODY_CACHE_LIMIT);
 }
+
+#[test]
+fn step_budget_evicts_large_bodies_and_skips_oversized_entries() {
+    use exact_plan::Opcode::{Number, Pop, Return};
+    let mut plan = Plan::default();
+    let mut push_body = |n: u32, pairs: usize| -> Code {
+        let code = plan.code.to_mut();
+        let offset = code.len() as u32;
+        for _ in 0..pairs {
+            code.push(Number as u8);
+            code.extend_from_slice(&0.0f64.to_le_bytes());
+            code.push(Pop as u8);
+        }
+        code.push(Number as u8);
+        code.extend_from_slice(&(n as f64).to_le_bytes());
+        code.push(Return as u8);
+        Code {
+            offset,
+            len: code.len() as u32 - offset,
+        }
+    };
+    let spans: Vec<_> = (0..120).map(|i| push_body(i, 40)).collect(); // 82 steps each
+    let oversized = push_body(999, BODY_CACHE_STEP_LIMIT / 2 + 16);
+
+    let bodies = Bodies::new(exact_core_eval::lower);
+    for &sp in &spans {
+        let steps = bodies.resolve(&plan, sp).unwrap();
+        assert_eq!(steps.len(), 82);
+    }
+    let retained_entries = bodies.cache.borrow().0.len();
+    let retained_steps = bodies.cache.borrow().3;
+    assert!(retained_steps <= BODY_CACHE_STEP_LIMIT);
+    assert!(retained_entries < spans.len());
+    assert_eq!(retained_steps, retained_entries * 82);
+
+    // Oversized body resolves cleanly without flushing the hot cache.
+    let big = bodies.resolve(&plan, oversized).unwrap();
+    assert!(big.len() > BODY_CACHE_STEP_LIMIT);
+    assert_eq!(bodies.cache.borrow().0.len(), retained_entries);
+    assert_eq!(bodies.cache.borrow().3, retained_steps);
+}
