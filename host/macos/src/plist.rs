@@ -70,14 +70,26 @@ pub(crate) fn render_plan_plist(
 
 fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Result<String, String> {
     config.validate()?;
-    let exec = xml_escape(&config.executable_name());
-    let name = xml_escape(&config.name);
-    let id = xml_escape(&config.bundle_id);
-    let ver = xml_escape(&config.version);
-    let build = xml_escape(&config.build_number);
-    let min_os = xml_escape(&config.minimum_os);
+    let mut metadata = String::new();
+    for (key, value) in [
+        ("CFBundleDevelopmentRegion", "en"),
+        ("CFBundleDisplayName", &config.name),
+        ("CFBundleExecutable", &config.executable_name()),
+        ("CFBundleIdentifier", &config.bundle_id),
+        ("CFBundleInfoDictionaryVersion", "6.0"),
+        ("CFBundleName", &config.name),
+        ("CFBundlePackageType", "APPL"),
+        ("CFBundleShortVersionString", &config.version),
+        ("CFBundleVersion", &config.build_number),
+        ("LSMinimumSystemVersion", &config.minimum_os),
+    ] {
+        metadata.push_str(&format!(
+            "  <key>{key}</key>\n  <string>{}</string>\n",
+            xml_escape(value)
+        ));
+    }
     let start_url = xml_escape(&config.start_url);
-    let flag = |key: &str, enabled, pad: &str| {
+    let flag = |key: &str, enabled: bool, pad: &str| {
         if enabled {
             format!("{pad}<key>{key}</key>\n{pad}<true/>\n")
         } else {
@@ -85,16 +97,28 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         }
     };
     let accessory = flag("LSUIElement", config.accessory, "  ");
-    let otp = flag(
-        "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac",
-        config.explicit_otp_autofill,
-        "  ",
-    );
+    let otp_key = "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac";
+    let otp = flag(otp_key, config.explicit_otp_autofill, "  ");
     let keep = flag("keepRunning", config.window.keep_running, "    ");
     let compact = flag("compactToolbar", config.window.compact_toolbar, "    ");
-    let mut sizes = String::new();
-    for (key, value) in config.window.dimensions() {
-        sizes.push_str(&format!("    <key>{key}</key>\n    <real>{value}</real>\n"));
+    let dimensions = |window: &crate::WindowConfig| {
+        let mut xml = String::new();
+        for (k, v) in window.dimensions() {
+            xml.push_str(&format!("    <key>{k}</key>\n    <real>{v}</real>\n"));
+        }
+        xml
+    };
+    let mut sizes = dimensions(&config.window);
+    if !config.named_windows.is_empty() {
+        sizes.push_str("    <key>named</key>\n    <dict>\n");
+        for (name, window) in &config.named_windows {
+            let key = xml_escape(name);
+            let size = dimensions(window);
+            sizes.push_str(&format!(
+                "      <key>{key}</key>\n      <dict>\n{size}      </dict>\n"
+            ));
+        }
+        sizes.push_str("    </dict>\n");
     }
     let fonts = if has_bundled_fonts {
         "  <key>ATSApplicationFontsPath</key>\n  <string>assets/fonts</string>\n"
@@ -129,45 +153,22 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
     let url_types = if config.url_schemes.is_empty() {
         String::new()
     } else {
-        let mut s = String::from(
-            "  <key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>",
-        );
-        s.push_str(&id);
-        s.push_str("</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n");
+        let mut schemes = String::new();
         for scheme in &config.url_schemes {
-            s.push_str("        <string>");
-            s.push_str(&xml_escape(scheme));
-            s.push_str("</string>\n");
+            schemes.push_str(&format!(
+                "        <string>{}</string>\n",
+                xml_escape(scheme)
+            ));
         }
-        s.push_str("      </array>\n    </dict>\n  </array>\n");
-        s
+        let id = xml_escape(&config.bundle_id);
+        format!("  <key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{id}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n{schemes}      </array>\n    </dict>\n  </array>\n")
     };
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleDisplayName</key>
-  <string>{name}</string>
-  <key>CFBundleExecutable</key>
-  <string>{exec}</string>
-  <key>CFBundleIdentifier</key>
-  <string>{id}</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>{name}</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>{ver}</string>
-  <key>CFBundleVersion</key>
-  <string>{build}</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>{min_os}</string>
-  <key>NSHighResolutionCapable</key>
+{metadata}  <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
