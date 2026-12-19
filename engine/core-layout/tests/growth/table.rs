@@ -153,20 +153,20 @@ intern_calc | calc | layout/api/src/incremental.rs:357
 write | queued | layout/api/src/job.rs:1040
 write | column-c | layout/api/src/fragment.rs:997
 start | column-c | layout/api/src/fragment.rs:997
-write | depth refusal:u | layout/api/src/style.rs:1118
+write | depth refusal:u | layout/api/src/style.rs:1150
 start | refusal | layout/api/src/style/admission.rs:192
 LayoutCheckpoints::poll | refusal | layout/api/src/style/admission.rs:192
 txn_remove_begin | depth refusal:u | layout/api/src/style/undo.rs:237
 txn_remove_step | depth refusal:u | layout/api/src/incremental.rs:929
-txn_reparent | depth refusal:u | layout/api/src/style.rs:1329
+txn_reparent | depth refusal:u | layout/api/src/style.rs:1361
 txn_remove_begin | * | layout/api/src/style/order.rs:90
 txn_reparent | * | layout/api/src/style/order.rs:90
-rollback_txn | grid-t | layout/api/src/style.rs:614
-rollback_txn | depth refusal:u | layout/api/src/style.rs:1148
+rollback_txn | grid-t | layout/api/src/style.rs:646
+rollback_txn | depth refusal:u | layout/api/src/style.rs:1180
 rollback_txn | * | layout/api/src/style/order.rs:90
 commit_txn | grid-t | layout/api/src/incremental.rs:59
-txn_set_style | grid-t | layout/api/src/style.rs:614
-txn_set_shared_style | grid-t | layout/api/src/style.rs:614
+txn_set_style | grid-t | layout/api/src/style.rs:646
+txn_set_shared_style | grid-t | layout/api/src/style.rs:646
 txn_set_text | held sparse | layout/api/src/pages.rs:486
 txn_set_text | * | layout/api/src/incremental.rs:782
 txn_set_style | held sparse | layout/api/src/pages.rs:486
@@ -190,8 +190,8 @@ step | column-c | layout/api/src/fragment.rs:935
 LayoutReleases::step | column | layout/api/src/retirement.rs:88
 step | chars:collapsed | text/engine/src/whitespace.rs:196
 LayoutCheckpoints::poll | chars:collapsed | text/engine/src/whitespace.rs:196
-step | chars:only | layout/api/src/style.rs:883
-LayoutCheckpoints::poll | chars:only | layout/api/src/style.rs:883
+step | chars:only | layout/api/src/style.rs:915
+LayoutCheckpoints::poll | chars:only | layout/api/src/style.rs:915
 step after a failed reply | * | layout/block/src/shaper.rs:135
 drain_releases | chars shaping fonts | layout/api/src/job.rs:486
 step | chars:long chars:closing shaping | layout/api/src/job.rs:486
@@ -594,7 +594,7 @@ fn every_site_names_a_call() {
     );
     assert_eq!(
         site(Call::Reparent, "depth"),
-        "layout/api/src/style.rs:1329"
+        "layout/api/src/style.rs:1361"
     );
     assert_eq!(
         site(Call::Reparent, "children:first"),
@@ -603,7 +603,7 @@ fn every_site_names_a_call() {
     assert_eq!(site(Call::Cancel, "depth"), "-");
     // A world is named by its whole prefix: the paragraph of one script is not the one
     // of only white space.
-    let blank = "layout/api/src/style.rs:883";
+    let blank = "layout/api/src/style.rs:915";
     assert_eq!(site(Call::Step, "chars:only-whitespace"), blank);
     assert_eq!(site(Call::RevalidatePoll, "chars:only-whitespace"), blank);
     // A paragraph of one script holds no bracket, and no cell of it is the itemizer's
