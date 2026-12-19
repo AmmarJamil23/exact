@@ -368,10 +368,9 @@ final class KeyboardHost: NSObject {
     else { return }
     let target = window === host ? controller.sessions.first { Self.owns(input, in: $0) } : nil
     if target !== owner { retireEditor() }
-    if let target {
-      owner = target
-      editor = input
-    }
+    guard let target else { return }
+    owner = target
+    editor = input
   }
 
   @objc private func expire(_ note: NSNotification) {
@@ -445,9 +444,8 @@ final class KeyboardHost: NSObject {
     } else if let docked {
       local = docked
     } else {
-      let guide = root.keyboardLayoutGuide.layoutFrame
-      guard guide.minY < root.safeAreaLayoutGuide.layoutFrame.maxY else { return (1, .zero) }
-      local = guide
+      local = root.keyboardLayoutGuide.layoutFrame
+      guard local.minY < root.safeAreaLayoutGuide.layoutFrame.maxY else { return (1, .zero) }
     }
     guard !local.isEmpty, local.intersects(root.bounds) else { return (1, .zero) }
     let rect = view.convert(local, from: root).offsetBy(
