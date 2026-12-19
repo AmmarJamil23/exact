@@ -285,7 +285,7 @@ pub(crate) fn pump(modules: bool, js: bool, views: bool, out: &mut String) {
 }
 "#),
         (true,false) => out.push_str("@MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool { view.pumpAppModules(); return false }\n"),
-        (false,true) => out.push_str("func pumpIbexCarrier(_ view: SessionView) -> Bool { IbexCarrierHost.attached(to: view)?.pumpSession(view.session) ?? false }\n"),
+        (false,true) => out.push_str("@MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool { IbexCarrierHost.attached(to: view)?.pumpAttached({ [weak view] in view?.session }) { [weak view] in view?.take() } ?? false }\n"),
         (false,false) => {}
     }
 }

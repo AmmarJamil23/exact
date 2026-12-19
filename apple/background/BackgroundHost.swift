@@ -87,8 +87,18 @@ func exactStartBackgroundHost(
   if let existing = exactBackgroundHost(for: app) {
     return existing
   }
+  let permitted =
+    (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])
+    .map(Set.init)
+  let liveBundleId = Bundle.main.bundleIdentifier
   let declarations = tasks.map { task in
-    ExactBackgroundTaskDeclaration(
+    let slotId: String? =
+      if let permitted, liveBundleId != nil, !permitted.contains(task.slotIdentifier) {
+        nil
+      } else {
+        task.slotIdentifier
+      }
+    return ExactBackgroundTaskDeclaration(
       id: task.id,
       kind: task.processing ? .processing : .refresh,
       handler: task.handler,
@@ -97,11 +107,11 @@ func exactStartBackgroundHost(
         charging: task.requiresExternalPower,
         requiresProcessing: task.processing
       ),
-      slotIdentifier: task.slotIdentifier
+      slotIdentifier: slotId
     )
   }
   let store = ExactBackgroundFileRegistrationStore.canonicalApplicationSupport()
-  let bundleId = Bundle.main.bundleIdentifier ?? "exact.app"
+  let bundleId = liveBundleId ?? "exact.app"
   let coordinator = ExactBackgroundCoordinator(
     store: store,
     scheduler: BGTaskScheduler.shared,

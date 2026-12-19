@@ -1151,10 +1151,6 @@ impl SwiftHooks {
         if self.ibex_carrier {
             out.push_str(
                 "func installIbexCarrier(_ screen: ScreenController, _ view: SessionView) { IbexCarrierHost.attach(screen.prepareIbexCarrier() as? IbexCarrierHost, to: view) }\n\
-<<<<<<< HEAD
-=======
-                 @MainActor func pumpIbexCarrier(_ view: SessionView) -> Bool { IbexCarrierHost.attached(to: view)?.pumpAttached({ [weak view] in view?.session }) { [weak view] in view?.take() } ?? false }\n\
->>>>>>> 2354a9c1fb (Run bundled iOS module calls outside the UI turn)
                  func closeIbexCarrierHost(_ view: SessionView) { IbexCarrierHost.detach(from: view) }\n",
             );
         }

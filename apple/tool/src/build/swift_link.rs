@@ -953,9 +953,6 @@ fn link_and_finalize(
         args.extend(strings(&["-framework", "CoreText"]));
     }
     ctx.own.link_frameworks(ctx.canvas, !reference, &mut args);
-    if simulator && secrets && ctx.origin.is_none_or(|origin| origin.account.is_none()) {
-        account_origin::entitle(&mut args, ctx.bundle, ctx.identifier)?;
-    }
     delivery::link(&mut args, ctx.delivery_json.is_some(), simulator)?;
     account_origin::link(&mut args, ctx.auth.is_some(), ctx.origin, simulator)?;
     let entitlements = entitle_simulator_app_modules(
@@ -966,6 +963,13 @@ fn link_and_finalize(
         &ctx.own.packages,
         ctx.origin.is_some_and(|origin| origin.account.is_some()),
     )?;
+    if entitlements.dir.is_none()
+        && simulator
+        && secrets
+        && ctx.origin.is_none_or(|origin| origin.account.is_none())
+    {
+        account_origin::entitle(&mut args, ctx.bundle, ctx.identifier)?;
+    }
     world::link_if_selected(
         &root(),
         ctx.app_dir,
