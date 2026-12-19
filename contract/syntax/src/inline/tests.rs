@@ -889,6 +889,11 @@ fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let local = value
     n = local
   action later(value: number):
+    match some(1):
+      some(value):
+        store(value)
+      none:
+        store(7)
     let copy = value
     store(copy)
   view:
@@ -905,9 +910,9 @@ fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let later = &actions[3];
     assert_eq!(later.body.as_ptr(), storage, "rename the caller in place");
     assert_eq!(later.params[0].name, "value@c8");
-    assert!(matches!(&later.body[0],
+    assert!(matches!(&later.body[1],
         crate::ast::Stmt::Let { name, expr: Expr::Ident(read, _), .. }
-        if name == "copy@b9" && read == "value@c8"));
+        if name == "copy@b10" && read == "value@c8"));
 }
 
 #[test]
