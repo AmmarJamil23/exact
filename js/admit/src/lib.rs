@@ -14,7 +14,7 @@ use analysis::{
     is_forbidden_builtin_specifier, is_foreign_global, is_nondeterministic_global,
     is_provably_numeric_bracket, is_safe_math_member, static_member_after, ConstStrEval,
 };
-use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
+use lex::{import_meta_at, is_member_op, tokenize, TokKind};
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
 fn restricted_member(name: &str) -> bool {
@@ -676,33 +676,22 @@ fn inspect(
             // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
             // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
             if prev_is_typeof {
-                let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
-                {
-                    match tokens.get(i + 2) {
-                        Some(Tok {
-                            kind: TokKind::Ident(m),
-                            end,
-                            ..
-                        }) => Some((m.as_ref(), i + 3, *end)),
-                        _ => None,
+                let dot_member = tokens
+                    .get(i + 1)
+                    .filter(|t| t.kind == TokKind::Dot)
+                    .and_then(|_| static_member_after(&tokens, i));
+                let (symbol, after_idx, end) = match dot_member {
+                    Some((m, next, end)) if !restricted_member(&m) => {
+                        (format!("typeof {name}.{m}"), next, end)
                     }
-                } else {
-                    None
+                    _ => (format!("typeof {name}"), i + 1, tok.end),
                 };
-                let (sym, after_idx, end) = match dot_member {
-                    Some((m, next_i, e)) if !matches!(m, "constructor" | "eval" | "Function") => {
-                        (format!("typeof {name}.{m}"), next_i, e)
-                    }
-                    Some(_) => (String::new(), 0, 0),
-                    None => (format!("typeof {name}"), i + 1, tok.end),
-                };
-                if !sym.is_empty()
-                    && tokens
-                        .get(after_idx)
-                        .is_none_or(|t| !is_continuation(&t.kind))
+                if tokens
+                    .get(after_idx)
+                    .is_none_or(|t| !is_continuation(&t.kind))
                 {
                     report.guarded_probes.push(Finding {
-                        symbol: sym,
+                        symbol,
                         line: tok.line,
                         byte_start: tok.start,
                         byte_end: end,

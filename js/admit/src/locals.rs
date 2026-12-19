@@ -87,7 +87,7 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
-                if numeric(&member.expression, &numbers, 0) || literal_choice(&member.expression) {
+                if numeric(&member.expression, &numbers, 0) || known_name(&member.expression) {
                     locals.proven_members.insert(member.span.end as usize);
                 }
                 continue;
@@ -114,9 +114,10 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     locals
 }
 
-fn literal_choice(expr: &Expression<'_>) -> bool {
-    let Expression::ConditionalExpression(choice) = expr.without_parentheses() else {
-        return false;
+fn known_name(expr: &Expression<'_>) -> bool {
+    let expr = expr.without_parentheses();
+    let Expression::ConditionalExpression(choice) = expr else {
+        return matches!(expr, Expression::UnaryExpression(op) if op.operator.is_typeof());
     };
     let allowed = |expr: &Expression<'_>| match expr.without_parentheses() {
         Expression::StringLiteral(s) => s

@@ -312,6 +312,8 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
             "nested template import",
             "export const x = `${`a${import('node:fs')}`}`;",
         ),
+        ("restricted typeof operand", "const tag = typeof globalThis.require;"),
+        ("restricted typeof key operand", "const tag = map[typeof x.require];"),
         ("typeof call", "export const x = typeof Math.random();"),
         (
             "bare Function",
@@ -686,6 +688,7 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let proven = [
+        "function origin(map, def) { return map[typeof def.value]; }",
         "function pad(s, dir) { return s[dir === 'right' ? 'padEnd' : 'padStart'](8, '0'); }",
         "function f(a, i) { const j = (i + 2) % 10; a[j] = a[(i + 4) % 10]; }",
         "function f(a, i) { a[i / 2] = a[(i >>> 2) + 1] + a[2 * i]; }",
@@ -705,6 +708,8 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, i) { return a[typeof a[i]]; }",
+        "function f(a, i) { return a[typeof i + i]; }",
         "function f(a, i) { return a[i ? 'x' : 'constr\\u0075ctor']; }",
         "function f(a, i) { return a[i ? 'toLocaleString' : 'x'](); }",
         "function f(a, i) { return a[i ? 'x' : i]; }",
