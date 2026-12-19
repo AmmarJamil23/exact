@@ -18,7 +18,7 @@ pub(crate) struct Locals {
     pub native_intl: Option<super::Finding>,
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
-    pub numeric_members: HashSet<usize>,
+    pub proven_members: HashSet<usize>,
     pub annotations: HashMap<usize, usize>,
 }
 
@@ -87,8 +87,8 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
-                if numeric(&member.expression, &numbers, 0) {
-                    locals.numeric_members.insert(member.span.end as usize);
+                if numeric(&member.expression, &numbers, 0) || literal_choice(&member.expression) {
+                    locals.proven_members.insert(member.span.end as usize);
                 }
                 continue;
             }
@@ -112,6 +112,39 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
             .insert((span.start as usize, span.end as usize));
     }
     locals
+}
+
+fn literal_choice(expr: &Expression<'_>) -> bool {
+    let Expression::ConditionalExpression(choice) = expr.without_parentheses() else {
+        return false;
+    };
+    let allowed = |expr: &Expression<'_>| match expr.without_parentheses() {
+        Expression::StringLiteral(s) => s
+            .value
+            .as_str()
+            .is_some_and(|name| !super::restricted_member(name) && !locale_method(name)),
+        _ => false,
+    };
+    allowed(&choice.consequent) && allowed(&choice.alternate)
+}
+
+fn locale_call(name: &str) -> bool {
+    matches!(
+        name,
+        "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString"
+    )
+}
+
+fn locale_method(name: &str) -> bool {
+    locale_call(name)
+        || matches!(
+            name,
+            "localeCompare"
+                | "toLocaleLowerCase"
+                | "toLocaleUpperCase"
+                | "formatToParts"
+                | "formatRangeToParts"
+        )
 }
 
 /// The manifest records possible uses. Only a runtime dependency on the
@@ -158,28 +191,19 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
                 else {
                     continue;
                 };
-                match name {
-                    "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" => {
-                        locals.uses_intl = true;
-                        let Some(AstKind::CallExpression(call)) = parent() else {
-                            continue;
-                        };
-                        if call.callee.get_inner_expression().span() != node.span() {
-                            continue;
-                        }
-                        name.to_owned()
-                    }
-                    "Intl" if member.object().is_specific_id("globalThis") => {
-                        locals.uses_intl = true;
-                        continue;
-                    }
-                    "localeCompare" | "toLocaleLowerCase" | "toLocaleUpperCase"
-                    | "formatToParts" | "formatRangeToParts" => {
-                        locals.uses_intl = true;
-                        continue;
-                    }
-                    _ => continue,
+                if !locale_method(name)
+                    && !(name == "Intl" && member.object().is_specific_id("globalThis"))
+                {
+                    continue;
                 }
+                locals.uses_intl = true;
+                if !locale_call(name)
+                    || !matches!(parent(), Some(AstKind::CallExpression(call))
+                    if call.callee.get_inner_expression().span() == node.span())
+                {
+                    continue;
+                }
+                name.to_owned()
             }
         };
         let start = node.span().start as usize;
