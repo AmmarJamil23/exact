@@ -400,6 +400,11 @@ select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
 
+In Notes, paste two words separated by a tab. Put the caret just after
+the tab and press **Ctrl+Backspace**. Both words should remain. Undo,
+then press **Ctrl+Shift+Left** to select just the tab. Try two tabs in
+a row. Each takes one step. A run of thin spaces takes a single step.
+
 Hold **Backspace** or **Delete** across a line break or a sequence
 of joined emoji. When Windows sends several presses at once, the
 first removes any selection. The rest remove whole characters, or
@@ -485,6 +490,11 @@ to show the email range. The page should reveal the email field
 while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
+
+Replace **Message** with `A🚆 Platform_24 19.45`. On the document range,
+`GetText(2)` should return `A` because the train needs two UTF-16 units.
+`GetText(3)` should include the train. Check that `GetText(-1)` keeps
+the underscore and the decimal point.
 
 In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
 end. Ask UI Automation for **🦊oak** with case ignored. Check that
@@ -809,17 +819,27 @@ cargo test -p exact-windows-editor
 
 On Windows, compare word movement with a native Rich Edit control. The
 test and the apps use the same Windows compatibility and DPI manifest.
+Insert each sample into an empty control and check the full text. On
+Windows 11 ARM64, passing `3 500 kg` as the window title during creation
+can drop the leading digit.
+
 Run with and without Chinese and Japanese language support. With both
-dictionaries present, expect 270 matching movements. When Windows
+dictionaries present, expect 766 matching movements. When Windows
 reports language-neutral rules for either language, Rich Edit can move
 by character. The test checks those steps and the editor's ICU word
 boundaries independently and reports how many moves differ. It also
 checks Japanese movement after an editor closes and a new thread opens
 another editor.
 
+The first command also checks a Japanese phrase between long runs of
+tab-separated text. The phrase has the same word boundaries as it does
+on its own. In the surrounding text, check that Ctrl+Right in
+`ab_3.14` stops before and after the underscore.
+
 The second command measures the first Ctrl+Left on a long line and 100
-repeats. A field remembers word positions for one unchanged line, up
-to 65,536 positions. These measurements exclude keyboard delivery,
+repeats. The first move prepares the whole line for Windows. The field
+remembers up to 65,536 word positions for one unchanged line. Editing it
+invalidates those positions. The timings exclude keyboard delivery,
 layout and paint.
 
 ```powershell

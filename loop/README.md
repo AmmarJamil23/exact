@@ -652,9 +652,11 @@ then `prepare`, the derived Cargo build and the check, under hourly's deadlines.
 Its preparation and check see the row's platform in `EXACT_DEFECTS_PLATFORM`, so a
 unit that serves several platforms may run that platform's leg alone. A unit shared
 by several rows of one platform runs once, and once for each platform whose rows name
-it. Only a check that exits zero and prints
-`seed refused: <seed> :: <diagnostic>` qualifies; for an active row the
-diagnostic must contain `expect`.
+it. A check qualifies only if it exits zero and prints
+`seed refused: <seed> :: <diagnostic>` at the start of a line. An active row's
+diagnostic must contain `expect`. With one test thread, Rust's test harness
+prints the test name without a newline. In Rust probes, call `eprintln!()`
+before printing the witness so it starts on its own line.
 
 The runner writes one JSON line per selected row, even on a refusal. Each record
 carries the status (`qualified`, `refused`, `unavailable`, `interrupted` or
@@ -859,7 +861,9 @@ A package with a build script whose inputs are not declared is selected by every
 
 The hourly dispatcher derives compilation and execution from each declared command.
 It compiles recognized Cargo test, build, run and clippy commands alone with JSON
-artifact output. Preparations stay attached to their checks: a row that prepares
+artifact output. For these builds, a command that sets `RUSTFLAGS` drops any
+inherited `CARGO_ENCODED_RUSTFLAGS` so Cargo compiles the declared configuration.
+Preparations stay attached to their checks: a row that prepares
 inputs runs its preparation and check together under declared build ownership. Identical compilation arguments share one build within the
 invocation; each declared filter still executes. Test filters and harness arguments are retained. Tests run
 from the package manifest directory with its Cargo package variables, Rustup toolchain selection, binary paths and

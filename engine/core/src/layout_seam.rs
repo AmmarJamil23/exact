@@ -329,7 +329,7 @@ pub struct Extended {
     /// Native decoration propagated through ancestors, kept beside the authored wire row.
     #[cfg(exact_typography)]
     pub decoration: u8,
-    /// Packed scroll-snap state (low nibble type, high nibble align), kept beside the wire row.
+    /// Snap type in bits 0–2, stop in bit 3 and alignment in bits 4–7.
     pub snap: u8,
     /// Keep scroll presence and indicator policy in their wire bits. This leaves
     /// room for a frozen root size without growing the stored extension.
@@ -462,8 +462,10 @@ struct MountKey {
 #[derive(Clone)]
 struct KeptStyle {
     style: Shared,
+    hash: u64,
     memo: Option<MountKey>,
 }
+use session::style_hash;
 impl PartialEq for Shared {
     fn eq(&self, other: &Self) -> bool {
         self.0.identical(&other.0) || *self.get() == *other.get()
@@ -479,6 +481,7 @@ impl core::fmt::Debug for Shared {
 pub(crate) struct LayoutRow {
     #[cfg(exact_mac_markdown)]
     markdown: bool,
+    formatted_time: bool,
     reads_body: bool,
     kind: LayoutKind,
     text: Text,
@@ -515,6 +518,7 @@ pub(crate) struct Unstyled {
     pub kind: LayoutKind,
     pub text: Text,
     pub site: StyleSite,
+    pub inline: InlineStyle,
     pub parent: Option<SlotId>,
     pub space: Constraints,
 }
@@ -542,6 +546,7 @@ pub struct LayoutSeam {
     pub(crate) named: Option<Box<named::Held>>,
     insets: Option<Box<insets::Insets>>,
     needs_flush: bool,
+    has_mount_memo: bool,
     /// The pool every row's style is an entry of, the styles of the boxes most recently
     /// styled, and the place of the oldest of them. A turn's replacements are journaled:
     /// a refused turn leaves the committed list. The place of the style last found is where
@@ -558,9 +563,13 @@ pub struct LayoutSeam {
 impl LayoutSeam {
     #[inline]
     fn clear_mount_memo(&mut self) {
+        if !self.has_mount_memo {
+            return;
+        }
         for kept in &mut self.styles {
             kept.memo = None;
         }
+        self.has_mount_memo = false;
     }
     pub(crate) fn begin(&mut self, driver: &mut Option<Box<dyn LayoutDriver>>) {
         #[cfg(debug_assertions)]
@@ -661,6 +670,20 @@ impl LayoutSeam {
     pub(crate) fn parent(&self, id: SlotId) -> Result<Option<SlotId>, CoreFault> {
         Ok(self.row(id)?.parent)
     }
+    pub(crate) fn output_and_extended(
+        &self,
+        id: SlotId,
+        borders: Option<BorderReader>,
+    ) -> Option<(LayoutOutput, Option<Extended>)> {
+        #[cfg(test)]
+        self.output_reads.set(self.output_reads.get() + 1);
+        let row = self.rows.get(id)?;
+        let style = row.style.get();
+        Some((
+            row.output_with_style(&style),
+            row.extended_with_style(&style, borders, self.body),
+        ))
+    }
     pub fn output(&self, id: SlotId) -> Option<LayoutOutput> {
         #[cfg(test)]
         self.output_reads.set(self.output_reads.get() + 1);
@@ -692,15 +715,17 @@ impl LayoutSeam {
         retained: Option<alloc::rc::Rc<ComputedStyle>>,
         j: &mut TxnJournal,
     ) -> Result<Shared, CoreFault> {
+        let hash = style_hash(&style);
         let mut at = usize::from(self.last);
         for _ in 0..self.styles.len() {
             if at >= self.styles.len() {
                 at = 0;
             }
             let held = &mut self.styles[at];
-            if *held.style.get() == style {
+            if held.hash == hash && *held.style.get() == style {
                 if memo.is_some() {
                     held.memo = memo;
+                    self.has_mount_memo = true;
                 }
                 self.last = at as u8;
                 return Ok(held.style.clone());
@@ -712,8 +737,12 @@ impl LayoutSeam {
             self.styles.try_reserve_exact(KEPT)?;
         }
         let shared = Shared(self.pool.put(StoredStyle::new(style, retained)?)?);
+        if memo.is_some() {
+            self.has_mount_memo = true;
+        }
         let entry = KeptStyle {
             style: shared.clone(),
+            hash,
             memo,
         };
         let full = self.styles.len() == KEPT;
@@ -736,8 +765,10 @@ impl LayoutSeam {
     pub(crate) fn rollback_style(&mut self, at: u8, replaced: Option<Shared>) {
         match (replaced, self.styles.get_mut(usize::from(at))) {
             (Some(old), Some(place)) => {
+                let hash = style_hash(&old.get());
                 *place = KeptStyle {
                     style: old,
+                    hash,
                     memo: None,
                 };
                 self.oldest = at;
@@ -752,6 +783,10 @@ impl LayoutSeam {
             return Err(CoreFault::TypeMismatch);
         }
         Ok(())
+    }
+    pub(crate) fn is_progress(&self, id: SlotId) -> bool {
+        self.row(id)
+            .is_ok_and(|r| matches!(r.kind, LayoutKind::Progress | LayoutKind::ProgressBar))
     }
     pub(crate) fn is_text_paragraph(&self, id: SlotId) -> bool {
         self.row(id)
@@ -782,6 +817,7 @@ impl LayoutSeam {
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let Unstyled {
+            inline,
             kind,
             text,
             site,
@@ -813,33 +849,38 @@ impl LayoutSeam {
         {
             self.counters.restyle_visits += 1;
         }
-        let inline = InlineStyle::default();
-        let mount_key = self.insets.is_none().then(|| MountKey {
+        let mount_key = MountKey {
             site: site.ptr_key(),
             parent_style: parent
                 .and_then(|p| self.rows.get(p))
                 .map_or(0, |r| r.style.ptr_key()),
             kind,
             is_last: parent.is_some(),
-        });
-        let memo_hit = mount_key.and_then(|key| {
-            let mut at = usize::from(self.last);
-            for _ in 0..self.styles.len() {
-                if at >= self.styles.len() {
-                    at = 0;
+        };
+        // The mount key describes a box before any inline declarations.
+        let memo_hit = (self.has_mount_memo && inline.is_empty())
+            .then(|| {
+                let mut at = usize::from(self.last);
+                for _ in 0..self.styles.len() {
+                    if at >= self.styles.len() {
+                        at = 0;
+                    }
+                    if self.styles[at].memo == Some(mount_key) {
+                        self.last = at as u8;
+                        return Some(self.styles[at].style.clone());
+                    }
+                    at += 1;
                 }
-                if self.styles[at].memo == Some(key) {
-                    self.last = at as u8;
-                    return Some(self.styles[at].style.clone());
-                }
-                at += 1;
-            }
-            None
-        });
+                None
+            })
+            .flatten();
         let (style, named, inherits) = if let Some(hit) = memo_hit {
             let (named, inherits) = {
-                let s = hit.get();
-                (s.named, s.inherits)
+                let style = hit.get();
+                if let Some(insets) = &mut self.insets {
+                    insets.mark(id, None, Some(&style), j)?;
+                }
+                (style.named, style.inherits)
             };
             (hit, named, inherits)
         } else {
@@ -855,9 +896,12 @@ impl LayoutSeam {
                 self.insets.as_deref(),
                 self.border_grid,
             )?;
-            let cacheable = mount_key.filter(|_| {
-                !style.has_tokens() && parent_style.as_deref().is_none_or(|p| !p.has_tokens())
-            });
+            let cacheable = (inline.is_empty()
+                && !style.has_custom_tokens()
+                && parent_style
+                    .as_deref()
+                    .is_none_or(|p| !p.has_custom_tokens()))
+            .then_some(mount_key);
             drop(parent_style);
             let (named, inherits) = (style.named, style.inherits);
             if let Some(insets) = &mut self.insets {
@@ -876,6 +920,7 @@ impl LayoutSeam {
         let row = LayoutRow {
             #[cfg(exact_mac_markdown)]
             markdown: false,
+            formatted_time: false,
             reads_body: false,
             kind,
             text,

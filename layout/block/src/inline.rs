@@ -87,6 +87,8 @@ pub(crate) struct Paragraph {
     plain_cacheable: bool,
     /// Incremental O(1)-per-node digest of visited text node versions/epochs.
     text_digest: u64,
+    /// Deferred single leaf text node awaiting a `PreparedCoreCache` probe before copying.
+    deferred_text: Option<NodeKey>,
 }
 pub(crate) enum InlineStep {
     Work(FrameStep),
@@ -120,6 +122,7 @@ fn start(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey
         text,
         f.intrinsic(),
         run_index,
+        f.walk().is_empty(),
     );
     if f.intrinsic() {
         p.leading_float_run = core::mem::take(&mut f.float_run);
@@ -180,6 +183,7 @@ impl Paragraph {
         text: Option<NodeKey>,
         intrinsic: bool,
         run_index: u32,
+        walk_empty: bool,
     ) -> Self {
         let mut p = Self {
             items: Preparation::<BatchShaper>::collect_items(ctx.arena.clone()),
@@ -227,9 +231,23 @@ impl Paragraph {
             run_index,
             plain_cacheable: true,
             text_digest: 0,
+            deferred_text: None,
         };
         if let Some(node) = text {
-            p.anonymous_text(ctx, node);
+            if ctx.inline_cache.is_some()
+                && walk_empty
+                && node == ctx.node
+                && ctx.tree.children(ctx.node).is_empty()
+            {
+                let (s, version, _) = ctx.tree.text_source(node);
+                p.text_digest =
+                    crate::inline_cache::mix_text_node(0, node, ctx.tree.epoch(node), version);
+                p.source = s.len();
+                p.deferred_text = Some(node);
+                p.initialized = true;
+            } else {
+                p.anonymous_text(ctx, node);
+            }
         }
         p
     }
@@ -430,7 +448,9 @@ impl Paragraph {
                     let base = match baseline {
                         Some(v) => logical::line_offset(mode, h, lm.block_start + v),
                         None if parent.text_orientation.uses_central_baseline(mode) => {
-                            U::from_raw(h.raw() / 2)
+                            // The midpoint truncates from the left. Line-over
+                            // is on the right in both vertical writing modes.
+                            h - U::from_raw(h.raw() / 2)
                         }
                         None => h,
                     };
@@ -803,7 +823,13 @@ impl Paragraph {
                     }
                     let _ = core::mem::take(&mut self.items);
                     let _ = self.minimum_items.take();
+                    self.deferred_text = None;
                     self.prepared = Some(p);
+                } else if let Some(node) = self.deferred_text.take() {
+                    self.source = 0;
+                    self.text_cursor = Some((node, 0, 0));
+                    self.initialized = false;
+                    return InlineStep::Work(FrameStep::Continue);
                 } else {
                     let items = if self.min_pass {
                         self.minimum_items.take().unwrap()

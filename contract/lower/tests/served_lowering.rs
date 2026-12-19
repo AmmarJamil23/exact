@@ -52,8 +52,8 @@ fn selected(source: &str) -> (CollectionPlan, Vec<u8>) {
 /// a served collection was declarable: a program with no served collection keeps its
 /// envelope's bytes and digest.
 const ORIGIN_ENVELOPES: &str = "\
-origin-collection 2429 0xa37941eec83b5cef 5262406f58a5fd5f
-origin-collection-set 2429 0xa37941eec83b5cef 46ba3b5a11648253
+origin-collection 2429 0xa37941eec83b5cef ff7da31671d03dbd
+origin-collection-set 2429 0xa37941eec83b5cef 58cf99a47e5d9578
 ";
 
 fn origin_envelope_rows() -> String {

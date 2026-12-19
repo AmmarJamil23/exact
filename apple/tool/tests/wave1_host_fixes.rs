@@ -1,17 +1,7 @@
 #![cfg(target_os = "macos")]
 
-//! Automated iOS Simulator regression tests for Wave 1 Apple host fixes (`LLP 1241`):
-//! compiles the real production Swift files (`Style.swift`, `App.swift`, `Dialogs.swift`,
-//! `Applier.swift`, `ModalPresent.swift`) for `iphonesimulator` and executes them on a real
-//! iOS Simulator via `xcrun simctl spawn` to verify:
-//! 1. `Style.swift` `sceneHit` respects `layer.zPosition` ordering (descending `zPosition`,
-//!    reverse subview tie-breaking, zero-allocation fast path).
-//! 2. `App.swift` `ScreenController.fitViewport` applies keyboard avoidance even when
-//!    `viewport-fit="cover"` is true while keeping full-bleed geometry when keyboard is closed.
-//! 3. `Dialogs.swift` updates open `UIAlertAction.isEnabled` in place when only `disabled`
-//!    changes, still refuses structural action-list edits, and retries `DialogHost.show()` when
-//!    the presenting controller is mid-transition.
-//! 4. `Applier.swift` `SessionView.dispose()` clears held delegates/caches/collections cleanly.
+//! Exercise the production UIKit host in the iOS Simulator (LLP 1241).
+//! Run each seeded variant against the same probe as the original host.
 
 #[path = "navigation/applier_helpers.rs"]
 mod applier_helpers;
@@ -21,12 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
+    let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
+    tool.ancestors().nth(2).unwrap().to_owned()
 }
 
 struct SimulatorLease {
@@ -148,6 +134,7 @@ import Foundation
 import UIKit
 
 typealias SceneScrollBase = UIScrollView
+typealias SceneControlBase = UIControl
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
@@ -512,6 +499,7 @@ final class FakeRootView: UIView {
 final class SessionView: UIView {
   let identity: UInt64
   var viewportCover = true
+  var rotatingFrom: CGSize?
   var lastResize: CGRect = .zero
   init(
     frame: CGRect, identity: UInt64, openAtCreation: Bool = true,
@@ -668,20 +656,18 @@ struct ViewportKeyboardMain {
 fn viewport_cover_applies_keyboard_avoidance_and_refuses_bypass_seed() {
     let sdk = sim_sdk();
     let triple = sim_target();
-    let app_src = fs::read_to_string(repo_root().join("apple/swift/App.swift"))
-        .unwrap()
-        .replacen(
-            "@main\nfinal class AppDelegate",
-            "final class AppDelegate",
-            1,
-        );
+    let app_src = include_str!("../../swift/App.swift").replacen("@main\n", "", 1);
+    let (rotation, _) = include_str!("../../swift/Viewport.swift")
+        .split_once("#if SCROLL && VIEWPORT")
+        .unwrap();
 
+    let harness = format!("{rotation}\n{VIEWPORT_KB_HARNESS_SWIFT}");
     let compile = |dir: &Path, src: &str, name: &str| -> PathBuf {
         let app_path = dir.join("App.swift");
         let harness_path = dir.join("Harness.swift");
         let bin_path = dir.join(name);
         fs::write(&app_path, src).unwrap();
-        fs::write(&harness_path, VIEWPORT_KB_HARNESS_SWIFT).unwrap();
+        fs::write(&harness_path, &harness).unwrap();
         let out = Command::new("xcrun")
             .args([
                 "swiftc",
@@ -919,6 +905,10 @@ final class ScrollReports {
   func cancel() { cancelled = true }
 }
 final class FieldComposition {}
+typealias TextInputView = UITextField
+extension UITextField {
+  func textInputRetireDelegate() { delegate = nil }
+}
 func exact_session_free(_ p: UnsafeMutableRawPointer?) {}
 func exact_session_error(_ p: UnsafeMutableRawPointer?, _ n: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? { n?.pointee = 0; return nil }
 func exact_session_resize(_ p: UnsafeMutableRawPointer?, _ w: Float, _ h: Float, _ f: Float) -> Bool { true }
@@ -933,7 +923,7 @@ func openAppSession(_ v: SessionView, _ s: UnsafeMutableRawPointer, _ location: 
 func pumpAppTransport(_ v: SessionView) {}
 func defersAppSession(_ t: SessionView.Type) -> Bool { true }
 
-extension SessionView: UINavigationControllerDelegate {
+extension SessionView: UINavigationControllerDelegate, UITextFieldDelegate {
   var viewportOutlet: UInt32? { nil }
   func fieldCompletionAcknowledged(_ accepted: Bool) {}
   func take() {}
@@ -951,11 +941,7 @@ extension SessionView: UINavigationControllerDelegate {
   func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}
   func detachAllGestureBridges() {}
   func disposeSplitHost() {}
-  func retireField(_ id: UInt32, _ field: UITextField) {
-    fieldValues[id] = nil
-    dirtyFields[id] = nil
-    composingFields[id] = nil
-  }
+  func retireField(_ id: UInt32, _ field: UITextField) {}
   func installField(_ field: UITextField, inPrompt: Bool = false) {}
   func fieldFace(_ id: UInt32) {}
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
@@ -986,6 +972,7 @@ struct DisposeMain {
     let nav = UINavigationController()
     nav.delegate = view
     let field = UITextField()
+    field.delegate = view
     let delegateObj = NSObject()
     view.views[1] = field
     view.fieldValues[2] = "orphan"
@@ -994,7 +981,7 @@ struct DisposeMain {
     view.entryByNode[1] = ExactSceneEntry(node: 1, visit: 1, outlet: 1)
     view.orderIndex = [ObjectIdentifier(view): [ObjectIdentifier(field): 0]]
     view.orderKeeps = [ObjectIdentifier(view): [ObjectIdentifier(field)]]
-    view.rowArchetypePool[1] = [UIView()]
+    view.recyclePool = NSObject()
     view.navigation[1] = nav
     view.routeDetents[1] = [.medium()]
     view.windowHost = delegateObj
@@ -1006,10 +993,11 @@ struct DisposeMain {
 
     check(view.radioGroups.disposed, "dispose must release radio groups")
     check(nav.delegate == nil, "dispose must clear nav.delegate")
+    check(field.delegate == nil, "dispose must clear field.delegate")
     check(view.windowHost == nil, "dispose must clear windowHost")
     check(view.entryByNode.isEmpty, "dispose must clear entryByNode")
     check(view.orderIndex == nil && view.orderKeeps.isEmpty, "dispose must clear orderIndex/orderKeeps")
-    check(view.rowArchetypePool.isEmpty, "dispose must clear rowArchetypePool")
+    check(view.recyclePool == nil, "dispose must release the view and layer pool")
     check(view.routeDetents.isEmpty, "dispose must clear routeDetents")
     check(view.fieldValues.isEmpty && view.dirtyFields.isEmpty && view.composingFields.isEmpty, "dispose must clear orphaned field maps")
     check(view.dialogues.controllers.isEmpty && view.dialogues.handlers.isEmpty && view.dialogues.actionShapes.isEmpty, "dispose must dispose DialogHost collections")
@@ -1328,6 +1316,18 @@ const TAB_SWITCH_PROBE_SWIFT: &str = include_str!("navigation/TabSwitchProbe.swi
 /// Edits to `TabBarHost.swift` that bring back a tab bar glitch, with the failure the probe gives.
 const TAB_SWITCH_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
+        "forces-tab-layout",
+        "    if tbc.view.frame != targetBounds {",
+        "    tbc.view.layoutIfNeeded()\n    if tbc.view.frame != targetBounds {",
+        "resize: forced child layout",
+    ),
+    (
+        "forces-stack-layout",
+        "          nav.view.frame = container.view.bounds",
+        "          nav.view.frame = container.view.bounds\n          nav.view.layoutIfNeeded()",
+        "resize: forced child layout",
+    ),
+    (
         // A stack entering a route that hides the bar shows it for the iPhone Duo fix.
         "shows-hidden-bar",
         "    if entered, bar.hidden == 0, #available(iOS 18.0, *)",
@@ -1450,12 +1450,8 @@ fn outgoing_video_pauses_without_losing_its_frame() {
     check_simulator_probe(&format!("{view}\n{probe}"), "video retirement passed");
 }
 
-#[test]
-fn a_count_update_preserves_a_swipe_and_each_requested_axis_moves_independently() {
-    let presenter = include_str!("../../swift/ScrollPosition.swift");
-    let probe = include_str!("ScrollPosition.swift");
-    check_simulator_probe(&format!("{presenter}\n{probe}"), "scroll positions passed");
-}
+#[path = "wave1_host_fixes/scroll_position.rs"]
+mod scroll_position;
 
 fn check_gesture_probe(source: &str, probe: &str, success: &str) {
     let scroll = include_str!("../../swift/GestureScroll.swift");
@@ -1498,3 +1494,6 @@ fn check_simulator_probe(source: &str, success: &str) {
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains(success));
 }
+
+#[path = "audio/playback.rs"]
+mod playback;

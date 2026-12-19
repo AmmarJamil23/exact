@@ -21,8 +21,21 @@ use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, Reg
 mod margin;
 use margin::Margin;
 
+#[derive(Clone, Copy)]
+pub enum WindowTarget {
+    Prepare(Option<f64>),
+    /// The end, measured before publication without consuming an edge report.
+    PrepareEnd,
+    Anchor,
+    End,
+    NativeClip,
+    /// A jump to the native limit holds the clip until release, then follows the measured end.
+    NativeEnd {
+        completed: bool,
+    },
+}
+
 /// Keyed collection geometry. Only a selected window links it.
-#[allow(dead_code)]
 pub(crate) mod index {
     include!("lists/index/geometry.rs");
 }
@@ -32,17 +45,24 @@ pub const EXTENT: &str = "list.extent-range. Reduce the number or height of list
 /// Synthetic view declaration shared by the row wrappers and unmounted spacers.
 pub const VIEW: u32 = u32::MAX;
 
+pub fn scroll_offset(props: &exact_core::scene_delta::Properties, prop: PropId) -> Option<f32> {
+    match props.carried()?.get(prop as u16)? {
+        exact_core::scene_delta::columns::Value::Float(bits) => Some(f64::from_bits(*bits) as f32),
+        _ => None,
+    }
+}
+
 pub fn uses_window(p: &Plan) -> bool {
-    p.bindings.iter().any(|b| {
-        option(&b, PropId::Virtualized) && crate::literal_value(p, &b) == Some(Value::Bool(true))
-    })
+    p.bindings.iter().any(|b| sets_virtualized(p, &b, true))
+}
+
+fn sets_virtualized(p: &Plan, b: &BindingsRow, value: bool) -> bool {
+    option(b, PropId::Virtualized) && crate::literal_value(p, b) == Some(Value::Bool(value))
 }
 
 /// Every windowed list can move its visible key when rows are edited or measured
 /// (LLP 1172.002.001 D1).
-pub fn places(p: &Plan) -> bool {
-    uses_window(p)
-}
+pub use uses_window as places;
 
 /// Whether a windowed list opens at its end.
 pub fn starts_at_end(p: &Plan) -> bool {
@@ -57,27 +77,29 @@ fn option(b: &BindingsRow, id: PropId) -> bool {
     b.kind == BindingKind::Prop && b.id == id as u16
 }
 
-/// Whether `host` applies a list's placement requests, and so opens a list at its end
-/// (LLP 1172.002.001). Admission follows the consumer: other hosts refuse `scroll-start="end"`.
+/// Only a host with a placement consumer can open a list at its end (LLP 1172.002.001).
+/// UIKit and AppKit also check that the selected product links the consumer.
 pub(crate) fn places_end(host: AdmissionHost) -> bool {
-    host == AdmissionHost::UIKit
+    match host {
+        AdmissionHost::UIKit | AdmissionHost::AppKit => true,
+        #[cfg(any(not(exact_core_product), exact_android_placement))]
+        AdmissionHost::AndroidHybrid => true,
+        _ => false,
+    }
 }
 
 #[inline(always)]
 fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static str> {
-    let literal = || match Scan::default().literal(p.code(b.expr)) {
+    let word = || match Scan::default().literal(&p.code_at(b.expr)) {
         Ok(Literal::Str(id)) => Some(p.str(id)),
         _ => None,
     };
     if b.kind == BindingKind::Style && b.id == StyleId::Display as u16 {
-        return (literal() != Some("block")).then_some("list.window-axis");
+        return (word() != Some("block")).then_some("list.window-axis");
     }
     if option(b, PropId::ScrollStart) {
-        return match literal() {
-            Some("start") => None,
-            Some("end") if end => None,
-            _ => Some("list.window-policy"),
-        };
+        let allowed = matches!(word(), Some(s) if s == "start" || (end && s == "end"));
+        return (!allowed).then_some("list.window-policy");
     }
     (option(b, PropId::ScrollRestoration)
         || option(b, PropId::KeepMounted)
@@ -85,15 +107,20 @@ fn window_policy_gap(p: &Plan, b: &BindingsRow, end: bool) -> Option<&'static st
     .then_some("list.window-policy")
 }
 
+fn window_option(b: &BindingsRow) -> Option<&'static str> {
+    if option(b, PropId::Virtualized) {
+        Some("virtualized")
+    } else if option(b, PropId::InitialItemCount) {
+        Some("initialItemCount")
+    } else if option(b, PropId::ReachMargin) {
+        Some("reachMargin")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn owned_option(b: &BindingsRow) -> bool {
-    [
-        PropId::Virtualized,
-        PropId::InitialItemCount,
-        PropId::ReachMargin,
-        PropId::ScrollFollowEnd,
-    ]
-    .into_iter()
-    .any(|id| option(b, id))
+    option(b, PropId::ScrollFollowEnd) || window_option(b).is_some()
 }
 
 fn bindings(p: &Plan, id: NodesId) -> impl Iterator<Item = BindingsRow> + '_ {
@@ -119,7 +146,7 @@ fn unsupported_window_inset(p: &Plan, b: &BindingsRow) -> bool {
         Some(PaddingTop | PaddingBottom | RowGap | ColumnGap) => false,
         _ => return false,
     };
-    match Scan::default().literal(p.code(b.expr)) {
+    match Scan::default().literal(&p.code_at(b.expr)) {
         Ok(Literal::Number(n)) => n != 0.,
         Ok(Literal::Str(id)) => match p.str(id) {
             "0" | "0px" | "normal" => false,
@@ -141,10 +168,7 @@ pub(crate) fn fallback_eager(p: &Plan, id: NodesId, links: &crate::Links) -> boo
 
 pub(crate) fn enabled(p: &Plan, id: NodesId) -> bool {
     p.node(id).node_type == NodeType::List as u8
-        && bindings(p, id).any(|b| {
-            option(&b, PropId::Virtualized)
-                && crate::literal_value(p, &b) == Some(Value::Bool(true))
-        })
+        && bindings(p, id).any(|b| sets_virtualized(p, &b, true))
 }
 
 pub(crate) struct FollowReader {
@@ -174,7 +198,7 @@ pub(crate) struct Options {
 }
 
 fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &'static str> {
-    let Some(id) = crate::direct(p.code(expr), exact_plan::Opcode::LoadDerive) else {
+    let Some(id) = crate::direct(&p.code_at(expr), exact_plan::Opcode::LoadDerive) else {
         return Ok(expr);
     };
     let row = p.derives.get(id as usize).ok_or("list.estimate")?;
@@ -211,7 +235,8 @@ impl Options {
                 InitialItemCount | ReachMargin | ScrollFollowEnd | ScrollStart => b.expr,
                 _ => continue,
             };
-            match (prop, Scan::default().literal(p.code(expr))) {
+            let bytes = p.code_at(expr);
+            match (prop, Scan::default().literal(&bytes)) {
                 (EstimatedItemHeight, Ok(Literal::Number(n))) if n.is_finite() && n > 0.0 => {
                     let units = n * 64.;
                     if !crate::vocab::f64_fract_is_zero(units) || units > f64::from(i32::MAX) {
@@ -237,7 +262,7 @@ impl Options {
                 {
                     follow_reader = match follow {
                         Follow::Check(prove, lower) => {
-                            if !prove(p, p.node(id).arm, &b) || lower(p.code(expr)).is_err() {
+                            if !prove(p, p.node(id).arm, &b) || lower(&bytes).is_err() {
                                 return Err("list.follow-end");
                             }
                             None
@@ -522,10 +547,10 @@ fn local_values<const COMPONENTS: bool>(
     if let Some(value) = crate::literal_value(p, b) {
         return accepted(&value);
     }
-    let code = p.code(b.expr);
-    let direct = crate::direct(code, Opcode::LoadSlot).is_some();
+    let code = p.code_at(b.expr);
+    let direct = crate::direct(&code, Opcode::LoadSlot).is_some();
     let mut scoped = true;
-    Scan::default().walk(code, |i| match i.op {
+    Scan::default().walk(&code, |i| match i.op {
         // A derive can hide a caller's argument or alias a slot supplied by the host.
         Opcode::LoadDerive
         | Opcode::LoadParam
@@ -899,7 +924,7 @@ fn row_geometry<const COMPONENTS: bool>(
                 }
                 !window
                     || matches!(key, StyleId::PaddingTop | StyleId::PaddingBottom)
-                        && crate::direct(p.code(b.expr), exact_plan::Opcode::Str).is_some()
+                        && crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str).is_some()
                         && crate::theme::any_token(p, "0%").is_none()
             };
             let nonnegative = |v: &Value| {
@@ -1024,32 +1049,20 @@ pub(super) fn inspect<const SELECT: u32>(
         count("list.window-unlinked".into(), AdmissionSite::Node(id));
         return;
     }
-    for (site, b) in binding_sites(p, id) {
-        let name = if option(&b, PropId::Virtualized) {
-            "virtualized"
-        } else if option(&b, PropId::InitialItemCount) {
-            "initialItemCount"
-        } else if option(&b, PropId::ReachMargin) {
-            "reachMargin"
-        } else {
-            continue;
-        };
-        if !virtualized
-            && !(list
-                && name == "virtualized"
-                && crate::literal_value(p, &b) == Some(Value::Bool(false)))
-        {
-            count(format!("value.prop.{name}"), site);
+    if !virtualized {
+        for (site, b) in binding_sites(p, id) {
+            if list && sets_virtualized(p, &b, false) {
+                continue;
+            }
+            if let Some(name) = window_option(&b) {
+                count(format!("value.prop.{name}"), site);
+            }
         }
-    }
-    if n.handlers.iter().any(|h| {
-        matches!(
-            p.handler(h).event,
-            EventKind::Reachstart | EventKind::Reachend
-        )
-    }) && !virtualized
-    {
-        count("list.edge-without-window".into(), AdmissionSite::Node(id));
+        use EventKind::{Reachend, Reachstart};
+        let edge = |h| matches!(p.handler(h).event, Reachstart | Reachend);
+        if n.handlers.iter().any(edge) {
+            count("list.edge-without-window".into(), AdmissionSite::Node(id));
+        }
     }
     if !list {
         return;
@@ -1210,7 +1223,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ),
         (
             "list.window-policy",
-            "Use `scroll-start=\"start\"`, or `\"end\"` on iOS, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately.",
+            "Use `scroll-start=\"start\"`, or `\"end\"` on iOS or in standalone macOS and Android apps, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately.",
         ),
         (
             "list.edge-without-window",

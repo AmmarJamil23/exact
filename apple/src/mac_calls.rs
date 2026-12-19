@@ -1,6 +1,6 @@
 //! Off-main app work for native Mac windows (LLP 1252, P2, P14).
 //! Only owned requests cross the thread boundary. Session pointers stay on the caller's thread.
-use crate::{CoreEngine, Session};
+use crate::{BootBytes, CoreEngine, Session};
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply};
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -126,7 +126,7 @@ struct Worker {
 
 impl Worker {
     fn start(
-        plan: Vec<u8>,
+        plan: BootBytes,
         bytecode: Vec<u8>,
         library: String,
         wake: Wake,
@@ -191,7 +191,11 @@ impl Worker {
             match self.replies.try_recv() {
                 Ok(replies) => {
                     self.waiting -= replies.len();
-                    answers.extend(replies);
+                    if answers.is_empty() {
+                        answers = replies;
+                    } else {
+                        answers.extend(replies);
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -337,9 +341,9 @@ pub unsafe extern "C" fn exact_mac_calls_start(
     };
     // Only the script carrier reads the plan, so a store-only worker takes no copy.
     let plan = if cfg!(feature = "ibex-carrier") {
-        slice::from_raw_parts(plan, plan_len).to_vec()
+        BootBytes::from(slice::from_raw_parts(plan, plan_len))
     } else {
-        Vec::new()
+        BootBytes::from(&[][..])
     };
     let input = if input_len == 0 {
         Vec::new()

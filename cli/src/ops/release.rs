@@ -7,7 +7,7 @@ mod sets;
 mod store;
 pub use store::publish;
 
-use super::check_admit as admit;
+use super::check_admit::{self as admit, check_source_fix, source_finding};
 use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::plist::BundleOverrides;
@@ -16,6 +16,7 @@ use exact_apple_stamp::stamp::{
 };
 use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_apple_tool::build::module_pack;
+use exact_apple_tool::sign;
 use exact_delivery::{
     check_beta_ota_evolution, symbolicate as resolve_fault, EvolutionManifest, FaultRecord,
     SymbolArchive,
@@ -141,18 +142,19 @@ fn emit_step_event(event: &StepEvent) {
 
 /// Refusal emitted when code signing is requested on a host without Apple `/usr/bin/codesign`.
 pub fn signing_unavailable(host_tag: &str) -> Diagnostic {
-    Diagnostic::new(
-        ids::BUILD_SIGNING_UNAVAILABLE,
-        format!(
-            "Apple codesign is unavailable on `{host_tag}`; pass `--unsigned` to emit an unsigned .app bundle and entitlements.plist"
-        ),
-    )
-    .lost("No iOS app bundle was produced.")
-    .fix(Fix::command(
-        "Stamp an unsigned development .app bundle",
-        Applicability::PossiblyWrong,
-        ["exact", "build", "ios", "--unsigned"],
+    signing_refusal(format!(
+        "Apple codesign is unavailable on `{host_tag}`; pass `--unsigned` to emit an unsigned .app bundle and entitlements.plist"
     ))
+}
+
+fn signing_refusal(message: String) -> Diagnostic {
+    Diagnostic::new(ids::BUILD_SIGNING_UNAVAILABLE, message)
+        .lost("No iOS app bundle was produced.")
+        .fix(Fix::command(
+            "Stamp an unsigned development .app bundle",
+            Applicability::PossiblyWrong,
+            ["exact", "build", "ios", "--unsigned"],
+        ))
 }
 
 fn load_host_metadata_for_plan(
@@ -236,20 +238,6 @@ fn resolve_host_pack_for_stamp(
         t.elapsed().as_millis() as u64,
     ));
     Ok((entry.directory.clone(), Some(core.commit), pin))
-}
-
-fn check_source_fix(host: &str) -> Fix {
-    Fix::command(
-        "Check the source for this host",
-        Applicability::None,
-        ["exact", "check", host, "--json"],
-    )
-}
-
-fn source_finding(host: &str, message: String) -> Outcome {
-    Outcome::refused(vec![
-        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
-    ])
 }
 
 fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
@@ -401,9 +389,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         )]);
     }
 
-    if !unsigned && !cfg!(target_os = "macos") {
-        return Outcome::refused(vec![signing_unavailable(host_target.tag())]);
-    }
+    // A stamped development bundle signs on any host that has a signer (`LLP 1242` D3).
+    let signer = match sign::configured_for_stamp(unsigned) {
+        Ok(signer) => signer,
+        Err(reason) => return Outcome::refused(vec![signing_refusal(reason)]),
+    };
 
     let (host_pack_dir, expected_commit, resolved_pin) =
         match resolve_host_pack_for_stamp(request, sdk) {
@@ -428,30 +418,16 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
                 .join(format!(".exact/build/ios/{}", sdk.as_str()))
         });
 
-    let sign = |bundle: &Path, entitlements: &Path| {
-        if module_link {
-            exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
-                .map_err(|e| exact_apple_stamp::StampError::new("stamp.signing", e))?;
+    let sign = signer.map(|signer| {
+        move |bundle: &Path, entitlements: &Path| {
+            let failure = |message| exact_apple_stamp::StampError::new("stamp.signing", message);
+            if module_link {
+                exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
+                    .map_err(failure)?;
+            }
+            signer.sign(sdk, bundle, entitlements).map_err(failure)
         }
-        let mut signer = std::process::Command::new("/usr/bin/codesign");
-        signer.args(["--force", "--sign", "-"]);
-        // Simulator reads entitlements from the linker sections. Signing with
-        // the device entitlement file can make the installed app unlaunchable.
-        if sdk == SdkTarget::Device {
-            signer.arg("--entitlements").arg(entitlements);
-        }
-        let status = signer
-            .arg(bundle)
-            .status()
-            .map_err(|e| exact_apple_stamp::StampError::new("stamp.signing", e.to_string()))?;
-        if !status.success() {
-            return Err(exact_apple_stamp::StampError::new(
-                "stamp.signing",
-                format!("codesign exited with {status}"),
-            ));
-        }
-        Ok(())
-    };
+    });
     let stamped = match assemble(
         &StampRequest {
             app_dir: &request.cwd,
@@ -470,21 +446,12 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         |ev| emit_step_event(&ev),
         Tools {
             link: module_link.then_some(&module_pack::link as &LinkModules),
-            sign: (!unsigned).then_some(&sign as &SignBundle),
+            sign: sign.as_ref().map(|callback| callback as &SignBundle),
             archive: archive.then_some(&module_pack::archive as &ArchiveBundle),
         },
     ) {
         Err(e) if e.code == "stamp.signing" => {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::BUILD_SIGNING_UNAVAILABLE,
-                e.to_string(),
-            )
-            .lost("The build was not published.")
-            .fix(Fix::command(
-                "Stamp an unsigned development bundle",
-                Applicability::PossiblyWrong,
-                ["exact", "build", "ios", "--unsigned"],
-            ))])
+            return Outcome::refused(vec![signing_refusal(e.to_string())])
         }
         Ok(res) => res,
         Err(e) => {
@@ -556,6 +523,18 @@ fn profile_refusal(raw: &str, refusal: exact_toolchain_api::Refusal) -> Outcome 
 
 /// `exact build [host] [--release] [--plan] [--unsigned] ...`: classifies or builds a target artifact.
 pub fn build(request: &Request) -> Outcome {
+    let Some(warning) = super::check::build_grant_warning(request) else {
+        return build_target(request);
+    };
+    if request.flag("strict") {
+        return Outcome::refused(vec![warning]);
+    }
+    let mut outcome = build_target(request);
+    outcome.findings.push(warning);
+    outcome
+}
+
+fn build_target(request: &Request) -> Outcome {
     let host_str = request.host.as_deref().unwrap_or("web");
     let platform = match host_str {
         "web" => ReleasePlatform::Web,
@@ -724,15 +703,14 @@ fn build_mobile(
     };
     if local_apk && blockers.is_empty() {
         if !request.flag("plan") {
-            return build_android(request, release, profile, json!(mode)).unwrap_or_else(
-                |message| {
+            return build_android(request, release, profile, json!(mode), check.findings)
+                .unwrap_or_else(|message| {
                     Outcome::refused(vec![Diagnostic::new(
                         ids::BUILD_PRODUCER_UNAVAILABLE,
                         message,
                     )
                     .lost("No new Android APK was published.")])
-                },
-            );
+                });
         }
         outcome.text = "Android local APK builder detected. Signing uses a test key.".into();
         outcome.result["state"] = json!("prepared");
@@ -818,6 +796,7 @@ fn build_android(
     release: bool,
     profile: DistributionProfile,
     mode: serde_json::Value,
+    findings: Vec<Diagnostic>,
 ) -> Result<Outcome, String> {
     let app = &request.cwd;
     if !app.join("app.contract").is_file() {
@@ -876,6 +855,7 @@ fn build_android(
             dest.display()
         ),
     );
+    result.findings = findings;
     result.artifacts.push(exact_op::Artifact {
         path: dest.display().to_string(),
         revision: exact_toolchain::digest(&bytes),

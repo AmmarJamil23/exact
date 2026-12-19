@@ -146,6 +146,10 @@ pub enum EnvTerm {
     WindowInset(bool, Edge, Option<u32>),
     /// Transient owner operand. Only Core knows the reading box's keyboard overlap.
     KeyboardBottom,
+    /// Adjacent controller navigation. True selects inline end.
+    Bar(bool),
+    /// Source, inline end and optional fallback in f32 bits. The box resolves direction.
+    Inline(env::InlineInset, bool, Option<u32>),
     /// The pixel term supplied by a binding in a generated calculation.
     InputPx,
 }
@@ -165,7 +169,11 @@ impl EnvTerm {
             },
             EnvTerm::Local(edge) => Some(f64::from(env.local_inset(edge))),
             EnvTerm::WindowInset(_, _, fallback) => fallback.map(f32::from_bits).map(f64::from),
-            EnvTerm::KeyboardBottom | EnvTerm::LocalRegion(..) | EnvTerm::InputPx => None,
+            EnvTerm::Inline(..)
+            | EnvTerm::Bar(_)
+            | EnvTerm::KeyboardBottom
+            | EnvTerm::LocalRegion(..)
+            | EnvTerm::InputPx => None,
         }
     }
 }
@@ -392,6 +400,8 @@ fn env_dimension(term: EnvTerm, plus: f32) -> Option<Dimension> {
         | EnvTerm::Local(_)
         | EnvTerm::WindowInset(..)
         | EnvTerm::LocalRegion(..)
+        | EnvTerm::Inline(..)
+        | EnvTerm::Bar(_)
         | EnvTerm::KeyboardBottom
         | EnvTerm::InputPx => return None,
     })

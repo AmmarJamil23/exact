@@ -52,6 +52,7 @@ enum SceneRole: UInt32 {
   case separator = 6
   case button = 7
   case group = 8
+  case image = 9
   var control: Bool { self == .button }
   var traits: UIAccessibilityTraits {
     switch self {
@@ -350,11 +351,6 @@ final class PlatformScroll: UIScrollView {}
 final class SceneProgressView: UIProgressView {}
 final class SceneActivityIndicator: UIActivityIndicatorView {}
 typealias RowRecyclePlan = [(old: UInt32, new: UInt32)]
-struct ScrollPositionWrites {
-  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
-  func apply(to views: [UInt32: UIView]) {}
-}
-
 typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 
 @MainActor func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? {
@@ -381,7 +377,6 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func applyTextSelection(
   _ host: SessionView, _ id: UInt32, _ view: UIView, _ enabled: Bool
 ) {}
-@MainActor func settleFoldDisplay(_ host: SessionView) {}
 @MainActor func refreshFitDetents(_ host: SessionView, _ geometry: [UInt32]) {}
 @MainActor func addVectorTouched(_ touched: inout Set<UInt32>, _ rev: Revision, _ snap: Snapshot) {}
 @MainActor func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ rev: Revision) {}
@@ -390,7 +385,16 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
 @MainActor func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}
 @MainActor func detachGestureBridge(_ id: UInt32) {}
 
+struct ScrollPositionWrites {
+  init(_ revision: Revision, _ snapshot: Snapshot, replacing ids: [UInt32]) {}
+  func apply(to host: SessionView) {}
+}
+@MainActor func settleFoldDisplay(_ host: SessionView) {}
+
 final class SessionView: UIView {
+  func viewShapeFlags() -> UInt32 {
+    SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline
+  }
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
@@ -464,7 +468,6 @@ final class SessionView: UIView {
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func style(_ id: UInt32) {}
   func applyLabel(_ label: UILabel, _ id: UInt32) { label.text = snapshot?.text(id) }
-  func viewShapeFlags() -> UInt32 { 0 }
   func controlFace(_ id: UInt32) {}
   func vectorFace(_ id: UInt32) {}
   func hrefFace(_ id: UInt32) {}

@@ -1,6 +1,9 @@
 import Dispatch
 import Foundation
 
+// Products with a synchronous session constructor supply the concrete hook in Links.swift.
+@inline(__always) private func deliverySessionRefusal<T>(_ plan: T) -> String? { nil }
+
 /// Coordinates cancellation from `DeliveryHost.close()` into any active `BoundedDeliveryFetcher`.
 private final class DeliveryCancelGate: @unchecked Sendable {
   private let lock = NSLock()
@@ -42,17 +45,22 @@ private final class DeliveryCancelGate: @unchecked Sendable {
 /// goes to memory (small metadata) or, chunk by chunk, to a file (blobs).
 private final class BoundedDeliveryFetcher: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let maxBytes: Int
+  private let metadata: Bool
   private let sinkLock = NSLock()
   private var sink: FileHandle?
   private var sinkClosed = false
   private var buffer = Data()
   private var received = 0
-  private var failure: NSError?
+  private var failure: Error?
+  struct NoMetadata: LocalizedError {
+    var errorDescription: String? { "delivery fetch returned HTTP 404" }
+  }
   private var finished = false
   private let semaphore = DispatchSemaphore(value: 0)
 
   private init(maxBytes: Int, sink: FileHandle?) {
     self.maxBytes = maxBytes
+    metadata = sink == nil
     self.sink = sink
   }
 
@@ -180,7 +188,11 @@ private final class BoundedDeliveryFetcher: NSObject, URLSessionDataDelegate, @u
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
     if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-      failure = Self.err("delivery fetch returned HTTP \(http.statusCode)")
+      if metadata && http.statusCode == 404 {
+        failure = NoMetadata()
+      } else {
+        failure = Self.err("delivery fetch returned HTTP \(http.statusCode)")
+      }
       completionHandler(.cancel)
       return
     }
@@ -251,6 +263,12 @@ public final class DeliveryHost: @unchecked Sendable {
   private let marker: UnsafeMutableRawPointer?
   /// The configured update origin, checked once after first pixel.
   public let origin: URL?
+  enum CheckStatus: Sendable { case idle, checking, current, selected, failed }
+  typealias Report = @MainActor @Sendable (CheckStatus, UInt64, Bool) -> Void
+  private var observers: [ObjectIdentifier: Report] = [:]
+  private var status = CheckStatus.idle
+  private var staged = false
+  private var checkedLaunch = false
   private var firstPixelRequested = false
   private var healthTimer: DispatchWorkItem?
   public var onError: ((Error) -> Void)?
@@ -375,6 +393,10 @@ public final class DeliveryHost: @unchecked Sendable {
   }
 
   public static func attach(_ host: DeliveryHost?, to owner: AnyObject) {
+    if let previous = attached(to: owner), previous !== host {
+      let id = ObjectIdentifier(owner)
+      previous.queue.async { [weak previous] in previous?.observers[id] = nil }
+    }
     objc_setAssociatedObject(owner, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
@@ -420,22 +442,48 @@ public final class DeliveryHost: @unchecked Sendable {
     }
   }
 
-  private var runsStaged: Bool {
-    guard let status = try? statusJSON(),
-      let object = try? JSONSerialization.jsonObject(with: status) as? [String: Any]
-    else { return false }
-    return object["kind"] as? String == "staged"
+  var runsStaged: Bool {
+    queue.sync { exact_delivery_is_staged(raw) }
   }
 
   private static let key = unsafeBitCast(DeliveryHost.self, to: UnsafeRawPointer.self)
 
-  /// Reads `name` from the active release of the host `owner` holds. On a refusal it logs,
-  /// abandons the boot attempt so the next launch counts it, closes and detaches the host; the
-  /// app runs its embedded plan.
   public static func loadPlan(attachedTo owner: AnyObject, name: String = "hello.plan") -> Data? {
+    launchAssets(owner, plan: name, names: [name])?[name]
+  }
+
+  /// Read both files from the same pin, including after a session refusal.
+  public static func loadPlanAndAsset(
+    attachedTo owner: AnyObject,
+    planName: String = "hello.plan",
+    assetName: String
+  ) -> (plan: Data, asset: Data)? {
+    guard let files = launchAssets(owner, plan: planName, names: [planName, assetName]),
+      let plan = files[planName], let asset = files[assetName]
+    else { return nil }
+    return (plan, asset)
+  }
+
+  private static func launchAssets(
+    _ owner: AnyObject, plan: String, names: [String]
+  ) -> [String: Data]? {
     guard let host = attached(to: owner) else { return nil }
     do {
-      return try host.openAsset(name)
+      return try host.queue.sync {
+        guard let h = host.raw else { throw Self.err("delivery host is closed") }
+        var files = try readAssets(h, names)
+        // Transport, the view and the carrier can all request this launch.
+        if host.checkedLaunch { return files }
+        while exact_delivery_is_staged(h), let data = files[plan],
+          let refusal = deliverySessionRefusal(data)
+        {
+          NSLog("ExactDelivery: session refused the update: %@", refusal)
+          guard exact_delivery_reject_launch(h) else { throw Self.lastErr(h) }
+          files = try readAssets(h, names)
+        }
+        host.checkedLaunch = true
+        return files
+      }
     } catch {
       NSLog("ExactDelivery: running the embedded release: %@", error.localizedDescription)
       do { try host.abandon() } catch {
@@ -462,41 +510,24 @@ public final class DeliveryHost: @unchecked Sendable {
   public func openAssets(_ names: [String]) throws -> [String: Data] {
     try queue.sync {
       guard let h = raw else { throw Self.err("delivery host is closed") }
-      var out: [String: Data] = [:]
-      out.reserveCapacity(names.count)
-      for name in names {
-        var s = name
-        var ptr: UnsafePointer<UInt8>?
-        var len = 0
-        let ok = s.withUTF8 { exact_delivery_open_asset(h, $0.baseAddress, $0.count, &ptr, &len) }
-        guard ok else { throw Self.lastErr(h) }
-        out[name] = (ptr != nil && len > 0) ? Data(bytes: ptr!, count: len) : Data()
-      }
-      return out
+      return try Self.readAssets(h, names)
     }
   }
 
-  /// Reads `planName` and `assetName` atomically from the single pinned generation of `owner`'s
-  /// delivery host so a staged OTA plan is never paired with an embedded `Bundle.main` asset.
-  /// On any refusal, abandons and detaches the host so the caller falls back cleanly to embedded.
-  public static func loadPlanAndAsset(
-    attachedTo owner: AnyObject,
-    planName: String = "hello.plan",
-    assetName: String
-  ) -> (plan: Data, asset: Data)? {
-    guard let host = attached(to: owner) else { return nil }
-    do {
-      let pair = try host.openAssets([planName, assetName])
-      guard let plan = pair[planName], let asset = pair[assetName] else { return nil }
-      return (plan, asset)
-    } catch {
-      NSLog("ExactDelivery: running the embedded release: %@", error.localizedDescription)
-      do { try host.abandon() } catch {
-        NSLog("ExactDelivery: abandon failed: %@", error.localizedDescription)
-      }
-      detach(from: owner)
-      return nil
+  private static func readAssets(
+    _ h: UnsafeMutableRawPointer, _ names: [String]
+  ) throws -> [String: Data] {
+    var out: [String: Data] = [:]
+    out.reserveCapacity(names.count)
+    for name in names {
+      var s = name
+      var ptr: UnsafePointer<UInt8>?
+      var len = 0
+      let ok = s.withUTF8 { exact_delivery_open_asset(h, $0.baseAddress, $0.count, &ptr, &len) }
+      guard ok else { throw Self.lastErr(h) }
+      out[name] = (ptr != nil && len > 0) ? Data(bytes: ptr!, count: len) : Data()
     }
+    return out
   }
 
   public func markFirstPixel(nowMs: UInt64) throws {
@@ -651,6 +682,52 @@ public final class DeliveryHost: @unchecked Sendable {
       metadataURL: metadataURL, blobsBaseURL: blobsBaseURL, nowClock: { nowUnixSeconds })
   }
 
+  /// Each window observes the launch it borrowed. A window opened later receives
+  /// the last result even when the automatic check has already completed.
+  func observeChecks(_ owner: AnyObject, report: @escaping Report) {
+    let id = ObjectIdentifier(owner)
+    queue.async { [weak self] in
+      guard let self, let h = self.raw, self.observers[id] == nil else { return }
+      self.observers[id] = report
+      if self.status != .idle {
+        self.publish(report, h)
+      }
+    }
+  }
+
+  private func publish(_ report: @escaping Report, _ h: UnsafeMutableRawPointer) {
+    let sequence = exact_delivery_launch_sequence(h)
+    DispatchQueue.main.async { [status, staged] in report(status, sequence, staged) }
+  }
+
+  func checkForUpdate() {
+    queue.async { [weak self] in self?.beginCheck() }
+  }
+
+  // The first pixel and manual requests share this latch on the delivery queue.
+  private func beginCheck() {
+    guard firstPixelRequested, status != .checking, let h = raw, let origin else { return }
+    status = .checking
+    for report in observers.values { publish(report, h) }
+    fetchAndApplyUpdate(from: origin) { [weak self] result in
+      guard let self else { return }
+      self.queue.async { [weak self] in
+        guard let self, let h = self.raw else { return }
+        switch result {
+        case .success(let sequence):
+          self.staged = sequence != exact_delivery_launch_sequence(h)
+          self.status = self.staged ? .selected : .current
+        case .failure(is BoundedDeliveryFetcher.NoMetadata):
+          self.status = .current
+        case .failure:
+          self.status = .failed
+        }
+        for report in self.observers.values { self.publish(report, h) }
+      }
+      self.onUpdate?(result)
+    }
+  }
+
   /// Marks first pixel once, schedules the 30-second stability mark, and starts one
   /// background update check from the configured origin. Later calls return at once while
   /// a request is in flight or after first pixel has been recorded; a transient failure
@@ -674,9 +751,7 @@ public final class DeliveryHost: @unchecked Sendable {
       }
       self.healthTimer = work
       self.queue.asyncAfter(deadline: .now() + Self.stabilityDelaySeconds, execute: work)
-      if let origin = self.origin {
-        self.fetchAndApplyUpdate(from: origin) { [weak self] result in self?.onUpdate?(result) }
-      }
+      self.beginCheck()
     }
   }
 

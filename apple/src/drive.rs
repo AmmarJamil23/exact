@@ -2,6 +2,35 @@
 use super::*;
 use serde_json::{json, Value};
 
+/// Parse development/transport fixture rows from JSON text (`P11`).
+#[doc(hidden)]
+pub fn parse_fixture_rows(text: &str) -> Result<Vec<exact_loader::faults::Row>, String> {
+    use exact_loader::faults::{Action, Row};
+    let rows: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let field = |v: &Value, key: &str| {
+        v[key]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| format!("fixture needs {key}; rebuild its table"))
+    };
+    rows.iter()
+        .map(|v| {
+            Ok(Row {
+                prefix: field(v, "prefix")?,
+                method: Some(field(v, "method")?),
+                action: Action::Answer(Reply::Response {
+                    status: 200,
+                    headers: vec![],
+                    body: field(v, "body")?.into_bytes(),
+                }),
+                after: 0,
+                park: false,
+                times: None,
+            })
+        })
+        .collect()
+}
+
 impl<E: Engine> SessionState<E> {
     #[doc(hidden)]
     pub fn drive(&mut self, step: &Value) -> Result<Value, String> {
@@ -133,33 +162,9 @@ impl<E: Engine> SessionState<E> {
     /// `bytes` is readable for `len` bytes.
     #[doc(hidden)]
     pub unsafe fn install_fixtures(&mut self, bytes: *const u8, len: usize) -> bool {
-        use exact_loader::faults::{Action, Row};
         let r = read(bytes, len)
-            .and_then(|b| serde_json::from_str::<Vec<Value>>(b).map_err(|e| e.to_string()))
+            .and_then(parse_fixture_rows)
             .and_then(|rows| {
-                let text = |v: &Value, key: &str| {
-                    v[key]
-                        .as_str()
-                        .map(String::from)
-                        .ok_or(format!("fixture needs {key}; rebuild its table"))
-                };
-                let rows = rows
-                    .iter()
-                    .map(|v| {
-                        Ok(Row {
-                            prefix: text(v, "prefix")?,
-                            method: Some(text(v, "method")?),
-                            action: Action::Answer(Reply::Response {
-                                status: 200,
-                                headers: vec![],
-                                body: text(v, "body")?.into_bytes(),
-                            }),
-                            after: 0,
-                            park: false,
-                            times: None,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
                 self.engine()?.faults = Faults::new(rows)?;
                 self.settle = |e| {
                     e.settle(0);

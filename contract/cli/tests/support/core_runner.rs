@@ -30,49 +30,29 @@ pub use exact_plan_kernel_helpers::{
 use exact_core_engine::{Capability as EngineCapability, CoreEngine, DevStyleSnapshot, HostInputs};
 use exact_core_plan::native_tables::NativeTables;
 use exact_engine_api::{
-    CallFailure, CallFailureKind, Calls, Engine, Measurement, Metrics, Reply as EngineReply,
-    StyledPlatform, Ticket, Verdict, Viewport as EngineViewport,
+    CallFailure, CallFailureKind, Calls, Engine, Reply as EngineReply, Ticket, Verdict,
+    Viewport as EngineViewport,
 };
 use exact_kernel_style::style::roles;
-use exact_kernel_style::{Env, PropId};
+use exact_kernel_style::PropId;
 use exact_plan::{EventKind, Plan};
 use exact_route::Router;
 use std::collections::BTreeMap;
 
 #[path = "test_kernel.rs"]
 mod test_kernel;
-pub use test_kernel::{Frame, Kernel, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId};
-
-pub struct Mono;
-impl StyledPlatform for Mono {
-    fn measure(&self, r: &Measurement<'_>) -> Metrics {
-        use exact_kernel_style::mono_text::{
-            FromStyleRows as _, Monospace, Paragraph, TextRun, TextStyle,
-        };
-        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-        let size = r.runs[0].style.font_size;
-        let runs = [TextRun::new(
-            &text,
-            TextStyle {
-                font_size: size,
-                ..TextStyle::from_style(&Default::default())
-            },
-        )];
-        let m = Monospace::default().measure(
-            &runs,
-            &Paragraph::from_style(&Default::default()),
-            r.width,
-        );
-        Metrics::new(m.width, m.height, m.first_baseline.unwrap_or(0.))
-    }
-}
+#[path = "window.rs"]
+mod window;
+pub use test_kernel::{
+    first_scene, Frame, Kernel, Mono, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId,
+};
 
 pub fn from_plan_viewport(
     plan: Plan,
     session: u64,
     viewport: EngineViewport,
 ) -> Result<CoreEngine, String> {
-    build_engine(plan, session, viewport, None)
+    build_engine(plan, session, viewport, None, false)
 }
 
 fn build_engine(
@@ -80,10 +60,27 @@ fn build_engine(
     session: u64,
     viewport: EngineViewport,
     native: Option<&'static NativeTables>,
+    inspect_styles: bool,
 ) -> Result<CoreEngine, String> {
+    if plan.surface == "terminal" {
+        return CoreEngine::open_terminal(
+            plan,
+            session,
+            Box::new(Mono),
+            viewport,
+            exact_core_link::terminal(),
+        );
+    }
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
-    links.native = native.or(links.native);
+    if native.is_none() && !plan.keyframes.is_empty() {
+        links.styles = Some(test_kernel::snapshot_styles(column));
+    }
+    links.native = native.or(if inspect_styles {
+        Some(&NativeTables::STYLE_SNAPSHOT)
+    } else {
+        links.native
+    });
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
@@ -374,24 +371,9 @@ pub struct CommitReceipt {
     pub layout_invalidated: bool,
 }
 
-#[derive(Clone, Debug)]
-pub struct PendingRequest {
-    pub ticket: Ticket,
-    pub target: String,
-    pub request: Request,
-    pub forced: bool,
-}
-
-struct SourceCall {
-    target: String,
-    source: String,
-    args: Items,
-}
-
-struct InFlight {
-    cap: EngineCapability,
-    call: Option<SourceCall>,
-}
+#[path = "requests.rs"]
+mod requests;
+pub use requests::PendingRequest;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command {
@@ -424,14 +406,12 @@ pub struct Runner<D: DataSource = ()> {
     pub engine: CoreEngine,
     pub data: D,
     roles: roles::Installed,
-    snapshot: DevStyleSnapshot,
+    snapshot: Option<DevStyleSnapshot>,
     kernel: TestKernel,
     store: Store,
-    pending_http: Vec<PendingRequest>,
-    in_flight: BTreeMap<Ticket, InFlight>,
+    requests: requests::Requests,
     viewport: AnalysisViewport,
     page: Page,
-    root_font_size: f32,
     display_scale: f32,
     last_url: String,
     last_top: u64,
@@ -510,50 +490,42 @@ impl<D: DataSource> Runner<D> {
         // accepts it, so a refused candidate leaves the live session intact.
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
-        let mut engine = build_engine(plan, 1, vp, native)?;
-        engine.open(url).map_err(|e| format!("{e:?}"))?;
-        if let Some(router) = carried_router {
-            let v = engine.set_committed_router(router);
-            if v != Verdict::Accepted {
-                return Err(format!("carried router refused: {v:?}"));
-            }
+        let mut engine = build_engine(plan, 1, vp, native, true)?;
+        if viewport.preferences.bits() != 0 {
+            Self::apply_preferences(&mut engine, viewport.preferences)?;
         }
+        window::open(&mut engine, url, carried_router)?;
         let store = Store::new(data.grants(), store_entries);
-        let snapshot = engine.style_snapshot()?;
-        let kernel = TestKernel::from_tree(snapshot.tree().clone());
-        let last_url = engine.url();
-        let last_top = engine
-            .committed_router()
-            .and_then(|r| exact_route::top(&r).map(|e| e.id))
-            .unwrap_or(0);
         let mut runner = Self {
             roles,
             engine,
             data,
-            snapshot,
-            kernel,
+            snapshot: None,
+            kernel: TestKernel::default(),
             store,
-            pending_http: Vec::new(),
-            in_flight: BTreeMap::new(),
+            requests: requests::Requests::default(),
             viewport,
             page: Page::default(),
-            root_font_size: 16.0,
             display_scale: 1.0,
-            last_url,
-            last_top,
+            last_url: String::new(),
+            last_top: 0,
             route_changed: true,
             ahead: None,
             stalled_queues: BTreeMap::new(),
             presenting_frames: false,
         };
-        runner.pump_data();
-        runner.refresh();
+        runner.try_refresh()?;
         runner.roles.install();
         Ok(runner)
     }
 
     fn refresh(&mut self) {
+        self.try_refresh().expect("style snapshot");
+    }
+
+    fn try_refresh(&mut self) -> Result<(), String> {
         let _scope = self.bind_roles();
+        self.snapshot = None;
         self.pump_data();
         // Flush any pending CoreEngine delta so `numbers` / `sites` reflect newly mounted nodes.
         while let Ok(Some(rev)) = self.engine.take_revision() {
@@ -563,17 +535,16 @@ impl<D: DataSource> Runner<D> {
                 revision: rev.header.revision,
             });
         }
-        self.snapshot = self.engine.style_snapshot().expect("style_snapshot");
-        let prev_env = self.kernel.env();
-        let prev_bold = self.kernel.bold_text;
-        self.kernel = TestKernel::from_tree(self.snapshot.tree().clone());
-        if prev_env != Env::default() {
+        self.snapshot = Some(self.engine.style_snapshot()?);
+        let mut prev_env = self.kernel.env();
+        self.kernel = TestKernel::from_tree(self.snapshot().tree().clone());
+        let env = self.kernel.env();
+        prev_env.root_font_size = env.root_font_size;
+        if prev_env != env {
             let _ = self.kernel.set_env(prev_env);
         }
-        self.kernel.set_bold_text(prev_bold);
-        if (self.root_font_size - 16.0).abs() > f32::EPSILON {
-            let _ = self.kernel.set_root_font_size(self.root_font_size);
-        }
+        self.kernel
+            .set_bold_text(self.viewport.preferences.bold_text);
         if (self.display_scale - 1.0).abs() > f32::EPSILON {
             let _ = self.kernel.set_display_scale(self.display_scale);
         }
@@ -588,92 +559,15 @@ impl<D: DataSource> Runner<D> {
             self.last_top = top;
             self.route_changed = true;
         }
-    }
-
-    fn pump_data(&mut self) {
-        for _ in 0..32 {
-            for ticket in self.engine.take_cancelled() {
-                self.in_flight.remove(&ticket);
-            }
-            for work in self.engine.take_work() {
-                let ticket = work.capability.ticket();
-                self.in_flight.insert(
-                    ticket,
-                    InFlight {
-                        cap: work.capability,
-                        call: None,
-                    },
-                );
-                let mut req = Request::get(&work.url);
-                req.method = work.method;
-                req.headers = work.headers;
-                req.body = work.body;
-                self.pending_http.push(PendingRequest {
-                    ticket,
-                    target: work.target,
-                    request: req,
-                    forced: work.forced,
-                });
-            }
-            let calls = self.engine.take_calls();
-            if calls.is_empty() {
-                break;
-            }
-            for call in calls {
-                let Ok(Value::List(items)) = Value::from_bytes(&call.args) else {
-                    panic!("invalid arguments for {}", call.source);
-                };
-                let answer = self.data.answer(&mut self.store, &call.source, &items);
-                let source = SourceCall {
-                    target: call.target,
-                    source: call.source,
-                    args: items,
-                };
-                self.answer_call(call.capability, source, answer);
-            }
-        }
-    }
-
-    // A source may ask for more than one request before returning its typed reply.
-    fn answer_call(
-        &mut self,
-        cap: EngineCapability,
-        call: SourceCall,
-        answer: Result<Answer, DataError>,
-    ) -> Option<Verdict> {
-        let result = match answer {
-            Ok(Answer::Now(value)) => Ok(value.to_bytes()),
-            Ok(Answer::Later(request)) => {
-                let ticket = cap.ticket();
-                self.pending_http.push(PendingRequest {
-                    ticket,
-                    target: call.target.clone(),
-                    request,
-                    forced: false,
-                });
-                self.in_flight.insert(
-                    ticket,
-                    InFlight {
-                        cap,
-                        call: Some(call),
-                    },
-                );
-                return None;
-            }
-            Err(error) => {
-                let kind = match error {
-                    DataError::UnknownSource(_) => CallFailureKind::UnknownSource,
-                    DataError::BadArguments(_) => CallFailureKind::BadArguments,
-                    _ => CallFailureKind::Unavailable,
-                };
-                Err(CallFailure::new(kind, format!("{error:?}")))
-            }
-        };
-        Some(self.engine.deliver(&cap, EngineReply::Called(result)))
+        Ok(())
     }
 
     pub fn plan(&self) -> &Plan {
         self.engine.plan()
+    }
+
+    pub fn snapshot(&self) -> &DevStyleSnapshot {
+        self.snapshot.as_ref().expect("refreshed at boot")
     }
 
     pub fn kernel(&self) -> &TestKernel {
@@ -686,7 +580,7 @@ impl<D: DataSource> Runner<D> {
 
     /// Map a snapshot `ViewId` back to its stable live `CoreEngine` node ID.
     pub fn core_node(&self, view: ViewId) -> exact_engine_api::Node {
-        self.snapshot.map_back(view)
+        self.snapshot().map_back(view)
     }
 
     pub fn roots(&self) -> Vec<ViewId> {
@@ -702,7 +596,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn site_of(&self, view: ViewId) -> Option<(exact_plan::NodesId, ())> {
-        self.snapshot.view_site(view).map(|s| (s, ()))
+        self.snapshot().view_site(view).map(|s| (s, ()))
     }
 
     pub fn handlers(&self) -> SortedMap<ViewId, Vec<EventKind>> {
@@ -710,7 +604,7 @@ impl<D: DataSource> Runner<D> {
         let k = &self.kernel;
         let mut stack = k.roots();
         while let Some(view) = stack.pop() {
-            let events = self.snapshot.handlers_of_view(view);
+            let events = self.handlers_of(view);
             if !events.is_empty() {
                 map.insert(view, events);
             }
@@ -727,16 +621,14 @@ impl<D: DataSource> Runner<D> {
 
     pub fn set_full_evaluation(&mut self, _full: bool) {}
 
-    pub fn top_layer(&self, _ids: &[ViewId]) {}
-
     pub fn host_root_font_size(&self) -> f64 {
-        f64::from(self.root_font_size)
+        f64::from(self.engine.viewport_sample().font)
     }
 
     pub fn collections(&self) -> Vec<CollectionSnapshot> {
         let mut out = Vec::new();
         for row in self.kernel.tree().preorder_nodes() {
-            if let Some(c) = self.snapshot.collection(row.id) {
+            if let Some(c) = self.snapshot().collection(row.id) {
                 out.push(CollectionSnapshot {
                     view: row.id,
                     count: c.count,
@@ -749,11 +641,7 @@ impl<D: DataSource> Runner<D> {
     pub fn intersect_due(&self) -> Vec<IntersectDue> {
         let mut out = Vec::new();
         for row in self.kernel.tree().preorder_nodes() {
-            if self
-                .snapshot
-                .handlers_of_view(row.id)
-                .contains(&EventKind::Intersect)
-            {
+            if self.handlers_of(row.id).contains(&EventKind::Intersect) {
                 out.push(IntersectDue {
                     view: row.id,
                     is_intersecting: true,
@@ -766,10 +654,6 @@ impl<D: DataSource> Runner<D> {
 
     pub fn intersect_delivered(&mut self, _entry: &IntersectDue) -> bool {
         true
-    }
-
-    pub fn host_root(&mut self, location: &str) -> Result<Option<()>, String> {
-        self.host_go(location)
     }
 
     pub fn store_changed(&mut self, entries: Vec<(String, Vec<u8>)>) -> Result<(), String> {
@@ -795,19 +679,19 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn head(&self) -> Head {
-        self.snapshot.head()
+        self.snapshot().head()
     }
 
     pub fn inactive(&self, view: ViewId) -> bool {
-        self.snapshot.inactive(view)
+        self.snapshot().inactive(view)
     }
 
     pub fn handlers_of(&self, view: ViewId) -> Vec<EventKind> {
-        self.snapshot.handlers_of_view(view)
+        self.snapshot().handlers_of_view(view)
     }
 
     pub fn journal(&self) -> impl Iterator<Item = &str> {
-        self.snapshot.journal()
+        self.snapshot().journal()
     }
 
     pub fn now_ms(&self) -> f64 {
@@ -861,12 +745,28 @@ impl<D: DataSource> Runner<D> {
                 error: None,
             };
         }
-        let before = self.engine.turns(0).len();
+        let before = self.engine.next_turn_index();
         let verdict = self.engine.clock_to(cutoff_ms);
+        let fired = self
+            .engine
+            .turns(before)
+            .iter()
+            .filter(|turn| {
+                turn.verdict == Verdict::Accepted
+                    && matches!(
+                        turn.cause,
+                        exact_engine_api::Cause::Event(exact_engine_api::Event::Clock { .. })
+                    )
+            })
+            .count();
+        if fired > 0 {
+            let plural = if fired == 1 { "" } else { "s" };
+            self.engine
+                .push_log(format!("advance → {fired} timer{plural} fired"));
+        }
         self.refresh();
-        let after = self.engine.turns(0).len();
         Advanced {
-            receipts: vec![(); after.saturating_sub(before)],
+            receipts: vec![(); fired],
             now_ms: self.engine.now_ms(),
             error: (verdict != Verdict::Accepted).then(|| format!("{verdict:?}")),
         }
@@ -881,20 +781,19 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn root_font_size(&self) -> f64 {
-        f64::from(self.root_font_size)
+        f64::from(self.kernel.env().root_font_size)
     }
 
     pub fn set_root_font_size(&mut self, px: f64) -> Result<Option<()>, String> {
-        let size = px as f32;
-        if !size.is_finite() || size <= 0.0 {
-            return Err("invalid root font size".into());
+        let mut sample = self.engine.viewport_sample();
+        sample.font = px as f32;
+        let before = self.root_font_size();
+        match self.engine.resize_with_sample(sample) {
+            Verdict::Accepted => self.refresh(),
+            Verdict::Idle => return Ok(None),
+            verdict => return Err(format!("root font refused: {verdict:?}")),
         }
-        if size == self.root_font_size {
-            return Ok(None);
-        }
-        self.kernel.set_root_font_size(size)?;
-        self.root_font_size = size;
-        Ok(Some(()))
+        Ok((self.root_font_size() != before).then_some(()))
     }
 
     pub fn set_display_scale(&mut self, scale: f64) -> Result<Option<()>, String> {
@@ -913,25 +812,32 @@ impl<D: DataSource> Runner<D> {
         let _ = self.engine.resize(EngineViewport {
             width: width as f32,
             height: height as f32,
-            font: self.root_font_size,
+            font: self.engine.viewport_sample().font,
         });
         self.refresh();
         Ok(Some(()))
+    }
+
+    fn apply_preferences(engine: &mut CoreEngine, prefs: Preferences) -> Result<Verdict, String> {
+        let mut sample = engine.viewport_sample();
+        sample.preferences = prefs.bits();
+        match engine.resize_with_sample(sample) {
+            verdict @ (Verdict::Accepted | Verdict::Idle) => Ok(verdict),
+            verdict => Err(format!("preferences refused: {verdict:?}")),
+        }
     }
 
     pub fn set_preferences(&mut self, prefs: Preferences) -> Result<Option<CommitReceipt>, String> {
         if self.viewport.preferences == prefs {
             return Ok(None);
         }
-        let mut sample = self.engine.viewport_sample();
-        sample.preferences = prefs.bits();
-        match self.engine.resize_with_sample(sample) {
-            Verdict::Accepted => self.refresh(),
-            Verdict::Idle => {}
-            verdict => return Err(format!("preferences refused: {verdict:?}")),
-        }
+        let verdict = Self::apply_preferences(&mut self.engine, prefs)?;
         self.viewport.preferences = prefs;
-        self.kernel.set_bold_text(prefs.bold_text);
+        if verdict == Verdict::Accepted {
+            self.refresh();
+        } else {
+            self.kernel.set_bold_text(prefs.bold_text);
+        }
         Ok(Some(CommitReceipt {
             epoch: self.engine.turns(0).len() as u64 + 1,
             layout_invalidated: true,
@@ -994,71 +900,6 @@ impl<D: DataSource> Runner<D> {
             .collect()
     }
 
-    pub fn take_requests(&mut self) -> Vec<PendingRequest> {
-        self.pump_data();
-        std::mem::take(&mut self.pending_http)
-    }
-
-    pub fn pending(&self) -> Vec<(String, Ticket)> {
-        self.pending_http
-            .iter()
-            .map(|r| (r.request.url.clone(), r.ticket))
-            .collect()
-    }
-
-    pub fn holds(&self, ticket: Ticket) -> bool {
-        self.in_flight
-            .get(&ticket)
-            .is_some_and(|pending| self.engine.admits_reply(&pending.cap).is_ok())
-    }
-
-    pub fn fulfill(&mut self, ticket: Ticket, outcome: Outcome) -> Result<Option<()>, String> {
-        let Some(InFlight { cap, call }) = self.in_flight.remove(&ticket) else {
-            return Ok(None);
-        };
-        let verdict = if let Some(call) = call {
-            if self.engine.admits_reply(&cap).is_err() {
-                return Ok(None);
-            }
-            let answer = self
-                .data
-                .parse(&mut self.store, &call.source, &call.args, outcome);
-            let Some(verdict) = self.answer_call(cap, call, answer) else {
-                return Ok(None);
-            };
-            verdict
-        } else {
-            let reply = match outcome {
-                Outcome::Response(Response {
-                    status,
-                    headers,
-                    body,
-                }) => EngineReply::Response {
-                    status,
-                    headers,
-                    body,
-                },
-                Outcome::Failed { kind, message } => EngineReply::Failed {
-                    kind: match kind {
-                        FailureKind::Network => exact_engine_api::FailureKind::Network,
-                        FailureKind::Timeout => exact_engine_api::FailureKind::Timeout,
-                        FailureKind::Refused => exact_engine_api::FailureKind::Refused,
-                        _ => exact_engine_api::FailureKind::Status,
-                    },
-                    message,
-                },
-                other => return Err(format!("unsupported outcome: {other:?}")),
-            };
-            self.engine.deliver(&cap, reply)
-        };
-        self.refresh();
-        if verdict == Verdict::Accepted {
-            Ok(Some(()))
-        } else {
-            Err(format!("{verdict:?}"))
-        }
-    }
-
     pub fn act(&mut self, name: &str, params: Vec<Value>) -> Result<CommitReceipt, String> {
         let res = self.engine.act_by_name(name, &params);
         self.refresh();
@@ -1069,15 +910,8 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn advance(&mut self, cutoff_ms: f64) -> Result<Vec<()>, String> {
-        let before = self.engine.turns(0).len();
-        let verdict = self.engine.clock_to(cutoff_ms);
-        self.refresh();
-        let after = self.engine.turns(0).len();
-        if verdict == Verdict::Accepted {
-            Ok(vec![(); after.saturating_sub(before)])
-        } else {
-            Err(format!("{verdict:?}"))
-        }
+        let step = self.advance_timed(cutoff_ms);
+        step.error.map_or(Ok(step.receipts), Err)
     }
 
     pub fn land_then(&mut self) -> Result<(), String> {
@@ -1117,7 +951,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     fn handler_extra_arity(&self, view: ViewId, kind: EventKind) -> usize {
-        let Some(site) = self.snapshot.view_site(view) else {
+        let Some(site) = self.snapshot().view_site(view) else {
             return 0;
         };
         let plan = self.engine.plan();
@@ -1141,7 +975,7 @@ impl<D: DataSource> Runner<D> {
         kind: EventKind,
         payload: Option<Value>,
     ) -> Result<(), String> {
-        let node = self.snapshot.map_back(view);
+        let node = self.core_node(view);
         let res = self.engine.dispatch_node_event(node, kind, payload.clone());
         if res.is_err() {
             if let Some(tid) = self
@@ -1182,7 +1016,7 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn dispatch(&mut self, view: ViewId, event: Event) -> Result<CommitReceipt, String> {
-        let node = self.snapshot.map_back(view);
+        let node = self.core_node(view);
         let result = match event {
             Event::Press => self.dispatch_event(view, EventKind::Press, None),
             Event::Longpress => self.dispatch_event(view, EventKind::Longpress, None),
@@ -1365,35 +1199,55 @@ impl<D: DataSource> Runner<D> {
 pub mod agent {
     use super::{DataSource, Runner, ViewId};
     use exact_kernel_style::PropValue;
+    use exact_plan::{Plan, TypesId, Value};
     use serde_json::{json, Map, Value as Json};
 
+    fn typed(plan: &Plan, ty: TypesId, value: &Value) -> Json {
+        let row = plan.type_(ty);
+        match value {
+            Value::Record(items) => row
+                .fields
+                .iter()
+                .zip(items.iter())
+                .map(|(id, item)| {
+                    let field = plan.field(id);
+                    (plan.str(field.name).to_owned(), typed(plan, field.ty, item))
+                })
+                .collect(),
+            Value::List(items) => items
+                .iter()
+                .map(|v| typed(plan, row.elem.unwrap(), v))
+                .collect(),
+            Value::Option(Some(v)) => typed(plan, row.elem.unwrap(), v),
+            _ => {
+                let mut text = String::new();
+                exact_plan_observe::encode(value, &mut text);
+                serde_json::from_str(&text).unwrap()
+            }
+        }
+    }
+
     pub fn state<D: DataSource>(r: &Runner<D>) -> String {
+        let plan = r.plan();
         let mut slots = Map::new();
-        for s in &r.plan().slots {
-            if s.owner.is_none() {
-                let name = r.plan().str(s.name);
-                if let Some(v) = r.slot(name) {
-                    let mut text = String::new();
-                    exact_plan_observe::encode(v, &mut text);
-                    slots.insert(
-                        name.to_owned(),
-                        serde_json::from_str(&text).unwrap_or(Json::String(text)),
-                    );
-                }
+        for s in plan.slots.iter().filter(|s| s.owner.is_none()) {
+            let name = plan.str(s.name);
+            if let Some(v) = r.slot(name) {
+                slots.insert(name.to_owned(), typed(plan, s.ty, v));
             }
         }
         let mut derives = Map::new();
-        for d in &r.plan().derives {
-            if d.owner.is_none() {
-                let name = r.plan().str(d.name);
-                if let Some(v) = r.derive(name) {
-                    let mut text = String::new();
-                    exact_plan_observe::encode(v, &mut text);
-                    derives.insert(
-                        name.to_owned(),
-                        serde_json::from_str(&text).unwrap_or(Json::String(text)),
-                    );
-                }
+        for d in plan.derives.iter().filter(|d| d.owner.is_none()) {
+            let name = plan.str(d.name);
+            if let Some(v) = r.derive(name) {
+                derives.insert(name.to_owned(), typed(plan, d.ty, v));
+            }
+        }
+        let mut resources = Map::new();
+        for row in &plan.resources {
+            let name = plan.str(row.name);
+            if let Some(v) = r.resource(name) {
+                resources.insert(name.to_owned(), typed(plan, row.ty, v));
             }
         }
         let head = r.head();
@@ -1401,7 +1255,8 @@ pub mod agent {
         for (name, value) in head.fields() {
             fields[name] = json!(value);
         }
-        json!({ "slots": slots, "derives": derives, "head": fields }).to_string()
+        json!({ "slots": slots, "derives": derives, "resources": resources, "head": fields })
+            .to_string()
     }
 
     pub fn tree<D: DataSource>(r: &Runner<D>) -> String {
