@@ -55,7 +55,7 @@ pub struct TxnJournal {
     /// rows that stood are kept apart, in the same order: a row the turn mounts has no
     /// preimage and takes none's room.
     layout_rows: Vec<(SlotId, bool)>,
-    layout_preimages: Paged<(u32, LayoutRow), 4>,
+    layout_preimages: Paged<(u32, LayoutRow), 16>,
     layout_marks: Pages<TouchStamp>,
     // A mark covers a preimage only while its record survives in this turn.
     stamp: TouchStamp,
@@ -446,7 +446,7 @@ pub(crate) struct TurnScratch {
     pub timers: Vec<CapabilityRecord>,
     pub splices: Vec<crate::scene_delta::SpliceBatch>,
     pub writes: Vec<Write>,
-    pub text_memos: Vec<Text>,
+    pub text_memos: Vec<crate::shared::Handle<alloc::string::String>>,
     pub effects: Vec<u64>,
     pub touched: Vec<SlotId>,
     pub journal: TxnJournal,

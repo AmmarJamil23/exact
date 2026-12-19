@@ -184,6 +184,79 @@ impl<T: Clone> Directory<T> {
         }
     }
 
+    pub fn get_or_insert_with(&mut self, key: u64, make: impl FnOnce() -> T) -> &mut T {
+        if self.0.is_none() {
+            self.0 = Some(Rc::new(Node::Entry(key, make())));
+            let Node::Entry(_, v) = Rc::make_mut(self.0.as_mut().unwrap()) else {
+                unreachable!()
+            };
+            return v;
+        }
+        let mut node = self.0.as_mut().unwrap();
+        loop {
+            match node.as_ref() {
+                Node::Entry(old_key, _) => {
+                    let old_key = *old_key;
+                    if old_key == key {
+                        let Node::Entry(_, v) = Rc::make_mut(node) else {
+                            unreachable!()
+                        };
+                        return v;
+                    }
+                    let shift = diff_shift(old_key, key);
+                    let old = node.clone();
+                    let new = Rc::new(Node::Entry(key, make()));
+                    let new_idx = usize::from(nibble(old_key, shift) < nibble(key, shift));
+                    *node = fork(shift, old_key, old, key, new);
+                    let Node::Branch { children, .. } = Rc::make_mut(node) else {
+                        unreachable!()
+                    };
+                    let Node::Entry(_, v) = Rc::make_mut(&mut children[new_idx]) else {
+                        unreachable!()
+                    };
+                    return v;
+                }
+                Node::Branch {
+                    shift,
+                    prefix,
+                    mask,
+                    ..
+                } => {
+                    let (shift, prefix, mask) = (*shift, *prefix, *mask);
+                    let key_prefix = prefix_of(key, shift);
+                    if key_prefix != prefix {
+                        let split = diff_shift(prefix, key_prefix);
+                        let old = node.clone();
+                        let new = Rc::new(Node::Entry(key, make()));
+                        let new_idx = usize::from(nibble(prefix, split) < nibble(key, split));
+                        *node = fork(split, prefix, old, key, new);
+                        let Node::Branch { children, .. } = Rc::make_mut(node) else {
+                            unreachable!()
+                        };
+                        let Node::Entry(_, v) = Rc::make_mut(&mut children[new_idx]) else {
+                            unreachable!()
+                        };
+                        return v;
+                    }
+                    let bit = 1u16 << nibble(key, shift);
+                    let idx = child_index(mask, bit);
+                    let Node::Branch { mask, children, .. } = Rc::make_mut(node) else {
+                        unreachable!()
+                    };
+                    if *mask & bit == 0 {
+                        *mask |= bit;
+                        children.insert(idx, Rc::new(Node::Entry(key, make())));
+                        let Node::Entry(_, v) = Rc::make_mut(&mut children[idx]) else {
+                            unreachable!()
+                        };
+                        return v;
+                    }
+                    node = &mut children[idx];
+                }
+            }
+        }
+    }
+
     pub fn put(&mut self, key: u64, value: T) {
         let Some(mut node) = self.0.as_mut() else {
             self.0 = Some(Rc::new(Node::Entry(key, value)));

@@ -9,6 +9,7 @@ pub(crate) trait Part: Any + fmt::Debug {
     fn same(&self, other: &dyn Part) -> bool;
     fn bytes(&self) -> usize;
     fn encode(&self, bytes: &mut Vec<u8>);
+    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 impl PartialEq for dyn Part {
     fn eq(&self, other: &Self) -> bool {
@@ -79,6 +80,17 @@ impl Retained {
             .iter()
             .find_map(|p| (&**p as &dyn Any).downcast_ref())
     }
+    pub(crate) fn part_mut<T: Part>(&mut self) -> Option<&mut T> {
+        let Self::Extended { parts, .. } = self else {
+            return None;
+        };
+        for p in parts.iter_mut() {
+            if (&**p as &dyn Any).is::<T>() {
+                return Rc::get_mut(p)?.as_any_mut().downcast_mut();
+            }
+        }
+        None
+    }
     pub(crate) fn replace(
         &mut self,
         bit: u8,
@@ -143,11 +155,24 @@ impl Part for Choices {
             bytes.extend(choice.to_le_bytes());
         }
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 pub(crate) struct Choice(pub u16, pub u32);
 impl Change for Choice {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault> {
+        if let Some(existing) = record.part_mut::<Choices>() {
+            match existing.0.binary_search_by_key(&self.0, |p| p.0) {
+                Ok(i) => existing.0[i].1 = self.1,
+                Err(i) => {
+                    existing.0.try_reserve(1)?;
+                    existing.0.insert(i, (self.0, self.1));
+                }
+            }
+            return Ok(());
+        }
         let old = record.part::<Choices>().map_or(&[][..], |v| &v.0);
         let at = old.binary_search_by_key(&self.0, |p| p.0);
         if at.is_ok_and(|i| old[i].1 == self.1) {
@@ -226,11 +251,24 @@ impl Part for ChoicePairs {
             bytes.extend(pair[1].to_le_bytes());
         }
     }
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 pub(crate) struct ChoicePair(pub u16, pub [u32; 2]);
 impl Change for ChoicePair {
     fn apply(&self, record: &mut Retained) -> Result<(), CoreFault> {
+        if let Some(existing) = record.part_mut::<ChoicePairs>() {
+            match existing.0.binary_search_by_key(&self.0, |p| p.0) {
+                Ok(i) => existing.0[i].1 = self.1,
+                Err(i) => {
+                    existing.0.try_reserve(1)?;
+                    existing.0.insert(i, (self.0, self.1));
+                }
+            }
+            return Ok(());
+        }
         let old = record.part::<ChoicePairs>().map_or(&[][..], |v| &v.0);
         let at = old.binary_search_by_key(&self.0, |p| p.0);
         if at.is_ok_and(|i| old[i].1 == self.1) {

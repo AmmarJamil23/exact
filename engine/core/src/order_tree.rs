@@ -121,6 +121,9 @@ impl BTree {
 
 #[derive(Clone)]
 enum Repr {
+    Empty(OrderPool),
+    OneUnit(SlotId, OrderPool),
+    TwoUnit([SlotId; 2], OrderPool),
     Small(Box<[(SlotId, u32)]>, u32, OrderPool),
     Tree(Box<[BTree; 1]>),
 }
@@ -140,7 +143,7 @@ const _: () = assert!(core::mem::size_of::<CountedOrderTree>() <= 32);
 impl CountedOrderTree {
     pub(crate) fn new(pool: OrderPool) -> Self {
         Self {
-            repr: Repr::Small(Box::default(), 0, pool),
+            repr: Repr::Empty(pool),
         }
     }
 
@@ -148,7 +151,7 @@ impl CountedOrderTree {
     pub(crate) fn arena_pages_bytes(&self) -> usize {
         match &self.repr {
             Repr::Tree(t) => t[0].storage.pages_bytes(),
-            Repr::Small(..) => 0,
+            Repr::Empty(..) | Repr::OneUnit(..) | Repr::TwoUnit(..) | Repr::Small(..) => 0,
         }
     }
     pub(crate) async fn drop_async(self) {
@@ -159,6 +162,9 @@ impl CountedOrderTree {
     }
     pub fn len(&self) -> u32 {
         match &self.repr {
+            Repr::Empty(..) => 0,
+            Repr::OneUnit(..) => 1,
+            Repr::TwoUnit(..) => 2,
             Repr::Small(entries, ..) => entries.len() as u32,
             Repr::Tree(t) => t[0].counts.logical_count,
         }
@@ -168,6 +174,9 @@ impl CountedOrderTree {
     }
     pub fn rendered_len(&self) -> u32 {
         match &self.repr {
+            Repr::Empty(..) => 0,
+            Repr::OneUnit(..) => 1,
+            Repr::TwoUnit(..) => 2,
             Repr::Small(_, rendered, _) => *rendered,
             Repr::Tree(t) => t[0].counts.rendered_count,
         }
@@ -175,11 +184,24 @@ impl CountedOrderTree {
     pub fn counters(&self) -> OrderCounters {
         match &self.repr {
             Repr::Tree(t) => t[0].counters(),
-            Repr::Small(..) => OrderCounters::default(),
+            Repr::Empty(..) | Repr::OneUnit(..) | Repr::TwoUnit(..) | Repr::Small(..) => {
+                OrderCounters::default()
+            }
         }
     }
     pub fn rank_rendered(&self, id: SlotId) -> Result<u32, CoreFault> {
         match &self.repr {
+            Repr::Empty(..) => Err(CoreFault::StaleBase),
+            Repr::OneUnit(slot, _) => (*slot == id).then_some(0).ok_or(CoreFault::StaleBase),
+            Repr::TwoUnit([a, b], _) => {
+                if *a == id {
+                    Ok(0)
+                } else if *b == id {
+                    Ok(1)
+                } else {
+                    Err(CoreFault::StaleBase)
+                }
+            }
             Repr::Small(entries, ..) => {
                 let mut before = 0u32;
                 for &(slot, w) in entries {
@@ -195,6 +217,17 @@ impl CountedOrderTree {
     }
     pub fn rank_logical(&self, id: SlotId) -> Result<u32, CoreFault> {
         match &self.repr {
+            Repr::Empty(..) => Err(CoreFault::StaleBase),
+            Repr::OneUnit(slot, _) => (*slot == id).then_some(0).ok_or(CoreFault::StaleBase),
+            Repr::TwoUnit([a, b], _) => {
+                if *a == id {
+                    Ok(0)
+                } else if *b == id {
+                    Ok(1)
+                } else {
+                    Err(CoreFault::StaleBase)
+                }
+            }
             Repr::Small(entries, ..) => entries
                 .iter()
                 .position(|&(slot, _)| slot == id)
@@ -205,6 +238,12 @@ impl CountedOrderTree {
     }
     pub fn select_rendered(&self, mut n: u32) -> Result<(SlotId, u32), CoreFault> {
         match &self.repr {
+            Repr::Empty(..) => Err(CoreFault::OutOfBounds),
+            Repr::OneUnit(slot, _) => (n == 0).then_some((*slot, 0)).ok_or(CoreFault::OutOfBounds),
+            Repr::TwoUnit(pair, _) => pair
+                .get(n as usize)
+                .map(|&slot| (slot, 0))
+                .ok_or(CoreFault::OutOfBounds),
             Repr::Small(entries, rendered, _) => {
                 if n >= *rendered {
                     return Err(CoreFault::OutOfBounds);
@@ -222,6 +261,9 @@ impl CountedOrderTree {
     }
     pub fn select_logical(&self, n: u32) -> Result<SlotId, CoreFault> {
         match &self.repr {
+            Repr::Empty(..) => Err(CoreFault::OutOfBounds),
+            Repr::OneUnit(slot, _) => (n == 0).then_some(*slot).ok_or(CoreFault::OutOfBounds),
+            Repr::TwoUnit(pair, _) => pair.get(n as usize).copied().ok_or(CoreFault::OutOfBounds),
             Repr::Small(entries, ..) => entries
                 .get(n as usize)
                 .map(|&(slot, _)| slot)
@@ -289,6 +331,83 @@ impl CountedOrderTree {
     ) -> Result<u32, CoreFault> {
         match &mut self.repr {
             Repr::Tree(t) => t[0].insert_in_turn(index, handle, rendered_width),
+            Repr::Empty(pool) => {
+                if index != 0 {
+                    return Err(CoreFault::OutOfBounds);
+                }
+                let pool = pool.clone();
+                if rendered_width == 1 {
+                    self.repr = Repr::OneUnit(handle, pool);
+                } else {
+                    let mut next = Vec::new();
+                    next.try_reserve_exact(1)?;
+                    next.push((handle, rendered_width));
+                    self.repr = Repr::Small(next.into_boxed_slice(), rendered_width, pool);
+                }
+                Ok(0)
+            }
+            Repr::OneUnit(a, pool) => {
+                if a.slot == handle.slot {
+                    return Err(CoreFault::StaleBase);
+                }
+                let Some(next_rendered) = 1u32.checked_add(rendered_width) else {
+                    return Err(CoreFault::IntegerOverflow);
+                };
+                if index > 1 {
+                    return Err(CoreFault::OutOfBounds);
+                }
+                let (a, pool) = (*a, pool.clone());
+                let before = index;
+                if rendered_width == 1 {
+                    let pair = if index == 0 { [handle, a] } else { [a, handle] };
+                    self.repr = Repr::TwoUnit(pair, pool);
+                } else {
+                    let mut next = Vec::new();
+                    next.try_reserve_exact(2)?;
+                    if index == 0 {
+                        next.push((handle, rendered_width));
+                        next.push((a, 1));
+                    } else {
+                        next.push((a, 1));
+                        next.push((handle, rendered_width));
+                    }
+                    self.repr = Repr::Small(next.into_boxed_slice(), next_rendered, pool);
+                }
+                Ok(before)
+            }
+            Repr::TwoUnit([a, b], pool) => {
+                if a.slot == handle.slot || b.slot == handle.slot {
+                    return Err(CoreFault::StaleBase);
+                }
+                let Some(next_rendered) = 2u32.checked_add(rendered_width) else {
+                    return Err(CoreFault::IntegerOverflow);
+                };
+                if index > 2 {
+                    return Err(CoreFault::OutOfBounds);
+                }
+                let (a, b, pool) = (*a, *b, pool.clone());
+                let mut next = Vec::new();
+                next.try_reserve_exact(3)?;
+                match index {
+                    0 => {
+                        next.push((handle, rendered_width));
+                        next.push((a, 1));
+                        next.push((b, 1));
+                    }
+                    1 => {
+                        next.push((a, 1));
+                        next.push((handle, rendered_width));
+                        next.push((b, 1));
+                    }
+                    _ => {
+                        next.push((a, 1));
+                        next.push((b, 1));
+                        next.push((handle, rendered_width));
+                    }
+                }
+                self.repr = Repr::Small(next.into_boxed_slice(), next_rendered, pool);
+                Ok(index)
+            }
             Repr::Small(entries, rendered, pool) => {
                 if entries.iter().any(|&(s, _)| s.slot == handle.slot) {
                     return Err(CoreFault::StaleBase);
@@ -328,19 +447,59 @@ impl CountedOrderTree {
     }
     pub(crate) fn remove_in_turn(&mut self, h: SlotId) -> Result<(u32, u32), CoreFault> {
         match &mut self.repr {
-            Repr::Small(entries, rendered, _) => {
+            Repr::Empty(..) => Err(CoreFault::StaleBase),
+            Repr::OneUnit(slot, pool) => {
+                if *slot != h {
+                    return Err(CoreFault::StaleBase);
+                }
+                let pool = pool.clone();
+                self.repr = Repr::Empty(pool);
+                Ok((0, 1))
+            }
+            Repr::TwoUnit([a, b], pool) => {
+                let (before, keep) = if *a == h {
+                    (0, *b)
+                } else if *b == h {
+                    (1, *a)
+                } else {
+                    return Err(CoreFault::StaleBase);
+                };
+                let pool = pool.clone();
+                self.repr = Repr::OneUnit(keep, pool);
+                Ok((before, 1))
+            }
+            Repr::Small(entries, rendered, pool) => {
                 let pos = entries
                     .iter()
                     .position(|&(s, _)| s == h)
                     .ok_or(CoreFault::StaleBase)?;
                 let before: u32 = entries[..pos].iter().map(|&(_, w)| w).sum();
                 let width = entries[pos].1;
-                if entries.len() == 1 {
-                    *entries = Box::default();
-                    *rendered = 0;
+                let remaining = entries.len() - 1;
+                if remaining == 0 {
+                    let pool = pool.clone();
+                    self.repr = Repr::Empty(pool);
+                } else if remaining == 1 && entries[1 - pos].1 == 1 {
+                    let keep = entries[1 - pos].0;
+                    let pool = pool.clone();
+                    self.repr = Repr::OneUnit(keep, pool);
+                } else if remaining == 2 {
+                    let x = entries[usize::from(pos == 0)];
+                    let y = entries[if pos == 2 { 1 } else { 2 }];
+                    if x.1 == 1 && y.1 == 1 {
+                        let pool = pool.clone();
+                        self.repr = Repr::TwoUnit([x.0, y.0], pool);
+                    } else {
+                        let mut next = Vec::new();
+                        next.try_reserve_exact(2)?;
+                        next.push(x);
+                        next.push(y);
+                        *entries = next.into_boxed_slice();
+                        *rendered -= width;
+                    }
                 } else {
                     let mut next = Vec::new();
-                    next.try_reserve_exact(entries.len() - 1)?;
+                    next.try_reserve_exact(remaining)?;
                     next.extend_from_slice(&entries[..pos]);
                     next.extend_from_slice(&entries[pos + 1..]);
                     *entries = next.into_boxed_slice();
@@ -372,6 +531,9 @@ impl CountedOrderTree {
     }
     pub(crate) fn try_clone(&self) -> Result<Self, CoreFault> {
         let repr = match &self.repr {
+            Repr::Empty(pool) => Repr::Empty(pool.clone()),
+            Repr::OneUnit(slot, pool) => Repr::OneUnit(*slot, pool.clone()),
+            Repr::TwoUnit(pair, pool) => Repr::TwoUnit(*pair, pool.clone()),
             Repr::Small(entries, rendered, pool) => {
                 Repr::Small(copy_small(entries)?, *rendered, pool.clone())
             }
@@ -390,6 +552,15 @@ impl CountedOrderTree {
     }
     pub fn iter(&self) -> OrderCursor<'_> {
         match &self.repr {
+            Repr::Empty(..) => OrderCursor {
+                kind: CursorKind::Inline(&[]),
+            },
+            Repr::OneUnit(slot, ..) => OrderCursor {
+                kind: CursorKind::Inline(core::slice::from_ref(slot)),
+            },
+            Repr::TwoUnit(pair, ..) => OrderCursor {
+                kind: CursorKind::Inline(pair),
+            },
             Repr::Small(entries, ..) => OrderCursor {
                 kind: CursorKind::Slice(entries),
             },
@@ -828,6 +999,7 @@ impl TreeCursor<'_> {
 }
 
 enum CursorKind<'a> {
+    Inline(&'a [SlotId]),
     Slice(&'a [(SlotId, u32)]),
     Tree(TreeCursor<'a>),
 }
@@ -839,6 +1011,11 @@ impl Iterator for OrderCursor<'_> {
     type Item = SlotId;
     fn next(&mut self) -> Option<SlotId> {
         match &mut self.kind {
+            CursorKind::Inline(slice) => {
+                let (&slot, rest) = slice.split_first()?;
+                *slice = rest;
+                Some(slot)
+            }
             CursorKind::Slice(slice) => {
                 let (&(slot, _), rest) = slice.split_first()?;
                 *slice = rest;
@@ -849,6 +1026,7 @@ impl Iterator for OrderCursor<'_> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let rem = match &self.kind {
+            CursorKind::Inline(slice) => slice.len(),
             CursorKind::Slice(slice) => slice.len(),
             CursorKind::Tree(cursor) => cursor.remaining,
         };

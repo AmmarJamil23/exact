@@ -258,3 +258,194 @@ fn a_bulk_revision_releases_scratch_and_a_sparse_edit_reuses_its_page() {
     session.staged_text.rows.refuse_page = true;
     session.turn(|turn| turn.set_text(last, "again")).unwrap();
 }
+
+#[test]
+fn cursor_encoding_coalesced_splices_and_property_dedup_match_semantics() {
+    use crate::layout_seam::{Constraints, LayoutKind};
+    use crate::scene_delta::{NodeEdit, PendingItem, StringProperty};
+    use crate::style_ir::{StyleIr, StyleOperand, StylePropId, StyleRule, StyleSite, StyleValue};
+
+    let mut session = crate::CoreSession::new(71);
+    session.set_layout_driver(Some(alloc::boxed::Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let bordered = StyleSite::new(
+        StyleIr::compile(&[
+            StyleRule {
+                selector: Default::default(),
+                specificity: 1,
+                order: 0,
+                property: StylePropId::BORDER_WIDTH_TOP,
+                operand: StyleOperand::Value(StyleValue::Factor(1.0f32.to_bits())),
+            },
+            StyleRule {
+                selector: Default::default(),
+                specificity: 1,
+                order: 1,
+                property: StylePropId::BORDER_STYLE_TOP,
+                operand: StyleOperand::Value(StyleValue::Keyword(1)),
+            },
+        ])
+        .unwrap(),
+    );
+
+    let (root, cards, leaves) = session
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(640 * 64, 480 * 64),
+                Default::default(),
+            )?;
+            let mut cards = Vec::new();
+            let mut leaves = Vec::new();
+            for i in 0..8usize {
+                let card = t.layout_node(
+                    "",
+                    Some(root),
+                    LayoutKind::Container,
+                    Constraints::default(),
+                    bordered.clone(),
+                )?;
+                t.set_string_property(card, StringProperty::SemanticTag, "article")?;
+                t.set_style_choice(card, 1, 2)?;
+                t.set_style_choice(card, 3, 4)?;
+                let a = t.layout_node(
+                    "shared",
+                    Some(card),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+                t.set_role(a, Some(1))?;
+                let b = t.layout_node(
+                    if i == 3 { "dialog-leaf" } else { "shared" },
+                    Some(card),
+                    LayoutKind::Text,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+                if i == 3 {
+                    t.set_string_property(b, StringProperty::Id, "modal-1")?;
+                    t.set_string_property(b, StringProperty::SemanticTag, "dialog")?;
+                }
+                cards.push(card);
+                leaves.push((a, b));
+            }
+            t.set_string_property(cards[0], StringProperty::NavigationKey, "42")?;
+            t.set_string_property(cards[1], StringProperty::NavigationBack, "back")?;
+            Ok((root, cards, leaves))
+        })
+        .unwrap();
+
+    // Coalesced parent order preserves exact ascending insertion order.
+    let order = session.reader().child_order(root);
+    assert_eq!(order.len() as usize, cards.len());
+    for (i, &card) in cards.iter().enumerate() {
+        assert_eq!(order.get(i as u32), Some(card));
+    }
+
+    // Deduplicated cards share properties without aliasing subsequent mutations or rollbacks.
+    let p2 = session.reader().get(cards[2]).unwrap().properties;
+    let p3 = session.reader().get(cards[3]).unwrap().properties;
+    assert_eq!(p2, p3);
+    assert!(p2.identical(&p3));
+
+    let rev = session.take_revision().unwrap();
+    let encoded = rev.delta.encode().unwrap();
+    let records: Vec<_> = rev.delta.records().collect();
+    let splices: Vec<_> = rev.delta.child_splices().collect();
+    assert_eq!(records.len(), 1 + 8 * 3);
+    assert_eq!(splices.len(), 1 + 8);
+    assert!(!encoded.is_empty());
+
+    // Preorder traversal matches exact tree order.
+    let pre: Vec<SlotId> = session
+        .reader()
+        .preorder(&[root])
+        .map(|r| r.unwrap().0.id)
+        .collect();
+    assert_eq!(pre.len(), 1 + 8 * 3);
+    assert_eq!(pre[0], root);
+
+    let ep = rev.epoch;
+    drop(rev);
+    session.acknowledge(ep).unwrap();
+
+    // Mutating one deduplicated card leaves its peer intact; refusal rolls back cleanly.
+    let _ = session.turn(|t| {
+        t.set_style_choice(cards[2], 1, 9)?;
+        assert!(t.has_dialog_target("modal-1", 99));
+        t.remove(leaves[3].1)?;
+        assert!(!t.has_dialog_target("modal-1", 99));
+        let sites = t.split_sites(98, 99);
+        assert_eq!(sites.keyed, alloc::vec![(cards[0], 42)]);
+        assert_eq!(sites.outlets, alloc::vec![cards[1]]);
+        Err::<(), _>(CoreFault::InvalidPlan)
+    });
+    assert_eq!(
+        session
+            .reader()
+            .get(cards[2])
+            .unwrap()
+            .properties
+            .style_choice(1),
+        Some(2)
+    );
+    assert_eq!(
+        session
+            .reader()
+            .get(cards[3])
+            .unwrap()
+            .properties
+            .style_choice(1),
+        Some(2)
+    );
+
+    session
+        .turn(|t| {
+            t.set_style_choice(cards[2], 1, 9)?;
+            t.set_text(leaves[0].0, "edited")
+        })
+        .unwrap();
+    assert_eq!(
+        session
+            .reader()
+            .get(cards[2])
+            .unwrap()
+            .properties
+            .style_choice(1),
+        Some(9)
+    );
+    assert_eq!(
+        session
+            .reader()
+            .get(cards[3])
+            .unwrap()
+            .properties
+            .style_choice(1),
+        Some(2)
+    );
+    let mut visited = Vec::new();
+    assert_eq!(
+        session.visit_pending(|item| {
+            if let PendingItem::Updated(n) = item {
+                visited.push(n.id);
+            }
+            true
+        }),
+        Some(true)
+    );
+    let edit_ids: Vec<_> = session.pending_edit_ids().collect();
+    assert_eq!(visited, edit_ids);
+    let rev2 = session.take_revision().unwrap();
+    let rec2: Vec<_> = rev2.delta.records().collect();
+    assert!(rec2
+        .iter()
+        .any(|(e, _)| matches!(e, NodeEdit::Updated(n) if n.id == cards[2])));
+    assert!(rec2
+        .iter()
+        .any(|(e, _)| matches!(e, NodeEdit::Updated(n) if n.id == leaves[0].0)));
+    assert!(!rev2.delta.encode().unwrap().is_empty());
+}
