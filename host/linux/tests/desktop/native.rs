@@ -1,6 +1,18 @@
 use super::*;
 
 #[test]
+fn seeded_empty_accessible_labels_share_their_storage() {
+    let a = content::label_value("");
+    let b = content::label_value("");
+    let first = a.get::<&str>().unwrap();
+    let second = b.get::<&str>().unwrap();
+    assert_eq!((first, second), ("", ""));
+    assert_eq!(first.as_ptr(), second.as_ptr());
+    let named = content::label_value("東");
+    assert_eq!(named.get::<&str>().unwrap(), "東");
+}
+
+#[test]
 fn seeded_wheel_waits_for_rows_and_ignores_surface_input() {
     use gdk::ScrollUnit::{Surface, Wheel};
     let active = [(Surface, false), (Wheel, false)];
@@ -285,4 +297,11 @@ fn seeded_pressable_class_supplies_its_own_css_name() {
     assert_eq!(button.css_name().as_str(), "exact-pressable");
     assert_eq!(button.accessible_role(), Ar::Button);
     assert_eq!(Button::new().css_name().as_str(), "button");
+}
+
+impl Native {
+    pub(in crate::desktop) fn caption_attributes(&self) -> pango::AttrList {
+        let button = self.widget.downcast_ref::<Pressable>().unwrap();
+        button.imp().caption.borrow().as_ref().unwrap().1.clone()
+    }
 }

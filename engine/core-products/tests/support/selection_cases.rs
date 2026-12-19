@@ -71,6 +71,23 @@ macro_rules! metric_pair {
 
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
+        "outline",
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      button "Toggle" press=toggle testId="apply"
+      if shown:
+        for i in range(2) key=i:
+          row outline="none":
+            text "Caption"
+"#,
+        r#" outline="none""#,
+        "",
+    ),
+    (
         "row-length",
         r#"component App:
   state amount = 100

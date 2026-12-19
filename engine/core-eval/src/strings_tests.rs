@@ -145,7 +145,7 @@ fn order_is_code_unit_order() {
 
 #[test]
 fn template_joins_preserve_utf8_on_both_sides_of_the_small_buffer_limit() {
-    for length in [29, 30, 31] {
+    for length in [29, 30, 31, 253, 254, 255] {
         let left = "x".repeat(length);
         let joined = join_text(&left, "é").unwrap();
         assert_eq!(joined.as_str().unwrap(), alloc::format!("{left}é"));

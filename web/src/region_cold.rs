@@ -280,11 +280,18 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     if let Some(pattern) = &private {
         script.push_str(&format!("const privateKey={pattern};"));
     }
-    let capture = select_template(
-        include_str!("region-capture.js"),
-        "scroll",
-        !kinds.is_empty(),
+    let nodes = crate::route_scroll::capture_nodes(
+        plan,
+        &kinds,
+        "r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers)",
+        "[routePath(n),n.scrollLeft,n.scrollTop,null]",
+        false,
     );
+    let capture = crate::control_emission::parts(
+        include_str!("region-capture.js"),
+        &[("capture-nodes", &nodes)],
+    )?;
+    let capture = select_template(&capture, "scroll", !kinds.is_empty());
     let capture = select_template(&capture, "private", private.is_some());
     let capture = crate::events::replace_once(
         &capture,
@@ -324,18 +331,17 @@ impl Prelude {
                 .collect()
         });
         let mut entry = format!("const coldParams=Array({}).fill('');", parameters.len());
-        for param in &spec.routes[index].path_params {
+        for name in spec.routes[index].path_params() {
             entry.push_str(&format!(
                 "coldParams[{}]=d.params[{}];",
-                parameters[&param.name],
-                resource::quote(&param.name)
+                parameters[name],
+                resource::quote(name)
             ));
         }
         if spec.routes.len() > 1 {
             let name = plan.str(plan.routes[index].name);
             spec.routes.retain(|r| r.name == name);
             spec.redirects.clear();
-            spec.guards.clear();
         }
         codec::emit_codec(&spec)
             + OPEN_URL
@@ -465,7 +471,7 @@ pub(super) fn dynamic(
     page.deferred_href = document.deferred_href;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
-    projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    projection::nodes::runtime(&cold_plan, &mut page.activation)?;
     crate::markup::row::finish(&mut local, &mut page);
     if census.literal_regions && !local.refusals.is_empty() {
         return Err("A literal cold region did not emit".into());

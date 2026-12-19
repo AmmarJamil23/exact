@@ -224,14 +224,13 @@ fn binding_in<const SELECT: u32>(
                 && links.style_column == Some(crate::StyleColumn::Web)
                 && links.admission_host() == crate::AdmissionHost::UIKit
                 && (id == StylePropId::FONT_SIZE
-                    || matches!(
-                        original.as_str(),
-                        Some(
-                            "-exact-grouped-row-inset"
-                                | "-exact-grouped-row-padding-end"
-                                | "-exact-grouped-label-inset"
-                        )
-                    )) {
+                    || original.as_str().is_some_and(|s| {
+                        s.starts_with("-exact-grouped-row-inset")
+                            || matches!(
+                                s,
+                                "-exact-grouped-row-padding-end" | "-exact-grouped-label-inset"
+                            )
+                    })) {
                 Some(crate::StyleColumn::Ios)
             } else {
                 links.style_column
@@ -348,7 +347,7 @@ pub(super) fn with_support(
     if links
         .styles
         .and_then(|s| (s.paint?.prepare)(p, s.parse, s.metric, links.style_column))
-        .is_some()
+        .is_some_and(|rows| rows.has_any_row(p))
     {
         return Err("host style rows require a Contract session; use boot".into());
     }

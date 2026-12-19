@@ -20,8 +20,8 @@ pub fn join_text(a: &str, b: &str) -> Option<Value> {
     if total > MAX_STRING {
         return None;
     }
-    if total <= 32 {
-        let mut buf = [0u8; 32];
+    if total <= 256 {
+        let mut buf = [0u8; 256];
         buf[..a.len()].copy_from_slice(a.as_bytes());
         buf[a.len()..total].copy_from_slice(b.as_bytes());
         let joined = core::str::from_utf8(&buf[..total]).unwrap();
@@ -39,7 +39,25 @@ pub fn join_text(a: &str, b: &str) -> Option<Value> {
 /// Rust's `str` order is code-point order, which differs between U+E000…
 /// U+FFFF and the astral planes.
 pub fn order(a: &str, b: &str) -> Ordering {
-    a.encode_utf16().cmp(b.encode_utf16())
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let min_len = ab.len().min(bb.len());
+    let mut i = 0;
+    while i + 8 <= min_len && ab[i..i + 8] == bb[i..i + 8] {
+        i += 8;
+    }
+    while i < min_len && ab[i] == bb[i] {
+        i += 1;
+    }
+    if i == min_len {
+        return ab.len().cmp(&bb.len());
+    }
+    if ab[i] < 0x80 && bb[i] < 0x80 {
+        return ab[i].cmp(&bb[i]);
+    }
+    while i > 0 && (ab[i] & 0xC0) == 0x80 {
+        i -= 1;
+    }
+    a[i..].encode_utf16().cmp(b[i..].encode_utf16())
 }
 
 /// The result would pass the byte bound.
@@ -153,6 +171,10 @@ pub(crate) fn clamp(index: f64, len: usize) -> usize {
 /// never grows its input — a cut half's U+FFFD is 3 bytes of its pair's 4 —
 /// so it needs no bound of its own.
 pub fn slice(s: &str, start: f64, end: f64) -> String {
+    if s.is_ascii() {
+        let (from, to) = (clamp(start, s.len()), clamp(end, s.len()));
+        return s[from..to.max(from)].to_owned();
+    }
     let units: Vec<u16> = s.encode_utf16().collect();
     let (from, to) = (clamp(start, units.len()), clamp(end, units.len()));
     if from >= to {
@@ -239,8 +261,33 @@ pub(crate) fn escape_html(text: &str, limit: usize) -> Result<Option<String>, To
 /// through one counter, so a `` $` ``/`$'` replacement that grows it
 /// quadratically stops at the bound, before anything past it is kept.
 pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<String, TooLong> {
-    let parts = template(with);
+    Ok(replace_all_opt(s, find, with, limit)?.unwrap_or_else(|| s.to_owned()))
+}
+
+pub(crate) fn replace_all_opt(
+    s: &str,
+    find: &str,
+    with: &str,
+    limit: usize,
+) -> Result<Option<String>, TooLong> {
     let mut b = Built::new(limit);
+    if !find.is_empty() && !with.contains('$') {
+        let mut end = 0;
+        for (at, m) in s.match_indices(find) {
+            if end == 0 {
+                b.out.reserve(s.len().min(limit));
+            }
+            b.text(&s[end..at])?;
+            b.text(with)?;
+            end = at + m.len();
+        }
+        if end == 0 {
+            return (s.len() <= limit).then_some(None).ok_or(TooLong);
+        }
+        b.text(&s[end..])?;
+        return b.finish().map(Some);
+    }
+    let parts = template(with);
     if find.is_empty() {
         let units: Vec<u16> = s.encode_utf16().collect();
         for at in 0..=units.len() {
@@ -256,7 +303,7 @@ pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<Stri
                 }
             }
         }
-        return b.finish();
+        return b.finish().map(Some);
     }
     // A non-empty `find` is well formed, so its matches begin and end on
     // character boundaries: the same matches as in UTF-16, found in UTF-8.
@@ -274,7 +321,7 @@ pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<Stri
         end = at + m.len();
     }
     b.text(&s[end..])?;
-    b.finish()
+    b.finish().map(Some)
 }
 
 /// `String.prototype.indexOf(needle)` (LLP 1088 §9.1): the first match's
@@ -283,6 +330,7 @@ pub fn replace_all(s: &str, find: &str, with: &str, limit: usize) -> Result<Stri
 /// boundaries: the same first match as in UTF-16, found in UTF-8.
 pub fn index_of(s: &str, needle: &str) -> f64 {
     match s.find(needle) {
+        Some(at) if s[..at].is_ascii() => at as f64,
         Some(at) => s[..at].encode_utf16().count() as f64,
         None => -1.0,
     }
@@ -291,10 +339,10 @@ pub fn index_of(s: &str, needle: &str) -> f64 {
 /// How many pieces `split(s, sep)` makes, counted before any is built, so
 /// the VM charges their list steps first (LLP 1090 D3).
 pub fn pieces(s: &str, sep: &str) -> usize {
-    if sep.is_empty() {
-        s.encode_utf16().count()
-    } else {
-        s.matches(sep).count() + 1
+    match sep.is_empty() {
+        true if s.is_ascii() => s.len(),
+        true => s.encode_utf16().count(),
+        false => s.matches(sep).count() + 1,
     }
 }
 
@@ -317,5 +365,5 @@ pub fn split(s: &str, sep: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-#[path = "../tests/expressions/strings.rs"]
+#[path = "strings_tests.rs"]
 mod tests;

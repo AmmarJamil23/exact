@@ -3,6 +3,9 @@
 #[cfg(all(exact_core_product, exact_apple_canvas))]
 compile_error!("exact_core_product does not admit exact_apple_canvas");
 extern crate alloc;
+mod boot_bytes;
+#[doc(hidden)]
+pub use boot_bytes::BootBytes;
 #[cfg(feature = "clipboard-writer")]
 extern crate exact_pkg_clipboard;
 #[cfg(exact_core_no_std)]
@@ -679,6 +682,37 @@ pub unsafe extern "C" fn exact_session_text(
     }
 }
 
+/// # Safety
+/// The session is live and exclusive for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_take_delivery_check(raw: *mut Session) -> bool {
+    (*raw)
+        .engine
+        .as_mut()
+        .is_some_and(|s| s.engine.take_delivery_check())
+}
+
+/// # Safety
+/// The session is live and exclusive for this call.
+#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+pub unsafe extern "C" fn exact_session_delivery_checked(
+    raw: *mut Session,
+    status: u8,
+    seq: u64,
+    staged: bool,
+) -> bool {
+    let session = &mut *raw;
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        if loaded.engine.delivery_checked(status, seq, staged) != Verdict::Accepted {
+            return Err("delivery state refused by exactDelivery()".into());
+        }
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
+}
+
 pub type ClipboardEmit = Option<extern "C" fn(*mut c_void, *const u8, usize)>;
 
 /// # Safety
@@ -955,8 +989,8 @@ mod mac_markdown;
 mod native;
 mod viewport;
 pub use exact_engine_api::{
-    ContentOwnerId, LayoutRegions, NavigationClearance, OwnerSample, ScrollClearance, ScrollTerms,
-    ViewportSample,
+    ContentOwnerId, LayoutRegions, NavigationClearance, OwnerSample, ScrollClearance,
+    ScrollMeasurement, ScrollTerms, ViewportSample,
 };
 pub use viewport::*;
 
@@ -966,6 +1000,8 @@ pub mod button_metrics;
 mod core_product;
 #[cfg(not(exact_apple_canvas))]
 use core_product as exact_engine_selected;
+#[cfg(all(target_os = "macos", not(exact_core_product)))]
+pub use core_product::clock_place::device as device_place;
 #[cfg(exact_apple_canvas)]
 #[path = "../canvas/session.rs"]
 pub mod canvas;
@@ -1158,7 +1194,7 @@ pub unsafe extern "C" fn exact_session_image_sizes(
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_engine::{Lifecycle, LifecyclePublisher, DEFAULT_VIEWPORT};
 #[cfg(exact_host_appkit)]
-pub use exact_core_plan::ListPlacement;
+pub use exact_core_plan::ListRows;
 #[cfg(not(exact_core_no_std))]
 #[doc(hidden)]
 pub mod captured_session;
