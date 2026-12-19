@@ -809,6 +809,10 @@ final class SessionView: UIView {
         }
       }
     }
+    // A fill painted on the view already travels with it.
+    row.layer.backgroundColor = UIColor.red.cgColor
+    check(highlight()?.parameters.backgroundColor == .clear &&
+          dismiss()?.parameters.backgroundColor == .clear, "the preview painted the row twice")
     corners(0, 180, top: true, bottom: false)
     corners(60, 180, top: false, bottom: false)
     corners(120, 180, top: false, bottom: true)
@@ -958,6 +962,12 @@ final class SessionView: UIView {
                 anchor: "with: row.traitCollection",
                 replacement: "with: $active ? host.traitCollection : row.traitCollection",
                 failure: "the lift lost the row's dark fill",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "if row.layer.backgroundColor != nil",
+                replacement: "if !$active && row.layer.backgroundColor != nil",
+                failure: "the preview painted the row twice",
             },
             Mutation {
                 file: "LinkMenu.swift",

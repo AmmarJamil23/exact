@@ -78,10 +78,12 @@ final class LinkMenu: UIContextMenuInteraction {
       guard let list = UInt32(exactly: scene.parent(rowID)), scene.role(list) == .list
       else { return nil }
     }
-    // A separate paint layer can cover a preview in the row's parent. Lift above it
-    // in the window and carry the row's current fill with the preview.
+    // Lift above sibling paint in the window. A fill on the row already moves
+    // with it. A second fill briefly squares the corners as the menu opens.
     let parameters = UIPreviewParameters()
-    if let paint: ExactScenePaint = scene.row(rowID, .paint) {
+    if row.layer.backgroundColor != nil {
+      parameters.backgroundColor = .clear
+    } else if let paint: ExactScenePaint = scene.row(rowID, .paint) {
       let fill = host.packedControlColour(paint.background_light, paint.background_dark)
       parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
     }
