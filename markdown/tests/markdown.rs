@@ -27,6 +27,7 @@ mod autolinks;
 mod code_spans;
 mod commands;
 mod headings;
+mod lists;
 mod tables;
 mod titles;
 use commands::run;

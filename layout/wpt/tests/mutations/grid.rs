@@ -11,11 +11,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) mod resize;
 
 impl<'a> Input<'a> {
-    fn name(&mut self) -> Option<&'a str> {
-        let name = self.word()?;
-        super::binding_name(name).then_some(name)
-    }
-
     fn argument(&mut self) -> Option<Argument<'a>> {
         if !self.eat("{") {
             return Some(Argument::Text(self.literal()?));
@@ -235,19 +230,6 @@ impl<'a> Input<'a> {
         Some(Write::Expect(target, attr, value))
     }
 
-    fn expectation(&mut self) -> Option<&'a str> {
-        self.expect(".setAttribute(")?;
-        let attr = self.literal()?;
-        if !matches!(
-            attr,
-            "data-expected-width" | "data-expected-height" | "data-offset-x" | "data-offset-y"
-        ) {
-            return None;
-        }
-        self.expect(",")?;
-        Some(attr)
-    }
-
     fn parameters(&mut self) -> Option<(Params<'a>, Option<&'a str>)> {
         self.expect("(")?;
         let mut params = Params::new();
@@ -419,7 +401,7 @@ pub(super) fn parse(
     Some(ParsedScript {
         actions,
         has_done_call: true,
-        guard: None,
+        guards: vec![],
         grid_resize: None,
     })
 }
@@ -428,11 +410,6 @@ pub(super) fn parse(
 type Targets<'a> = BTreeMap<&'a str, (&'a str, usize)>;
 
 impl<'a> Input<'a> {
-    fn fresh_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
-        let name = self.name()?;
-        names.insert(name).then_some(name)
-    }
-
     fn list_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
         if !matches!(self.word()?, "let" | "const") {
             return None;
@@ -658,7 +635,7 @@ pub(super) fn track_pairs(source: &str, entry: &str, doc: &Document<'_>) -> Opti
     Some(ParsedScript {
         actions,
         has_done_call: true,
-        guard: None,
+        guards: vec![],
         grid_resize: None,
     })
 }

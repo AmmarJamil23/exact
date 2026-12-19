@@ -1077,11 +1077,12 @@ fn check_picker(
   action edit(v: string):
     day = v
     log = "input " + v
-  action commit(v: string):
-    log = log + " change " + v
+  action commit(label: string, v: string, e: InputEvent):
+    if e.value == v && !e.checked:
+      log = log + label + e.value
   view:
     column:
-      input type="{control}" value=day min="{min}" max="{max}" input=edit change=commit aria-label="Sample date" testId="day"
+      input type="{control}" value=day min="{min}" max="{max}" input=edit change=commit(" change ") aria-label="Sample date" testId="day"
       text log testId="log"
 "#)).unwrap();
     let mut engine = CoreEngine::new(

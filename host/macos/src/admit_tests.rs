@@ -60,3 +60,18 @@ fn macos_admits_an_end_start_only_where_the_placement_consumer_is_linked() {
     assert!(refusal.message.contains("scroll-start=\"start\""));
     assert!(check_list_placement(&follow, false).is_ok());
 }
+
+#[test]
+fn appkit_accent_paint_uses_the_same_catalogue_as_a_literal() {
+    let cfg = crate::MacosAppConfig::defaults_for("hello");
+    let catalogue = |colour: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    view background-color=\"{colour}\"\n"
+        ))
+        .unwrap();
+        crate::build::select_for_plan(&plan, &cfg, true)
+            .archive_plan
+            .catalogue
+    };
+    assert_eq!(catalogue("AccentColor"), catalogue("#0088ff"));
+}

@@ -471,6 +471,7 @@ fn flat_code() -> bool {
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_flat_code)");
+    println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     if flat_code() {
         println!("cargo:rustc-cfg=exact_flat_code");
     }

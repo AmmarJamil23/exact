@@ -411,7 +411,7 @@ fn the_archive_is_the_one_cargo_reports_for_the_session() {
 }
 
 #[test]
-fn only_a_core_product_trades_its_registry_for_generated_links() {
+fn only_a_dedicated_core_product_generates_plan_specific_links() {
     let source = root().join("apps/hello/app.contract");
     let plan = contract::compile_path_mapped(&source).unwrap().0;
     for own in [None, Some(Own::Seed), Some(Own::Core)] {
@@ -433,10 +433,7 @@ fn only_a_core_product_trades_its_registry_for_generated_links() {
     }
 }
 
-/// The core product's archive is its product's alone (LLP 1190 C8): neither publisher
-/// of prebuilt archives has a recipe with its cfg or its directory, so its flag
-/// multiplies nothing they build. The two SDK catalogues declare fifty archives each
-/// and the resident host four, as before. The seed is the product's own recipe.
+/// Only the fixed text profile shares the core cfg. No catalogue depends on app source.
 #[test]
 fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
     let names = |recipe: &[String]| {
@@ -445,30 +442,27 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
             .any(|arg| arg.contains(SELECTS) || arg.contains(NO_STD) || arg.contains(DIRECTORY))
     };
     let own = "target/skelios/device-hello-core-release/rust-core";
-    assert!(names(&recipe(
-        own,
-        "aarch64-apple-ios",
-        false,
-        "rust",
-        "session",
-        false,
-        false,
-        Some("links.rs")
-    )));
-    assert!(names(&recipe(
-        own,
-        "aarch64-apple-ios",
-        false,
-        "rust",
-        "session",
-        false,
-        false,
-        None
-    )));
+    for links in [Some("links.rs"), None] {
+        assert!(names(&recipe(
+            own,
+            "aarch64-apple-ios",
+            false,
+            "rust",
+            "session",
+            false,
+            false,
+            links
+        )));
+    }
     for simulator in [true, false] {
         let catalogue = archive_recipes(simulator);
         assert_eq!(catalogue.len(), 50);
-        assert_eq!(catalogue.iter().find(|recipe| names(recipe)), None);
+        let mut fixed = catalogue.iter().filter(|recipe| names(recipe));
+        let text = fixed.next().unwrap();
+        assert!(text.iter().any(|arg| arg == "exact-apple-session"));
+        assert!(text.iter().any(|arg| arg == "target/skelios/rust"));
+        assert!(text.iter().any(|arg| arg.contains("exact_text_root")));
+        assert!(fixed.next().is_none());
     }
     let resident = [
         ResidentKind::Core,
@@ -485,15 +479,13 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
     }
 }
 
-/// A product without an archive of its own links the catalogue's, where it always was.
 #[test]
 fn every_other_product_links_the_catalogue_archive() {
     let selected = Selected::of(&BuildAction::Link);
     assert_eq!((selected.is_some(), selected.suffix()), (false, ""));
     let options = Options {
-        simulator: false,
         development: true,
-        reference: false,
+        ..Options::release(false)
     };
     let archive = selected
         .archive(

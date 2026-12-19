@@ -19,7 +19,9 @@ fn long_list(size: &str, padding: &str, grouped: bool) -> Plan {
     let mut rows = vec![
         r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
     ];
-    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.extend(std::iter::repeat_n("column height=44", 511));
+    // One row establishes a containing block without an offset.
+    rows.push(r#"column height=44 position="relative""#);
     rows.push(r#"column height=24 testId="last""#);
     let body = if grouped {
         format!(
@@ -195,7 +197,7 @@ fn check_header(padded: bool, size: &str, grouped: bool) {
     sync_snapshot(&mut engine, &mut scene);
     assert!(node_frame(&mut engine, &scene, "last").1 > last.1);
     assert!(
-        worst < 20,
+        worst <= 3,
         "visited {worst} children for a change in height only"
     );
 }

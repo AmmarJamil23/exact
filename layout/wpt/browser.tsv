@@ -238,6 +238,8 @@ css/css-flexbox/justify-content_space-between-002.html	pass	1	1
 css/css-flexbox/multiline-min-max.html	pass	14	1
 css/css-flexbox/multiline-min-preferred-width.html	pass	1	1
 css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html	pass	2	1
+css/css-flexbox/overflow-auto-003.html	pass	1	1
+css/css-flexbox/overflow-auto-006.html	pass	10	1
 css/css-flexbox/percentage-heights-011.html	pass	1	1
 css/css-flexbox/percentage-heights-012.html	pass	10	1
 css/css-flexbox/percentage-max-width-cross-axis.html	pass	2	1
@@ -469,6 +471,7 @@ css/css-grid/grid-items/grid-item-min-contribution-fit-content-001.html	fails	1	
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html	pass	2	1
 css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html	pass	4	1
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
+css/css-grid/grid-model/compute-intrinsic-widths-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/grid-button-001.html	pass	2	1
 css/css-grid/grid-model/grid-container-ignores-first-letter-001.html	pass	12	1
@@ -520,6 +523,7 @@ css/css-grid/placement/grid-negative-line-placement-001.html	pass	7	1
 css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass	4	1
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass	4	1
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
+css/css-grid/relative-grandchild-scrollable-overflow.html	pass	4	1
 css/css-grid/subgrid/align-self-baseline-with-subgrid-mbp.html	pass	2	1
 css/css-grid/subgrid/alignment-in-subgridded-axes-001.html	pass	16	1
 css/css-grid/subgrid/subgrid-baseline-005.html	pass	12	1

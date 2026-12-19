@@ -384,7 +384,7 @@ enum Trial<'a> {
     ReadOnly,
     Contrast,
     #[cfg(feature = "markdown")]
-    Markdown,
+    Markdown(unsafe fn(&Window) -> Result<()>),
     #[cfg(feature = "gpu-fields")]
     Recovery,
     TextSize,
@@ -398,24 +398,7 @@ enum Trial<'a> {
 unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()> {
     let (queue, events) = Queue::channel();
     let (send, received) = sync_channel(1);
-    let window = Window {
-        hwnd,
-        routed: plan.routed(),
-        settings: TextSettings::watch(hwnd).ok(),
-        shown: Cell::default(),
-        wheel: Cell::default(),
-        outbox: RefCell::new(queue),
-        received,
-        children: RefCell::default(),
-        installing: Cell::default(),
-        #[cfg(feature = "gpu-fields")]
-        device: Default::default(),
-        #[cfg(feature = "gpu-fields")]
-        session_events: watch_session(hwnd),
-        last: Cell::default(),
-        shutdown: Cell::new(Shutdown::Open),
-        redraw: Cell::new(Redraw::Idle),
-    };
+    let window = Window::new(hwnd, plan.routed(), queue, received);
     mount(&window)?;
     match trial {
         Trial::Services(_) => {
@@ -433,6 +416,8 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
     let reply = |form: &mut Form, page: Page, view, requested| {
         let stale = form.present(page.painted).unwrap();
         send.try_send(PaintReply {
+            #[cfg(feature = "documents")]
+            notice: None,
             content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,
@@ -463,7 +448,7 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         Trial::TextSize => return reflow::check_text_size(&window),
         Trial::Contrast => return reflow::check_contrast(&window, form.stage().unwrap()),
         #[cfg(feature = "markdown")]
-        Trial::Markdown => return reflow::check_markdown(&window),
+        Trial::Markdown(check) => return check(&window),
         Trial::ReadOnly => return reflow::check_read_only(&window, &events),
         Trial::Reflow => return reflow::check(&window, &mut form, events),
         Trial::Services(scopes) => scopes,
@@ -757,6 +742,8 @@ unsafe fn check_form(hwnd: HWND, plan: FormPlan, trial: Trial<'_>) -> Result<()>
         // every input. Free the reply slot without waiting for that message.
         form.present(page.painted).unwrap();
         send.try_send(PaintReply {
+            #[cfg(feature = "documents")]
+            notice: None,
             content_height: page.content_height,
             fields: page.fields,
             buttons: page.buttons,

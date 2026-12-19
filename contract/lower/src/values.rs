@@ -13,7 +13,9 @@ mod prop_syntax;
 mod style_syntax;
 pub(crate) use prop_syntax::{prop_syntax, PropSyntax};
 use style_syntax::row_syntax;
-pub(crate) use style_syntax::{grid_tokens, style_syntax, StyleSyntax};
+pub(crate) use style_syntax::{
+    enum_argument, grid_tokens, style_binding, style_input, style_syntax, StyleSyntax,
+};
 
 /// A literal, as an author wrote it, for a message.
 fn literal_text(e: &Expr) -> String {
@@ -244,7 +246,7 @@ pub(crate) fn scheme_colour(a: &Attr, rows: &[StyleId]) -> Result<(), LowerError
             _ => false,
         }
     }
-    let Expr::Ternary(cond, yes, no, span) = &a.value else {
+    let Expr::Ternary(cond, yes, no, span) = style_input(&a.value) else {
         return Ok(());
     };
     if !scheme_colours(rows) || !reads_scheme(cond) {
@@ -368,7 +370,7 @@ impl crate::Lowerer<'_> {
 /// Rewrite only the literal results. Plan `none` waives every container edge,
 /// so the authored `none` that respects all edges becomes `auto`.
 pub(super) fn safe_area_ignore(value: &Expr) -> Result<(Expr, bool), LowerError> {
-    match value {
+    match style_input(value) {
         Expr::Ternary(condition, yes, no, span) => {
             let (yes, align_yes) = safe_area_ignore(yes)?;
             let (no, align_no) = safe_area_ignore(no)?;
@@ -464,7 +466,7 @@ fn style_value(
     let mut pending: Vec<(&Expr, Span)> = Vec::new();
     let mut current = (&a.value, a.span);
     loop {
-        let (value, span) = current;
+        let (value, span) = enum_argument(current.0).map_or(current, |arg| (arg, arg.span()));
         match value {
             Expr::Ternary(_, yes, no, _) => {
                 pending.push((no, no.span()));
@@ -1308,6 +1310,7 @@ fn string_leaves<'e>(e: &'e Expr, out: &mut Vec<(&'e str, Span)>) {
 }
 /// CSS flex shorthand, projected into the three longhands before bytecode.
 pub(crate) fn flex_component(value: &Expr, index: usize) -> Result<Expr, LowerError> {
+    let value = style_input(value);
     let mut out = value.clone();
     match &mut out {
         Expr::None(_) => {}
@@ -1400,6 +1403,7 @@ pub(crate) fn flex_component(value: &Expr, index: usize) -> Result<Expr, LowerEr
 /// longhands; `None` for a computed one, which the bake's measured-layout
 /// lint judges.
 pub(crate) fn flex_longhands(value: &Expr) -> Option<(f64, f64, String)> {
+    let value = style_input(value);
     if !matches!(value, Expr::Str(..)) && numeric_literal(value).is_none() {
         return None;
     }

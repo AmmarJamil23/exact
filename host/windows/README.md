@@ -9,6 +9,37 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Open a Markdown note
+
+Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows-form --features documents
+Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
+cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
+.\target\release\Notes.exe
+```
+
+Keep the executable and plan together. Choose a local `.md` file or
+type a new name. You can also drop a file onto the executable. Use
+test copies. The editor saves automatically, including on close.
+A dot before the file name means a save is pending. Closing another
+window lets you reopen the same file. The empty `.exact-lock` file
+can stay beside the note.
+
+Select text and press Ctrl+B or Ctrl+I to toggle bold or italic.
+Right-click for inline code and strikethrough. Markdown markers stay
+visible. Ctrl+Z undoes the formatting in one step.
+
+Press Ctrl+F to find text in the active note. Select a short phrase
+first to put it in the Find box. F3 repeats the search and Shift+F3
+searches backward. Both wrap at the end of the note.
+
+If another program changes your file, copy the draft before closing.
+The editor retries on close and asks before discarding unsaved text.
+An interruption can lose changes since the last save. The document
+preview works offline and independently of the Notes account.
+
 ## Open a form and a routed app with one executable
 
 Build the private preview with `apps` to open both kinds of plan.

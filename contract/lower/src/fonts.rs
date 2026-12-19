@@ -482,6 +482,9 @@ fn family_clear(s: &str) -> bool {
 }
 
 fn fold_constant_families(value: &mut Expr) {
+    if let Some(input) = values::enum_argument(value) {
+        *value = input.clone();
+    }
     match value {
         Expr::Template(parts, span)
             if parts.iter().all(|part| {

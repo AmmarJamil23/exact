@@ -580,7 +580,7 @@ impl Lowerer<'_> {
                         Some(fallback) if self.shared_expression(&a.value, scope)?.is_none() => {
                             fallback
                         }
-                        _ => &a.value,
+                        _ => values::style_binding(&a.value),
                     };
                     let (code, ty) =
                         self.typed_value(value, scope, locals, syntax == StyleSyntax::Motion)?;

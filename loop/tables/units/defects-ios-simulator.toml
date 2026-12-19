@@ -5,8 +5,9 @@ check = "cargo run --offline --quiet -p exact-loop --bin exact-loop -- defects -
 # Sheet dismissal takes 164 s for four visits on one simulator.
 # Allow 240 s for mixed-direction UIKit composition, including simulator setup.
 # Allow 226 s for native history, including simulator setup and three detail captures.
+# Allow 118 s for bound field edits, including simulator setup.
 # Hourly derives the run deadline from the sum of its distinct candidates' effective phase allowances plus wrapper overhead.
-hourly_seconds = 3547.0
+hourly_seconds = 3665.0
 # Exit 77 covers occupied simulator slots and missing simulator prerequisites.
 unavailable_exit = 77
 
@@ -15,7 +16,7 @@ platform = "macos"
 whole_tables = true
 cargo_inputs = true
 
-builds = "The candidates build and run the iOS Simulator hosts and check controls, sheet dismissal, accessibility, store durability, route isolation, mixed-direction editing and native history."
+builds = "The candidates build and run the iOS Simulator hosts and check controls, sheet dismissal, accessibility, store durability, route isolation, mixed-direction editing, native history and bound field edits."
 exclusive = ["simulator", "target/skelios/device-hello-release"]
 simulator_slots = 2
 prebuilt = ["cache:apple-simulator", "cache:apple-device", "cache:apple-resident"]

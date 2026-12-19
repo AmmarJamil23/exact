@@ -28,6 +28,7 @@ mod closed;
 mod collections;
 pub use collections::collection_count_error;
 mod component;
+mod declared;
 mod decorations;
 mod each;
 mod enums;
@@ -193,6 +194,8 @@ pub struct Shapes {
     pub declared: std::collections::BTreeSet<String>,
     /// `fn` name → (parameter types, result type) (LLP 1017 P5).
     pub fns: BTreeMap<String, (Vec<Ty>, Ty)>,
+    /// A declared `source`'s name → its parameters' types (`declared.rs`).
+    pub(crate) declared_sources: BTreeMap<String, Vec<Option<Ty>>>,
     /// Validated build-time `data` bindings: name → (resolved type, canonical `Value::to_bytes()`) (`LLP 1234`).
     /// Stored as `Arc<[u8]>` so `Shapes` / `Checked` remain `Send + Sync` across thread boundaries.
     pub static_data: BTreeMap<String, (Ty, Arc<[u8]>)>,
@@ -591,12 +594,14 @@ impl Types {
 
 /// A source's argument. The seam's signature (LLP 1027 D2) is built from
 /// the call sites, so a literal `[]` or `none` (or `some(…)` of one) passed
-/// to a source has nothing to complete its `?` and is refused here, at the
-/// argument. Any other argument is inferred as it stands: a state a later
-/// action writes is `?` now and complete once every body has been checked,
-/// which the seam's final pass confirms.
+/// to a source with no declared parameter to type it has nothing to complete
+/// its `?` and is refused here, at the argument. Any other argument is
+/// inferred as it stands: a state a later action writes is `?` now and
+/// complete once every body has been checked, which the seam's final pass
+/// confirms.
 pub(crate) fn source_argument(
     arg: &Expr,
+    index: usize,
     source: &str,
     scope: &Scope,
     shapes: &Shapes,
@@ -610,6 +615,9 @@ pub(crate) fn source_argument(
         }
     }
     let t = infer(arg, scope, shapes)?;
+    if let Some(declared) = declared::argument(arg, index, source, &t, scope, shapes) {
+        return Ok(declared);
+    }
     if t.is_complete() || !untyped_literal(arg) {
         return Ok(t);
     }
@@ -1197,6 +1205,7 @@ pub fn check_declarations(
     shapes.collections = collections::declare(file, &shapes)?;
     shapes.refused = collections::unheld_fields(file, &shapes);
     static_data::declare(file, &mut shapes)?;
+    declared::record(file, &mut shapes);
     // `fn`s (LLP 1017 P5): signatures first, then each body in a scope of
     // its parameters only — pure by construction — against the declared
     // result; a cycle through calls is refused, since a body is expanded

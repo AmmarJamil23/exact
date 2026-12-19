@@ -1,6 +1,8 @@
 //! A new mount starts with its Contract value. Retained controls keep
 //! their live drafts across delayed frames and changes in reading order.
 mod admit;
+#[cfg(feature = "documents")]
+mod document;
 #[cfg(test)]
 #[path = "../tests/edits/mod.rs"]
 mod edits;
@@ -97,6 +99,8 @@ type FormHost = Host<(), (), false, false, { cfg!(feature = "apps") }>;
 
 pub struct Form {
     host: FormHost,
+    #[cfg(feature = "documents")]
+    document: Option<document::FileSession>,
     #[cfg(windows)]
     measure: exact_windows::LabelMeasurer,
     fields: Vec<Mount>,
@@ -132,6 +136,8 @@ impl FormPlan {
         }
         let mut form = Form {
             host,
+            #[cfg(feature = "documents")]
+            document: None,
             #[cfg(windows)]
             measure,
             fields: Vec::new(),

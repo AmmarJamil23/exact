@@ -824,6 +824,10 @@ pub(crate) struct Pending {
 }
 impl Pending {
     fn freeze_slots(&self, arena: &mut crate::slot::SlotAllocator) {
+        // A fixed root rejects removals before they reach the journal.
+        if cfg!(exact_text_root) {
+            return;
+        }
         if let Some(mut freeze) = arena.freeze_removals() {
             self.edits.for_each_while(|record| {
                 if let StoredEdit::Removed(id) = record.edit {

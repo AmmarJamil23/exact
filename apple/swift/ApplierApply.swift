@@ -1198,7 +1198,7 @@ extension SessionView {
           placed = frameNewNativeView(self, object, frame)
         }
       }
-      if ordering && !tail {
+      if ordering && !tail && !fixedTextRoot(self) {
         let (prev, prevL) = (lastView[key], lastLayer[key])
         let keeps = object.superview === target && orderIndex != nil ? keeping(target) : []
         if !keeps.contains(ObjectIdentifier(object.layer))
@@ -1420,3 +1420,4 @@ private func applyFoldLayout<T: UIView>(
 
 private func resizingWindowOwner(_: some UIView) -> Bool { false }
 private func animatingKeyboardResize(_: some UIView) -> Bool { false }
+private func fixedTextRoot(_: some UIView) -> Bool { false }

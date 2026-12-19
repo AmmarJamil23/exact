@@ -8,6 +8,15 @@ use windows_core::{Owned, PWSTR};
 const REDO: u32 = 1;
 const SELECT_ALL: u32 = 2;
 const RECONVERT: u32 = 3;
+#[cfg(feature = "markdown")]
+const STYLES: [(Format, PCWSTR); 4] = [
+    (Format::Bold, w!("&Bold\tCtrl+B")),
+    (Format::Italic, w!("&Italic\tCtrl+I")),
+    (Format::Code, w!("Inline c&ode")),
+    (Format::Strike, w!("&Strikethrough")),
+];
+#[cfg(feature = "markdown")]
+const FORMAT: u32 = 4;
 const SUGGESTION: u32 = 0x1000;
 
 unsafe fn suggestions(store: &Store) -> Result<Vec<String>> {
@@ -97,6 +106,13 @@ unsafe fn build(
     if !private && reconvert {
         separator()?;
         add(RECONVERT, w!("Reco&nvert"), true)?;
+    }
+    #[cfg(feature = "markdown")]
+    if !private && writable && store.markdown()?.is_some() {
+        separator()?;
+        for (index, (_, label)) in STYLES.iter().enumerate() {
+            add(FORMAT + index as u32, *label, !store.is_composing())?;
+        }
     }
     Ok(menu)
 }
@@ -226,6 +242,12 @@ impl Control {
                     store.insert(word)?;
                     self.flush(window)?;
                     self.paint()?;
+                }
+            }
+            #[cfg(feature = "markdown")]
+            FORMAT.. => {
+                if let Some(&(style, _)) = STYLES.get((command - FORMAT) as usize) {
+                    self.edit_key(window, EditKey::Format(style), 1)?;
                 }
             }
             _ => (),

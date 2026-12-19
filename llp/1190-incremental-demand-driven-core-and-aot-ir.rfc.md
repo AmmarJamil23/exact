@@ -400,7 +400,8 @@ Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
 for the row, including zero (`seeded_bound_field_capacity_excludes_text_and_test_id`).
 
-An identifier walk visits each list itself and its siblings. If no arm
+An identifier walk visits each list itself and its siblings. Products
+without virtual windows omit the window lookup from the walk. If no arm
 declares a test identifier, skip the mounted rows of virtual lists. Check
 the declarations and their ancestors once on the first lookup, including
 inactive arms and slot fills. Keep only the answer to that question in

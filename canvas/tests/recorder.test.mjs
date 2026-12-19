@@ -89,10 +89,14 @@ test('a font-relative spacing follows a later font, as the Rust recorder does', 
   other.font = '20px serif';
   expect(width(ctx) - width(other)).toBe(2 * atTen);
   expect(ctx.letterSpacing).toBe('1em');
-  ctx.wordSpacing = '1ex';
+  ctx.letterSpacing = '1rem';
+  expect(width(ctx) - width(other)).toBe(2 * atTen);
+  ctx.wordSpacing = '10e-1ex';
   ctx.fillText('Hello World', 0, 0);
   const font = records(ctx._.take()[0]).find(([c]) => c === 60)[1];
   expect(font.slice(7, 9)).toEqual([20, 10]);
+  ctx.letterSpacing = '1e308em';
+  expect(Number.isFinite(width(ctx))).toBe(true);
 });
 
 test('a number after Z ends the path there, as Chrome does', () => {

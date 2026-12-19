@@ -572,6 +572,20 @@ const SEEDS: &[(&str, &[(&str, &str)], &str)] = &[
         "blob collection",
     ),
     (
+        "repeated root treated as a successor",
+        &[
+            ("const held = chain.indexOf(rootText);", "const held = -1;"),
+        ],
+        "a static origin repeats its root chain",
+    ),
+    (
+        "earlier roots skipped without verification",
+        &[
+            ("if (held > 0 && rootText !== bootstrap.root_text) {", "if (false) {"),
+        ],
+        "a static origin repeats its root chain",
+    ),
+    (
         "upgrade resets timestamp floor",
         &[
             ("      st.rootText = bootstrap.root_text;\n      st.timestampFloorKeys", "      st.rootText = bootstrap.root_text;\n      st.timestampSeqFloor = 0;\n      st.timestampSha256 = null;\n      st.timestampFloorKeys"),

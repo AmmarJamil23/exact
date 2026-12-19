@@ -11,30 +11,24 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 /// `letterSpacing`/`wordSpacing`: a CSS length with a unit (Chrome refuses a
-/// bare `0` and percentages). `em`, `ex` and `ch` follow the font in force;
+/// bare `0` and percentages). `em`, `rem`, `ex` and `ch` follow the font in force.
 /// `ex` and `ch` are half an em, CSS's value where the font's own x-height
 /// and `0` advance are not measured (CSS Values 4 §6.1.1).
 fn spacing(v: &str) -> Option<Spacing> {
     let t = v.trim();
-    let (n, unit) = t
-        .find(|c: char| c.is_ascii_alphabetic())
-        .map(|i| t.split_at(i))?;
-    if n.is_empty() {
-        return None;
-    }
-    let value = exact_num::parse_f64(n).ok()?;
-    let (px, em) = if unit.eq_ignore_ascii_case("em") {
+    // The first 'e' can start an exponent, as in `1e-1em`.
+    let n = t.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = &t[n.len()..];
+    let value = font::num(n)?;
+    let (px, em) = if unit.eq_ignore_ascii_case("em") || unit.eq_ignore_ascii_case("rem") {
         (0.0, value)
     } else if unit.eq_ignore_ascii_case("ex") || unit.eq_ignore_ascii_case("ch") {
         (0.0, value / 2.0)
     } else {
         (font::length_px(t, false)?, 0.0)
     };
-    if !px.is_finite() || !em.is_finite() {
-        return None;
-    }
-    let mut text = exact_num::js(value);
-    text.reserve(unit.len());
+    let mut text = String::with_capacity(14 + unit.len());
+    font::push_number(&mut text, value);
     for b in unit.bytes() {
         text.push(b.to_ascii_lowercase() as char);
     }

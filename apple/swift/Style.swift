@@ -185,17 +185,12 @@ extension SessionView {
   }
   private func applyNativeCornerClip(_ scroll: SceneScroll, _ layer: CALayer) -> Bool {
     guard layer.mask == nil, layer.cornerRadius > 0 else { return false }
-    if scroll.layer.mask != nil { scroll.layer.mask = nil }
+    let target = scroll.layer
+    if target.mask != nil { target.mask = nil }
     scroll.hasClipMask = false
-    if scroll.layer.cornerRadius != layer.cornerRadius {
-      scroll.layer.cornerRadius = layer.cornerRadius
-    }
-    if scroll.layer.cornerCurve != layer.cornerCurve {
-      scroll.layer.cornerCurve = layer.cornerCurve
-    }
-    if scroll.layer.maskedCorners != layer.maskedCorners {
-      scroll.layer.maskedCorners = layer.maskedCorners
-    }
+    if target.cornerRadius != layer.cornerRadius { target.cornerRadius = layer.cornerRadius }
+    if target.cornerCurve != layer.cornerCurve { target.cornerCurve = layer.cornerCurve }
+    if target.maskedCorners != layer.maskedCorners { target.maskedCorners = layer.maskedCorners }
     return true
   }
   func paintBounds(_ id: UInt32, _ view: UIView) -> CGRect {
@@ -462,6 +457,7 @@ extension SessionView {
       if view is UILabel, layer.masksToBounds != (radius > 0) { layer.masksToBounds = radius > 0 }
     }
     guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
+      clearAccent(self, id)
       directBackground(nil)
       removePaintLayer(id)
       clipPaintCorners(id, nil)
@@ -469,6 +465,7 @@ extension SessionView {
     }
     adjustInspectorPaint(self, id, &p)
     adjustSidebarPaint(self, id, &p)
+    dimAccent(self, id, &p)
     #if COLOUR_SCOPES
       let solidDirect = p.background_light == p.background_dark
     #else
@@ -802,6 +799,8 @@ private func adjustInspectorPaint(_: some UIView, _: UInt32, _: inout ExactScene
 
 private func adjustSidebarPaint(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
 
+private func clearAccent(_: some UIView, _: UInt32) {}
+private func dimAccent(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
 private func paintGroupedLines(_: some UIView, _: UInt32) {}
 
 @inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {

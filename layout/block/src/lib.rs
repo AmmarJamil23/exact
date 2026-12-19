@@ -1122,9 +1122,9 @@ impl MeasuredBlockFrame {
             return self.ask_intrinsic(ctx, n);
         } else {
             if self.independent {
-                self.independent = resume::child_style_ok(s)
-                    && (self.scroll_content().is_none()
-                        || ctx.tree.hints(n).unproven_natural_height == 0);
+                let scroll = self.scroll_content().is_some();
+                self.independent = resume::reusable_row(s, scroll)
+                    && (!scroll || ctx.tree.hints(n).unproven_natural_height == 0);
             }
             self.after_block |= s.float == FloatSide::None;
             match Child::new(self, ctx, n) {
