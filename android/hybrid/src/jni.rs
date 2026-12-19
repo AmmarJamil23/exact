@@ -20,7 +20,7 @@ mod placement;
 mod raw;
 #[cfg(test)]
 mod strings_tests;
-#[cfg(exact_wakelock)]
+#[cfg(any(exact_wakelock, exact_orientationlock))]
 mod wake;
 #[cfg(exact_wall_clock)]
 mod wall_clock;
@@ -104,6 +104,15 @@ unsafe fn env_fn(env: JNIEnv, index: usize) -> *const c_void {
 #[inline]
 unsafe fn vm_fn(vm: JavaVM, index: usize) -> *const c_void {
     *(*vm).add(index)
+}
+
+unsafe fn array_len(env: JNIEnv, array: JArray) -> JSize {
+    if array.is_null() {
+        return 0;
+    }
+    let len: extern "C" fn(JNIEnv, JArray) -> JSize =
+        std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
+    len(env, array)
 }
 
 unsafe fn clear_exception(env: JNIEnv) {
@@ -1246,12 +1255,8 @@ pub unsafe extern "C" fn Java_exact_android_Native_nextDeadline(
         return 0;
     }
     let session = &mut *(handle as *mut Session);
-    if !out_arr.is_null() {
-        let len_fn: extern "C" fn(JNIEnv, JArray) -> JSize =
-            std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-        if len_fn(env, out_arr) < 2 {
-            return 0;
-        }
+    if !out_arr.is_null() && array_len(env, out_arr) < 2 {
+        return 0;
     }
     session.install_live_clock();
     let Some(scheduled) = session.next_deadline() else {

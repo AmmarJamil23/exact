@@ -352,10 +352,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing --has-image-events \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-orientationlock --has-root-settings --has-field-sizing --has-image-events \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_video_controls has_transforms has_gradients has_scroll_snap has_layout_motion has_list_reveals has_field_commands has_placement has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_field_sizing has_image_events < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_orientationlock has_root_settings has_field_sizing has_image_events < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
     cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
@@ -451,6 +451,14 @@ fi
 if [ "$has_root_settings" = 1 ]; then
     rustflags="--cfg exact_root_settings $rustflags"
 fi
+# Keep shipping admission closed pending physical rotation traces (LLP 1172.008.001).
+if [ "$has_orientationlock" = 1 ]; then
+    if [ "${EXACT_QUALIFY_ORIENTATIONLOCK:-0}" != 1 ] || [ "$installed" != 0 ] || [ -n "$export_kit$play_input" ]; then
+        echo "Android orientationlock requires device qualification. Use orientation in app.json for a launch policy." >&2
+        exit 1
+    fi
+    rustflags="--cfg exact_orientationlock $rustflags"
+fi
 if [ "$has_wakelock" = "1" ]; then
     rustflags="--cfg exact_wakelock $rustflags"
 fi
@@ -528,6 +536,9 @@ fi
 if [ "$has_wakelock" = 1 ]; then
     jni_map_file="${jni_map_file%.map}-wake.map"
 fi
+if [ "$has_orientationlock" = 1 ]; then
+    jni_map_file="${jni_map_file%.map}-orientation.map"
+fi
 if [ "$has_wall_clock" = "1" ]; then
     jni_map_file="${jni_map_file%.map}-wall-clock.map"
 fi
@@ -552,6 +563,9 @@ fi
     fi
     if [ "$has_wakelock" = 1 ]; then
         echo "    Java_exact_android_power_WakeNative_takeDelta;"
+    fi
+    if [ "$has_orientationlock" = 1 ]; then
+        echo "    Java_exact_android_OrientationNative_sample;"
     fi
     if [ "$has_wall_clock" = "1" ]; then
         echo "    Java_exact_android_WallClockNative_*;"
@@ -629,6 +643,10 @@ selection="${has_images}-${has_vectors}-${has_tier2}-${has_fonts}-${has_font_typ
 if [ "$has_open_url" = 1 ]; then
     link_cfg="$link_cfg --cfg exact_android_open_url"
     selection="$selection-url"
+fi
+if [ "$has_orientationlock" = 1 ]; then
+    link_cfg="$link_cfg --cfg exact_orientationlock"
+    selection="$selection-orientation"
 fi
 link_dir="$root/target/android/core-link-$selection"
 if [ "$installed" = 1 ]; then
@@ -798,7 +816,10 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = WakeActivityStub.kt ] && [ "$has_wakelock" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/power/WakeActivity.kt"
     fi
-    if [ "$base" = ScreenActivityStub.kt ] && [ -f "$nv_stage/src/natural-orientation" ]; then
+    if [ "$base" = OrientationStub.kt ] && [ "$has_orientationlock" = 1 ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/orientation/OrientationActivity.kt"
+    fi
+    if [ "$base" = ScreenActivityStub.kt ] && [ "$has_orientationlock" = 0 ] && [ -f "$nv_stage/src/natural-orientation" ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/orientation/ScreenActivity.kt"
     fi
     if [ -n "$world_game" ] && [ "$base" = "ExactWorldHostStub.kt" ]; then
@@ -1140,6 +1161,7 @@ compile_host() {
     rm -f "$stage/classes/exact/android/SettingsStubKt.class" "$stage/classes/exact/android/ScrollSnapStubKt.class"
     rm -f "$stage/classes/exact/android/orientation/ScreenActivityStubKt.class" \
         "$stage/classes/exact/android/power/WakeActivityStubKt.class"
+    rm -f "$stage/classes/exact/android/OrientationStubKt.class"
     rm -f "$stage/classes/exact/android/OpenUrlStubKt.class"
     rm -f "$stage/classes/exact/android/ExactGradientsStubKt.class"
     if [ "$has_date_picker" = 0 ]; then

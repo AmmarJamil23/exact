@@ -6,6 +6,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
     let settings = plan.root_settings_required();
     let placement = exact_core_plan::lists::places(plan);
     let wake = exact_core_plan::wakelock_required(plan);
+    let orientation = exact_core_plan::orientationlock_required(plan);
     let date = exact_core_plan::needs_date_picker(plan);
     let wall_clock = exact_origin_state::time::reads_wall_clock(plan);
     // These bridges use the JNI short name. No identifier needs escaping.
@@ -17,6 +18,7 @@ pub(super) fn verify(plan: &Plan, calls: bool, dex: &HashSet<String>, symbols: &
         ("LocalCalls", calls, &["take", "complete", "sample"]),
         ("app.GeneratedLocalCalls", calls, &[]),
         ("power.WakeNative", wake, &["takeDelta"]),
+        ("OrientationNative", orientation, &["sample"]),
         ("WallClockNative", wall_clock, &["create", "refresh"]),
         ("OpenUrlNative", open_url, &["take"]),
     ];

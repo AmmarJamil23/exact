@@ -2,14 +2,24 @@
 
 use super::raw::read_byte_array;
 use super::{
-    env_fn, new_string_array, read_jstring, JArray, JBoolean, JByteArray, JClass, JDouble,
-    JDoubleArray, JInt, JIntArray, JLong, JLongArray, JNIEnv, JObjectArray, JSize, JString,
-    FN_GET_ARRAY_LENGTH, FN_GET_LONG_ARRAY_REGION, FN_NEW_DOUBLE_ARRAY, FN_NEW_INT_ARRAY,
-    FN_SET_DOUBLE_ARRAY_REGION, FN_SET_INT_ARRAY_REGION, FN_SET_LONG_ARRAY_REGION,
+    env_fn, new_string_array, read_jstring, JBoolean, JByteArray, JClass, JDouble, JDoubleArray,
+    JInt, JIntArray, JLong, JLongArray, JNIEnv, JObjectArray, JSize, JString,
+    FN_GET_LONG_ARRAY_REGION, FN_NEW_DOUBLE_ARRAY, FN_NEW_INT_ARRAY, FN_SET_DOUBLE_ARRAY_REGION,
+    FN_SET_INT_ARRAY_REGION, FN_SET_LONG_ARRAY_REGION,
 };
 use crate::gestures::HybridGestureSession;
-use std::ffi::c_void;
 use std::ptr;
+
+unsafe fn hit_list(env: JNIEnv, nodes: JLongArray) -> Vec<u64> {
+    let len = super::array_len(env, nodes);
+    let mut hits = vec![0u64; len.max(0) as usize];
+    if len > 0 {
+        let get: extern "C" fn(JNIEnv, JLongArray, JSize, JSize, *mut JLong) =
+            std::mem::transmute(env_fn(env, FN_GET_LONG_ARRAY_REGION));
+        get(env, nodes, 0, len, hits.as_mut_ptr().cast());
+    }
+    hits
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn Java_exact_android_Native_gestureCreate(
@@ -85,19 +95,6 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureStepPointer(
         return 0;
     }
     let session = &mut *(handle as *mut HybridGestureSession);
-    let mut hit_u64 = Vec::new();
-    if !hit_nodes.is_null() {
-        let len_fn: extern "C" fn(JNIEnv, JArray) -> JSize =
-            std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-        let len = len_fn(env, hit_nodes);
-        if len > 0 {
-            let mut raw = vec![0i64; len as usize];
-            let get: extern "C" fn(JNIEnv, JLongArray, JSize, JSize, *mut JLong) =
-                std::mem::transmute(env_fn(env, FN_GET_LONG_ARRAY_REGION));
-            get(env, hit_nodes, 0, len, raw.as_mut_ptr());
-            hit_u64 = raw.into_iter().map(|n| n as u64).collect();
-        }
-    }
     session.step_pointer(
         pointer_id as u32,
         phase as u32,
@@ -106,7 +103,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureStepPointer(
         time_s,
         leading_edge,
         trailing_edge,
-        &hit_u64,
+        &hit_list(env, hit_nodes),
     ) as JInt
 }
 
@@ -291,19 +288,6 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureReorderStepPointer(
     if handle == 0 || phase < 0 {
         return 0;
     }
-    let mut hit: Vec<u64> = Vec::new();
-    if !hit_nodes.is_null() {
-        let len_fn: extern "C" fn(JNIEnv, *mut c_void) -> JSize =
-            std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-        let len = len_fn(env, hit_nodes).max(0) as usize;
-        if len > 0 {
-            let mut raw = vec![0i64; len];
-            let get: extern "C" fn(JNIEnv, JLongArray, JSize, JSize, *mut JLong) =
-                std::mem::transmute(env_fn(env, FN_GET_LONG_ARRAY_REGION));
-            get(env, hit_nodes, 0, len as JSize, raw.as_mut_ptr());
-            hit.extend(raw.into_iter().map(|v| v as u64));
-        }
-    }
     let session = &mut *(handle as *mut HybridGestureSession);
     session.reorder_step_pointer(
         pointer_id as u32,
@@ -311,7 +295,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_gestureReorderStepPointer(
         root_x,
         root_y,
         time_s,
-        &hit,
+        &hit_list(env, hit_nodes),
     ) as JInt
 }
 

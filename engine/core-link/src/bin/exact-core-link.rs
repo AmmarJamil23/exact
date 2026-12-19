@@ -4,7 +4,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
         eprintln!(
-            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-field-sizing"
+            "usage: exact-core-link <app.plan> <core-links.rs> [--images] [--tier2] [--app-module-development] | --font-stacks <app.plan> <out.json> | <query>... <app.plan>\nqueries: --has-images --has-image-events --has-tier2 --has-clock --has-wall-clock --has-wakelock --has-orientationlock --has-root-settings --has-app-sources --has-video --has-video-controls --has-transforms --has-gradients --has-scroll-snap --has-layout-motion --has-list-reveals --has-field-commands --has-list-placement --has-clipboard-writer=<app.json> --has-hrefs --has-vectors --has-fonts --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-field-sizing"
         );
         process::exit(2);
     }
@@ -16,6 +16,7 @@ fn main() {
             let flag = match query.as_str() {
                 "--has-image-events" => exact_core_link::plan_uses_image_events(&plan),
                 "--has-images" => exact_core_link::plan_uses_images(&plan),
+                "--has-orientationlock" => exact_core_plan::orientationlock_required(&plan),
                 "--has-wakelock" => exact_core_plan::wakelock_required(&plan),
                 "--has-root-settings" => plan.root_settings_required(),
                 "--has-clock" => !exact_core_plan::never_wakes(&plan),

@@ -479,7 +479,8 @@ fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
             let admission = links.admit_on(host, &plan, |_, _| {}).unwrap();
             let allowed = linked
                 && support::ORIENTATION_ROWS
-                && matches!(host, AdmissionHost::UIKit | AdmissionHost::Portable);
+                && (matches!(host, AdmissionHost::UIKit | AdmissionHost::Portable)
+                    || host == AdmissionHost::AndroidCanvas && cfg!(exact_orientationlock));
             assert_eq!(
                 admission.missing.contains_key("prop.orientationlock"),
                 !allowed,

@@ -94,7 +94,9 @@ pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationloc
 pub(crate) fn screen(host: crate::AdmissionHost, key: &str, mask: u32) -> Option<Lower> {
     use crate::{vocab::PropId, AdmissionHost::*};
     let (bit, prop) = match (host, key) {
-        (UIKit | Portable, "prop.orientationlock") if ORIENTATION_ROWS => {
+        (UIKit | Portable | AndroidCanvas, "prop.orientationlock")
+            if ORIENTATION_ROWS && (host != AndroidCanvas || cfg!(exact_orientationlock)) =>
+        {
             (crate::ORIENTATIONLOCK, PropId::Orientationlock)
         }
         (UIKit | AppKit | AndroidCanvas | Portable, "prop.wakelock") if WAKE_ROWS => {

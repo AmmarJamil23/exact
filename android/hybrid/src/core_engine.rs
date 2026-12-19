@@ -145,6 +145,7 @@ fn from_plan(
     let mut engine = {
         let mut links = exact_core_link::dynamic(host.column)
             .with_clipboard_writer(cfg!(feature = "clipboard-writer"))
+            .with_orientationlock(cfg!(exact_orientationlock))
             .with_wakelock(cfg!(exact_wakelock));
         links.property_mask =
             links.property_mask & !exact_core_plan::TABS | exact_core_plan::tabs(plan);

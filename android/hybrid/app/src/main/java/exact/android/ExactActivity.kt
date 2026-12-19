@@ -25,7 +25,7 @@ internal fun presentationHandler(looper: Looper): Handler = Handler.createAsync(
  * Android Activity hosting the hybrid HWUI canvas and native platform primitives (LLP 1207 Q2).
  * All native library loading, plan decoding, layout, and network work run off the UI thread (P2).
  */
-class ExactActivity : WakeActivity() {
+class ExactActivity : OrientationActivity() {
     // One FIFO for every owner result. A pending traversal can still draw a ready scene.
     private val presentations = presentationHandler(Looper.getMainLooper())
 
@@ -123,6 +123,7 @@ class ExactActivity : WakeActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (ORIENTATION_LOCKS) onRotation { owner.execute { readOrientation(sessionHandle) } }
         val appHost = application as? ExactAppHost
         if (EXACT_OPEN_URL && appHost == null) {
             check(!ROOT_SETTINGS) { "Persisted state requires a shared Android app session" }
@@ -966,6 +967,7 @@ class ExactActivity : WakeActivity() {
         val h = sessionHandle
         if (h == 0L) return DrainOutcome.IDLE
         val delta = if (SCREEN_WAKE) takeWakeDelta(h) else Native.takeDelta(h)
+        if (ORIENTATION_LOCKS) readOrientation(h)
         val flightSeq = if (delta != null) Native.inFlightSeq(h) else 0L
         if (flightSeq > lastIssuedFlightSeq) lastIssuedFlightSeq = flightSeq
         val err = Native.lastError(h)

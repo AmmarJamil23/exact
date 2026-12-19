@@ -1,22 +1,49 @@
 use super::verify;
 
 #[test]
-fn wake_needs_both_sides_of_the_reader_only_when_selected() {
-    for held in [false, true] {
-        let prop = if held { " wakelock=\"screen\"" } else { "" };
-        let plan =
-            contract::compile(&format!("component App:\n  view:\n    column{prop}\n")).unwrap();
-        for class in [false, true] {
-            let classes = class
-                .then(|| "exact.android.power.WakeNative".to_owned())
-                .into_iter()
+fn each_screen_reader_needs_its_own_class_and_export() {
+    let readers = [
+        ("power.WakeNative", "takeDelta"),
+        ("OrientationNative", "sample"),
+    ];
+    for props in 0..4 {
+        let wake = if props & 1 != 0 {
+            " wakelock=\"screen\""
+        } else {
+            ""
+        };
+        let lock = if props & 2 != 0 {
+            " orientationlock=\"current\""
+        } else {
+            ""
+        };
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column{wake}{lock}\n"
+        ))
+        .unwrap();
+        for dex in 0..4 {
+            let classes = readers
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| dex & (1 << i) != 0)
+                .map(|(_, (name, _))| format!("exact.android.{name}"))
                 .collect();
-            for kind in ["T", "U"] {
-                let symbol =
-                    format!("00000100 {kind} Java_exact_android_power_WakeNative_takeDelta");
+            for exports in 0..4 {
+                let symbols = readers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, method))| {
+                        let kind = if exports & (1 << i) != 0 { "T" } else { "U" };
+                        format!(
+                            "00000100 {kind} Java_exact_android_{}_{method}\n",
+                            name.replace('.', "_")
+                        )
+                    })
+                    .collect::<String>();
                 assert_eq!(
-                    verify(&plan, false, &classes, &symbol).is_ok(),
-                    held == class && held == (kind == "T")
+                    verify(&plan, false, &classes, &symbols).is_ok(),
+                    props == dex && props == exports,
+                    "props {props}, dex {dex}, exports {exports}"
                 );
             }
         }

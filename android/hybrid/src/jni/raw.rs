@@ -9,7 +9,6 @@ use std::{ptr, slice};
 
 const FN_FIND_CLASS: usize = 6;
 const FN_THROW_NEW: usize = 14;
-const FN_GET_ARRAY_LENGTH: usize = 171;
 const FN_NEW_BYTE_ARRAY: usize = 176;
 const FN_GET_BYTE_ARRAY_ELEMENTS: usize = 184;
 const FN_RELEASE_BYTE_ARRAY_ELEMENTS: usize = 192;
@@ -66,12 +65,7 @@ pub(super) unsafe fn throw_refusal(env: JNIEnv, message: &str) {
 /// The bytes of `arr` (none for a null array), or `None` when the VM could not hand them
 /// over and left an exception pending: the caller returns at once.
 pub(super) unsafe fn read_byte_array(env: JNIEnv, arr: JByteArray) -> Option<Vec<u8>> {
-    if arr.is_null() {
-        return Some(Vec::new());
-    }
-    let len_fn: extern "C" fn(JNIEnv, JByteArray) -> JSize =
-        std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-    let len = len_fn(env, arr);
+    let len = super::array_len(env, arr);
     if len <= 0 {
         return Some(Vec::new());
     }
@@ -118,9 +112,7 @@ pub(super) unsafe fn read_int_array<const N: usize>(
         throw_refusal(env, &format!("{label}.null: expected {N} words"));
         return None;
     }
-    let len_fn: extern "C" fn(JNIEnv, JIntArray) -> JSize =
-        std::mem::transmute(env_fn(env, FN_GET_ARRAY_LENGTH));
-    let len = len_fn(env, arr);
+    let len = super::array_len(env, arr);
     if exception_pending(env) {
         return None;
     }

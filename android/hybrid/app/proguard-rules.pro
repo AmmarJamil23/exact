@@ -21,6 +21,9 @@
     public native <methods>;
     public java.lang.String setting(java.lang.String, java.lang.String, int);
 }
+-keep class exact.android.OrientationNative {
+    public static native <methods>;
+}
 -keep class exact.android.power.WakeNative {
     public static native <methods>;
 }
