@@ -22,6 +22,7 @@ pub struct Frame {
 pub struct UseViews<'p> {
     plan: &'p Plan,
     uses: OnceCell<BTreeMap<ArmsId, Vec<ComponentUsesId>>>,
+    fills: BTreeMap<ArmsId, ComponentUsesId>,
 }
 
 /// The conditions and row scopes from the caller to the node, in lexical order.
@@ -49,6 +50,11 @@ impl<'p> UseViews<'p> {
         Self {
             plan,
             uses: OnceCell::new(),
+            fills: plan
+                .component_use_frames
+                .iter()
+                .filter_map(|f| Some((f.slot_arm?, f.use_id)))
+                .collect(),
         }
     }
 
@@ -59,42 +65,32 @@ impl<'p> UseViews<'p> {
         use_id: Option<ComponentUsesId>,
     ) -> Option<ResolvedNode<'_, 'p>> {
         let row = self.plan.nodes.get(node.0 as usize)?;
-        let mut arms = self.arms(row.parent, row.arm);
-        let outer = arms.last().copied();
+        let mut arms: Vec<_> = self
+            .arms(row.arm)
+            .map(|id| EnclosingArm { id, use_id })
+            .collect();
         if let Some(id) = use_id {
             let call = self.plan.component_uses.get(id.0 as usize)?;
-            if outer != Some(self.plan.component_def(call.def).arm) {
+            if arms.pop()?.id != self.plan.component_def(call.def).arm {
                 return None;
             }
-            arms.pop();
-            let mut caller = self.arms(call.parent, call.arm);
-            let joined = arms.drain(..).map(|id| EnclosingArm { id, use_id });
-            let arms = caller
-                .drain(..)
-                .rev()
-                .map(|id| EnclosingArm { id, use_id: None })
-                .chain(joined.rev())
-                .collect();
-            Some(ResolvedNode {
-                views: self,
-                node,
-                use_id,
-                arms,
-            })
-        } else {
-            let inline =
-                outer.is_none_or(|a| !self.plan.is_component_region(self.plan.arm(a).region));
-            inline.then(|| ResolvedNode {
-                views: self,
-                node,
-                use_id,
-                arms: arms
-                    .into_iter()
-                    .rev()
-                    .map(|id| EnclosingArm { id, use_id: None })
-                    .collect(),
-            })
+            arms.extend(
+                self.arms(self.caller_arm(call))
+                    .map(|id| EnclosingArm { id, use_id: None }),
+            );
+        } else if arms
+            .last()
+            .is_some_and(|a| self.plan.is_component_region(self.plan.arm(a.id).region))
+        {
+            return None;
         }
+        arms.reverse();
+        Some(ResolvedNode {
+            views: self,
+            node,
+            use_id,
+            arms,
+        })
     }
 
     /// Iterate over the inline nodes and each use of every shared node.
@@ -114,7 +110,7 @@ impl<'p> UseViews<'p> {
             .enumerate()
             .flat_map(move |(i, row)| {
                 let site = NodesId(i as u32);
-                let outer = self.arms(row.parent, row.arm).pop();
+                let outer = self.arms(row.arm).last();
                 let uses = outer.and_then(|arm| uses_by_arm.get(&arm));
                 uses.into_iter()
                     .flatten()
@@ -125,20 +121,21 @@ impl<'p> UseViews<'p> {
             })
     }
 
-    fn arms(&self, mut parent: Option<NodesId>, mut arm: Option<ArmsId>) -> Vec<ArmsId> {
-        let mut out = Vec::new();
-        loop {
-            if let Some(id) = arm {
-                out.push(id);
-                let region = self.plan.region(self.plan.arm(id).region);
-                (parent, arm) = (region.parent, region.arm);
-            } else if let Some(id) = parent {
-                let node = self.plan.node(id);
-                (parent, arm) = (node.parent, node.arm);
+    fn caller_arm(&self, call: &ComponentUsesRow) -> Option<ArmsId> {
+        call.parent.map_or(call.arm, |p| self.plan.node(p).arm)
+    }
+
+    // A fill runs in the caller's scope. Only authored regions add lexical frames.
+    fn arms(&self, mut arm: Option<ArmsId>) -> impl Iterator<Item = ArmsId> + '_ {
+        std::iter::from_fn(move || loop {
+            let id = arm?;
+            if let Some(&caller) = self.fills.get(&id) {
+                arm = self.caller_arm(self.plan.component_use(caller));
             } else {
-                return out;
+                arm = self.plan.region(self.plan.arm(id).region).arm;
+                return Some(id);
             }
-        }
+        })
     }
 }
 
@@ -237,7 +234,7 @@ impl<'p> ResolvedNode<'_, 'p> {
                 Opcode::LoadItem | Opcode::LoadBound => {
                     for depth in 0..=op.args[0] {
                         let region = plan.region(plan.arm(arm?).region);
-                        arm = self.views.arms(region.parent, region.arm).first().copied();
+                        arm = self.views.arms(region.arm).next();
                         if depth == op.args[0] {
                             constructors.push(match (op.op, region.kind) {
                                 (Opcode::LoadItem, RegionKind::Each) => Opcode::List,
