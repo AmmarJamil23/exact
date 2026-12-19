@@ -227,12 +227,13 @@ test('the spring function is case insensitive when measuring a percentage', asyn
   expect(upper.duration).toBe(lower.duration);
 });
 
-test('a mounted photo starts its next pan at the action’s position', async () => {
+test('a photo keeps its gesture and the new position when a release replaces its style', async () => {
   const el = makeFakeElement(1);
   el.getAttribute = key => key === 'data-exact-gesture' ? 'photo-transform()' : null;
   const releases = [];
   el.$trelease = x => {
     releases.push(x);
+    el.style.touchAction = '';
     el.style.translate = '0px 0px';
   };
   const clock = { agent: true, now: 0 };
@@ -247,10 +248,12 @@ test('a mounted photo starts its next pan at the action’s position', async () 
         el.dispatch({type, pointerId: 1, clientX: x, clientY: 0, timeStamp: clock.now});
       }
       await Promise.resolve();
+      expect(el.style.touchAction).toBe('none');
     }
     expect(releases).toEqual([-96, -24]);
   } finally {
     host?.close();
     URL.revokeObjectURL(wasmUrl);
   }
+  expect(el.style.touchAction).toBe('auto');
 });
