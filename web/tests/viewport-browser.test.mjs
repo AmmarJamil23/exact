@@ -108,16 +108,17 @@ test('Badge follows the document contrast preference and preserves literal fills
      reference.remove();
      const labels = [...document.querySelectorAll('div')].filter(n => !n.children.length);
      const badge = label => pair(labels.find(n => n.textContent === label));
-     return {highlight,roles:['Full','Locked','New'].map(badge),literal:badge('Literal')};
+     return {highlight,roles:['Full','Locked','New'].map(badge),literal:badge('Literal'),brand:badge('Requested')};
     })()`);
     if (value === 'custom') {
      for (const role of colors.roles) expect(role).toEqual(colors.highlight);
     } else {
      ordinary ??= colors.roles;
      expect(colors.roles).toEqual(ordinary);
-     expect(colors.roles[0][0]).toBe('rgb(255, 141, 40)');
+     expect(colors.roles[0]).toEqual(['rgb(255, 141, 40)','rgb(18, 52, 86)']);
      expect(colors.roles).not.toContainEqual(colors.highlight);
     }
+    expect(colors.brand).toEqual(['rgb(253, 241, 216)','rgb(138, 88, 0)']);
     expect(colors.literal[0]).toBe('rgb(255, 149, 0)');
     expect(await evaluate('viewportErrors')).toEqual([]);
    }
