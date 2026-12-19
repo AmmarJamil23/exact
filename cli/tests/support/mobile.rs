@@ -332,24 +332,23 @@ fn apple_collection_preflight_selects_the_standalone_product() {
     let account = [("app.contract", source), ("app.json", manifest)];
     let bundled = [account[0], account[1], ("app.ibc", &b"fixture"[..])];
     let local_app = [("app.contract", local), ("app.json", unsigned)];
-    for (files, reason) in [
-        (
-            local_app.as_slice(),
-            "Ordinary Apple builds do not yet carry origin collections",
-        ),
-        (bundled.as_slice(), "bundled `app.ibc`"),
-    ] {
-        let (out, _) = super::run("exact check ios", files);
-        let finding = out
-            .findings
-            .iter()
-            .find(|d| d.message.contains(reason))
-            .unwrap_or_else(|| panic!("{reason}: {:?}", out.findings));
+    let refused = |line, files: super::Files| {
+        let (out, dir) = super::run(line, files);
         assert_eq!(out.verdict, Verdict::Findings);
-        let range = finding.range.as_ref().unwrap();
+        assert_eq!(out.findings.len(), 1, "{:?}", out.findings);
+        let range = out.findings[0].range.as_ref().unwrap();
         assert_eq!(range.file, "app.contract");
         assert!(files[0].1[range.start..].starts_with(b"collection notes"));
-    }
+        (out, dir)
+    };
+    let (local, _) = refused("exact check ios", &local_app);
+    let finding = &local.findings[0];
+    let repair = finding.expected.as_ref().unwrap();
+    assert!(repair.contains("partition account keep-sealed"));
+    assert!(finding.message.ends_with(repair));
+    assert!(finding.fixes.is_empty() && local.next.is_empty());
+    let (bundled, _) = refused("exact check ios", &bundled);
+    assert!(bundled.findings[0].message.contains("bundled `app.ibc`"));
     let (supported, _) = super::run("exact check ios", &account);
     assert_eq!(supported.verdict, Verdict::Pass, "{supported:?}");
 
@@ -360,16 +359,11 @@ fn apple_collection_preflight_selects_the_standalone_product() {
         contract::compile_path_collection_mapped(&local_scratch.0.join("app.contract")).unwrap();
     assert_eq!(envelope.as_ref(), Some(&compiled.envelope));
 
-    let (refused, account_scratch) = super::run("exact check macos", &account);
-    assert_eq!(refused.verdict, Verdict::Findings, "{refused:?}");
-    let finding = refused
-        .findings
-        .iter()
-        .find(|f| f.message.contains("requires an account-capable directory"))
-        .unwrap();
-    let range = finding.range.as_ref().unwrap();
-    assert_eq!(range.file, "app.contract");
-    assert!(source[range.start..].starts_with(b"collection notes"));
+    let (mac, account_scratch) = refused("exact check macos", &account);
+    let finding = &mac.findings[0];
+    assert!(finding
+        .message
+        .contains("requires an account-capable directory"));
     let build = exact_macos::build::compile_app_or_origin(&account_scratch.0).unwrap_err();
     assert_eq!(build, finding.message);
 }
