@@ -284,6 +284,24 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
 }
 
 #[test]
+fn image_extension_links_data_only_for_inline_rasters() {
+    let cfg = MacosAppConfig::defaults_for("apple-images");
+    for (source, enabled) in [("symbol:star", false), ("data:image/png;base64,AA==", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  view:
+    column:
+      text "data:image/png;base64,AA=="
+      image "{source}"
+"#
+        ))
+        .unwrap();
+        let (_, swift) = emit_links(&select_for_plan(&plan, &cfg, true));
+        assert_eq!(swift.contains("Data(base64Encoded:"), enabled);
+    }
+}
+
+#[test]
 fn image_extension_links_only_for_authored_edges() {
     let cfg = MacosAppConfig::defaults_for("apple-images");
     let plain = contract::compile("component App\n  view\n    text \"Plain\"\n").unwrap();
@@ -307,21 +325,20 @@ fn image_extension_links_only_for_authored_edges() {
 #[cfg(target_os = "macos")]
 #[test]
 fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
-    run_swift(
-        concat!(
-            include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
-            include_str!("../swift/ActualSize.swift"),
-            include_str!("../swift/IdentifiedView.swift"),
-            include_str!("../swift/Borders.swift"),
-            include_str!("../swift/Images.swift"),
-            include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
-            include_str!("ImageEdges.swift"),
-            include_str!("../../../apple/swift/ImageLoad.swift"),
-            include_str!("../swift/ImageEvents.swift"),
-            include_str!("ImageResults.swift"),
-        ),
-        Some(exact_scene_images::C_HEADER),
-    );
+    let mut source = exact_apple_tool::build::image_data_swift(true);
+    source.push_str(concat!(
+        include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
+        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Images.swift"),
+        include_str!("../../../apple/image-pipeline/ImageEdges.swift"),
+        include_str!("ImageEdges.swift"),
+        include_str!("../../../apple/swift/ImageLoad.swift"),
+        include_str!("../swift/ImageEvents.swift"),
+        include_str!("ImageResults.swift"),
+    ));
+    run_swift(&source, Some(exact_scene_images::C_HEADER));
 }
 
 #[cfg(target_os = "macos")]

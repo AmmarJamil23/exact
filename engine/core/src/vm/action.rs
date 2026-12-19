@@ -14,6 +14,9 @@ pub enum ActionFault<A, E, T> {
     Event(E),
     Trap(T),
     Core(crate::CoreVerdict),
+    MalformedStyle {
+        binding: u32,
+    },
     Arity {
         action: String,
         expected: usize,

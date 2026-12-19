@@ -3013,6 +3013,32 @@ dismissal against the picker window itself.
     On Windows 11 x64 the 95th percentile through the GDI flush fell
     from 20.06 ms with 16,385 lines of context to 0.71 ms with one.
     Use the four paired runs below. These times exclude display refresh.
+  - Apply the same grouping rules to prose before and after each
+    table. A table ends inline spans on both sides. Keep the last
+    prose group with the two header lines. If the first header line
+    can also serve as an alignment line, a pipe on the preceding
+    line can move the header up. Reclassify a deletion that crosses
+    the alignment line. A row starting with tildes can become a
+    code fence. [Compare with a full parse](../host/windows/editor/tests/markdown.rs)
+    when adding and removing a pipe on either side and when deleting
+    from a heading through the alignment line.
+  - In a [1 MiB outline](../host/windows/form/tests/desktop/device.rs)
+    with headings every eight lines and unfinished emphasis before
+    each heading, start a three-line table at lines 4,096 and 12,288
+    counting from zero. Start each data row with three tildes.
+    Edit the first emphasized word after the middle heading. Require
+    eight lines of context, one rebuilt layout and the original pixels
+    after restoring the letter.
+    At 96 DPI on Windows 11 x64, run four pairs of optimized builds,
+    reversing the order in the middle two. Discard 20 warmups and
+    time 200 edits per process through GDI flush. Reducing context
+    from 8,191 lines to eight brought the median of the four p95
+    times from 14.92 ms to 0.81 ms. A separate run with the other
+    Markdown checks measured 2.43 ms at p95. These times exclude
+    presentation. In four paired runs on macOS, the median cost of
+    building the initial index rose from 1.67 ms to 2.31 ms. Time
+    25 builds per process after five warmups and compare the medians
+    of the process medians.
   - Group prose up to the opening fence using the usual rules for
     headings and independent groups. Inline spans end at the opener,
     so layout can stop there. Keep the preceding prose and

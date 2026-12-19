@@ -163,6 +163,7 @@ selection_flags! {
         window_name: true,
         keep_running: true,
         accessory: true,
+        image_data: true,
         image_edges: true,
         symbol_paint: true,
         field: true,
@@ -193,6 +194,7 @@ selection_flags! {
         retain_focus: true,
         dialogs: true => "macosHasDialogs",
         dialog_commands: true,
+        dialog_sheets: true,
         toggle_events: true => "macosHasToggleEvents",
         shortcuts: true,
         opening_keys: false,
@@ -350,6 +352,7 @@ pub(crate) fn select_with_modules(
     s.menus =
         s.shortcuts || has_props(&[PropId::MenuPlacement, PropId::MenuRemove, PropId::MenuKeys]);
     s.dialogs = selection::alerts(plan) || s.dialog_commands || s.toggle_events || context_popover;
+    s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
     s.form_controls = plan_uses_form_controls(plan);
     s.nav_chrome = selection::navigation_chrome(plan);
     s.hrefs = selection::hrefs(plan);
@@ -552,6 +555,7 @@ pub(crate) fn select_with_modules(
         .iter()
         .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None));
     s.symbol_paint = has_style(StyleId::SymbolRendering);
+    s.image_data = images && exact_apple_tool::build::uses_image_data(plan);
     s.image_edges = has_prop(PropId::SafeAreaExtend);
     s.recipient_fields = text_input_has(PropId::Multiple);
     s.tab_strips = plan_uses_segments(plan, "tablist", "tab", AccessibilitySelected);

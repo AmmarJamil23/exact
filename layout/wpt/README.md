@@ -145,7 +145,9 @@ refuse lost matches by name, and the ordinary replay names new matches.
   discards an invalid single-keyword `writing-mode`
   declaration. Sideways modes, legacy SVG aliases, CSS-wide keywords and
   unsupported scripted writes still cause a refusal. The cascade applies
-  importance, inline precedence, specificity and source order.
+  importance, inline precedence, specificity and source order. In a list
+  such as `#t > div, .short::first-line`, rank the element and its first
+  line separately. Only stylesheet selectors can name pseudo-elements.
   [CSS Writing Modes 4 §3.1](https://www.w3.org/TR/css-writing-modes-4/#block-flow) ·
   [CSS Align 3 §6](https://www.w3.org/TR/css-align-3/#self-alignment) ·
   [CSS Cascade 5 §5](https://www.w3.org/TR/css-cascade-5/#filtering)
@@ -225,6 +227,27 @@ refuse lost matches by name, and the ordinary replay names new matches.
   wins. Without a definite opposite line a named span covers one track.
   [CSS Grid 2 §7.2.3](https://www.w3.org/TR/css-grid-2/#repeat-notation)
   and [§8.3.1](https://www.w3.org/TR/css-grid-2/#grid-placement-errors)
+- **Subgrids.** A grid item can share both axes with its parent. The grid
+  solver places the item first, then places its children using the inherited
+  track counts. The children share track sizing and first or last baselines
+  with items outside the subgrid. An outer edge adds the subgrid’s margin,
+  border and padding. At an interior edge a 12 px gap inside a 4 px gap
+  adds 4 px to each adjoining item. The subgrid itself stretches on both
+  axes regardless of self-alignment.
+  Each shared span needs fixed pixel tracks with room for the edges, or
+  automatic tracks with a real item at each edge, one track per leaf and
+  no reduction of the parent gap. Require matching writing modes, normal
+  item alignment on the containers and numeric or automatic local placement.
+  A reversed subgrid can align items to either edge, use the start edge
+  for a definite size in the grid’s inline axis, or share orthogonal line
+  baselines. When another box can use the grid’s baselines, require a
+  nonempty subgrid. A subgrid spanning multiple cells must then be the
+  only item in its grid and follow the outer grid’s direction.
+  Keep both templates, all box edges and the original nesting in the browser
+  reading. Allow only offsets and border-box dimensions on static pages.
+  Between text-free inline grids, collapsible body spaces at zero font size
+  have zero advance. Keep their line breaks even when no font is ready.
+  [CSS Grid 2 §9](https://www.w3.org/TR/css-grid-2/#subgrids)
 - **Table sizing.** A horizontal in-flow `display:table` can be empty or
   contain block-level boxes. Those boxes share one anonymous cell, so their
   floats occupy the same formatting context. The table solver fits the
@@ -434,6 +457,28 @@ refuse lost matches by name, and the ordinary replay names new matches.
   16 px serif, the replay uses the pinned browser’s 14 px ascent, 3 px descent
   and 1 px line gap. The normal line is 18 px tall. A 1 px image with zero
   margins starts 13 px from the top. These metrics do not supply text widths.
+
+  A [first line](https://www.w3.org/TR/css-pseudo-4/#first-line-pseudo)
+  can set a text block's line height. A taller
+  [first letter](https://www.w3.org/TR/css-pseudo-4/#first-letter-pseudo)
+  enlarges it. Neither rule applies to a flex or grid container, including
+  one with an anonymous text item. An ancestor's first letter cannot reach
+  through that container or skip it to reach the next block.
+
+  Check only border-box heights of text blocks and flex or grid containers.
+  Require automatic sizing, horizontal flow and regular 16 px serif text
+  in a single run. Allow a positive whole-pixel `line-height` and paint
+  color on either pseudo-element. Keep the text and the winning line
+  heights in the browser reading. Exclude generated boxes, script edits,
+  attribute selectors and rules that depend on later siblings. Refuse a
+  first line on a wrapper because it can change the surrounding line box.
+
+  To exclude wrapping, allow one em per ASCII letter, digit, space or
+  period and require a letter or digit first. In the pinned face the
+  widest of these characters is `W` at 15.1015625 px. The body has 784 px
+  available, enough for 49 characters at this bound. Count a flex row's
+  labels together and each implicit grid row separately. The bound limits
+  admission only. The solvers use the line height without a glyph advance.
 
   A literal `.style.fontSize` assignment can resize verified Ahem text between
   checks. The browser reading preserves inherited sizes and unitless line

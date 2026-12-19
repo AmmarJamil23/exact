@@ -121,7 +121,7 @@ On each border side, an `includes()` condition can choose between two literal co
 
 AppKit links the dynamic paint reader for open fill, stroke, caret colour, colour scheme and placeholder colour, even on a field with no other paint. An open shadow has at most eight layers. Each needs a colour and two to four consecutive lengths for offsets, blur and spread. The colour and optional `inset` may precede or follow the lengths. Commas inside a colour function stay in that layer (`appkit_open_paints_match_the_linked_values`).
 
-Signed letter spacing accepts pixels, em and rem. A binding that can return rem subscribes to changes in the body size. For line height, match linked declarations and theme tokens before reading the live value. A number or an explicit em factor follows the font size. A pixel length must fit the text run's precision. Unitless text cannot supply a factor (LLP 1172.004).
+Signed letter spacing accepts pixels, em and rem. A binding that can return rem subscribes to changes in the body size. For line height, match linked declarations and theme tokens before reading the live value. A number or an explicit em factor follows the font size. Convert pixel lengths with the same checked rounding as measured text (`pixel_line_height_mounts_without_other_style_tables`). Unitless text cannot supply a factor (LLP 1172.004).
 
 A text colour can depend on the top route. When `top(nav)` chooses between literal colours, the product generator parses both alternatives and emits their light and dark channels. The route can change which pair the scene publishes without parsing a colour at runtime (`route_text_colour_tracks_the_selected_tab`).
 
@@ -803,6 +803,8 @@ The format-6 style link lowers each proved alternative through the current bindi
 To prove that a press cue is silent, admission can use only guard calls that the product links and the host enables (`a_silent_press_cue_needs_only_the_calls_in_its_condition`). Transition declarations have no rows in the guard call table. They use the ordinary closed-value check. Neither check brings the table into Hello (`the_guards_block_is_held_only_where_it_is_selected`).
 
 Two keyed loops can set the same property with different expressions. A scalar value needs no lookup in the keyed row. When a computed value needs its binding, look it up by node declaration, property and written flag. A later literal on that declaration removes the earlier computed binding. A design change replays each non-keyed style through its own prepared binding and publishes any diagnostics when the turn commits.
+
+If a live style value refuses a turn, retain its plan binding before rolling back the row. The Apple input error names the property, binding number and literal test ID when present. Omit the computed value because it can contain app data (`refused_style_names_the_binding_without_its_value`).
 
 A `display` guard can convert a value to a string when building a lookup key. For example, a card ID and a numeric visit ID together identify the lifted copy of a card. The conversion belongs to the condition. It cannot supply a display keyword (`display_membership_keeps_the_same_card_on_another_visit`).
 

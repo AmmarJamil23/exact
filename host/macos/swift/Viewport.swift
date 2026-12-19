@@ -59,7 +59,7 @@ final class AppViewport {
     // An opaque title bar takes the hit before AppKit can ask the pressed view about dragging.
     window.titlebarAppearsTransparent = cover
     fitting = false
-    view.routeSheets.fitChanged()
+    view.routeOwners.fitChanged()
     view.needsLayout = true
   }
 
@@ -88,7 +88,7 @@ final class AppViewport {
       return 0
     }
     guard result >= 0 else { return result }
-    if changed && readsNativeChain { view.routeSheets.fitChanged() }
+    if changed && readsNativeChain { view.routeOwners.fitChanged() }
     if opening {
       // Opening can first reveal cover during this layout. Sample again
       // before returning because AppKit can clear needsLayout on exit.

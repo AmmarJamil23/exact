@@ -185,6 +185,7 @@ css/css-flexbox/flex-minimum-height-flex-items-012.html	pass	1	1
 css/css-flexbox/flex-minimum-height-flex-items-025.html	pass	4	1
 css/css-flexbox/flex-minimum-size-001.html	pass	6	1
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html	pass	4	1
+css/css-flexbox/flexbox-ignores-first-letter.html	pass	12	1
 css/css-flexbox/flexbox-justify-content-wmvert-002.html	pass	4	1
 css/css-flexbox/flexbox-justify-content-wmvert-003.html	pass	4	1
 css/css-flexbox/flexbox-lines-must-be-stretched-by-default.html	pass	1	1
@@ -455,9 +456,12 @@ css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html	pass	1	1
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html	pass	2	1
 css/css-grid/grid-model/grid-button-001.html	pass	2	1
+css/css-grid/grid-model/grid-container-ignores-first-letter-001.html	pass	12	1
 css/css-grid/grid-model/grid-container-padding-border-size-001.html	pass	6	1
 css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html	pass	2	1
 css/css-grid/grid-model/grid-float-002.html	pass	1	1
+css/css-grid/grid-model/grid-item-accepts-first-letter-001.html	pass	2	1
+css/css-grid/grid-model/grid-item-accepts-first-line-001.html	pass	2	1
 css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html	pass	3	1
 css/css-grid/implicit-grids/grid-implicit-rows-auto-resolution-001.html	pass	3	1
 css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html	pass	4	1
@@ -501,6 +505,12 @@ css/css-grid/placement/grid-negative-line-placement-001.html	pass	7	1
 css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass	4	1
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass	4	1
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
+css/css-grid/subgrid/alignment-in-subgridded-axes-001.html	pass	16	1
+css/css-grid/subgrid/subgrid-baseline-005.html	pass	12	1
+css/css-grid/subgrid/subgrid-baseline-006.html	pass	12	1
+css/css-grid/subgrid/subgrid-baseline-007.html	pass	12	1
+css/css-grid/subgrid/subgrid-baseline-008.html	pass	12	1
+css/css-grid/subgrid/subgrid-baseline-009.html	pass	12	1
 css/css-position/position-absolute-margin-auto-001.html	pass	1	1
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html	pass	2	1
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	pass	4	1

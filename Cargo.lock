@@ -1485,6 +1485,7 @@ name = "exact-apple-tool"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "contract-types",
  "exact-apple-images",
  "exact-apple-images-shown",
  "exact-apple-session",

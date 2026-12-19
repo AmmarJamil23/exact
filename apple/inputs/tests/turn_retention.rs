@@ -69,6 +69,45 @@ fn mounted_press(source: &str) -> (SelectedSession, Target) {
     (session, target)
 }
 
+#[test]
+fn refused_style_names_the_binding_without_its_value() {
+    let (mut session, target) = mounted_press(
+        r#"component App:
+  state shown = false
+  state size = -12345
+  action show:
+    shown = true
+  view:
+    column:
+      button "Open" press=show testId="press"
+      text "Before" line-height="20px" testId="before"
+      if shown:
+        text "Today" line-height=`${size}px` testId="today"
+"#,
+    );
+    let raw = (&mut session as *mut SelectedSession).cast();
+    let shown = session.engine().unwrap().engine.shown_identity();
+    for captured in [true, false] {
+        press(raw, &shown, &target);
+        if captured {
+            let mut ran = false;
+            assert!(!unsafe { captured::both::run_shown(raw, &mut ran) } && ran);
+        } else {
+            assert!(!unsafe { exact_session_run(raw) });
+        }
+        let error = std::str::from_utf8(session.error_output()).unwrap();
+        assert!(
+            error.contains("line-height") && error.contains("today"),
+            "{error}"
+        );
+        assert!(
+            !error.contains("12345") && !error.contains("before"),
+            "{error}"
+        );
+        assert!(session.take().is_none());
+    }
+}
+
 // Exercise the same exports as the captured host, including catalogue builds.
 fn commands(session: &mut SelectedSession, ack: Option<Acknowledgement>) -> Vec<(u32, u32)> {
     use captured::both::{

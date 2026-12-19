@@ -32,6 +32,7 @@ exact-core-link = { path = "../../engine/core-link" }
 exact-engine-origin = { path = "../../engine/origin" }
 exact-origin-state = { path = "../../engine/origin-state" }
 contract = { path = "../../contract/cli" }
+contract-types = { path = "../../contract/types" }
 exact-op = { path = "../../cli/op" }
 exact-session-host = { path = "../../session/host" }
 exact-diag = { path = "../../diag" }

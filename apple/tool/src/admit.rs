@@ -398,7 +398,7 @@ pub fn check_ios_plan(
         || crate::selection::colour_scopes(plan)
         || exact_core_link::plan_uses_set_scheme(plan);
     let native_hints = crate::selection::native_hints(plan)
-        || scene.native_controls
+        || scene.native_hints
         || plan
             .bindings
             .iter()
@@ -458,11 +458,13 @@ pub fn check_ios_plan(
 
 struct SceneAdmission {
     refusals: Vec<IosAdmissionRefusal>,
-    native_controls: bool,
+    native_hints: bool,
     bar_menus: bool,
 }
 
 fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
+    use exact_plan::EventKind::{Pan, Pancancel, Panrelease};
+
     let mut refusals = Vec::new();
     // Keep the more specific guidance for controls refused by the scene catalogue.
     let mut catalogued = BTreeSet::new();
@@ -481,6 +483,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let switch_control = crate::selection::switch_control(plan, canvas, false);
     let file_picker = crate::selection::file_picker(plan, canvas, false);
     let date_picker = crate::selection::date_picker(plan, canvas, false);
+    let bridge = exact_apple_stamp::gesture::needs_gesture_bridge(plan);
     let popovers = popovers::inspect(plan, inactive_site);
     if !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
@@ -515,6 +518,20 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                 });
             }
         };
+        if !bridge && !node.handlers.is_empty() {
+            let events = || node.handlers.iter().map(|id| plan.handler(id).event);
+            let layout_pan = events().any(|event| event == Pan);
+            for event in events().filter(|&event| crate::build::is_gesture_commit(event)) {
+                if layout_pan && matches!(event, Pan | Pancancel | Panrelease) {
+                    continue;
+                }
+                refuse(
+                    format!("handlers.event.{}", event.name()),
+                    format!("UIKit needs a gesture to deliver `{}`", event.name()),
+                    "Add a matching gesture to the element or remove the handler.",
+                );
+            }
+        }
         let control = node.node_type == NodeType::Control as u8;
         let mut native_role = None;
         if control {
@@ -628,7 +645,12 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     }
     SceneAdmission {
         refusals,
-        native_controls: select_control || slider || switch_control || file_picker || date_picker,
+        native_hints: bridge
+            || select_control
+            || slider
+            || switch_control
+            || file_picker
+            || date_picker,
         bar_menus: !popovers.menus.is_empty(),
     }
 }

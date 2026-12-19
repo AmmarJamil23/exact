@@ -4091,6 +4091,8 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [33, "Fit AppKit dialog content above changing native insets even when the scene has no layout delta (LLP 1252 D3)."],
+  [76, "Share native pane measurements and worker retries with ordinary AppKit dialog sheets (LLP 1252 D3)."],
   [1, "Keep the UIKit sheet entry points out of the AppKit link selection (LLP 1245.000 S3)."],
   [37, "Share zoomed window and local clearance between AppKit columns and lists and follow the acknowledged split frame (LLP 1252 D3)."],
   [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],

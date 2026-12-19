@@ -1,4 +1,3 @@
-use super::add_swift;
 use super::captured_inputs::CapturedInputs;
 use std::path::PathBuf;
 
@@ -6,58 +5,101 @@ pub(super) fn uses_share(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, _| name == "share")
 }
 
-fn uses_replace_text(plan: &exact_plan::Plan) -> bool {
-    exact_core_plan::any_command(plan, |name, _| name == "setRangeText")
-}
-
-pub(super) fn uses_open_url(plan: &exact_plan::Plan) -> bool {
+fn uses_open_url(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 1)
 }
 
-fn uses_select_text(plan: &exact_plan::Plan) -> bool {
-    exact_core_plan::any_command(plan, |name, _| name == "selectText")
-}
+type Refusal = (&'static str, &'static str);
 
 /// The build, iOS check and resident preflight share the limits of each session.
 pub(crate) fn command_refusal(
     plan: &exact_plan::Plan,
     canvas: bool,
     origin: bool,
-) -> Option<(&'static str, &'static str)> {
-    if exact_core_plan::any_command(plan, |name, n| name == "openURL" && n == 2) {
-        return Some((
+) -> Option<Refusal> {
+    select(plan, canvas, origin, false).err()
+}
+
+pub(super) fn select(
+    plan: &exact_plan::Plan,
+    canvas: bool,
+    origin: bool,
+    reloadable: bool,
+) -> Result<Commands, Refusal> {
+    let limited = canvas || origin;
+    let captured = reloadable && !limited;
+    let (mut select_text, mut replace_text) = (captured, captured);
+    let unsupported_reply = exact_core_plan::any_command(plan, |name, n| {
+        select_text |= name == "selectText";
+        replace_text |= name == "setRangeText";
+        name == "openURL" && n == 2
+    });
+    if unsupported_reply {
+        return Err((
             "command.openURL.reply",
             "UIKit cannot report whether openURL(url, id) opened; call openURL(url)",
         ));
     }
-    if !canvas && !origin {
-        None
-    } else if crate::selection::scroll_drag_start(plan) {
-        Some((
+    let share = captured || uses_share(plan);
+    let open_url = captured || uses_open_url(plan);
+    let field = reloadable || crate::selection::native(plan, "Field");
+    let field_drain = field && (reloadable || exact_core_link::plan_uses_field_commands(plan));
+    if limited && crate::selection::scroll_drag_start(plan) {
+        return Err((
             "handlers.event.scrolldragstart",
             "scrolldragstart requires the captured UIKit session",
-        ))
-    } else if uses_select_text(plan) {
-        Some((
-            "command.selectText",
-            "selectText requires the captured UIKit session",
-        ))
-    } else if uses_replace_text(plan) {
-        Some((
-            "command.setRangeText",
-            "setRangeText requires the captured UIKit session",
-        ))
-    } else if uses_share(plan) {
-        Some((
+        ));
+    }
+    if select_text || replace_text {
+        let (command, message) = if select_text {
+            (
+                "command.selectText",
+                "selectText requires the captured UIKit session",
+            )
+        } else {
+            (
+                "command.setRangeText",
+                "setRangeText requires the captured UIKit session",
+            )
+        };
+        if limited {
+            return Err((command, message));
+        }
+        if !field_drain {
+            return Err((
+                command,
+                "Add an input or textarea so UIKit can deliver editor commands to a field.",
+            ));
+        }
+    }
+    if limited && share {
+        return Err((
             "command.share",
             "Sharing requires the captured UIKit session",
-        ))
-    } else {
-        uses_open_url(plan).then_some((
+        ));
+    }
+    if limited && open_url {
+        return Err((
             "command.openURL",
             "openURL requires the captured UIKit session",
-        ))
+        ));
     }
+    let mut editor_sources = Vec::new();
+    if replace_text {
+        editor_sources.push("apple/selection/TextReplacement.swift");
+        editor_sources.push("apple/swift/ReplaceText.swift");
+    }
+    if select_text {
+        editor_sources.push("apple/swift/SelectEditorText.swift");
+    }
+    Ok(Commands {
+        field,
+        field_drain,
+        editor_sources,
+        share,
+        open_url,
+        ..Default::default()
+    })
 }
 
 pub(super) fn emit_drain(
@@ -82,24 +124,12 @@ pub(super) fn emit_drain(
     );
 }
 
-pub(super) fn editor_sources(plan: &exact_plan::Plan, reloadable: bool) -> Vec<PathBuf> {
-    let root = crate::root();
-    let mut sources = Vec::new();
-    if reloadable || uses_replace_text(plan) {
-        sources.push(root.join("apple/selection/TextReplacement.swift"));
-        sources.push(root.join("apple/swift/ReplaceText.swift"));
-    }
-    if reloadable || uses_select_text(plan) {
-        sources.push(root.join("apple/swift/SelectEditorText.swift"));
-    }
-    sources
-}
-
 #[derive(Default)]
 pub(super) struct Commands {
     pub companion: bool,
     pub field_drain: bool,
-    pub editor_sources: Vec<PathBuf>,
+    pub field: bool,
+    pub editor_sources: Vec<&'static str>,
     pub share: bool,
     pub reveal: bool,
     pub scheme: bool,
@@ -113,8 +143,8 @@ pub(super) fn emit(
     header: &mut String,
     swift: &mut String,
 ) {
-    if commands.field_drain {
-        sources.extend(commands.editor_sources);
+    for path in commands.editor_sources {
+        sources.push(crate::root().join(path));
     }
     if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
@@ -135,12 +165,16 @@ pub(super) fn emit(
 "#,
         );
     }
-    add_swift(sources, commands.open_url, "OpenURL.swift");
+    if commands.open_url {
+        sources.push(crate::root().join("apple/swift/OpenURL.swift"));
+    }
     if commands.share {
         sources.push(crate::root().join("apple/swift/ShareRequest.swift"));
         sources.push(crate::root().join("apple/swift/Share.swift"));
     }
-    add_swift(sources, commands.reveal, "Reveal.swift");
+    if commands.reveal {
+        sources.push(crate::root().join("apple/swift/Reveal.swift"));
+    }
 }
 
 #[cfg(test)]

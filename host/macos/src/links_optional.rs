@@ -163,7 +163,10 @@ func appListPlacementRow(_ snapshot: Snapshot?, _ id: UInt32) -> ExactSceneScrol
                 "private let reportWindowInsets = {prefix}{entry}\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
                 selected.window_content_insets, selected.screen_insets, selected.native_chain
             ));
-            if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
+            if selected.native_chain
+                && (selected.route_sheets || selected.dialog_sheets)
+                && selected.captured.is_some()
+            {
                 header.push_str(&format!(
                     "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets pane_safe, presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
                      int32_t {prefix}update_sheet(void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *);\n"
@@ -659,7 +662,6 @@ fn emit_router_and_href_links(selected: &SelectedPlan, header: &mut String, swif
         },
     );
     if selected.route_sheets && selected.captured.is_some() && !selected.origin {
-        crate::links_desktop::emit_route_owners(selected, header, swift);
         swift.push_str(include_str!("../swift/RouteSheets.swift"));
         if selected.field || selected.local_drops {
             swift.push_str(include_str!("../swift/SheetDrops.swift"));
@@ -679,10 +681,23 @@ fn emit_router_and_href_links(selected: &SelectedPlan, header: &mut String, swif
   @MainActor @inline(__always) func settle(_ host: SessionView) { host.routeRoots.restoreFocus(host) }
   @inline(__always) func changedChrome() {}
   @inline(__always) func retry(_ host: SessionView) {}
-  @inline(__always) func fitChanged() {}
   @inline(__always) func retire() {}
 }
-struct AppRouteOwners {
+"#,
+        );
+    }
+    if (selected.route_sheets || selected.dialog_sheets)
+        && selected.captured.is_some()
+        && !selected.origin
+    {
+        crate::links_desktop::emit_route_owners(selected, header, swift);
+        if selected.dialog_sheets {
+            swift.push_str(include_str!("../swift/DialogOwner.swift"));
+        }
+    } else {
+        swift.push_str(
+            r#"struct AppRouteOwners {
+  @inline(__always) func fitChanged() {}
   @inline(__always) var hasMounts: Bool { false }
   @inline(__always) func pane(_ id: UInt32, _ generation: UInt32) -> NSView? { nil }
   @inline(__always) func localOrigin(_ id: UInt32, _ generation: UInt32, _ origin: CGPoint) -> CGPoint { .zero }

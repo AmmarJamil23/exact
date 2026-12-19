@@ -196,6 +196,7 @@ describe('delivery byte table', () => {
   test('refuses zero, duplicate, or indexed browser session call drivers', () => {
     const driver = '_RNvMs_CskIaAloGgHFN_18exact_game_sessionNtB4_7Session11call_driver';
     const single = '<exact_game_session::Session<()>>::call_driver';
+    assertOneCallDriver(demangle([driver, 'other']));
     assert.throws(() => assertOneCallDriver(demangle([driver]), true), /single-view Session call driver/);
     assert.throws(() => assertOneCallDriver(['<exact_game_session::Session<exact_game_session::views::IndexedViews>>::call_driver'], true), /single-view Session call driver/);
     assertOneCallDriver([single], true);
@@ -743,6 +744,14 @@ describe('game selection and allowances', () => {
     assert.throws(() => assertKindCeilings({ 'float formatting': { bytes: allowances.stable.float + 1 } }, allowances.stable), /float formatting function bodies/);
     assert.throws(() => assertKindCeilings({ 'float formatting': { bytes: 1 } }, allowances.nightly), /float formatting function bodies/);
   });
+});
+
+test('the delivery attributes a bundled page check using LF source bytes', async () => {
+  const { dir, dist, check } = await selectGame(['--game', 'lantern-field']);
+  const source = await readFile(join(dir, check.module), 'utf8');
+  const { sourceModules } = JSON.parse(await readFile(join(dist, 'bytes.json'), 'utf8'));
+  const row = sourceModules['host.mjs'].find(row => row.file === 'browser-check.mjs');
+  assert.equal(row.raw, Buffer.byteLength(source.replaceAll('\r\n', '\n')));
 });
 
 test('both delivery wasms hold no name the sidecar owns but those listed, and a seeded name is refused', async () => {

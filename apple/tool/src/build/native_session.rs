@@ -131,7 +131,9 @@ impl Host {
                 "The plan handles gesture commits. Declare gesture_commits() to deliver them.",
             ));
         }
-        let files = sharing::editor_sources(plan, false);
+        let files = sharing::select(plan, false, false, false)
+            .map_err(|(_, reason)| Failure::check(reason))?
+            .editor_sources;
         if !files.is_empty() && !(hooks.field && self.command_drain) {
             return Err(Failure::check(
                 "Editor commands require field() and command_drain().",
@@ -141,7 +143,7 @@ impl Host {
         let mut bindings = Bindings {
             header: String::new(),
             swift: String::from("import UIKit\n"),
-            required_sources: files,
+            required_sources: files.into_iter().map(|p| crate::root().join(p)).collect(),
             gesture_header: if hooks.gestures {
                 swift_hooks::GESTURE_BRIDGE_C_HEADER
             } else {

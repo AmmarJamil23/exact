@@ -974,7 +974,7 @@ pub fn alerts(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-pub(crate) fn dialog_sheet(plan: &exact_plan::Plan) -> bool {
+pub fn dialog_sheet(plan: &exact_plan::Plan) -> bool {
     plan.nodes.iter().any(|node| {
         let props = || {
             node.bindings

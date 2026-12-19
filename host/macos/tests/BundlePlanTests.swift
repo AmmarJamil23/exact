@@ -116,6 +116,35 @@ struct BundlePlanTests {
     let restored = try read(frameURL, cacheDir)
     assertPreservesBundledPointer(restored, expected: plain)
 
+    // A writable cache entry (0644) is rejected and atomically replaced with 0444.
+    precondition(chmod(cachedURL.path, 0o644) == 0)
+    let replacedWritable = try read(frameURL, cacheDir)
+    assertReadOnlyCleanMapping(replacedWritable)
+    assertPreservesBundledPointer(replacedWritable, expected: plain)
+    var modeStat = stat()
+    precondition(lstat(cachedURL.path, &modeStat) == 0 && (modeStat.st_mode & 0o777) == 0o444)
+
+    // A symlink at the cache path is never followed and is atomically replaced.
+    precondition(unlink(cachedURL.path) == 0)
+    precondition(chmod(plainURL.path, 0o444) == 0)
+    precondition(symlink(plainURL.path, cachedURL.path) == 0)
+    let replacedSymlink = try read(frameURL, cacheDir)
+    assertReadOnlyCleanMapping(replacedSymlink)
+    assertPreservesBundledPointer(replacedSymlink, expected: plain)
+    var linkStat = stat()
+    precondition(
+      lstat(cachedURL.path, &linkStat) == 0 && (linkStat.st_mode & S_IFMT) == S_IFREG)
+
+    // A FIFO has no writer. Opening the cache must still reach the file type check.
+    precondition(unlink(cachedURL.path) == 0)
+    precondition(mkfifo(cachedURL.path, 0o600) == 0)
+    alarm(10)
+    let replacedPipe = try read(frameURL, cacheDir)
+    alarm(0)
+    assertReadOnlyCleanMapping(replacedPipe)
+    assertPreservesBundledPointer(replacedPipe, expected: plain)
+    precondition(lstat(cachedURL.path, &linkStat) == 0 && (linkStat.st_mode & S_IFMT) == S_IFREG)
+
     // A cache write is optional. Point it at a regular file.
     let uncached = try read(frameURL, plainURL)
     assertPreservesBundledPointer(uncached, expected: plain)
@@ -131,6 +160,16 @@ struct BundlePlanTests {
     }
     precondition(
       loadBundledPlan(frame as NSData, cacheDirectory: badCacheDir, digest: "wrong") == nil)
+    precondition(
+      loadBundledPlan(frame as NSData, cacheDirectory: badCacheDir, digest: digest.uppercased())
+        == nil)
+    precondition(
+      loadBundledPlan(
+        frame as NSData, cacheDirectory: badCacheDir, digest: String(digest.dropLast())) == nil)
+    precondition(
+      loadBundledPlan(
+        frame as NSData, cacheDirectory: badCacheDir, digest: String(repeating: "g", count: 64))
+        == nil)
     refuse(Data())
     refuse(frame.prefix(15))
     refuse(frame.prefix(16))

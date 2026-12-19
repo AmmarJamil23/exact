@@ -648,6 +648,13 @@ fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_prose_between_tables_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Visit summary")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_table_edits_stay_in_their_row() -> Result<()> {
     markdown_edit("Report | Visits")
 }
@@ -688,6 +695,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let table = first_row.contains('|');
     let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
+    let summaries = first_row == "## Visit summary";
     let sections = first_row.starts_with("## ");
     let indented = first_row.ends_with("Status *pending");
     let fenced = first_row.starts_with("~~~");
@@ -707,6 +715,13 @@ fn markdown_edit(first_row: &str) -> Result<()> {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
+        // Put a table on each side of the edited section.
+        let offset = i % 8192;
+        if summaries && (4096..4099).contains(&offset) {
+            let rows = ["City | Visits", "--- | ---", "~~~ | *two*"];
+            writeln!(source, "{:<63}", rows[offset - 4096]).unwrap();
+            continue;
+        }
         if table && i == 1 {
             writeln!(source, "{:<63}", "--- | ---").unwrap();
             continue;

@@ -13,6 +13,9 @@ pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, sw
         include_str!("../swift/PlainSheet.swift")
     });
     swift.push_str(include_str!("../swift/RouteOwners.swift"));
+    if !selected.route_sheets {
+        return;
+    }
     swift.push_str(include_str!("../swift/RoutePlacement.swift"));
     if selected.route_inspectors && selected.captured.is_some() {
         let prefix = selected.session_prefix();

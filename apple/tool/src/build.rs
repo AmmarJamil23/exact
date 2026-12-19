@@ -80,7 +80,7 @@ pub use core_product::{
 pub mod dev_host;
 pub(crate) mod images;
 pub mod module_pack;
-pub use images::{plan_uses_image_load, ImageEvents};
+pub use images::{image_data_swift, plan_uses_image_load, uses_image_data, ImageEvents};
 mod origin;
 pub use origin::{admit_ios_collection, collection_declaration_range, fixed_answers};
 mod list_placement;
@@ -114,6 +114,7 @@ use publication::{directory_bytes, launch_link, worlds};
 #[cfg(test)]
 use publication::{plist, plist_for_world};
 pub use scene_headers::scene_headers;
+pub(crate) use swift_hooks::is_gesture_commit;
 pub use swift_hooks::window_hooks::{emit_fold_hooks, SCROLL_EDGE_HOOKS};
 pub use swift_hooks::{
     emit_image_loader_hooks, emit_row_raster_list_links, scene_catalogue, standalone_search_hooks,
@@ -539,14 +540,9 @@ fn build_at(
             dialogs.map_or((false, false), |dialog| (dialog.commands, dialog.guards));
         alerts |= dialog_commands || crate::selection::alerts(&plan);
         accessibility |= alerts;
-        if let Some((_, refusal)) = sharing::command_refusal(&plan, canvas, origin.is_some()) {
-            return Err(refusal.into());
-        }
-        let captured = reloadable && !canvas && origin.is_none();
-        let share = captured || sharing::uses_share(&plan);
-        let open_url = captured || sharing::uses_open_url(&plan);
-        let field_commands = reloadable || exact_core_link::plan_uses_field_commands(&plan);
-        let field = reloadable || crate::selection::native(&plan, "Field");
+        let commands = sharing::select(&plan, canvas, origin.is_some(), reloadable)
+            .map_err(|(_, message)| Failure::check(message))?;
+        let field = commands.field;
         keyboard_host = field || fold_env || hosts.native_views;
         let padded_fields = field && (reloadable || crate::selection::field_insets(&plan));
         let textarea = field && (reloadable || crate::selection::textarea(&plan));
@@ -751,8 +747,8 @@ fn build_at(
             && !image_events.any()
             && !hosts.select_control
             && !input_controls
-            && !share
-            && !open_url
+            && !commands.share
+            && !commands.open_url
             && (!hosts.material || own.button_metrics)
             && !hosts.box_shadow
             && !hosts.scroll_edge
@@ -934,12 +930,9 @@ fn build_at(
             selected_inputs,
             sharing::Commands {
                 companion,
-                field_drain: field && field_commands,
-                editor_sources: sharing::editor_sources(&plan, reloadable && captured),
-                share,
                 reveal: owner.element_scroll,
-                open_url,
                 scheme: (scheme || reloadable) && !canvas && origin.is_none(),
+                ..commands
             },
             &mut sources,
             &mut header,
@@ -959,7 +952,7 @@ fn build_at(
                     completion: crate::selection::field_completion(&plan),
                     image_queue_probe: simulator
                         && matches!(action, BuildAction::LinkImageFieldProbe),
-                    commands: field_commands,
+                    commands: commands.field_drain,
                     autofocus: reloadable || crate::selection::autofocus(&plan),
                     secure: canvas_product.map_or_else(
                         || resident.is_some() || crate::selection::secure_field_text(&plan),
@@ -1058,6 +1051,7 @@ fn build_at(
             local_drops: resident.is_some() || crate::selection::local_drops(&plan),
             images,
             image_companion: companion,
+            image_data: images && (reloadable || uses_image_data(&plan)),
             image_edges: images && (reloadable || images::uses_edges(&plan)),
             symbol_paint: images && (reloadable || images::uses_symbol_paint(&plan)),
             image_events,

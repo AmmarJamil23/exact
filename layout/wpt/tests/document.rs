@@ -1047,12 +1047,15 @@ impl<'a> Document<'a> {
             .map(|element| Cascade::for_element(element, &self.rules))
     }
 
-    pub fn before_cascades(&self) -> impl Iterator<Item = Result<Option<Cascade>, String>> + '_ {
+    pub fn sheet_cascades(
+        &self,
+        subject: css::Subject,
+    ) -> impl Iterator<Item = Result<Option<Cascade>, String>> + '_ {
         self.html
             .root_element()
             .descendants()
             .filter_map(ElementRef::wrap)
-            .map(|element| Cascade::for_before(element, &self.rules))
+            .map(move |element| Cascade::for_subject(element, &self.rules, subject))
     }
 
     pub fn select_indices(&self, selectors: &Selectors) -> Vec<usize> {

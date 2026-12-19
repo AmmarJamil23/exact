@@ -380,20 +380,6 @@ impl<E: Engine> SessionState<E> {
     }
 
     #[doc(hidden)]
-    pub fn run(&mut self) -> bool {
-        let settle = self.settler();
-        let result = self.engine().and_then(|e| {
-            let verdict = e.run();
-            settle(e);
-            match verdict {
-                Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
-                v => Err(format!("turn {v:?}; inspect the engine record")),
-            }
-        });
-        self.record(result)
-    }
-
-    #[doc(hidden)]
     pub fn keep_turns(&mut self) {
         self.turns = TurnRetention::Keeping;
     }
@@ -1258,26 +1244,37 @@ pub mod mac_calls;
 #[cfg(all(feature = "tier2-text", exact_core_product, exact_tier2_text))]
 pub mod tier2_text;
 
-#[cfg(not(exact_core_no_std))]
-impl SessionState<CoreEngine> {
-    /// The selected field adapter asks without running another turn.
-    #[inline]
-    #[doc(hidden)]
-    pub fn field_edit_queued(&self, target: Target) -> bool {
-        self.engine
-            .as_ref()
-            .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
-    }
+macro_rules! selected_session {
+    ($engine:ty) => {
+        impl SessionState<$engine> {
+            #[doc(hidden)]
+            pub fn run(&mut self) -> bool {
+                let settle = self.settler();
+                let result = self.engine().and_then(|e| {
+                    let verdict = e.run();
+                    let result = match verdict {
+                        Verdict::Accepted | Verdict::Idle | Verdict::Dropped => Ok(()),
+                        v => Err(e.engine.turn_error(v)),
+                    };
+                    settle(e);
+                    result
+                });
+                self.record(result)
+            }
+
+            /// The selected field adapter asks without running another turn.
+            #[cfg(not(exact_core_no_std))]
+            #[inline]
+            #[doc(hidden)]
+            pub fn field_edit_queued(&self, target: Target) -> bool {
+                self.engine
+                    .as_ref()
+                    .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
+            }
+        }
+    };
 }
 
+selected_session!(CoreEngine);
 #[cfg(exact_apple_canvas)]
-impl SessionState<canvas::Interim> {
-    /// The selected field adapter asks without running another turn.
-    #[inline]
-    #[doc(hidden)]
-    pub fn field_edit_queued(&self, target: Target) -> bool {
-        self.engine
-            .as_ref()
-            .is_some_and(|loaded| loaded.engine.field_edit_queued(target))
-    }
-}
+selected_session!(canvas::Interim);
