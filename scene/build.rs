@@ -220,14 +220,25 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
         let (node_type, guard) = f.split_once(':').map_or((f, "_".into()), guard);
         format!("(NodeType::{node_type}, {guard}) => Some(Kind::{k}),")
     });
-    let presented = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (k, h)));
-    let presented = lines(presented, |(k, h)| {
+    let supported = |k: &Value, h: &Value| {
         let name = s(h);
         let base = host_inherits(h);
         let listed =
             list(&k["presented"]).iter().any(|p| s(p) == name || base.is_some_and(|b| s(p) == b));
+        listed && !(name == "appkit" && k["uikit_only"] == true)
+    };
+    let appkit = hosts.iter().find(|h| s(h) == "appkit").unwrap();
+    let appkit_kinds = kinds
+        .iter()
+        .filter(|k| supported(k, appkit))
+        .map(|k| format!("Self::{}", s(k)))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let presented = kinds.iter().flat_map(|k| hosts.iter().map(move |h| (k, h)));
+    let presented = lines(presented, |(k, h)| {
+        let name = s(h);
         let catalogue_ok = !matches!(name, "uikit" | "appkit") || uikit_catalogue(table, k);
-        let on = listed && catalogue_ok && !(name == "appkit" && k["uikit_only"] == true);
+        let on = supported(k, h) && catalogue_ok;
         format!("(Self::{}, Host::{}) => {on},", s(k), camel(name))
     });
     let floor = |h: &Value| format!("Host::{} => Tier::{},", camel(s(h)), s(&h["focusable"]));
@@ -244,6 +255,10 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
          pub fn tier(self, host: Host, flags: u32) -> Tier {{\nlet t = match (self, host) {{\n{tier}}};\n\
          let floor = match host {{\n{floor}}};\n\
          if flags & flag::FOCUSABLE != 0 && (floor as u32) > (t as u32) {{ floor }} else {{ t }}\n}}\n\
+         /// Whether AppKit supports this kind. Standalone apps select the native catalogue\n\
+         /// for form controls, while presented() sees only the catalogue linked into the CLI.\n\
+         #[cfg(feature = \"native_headers\")]\n\
+         pub fn appkit_supported(self) -> bool {{ matches!(self, {appkit_kinds}) }}\n\
          /// Whether `host` presents a node of this kind; one that does not refuses it by name.\n\
          pub fn presented(self, host: Host) -> bool {{ match (self, host) {{\n{presented}}} }}\n}}\n\
          /// The kind a node presents as, given its schema node type and control kind.\n\

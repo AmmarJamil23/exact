@@ -114,7 +114,7 @@ fn seeded_tx_single_session_splitting_derive_pruning_tab_keys_and_guards() {
             !home_html.contains("ORDER_ONLY_MARKER"),
             "/ must prune sibling /order view; elig={elig} has_guards={} guarded_frames={} fwd={:?} regions={:?}",
             crate::regions::has_multi_route_guards(&p),
-            crate::regions::guarded_frames_pub(&p),
+            crate::regions::guarded_frames(&p),
             p.handlers
                 .iter()
                 .map(|h| (h.event, crate::regions::forwards_link(&p, h)))

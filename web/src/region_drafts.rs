@@ -155,17 +155,6 @@ pub(super) fn split_drafts(
         };
         format!("const regionViews=new Map(),regionLoads=new Map();{factory}const view={view}")
     };
-    let slots = resource::slots(plan);
-    let excluded = if crate::routes::visit_state(plan) {
-        crate::visit_writes::indices(plan, slots, &census.visit_excluded)?
-    } else {
-        Vec::new()
-    };
-    let mut live = String::new();
-    for index in excluded {
-        // The visit snapshot must still see the declaration.
-        live.push_str(&format!("s{index}=regionState.slots[{index}]??s{index};"));
-    }
     // Each template reads the session through one context argument; what the session binds
     // and rebinds is read from the session module itself.
     let draft = Handoff {
@@ -175,7 +164,7 @@ pub(super) fn split_drafts(
         paths: "{}",
         ..Default::default()
     };
-    let draft = continuation(script, document, &view_for("{}"), &live, draft, false)?;
+    let draft = continuation(script, document, &view_for("{}"), draft, false)?;
     let (modules, context) = crate::chunk_api::close_templates(&raw_templates, &draft)?;
     let templates: BTreeMap<_, _> = modules
         .iter()
@@ -410,14 +399,13 @@ pub(super) fn split_drafts(
     }
     if !cold_documents.is_empty() {
         // Keep the original prelude when it serves every cold document.
-        let keep_covering = document.edits.iter().any(|edit| edit.covering)
+        let keep_covering = document.edits.iter().any(super::Edit::removes_cover)
             && cold_documents.iter().all(|(_, _, _, _, needs, _)| *needs);
         let covering = !keep_covering && cold_documents.iter().any(|(_, _, _, _, needs, _)| *needs);
         let continuation = continuation(
             script,
             document,
             &view,
-            &live,
             Handoff {
                 literal_build,
                 redirects,

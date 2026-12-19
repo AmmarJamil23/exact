@@ -69,11 +69,13 @@ pub(super) struct Selected {
     pub(super) bar_menus: bool,
     pub(super) arrangement: bool,
     pub(super) key_routes: bool,
+    pub(super) selection_events: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
     select_control: bool,
     switch_control: bool,
+    pub(super) grouped_rows: bool,
     wall_clock: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
@@ -324,11 +326,12 @@ impl Selected {
         plan: Option<&exact_plan::Plan>,
         dedicated_base: bool,
         ibex_carrier: bool,
-    ) -> (bool, Option<super::session_archive::SessionArchive>) {
+        development_app: Option<&Path>,
+    ) -> (bool, Option<SessionArchive>) {
         let dedicated = self.is_some() || dedicated_base;
         let archive = plan
             .filter(|_| !dedicated)
-            .and_then(|plan| super::session_archive::SessionArchive::for_plan(plan, ibex_carrier));
+            .and_then(|plan| SessionArchive::for_plan(plan, ibex_carrier, development_app));
         (dedicated, archive)
     }
 
@@ -480,6 +483,7 @@ impl Selected {
         registry: &mut String,
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
+        self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
         if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
@@ -630,11 +634,13 @@ impl Selected {
             arrangement: self.arrangement,
             hatches: self.packages.has_hatches(),
             key_routes: self.key_routes,
+            selection_events: self.selection_events,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
             select_control: self.select_control,
             switch_control: self.switch_control,
+            grouped_rows: self.grouped_rows,
             wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
@@ -825,6 +831,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.worlds, "exact_apple_world"),
         (plan.tier2, TIER2_TEXT),
         (plan.switch_control, "exact_switch_control"),
+        (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
     ] {
@@ -893,6 +900,7 @@ fn dynamic_recipe(
     for cfg in [
         SELECTS,
         DYNAMIC,
+        "exact_selection_events",
         "exact_bar_menus",
         "exact_arrangement",
         "exact_date_input",
@@ -904,9 +912,10 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_bound_path"]);
     }
     if !extra_cfgs.contains(&"exact_host_appkit") {
-        flags.extend(["--cfg", "exact_key_routes"]);
+        flags.extend(["--cfg", IOS_DEVELOPMENT, "--cfg", "exact_key_routes"]);
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_switch_control"]);
+        flags.extend(["--cfg", "exact_grouped_rows"]);
         flags.extend(["--cfg", "exact_select_control"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
@@ -997,7 +1006,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
-    pub mac_selection: bool,
+    pub selection_events: bool,
     pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
@@ -1021,6 +1030,7 @@ pub struct CoreArchivePlan {
     pub date_picker: bool,
     pub select_control: bool,
     pub switch_control: bool,
+    pub grouped_rows: bool,
     pub wall_clock: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
@@ -1082,6 +1092,7 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
     let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some());
     let mac = plan.appkit_host;
     [
+        (!mac && plan.development, IOS_DEVELOPMENT),
         (plan.mac_store.is_some(), "exact_mac_store"),
         (plan.literal_colours, "exact_no_scene_colours"),
         (mac, "exact_host_appkit"),
@@ -1089,7 +1100,8 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
         (mac && dynamic, DYNAMIC),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
         (mac && plan.mac_markdown, "exact_mac_markdown"),
-        (mac && plan.mac_selection, "exact_mac_selection"),
+        (plan.selection_events, "exact_selection_events"),
+        (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_reader, "exact_mac_reader"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),

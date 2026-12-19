@@ -989,18 +989,10 @@ func applyAppDialogCommands(_ host: SessionView, _ commands: [MacDialogCommand])
 }
 func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard let row: ExactSceneDialog = snapshot.row(id, .dialog), row.commanded != 0 else { return false }
-  let open = (host.dialogHostStorage as? MacDialogHost)?.openDialogIds ?? []
-  return !open.contains(id)
+  return (host.dialogHostStorage as? MacDialogHost)?.openDialogIds.contains(id) != true
 }
 func handleAppDialogPress(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ mouseValue: String = "") -> Bool {
-  guard let dh = host.dialogHostStorage as? MacDialogHost else { return false }
-  let inv: ExactSceneInvocation? = snapshot.row(id, .invocation)
-  let part: ExactSceneDialogPart? = snapshot.row(id, .dialogpart)
-  return dh.handleInvokerOrPart(
-    buttonId: id,
-    invTarget: inv?.target, invCommand: inv?.command,
-    partOwner: part?.owner, partKind: part?.part, mouseValue: mouseValue,
-    snapshot: snapshot)
+  (host.dialogHostStorage as? MacDialogHost)?.handleInvokerOrPart(id, snapshot, mouseValue) ?? false
 }
 func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
   guard let row: ExactSceneDialog = snapshot.row(id, .dialog), row.commanded != 0,

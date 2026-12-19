@@ -299,6 +299,60 @@ final class NavigationChecks {
     }
     if covered { check(h.contentRect == h.bounds, "cover includes safe area") }
   }
+  private func checkCard(
+    _ host: SessionView, _ list: UIScrollView, _ heading: UILabel, _ page: UIView
+  ) {
+    guard let snapshot = host.snapshot,
+      let label = host.views.values.compactMap({ $0 as? UILabel }).first(where: {
+        $0.text == "Trail" && $0.isDescendant(of: list)
+      }),
+      let text = snapshot.node(label.tag), let row = snapshot.node(snapshot.parent(label.tag))
+    else {
+      check(false, "missing pushed card")
+      return
+    }
+    // Use the same controller and allocation so both lists inherit the same margins.
+    let layout = UICollectionViewCompositionalLayout.list(using: .init(appearance: .insetGrouped))
+    let native = UICollectionView(
+      frame: list.convert(list.bounds, to: page), collectionViewLayout: layout)
+    native.alpha = 0
+    page.addSubview(native)
+    defer { native.removeFromSuperview() }
+    let cell = UICollectionView.CellRegistration<UICollectionViewListCell, String> {
+      cell, _, title in
+      var content = cell.defaultContentConfiguration()
+      content.text = title
+      cell.contentConfiguration = content
+    }
+    let source = UICollectionViewDiffableDataSource<Int, String>(collectionView: native) {
+      view, path, title in
+      view.dequeueConfiguredReusableCell(using: cell, for: path, item: title)
+    }
+    var data = NSDiffableDataSourceSnapshot<Int, String>()
+    data.appendSections([0])
+    data.appendItems(["Trail"])
+    source.applySnapshotUsingReloadData(data)
+    defer { withExtendedLifetime(source) {} }
+    native.layoutIfNeeded()
+    guard let item = native.cellForItem(at: IndexPath(item: 0, section: 0)) else {
+      check(false, "missing native card")
+      return
+    }
+    let margins = item.contentView.layoutMargins
+    let edge = item.convert(item.bounds, to: page).minX + margins.left
+    let title = label.convert(label.bounds, to: page).minX
+    let header = heading.convert(heading.bounds, to: page).minX
+    geometry.append([
+      "listStart": native.frame.minX,
+      "card": row.frame.width, "nativeCard": item.bounds.width,
+      "inset": text.frame.minX, "nativeInset": margins.left, "title": title, "header": header,
+      "nativeTitle": edge,
+    ])
+    check(abs(row.frame.width - item.bounds.width) <= 0.5, "card width")
+    check(abs(text.frame.minX - margins.left) <= 0.5, "inner cell margin")
+    check(abs(title - edge) <= 0.5, "row label edge")
+    check(abs(header - edge) <= 0.5, "section label edge")
+  }
   func next() {
     guard let h = host, !finished else { return }
     if let failure = h.failure {
@@ -306,7 +360,7 @@ final class NavigationChecks {
       finish()
       return
     }
-    let pushedList = argument("--pushed-list") != nil
+    let pushedList = argument("--pushed-list") != nil || argument("--pushed-scroll") != nil
     if h.snapshot == nil || h.acknowledgement != nil || h.barsMoving()
       || (pushedList && stage == 1 && url() != "/detail")
     {
@@ -348,6 +402,7 @@ final class NavigationChecks {
         "heading": heading.convert(heading.bounds, to: window).minY,
         "bar": bar.convert(bar.bounds, to: window).maxY,
       ])
+      if argument("--pushed-list") != nil { checkCard(h, list, heading, page) }
       return
     }
     if argument("--automatic-route-insets") != nil {
@@ -406,6 +461,10 @@ final class NavigationChecks {
     }
     if argument("--heading-inset") != nil {
       headingInset(h)
+      return
+    }
+    if argument("--nested-sheet") != nil {
+      nestedSheet(h)
       return
     }
     if let sample = argument("--scroll-inset-limit") {
@@ -726,6 +785,70 @@ final class NavigationChecks {
     marker.sendActions(for: .touchUpInside)
     stage += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
+  }
+  private func nestedSheet(_ host: SessionView) {
+    let steps: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [
+      (0, 0, 0), (0, 13, 0), (23, 13, 0), (11, 13, 0),
+      (11, 13, 31), (11, 13, 7), (11, 13, 0), (11, 0, 0),
+    ]
+    let outer = host.window?.rootViewController?.presentedViewController as? UINavigationController
+    let inner = outer?.presentedViewController as? UINavigationController
+    if stage == 1 || stage == 2 {
+      let current = stage == 1 ? outer : inner
+      guard let current, current.viewIfLoaded?.window != nil,
+        current.transitionCoordinator == nil, !current.isBeingPresented
+      else {
+        if CACurrentMediaTime() < replyDeadline {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+        } else {
+          check(false, "sheet did not finish presenting")
+          finish()
+        }
+        return
+      }
+    }
+    if stage < 2 {
+      press(stage == 0 ? "Open form" : "Options")
+    } else {
+      guard let root = host.window?.rootViewController, let parent = outer, let nav = inner,
+        let page = nav.topViewController, page.presentingViewController === parent,
+        let scene = host.snapshot
+      else {
+        check(false, "missing nested navigation stack")
+        finish()
+        return
+      }
+      let index = stage - 2
+      let top = parent.view.safeAreaInsets.top
+      let child = page.view.safeAreaInsets.top
+      let rootTop = Int(root.view.safeAreaInsets.top.rounded())
+      let expected =
+        "Presenter \(Int(top.rounded())), child \(Int(child.rounded())), root \(rootTop)"
+      let value = scene.all.lazy.map { scene.text($0) }.first { $0.hasPrefix("Presenter ") }
+      if value != expected && CACurrentMediaTime() < replyDeadline {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+        return
+      }
+      check(value == expected, "expected \(expected), read \(value ?? "nothing")")
+      geometry.append(["root": rootTop])
+      let baseline = geometry[0]["root"] as? Int
+      check(
+        top >= steps[index].parent && child >= steps[index].child
+          && baseline == rootTop - Int(steps[index].root), "missing additional insets")
+      guard index + 1 < steps.count else {
+        finish()
+        return
+      }
+      let next = steps[index + 1]
+      for (target, top) in [(parent, next.parent), (page, next.child), (root, next.root)]
+      where target.additionalSafeAreaInsets.top != top {
+        target.additionalSafeAreaInsets.top = top
+        target.view.layoutIfNeeded()
+      }
+    }
+    stage += 1
+    replyDeadline = CACurrentMediaTime() + 5
+    DispatchQueue.main.async { self.next() }
   }
   private func fittedSheet(_ host: SessionView) {
     if stage == 0 {

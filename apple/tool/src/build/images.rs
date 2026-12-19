@@ -145,13 +145,22 @@ const IMAGE_FAILED: &str = "\
 @MainActor @inline(__always) func notifyImageFailedHook(_ view: SessionView, _ id: UInt32, _ generation: UInt32, _ kind: UInt32, _ source: String, _ imageView: UIView?) { ImageLoadHost.notify(view, id: id, generation: generation, kind: kind, source: source, view: imageView, event: .imageerror) }
 ";
 
-pub(super) fn refresh_assets(bundle: &Path, app_dir: &Path, copy: bool) -> Result<()> {
+pub(super) fn refresh_assets(
+    bundle: &Path,
+    app_dir: &Path,
+    map: &contract::SourceMap,
+    copy: bool,
+) -> Result<()> {
     let assets = bundle.join("assets");
-    if assets.is_dir() {
-        fs::remove_dir_all(&assets).map_err(|e| e.to_string())?;
+    for dir in [&assets, &bundle.join("ExactImages")] {
+        if dir.is_dir() {
+            fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        }
     }
     if copy && app_dir.join("assets").is_dir() {
         copy_assets(&app_dir.join("assets"), &assets)?;
+        exact_apple_stamp::stamp::bake_svg_images(bundle, map)
+            .map_err(|e| Failure::check(e.to_string()))?;
     }
     Ok(())
 }

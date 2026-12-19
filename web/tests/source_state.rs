@@ -126,7 +126,10 @@ fn journey(source: &str, steps: &Value, ids: &[&str]) -> Value {
                 Reply::Response {
                     status: step["status"].as_u64().unwrap_or(200) as u16,
                     headers: vec![],
-                    body: serde_json::to_vec(&step["body"]).unwrap(),
+                    body: step["rawBody"].as_str().map_or_else(
+                        || serde_json::to_vec(&step["body"]).unwrap(),
+                        |text| text.as_bytes().to_vec(),
+                    ),
                 },
             );
             if step["late"] == true {
@@ -802,8 +805,9 @@ fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
     let mut steps = mounted_steps(1, 2);
     let session = json!({"reply":0,"headers":{"Exact-Login":"none","Cache-Control":"no-store"},"body":{"state":"signed-out","subject":"","error":""}});
     steps.as_array_mut().unwrap().insert(0, session);
+    let page = |html: &str| json!({"html":html,"steps":steps,"ids":MOUNTED_IDS});
     let run = |html: &str| {
-        let mut seen = hostless(&json!({"html":html,"steps":steps,"ids":MOUNTED_IDS})).unwrap();
+        let mut seen = hostless(&page(html)).unwrap();
         assert_eq!(seen["requests"][0], "https://app.example/auth/session");
         assert_eq!(seen["requests"][1], "https://cards.example/a");
         seen["frames"].as_array_mut().unwrap().remove(0);
@@ -815,6 +819,15 @@ fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
         assert_eq!(html.matches(ACCOUNT_GATE).count(), 1, "{development}");
         assert_eq!(html.matches(STAND_IN_BACK).count(), 1, "{development}");
         assert_eq!(run(&html), Vec::<String>::new(), "{development}");
+        // Account reset reads the mutation table even when the page never sends.
+        assert_eq!(html.matches(",mutations=[]").count(), 1, "{development}");
+        let seeded = html.replacen(",mutations=[]", "", 1);
+        let error = hostless(&page(&seeded)).unwrap_err();
+        assert!(
+            error.contains("ReferenceError") && error.contains("mutations"),
+            "{error}"
+        );
+
         // Seed a wrapper that loses the row when calling its gate.
         let found = run(&html.replace(ACCOUNT_GATE, "gate(item)"));
         assert!(kept_the_old_answer(&found), "{development}: {found:?}");
@@ -1001,4 +1014,91 @@ fn a_mounted_scalar_read_tracks_inputs_as_the_engine_does() {
     let mut page = mounted_page(&same_url, false);
     page["steps"] = reuse;
     assert_eq!(hostless(&page).unwrap(), expected);
+}
+
+fn failure_frames(source: &str, steps: Value) -> Value {
+    let ids = ["why"];
+    let want = journey(source, &steps, &ids);
+    for development in [false, true] {
+        let html = mounted_html(source, MOUNTED_APP, development);
+        let page = json!({"html":html,"steps":steps,"ids":ids});
+        assert_eq!(hostless(&page).unwrap(), want, "development: {development}");
+    }
+    want["frames"].clone()
+}
+
+#[test]
+fn declared_http_failure_reason_matches_the_engine() {
+    let source = r#"api demo:
+  url "https://posts.example"
+  source add(url: string) -> string:
+    post "/posts"
+    body json
+
+component App:
+  mutation added as shape string
+  derive why = match failure(added) { case some(f) => `${f.code}|${f.reason}|${f.message}`, case none => "none" }
+  action go:
+    send added = demo.add("link")
+  view:
+    column:
+      button("Add", press=go, testId="add")
+      text(why, testId="why")
+"#;
+    let steps = json!([
+        {"press":"add"}, {"reply":0,"status":409,"body":{"reason":"duplicate_post","error":"private"}},
+        {"press":"add"}, {"reply":1,"status":409,"body":{"reason":"post_gone"}},
+        {"press":"add"}, {"reply":2,"status":409,"body":{"reason":4,"code":"private"}},
+        {"press":"add"}, {"reply":3,"status":409,"body":{"error":{"reason":"private"}}},
+        {"press":"add"}, {"reply":4,"status":409,"rawBody":r#"{"reason":"private"}x"#},
+        {"press":"add"}, {"reply":5,"body":"accepted"}
+    ]);
+    let frames = failure_frames(source, steps);
+    for (i, reason) in ["duplicate_post", "post_gone", "", "", ""]
+        .iter()
+        .enumerate()
+    {
+        let code = if reason.is_empty() { "error" } else { reason };
+        assert_eq!(frames[2 * i + 1]["why"], "none");
+        assert_eq!(
+            frames[2 * i + 2]["why"],
+            format!("{code}|{reason}|demo__add: HTTP 409 from https://posts.example")
+        );
+    }
+    assert_eq!(frames[12]["why"], "none");
+}
+
+#[test]
+fn declared_http_failure_reason_skips_the_success_pointer() {
+    use exact_data_seam::{
+        decode_source_reply, failure::FailureCode, DataError, Outcome, Response,
+    };
+
+    let source = r#"source read() -> string:
+  url "https://posts.example/posts"
+  pointer "/data"
+
+component App:
+  resource post = read() as shape string
+  view:
+    text(match failure(post) { case some(f) => `${f.code}|${f.reason}`, case none => "none" }, testId="why")
+"#;
+    let body = json!({"reason":"gone","data":"private"});
+    let plan = contract::compile(source).unwrap();
+    let reply = Outcome::Response(Response {
+        status: 404,
+        headers: vec![],
+        body: serde_json::to_vec(&body).unwrap(),
+    });
+    assert_eq!(
+        decode_source_reply(&plan, plan.resources[0].ty, "read", reply),
+        Err(DataError::Failed(
+            FailureCode::Error,
+            "read: HTTP 404 from https://posts.example".into(),
+            "gone".into()
+        ))
+    );
+    let steps = json!([{"reply":0,"status":404,"body":body}]);
+    let frames = failure_frames(source, steps);
+    assert_eq!(frames[1]["why"], "gone|gone");
 }

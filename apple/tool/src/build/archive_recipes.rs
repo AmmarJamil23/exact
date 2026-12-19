@@ -3,6 +3,9 @@ fn rust_archive_args(target: &str, catalogue: &str, package: &str) -> Vec<String
     rust_archive_in(target, &format!("target/skelios/{catalogue}"), package)
 }
 
+// Both flavors use Cargo's release profile. Only development hosts select this fact.
+const IOS_DEVELOPMENT: &str = "exact_ios_development";
+
 fn rust_archive_in(target: &str, directory: &str, package: &str) -> Vec<String> {
     strings(&[
         "rustc",

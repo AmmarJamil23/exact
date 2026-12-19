@@ -393,7 +393,7 @@ where
         self.session
             .as_ref()
             .and_then(|s| s.open_modals())
-            .map(|m| m.iter().cloned().collect())
+            .map(<[String]>::to_vec)
             .unwrap_or_default()
     }
 
@@ -527,7 +527,9 @@ where
             {
                 return true;
             }
+            let mut opacity = 1.0;
             if let Some(style) = reader.computed_style(row.id) {
+                opacity = style.opacity();
                 let mut next = TerminalNodeMeta::default();
                 presentation::<SPARSE>(session.core(), row, &style, &mut next);
                 if next.paragraph != prev.paragraph
@@ -542,10 +544,7 @@ where
                     return true;
                 }
             }
-            let next = paint
-                .and_then(|paint| paint.opacity)
-                .or_else(|| reader.computed_style(row.id).map(|style| style.opacity()))
-                .unwrap_or(1.0);
+            let next = paint.and_then(|p| p.opacity).unwrap_or(opacity);
             if next.to_bits() != prev.opacity.to_bits() {
                 return true;
             }
@@ -1045,10 +1044,6 @@ where
                 ..Default::default()
             };
         };
-        let open_modals = session
-            .open_modals()
-            .map(<[String]>::to_vec)
-            .unwrap_or_default();
         let reader = session.style_reader();
         let raw_reader = session.reader();
         let mut nodes = BTreeMap::new();
@@ -1059,50 +1054,51 @@ where
             let node_num = item.node.node;
             let box_size = [item.node.width, item.node.height];
             let slot_id = row.id;
-            let site_info = self.view.sites.site(session.core(), slot_id);
             let mut meta = TerminalNodeMeta::plain();
             meta.id = string(row, StringProperty::Id);
-            meta.test_id = string(row, StringProperty::TestId).or_else(|| {
-                session
-                    .role(slot_id)
-                    .and_then(|(_, name)| name.map(str::to_owned))
-            });
+            meta.test_id = string(row, StringProperty::TestId);
+            let sites = &self.view.sites;
+            let mut site_info = sites.authored(slot_id);
+            if site_info.is_none() {
+                let (decl, name) = session.display_site(slot_id);
+                site_info = decl.and_then(|d| sites.repeated_site(d));
+                meta.test_id = meta.test_id.or_else(|| name.map(str::to_owned));
+            } else if meta.test_id.is_none() {
+                meta.test_id = session.role(slot_id).and_then(|r| r.1).map(str::to_owned);
+            }
             meta.href = href(row);
             let carried = carried_metadata(row, &mut meta);
             meta.placeholder = string(row, StringProperty::Placeholder);
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
-            let role_tokens = string(row, StringProperty::RoleTokens);
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
-                || role_tokens
-                    .as_deref()
-                    .is_some_and(|r| r.split_ascii_whitespace().any(|t| t == "log"));
+                || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {
                 let ctrl = self.view.sites.control(site);
                 meta.secure = ctrl.is_some_and(|t| t.eq_ignore_ascii_case("password"));
                 if site.declaration != exact_core_plan::lists::VIEW {
-                    let decl = exact_plan::NodesId(site.declaration);
-                    let declaration = self.plan.node(decl);
-                    let target = carried_str(row, PropId::Popovertarget);
-                    if target.is_some() || carried_str(row, PropId::Popover).is_some() {
-                        meta.popover = Some(Box::new(terminal_menus::Popover {
-                            site: site.declaration,
-                            target,
-                            hide: carried_str(row, PropId::Popovertargetaction).as_deref()
-                                == Some("hide"),
-                            right: declaration.bindings.iter().any(|id| {
-                                let b = self.plan.binding(id);
-                                b.kind == exact_plan::BindingKind::Style
-                                    && b.id == exact_schema::StyleId::PositionArea as u16
-                            }),
-                        }));
+                    let declaration = self.plan.node(exact_plan::NodesId(site.declaration));
+                    if carried {
+                        let target = carried_str(row, PropId::Popovertarget);
+                        if target.is_some() || carried_str(row, PropId::Popover).is_some() {
+                            meta.popover = Some(Box::new(terminal_menus::Popover {
+                                site: site.declaration,
+                                target,
+                                hide: carried_str(row, PropId::Popovertargetaction).as_deref()
+                                    == Some("hide"),
+                                right: declaration.bindings.iter().any(|id| {
+                                    let b = self.plan.binding(id);
+                                    b.kind == exact_plan::BindingKind::Style
+                                        && b.id == exact_schema::StyleId::PositionArea as u16
+                                }),
+                            }));
+                        }
+                        meta.has_gesture = meta.dataset.is_some()
+                            && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     }
-                    meta.has_gesture = meta.dataset.is_some()
-                        && exact_core_plan::presentation::has_gesture(&self.plan, &declaration);
                     for h in declaration.handlers.iter() {
-                        let hr = self.plan.handler(h);
-                        match hr.event {
+                        match self.plan.handler(h).event {
                             exact_plan::EventKind::Press => meta.has_press = true,
                             exact_plan::EventKind::Hover => meta.has_hover = true,
                             exact_plan::EventKind::Key => meta.has_key = true,
@@ -1144,10 +1140,8 @@ where
             if let Some(opacity) = paint.and_then(|p| p.opacity) {
                 meta.opacity = opacity;
             }
-            if let Some(ext) = reader.reader_extended(slot_id) {
-                if let Some(scroll) = ext.scroll() {
-                    meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
-                }
+            if let Some(scroll) = reader.reader_extended(slot_id).and_then(|ext| ext.scroll()) {
+                meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
             }
             use exact_scene::{flag, Kind};
             let active = flag::EDITABLE | flag::FOCUSABLE | flag::PRESSABLE | flag::SCROLLS;
@@ -1180,7 +1174,7 @@ where
         }
         TerminalCompanion {
             revision,
-            open_modals,
+            open_modals: self.open_modals(),
             nodes,
             scopes,
         }

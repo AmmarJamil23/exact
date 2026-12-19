@@ -5,6 +5,34 @@ use super::{
 use crate::mutations::{ElementRef, ScriptAction};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn default_margins(
+    name: &str,
+    quirks: bool,
+    size: f32,
+    rules: &BTreeMap<String, String>,
+    emit: &mut impl FnMut(&str, &str),
+) {
+    let heading = super::heading(name);
+    // Quirks mode discards a leading paragraph's default top margin
+    // at the body edge. An explicit author margin would move the body.
+    if matches!(name, "body" | "figure" | "pre") || name == "p" && !quirks || heading.is_some() {
+        for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
+            let key = format!("margin-{side}");
+            if !rules.contains_key(&key) {
+                let value = match name {
+                    "body" => "8px".into(),
+                    "figure" if index % 2 == 1 => "40px".into(),
+                    _ if index % 2 == 0 => {
+                        format!("{}px", size * heading.map_or(1., |(_, margin)| margin))
+                    }
+                    _ => "0px".into(),
+                };
+                emit(&key, &value);
+            }
+        }
+    }
+}
+
 pub(super) fn margin(key: &str) -> bool {
     matches!(
         key,
@@ -25,6 +53,17 @@ pub(super) fn normal_path(name: &str, viewport: bool, rules: &BTreeMap<String, S
         }
         _ => name != "html" && (key == "width" || margin(key)),
     })
+}
+
+pub(super) fn only_child(doc: &Document<'_>, i: usize) -> Option<usize> {
+    let mut contents = doc.elements[i]
+        .children
+        .iter()
+        .filter(|c| !matches!(c, Child::Text(t) if css_whitespace(t)));
+    let (Some(Child::Element(id)), None) = (contents.next(), contents.next()) else {
+        return None;
+    };
+    Some(*id)
 }
 
 fn text_only(children: &[Child]) -> bool {

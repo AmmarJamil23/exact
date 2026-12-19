@@ -563,6 +563,9 @@ pub struct LayoutSeam {
     counters: LayoutCounters,
 }
 impl LayoutSeam {
+    pub(crate) fn reclaim_pool(&self) {
+        self.pool.give_back();
+    }
     #[inline]
     fn clear_mount_memo(&mut self) {
         if !self.has_mount_memo {

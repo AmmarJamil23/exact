@@ -535,3 +535,52 @@ fn a_replacement_can_use_the_removed_slots_cache_and_leaf_memo_positions() {
         assert_eq!(job.state.leaf_memos.get(&old).unwrap().epoch, offer.epoch);
     }
 }
+
+#[test]
+fn bulk_removal_releases_empty_buffers_on_commit_and_rollback() {
+    let mut tree = SimpleTree::default();
+    let root = tree.insert(None, BoxStyle::default());
+    let keep = tree.insert(Some(root), BoxStyle::default());
+    let mut job = LayoutReleases::default().into_job(
+        1,
+        1,
+        tree,
+        SolverRegistry::new(|_, _| unreachable!("no solver needed")),
+    );
+    job.begin_txn();
+    let burst: Vec<_> = (0..8_192)
+        .map(|_| job.txn_insert(Some(root), BoxStyle::default()))
+        .collect();
+    while !job.commit_txn(&mut Budget::new(32)) {}
+
+    for rollback in [false, true] {
+        let before = job.state_text();
+        job.begin_txn();
+        for &key in &burst {
+            let node = if rollback {
+                job.txn_insert(Some(root), BoxStyle::default())
+            } else {
+                key
+            };
+            job.txn_remove_begin(node);
+            while !job.txn_remove_step() {}
+        }
+        assert_eq!(job.tree.removed.as_ref().unwrap().len(), burst.len());
+        // Model the spare capacity left after the last retirement walk.
+        job.state.txn.retiring.reserve(128);
+        job.state.txn.retired.reserve(128);
+        if rollback {
+            while job.rollback_txn(&mut Budget::new(32)).is_none() {}
+            assert_eq!(job.state_text(), before);
+        } else {
+            while !job.commit_txn(&mut Budget::new(32)) {}
+        }
+        assert_eq!(job.tree.children(root), [keep]);
+        let capacities = [
+            job.tree.removed.as_ref().unwrap().capacity(),
+            job.state.txn.retired.capacity(),
+            job.state.txn.retiring.capacity(),
+        ];
+        assert!(capacities.iter().all(|&n| n <= 64), "{capacities:?}");
+    }
+}

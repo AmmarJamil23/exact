@@ -126,6 +126,8 @@ fn sanitize_embed_body(raw_js: &str, shape_data: &str, history: HistoryMode) -> 
     js = js.replace("document.body.exactLaunchScript=", "r._exactLaunch=");
 
     // 3. Single closure-local `doc = r.getRootNode()` + `r.contains` focus/ID/popover isolation.
+    // An embed has no active field while focus is outside its root.
+    js = js.replace("document.activeElement.", "__activeEl()?.");
     js = js.replace("document.activeElement", "__activeEl()");
     js = js.replace("document.getElementById(", "__byId(");
     js = js.replace(

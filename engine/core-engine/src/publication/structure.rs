@@ -202,6 +202,9 @@ fn install_splices(
         }
         range.end = end;
     }
+    if items.capacity() > 64 && items.len() * 2 + 32 < items.capacity() {
+        items.shrink_to(items.len() + (items.len() / 4).max(16));
+    }
     (placed, regions.into_iter().flat_map(|(range, _)| range))
 }
 
@@ -423,7 +426,7 @@ impl Built {
             }
         }
         for &(i, node, _) in &self.removed {
-            let id = numbers.id(node).ok_or("a removed number names no node")?;
+            let id = numbers.retire(node).map_err(fault)?;
             debug_assert_eq!(last.rows.index(id), Some(i));
             #[cfg(test)]
             if self.defects.stale_index {

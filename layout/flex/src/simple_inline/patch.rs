@@ -663,7 +663,7 @@ fn patch_column_flex(
             || cs.order != 0
             || cs.float != FloatSide::None
             || cs.writing != Writing::default()
-            || cs.columns.is_some()
+            || cs.block.is_some()
             || cs.aspect_ratio.is_some()
             || cs.has_stretch_size()
             || cs.flex_basis != LengthValue::Auto
@@ -934,7 +934,7 @@ fn patch_row_wrap_flex(
         || cs.order != 0
         || cs.float != FloatSide::None
         || cs.writing != Writing::default()
-        || cs.columns.is_some()
+        || cs.block.is_some()
         || cs.aspect_ratio.is_some()
         || cs.size[1] != LengthValue::Auto
         || cs.min_size[1] != LengthValue::Auto

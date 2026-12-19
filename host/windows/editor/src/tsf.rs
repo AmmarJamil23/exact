@@ -7,6 +7,7 @@ mod fallback;
 mod history;
 use history::{History, Kind, State};
 mod line;
+use line::caret;
 mod prepare;
 mod scope;
 mod span;

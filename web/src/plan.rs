@@ -3,7 +3,7 @@
 
 use exact_core_engine::{project_static_snapshot_indexed, DevStyleSnapshot, PlanIndex};
 use exact_core_route::Routes;
-use exact_plan::{HandlersId, HandlersRow, TimersRow};
+use exact_plan::{ActionsId, HandlersId, HandlersRow, TimersRow};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -131,7 +131,6 @@ pub(crate) struct Facts {
     pub(crate) flat_view: Cell<bool>,
     pub(crate) outer_item_reads: RefCell<BTreeSet<(exact_plan::RegionsId, exact_plan::RegionsId)>>,
     pub(crate) route_inputs: BTreeSet<usize>,
-    pub(crate) visit_restored_slots: RefCell<Vec<u32>>,
     pub(crate) view_each: Cell<bool>,
     pub(crate) row_labels:
         OnceCell<BTreeMap<exact_plan::NodesId, crate::resource::range_rows::ButtonLabel>>,
@@ -145,6 +144,10 @@ pub(crate) struct Facts {
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
+    /// A live route session owns the change or blur of a departing field.
+    pub(crate) route_blur: Cell<bool>,
+    /// View emission found cached rows or mounted scopes that need rollback.
+    pub(crate) cache_journal: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,
@@ -220,6 +223,7 @@ pub(crate) struct Facts {
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
     pub(crate) has_tabpanel: OnceCell<bool>,
+    pub(crate) route_ops: OnceCell<crate::routes::Operations>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: Rc<OnceCell<bool>>,
     pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,
@@ -302,6 +306,12 @@ impl Facts {
 
     pub(crate) fn local_style_turn(&self) -> bool {
         self.live_style_choice || self.live_length
+    }
+
+    /// A field can change the destination only in a turn that owns the router.
+    /// The publisher excludes such writes from split transactions.
+    pub(crate) fn blur_redirects(&self) -> bool {
+        self.route_blur.get() && !self.tx_split
     }
 }
 
@@ -616,6 +626,30 @@ impl<'p> Plan<'p> {
     pub(crate) fn view_bindings(&self) -> impl Iterator<Item = exact_plan::BindingsRow> + '_ {
         self.view_nodes()
             .flat_map(move |(_, node)| node.bindings.iter().map(move |id| self.binding(id)))
+    }
+
+    // An action prop has an empty body. Its callers supply the actions that run,
+    // possibly through another component's prop at the same use site.
+    pub(crate) fn action_targets(&self, mut pending: Vec<ActionsId>) -> Vec<ActionsId> {
+        let mut seen = BTreeSet::new();
+        let mut targets = Vec::new();
+        while let Some(action) = pending.pop() {
+            if !seen.insert(action.0) {
+                continue;
+            }
+            if let Some((def, slot)) = self.component_action_prop(action) {
+                pending.extend(
+                    self.component_use_frames
+                        .iter()
+                        .filter(|f| self.component_use(f.use_id).def == def)
+                        .filter_map(|f| f.action_args.iter().nth(slot as usize))
+                        .map(|id| self.component_use_action(id).target),
+                );
+            } else {
+                targets.push(action);
+            }
+        }
+        targets
     }
 
     pub(crate) fn view_handlers(

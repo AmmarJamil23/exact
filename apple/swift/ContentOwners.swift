@@ -54,6 +54,13 @@ private final class OwnerReport {
   OwnerReport.forContent(content).deliver(content)
 }
 
+@MainActor func refreshPresentedRoute(_ host: SessionView, _ nav: UINavigationController) {
+  guard let content = nav.topViewController?.viewIfLoaded as? SceneContent,
+    content.window != nil
+  else { return }
+  host.scheduleOwnerReport(content)
+}
+
 extension SessionView {
   // UIKit may call both layout and safe-area callbacks during apply. Resolve the
   // mount again after layout, either inside the resize animation or on the next turn.
@@ -68,7 +75,18 @@ extension SessionView {
     report.pending = (node, generation, entry.visit, entry.route)
     guard idle else { return }
     DispatchQueue.main.async { [weak content] in
-      if let content { report.deliver(content) }
+      guard let content else { return }
+      // UIKit can queue page layout before the new window insets arrive.
+      // Yield once to the queued resize, keeping the same pending mount.
+      if let host = report.host, host.viewportUpdatePending, host.bounds.size != host.viewport,
+        host.rotatingFrom == nil
+      {
+        DispatchQueue.main.async { [weak content] in
+          if let content { report.deliver(content) }
+        }
+      } else {
+        report.deliver(content)
+      }
     }
   }
 

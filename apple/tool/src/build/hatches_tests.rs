@@ -171,7 +171,7 @@ fn hatch_with_select_uses_production_selector_and_non_standalone_products_agree_
         .select_plan_providers(&plan, &serde_json::Value::Null, app, (false, false, false))
         .unwrap();
     let (plain_dedicated, plain_session) =
-        unprovided.select_session_archive(Some(&plan), false, false);
+        unprovided.select_session_archive(Some(&plan), false, false, None);
     assert!(!plain_dedicated && plain_session.is_some());
     let (_, plain_swift) = unprovided.scene_headers(false, false, true, true, false);
     let plain_version = swift_schema_version(plain_swift);
@@ -190,7 +190,7 @@ fn hatch_with_select_uses_production_selector_and_non_standalone_products_agree_
     let mut own = Selected::of(&BuildAction::Link);
     own.select_plan_providers(&plan, &serde_json::Value::Null, app, (false, false, false))
         .unwrap();
-    let (dedicated, session_archive) = own.select_session_archive(Some(&plan), false, false);
+    let (dedicated, session_archive) = own.select_session_archive(Some(&plan), false, false, None);
     assert!(
         dedicated && session_archive.is_none(),
         "hatch+select must bypass SessionArchive"

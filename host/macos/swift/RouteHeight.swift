@@ -20,7 +20,9 @@ struct MacRouteHeight {
     return initial
   }
 
-  @MainActor mutating func fit(_ sheet: MacRouteSheet, _ pane: NSView, _ id: ExactContentOwnerId) {
+  @MainActor mutating func fit(
+    _ sheet: MacRouteSheet, _ pane: AppRoutePane, _ id: ExactContentOwnerId
+  ) {
     guard let (detent, last) = request, let parent = sheet.presenter, let host = sheet.host,
       let node = host.snapshot?.node(id.node), node.generation == id.generation
     else { return }
@@ -28,12 +30,7 @@ struct MacRouteHeight {
       self = MacRouteHeight()
       return
     }
-    if observation == nil {
-      observation = parent.observe(\.contentLayoutRect, options: [.old, .new]) {
-        [weak sheet] _, change in
-        if change.oldValue?.height != change.newValue?.height { sheet?.measure() }
-      }
-    }
+    if observation == nil { observation = pane.observeHeight(of: parent) }
     let safe = pane.safeAreaInsets
     let cover = host.window?.styleMask.contains(.fullSizeContentView) == true
     let value = detent.resolve(

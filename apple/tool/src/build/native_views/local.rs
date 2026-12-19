@@ -1,6 +1,6 @@
 //! App-owned Swift packages (LLP 1172.008.003 D2–D5).
 use crate::{root, run_swift, strings};
-use exact_module_schema::{codegen, local, BundleContribution, Target};
+use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -242,18 +242,12 @@ fn resolve_packages(
             .collect::<Vec<_>>()
             .join(", ");
         let folder = app.join("modules").join(slug);
-        let mut sources = Vec::new();
-        for item in &schema.slices[0].contributions {
-            if let BundleContribution::AdapterSources {
-                target: selected,
-                paths,
-            } = item
-            {
-                if *selected == target {
-                    sources.extend(paths.iter().map(|path| folder.join(path)));
-                }
-            }
-        }
+        let sources = schema.slices[0]
+            .adapter_sources(target)
+            .ok_or_else(|| format!("{id} needs Swift sources for {}", target.as_str()))?
+            .iter()
+            .map(|path| folder.join(path))
+            .collect();
         let mut bindings = codegen::generate_swift6(&schema, "core", "ExactModules")?.content;
         bindings.push_str("import Foundation\nimport ExactAppModules\n");
         writeln!(
@@ -549,6 +543,12 @@ impl Packages {
         self.installed_abi || !self.bindings.is_empty()
     }
 
+    fn needs_capture_permission(&self) -> bool {
+        self.installed_abi
+            || self.purposes.contains_key("NSCameraUsageDescription")
+            || self.purposes.contains_key("NSMicrophoneUsageDescription")
+    }
+
     pub fn selected(&self) -> bool {
         !self.providers.is_empty() || !self.legacy.is_empty()
     }
@@ -768,7 +768,7 @@ impl Packages {
             ];
             // The published SDK must support later grants, independent of the
             // example app. Each service checks the current call and manifest.
-            if self.installed_abi || !self.purposes.is_empty() {
+            if self.needs_capture_permission() {
                 runtime.push(sdk.join("ExactCapturePermission.swift"));
             }
             if self.installed_abi || !self.callbacks.is_empty() {

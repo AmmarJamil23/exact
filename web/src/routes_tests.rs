@@ -101,7 +101,7 @@ fn seeded_plain_heading_hooks_refuse_missing_and_duplicate_anchors() {
     let kinds = scroll_kinds(&plan);
     let source =
         scroll_session(&plan, &kinds, retained, true, false, false, (false, false)).unwrap();
-    let emitted = session(&plan, false, false, false, (false, false)).unwrap();
+    let emitted = session(&plan, Default::default()).unwrap();
     assert!(emitted.contains("function routeHeading(node)"));
     for &(anchor, _) in PLAIN_HEADING {
         assert_route_hook_seeds(&source, anchor, PLAIN_HEADING);
@@ -283,7 +283,7 @@ component App
     .unwrap();
     let plan = Plan::new(&plan);
     assert!(!plan.nodes.iter().any(|node| entry_frame(&plan, &node)));
-    let script = session(&plan, false, false, false, (false, false)).unwrap();
+    let script = session(&plan, Default::default()).unwrap();
     assert!(
         script.contains("function routeHeading(node)"),
         "plain heading walk"
@@ -301,9 +301,16 @@ fn visit_params_follow_the_published_continuation() {
     let mut plan = Plan::new(&compiled);
     assert!(crate::regions::eligible(&plan) && crate::regions::can_defer(&plan));
     fn emits_params(plan: &Plan<'_>, deferred: bool, continuation: bool) -> bool {
-        session(plan, deferred, continuation, false, (false, false))
-            .unwrap()
-            .contains("const mint=(row,url,params")
+        session(
+            plan,
+            Session {
+                deferred_local: deferred,
+                has_continuation: continuation,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .contains("const mint=(row,url,params")
     }
     assert!(!emits_params(&plan, false, false), "full entry");
     assert!(emits_params(&plan, true, true), "published continuation");
@@ -332,14 +339,12 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
     ))
     .unwrap();
     let mut plan = Plan::new(&compiled);
-    let guard = "op==='open'||!stack.length";
-    assert!(!session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
-    plan.facts.development = true;
-    assert!(session(&plan, false, false, false, (false, false))
-        .unwrap()
-        .contains(guard));
+    for development in [false, true, false] {
+        plan.facts.development = development;
+        let source = session(&plan, Default::default()).unwrap();
+        assert_eq!(source.contains("op==='open'||!stack.length"), development);
+        assert_eq!(source.contains("op==='reset'"), development);
+    }
 }
 
 #[test]

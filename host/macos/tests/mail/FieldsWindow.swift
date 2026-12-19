@@ -294,6 +294,8 @@ extension ExactMacAppDelegate {
     guard area.string == "海🌊", text("saved-note") == "" else { fatalError("lost multiline draft") }
     let wave = NSRange(location: 1, length: 2)
     area.setSelectedRange(wave)
+    until("selection in the uncommitted draft") { text("note-selection") == "海🌊 1 3" }
+    precondition(text("saved-note") == "" && area.selectedRange() == wave)
     let previewKey = NSEvent.keyEvent(
       with: .keyDown, location: .zero, modifierFlags: .command,
       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

@@ -67,6 +67,13 @@ pub(super) struct Hit {
     pub trailing: bool,
 }
 
+impl Hit {
+    // At a wrap, land on the side of the grapheme we just crossed.
+    fn step(at: usize, trailing: bool) -> Self {
+        Self { at, trailing }
+    }
+}
+
 pub(super) struct Paragraph {
     number: usize,
     start: usize,
@@ -246,9 +253,8 @@ impl<'a> Builder<'a> {
             std::iter::once(number)
                 .chain(suffix)
                 .filter_map(move |index| {
-                    let p = view
-                        .paragraphs
-                        .get(index.checked_sub(view.paragraphs[0].number)?)?;
+                    let offset = index.checked_sub(view.paragraphs[0].number)?;
+                    let p = view.paragraphs.get(offset)?;
                     Some((p, view.revision == revision && index == number))
                 })
         });
@@ -327,9 +333,9 @@ impl<'a> Builder<'a> {
                         format: self.format.clone(),
                         effects,
                     };
-                    prepare
-                        .ok_or(E_UNEXPECTED)?
-                        .paragraph(request, factory, self.queued_span)?
+                    let worker = prepare.ok_or(E_UNEXPECTED)?;
+                    let queued = self.queued_span.map(|span| (span, &self.source));
+                    worker.paragraph(request, factory, queued)?
                 }
                 Text::Local(units) => prepare::layout(
                     factory,
@@ -795,10 +801,7 @@ impl Layout {
         if *anchor == at && from != at {
             *anchor = doc.adjacent(next, !forward).map_err(super::position)?;
         }
-        Ok(Hit {
-            at: next,
-            trailing: forward,
-        })
+        Ok(Hit::step(next, forward))
     }
 
     pub fn vertical(
@@ -1169,7 +1172,7 @@ fn inward(doc: &crate::Document, at: usize, forward: bool, crossing: bool) -> Op
 impl Store {
     fn early_arrow(&self, at: usize, right: bool) -> Option<Hit> {
         let doc = self.document.borrow();
-        // Moving into the letter on this side of the caret cannot
+        // Moving into the grapheme on this side of the caret cannot
         // cross a wrap. The opposite key may enter another row or run.
         let forward = !self.trailing.get();
         let next = doc.adjacent(at, forward).ok()?;
@@ -1177,23 +1180,19 @@ impl Store {
         let index = text.utf16_cu_to_char(at);
         if (1..=64).contains(&at.abs_diff(next)) {
             let other = text.utf16_cu_to_char(next);
-            let letter = text.slice(index.min(other)..index.max(other));
-            if super::edge::letter_rtl(letter.chars()) == Some(right != forward)
+            let cluster = text.slice(index.min(other)..index.max(other));
+            if super::edge::step_rtl(cluster.chars()) == Some(right != forward)
                 && doc.adjacent(next, !forward).ok() == Some(at)
                 && self.direction_known(&doc, at, true)
             {
-                return Some(Hit {
-                    at: next,
-                    trailing: forward,
-                });
+                return Some(Hit::step(next, forward));
             }
         }
         if self.multiline {
             let at = inward(&doc, at, right, false)?;
-            return self.direction_known(&doc, at, false).then_some(Hit {
-                at,
-                trailing: right,
-            });
+            return self
+                .direction_known(&doc, at, false)
+                .then_some(Hit::step(at, right));
         }
         let neighbor = |forward| {
             let next = doc.adjacent(at, forward).ok()?;
@@ -1212,19 +1211,15 @@ impl Store {
             return None;
         }
         let forward = right != rtl;
-        Some(Hit {
-            at: if forward { after } else { before },
-            trailing: forward,
-        })
+        Some(Hit::step(if forward { after } else { before }, forward))
     }
 
-    // UAX #9 I1 and I2 preserve a strong letter's direction inside
-    // an embedding or isolate. Only an override can reverse the letter.
-    fn direction_known(&self, doc: &crate::Document, at: usize, strong: bool) -> bool {
+    // A letter or digit keeps its direction inside embeddings and isolates.
+    fn direction_known(&self, doc: &crate::Document, at: usize, fixed: bool) -> bool {
         let line = doc.text.char_to_line(doc.text.utf16_cu_to_char(at));
         if let Some((revision, number, restricted)) = self.direction_check.get() {
             if revision == doc.revision() && number == line {
-                return strong || !restricted;
+                return fixed || !restricted;
             }
         }
         let mut restricted = false;
@@ -1237,7 +1232,7 @@ impl Store {
         }
         self.direction_check
             .set(Some((doc.revision(), line, restricted)));
-        strong || !restricted
+        fixed || !restricted
     }
 
     pub(super) fn arrow(
@@ -1315,11 +1310,8 @@ impl Store {
         if self.moved.get() || self.preparing() {
             return Err(TS_E_NOLAYOUT.into());
         }
-        let at = self
-            .document
-            .borrow()
-            .adjacent(at, right)
-            .map_err(super::position)?;
+        let doc = self.document.borrow();
+        let at = doc.adjacent(at, right).map_err(super::position)?;
         Ok(Hit {
             at,
             trailing: false,

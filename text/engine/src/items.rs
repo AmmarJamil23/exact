@@ -524,22 +524,27 @@ impl Flow {
     /// white-space collapsing, avoiding temporary `RawCell` storage.
     pub(crate) async fn from_plain_text_steps(s: &str, work: &mut crate::work::Work) -> Self {
         let mut flow = Self::with_capacity(s.len(), s.len());
-        let mut push = |byte, ch| {
-            flow.text.push(ch);
-            flow.cells.push(Cell::new(byte, ch, CellTag::Text));
-        };
-        if crate::work::is_ascii(s, work).await {
-            for (i, chunk) in s.as_bytes().chunks(256).enumerate() {
-                charge_chunk!(work, chunk.len());
-                for (k, &b) in chunk.iter().enumerate() {
-                    push(i * 256 + k, b as char);
-                }
+        let mut start = 0;
+        while start < s.len() {
+            let end = s.floor_char_boundary(start + 256);
+            let chunk = &s[start..end];
+            charge_chunk!(work, chunk.len());
+            flow.text.push_str(chunk);
+            if chunk.is_ascii() {
+                flow.cells.extend(
+                    chunk
+                        .bytes()
+                        .enumerate()
+                        .map(|(i, b)| Cell::new(start + i, b as char, CellTag::Text)),
+                );
+            } else {
+                flow.cells.extend(
+                    chunk
+                        .char_indices()
+                        .map(|(i, ch)| Cell::new(start + i, ch, CellTag::Text)),
+                );
             }
-        } else {
-            for (byte, ch) in s.char_indices() {
-                charge!(work);
-                push(byte, ch);
-            }
+            start = end;
         }
         flow.finish_indices(work).await;
         flow

@@ -505,7 +505,7 @@ pub(super) fn root_container_is_simple(tree: &dyn LayoutTree, node: NodeKey, s: 
         && matches!(s.flex_wrap, FlexWrap::Nowrap | FlexWrap::Wrap)
         && matches!(s.flex_direction, FlexDirection::Row | FlexDirection::Column)
         && zero_gutter_overflow(s)
-        && s.columns.is_none()
+        && s.block.is_none()
         && !s.uses_intrinsic_keyword(0)
         && !needs_general_sizing(s)
         && tree.text(node).is_empty()
@@ -574,7 +574,7 @@ pub(super) fn child_is_simple_inner(
         || cs.order != 0
         || cs.float != FloatSide::None
         || cs.writing != Writing::default()
-        || cs.columns.is_some()
+        || cs.block.is_some()
         || crate::item::has_item_keywords(cs)
         || needs_general_sizing(cs)
         || cinfo.has_text

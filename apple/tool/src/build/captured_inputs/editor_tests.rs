@@ -106,3 +106,15 @@ fn canvas_capture_requires_the_secure_field_and_shown_text() {
         );
     }
 }
+
+#[test]
+fn date_picker_in_a_scroll_without_handlers_needs_shown_input() {
+    let plan = contract::compile(
+        "component App:\n  view:\n    scroll height=120:\n      input type=\"date\" aria-label=\"Due\"\n",
+    )
+    .unwrap();
+    let scroll = crate::selection::native(&plan, "Scroll");
+    assert!(scroll && plan.handlers.is_empty());
+    let captured = CapturedInputs::for_plan(&plan, false, scroll, false, false).unwrap();
+    assert!(captured.shown);
+}

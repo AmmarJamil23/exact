@@ -188,19 +188,57 @@ fn shares(plan: &Plan, documents: &[(String, String)], written: bool) -> bool {
     false
 }
 
-/// The module form of an emitted activation: its body, run with the boot that opens it.
-fn route_module(activation: &str, _census: &Census) -> Result<String, String> {
-    let body = activation
-        .strip_prefix(crate::expr::SCRIPT_START)
+fn activation_body<'a>(html: &'a [u8], range: Range<usize>, file: &str) -> Result<&'a str, String> {
+    html.get(range)
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|activation| activation.strip_prefix(crate::expr::SCRIPT_START))
         .and_then(|rest| rest.strip_suffix(SCRIPT_END))
-        .ok_or("A data split activation is not one emitted script")?;
+        .ok_or_else(|| format!("Expected one emitted script for the activation in {file}"))
+}
+
+fn route_module(body: &str, _census: &Census) -> String {
     #[cfg(test)]
     if _census.publication_work.evaluate_in_data_module {
-        return Ok(format!(
-            "export default function(regionScript){{{body}eval('0');}}"
-        ));
+        return format!("export default function(regionScript){{{body}eval('0');}}");
     }
-    Ok(format!("export default function(regionScript){{{body}}}"))
+    format!("export default function(regionScript){{{body}}}")
+}
+
+// The listener stays in each module and the capture and stamp functions can
+// move to the library. Match comments so a field's label can quote a hook.
+fn select_waits(source: &str, moved: bool) -> Result<std::borrow::Cow<'_, str>, String> {
+    const START: &str = "/*split-blur{*/";
+    const END: &str = "/*}split-blur*/";
+    if !source.contains(START) {
+        return Ok(source.into());
+    }
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::mjs())
+        .with_options(oxc_parser::ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        })
+        .parse();
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(format!("A route session does not parse: {error:?}"));
+    }
+    let mut cuts = Vec::new();
+    for comment in &parsed.program.comments {
+        let start = comment.span.start as usize;
+        let body = comment.span.end as usize;
+        if &source[start..body] == START {
+            let end = body
+                + source[body..]
+                    .find(END)
+                    .ok_or("Missing end of split-blur")?;
+            if moved {
+                cuts.extend([start..body, end..end + END.len()]);
+            } else {
+                cuts.push(start..end + END.len());
+            }
+        }
+    }
+    Ok(super::data_library::splice(source, 0..source.len(), &[], &cuts).into())
 }
 
 /// Splits every document whose activation was emitted in module form. A route whose
@@ -226,15 +264,8 @@ pub(crate) fn split(
             .or(fallback)
             .ok_or_else(|| format!("{file} serves no route"))?;
         let route = plan.str(plan.routes[index].name);
-        let activation =
-            std::str::from_utf8(&files[file][range.clone()]).map_err(|e| e.to_string())?;
-        if !activation.starts_with(crate::expr::SCRIPT_START) {
-            return Err(format!(
-                "A data split activation for {file} (route {route}) does not start with script wrapper: {:?}",
-                &activation[..activation.len().min(80)]
-            ));
-        }
-        let mut module = route_module(activation, census)?;
+        let html = files.get(file).ok_or("Missing data split document")?;
+        let mut module = route_module(activation_body(html, range.clone(), file)?, census);
         if crate::sdui::publish::plan_uses_sdui(plan) {
             module = crate::sdui::publish::rewrite_dynamic_styles_to_cssom(&module);
         }
@@ -255,7 +286,13 @@ pub(crate) fn split(
             let selectors = &census.route_selectors;
             #[cfg(test)]
             let selectors = &seeded(selectors, &census.publication_work);
-            let mut library = super::data_arms::split(&library, &mut views, selectors)?;
+            let split = super::data_arms::split(
+                &library,
+                &mut views,
+                selectors,
+                !plan.route_guards.is_empty(),
+            )?;
+            let mut library = split.unwrap_or(library);
             views.retain(|_, view| !view.is_empty());
             if !views.is_empty() {
                 share_start(&mut library, &mut modules)?;
@@ -268,13 +305,21 @@ pub(crate) fn split(
         }
         None => None,
     };
+    let moved = !views.is_empty();
+    let library = library
+        .as_deref()
+        .map(|text| select_waits(text, moved))
+        .transpose()?;
     let mut region_files = Files::new();
     let mut templates = BTreeMap::new();
     for (route, module) in &mut modules {
         if let Some(view) = views.get(route) {
             module.push_str(view);
         }
-        templates.insert(*route, chunk(&mut region_files, module));
+        templates.insert(
+            *route,
+            chunk(&mut region_files, &select_waits(module, moved)?),
+        );
     }
     let manifest = serde_json::to_string(&templates).unwrap();
     let mouse = plan.takes_mouse_record();
@@ -304,14 +349,14 @@ pub(crate) fn split(
         let route = plan.str(plan.routes[index].name);
         let Some(template) = templates.get(route) else {
             // Its own script stands in for the boot the activation names.
+            let body = activation_body(html, range.clone(), &file)?;
             let inline = format!(
-                "{}const regionScript=document.currentScript;",
-                crate::expr::SCRIPT_START
+                "{}const regionScript=document.currentScript;{}{}",
+                crate::expr::SCRIPT_START,
+                select_waits(body, false)?,
+                SCRIPT_END
             );
-            html.splice(
-                range.start..range.start + crate::expr::SCRIPT_START.len(),
-                inline.bytes(),
-            );
+            html.splice(range, inline.bytes());
             continue;
         };
         // Its own module, and the module of each route below it that holds a view of its own.

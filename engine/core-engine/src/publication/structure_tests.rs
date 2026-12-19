@@ -596,3 +596,17 @@ component App
         );
     }
 }
+
+#[test]
+fn bulk_removal_shrinks_the_projection_and_keeps_room_for_small_edits() {
+    let mut items = vec![Item::default(); 512];
+    let cut = Splice::new(32, 512, 1, vec![]);
+    let (_, visits) = install_splices(&mut items, &mut [], &[cut]);
+    assert_eq!(visits.count(), 0);
+    assert_eq!(items.len(), 32);
+    assert!(
+        (33..=64).contains(&items.capacity()),
+        "capacity after removing 480 of 512 items was {}",
+        items.capacity()
+    );
+}

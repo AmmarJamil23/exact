@@ -102,7 +102,7 @@ impl<V> Part<V> {
         if let Some(own) = &self.reads {
             if reads.is_empty() {
                 reads.clone_from(own);
-            } else {
+            } else if !reads.is_superset(own) {
                 reads.extend(own.iter().copied());
             }
         }
@@ -238,11 +238,23 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let children = core::mem::replace(&mut self.parts, frame.parents);
+        let own_reads = core::mem::replace(reads, frame.earlier);
+        let shared = (!own_reads.is_empty()).then(|| {
+            let prior = self.parts[index].reads.as_ref();
+            let prev = index
+                .checked_sub(1)
+                .and_then(|p| self.parts[p].reads.as_ref());
+            prior
+                .into_iter()
+                .chain(prev)
+                .find(|r| r.as_ref() == &own_reads)
+                .cloned()
+                .unwrap_or_else(|| Rc::new(own_reads))
+        });
         let part = &mut self.parts[index];
         part.first_else = first_else;
         part.children = (!children.is_empty()).then(|| children.into());
-        let own_reads = core::mem::replace(reads, frame.earlier);
-        part.reads = (!own_reads.is_empty()).then(|| Rc::new(own_reads));
+        part.reads = shared;
         part.merge_reads(reads);
         part.rows = if part.is_loop() {
             part.child_slice().iter().map(|row| row.rows).sum()
@@ -366,3 +378,7 @@ impl Replaced {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "siblings_tests.rs"]
+mod tests;

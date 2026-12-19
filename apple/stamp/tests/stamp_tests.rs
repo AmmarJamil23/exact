@@ -29,6 +29,8 @@ mod fresh_entry;
 mod popovers;
 #[path = "stamp_tests/rotation.rs"]
 mod rotation;
+#[path = "stamp_tests/svg_images.rs"]
+mod svg_images;
 
 const COMMIT_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const COMMIT_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

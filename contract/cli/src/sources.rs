@@ -18,8 +18,9 @@ pub(crate) use preflight::{
 };
 pub(crate) mod packages;
 mod refused;
+mod settings;
 mod static_data;
-pub(crate) use static_data::check_text_data_decls;
+pub(crate) use static_data::check_text_inputs;
 mod tail;
 pub(crate) use tail::graph_base_from_compiled;
 mod uses;
@@ -79,6 +80,7 @@ pub(crate) struct Sources {
     pub(crate) manifest: Option<crate::Manifest>,
     pub(crate) fetch_grants: Option<Box<crate::grants::FetchGrants>>,
     pub(crate) manifest_bytes: Vec<u8>,
+    pub(crate) api_bases: std::collections::BTreeMap<String, String>,
     pub(crate) package_admission: Vec<crate::module_targets::SavedPackage>,
     pub(crate) linked_locals: std::collections::BTreeSet<String>,
     pub(crate) absent_package_designs: HashSet<PathBuf>,
@@ -274,6 +276,12 @@ impl Loader<'_, '_> {
         Ok(())
     }
 
+    fn load_inputs(&mut self) -> Result<(), Vec<CompileError>> {
+        self.load_implicit_packages()?;
+        self.load_api_bases()?;
+        self.load_static_data()
+    }
+
     /// The program rooted at `path` (canonically `root_key`), loaded and scoped.
     fn finish(
         &mut self,
@@ -285,10 +293,7 @@ impl Loader<'_, '_> {
                 .map(|e| sources.resolve(e))
                 .collect::<Vec<_>>()
         };
-        if let Err(all) = authored.and_then(|()| self.load_implicit_packages()) {
-            return Err(resolve(&self.sources, all));
-        }
-        if let Err(all) = self.load_static_data() {
+        if let Err(all) = authored.and_then(|()| self.load_inputs()) {
             return Err(resolve(&self.sources, all));
         }
         self.check_collection_count(self.units.iter())?;
@@ -579,8 +584,7 @@ pub(crate) fn graph_base_in(
     let mut loader = Loader::new(cx, app_root, path, root_key.clone(), src, &root_key);
     let loaded = loader
         .load_source(&root_key, src, 0)
-        .and_then(|()| loader.load_implicit_packages())
-        .and_then(|()| loader.load_static_data());
+        .and_then(|()| loader.load_inputs());
     // The components' params (LLP 1121 D15), named as the build names them
     // (an icon param naming another): an icon param's SVG is read too.
     for unit in &mut loader.units {
@@ -656,6 +660,7 @@ struct Loader<'a, 'b> {
     cx: &'a mut CompileCx<'b>,
     file_load: crate::cache::FileLoad,
     app_root: &'a Path,
+    manifest_root: &'a Path,
     /// The root file as it was named: one linked into the app's tree is
     /// named where the link sits ([`linked_home`]).
     root_given: PathBuf,
@@ -711,6 +716,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             cx,
             file_load,
             app_root,
+            manifest_root: app_root,
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
@@ -723,6 +729,7 @@ impl<'a, 'b> Loader<'a, 'b> {
                 manifest: None,
                 fetch_grants: None,
                 manifest_bytes: Vec::new(),
+                api_bases: Default::default(),
                 package_admission: Vec::new(),
                 linked_locals: Default::default(),
                 absent_package_designs: HashSet::new(),

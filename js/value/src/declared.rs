@@ -9,6 +9,16 @@ pub enum Error {
     Unavailable(String),
 }
 
+/// A failed HTTP status keeps its diagnostic even when the body is malformed.
+pub fn http_reason(body: &[u8]) -> String {
+    if let Ok(Json::Object(mut fields)) = serde_json::from_slice(body) {
+        if let Some(Json::String(reason)) = fields.remove("reason") {
+            return reason;
+        }
+    }
+    String::new()
+}
+
 pub fn project(plan: &Plan, row: &FetchesRow, ty: TypesId, body: &[u8]) -> Result<Value, Error> {
     let source = plan.str(plan.sources[row.source.0 as usize].name);
     let json: Json = serde_json::from_slice(body).map_err(|e| {

@@ -9,8 +9,9 @@
 //! cache hits.
 
 use crate::census::Census;
-use crate::plan::Plan;
+use crate::plan::{Facts, Plan};
 use crate::projection::Page;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -31,7 +32,6 @@ pub(crate) struct ActivationInput {
     cold: crate::control::ColdControls,
     cold_control: Option<bool>,
     request_head_html: String,
-    request_head_count: usize,
     initial_read: bool,
     window_baked: bool,
     live_style_choice: bool,
@@ -84,27 +84,36 @@ pub(crate) struct ActivationOutput {
     list_windows: crate::list_window::Selection,
     // Plan fact flags toggled during script generation
     expr_helpers: crate::expr::Helpers,
-    expr_finite: bool,
-    list_maximum: bool,
-    flat_view: bool,
-    view_each: bool,
-    covered_regions: bool,
-    member_collection: bool,
-    member_version: bool,
-    visit_resource_inputs: bool,
-    binding_graph: bool,
-    derive_cache: bool,
-    route_href_fact: bool,
-    fragment_href_fact: bool,
-    route_encode_fact: bool,
-    embed_non_doc_fact: bool,
-    dynamic_setter_fact: bool,
-    transition_css_fact: bool,
+    flags: ScriptFlags<bool>,
     local_insets_fact: u32,
-    container_units: bool,
-    emitted_press_haptic: bool,
-    scoped_dialog_fact: bool,
-    unscoped_dialog_fact: bool,
+}
+
+// Replay enables the flags captured for this script and preserves earlier selections.
+type ScriptFlags<T> = [T; 20];
+
+fn script_flags(facts: &Facts) -> ScriptFlags<&Cell<bool>> {
+    [
+        &facts.expr_finite,
+        &facts.list_maximum,
+        &facts.flat_view,
+        &facts.view_each,
+        &facts.covered_regions,
+        &facts.member_collection,
+        &facts.member_version,
+        &facts.visit_resource_inputs,
+        &facts.binding_graph,
+        &facts.derive_cache,
+        &facts.route_href,
+        &facts.fragment_href,
+        &facts.route_encode,
+        &facts.embed_non_doc,
+        &facts.dynamic_setter,
+        &facts.transition_css,
+        &facts.container_units,
+        &facts.emitted_press_haptic,
+        &facts.scoped_dialog,
+        &facts.unscoped_dialog,
+    ]
 }
 
 #[derive(Default)]
@@ -146,7 +155,6 @@ impl ActivationCache {
             cold: page.cold,
             cold_control: page.cold_control,
             request_head_html: page.request_head.html.clone(),
-            request_head_count: page.request_head.html.len(),
             initial_read: page.initial_read,
             window_baked: page.window_baked,
             live_style_choice: plan.facts.live_style_choice,
@@ -260,27 +268,8 @@ fn capture_output(
         row_tables: census.row_tables.clone(),
         list_windows: census.list_windows.clone(),
         expr_helpers: plan.facts.expr_helpers.get(),
-        expr_finite: plan.facts.expr_finite.get(),
-        list_maximum: plan.facts.list_maximum.get(),
-        flat_view: plan.facts.flat_view.get(),
-        view_each: plan.facts.view_each.get(),
-        covered_regions: plan.facts.covered_regions.get(),
-        member_collection: plan.facts.member_collection.get(),
-        member_version: plan.facts.member_version.get(),
-        visit_resource_inputs: plan.facts.visit_resource_inputs.get(),
-        binding_graph: plan.facts.binding_graph.get(),
-        derive_cache: plan.facts.derive_cache.get(),
-        route_href_fact: plan.facts.route_href.get(),
-        fragment_href_fact: plan.facts.fragment_href.get(),
-        route_encode_fact: plan.facts.route_encode.get(),
-        embed_non_doc_fact: plan.facts.embed_non_doc.get(),
-        dynamic_setter_fact: plan.facts.dynamic_setter.get(),
-        transition_css_fact: plan.facts.transition_css.get(),
+        flags: script_flags(&plan.facts).map(Cell::get),
         local_insets_fact: plan.facts.local_insets.get(),
-        container_units: plan.facts.container_units.get(),
-        emitted_press_haptic: plan.facts.emitted_press_haptic.get(),
-        scoped_dialog_fact: plan.facts.scoped_dialog.get(),
-        unscoped_dialog_fact: plan.facts.unscoped_dialog.get(),
     }
 }
 
@@ -332,70 +321,16 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Activat
     census.row_tables.extend(out.row_tables.iter().copied());
     census.list_windows.merge_from(&out.list_windows);
 
-    if out.emitted_press_haptic {
-        plan.facts.emitted_press_haptic.set(true);
-    }
-    plan.facts.expr_helpers.set(out.expr_helpers);
-    plan.facts
-        .expr_finite
-        .set(plan.facts.expr_finite.get() || out.expr_finite);
-    plan.facts
-        .list_maximum
-        .set(plan.facts.list_maximum.get() || out.list_maximum);
-    plan.facts
-        .flat_view
-        .set(plan.facts.flat_view.get() || out.flat_view);
-    plan.facts
-        .view_each
-        .set(plan.facts.view_each.get() || out.view_each);
-    plan.facts
-        .covered_regions
-        .set(plan.facts.covered_regions.get() || out.covered_regions);
-    plan.facts
-        .member_collection
-        .set(plan.facts.member_collection.get() || out.member_collection);
-    plan.facts
-        .member_version
-        .set(plan.facts.member_version.get() || out.member_version);
-    plan.facts
-        .visit_resource_inputs
-        .set(plan.facts.visit_resource_inputs.get() || out.visit_resource_inputs);
-    plan.facts
-        .binding_graph
-        .set(plan.facts.binding_graph.get() || out.binding_graph);
-    plan.facts
-        .derive_cache
-        .set(plan.facts.derive_cache.get() || out.derive_cache);
-    plan.facts
-        .route_href
-        .set(plan.facts.route_href.get() || out.route_href_fact);
-    plan.facts
-        .fragment_href
-        .set(plan.facts.fragment_href.get() || out.fragment_href_fact);
-    plan.facts
-        .route_encode
-        .set(plan.facts.route_encode.get() || out.route_encode_fact);
-    plan.facts
-        .embed_non_doc
-        .set(plan.facts.embed_non_doc.get() || out.embed_non_doc_fact);
-    plan.facts
-        .dynamic_setter
-        .set(plan.facts.dynamic_setter.get() || out.dynamic_setter_fact);
-    plan.facts
-        .transition_css
-        .set(plan.facts.transition_css.get() || out.transition_css_fact);
-    plan.facts
+    let facts = &plan.facts;
+    facts.expr_helpers.set(out.expr_helpers);
+    facts
         .local_insets
-        .set(plan.facts.local_insets.get() | out.local_insets_fact);
-    if out.container_units {
-        plan.facts.container_units.set(true);
+        .set(facts.local_insets.get() | out.local_insets_fact);
+    for (flag, enabled) in script_flags(facts).into_iter().zip(out.flags) {
+        if enabled {
+            flag.set(true);
+        }
     }
-    plan.facts
-        .scoped_dialog
-        .set(plan.facts.scoped_dialog.get() || out.scoped_dialog_fact);
-    plan.facts
-        .unscoped_dialog
-        .set(plan.facts.unscoped_dialog.get() || out.unscoped_dialog_fact);
 }
 
 /// Route-arm-keyed cache of pure `tx_split` / `release_single_session` plan facts so large

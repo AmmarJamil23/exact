@@ -1184,32 +1184,29 @@ pub(super) fn field(
             .is_some_and(|tag| tag == "textarea");
         let ty = if is_textarea { "text" } else { raw_ty.as_str() };
         let special = matches!(ty, "email" | "url" | "password");
-        let keyboard = if ty == "password" { "text" } else { ty };
-        let keyboard_id = field_keyboard(keyboard).or_else(|_| field_keyboard("text"))?;
-        let content = match ty {
-            "email" => "email",
-            "password" => "current-password",
-            _ => "on",
+        let (keyboard, content, returnkey) = match ty {
+            _ if is_textarea => ("text", "on", "enter"),
+            "email" => ("email", "email", "done"),
+            "password" => ("text", "current-password", "done"),
+            "search" => ("search", "on", "search"),
+            _ => (ty, "on", "done"),
         };
+        let keyboard = field_keyboard(keyboard).or_else(|_| field_keyboard("text"))?;
+        let [light, dark] = site.placeholder_colour.unwrap_or_default();
         let mut row = FieldHints {
             node,
             capitalization: field_capitalization(if special { "none" } else { "sentences" })?,
-            keyboard: keyboard_id,
-            returnkey: field_returnkey(if is_textarea {
-                "enter"
-            } else if ty == "search" {
-                "search"
-            } else {
-                "done"
-            })?,
+            keyboard,
+            returnkey: field_returnkey(returnkey)?,
             content: field_content(content)?,
             correction_off: special.into(),
             search: u32::from(ty == "search"),
             secure: u32::from(ty == "password"),
+            selection_change: u32::from(is_textarea && site.selection_change),
             content_sizing: u32::from(is_textarea && site.content_sizing),
             coloured: site.placeholder_colour.is_some().into(),
-            light: site.placeholder_colour.unwrap_or_default()[0],
-            dark: site.placeholder_colour.unwrap_or_default()[1],
+            light,
+            dark,
             ..FieldHints::default()
         };
         if let Some(read) = linked.and_then(|rows| rows.field) {

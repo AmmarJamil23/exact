@@ -164,10 +164,11 @@ pub(super) fn product_archive(
     piece: &str,
     (probe, origin, timer): (bool, &origin::Origin, bool),
     updates: bool,
+    development: bool,
 ) -> Result<PathBuf> {
     let selected = origin.archive.with_updates(updates);
     match origin.account {
-        Some(_) => super::account_origin::archive(target, selected.paged_code),
+        Some(_) => super::account_origin::archive(target, selected.paged_code, development),
         None => archive(out, target, catalogue, piece, (probe, selected, timer)),
     }
 }

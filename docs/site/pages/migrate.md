@@ -26,7 +26,9 @@ This prints a migration checklist and leaves your app unchanged. Without a path,
 
 ## Read the checklist
 
-The first lines apply to every app. The lines after them name files in your app, as in this output for an Exact 2 app.
+The first lines describe what each host supports and which migration tools are planned. They appear even for an empty project. A pass means the command finished inspecting the source. It leaves installed data, credentials and updates untouched.
+
+The remaining lines name files in your app, as in this output for an Exact 2 app.
 
 ```text
 app.json#/rust: Use a value allowed by the manifest schema.
@@ -86,6 +88,8 @@ cargo run --locked -p exact-cli --bin exact -- check ../my-app/app.contract
 
 Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `device`, `keyboard`, `local-auth`, `local-server`, `media`, `notifications`, `oauth`, `photos`, `sign-in` and `webview`.
 
+Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. On iOS, Android, macOS and Linux the only standard package call available from Contract is `writeText` from `@exact/clipboard`, used as a statement. Adding a grant cannot enable a missing operation.
+
 ## Migrate an SVG chart to iOS
 
 UIKit can update a path's `d` value, but the build fixes the number of shapes in each `svg`. If `exact check ios` reports `host.ios.vector` for a loop of independent paths, move the loop outside the `svg`. Give each series a stable ID so it keeps its identity when paths change or coincide.
@@ -105,7 +109,28 @@ The column keeps the chart's size even when the list is empty. Give every SVG th
 
 ## Move app logic and data
 
-Exact 3 gives each Contract source its own named export in `app.ts`, in place of the single `answer` dispatcher. Declare HTTP reads and writes as Contract `source` blocks, declare persisted settings explicitly with `state ... persist`, and keep durable local rows in a Contract `collection`. On mobile, `app.ts` compiles to `.ibc` for ibex3, not Hermes bytecode. See [Data on the web](../../@main/web/DATA.md) for the TypeScript exports, which hosts admit collections and the web storage alternatives. Before moving over-the-air updates, follow [Build an app and check a mobile update](../../@main/toolchain/guides/app.md) and ship a store binary built with Exact 3's update trust root.
+On the web, iOS, Android, macOS and Linux, replace the `answer` dispatcher with [one named export per app source](typescript.md#export-a-function) in `app.ts`. Declare HTTP reads and writes in Contract `source` blocks. Check each combination you use. For example, standalone iOS and macOS builds with a collection cannot also run an `app.ts` worker.
+
+| Exact 2 feature | What to use in Exact 3 |
+| --- | --- |
+| Authenticated requests | The web uses a same-origin cookie session. The iOS account build can fill a `{secret:name}` header from the Keychain. Linux account requests are limited to the issuer's `GET /api/me`. Android and macOS refuse account reads. See [Sign-in and secrets](sign-in.md). |
+| A live feed | The web supports [declared server-sent events](../../@main/web/DATA.md#follow-a-declared-stream). The four native targets refuse `event_streams`. The old `fetch` option `exactStream` cannot open a WebSocket in an Exact 3 app source. WebSocket support for data actors is planned for web, iOS and Android. |
+| A setting or draft | Declare [root state with `persist`](data.md#save-a-small-value). Web, iOS, Android and macOS can save it. Linux starts from the declared value on each launch. On the web, `web_settings.slots` can [import an older key](../../@main/web/DATA.md#offline-data-on-the-web) on the same origin. |
+| Durable rows | macOS and Linux support local collections. iOS and Linux support account collections. Local iOS collections are limited to a qualification build. Web and Android refuse both forms. See [offline web storage](../../@main/web/DATA.md#offline-data-on-the-web) for alternatives. |
+
+## Plan the installed app upgrade
+
+No host performs an in-place Exact 2 upgrade for you. Test with a copy of the app's data before replacing any installation. The following steps are planned.
+
+| Store | Planned migration |
+| --- | --- |
+| `persist` | Carry over explicitly declared settings. Declaring a new slot alone does not import an Exact 2 value. |
+| `secret.keep` | Preserve credentials in the platform store under the same app ID. Allow for sign-in again until that handoff is available. |
+| `storage.fs` | Copy files by key before switching to the new store. Keep the old files until you verify the copy. |
+| `storage.sqlite` | Provide a native reader called `@exact/migrate-v2` and browser export scripts. Neither ships today. The app must define how its tables map to the new records. |
+| Over-the-air updates | Transfer trust through a store binary and retire the old update directory after a successful launch. Keep the two update streams separate today. |
+
+Ship a new mobile binary for Exact 3. For [signed Exact 3 updates](../../@main/toolchain/guides/app.md#opt-a-build-into-signed-updates), source builds on iOS and macOS can bundle `delivery.json`. The prebuilt iOS development host refuses it and the Android hybrid builder omits it. Linux requires `host.linux.updates`. A full web page can stage updates but still runs the embedded build.
 
 ## Read the host kind in TypeScript
 

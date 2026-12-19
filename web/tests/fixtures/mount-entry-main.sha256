@@ -2,7 +2,7 @@
 # and web/tests/auth-cookie (auth), in release (false) and development (true).
 # Resource-only transactions omit mutation queues and their slot lookup in both modes (LLP 1172.011 E10).
 # The keyed fixture records the failed member before the recovery snapshot (LLP 1262 §4).
-# Read-only keyed responses reuse the source name and origin stored with each row.
+# Read-only rows supply the source name and origin. Only writes need a mutation scheduler.
 # Development metadata includes per-edge style and visibility (LLP 1172.002 E7) and the web font smoothing property (LLP 1172.011).
 # Updated for 64 MiB streaming response body ceiling (LLP 1241 / I027), auth.js pagehide teardown (LLP 1245 Wave 2),
 # static-web release CSS/single-session specialization, release request retirement out of `book` (LLP 1247.002),
@@ -10,8 +10,8 @@
 # bounded release resource.js history, and auth.js peer-leave TTL + CommitRefused backoff (LLP 1184).
 # Cookie sessions confirm Exact-Login before accepting a same-origin answer (LLP 1172.009 E5 and E15).
 6f0e5e3ddb2762ca44637ed335a203aca637325bbdb51f674353f7a465dc9d56  root-false
-d0c6f4e0fddb5d8290217c23b45175a6f97ef67b7dd76e6e18f9070892e6bff9  root-true
-85665112633a4e3c6f353b0dfeeae4804cf12972d27f733c77d511ddcdb12958  keyed-false
-4263f147a91d46f30d18e33721fc5e63a2251654a05915d17a40d7321af5fe4f  keyed-true
+743a52b69979d1a810425281fea3534fdc014f9533b5ed02bf4f7449c241f4cc  root-true
+4e787c48f9113eec8669176c20db13047b6ba53e5934880e00ade2ddbc38d139  keyed-false
+51945eb0d48ad6a1c5374c9ca0db90724e9b0e8c0d48e09cad49fedcf90d9310  keyed-true
 3d204996ce38ccf2aac30333f9c4e8adec05a7ff5d486401fbf1e7a8c196dfad  auth-false
 855b96f5ffa53883c07665a39ef122b081d823a58648364062adfabee8c66432  auth-true

@@ -1,7 +1,7 @@
 pub use crate::model_names::display_name;
 use crate::{
     ahem::{Ahem, Font, GlyphMetric, DEFAULT_SERIF},
-    document::{default_display, metadata, Child, Document},
+    document::{default_display, metadata, AhemLoad, Child, Document},
     input::Files,
     model_names::{
         align_name, atomic, bidi_name, blockify, browser_css, clear_name, display_from, flex,
@@ -20,10 +20,12 @@ use std::{
 };
 
 mod baseline;
+mod containment;
 mod controls;
 mod definite;
 mod fieldset;
 mod first_line;
+mod flex_percentages;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -51,7 +53,7 @@ struct FontStyle {
 
 impl FontStyle {
     fn ready(self, doc: &Document<'_>) -> bool {
-        self.family == Family::Ahem && self.weight == 400 && doc.loads_ahem
+        self.family == Family::Ahem && self.weight == 400 && doc.ahem != AhemLoad::Unavailable
     }
 
     fn monospace(self) -> bool {
@@ -90,6 +92,7 @@ struct Resolved {
     positioned: bool,
     hypothetical_inline: bool,
     margin_trim: Option<exact_layout_block::BlockMarginTrim>,
+    size_containment: Option<SizeContainment>,
     flex_item_keywords: FlexItemKeywords,
     size_keywords: [Option<SizeKeyword>; 2],
     min_size_keywords: [Option<SizeKeyword>; 2],
@@ -110,6 +113,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
     pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
@@ -163,6 +167,7 @@ fn compute(
                 positioned: false,
                 hypothetical_inline: false,
                 margin_trim: None,
+                size_containment: None,
                 flex_item_keywords: FlexItemKeywords::default(),
                 size_keywords: [None; 2],
                 min_size_keywords: [None; 2],
@@ -257,7 +262,7 @@ fn compute(
             Some(value) => values::font_size(
                 value,
                 Units {
-                    em: inherited.size,
+                    em: Some(inherited.size),
                     rem: initial_rem,
                     ahem: inherited.ready(doc),
                 },
@@ -271,9 +276,9 @@ fn compute(
             _ => size,
         };
         let units = Units {
-            em: size,
+            em: (!native_font).then_some(size),
             rem: if index == 0 { size } else { initial_rem },
-            ahem: family == Family::Ahem && weight == 400 && doc.loads_ahem,
+            ahem: family == Family::Ahem && weight == 400 && doc.ahem != AhemLoad::Unavailable,
         };
         let line_height = get("line-height")
             .map(|v| LineHeight::compute(v, units))
@@ -407,22 +412,7 @@ fn compute(
                 _ => unreachable!(),
             },
         );
-        if matches!(name, "body" | "p" | "figure" | "pre") || heading.is_some() {
-            for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
-                let key = format!("margin-{side}");
-                if !rules.contains_key(&key) {
-                    let value = match name {
-                        "body" => "8px".into(),
-                        "figure" if index % 2 == 1 => "40px".into(),
-                        _ if index % 2 == 0 => {
-                            format!("{}px", size * heading.map_or(1., |(_, margin)| margin))
-                        }
-                        _ => "0px".into(),
-                    };
-                    emit(&key, &value);
-                }
-            }
-        }
+        flow::default_margins(name, doc.quirks, size, &rules, &mut emit);
         if name == "pre" && get("white-space").is_none() {
             emit("white-space", "pre");
         }
@@ -488,6 +478,7 @@ fn compute(
             Display::Block | Display::FlowRoot | Display::InlineBlock
         );
         let in_flow_flex_item = flex_parent && !positioned && display != Display::None;
+        let size_containment = containment::resolve(&rules, display, in_flow_flex_item)?;
         let flex_column = matches!(get("flex-direction"), Some("column" | "column-reverse"));
         for (name, value) in &rules {
             match name.as_str() {
@@ -495,6 +486,10 @@ fn compute(
                 | "font-size" | "font-weight" | "line-height" | "float" | "clear"
                 | "text-align" | "background" | "background-color" | "color" | "outline"
                 | "outline-offset" | "unicode-bidi" | "z-index" => continue,
+                "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                    reading_extras.push_str(&format!("{name}:{value};"));
+                    continue;
+                }
                 "margin-trim" => {
                     margin_trim = values::margin_trim(value)?;
                     reading_extras.push_str(&format!("margin-trim:{value};"));
@@ -520,6 +515,10 @@ fn compute(
                         && value != "auto"
                         && index != 0
                         && get("scrollbar-width") != Some("none")
+                        && !(value == "stable"
+                            && size_containment.is_some()
+                            && get("overflow-x") == Some("auto")
+                            && get("overflow-y") == Some("auto"))
                     {
                         return Err("scrollbar geometry".into());
                     }
@@ -534,7 +533,7 @@ fn compute(
                     }
                     continue;
                 }
-                "grid-template-rows" | "grid-template-columns" if subgrid.is_some() => {
+                "grid-template-rows" | "grid-template-columns" if value == "subgrid" => {
                     reading_extras.push_str(&format!("{name}:{value};"));
                     continue;
                 }
@@ -661,6 +660,10 @@ fn compute(
                 | "grid-template-columns"
                 | "grid-auto-rows"
                 | "grid-auto-columns" => units.tracks(value)?,
+                "column-gap" if value == "normal" && get("column-count").is_some() => {
+                    reading_extras.push_str("column-gap:normal;");
+                    continue;
+                }
                 "row-gap" | "column-gap" if value == "normal" => "0px".into(),
                 "max-width" | "max-height" if value == "none" => "auto".into(),
                 "justify-content" | "align-content" | "align-items" | "align-self"
@@ -835,6 +838,7 @@ fn compute(
             positioned,
             hypothetical_inline: hypothetical_inline.is_some(),
             margin_trim,
+            size_containment,
             flex_item_keywords,
             size_keywords,
             min_size_keywords,
@@ -883,8 +887,7 @@ pub fn convert_with_overrides(
         }
         let parent_id = doc.elements[index].parent;
         let parent = parent_id.map(|id| &computed[id]);
-        let mut style = parity::compute(&styles[index].css, parent, &mut tree.calc)
-            .map_err(|reason| format!("style adapter {reason}"))?;
+        let mut style = styles[index].compute_with_columns(parent, &mut tree.calc)?;
         if style.style.position == Position::Sticky
             && (matches!(doc.elements[index].name.as_str(), "html" | "body")
                 || matches!(styles[index].display, Display::Inline | Display::Contents)
@@ -973,7 +976,8 @@ pub fn convert_with_overrides(
             continue;
         }
         let b_units = Units {
-            em: styles[index].font.size,
+            em: (!crate::document::form_control(&doc.elements[index].name))
+                .then_some(styles[index].font.size),
             rem,
             ahem: styles[index].font.ready(doc),
         };
@@ -989,6 +993,8 @@ pub fn convert_with_overrides(
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;
+    independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if formatted.lines.is_empty() {
         independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
     }
@@ -1025,23 +1031,7 @@ pub fn convert_with_overrides(
     add.atomic_tables = add.atomic_table_offsets().unwrap_or_default();
     add.node(0, None, false)?;
     let unverified_rows = add.unverified_rows;
-    // The harness appends an in-flow log during the first check. It can
-    // grow the body and any box that uses the body as its containing block.
-    if doc.actions.iter().any(|action| {
-        matches!(action, crate::mutations::ScriptAction::SetStyle { prop, .. } if prop == "box-sizing")
-    }) {
-        let body = doc
-            .elements
-            .iter()
-            .position(|e| e.name == "body")
-            .ok_or("script")?;
-        if !styles[0].unstyled
-            || !styles[body].unstyled
-            || !crate::compare::only_subtree_geometry(doc, |i, _| i > body, |_| false)
-        {
-            return Err("script".into());
-        }
-    }
+    controls::validate_box_sizing_edits(doc, &styles)?;
     trim::apply(doc, &styles, &nodes, &mut tree)?;
     subgrid::apply(doc, &styles, &nodes, &mut tree)?;
     let before_reading = before_boxes
@@ -1069,6 +1059,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        quirks_percentage_heights: doc.quirks,
         buttons,
         unverified_rows,
         nodes,
@@ -1418,7 +1409,11 @@ impl Case {
     pub fn run(self) -> Result<LaidOut, LayoutRefusal> {
         let mut registry = SolverRegistry::new(exact_layout_block::block_factory);
         registry.register_measured_leaves();
+        exact_layout_columns::register_columns(&mut registry);
         exact_layout_flex::register_flex(&mut registry);
+        if self.quirks_percentage_heights {
+            registry.flex = exact_layout_flex::quirks_flex_factory;
+        }
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
         let (flex, grid) = (registry.flex, registry.grid);
@@ -1427,6 +1422,7 @@ impl Case {
             Solver::Block => Some(Ok(Box::new(
                 exact_layout_block::BlockFrame::new(&question.kind)
                     .with_block_alignment()
+                    .with_quirks_percentage_heights(self.quirks_percentage_heights)
                     .with_font_services(Box::new(metrics.clone())),
             ))),
             Solver::Flex => controls::frame(&self.buttons, question, flex),

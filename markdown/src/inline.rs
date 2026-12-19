@@ -42,6 +42,23 @@ pub(crate) struct Out {
     pub constructs: Vec<Construct>,
 }
 
+impl Out {
+    pub(crate) fn clear(&mut self) {
+        self.marks.clear();
+        self.hidden.clear();
+        self.footnotes.clear();
+        self.constructs.clear();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Scratch {
+    cs: Vec<(usize, char)>,
+    closes: Vec<usize>,
+    bracket_stack: Vec<usize>,
+    delims: Vec<Delim>,
+}
+
 #[derive(Clone, Copy)]
 struct Delim {
     ch: char,
@@ -254,21 +271,23 @@ impl DestSpan {
 struct Scanner<'a> {
     source: &'a str,
     /// The content's characters at their byte positions, lines joined by `\n`.
-    cs: Vec<(usize, char)>,
+    cs: &'a [(usize, char)],
     end: usize,
     /// Closing brackets (`[`), code runs (`` ` ``), and destination entries (`(`) share
     /// slots at their opening character. `usize::MAX` is unvisited; `NO_CODE` records
-    /// a failed code search.
-    closes: Vec<usize>,
+    /// a failed code search. Empty when the block has no `[` or `` ` ``.
+    closes: &'a mut Vec<usize>,
+    delims: &'a mut Vec<Delim>,
     destinations: Option<Vec<(usize, B)>>,
     url: UrlEnd,
     out: &'a mut Out,
 }
 
 /// Closing brackets and encountered code openers, skipping escapes and code spans.
-fn match_brackets(cs: &[(usize, char)]) -> Vec<usize> {
-    let mut closes = vec![usize::MAX; cs.len()];
-    let mut stack: Vec<usize> = Vec::new();
+fn match_brackets_into(cs: &[(usize, char)], closes: &mut Vec<usize>, stack: &mut Vec<usize>) {
+    closes.clear();
+    closes.resize(cs.len(), usize::MAX);
+    stack.clear();
     let mut i = 0;
     while i < cs.len() {
         match cs[i].1 {
@@ -281,7 +300,7 @@ fn match_brackets(cs: &[(usize, char)]) -> Vec<usize> {
                     let (close, other_runs) = find_code(cs, i + len, len, cs.len());
                     closes[i] = close;
                     if close == NO_CODE && other_runs {
-                        index_code(cs, &mut closes);
+                        index_code(cs, closes);
                     }
                     close
                 };
@@ -301,7 +320,6 @@ fn match_brackets(cs: &[(usize, char)]) -> Vec<usize> {
         }
         i += 1;
     }
-    closes
 }
 
 /// The first whole run of this length; backslashes inside code are literal.
@@ -351,29 +369,71 @@ fn index_code(cs: &[(usize, char)], closes: &mut [usize]) {
     }
 }
 
-/// Scans one block's content ranges as a single run of inline text.
-pub(crate) fn scan(source: &str, content: &[B], out: &mut Out) {
-    let mut cs = Vec::new();
-    for (n, range) in content.iter().enumerate() {
-        if n > 0 {
-            cs.push((content[n - 1].end, '\n'));
-        }
-        cs.extend(
-            source[range.clone()]
-                .char_indices()
-                .map(|(i, c)| (range.start + i, c)),
-        );
-    }
+/// Scans one block's content ranges reusing `scratch` buffers across blocks.
+pub(crate) fn scan_with(source: &str, content: &[B], scratch: &mut Scratch, out: &mut Out) {
     let Some(end) = content.last().map(|r| r.end) else {
         return;
     };
-    let hi = cs.len();
-    let closes = match_brackets(&cs);
+    let mut has_inline = false;
+    let mut has_bracket_or_tick = false;
+    let mut total_bytes = content.len().saturating_sub(1);
+    for range in content {
+        let bytes = &source.as_bytes()[range.clone()];
+        total_bytes += bytes.len();
+        for (i, &b) in bytes.iter().enumerate() {
+            match b {
+                b'[' | b'`' => {
+                    has_inline = true;
+                    has_bracket_or_tick = true;
+                }
+                b'\\' | b'<' | b'*' | b'_' | b'~' => {
+                    has_inline = true;
+                }
+                b':' if !has_inline && bytes[i + 1..].starts_with(b"//") => {
+                    has_inline = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !has_inline {
+        return;
+    }
+
+    scratch.cs.clear();
+    scratch.cs.reserve(total_bytes);
+    for (n, range) in content.iter().enumerate() {
+        if n > 0 {
+            scratch.cs.push((content[n - 1].end, '\n'));
+        }
+        let slice = &source[range.clone()];
+        if slice.is_ascii() {
+            let base = range.start;
+            scratch.cs.extend(
+                slice
+                    .bytes()
+                    .enumerate()
+                    .map(|(i, b)| (base + i, b as char)),
+            );
+        } else {
+            scratch
+                .cs
+                .extend(slice.char_indices().map(|(i, c)| (range.start + i, c)));
+        }
+    }
+    let hi = scratch.cs.len();
+    if has_bracket_or_tick {
+        match_brackets_into(&scratch.cs, &mut scratch.closes, &mut scratch.bracket_stack);
+    } else {
+        scratch.closes.clear();
+    }
+    scratch.delims.clear();
     Scanner {
         source,
-        cs,
+        cs: &scratch.cs,
         end,
-        closes,
+        closes: &mut scratch.closes,
+        delims: &mut scratch.delims,
         destinations: None,
         url: UrlEnd::default(),
         out,
@@ -531,7 +591,8 @@ impl Scanner<'_> {
         if depth >= MAX_LABEL_DEPTH {
             return;
         }
-        let (mut delims, mut autolink_end) = (Vec::new(), AutolinkEnd::default());
+        let delims_base = self.delims.len();
+        let mut autolink_end = AutolinkEnd::default();
         let mut i = lo;
         while i < hi {
             let c = self.ch(i);
@@ -559,7 +620,8 @@ impl Scanner<'_> {
                 '*' | '_' | '~' => {
                     let len = self.run(i, hi);
                     if c != '~' || len == 2 {
-                        delims.push(self.delimiter(i, len, lo, hi));
+                        let d = self.delimiter(i, len, lo, hi);
+                        self.delims.push(d);
                     }
                     Some(i + len)
                 }
@@ -579,7 +641,10 @@ impl Scanner<'_> {
             }
             i = next.unwrap_or(i + 1);
         }
-        self.emphasis(delims);
+        if self.delims.len() > delims_base {
+            self.emphasis(delims_base);
+            self.delims.truncate(delims_base);
+        }
     }
 
     fn code_close(&mut self, i: usize, len: usize, hi: usize) -> Option<usize> {
@@ -587,10 +652,10 @@ impl Scanner<'_> {
             // URLs and link targets can skip an opener seen by the bracket
             // pass, leaving its closer to open code here instead. Search the
             // full block so an inner label's `hi` cannot poison `self.closes`.
-            let (close, other_runs) = find_code(&self.cs, i + len, len, self.cs.len());
+            let (close, other_runs) = find_code(self.cs, i + len, len, self.cs.len());
             self.closes[i] = close;
             if close == NO_CODE && other_runs {
-                index_code(&self.cs, &mut self.closes);
+                index_code(self.cs, self.closes);
             }
         }
         let j = self.closes[i];
@@ -664,9 +729,9 @@ impl Scanner<'_> {
             .find(|&k| !matches!(self.ch(k), ' ' | '\t' | '\n' | '\r'))
             .unwrap_or(hi);
         if start < hi && self.ch(start) == '<' {
-            return angle_destination(&self.cs, start, hi);
+            return angle_destination(self.cs, start, hi);
         }
-        if let Some(hit) = titled_destination(&self.cs, start, hi) {
+        if let Some(hit) = titled_destination(self.cs, start, hi) {
             return Some(hit);
         }
         self.dest_entry(j + 1).filter(|(k, _)| *k < hi)
@@ -688,7 +753,7 @@ impl Scanner<'_> {
             return Some(start);
         }
         if self.ch(start) == '<' {
-            return angle_destination(&self.cs, start, hi).map(|(k, _)| k);
+            return angle_destination(self.cs, start, hi).map(|(k, _)| k);
         }
         let (mut depth, mut end) = (0usize, start);
         while end < hi {
@@ -713,7 +778,7 @@ impl Scanner<'_> {
         {
             return None;
         }
-        title_end(&self.cs, end, hi)
+        title_end(self.cs, end, hi)
     }
 
     /// `[label](target)`, `![alt](src)` or `[^label]`, from the `[` at `i`.
@@ -764,9 +829,9 @@ impl Scanner<'_> {
                 match self.cs[at].1 {
                     '\\' => {
                         if let Some((_, top)) = opens.last_mut() {
-                            feed(top, &self.cs, self.source, self.end, at);
+                            feed(top, self.cs, self.source, self.end, at);
                             if at + 1 < self.cs.len() {
-                                feed(top, &self.cs, self.source, self.end, at + 1);
+                                feed(top, self.cs, self.source, self.end, at + 1);
                             }
                         }
                         at += usize::from(at + 1 < self.cs.len());
@@ -804,7 +869,7 @@ impl Scanner<'_> {
                     }
                     _ => {
                         if let Some((_, top)) = opens.last_mut() {
-                            feed(top, &self.cs, self.source, self.end, at);
+                            feed(top, self.cs, self.source, self.end, at);
                         }
                     }
                 }
@@ -848,7 +913,8 @@ impl Scanner<'_> {
     /// CommonMark's delimiter algorithm: each closer takes its nearest opener.
     /// CommonMark's `openers_bottom`: once a closer of this shape finds no
     /// opener, no later closer of the same shape searches below it.
-    fn emphasis(&mut self, mut d: Vec<Delim>) {
+    fn emphasis(&mut self, base: usize) {
+        let len = self.delims.len() - base;
         let mut active = 0;
         let shape = |c: &Delim| {
             (match c.ch {
@@ -862,44 +928,46 @@ impl Scanner<'_> {
         let mut bottoms = [0usize; 18];
         // Processed delimiters occupy a compact prefix. The unread tail stays
         // in place; a match retires intervening entries by shortening the prefix.
-        for read in 0..d.len() {
-            d[active] = d[read];
+        for read in 0..len {
+            self.delims[base + active] = self.delims[base + read];
             loop {
                 let ci = active;
-                if !d[ci].close || d[ci].len == 0 {
+                let closer = self.delims[base + ci];
+                if !closer.close || closer.len == 0 {
                     break;
                 }
-                let bottom = bottoms[shape(&d[ci])];
+                let bottom = bottoms[shape(&closer)];
                 let found = (bottom..ci).rev().find(|&oi| {
-                    let (o, c) = (&d[oi], &d[ci]);
-                    let thirds = (o.open && o.close || c.open && c.close)
-                        && (o.total + c.total) % 3 == 0
-                        && !(o.total % 3 == 0 && c.total % 3 == 0);
-                    o.ch == c.ch && o.open && o.len > 0 && !thirds
+                    let o = &self.delims[base + oi];
+                    let thirds = (o.open && o.close || closer.open && closer.close)
+                        && (o.total + closer.total) % 3 == 0
+                        && !(o.total % 3 == 0 && closer.total % 3 == 0);
+                    o.ch == closer.ch && o.open && o.len > 0 && !thirds
                 });
                 let Some(oi) = found else {
-                    bottoms[shape(&d[ci])] = ci;
+                    bottoms[shape(&closer)] = ci;
                     break;
                 };
-                let take = if d[oi].len >= 2 && d[ci].len >= 2 {
+                let opener = self.delims[base + oi];
+                let take = if opener.len >= 2 && closer.len >= 2 {
                     2
                 } else {
                     1
                 };
-                let kind = match (d[ci].ch, take) {
+                let kind = match (closer.ch, take) {
                     ('~', _) => STRIKE,
                     (_, 2) => BOLD,
                     _ => ITALIC,
                 };
-                let open_end = d[oi].start + d[oi].len;
-                let close_start = d[ci].start;
+                let open_end = opener.start + opener.len;
+                let close_start = closer.start;
                 let outer = self.pos(open_end - take)..self.pos(close_start + take);
                 self.construct(kind, outer, self.pos(open_end)..self.pos(close_start), None);
-                d[oi].len -= take;
-                d[ci].start += take;
-                d[ci].len -= take;
-                active = oi + usize::from(d[oi].len != 0);
-                d[active] = d[ci];
+                self.delims[base + oi].len -= take;
+                self.delims[base + ci].start += take;
+                self.delims[base + ci].len -= take;
+                active = oi + usize::from(self.delims[base + oi].len != 0);
+                self.delims[base + active] = self.delims[base + ci];
                 for b in &mut bottoms {
                     *b = (*b).min(active);
                 }
@@ -1031,7 +1099,7 @@ impl Scanner<'_> {
                 let len = self.run(k, hi);
                 (self.code_close(k, len, hi).unwrap_or(k) + len, None)
             }
-            '<' => match strict_autolink(self.source, &self.cs, k) {
+            '<' => match strict_autolink(self.source, self.cs, k) {
                 Some(c) => {
                     st.link_floor = st.stack.len();
                     (c + 1, None)

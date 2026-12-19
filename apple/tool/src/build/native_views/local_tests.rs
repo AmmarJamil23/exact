@@ -185,11 +185,6 @@ fn permission_requires_an_app_declared_purpose_for_the_selected_grant() {
     let dir = root.join("modules/camera");
     fs::create_dir_all(dir.join("ios")).unwrap();
     fs::write(dir.join("ios/Provider.swift"), "").unwrap();
-    fs::write(
-        dir.join("module.contract"),
-        "module:\n  requires media.camera\n  present scan() -> string\n",
-    )
-    .unwrap();
     let entry = root.join("app.contract");
     fs::write(
         &entry,
@@ -203,19 +198,37 @@ component App:
 "#,
     )
     .unwrap();
-    let mut manifest = serde_json::json!({"app":{"name":"Scan","id":"test.scan"},"packages":["local/camera"],"grants":["media.camera"]});
-    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-    let plan = contract::compile_path(&entry).unwrap();
-    let refused = resolve(&plan, root, Target::Ios).err().unwrap();
-    assert!(refused.contains("NSCameraUsageDescription"), "{refused}");
-    manifest["apple"] =
-        serde_json::json!({"permissions":{"NSCameraUsageDescription":"Scan item codes."}});
-    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-    let package = resolve(&plan, root, Target::Ios).unwrap();
-    assert_eq!(
-        package.purposes["NSCameraUsageDescription"],
-        "Scan item codes."
-    );
+    let mut manifest =
+        serde_json::json!({"app":{"name":"Scan","id":"test.scan"},"packages":["local/camera"]});
+    for (grant, key, capture) in [
+        ("media.camera", "NSCameraUsageDescription", true),
+        ("media.microphone", "NSMicrophoneUsageDescription", true),
+        ("geolocation", "NSLocationWhenInUseUsageDescription", false),
+    ] {
+        fs::write(
+            dir.join("module.contract"),
+            format!("module:\n  requires {grant}\n  present scan() -> string\n"),
+        )
+        .unwrap();
+        manifest["grants"] = serde_json::json!([grant]);
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        let plan = contract::compile_path(&entry).unwrap();
+        let errors = crate::admit::admit_ios_plan(&plan, root, false).unwrap_err();
+        let [refused] = errors.as_slice() else {
+            panic!("expected a missing purpose for {grant}, got {errors:?}");
+        };
+        let field = format!("apple.permissions.{key}");
+        assert_eq!(refused.key.as_deref(), Some(field.as_str()));
+        assert!(refused.message.contains(grant), "{refused:?}");
+        let hint = refused.guidance.as_deref().unwrap();
+        assert!(hint.contains("app.json") && hint.contains(&field), "{hint}");
+        manifest["apple"]["permissions"][key] = "Find an item.".into();
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        let package = ios(&plan, root).unwrap();
+        assert_eq!(package.purposes.len(), 1);
+        assert_eq!(package.purposes[key], "Find an item.");
+        assert_eq!(package.needs_capture_permission(), capture);
+    }
     fs::write(
         dir.join("module.contract"),
         "module:\n  requires auth.redirect\n  present scan() -> string\n",

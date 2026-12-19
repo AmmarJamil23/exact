@@ -178,7 +178,6 @@ fn eligible_plan(plan: &Plan, options: &crate::Build, census: &Census) -> bool {
         && !census.split_regions
         // A sign-in or sign-out press needs a confirmed login at dispatch.
         && !crate::admission::auth::declared(plan)
-        && !crate::routes::visit_state(plan)
         && all_timers_cold_off(plan)
         && plan.module_events.is_empty()
         && plan.tools.is_empty()

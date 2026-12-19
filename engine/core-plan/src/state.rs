@@ -320,6 +320,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         Some(&state.graph.slots[state.derives.get(id.0 as usize)?.as_ref()?.slot.0 as usize].value)
     }
+    /// Read a repeated declaration and the test name from the same keyed row.
+    pub fn display_site(&self, id: SlotId) -> (Option<u32>, Option<&str>) {
+        let row = self.core.repeated_row(id);
+        let role = self.mounted.names.role(id).or_else(|| row?.text_role());
+        let name = role.and_then(|(_, name)| name);
+        (row.and_then(|r| r.declaration()), name)
+    }
     pub fn role(&self, id: SlotId) -> Option<(bool, Option<&str>)> {
         let role = self
             .mounted
