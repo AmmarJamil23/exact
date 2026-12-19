@@ -81,16 +81,14 @@ const recovery = {
     await stop(p,'tablist','one');
   },
   async 'late list uses its previous order and leaves other groups alone'(p) {
-    await p.evaluate(`(()=>{
-      const late=document.createElement('div');
-      late.role='tablist';
-      for(const id of ['a','b','c','d']){
-        const button=document.createElement('button');
-        button.role='tab';button.dataset.testid=id;button.textContent=id;
-        late.append(button);
-      }
-      document.body.append(late);
-    })()`);
+    const tabs=['a','b','c','d'].map(id=>`<button role="tab" data-testid="${id}">${id}</button>`).join('');
+    await p.evaluate(`document.body.insertAdjacentHTML('beforeend',
+      '<div role="toolbar" hidden><div role="tablist">${tabs}</div></div>')`);
+    await focus(p,'after');
+    await p.evaluate(`${node('a')}.closest('[role=toolbar]').hidden=false`);
+    assert.equal(await active(p),'after');
+    await key(p,'Tab','a');
+    await key(p,'Tab','after',8);
     await focus(p,'b');
     await p.evaluate(`${node('a')}.remove();${node('b')}.remove();${node('c')}.ariaDisabled='true'`);
     assert.equal(await active(p),'d');

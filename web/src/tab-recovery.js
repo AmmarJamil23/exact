@@ -58,7 +58,7 @@ new MutationObserver(records=>{
         const p=group(target);
         if(p)dirty.add(p);
         for(const n of addedNodes)scan(n,dirty);
-        if(attributeName&&!p&&target.childElementCount)scan(target,dirty);
+        if(attributeName&&target.childElementCount)scan(target,dirty);
     }
     dirty.forEach(update);
 }).observe(root,{subtree:true,childList:true,attributeFilter:['role','disabled','aria-disabled','inert','open','hidden','tabindex','style','class']});
