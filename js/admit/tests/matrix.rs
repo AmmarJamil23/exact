@@ -686,6 +686,8 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let numeric = [
+        "function scan(a) { let i = 0; while (i < a.length) { let j = i; a[j]; j++; i = j; } }",
+        "function f(a) { let i = 1; i = i + 2; return a[i]; }",
         "function f(a) { for (let i = 0; i < 2; i++) { const j = i, k = j + 1; a[j] = a[k]; } }",
         "function f(a) { const i = 1; let j = 0; j += i; return a[j]; }",
         "for (let i = 0; i < 2; i++) a[i] = i;",
@@ -704,6 +706,8 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, key) { let i = 0, j = i, k = j; j = key; i = j; return a[k]; }",
+        "function f(a) { let i = 0, j = i; function set() { i = 'word'; } i = j; return a[j]; }",
         "function f(a, i) { const j = i; return a[j]; }",
         "function f(a) { let i = 0; const j = i; i = 'word'; return a[j]; }",
         "function f(a) { const i = j, j = i; return a[j]; }",

@@ -1,9 +1,10 @@
 use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
-        AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
-        VariableDeclarationKind,
+        AssignmentOperator, AssignmentTarget, BinaryOperator, Expression, ForStatementInit,
+        SimpleAssignmentTarget::AssignmentTargetIdentifier,
+        Statement, UnaryOperator,
+        VariableDeclarationKind::{Const, Let},
     },
     AstKind,
 };
@@ -87,7 +88,7 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
-                if numeric(&member.expression, &numbers, 0) {
+                if numeric(&member.expression, &mut |r| numbers.contains(&r), 0) {
                     locals.numeric_members.insert(member.span.end as usize);
                 }
                 continue;
@@ -202,17 +203,16 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
     }
 }
 
-fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) -> bool {
+fn numeric(expr: &Expression, known: &mut dyn FnMut(ReferenceId) -> bool, depth: u8) -> bool {
     if depth > 16 {
         return false;
     }
-    let known = |id: Option<ReferenceId>| id.is_some_and(|r| numbers.contains(&r));
-    let operand = |expr| numeric(expr, numbers, depth + 1);
+    let mut operand = |expr| numeric(expr, known, depth + 1);
     match expr.without_parentheses() {
         Expression::NumericLiteral(_) => true,
-        Expression::Identifier(id) => known(id.reference_id.get()),
+        Expression::Identifier(id) => id.reference_id.get().is_some_and(known),
         Expression::UpdateExpression(update) => match &update.argument {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => known(id.reference_id.get()),
+            AssignmentTargetIdentifier(id) => id.reference_id.get().is_some_and(known),
             _ => false,
         },
         Expression::UnaryExpression(unary) => match unary.operator {
@@ -233,14 +233,14 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
     }
 }
 
-fn preserves_number(parent: AstKind<'_>, numbers: &HashSet<ReferenceId>) -> bool {
+fn preserves_number(parent: AstKind<'_>, known: &mut dyn FnMut(ReferenceId) -> bool) -> bool {
     use AssignmentOperator::{Addition, Assign, Subtraction};
     match parent {
         AstKind::UpdateExpression(_) => true,
         AstKind::AssignmentExpression(a) => {
             matches!(a.left, AssignmentTarget::AssignmentTargetIdentifier(_))
                 && matches!(a.operator, Assign | Addition | Subtraction)
-                && numeric(&a.right, numbers, 0)
+                && numeric(&a.right, known, 0)
         }
         _ => false,
     }
@@ -254,13 +254,10 @@ fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32
     match nodes.kind(statement) {
         AstKind::FunctionBody(body) => Some(body.span.end),
         AstKind::ForStatement(stmt) => {
-            let Some(ForStatementInit::VariableDeclaration(init)) = &stmt.init else {
+            let ForStatementInit::VariableDeclaration(init) = stmt.init.as_ref()? else {
                 return None;
             };
-            if init.node_id.get() != declaration {
-                return None;
-            }
-            Some(match nodes.parent_kind(statement) {
+            (init.node_id.get() == declaration).then(|| match nodes.parent_kind(statement) {
                 AstKind::FunctionBody(body) => body.span.end,
                 _ => stmt.span.end,
             })
@@ -273,37 +270,31 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
     let mut numbers = HashSet::new();
-    // LLP 1192.000 D2. Prove all writes before publishing the references.
+    let mut uses = HashMap::new();
+    // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
         let decl_id = scopes.symbol_declaration(symbol);
-        let AstKind::VariableDeclarator(decl) = nodes.kind(decl_id) else {
-            continue;
-        };
         let parent = nodes.parent_id(decl_id);
-        let AstKind::VariableDeclaration(vars) = nodes.kind(parent) else {
+        let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
+            (nodes.kind(decl_id), nodes.kind(parent))
+        else {
             continue;
         };
         let scope = scopes.symbol_scope_id(symbol);
-        if !matches!(decl.id, BindingPattern::BindingIdentifier(_))
+        let mut record = |id| *uses.entry(id).or_insert(symbol) == symbol;
+        let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
+        if !decl.id.is_binding_identifier()
             || !scopes.symbol_redeclarations(symbol).is_empty()
-            || !decl.init.as_ref().is_some_and(|init| numeric(init, &numbers, 0))
-            // Other segments can write a mutable module binding.
-            || (scope == scopes.root_scope_id() && vars.kind != VariableDeclarationKind::Const)
+            || (scope == scopes.root_scope_id() && vars.kind != Const)
+            || !decl.init.as_ref().is_some_and(initializer)
+            || scopes.get_resolved_references(symbol).any(|r| {
+                r.is_write() && !preserves_number(nodes.parent_kind(r.node_id()), &mut record)
+            })
         {
             continue;
         }
-        if scopes
-            .get_resolved_references(symbol)
-            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id()), &numbers))
-        {
-            continue;
-        }
-
         let refs = scopes.get_resolved_reference_ids(symbol);
-        if matches!(
-            vars.kind,
-            VariableDeclarationKind::Let | VariableDeclarationKind::Const
-        ) {
+        if matches!(vars.kind, Let | Const) {
             numbers.extend(refs);
         } else if vars.kind.is_var() {
             let Some(end) = initialized_until(semantic, parent) else {
@@ -319,6 +310,22 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
                 if (decl.span.end..end).contains(&pos) && function == Some(scope) {
                     numbers.insert(id);
                 }
+            }
+        }
+    }
+
+    // Each read serves at most one initializer or store. Withdraw all
+    // dependents of an unknown value, even around a cycle of assignments.
+    let mut pending: Vec<_> = uses
+        .iter()
+        .filter_map(|(r, &s)| (!numbers.contains(r)).then_some(s))
+        .collect();
+    let mut removed = HashSet::new();
+    while let Some(symbol) = pending.pop() {
+        if removed.insert(symbol) {
+            for id in scopes.get_resolved_reference_ids(symbol) {
+                numbers.remove(id);
+                pending.extend(uses.remove(id));
             }
         }
     }
