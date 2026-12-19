@@ -1016,40 +1016,41 @@ where
             && exact_core_plan::native_tables::appkit_window_name(link_target)
             && url.starts_with('/')
             && !url.starts_with("//");
-        if !named
-            && !link_target.eq_ignore_ascii_case("_blank")
-            && !link_target.starts_with("_exact_")
-        {
-            return None;
-        }
         let session = self.session.as_ref()?;
-        let reuse_override = match link_target {
-            "_exact_reuse" => Some(true),
-            "_exact_auto" => None,
-            _ => Some(false),
-        };
-        let resolved = if named {
-            Some((Some(format!("exact:window:{link_target}")), true))
+        let (target_id, reuse) = if named {
+            (Some(format!("exact:window:{link_target}")), true)
         } else if link_target.starts_with("_exact_") {
-            let route = if ROUTES { session.route() } else { None };
-            route.and_then(|(routes, _)| {
-                routes
-                    .entity_key(url, reuse_override, self.window.webpage_origin.as_deref())
-                    .ok()
-                    .map(|key| {
-                        let reuse = reuse_override.unwrap_or_else(|| key.is_some());
-                        (key, reuse)
-                    })
-            })
+            let reuse = match link_target {
+                "_exact_reuse" => Some(true),
+                "_exact_auto" => None,
+                _ => Some(false),
+            };
+            let Some(target) = Self::window_target(session, &self.window, url, reuse) else {
+                return Some(Verdict::AppRefused);
+            };
+            target
+        } else if link_target.eq_ignore_ascii_case("_blank") {
+            (None, false)
         } else {
-            Some((None, false))
+            return None;
         };
-        if let Some((target_id, reuse)) = resolved {
-            self.push_open_intent(url.to_owned(), target_id, reuse);
-            Some(Verdict::Accepted)
-        } else {
-            Some(Verdict::AppRefused)
-        }
+        self.push_open_intent(url.to_owned(), target_id, reuse);
+        Some(Verdict::Accepted)
+    }
+
+    fn window_target(
+        session: &Session<DATA, SELECT>,
+        window: &WindowState,
+        url: &str,
+        reuse: Option<bool>,
+    ) -> Option<(Option<String>, bool)> {
+        let route = if ROUTES { session.route() } else { None };
+        let (routes, _) = route?;
+        let key = routes
+            .entity_key(url, reuse, window.webpage_origin.as_deref())
+            .ok()?;
+        let reuse = reuse.unwrap_or_else(|| key.is_some());
+        Some((key, reuse))
     }
 
     fn push_open_intent(&mut self, url: String, target_id: Option<String>, reuse: bool) {
@@ -1130,8 +1131,12 @@ where
         slots: &[exact_plan::SlotsId],
         offset_only: bool,
     ) -> WindowCommit {
-        let session = self.session.as_mut().expect("committed session");
         let routed = ROUTES && self.plan.router.is_some_and(|id| slots.contains(&id));
+        self.project_window(routed, offset_only)
+    }
+
+    pub(super) fn project_window(&mut self, routed: bool, offset_only: bool) -> WindowCommit {
+        let session = self.session.as_mut().expect("committed session");
         if routed {
             routing::reproject::<DATA, ROUTES, SELECT>(
                 &self.plan,
@@ -1142,8 +1147,36 @@ where
                 &self.view.covered,
             );
         }
-        let (reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
+        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
+            && !session.hostless_lists()
+        {
+            for (_, args) in
+                session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7)
+            {
+                if let [id, key, _, _, _, _, _] = args.as_slice() {
+                    let Some(list_id) = id.as_str() else { continue };
+                    self.view.forget_frames();
+                    let _ = session.seek_window_by_id(list_id, key);
+                }
+            }
+        }
+        let reset = session.take_did_reset() && !self.plan.route_guards.is_empty();
+        // A later timer in this clock batch can already open a URL for the new account.
+        #[cfg(not(exact_core_no_std))]
+        if reset {
+            Self::discard_android_urls(Some(session), &mut self.window);
+        }
+        let commands = session.drain_named_commands("openWindow");
+        let mut opened = Vec::new();
+        for args in commands {
+            if let Some(url) = args.first().and_then(Value::as_str) {
+                let reuse_override = args.get(1).and_then(Value::as_bool);
+                let (target_id, reuse) =
+                    Self::window_target(session, &self.window, url, reuse_override)
+                        .unwrap_or((None, reuse_override.unwrap_or(false)));
+                opened.push((url.to_owned(), target_id, reuse));
+            }
+        }
         if offset_only {
             self.view.status.scrolled(session.core());
         } else {
@@ -1154,61 +1187,6 @@ where
             reset,
             opened,
         }
-    }
-
-    pub(super) fn apply_changes(&mut self, windows: WindowCommit) {
-        self.apply_window_commit(windows.routed, windows.reset, windows.opened);
-    }
-
-    /// Collect and deliver any host commands on action turns.
-    pub(super) fn collect_window_commit(
-        session: &mut exact_core_plan::Session<DATA, SELECT>,
-        view: &mut PublicationState<SELECT>,
-        window: &mut WindowState,
-        plan: &exact_plan::Plan,
-    ) -> (bool, Vec<(String, Option<String>, bool)>) {
-        if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
-            && !session.hostless_lists()
-        {
-            for (_, args) in
-                session.drain_command_overloads(|name, n| name == "scrollIntoView" && n == 7)
-            {
-                if let [id, key, _, _, _, _, _] = args.as_slice() {
-                    let Some(list_id) = id.as_str() else { continue };
-                    view.forget_frames();
-                    let _ = session.seek_window_by_id(list_id, key);
-                }
-            }
-        }
-        let did_reset = session.take_did_reset() && !plan.route_guards.is_empty();
-        // A later timer in this clock batch can already open a URL for the new account.
-        #[cfg(not(exact_core_no_std))]
-        if did_reset {
-            Self::discard_android_urls(Some(session), window);
-        }
-        let commands = session.drain_named_commands("openWindow");
-        let mut opened_windows = Vec::new();
-        for args in commands {
-            if let Some(url) = args.first().and_then(Value::as_str) {
-                let reuse_override = match args.get(1) {
-                    Some(Value::Bool(b)) => Some(*b),
-                    _ => None,
-                };
-                let route = if ROUTES { session.route() } else { None };
-                let (target_id, reuse) = route
-                    .map(|(routes, _)| {
-                        let key = routes
-                            .entity_key(url, reuse_override, window.webpage_origin.as_deref())
-                            .ok()
-                            .flatten();
-                        let reuse = reuse_override.unwrap_or_else(|| key.is_some());
-                        (key, reuse)
-                    })
-                    .unwrap_or((None, reuse_override.unwrap_or(false)));
-                opened_windows.push((url.to_owned(), target_id, reuse));
-            }
-        }
-        (did_reset, opened_windows)
     }
 
     fn collect_surface_messages(&mut self) {
@@ -1231,20 +1209,15 @@ where
         }
     }
 
-    pub(super) fn apply_window_commit(
-        &mut self,
-        did_route_change: bool,
-        did_reset: bool,
-        opened_windows: Vec<(String, Option<String>, bool)>,
-    ) {
+    pub(super) fn apply_changes(&mut self, windows: WindowCommit) {
         self.collect_surface_messages();
-        if did_route_change {
+        if windows.routed {
             self.sync_window_target();
         }
-        if did_reset {
+        if windows.reset {
             self.broadcast_auth_fence_if_attached();
         }
-        for (url, target_id, reuse) in opened_windows {
+        for (url, target_id, reuse) in windows.opened {
             self.push_open_intent(url, target_id, reuse);
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]

@@ -251,20 +251,8 @@ where
                 .plan
                 .router
                 .is_some_and(|s| session.slot(s) != prev_router.as_ref());
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
-        let (did_reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
-        self.view.status.changed(routed);
-        self.apply_window_commit(routed, did_reset, opened);
+        let windows = self.project_window(routed, false);
+        self.apply_changes(windows);
         Ok(())
     }
 
@@ -327,24 +315,8 @@ where
         let index = self.log.forgotten + self.log.turns.len() as u64;
         match session.write_slots(writes, journal_lines) {
             Ok(changed) => {
-                let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-                if routed {
-                    routing::reproject::<DATA, ROUTES, SELECT>(
-                        &self.plan,
-                        session,
-                        self.window.split_geometry(),
-                        &mut self.url,
-                        &mut self.view.entries,
-                        &self.view.covered,
-                    );
-                }
-                let (did_reset, opened) = Self::collect_window_commit(
-                    session,
-                    &mut self.view,
-                    &mut self.window,
-                    &self.plan,
-                );
-                self.view.status.changed(routed);
+                let windows = self.project_changes(&changed, false);
+                let session = self.session.as_ref().expect("committed session");
                 let recorded: Vec<Write> = changed
                     .into_iter()
                     .map(|id| {
@@ -356,7 +328,7 @@ where
                     })
                     .collect();
                 self.record(Cause::Deliver(ticket), Verdict::Accepted, recorded);
-                self.apply_window_commit(routed, did_reset, opened);
+                self.apply_changes(windows);
                 Verdict::Accepted
             }
             Err(error) => {
