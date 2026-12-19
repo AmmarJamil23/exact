@@ -130,6 +130,8 @@ class CanvasProbe : Instrumentation() {
             check(link.parent == products)
             check(link.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             val disabled = checkNotNull(label("Opened").parent)
+            check(disabled.className == "android.widget.TextView")
+            check(disabled.extras.getCharSequence(ROLE_DESCRIPTION)?.toString() == description)
             check(!disabled.isEnabled && !disabled.isClickable)
             check(AccessibilityAction.ACTION_CLICK !in disabled.actionList)
             check(!link.performAction(AccessibilityNodeInfo.ACTION_CLICK))
