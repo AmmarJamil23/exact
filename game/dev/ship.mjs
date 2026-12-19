@@ -52,7 +52,8 @@ export function macResult({ exitCode, stderr, stdout }, image) {
 export async function macSnapshot(game, dir, testedDigest, previous) {
   captureSnapshot(game, dir, { delivery: true, expected: testedDigest, previous });
   const source = readGame(dir);
-  const native = source.manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
+  const native = source.manifest.target?.['cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))']?.dependencies?.['exact-game-native']
+    ?? source.manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
     ?? source.manifest.dependencies?.['exact-game-native'];
   if (!native?.path || native.features?.includes('wgpu')) {
     throw new Refusal('the Mac player needs the starter’s exact-game-native path dependency', 'use the starter’s native dependency without explicit wgpu features');

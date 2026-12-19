@@ -374,13 +374,14 @@ describe('the launcher and the engine command', () => {
     assert.deepEqual(calls, [['--mac']]);
   });
 
+  const desktop = 'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))';
   test('a Mac delivery disables the fallback only in its private snapshot', async () => {
     const { macSnapshot } = await import('../ship.mjs');
     const { game, at } = fresh(), source = readGame(game);
     const original = read(source.file), lock = read(game, 'Cargo.lock');
     const dir = join(at, 'player');
     const copy = await macSnapshot(source, dir);
-    const native = doc => doc.target['cfg(not(target_arch = "wasm32"))'].dependencies['exact-game-native'];
+    const native = doc => doc.target[desktop].dependencies['exact-game-native'];
     assert.equal(native(copy.manifest)['default-features'], false);
     assert.equal(native(source.manifest)['default-features'], undefined);
     assert.equal(read(copy.dir, 'src/main.rs'), read(game, 'src/main.rs'));
@@ -388,6 +389,18 @@ describe('the launcher and the engine command', () => {
     assert.equal(read(game, 'Cargo.lock'), lock);
     edit(source.file, 'exact-game-native =', 'something-else =');
     await assert.rejects(macSnapshot(readGame(game), join(at, 'other')), /exact-game-native/);
+  });
+
+  test('the Mac delivery still accepts games with the original non-web host dependency', async () => {
+    const { macSnapshot } = await import('../ship.mjs');
+    const { game, at } = fresh(), source = readGame(game);
+    const legacy = 'cfg(not(target_arch = "wasm32"))';
+    const targets = source.manifest.target;
+    targets[legacy] = targets[desktop];
+    delete targets[desktop];
+    writeFileSync(source.file, Bun.TOML.stringify(source.manifest));
+    const copy = await macSnapshot(readGame(game), join(at, 'legacy'));
+    assert.equal(copy.manifest.target[legacy].dependencies['exact-game-native']['default-features'], false);
   });
 
   test('the Mac baker takes a name absent from the game and dependency locks', async () => {
