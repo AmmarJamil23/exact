@@ -12,8 +12,12 @@ use exact_core::style_ir::{
 use exact_plan::{BindingKind, BindingsRow, Plan, Value};
 
 impl Links {
-    pub(crate) fn sheet_headers(self, p: &Plan) -> Option<Box<crate::tags::SheetHeaders>> {
-        if !self.admission_host().uikit_viewport(self.style_column) {
+    pub(crate) fn sheet_headers(
+        self,
+        p: &Plan,
+        host: crate::AdmissionHost,
+    ) -> Option<Box<crate::tags::SheetHeaders>> {
+        if !host.uikit_viewport(self.style_column) {
             return None;
         }
         (self.native?.sheet_headers?)(p)
@@ -166,7 +170,7 @@ pub(crate) fn mount_operands(
         }
         dynamic = (!map.is_empty()).then_some((unit, map));
     }
-    let sheet_headers = links.sheet_headers(p);
+    let sheet_headers = links.sheet_headers(p, links.admission_host());
     (paint.is_some() || values.is_some() || dynamic.is_some() || sheet_headers.is_some()).then(
         || {
             Box::new(Mounted {
