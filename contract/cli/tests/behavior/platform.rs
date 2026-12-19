@@ -155,3 +155,119 @@ component Hidden:
     assert!(web.encode().windows(7).any(|s| s == b"Focused"));
     assert!(!web.encode().windows(5).any(|s| s == b"Other"));
 }
+
+#[test]
+fn platform_preserves_trapping_left_operand() {
+    let source = r#"type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  state n = 1
+  action change:
+    n = 1.5
+  view:
+    column:
+      button "Change" testId="change" press=change
+      let ok = range(n).length > 0
+      if ok || page.platform == "ios":
+        text "live"
+"#;
+    for (op, target) in [("||", "ios"), ("&&", "android")] {
+        let (plain, selected) = plans(&source.replace("||", op), target);
+        let press = |plan| {
+            let mut app = Runner::boot(
+                plan,
+                NoData,
+                Kernel::with_monospace(),
+                Default::default(),
+                "/",
+            )
+            .unwrap();
+            let button = app.kernel().find_by_test_id("change")[0];
+            app.dispatch(button, Event::Press).err()
+        };
+        let trap = press(plain);
+        assert!(
+            trap.as_deref().is_some_and(|e| e.contains("RangeCount")),
+            "{op}: {trap:?}"
+        );
+        assert_eq!(press(selected), trap, "{op}");
+    }
+}
+
+#[test]
+fn platform_discarded_fill_does_not_hoist_device_facts() {
+    let source = r#"type Page = { platform: string }
+component App:
+  view:
+    Frame():
+      Details()
+component Frame:
+  slot
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform != "web":
+        children
+      else:
+        text "Other"
+type Facts = { frozen: bool }
+component Details:
+  resource info = exactPage() as shape Facts
+  view:
+    text (info.frozen ? "Cold" : "Warm")
+"#;
+    let (plain, selected) = plans(source, "web");
+    assert_eq!(plain.resources.len(), 2);
+    assert!(selected.resources.is_empty());
+}
+
+#[test]
+fn platform_preserves_route_components() {
+    let (_, selected) = plans(
+        r#"routes nav:
+  home "/" Home
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  view:
+    column:
+      if page.platform == "web":
+        text "web"
+      outlet
+component Home:
+  view:
+    text "Home"
+"#,
+        "ios",
+    );
+    assert!(selected.resources.is_empty());
+    assert!(selected.encode().windows(4).any(|s| s == b"Home"));
+}
+
+const GUARDED: &str = r#"routes nav:
+  home "/"
+  private "/private":
+    when isWeb else redirect home
+type Page = { platform: string }
+component App:
+  resource page = exactPage() as shape Page
+  derive isWeb = page.platform == "web"
+  view:
+    column:
+      text top(nav).name
+"#;
+
+#[test]
+fn platform_resolves_root_bindings_in_route_guards() {
+    let (_, selected) = plans(GUARDED, "ios");
+    assert!(selected.resources.is_empty());
+}
+
+#[test]
+fn platform_checks_route_guard_literals_without_a_target() {
+    let typo = GUARDED
+        .replace("when isWeb", "when page.platform == \"wbe\"")
+        .replace("  derive isWeb = page.platform == \"web\"\n", "");
+    let err = contract::compile(&typo).unwrap_err();
+    assert_eq!(err.id, "type-page-platform");
+}

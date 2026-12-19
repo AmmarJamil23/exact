@@ -76,7 +76,7 @@ fn read_manifest(
 
 impl Manifest {
     /// App-owned packages linked ahead of use in the primary executable.
-    pub(crate) fn linked_locals(&self) -> impl Iterator<Item = &str> {
+    pub fn linked_locals(&self) -> impl Iterator<Item = &str> {
         self.json["link"]
             .as_array()
             .into_iter()

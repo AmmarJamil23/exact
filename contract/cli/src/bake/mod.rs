@@ -15,7 +15,6 @@ use exact_plan_analysis::viewport;
 mod facts;
 pub(crate) mod layout;
 mod tree;
-pub(crate) use facts::page_answer;
 use facts::{host_fact_answer, resources_reading_clock};
 pub(crate) use layout::Frame;
 use std::cell::RefCell;

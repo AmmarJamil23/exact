@@ -7,38 +7,6 @@ use exact_plan_analysis::{
 };
 use std::collections::BTreeMap;
 
-pub(crate) fn page_answer(plan: &Plan, shape: exact_plan::TypesId) -> Result<Value, String> {
-    let ty = plan.type_(shape);
-    if ty.kind != TypeKind::Record {
-        return Err("exactPage() answers a record".into());
-    }
-    let page = page::Page::default();
-    let mut values = Vec::with_capacity(ty.fields.len as usize);
-    for f in ty.fields.iter() {
-        let field = plan.field(f);
-        let name = plan.str(field.name);
-        let value = match name {
-            "name" => Value::str(""),
-            _ => page.field(name).ok_or_else(|| {
-                format!(
-                    "exactPage() has no field `{name}`. Choose from {}.",
-                    page::FIELDS.join(", ")
-                )
-            })?,
-        };
-        if !value.conforms(plan, field.ty) {
-            let expected = match value {
-                Value::Bool(_) => "bool",
-                Value::Number(_) => "number",
-                _ => "string",
-            };
-            return Err(format!("exactPage() expects `{name}: {expected}`"));
-        }
-        values.push(value);
-    }
-    Ok(Value::record(values))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn host_fact_answer(
     plan: &Plan,
@@ -139,7 +107,9 @@ pub(super) fn host_fact_answer(
         }
         s if s == page::SOURCE => {
             require_record()?;
-            page_answer(plan, row.ty).map(Some).map_err(unavailable)
+            page::static_answer(plan, row.ty)
+                .map(Some)
+                .map_err(unavailable)
         }
         "exactActivities" => {
             require_record()?;

@@ -1087,62 +1087,84 @@ fn share_view_props(
     Ok(())
 }
 
-// The least fixed point matters for cycles: a slot reached again through a
-// recursive component only renders a fill if another path reaches `children`.
-// Each component is scanned once per newly proven renderer, so empty fills
-// cannot cause an unbounded recursive search during the depth preflight.
-pub(super) fn discarded_slots(file: &crate::File) -> BTreeSet<String> {
-    let mut rendered = BTreeSet::new();
+// An empty name denotes the default slot, as in split_slot_children.
+fn fill_name(node: &Node) -> &str {
+    match node {
+        Node::Section { name, .. } => name,
+        _ => "",
+    }
+}
+
+// A forwarded fill renders only if the receiver reaches that slot. Start
+// with no slots so a cycle cannot justify its own reachability.
+fn rendered_slots(file: &File, named: bool) -> BTreeMap<String, BTreeSet<String>> {
+    let mut rendered = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut pending: Vec<&Node> = Vec::new();
     loop {
         let mut changed = false;
-        for component in &file.components {
-            if component.slot
-                && !rendered.contains(&component.name)
-                && renders_fill(&component.view, &rendered)
-            {
-                rendered.insert(component.name.clone());
-                changed = true;
+        for c in file.components.iter().filter(|c| c.slot) {
+            if !named && rendered.contains_key(&c.name) {
+                continue;
+            }
+            pending.extend(&c.view);
+            while let Some(node) = pending.pop() {
+                let slot = match node {
+                    Node::Children { .. } => "",
+                    Node::Slot { name, .. } => name.as_deref().unwrap_or_default(),
+                    Node::Use { name, children, .. } => {
+                        if let Some(slots) = rendered.get(name) {
+                            pending.extend(
+                                children
+                                    .iter()
+                                    .filter(|n| !named || slots.contains(fill_name(n))),
+                            );
+                        }
+                        continue;
+                    }
+                    _ => {
+                        pending.extend(node.child_lists().flatten());
+                        continue;
+                    }
+                };
+                changed |= rendered
+                    .entry(c.name.clone())
+                    .or_default()
+                    .insert(slot.to_owned());
+                if !named {
+                    pending.clear();
+                    break;
+                }
             }
         }
         if !changed {
-            break;
+            return rendered;
         }
     }
+}
+
+pub(super) fn discarded_slots(file: &File) -> BTreeSet<String> {
+    let rendered = rendered_slots(file, false);
     file.components
         .iter()
-        // A slotless component renders no fill either: its children are an
-        // error (`syntax-no-slot`), refused before they are copied.
-        .filter(|component| !component.slot || !rendered.contains(&component.name))
-        .map(|component| component.name.clone())
+        .filter(|c| !rendered.contains_key(&c.name))
+        .map(|c| c.name.clone())
         .collect()
 }
 
-fn renders_fill(nodes: &[Node], rendered: &BTreeSet<String>) -> bool {
-    let mut pending: Vec<_> = nodes.iter().collect();
-    while let Some(node) = pending.pop() {
-        match node {
-            Node::Children { .. } | Node::Slot { .. } => return true,
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => pending.extend(children),
-            Node::When {
-                then, otherwise, ..
-            } => pending.extend(then.iter().chain(otherwise)),
-            Node::Each { body, .. } => pending.extend(body),
-            Node::Match { some, none, .. } => pending.extend(some.1.iter().chain(none)),
-            Node::MatchArms { arms, .. } => {
-                pending.extend(arms.iter().flat_map(|arm| arm.body.iter()))
+/// Drop unused fills on a checked specialization before following component
+/// uses for admission or hoisting device facts.
+pub fn discard_unrendered_fills(file: &mut File) {
+    let rendered = rendered_slots(file, true);
+    for c in &mut file.components {
+        let mut pending: Vec<_> = c.view.iter_mut().collect();
+        while let Some(node) = pending.pop() {
+            if let Node::Use { name, children, .. } = node {
+                let slots = rendered.get(name);
+                children.retain(|child| slots.is_some_and(|s| s.contains(fill_name(child))));
             }
-            Node::Use { name, children, .. } => {
-                if !children.is_empty() && rendered.contains(name) {
-                    pending.extend(children);
-                }
-            }
-            Node::Empty(_) | Node::Hole(_) => {}
+            pending.extend(node.child_lists_mut().flatten());
         }
     }
-    false
 }
 
 /// Return None if the view exceeds the remaining depth budget.

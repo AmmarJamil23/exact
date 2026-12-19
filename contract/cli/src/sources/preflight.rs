@@ -72,14 +72,11 @@ fn finish_admission(mut loader: Loader<'_, '_>, path: &Path, refused: &mut Refus
         return Err(edge_errors);
     }
     // Preserve partial checking of syntax failures without a package refusal.
-    let loaded = loader.finish(
-        path,
-        if refused.whole {
-            Err(Vec::new())
-        } else {
-            Ok(())
-        },
-    );
+    let loaded = match loader.resolved.take() {
+        Some(file) => Ok(file),
+        None if refused.whole => Err(Vec::new()),
+        None => loader.finish(path, Ok(())),
+    };
     loader.observe_paths();
     let later = std::mem::take(&mut loader.refused);
     refused.errors.extend(later.errors);
@@ -230,6 +227,56 @@ fn with_admitted_entry<T>(
 
 fn watch_source(manifest: &Manifest) -> Option<String> {
     manifest.watch().ok().flatten().map(|watch| watch.source)
+}
+
+fn check_images(
+    host: &str,
+    files: &[&File],
+    reached: impl Iterator<Item = (usize, usize)>,
+    imports: Option<&ImportScopes>,
+    errors: &mut Vec<CompileError>,
+) {
+    let functions = std::cell::LazyCell::new(|| {
+        let mut bodies = HashMap::new();
+        for (unit, source) in files.iter().enumerate() {
+            for f in &source.fns {
+                let key = scoped(imports, unit, super::Kind::Call, &f.name);
+                bodies.insert(key, (unit, &f.body));
+            }
+        }
+        bodies
+    });
+    for (unit, index) in reached {
+        for node in Node::walk(&files[unit].components[index].view) {
+            let Node::Element {
+                tag, positional, ..
+            } = node
+            else {
+                continue;
+            };
+            if tag != "image" {
+                continue;
+            }
+            let Some(src) = positional.first() else {
+                continue;
+            };
+            match host {
+                "android" => check_android_image(src, errors),
+                "ios"
+                    if refused_image_data_url(unit, src, imports, |name| {
+                        functions.get(name).copied()
+                    }) =>
+                {
+                    errors.push(super::name_error(
+                            "ios-image-data-url",
+                            "iOS cannot load this image data URL. For SVG, bind `d` and `fill` on a `path` inside an inline `svg`. For raster images, use a PNG asset.".into(),
+                            src.span(),
+                        ));
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 // Follow possible source values only. A path in a condition need not be an image.
@@ -520,7 +567,6 @@ impl Loader<'_, '_> {
                 }
             }
         }
-        self.check_local_tags(&manifest);
         let own = self.packages(&calls);
         // Each loaded interface's web provider is selected once: admission
         // checks its requirements and the package record keeps the same one.
@@ -664,80 +710,27 @@ impl Loader<'_, '_> {
             }
         }
         let mut imports = self.admission_scopes();
-        // Image and provider preflight precede file merging. Inspect the same
-        // selection here, then restore the full sources for language checks.
-        let mut originals = Vec::new();
         if primary {
             self.sources.platform = MODULE_TARGETS
                 .iter()
                 .copied()
                 .find(|&name| target == Some(name));
-            if let Some(host) = self.sources.platform {
-                for (id, unit) in self.units.iter_mut().enumerate() {
-                    match crate::platform::select(&unit.file, Some(host)) {
-                        Ok(Some(file)) => {
-                            originals.push((id, std::mem::replace(&mut unit.file, file)))
-                        }
-                        Ok(None) => {}
-                        Err(e) => self.edge_errors.push(e),
-                    }
-                }
-            }
         }
         let (roots, reached) = self.reached(imports.as_ref(), primary, &names);
         let mut tags = BTreeSet::new();
-        let functions = std::cell::LazyCell::new(|| {
-            let mut bodies = HashMap::new();
-            for (unit, source) in self.units.iter().enumerate() {
-                for f in &source.file.fns {
-                    let key = scoped(imports.as_ref(), unit, super::Kind::Call, &f.name);
-                    bodies.insert(key, (unit, &f.body));
-                }
-            }
-            bodies
-        });
         for &(unit, index) in &reached {
             for node in Node::walk(&self.units[unit].file.components[index].view) {
-                let Node::Element {
-                    tag, positional, ..
-                } = node
-                else {
-                    continue;
-                };
-                if contract_lower::is_module_tag(tag) {
-                    tags.insert(
-                        scoped(imports.as_ref(), unit, super::Kind::Component, tag).to_owned(),
-                    );
-                }
-                if !primary || tag != "image" {
-                    continue;
-                }
-                let Some(src) = positional.first() else {
-                    continue;
-                };
-                match target {
-                    Some("android") => check_android_image(src, &mut self.edge_errors),
-                    Some("ios")
-                        if refused_image_data_url(unit, src, imports.as_ref(), |name| {
-                            functions.get(name).copied()
-                        }) =>
-                    {
-                        self.edge_errors.push(super::name_error(
-                            "ios-image-data-url",
-                            "iOS cannot load this image data URL. For SVG, bind `d` and `fill` on a `path` inside an inline `svg`. For raster images, use a PNG asset.".into(),
-                            src.span(),
-                        ));
+                if let Node::Element { tag, .. } = node {
+                    if contract_lower::is_module_tag(tag) {
+                        tags.insert(
+                            scoped(imports.as_ref(), unit, super::Kind::Component, tag).to_owned(),
+                        );
                     }
-                    _ => {}
                 }
             }
         }
         let before = self.units.len();
-        // The unselected tags still need declarations for type checking.
-        let unselected_views = originals
-            .iter()
-            .any(|(_, file)| !contract_lower::module_tags(file).is_empty());
-        if let Err(errors) = self.load_view_packages(&tags, unselected_views) {
+        if let Err(errors) = self.load_view_packages(&tags) {
             self.edge_errors.extend(errors);
         }
         if self.units.len() != before {
@@ -745,6 +738,7 @@ impl Loader<'_, '_> {
         }
         let (mut calls, writes_clipboard) =
             self.operations(imports.as_ref(), &roots, &reached, clipboard);
+        let mut writer = None;
         if writes_clipboard {
             let before = self.units.len();
             match self.load_clipboard_writer() {
@@ -755,7 +749,7 @@ impl Loader<'_, '_> {
                     }
                     if let Some((unique, _)) = &imports {
                         match unique[unit].get(&(super::Kind::Call, "writeText".into())) {
-                            Some(name) => { calls.insert(name.clone()); }
+                            Some(name) => writer = Some(name.clone()),
                             None => self.edge_errors.push(super::name_error("contract-use-declaration",
                                 "The installed clipboard declaration has no `writeText` operation. Restore the SDK declaration.".into(), Default::default())),
                         }
@@ -764,9 +758,50 @@ impl Loader<'_, '_> {
                 Err(errors) => self.edge_errors.extend(errors),
             }
         }
-        for (id, file) in originals {
-            self.units[id].file = file;
+        self.imports = imports;
+        self.keep_going = false;
+        self.check_local_tags(manifest);
+        if let Some(host) = self.sources.platform {
+            // This scan only schedules resolution. Imports may rename a device source.
+            let device = self.units.iter().any(|u| {
+                u.file.components.iter().chain(&u.file.members).any(|c| {
+                    c.resources
+                        .iter()
+                        .any(contract_syntax::inline::reads_device)
+                })
+            });
+            if device && self.complete() {
+                if let Err(errors) = self.resolve_target(manifest, host, &names) {
+                    self.edge_errors.extend(errors);
+                }
+            } else if matches!(host, "ios" | "android") {
+                let files: Vec<_> = self.units.iter().map(|u| &u.file).collect();
+                check_images(
+                    host,
+                    &files,
+                    reached.into_iter(),
+                    self.imports.as_ref(),
+                    &mut self.edge_errors,
+                );
+            }
+            if let Some(file) = self.sources.selected.as_deref_mut() {
+                tags = contract_lower::module_tags(file)
+                    .into_iter()
+                    .map(|(tag, _)| tag)
+                    .collect();
+                calls = contract_syntax::scope::sources(file).into_iter().collect();
+                calls.extend(
+                    file.modules
+                        .iter()
+                        .filter(|m| m.handler.is_some())
+                        .map(|m| m.name.clone()),
+                );
+                if !calls.contains("copyText") {
+                    writer = None;
+                }
+            }
         }
+        calls.extend(writer);
         calls.extend(tags);
         calls.extend(
             self.sources
@@ -775,8 +810,6 @@ impl Loader<'_, '_> {
                 .filter(|view| self.sources.linked_locals.contains(&view.package))
                 .map(|view| view.tag.clone()),
         );
-        self.imports = imports;
-        self.keep_going = false;
         let sources = &self.sources;
         for error in &mut self.edge_errors {
             if error.file.is_none() {
@@ -784,6 +817,47 @@ impl Loader<'_, '_> {
             }
         }
         calls
+    }
+
+    // Only the resolved declarations can identify the built-in page. Retain
+    // the original for language checks and share the selection with lowering.
+    fn resolve_target(
+        &mut self,
+        manifest: &Manifest,
+        host: &str,
+        names: &[String],
+    ) -> Result<(), Vec<CompileError>> {
+        let roots: Vec<_> = names
+            .iter()
+            .map(|name| scoped(self.imports.as_ref(), 0, super::Kind::Component, name).to_owned())
+            .collect();
+        self.sources.manifest = Some(manifest.clone());
+        self.resolved = Some(self.finish(&self.root_given.clone(), Ok(()))?);
+        let file = self.resolved.as_ref().unwrap();
+        let (selected, live) = crate::platform::select(file, host, &roots)
+            .map_err(|e| vec![self.sources.resolve(e)])?;
+        if matches!(host, "ios" | "android") {
+            let input = selected.as_ref().unwrap_or(file);
+            let reached = input
+                .components
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| live.contains(&c.name).then_some((0, i)));
+            check_images(host, &[input], reached, None, &mut self.edge_errors);
+        }
+        self.sources.selected = selected.map(Box::new);
+        Ok(())
+    }
+
+    fn package_modules(&self, index: usize) -> impl Iterator<Item = &contract_syntax::ModuleDecl> {
+        let merged = self.resolved.is_some();
+        let modules = match &self.resolved {
+            Some(file) => file.modules.as_slice(),
+            None => self.units.get(index).map_or(&[][..], |u| &u.file.modules),
+        };
+        modules
+            .iter()
+            .filter(move |m| !merged || m.span.source_id as usize == index)
     }
 
     // Match admission's reachable, unshadowed copyText calls before allocating plan names.
@@ -994,10 +1068,8 @@ impl Loader<'_, '_> {
                     .iter()
                     .map(|name| (*name).to_owned())
                     .collect(),
-                events: self.units[*index]
-                    .file
-                    .modules
-                    .iter()
+                events: self
+                    .package_modules(*index)
                     .filter(|module| {
                         module.kind == contract_syntax::ModuleKind::Event
                             && package.operations.contains(module.declared.as_str())
@@ -1023,10 +1095,8 @@ impl Loader<'_, '_> {
                     .and_then(|provider| provider.as_ref().ok())
                     .map(crate::module_targets::WebProvider::identity),
                 selected_provider: providers.get(index).cloned(),
-                owner: self.units[*index]
-                    .file
-                    .modules
-                    .iter()
+                owner: self
+                    .package_modules(*index)
                     .find_map(|module| crate::module_targets::operation_owner(&module.substitute)),
             })
             .collect()
@@ -1083,17 +1153,19 @@ impl Loader<'_, '_> {
                     Origin::Pinned(name) | Origin::Package { name, .. } => name,
                     _ => return None,
                 };
-                let mut operations: BTreeSet<_> = self.units[index]
-                    .file
-                    .modules
-                    .iter()
+                let mut operations: BTreeSet<_> = self
+                    .package_modules(index)
                     .filter(|m| {
                         m.imported
-                            || self.imports.as_ref().is_some_and(|(unique, _)| {
-                                unique[index]
-                                    .get(&(super::Kind::Call, m.name.clone()))
-                                    .is_some_and(|name| calls.contains(name))
-                            })
+                            || if self.resolved.is_some() {
+                                calls.contains(&m.name)
+                            } else {
+                                self.imports.as_ref().is_some_and(|(unique, _)| {
+                                    unique[index]
+                                        .get(&(super::Kind::Call, m.name.clone()))
+                                        .is_some_and(|name| calls.contains(name))
+                                })
+                            }
                     })
                     .map(|m| m.declared.as_str())
                     .collect();

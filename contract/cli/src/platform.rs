@@ -1,6 +1,10 @@
 //! Specialize only comparisons whose receiver belongs to this component (LLP 1258.003 D4).
 use crate::CompileError;
-use contract_syntax::{inline::reads_device, BinOp, Component, Expr, File, Node, Stmt, UnOp};
+use contract_syntax::{
+    ast_routes::RoutesDecl,
+    inline::{discard_unrendered_fills, reads_device},
+    BinOp, Component, Expr, File, Node, Stmt, TypeExpr, UnOp,
+};
 use exact_plan::page;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,14 +26,83 @@ struct Selection<'a> {
 
 type Result<T> = std::result::Result<T, CompileError>;
 
-fn page_resource(r: &contract_syntax::ResourceDecl) -> bool {
-    r.source == page::SOURCE && reads_device(r)
+pub(super) fn check_literals(file: &File) -> Result<()> {
+    fold(file, None, &mut Vec::new()).map(drop)
 }
 
-pub(super) fn select(file: &File, host: Option<&str>) -> Result<Option<File>> {
+/// The selected tree and the components whose host requirements apply.
+/// The original stays intact when no comparison has a proven result.
+pub(super) fn select(
+    file: &File,
+    host: &str,
+    roots: &[String],
+) -> Result<(Option<File>, BTreeSet<String>)> {
+    let mut incompatible = Vec::new();
+    let mut selected = fold(file, Some(host), &mut incompatible)?;
+    if let Some(input) = &mut selected {
+        discard_unrendered_fills(input);
+    }
+    let live = reachable(selected.as_ref().unwrap_or(file), roots);
+    for (component, span) in incompatible {
+        if live.contains(component) {
+            return Err(crate::sources::name_error(
+                "resources.host-fact-fields",
+                format!("The platform enum excludes {host:?}. Include {host:?} or declare platform as string."),
+                span,
+            ));
+        }
+    }
+    if let Some(input) = &mut selected {
+        input.components.retain(|c| live.contains(&c.name));
+    }
+    Ok((selected, live))
+}
+
+// A resolved module or declared data source owns its name even if it is
+// spelled like a reserved source. Only the built-in has a fixed answer.
+fn fold<'a>(
+    file: &'a File,
+    host: Option<&str>,
+    incompatible: &mut Vec<(&'a str, contract_syntax::Span)>,
+) -> Result<Option<File>> {
+    if file.modules.iter().any(|m| m.name == page::SOURCE)
+        || file.sources.iter().any(|s| s.name == page::SOURCE)
+    {
+        return Ok(None);
+    }
     let mut selected = None;
     for (index, component) in file.components.iter().enumerate() {
-        if !component.resources.iter().any(page_resource) {
+        let mut scope = Scope::new();
+        for r in &component.resources {
+            if r.source != page::SOURCE || !reads_device(r) {
+                continue;
+            }
+            if let Some(host) = host {
+                let TypeExpr::Named(name, _) = &r.shape else {
+                    continue;
+                };
+                let Some(shape) = file.shapes.iter().find(|s| s.name == *name) else {
+                    continue;
+                };
+                match shape
+                    .fields
+                    .iter()
+                    .find(|f| f.name == "platform")
+                    .map(|f| &f.ty)
+                {
+                    Some(TypeExpr::Named(t, _)) if t == "string" => {}
+                    Some(TypeExpr::Enum(values, _)) => {
+                        if !values.iter().any(|v| v == host) {
+                            incompatible.push((&component.name, r.span));
+                            continue;
+                        }
+                    }
+                    _ => continue,
+                }
+            }
+            scope.insert(r.name.clone(), Fact::Page);
+        }
+        if scope.is_empty() {
             continue;
         }
         let mut pass = Selection {
@@ -38,32 +111,58 @@ pub(super) fn select(file: &File, host: Option<&str>) -> Result<Option<File>> {
             reads: BTreeSet::new(),
         };
         let mut c = component.clone();
-        pass.component(&mut c)?;
+        let mut routes = file.routes.as_ref().filter(|_| index == 0).cloned();
+        pass.component(&mut c, scope, routes.as_mut())?;
         if pass.changed {
-            selected.get_or_insert_with(|| file.clone()).components[index] = c;
+            let out = selected.get_or_insert_with(|| file.clone());
+            out.components[index] = c;
+            if index == 0 {
+                out.routes = routes;
+            }
         }
     }
     Ok(selected)
 }
 
-// Expansion hoists device facts even from children whose last use disappeared.
-// Resolve uses only after imports have been merged into one component namespace.
-pub(super) fn prune_children(file: &mut File) {
+fn reachable(file: &File, other_roots: &[String]) -> BTreeSet<String> {
+    let Some(root) = file.components.first() else {
+        return BTreeSet::new();
+    };
     let components: BTreeMap<_, _> = file.components.iter().map(|c| (&c.name, c)).collect();
     let mut live = BTreeSet::new();
-    let mut pending = vec![&file.components[0]];
+    let mut pending = vec![root];
+    pending.extend(
+        other_roots
+            .iter()
+            .filter_map(|name| components.get(name).copied()),
+    );
+    if let Some(routes) = &file.routes {
+        pending.extend(
+            routes
+                .rows
+                .iter()
+                .filter_map(|r| components.get(r.component.as_ref()?).copied()),
+        );
+        for attr in routes
+            .fields
+            .iter()
+            .chain(routes.rows.iter().flat_map(|r| &r.fields))
+        {
+            if let Expr::Ident(name, _) = &attr.value {
+                pending.extend(components.get(name).copied());
+            }
+        }
+    }
     while let Some(c) = pending.pop() {
         if live.insert(c.name.clone()) {
             for node in Node::walk(&c.view) {
                 if let Node::Use { name, .. } = node {
-                    if let Some(child) = components.get(name) {
-                        pending.push(*child);
-                    }
+                    pending.extend(components.get(name).copied());
                 }
             }
         }
     }
-    file.components.retain(|c| live.contains(&c.name));
+    live
 }
 
 fn literal_or_fact(e: &Expr, fact: Fact) -> Fact {
@@ -74,13 +173,12 @@ fn literal_or_fact(e: &Expr, fact: Fact) -> Fact {
 }
 
 impl Selection<'_> {
-    fn component(&mut self, c: &mut Component) -> Result<()> {
-        let mut scope: Scope = c
-            .resources
-            .iter()
-            .filter(|r| page_resource(r))
-            .map(|r| (r.name.clone(), Fact::Page))
-            .collect();
+    fn component(
+        &mut self,
+        c: &mut Component,
+        mut scope: Scope,
+        routes: Option<&mut RoutesDecl>,
+    ) -> Result<()> {
         let mut bodies = c.derives.clone();
         // Derives may refer to a later declaration. Only add a binding once.
         loop {
@@ -104,6 +202,16 @@ impl Selection<'_> {
         for (d, folded) in c.derives.iter_mut().zip(bodies) {
             if !scope.contains_key(&d.name) {
                 *d = folded;
+            }
+        }
+        if let Some(routes) = routes {
+            for row in &mut routes.rows {
+                if let Some(guard) = &mut row.guard {
+                    self.root(&mut guard.condition, &scope)?;
+                }
+                for attr in &mut row.fields {
+                    self.root(&mut attr.value, &scope)?;
+                }
             }
         }
         self.nodes(&mut c.view, &scope)?;
@@ -177,8 +285,9 @@ impl Selection<'_> {
             }
             c.derives
                 .retain(|d| !scope.contains_key(&d.name) || self.reads.contains(&d.name));
-            c.resources
-                .retain(|r| !page_resource(r) || self.reads.contains(&r.name));
+            c.resources.retain(|r| {
+                scope.get(&r.name) != Some(&Fact::Page) || self.reads.contains(&r.name)
+            });
         }
         Ok(())
     }
@@ -204,26 +313,16 @@ impl Selection<'_> {
         Ok(fact)
     }
 
-    // A live read in the chosen arm must agree with its guard even before
-    // hydration. Without a proven comparison the entire clone is discarded.
-    fn platform(&self, expr: &mut Expr) -> Fact {
-        if let Some(host) = self.host {
-            *expr = Expr::Str(host.into(), expr.span());
-        }
-        Fact::Platform
-    }
-
     fn expr(&mut self, e: &mut Expr, scope: &Scope) -> Result<Fact> {
         use Fact::*;
         let value = match e {
             Expr::Ident(n, _) => match scope.get(n).copied().unwrap_or(Unknown) {
                 Test(value) => value,
-                Platform => return Ok(self.platform(e)),
                 fact => return Ok(fact),
             },
             Expr::Member(base, field, _) if field == "platform" => {
                 return Ok(if self.expr(base, scope)? == Page {
-                    self.platform(e)
+                    Platform
                 } else {
                     Unknown
                 });
@@ -272,13 +371,12 @@ impl Selection<'_> {
                     }
                     value
                 } else if let Test(value) = right {
-                    // Do not discard an arbitrary evaluation on the left. A
-                    // binding or a field of the synchronous page is total.
+                    // A local read may evaluate a trapping view binding.
                     if value == and {
                         *e = *a.clone();
                         return Ok(literal_or_fact(e, left));
                     }
-                    if !matches!(a.as_ref(), Expr::Bool(..) | Expr::Ident(..))
+                    if !matches!(a.as_ref(), Expr::Bool(..))
                         && !matches!(a.as_ref(), Expr::Member(base, ..) if matches!(base.as_ref(), Expr::Ident(n, _) if scope.get(n) == Some(&Page)))
                     {
                         return Ok(Unknown);
@@ -524,36 +622,40 @@ pub(super) fn forwarded(file: &File) -> BTreeSet<(u32, u32)> {
     fn visit<'a>(
         nodes: &'a [Node],
         inputs: &mut BTreeSet<&'a str>,
+        guarded: bool,
+        calls: &mut BTreeSet<&'a str>,
         out: &mut BTreeSet<(u32, u32)>,
     ) {
         for n in nodes {
-            match n {
-                Node::When { cond, .. } if depends(cond, inputs) => {
-                    for child in n.child_lists().flat_map(Node::walk) {
-                        let span = child.span();
-                        out.insert((span.source_id, span.line));
-                        if let Node::Element { attrs, .. } = child {
-                            out.extend(attrs.iter().map(|a| (a.span.source_id, a.span.line)));
-                        }
+            if guarded {
+                let span = n.span();
+                out.insert((span.source_id, span.line));
+                match n {
+                    Node::Element { attrs, .. } => {
+                        out.extend(attrs.iter().map(|a| (a.span.source_id, a.span.line)))
                     }
-                }
-                Node::Let {
-                    name, value, body, ..
-                } if depends(value, inputs) => {
-                    let added = inputs.insert(name);
-                    visit(body, inputs, out);
-                    if added {
-                        inputs.remove(name.as_str());
+                    Node::Use { name, .. } => {
+                        calls.insert(name);
                     }
+                    _ => {}
                 }
-                _ => {
-                    for children in n.child_lists() {
-                        visit(children, inputs, out);
-                    }
+            }
+            let guarded = guarded || matches!(n, Node::When { cond, .. } if depends(cond, inputs));
+            let binding = match n {
+                Node::Let { name, value, .. } if depends(value, inputs) && inputs.insert(name) => {
+                    Some(name)
                 }
+                _ => None,
+            };
+            for children in n.child_lists() {
+                visit(children, inputs, guarded, calls, out);
+            }
+            if let Some(name) = binding {
+                inputs.remove(name.as_str());
             }
         }
     }
+    let mut calls = BTreeSet::new();
     let mut out = BTreeSet::new();
     for c in &file.components {
         let mut inputs: BTreeSet<_> = c
@@ -576,7 +678,15 @@ pub(super) fn forwarded(file: &File) -> BTreeSet<(u32, u32)> {
                 break;
             }
         }
-        visit(&c.view, &mut inputs, &mut out);
+        visit(&c.view, &mut inputs, false, &mut calls, &mut out);
+    }
+    let mut seen = BTreeSet::new();
+    while let Some(name) = calls.pop_first() {
+        if seen.insert(name) {
+            if let Some(c) = file.components.iter().find(|c| c.name == name) {
+                visit(&c.view, &mut BTreeSet::new(), true, &mut calls, &mut out);
+            }
+        }
     }
     out
 }

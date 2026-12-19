@@ -36,6 +36,7 @@ mod vnext;
 pub use derives::resolved_derives;
 pub use subst::subst_values;
 use subst::{renamed_locals, subst_expr, subst_stmts, Subst};
+pub use use_node::discard_unrendered_fills;
 
 fn err<T>(
     id: &'static str,

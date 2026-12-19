@@ -54,6 +54,7 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
+    pub(crate) selected: Option<Box<File>>,
     pub(crate) platform: Option<&'static str>,
     pub(crate) forwarded: std::collections::BTreeSet<(u32, u32)>,
     /// Watch plans share GUI lowering but have their own root and tools.
@@ -671,6 +672,7 @@ struct Loader<'a, 'b> {
     // its source id. Only the active stack decides cycles.
     active: Vec<PathBuf>,
     units: Vec<Unit>,
+    resolved: Option<File>,
     cache: HashMap<PathBuf, usize>,
     /// What `scope` found each file lacks, when it refused for that.
     fixes: Vec<uses::UseFix>,
@@ -722,6 +724,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
+                selected: None,
                 platform: None,
                 forwarded: Default::default(),
                 watch_entry: false,
@@ -754,6 +757,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             },
             active: vec![root_key.to_path_buf()],
             units: Vec::new(),
+            resolved: None,
             cache: HashMap::new(),
             fixes: Vec::new(),
             proposed: Vec::new(),
@@ -1216,6 +1220,8 @@ impl Loader<'_, '_> {
             }
         }
         self.splice_members();
+        // Package admission still needs each declaration's unique name.
+        self.imports = Some((unique, Vec::new()));
         Ok((self.merge(), scopes))
     }
 

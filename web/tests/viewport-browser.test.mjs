@@ -59,6 +59,17 @@ test('the reduced motion preference updates the declared transition and viewport
  });
 });
 const contrastMedia = value => ({features:[{name:'prefers-contrast',value}]});
+test('page platform agrees through a prop before and after activation', async () => {
+  const labels = "[...document.querySelectorAll('div:not(:has(*))')].map(n => n.textContent)";
+  for (const name of ['page-platform', 'page-platform-dev']) {
+    const initial = await onePage(name, 800, read => read(labels), undefined, {scriptDisabled:true});
+    expect(initial).toEqual(['web', 'web']);
+    await onePage(name, 800, async read => {
+      expect(await read('viewportErrors')).toEqual([]);
+      expect(await read(labels)).toEqual(initial);
+    });
+  }
+});
 test('Forma state and optional Badge tints agree before and after activation', async () => {
   const colors = `(() => {
     const labels = [...document.querySelectorAll('div')].filter(n => !n.children.length);

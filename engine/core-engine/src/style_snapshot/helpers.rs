@@ -1,22 +1,22 @@
 //! Helpers for `style_snapshot` separated to keep every source file under the 1,500-line cap.
 use exact_plan::{Plan, TypeKind, Value};
-use exact_plan_analysis::viewport::{Viewport, SOURCE as VIEWPORT_SOURCE};
+use exact_plan_analysis::{page, viewport::Viewport};
 
 /// Build the initial resource values and placeholder flags for a static SSR snapshot.
 pub(super) fn static_resources(plan: &Plan) -> (Vec<Option<Value>>, Vec<bool>) {
-    let (mut values, mut is_placeholder) = (
-        Vec::with_capacity(plan.resources.len()),
-        Vec::with_capacity(plan.resources.len()),
-    );
+    let mut values = Vec::with_capacity(plan.resources.len());
+    let mut is_placeholder = Vec::with_capacity(plan.resources.len());
     let viewport = Viewport::default();
     for row in &plan.resources {
-        let initial = (plan.str(row.source) == VIEWPORT_SOURCE)
+        let source = plan.str(row.source);
+        let unconditional = row.gate.is_empty() && row.each.is_empty() && row.args.is_empty();
+        let initial = (source == exact_plan_analysis::viewport::SOURCE)
             .then(|| viewport_record(plan, row.ty, viewport))
             .flatten()
-            .or_else(|| {
-                (row.initial.len != 0)
-                    .then(|| Value::from_bytes(plan.bytes(row.initial)).ok())
-                    .flatten()
+            .or_else(|| match source {
+                _ if row.initial.len != 0 => Value::from_bytes(plan.bytes(row.initial)).ok(),
+                page::SOURCE if unconditional => page::static_answer(plan, row.ty).ok(),
+                _ => None,
             });
         if let Some(val) = initial {
             values.push(Some(val));

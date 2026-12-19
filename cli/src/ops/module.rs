@@ -58,18 +58,15 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
         "web" => Target::Web,
         _ => return Err(format!("No app-owned provider host for {name:?}")),
     };
-    let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.message)?;
-    let release = local::inspect(app, &plan, target)?;
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(app.join("app.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let linked = manifest["link"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|key| key.starts_with("local/"))
-        .collect::<Vec<_>>();
+    let compiled = contract::compile_path_ported_for_target(&app.join("app.contract"), name)
+        .map_err(|errors| contract::format_compile_errors(&errors))?;
+    let (plan, map) = match &compiled {
+        contract::PortCompiled::Ordinary(plan, map) => (plan, map),
+        contract::PortCompiled::Collection(c) => (c.plan.plan(), &c.map),
+    };
+    let release = local::inspect(app, plan, target)?;
+    let (manifest, _) = map.admitted_manifest().ok_or("Missing app.json")?;
+    let linked: Vec<_> = manifest.linked_locals().collect();
     let mut text = format!(
         "App modules for {} on {name}\n",
         release.surface.artifact_id

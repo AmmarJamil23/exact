@@ -116,7 +116,7 @@ impl Loader<'_, '_> {
                 .flat_map(|u| contract_lower::module_tags(&u.file))
                 .map(|(tag, _)| tag)
                 .collect();
-            self.load_view_packages(&tags, false)?;
+            self.load_view_packages(&tags)?;
             if clipboard {
                 self.load_implicit_clipboard()?;
             }
@@ -127,10 +127,8 @@ impl Loader<'_, '_> {
     pub(super) fn load_view_packages(
         &mut self,
         tags: &BTreeSet<String>,
-        unselected_views: bool,
     ) -> Result<(), Vec<crate::CompileError>> {
-        if !unselected_views
-            && tags.is_empty()
+        if tags.is_empty()
             && !self
                 .units
                 .iter()

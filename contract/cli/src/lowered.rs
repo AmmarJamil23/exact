@@ -427,12 +427,8 @@ fn compile_loaded_lowered_with_holes(
         ret.keep_paths(sources.paths());
     }
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
-    platform::select(&file, None).map_err(|e| sources.resolve(e))?;
-    let selected = match sources.platform {
-        Some(host) => platform::select(&file, Some(host)).map_err(|e| sources.resolve(e))?,
-        None => None,
-    };
-    let (file, original) = if let Some(mut selected) = selected {
+    platform::check_literals(&file).map_err(|e| sources.resolve(e))?;
+    let (file, original) = if let Some(selected) = sources.selected.take() {
         // Validate the original tree, including structural checks that depend on
         // expansion. Only the selected tree reaches admission and publication.
         compile_file_lowered_with_holes(
@@ -452,8 +448,7 @@ fn compile_loaded_lowered_with_holes(
                 .map(|e| sources.resolve(e))
                 .collect::<Vec<_>>()
         })?;
-        platform::prune_children(&mut selected);
-        (selected, Some(file))
+        (*selected, Some(file))
     } else {
         (file, None)
     };
@@ -728,7 +723,7 @@ pub(crate) fn compile_file_lowered<'a>(
     finalize_account: Option<&'a mut FinalizeAccount<'a>>,
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
-    platform::select(file, None)?;
+    platform::check_literals(file)?;
     compile_file_lowered_with_holes(
         &mut cx,
         file,
@@ -911,7 +906,7 @@ fn compile_file_lowered_with_holes<'a>(
                     if plan.str(row.source) != exact_plan_analysis::page::SOURCE {
                         continue;
                     }
-                    if let Err(message) = bake::page_answer(plan, row.ty) {
+                    if let Err(message) = exact_plan_analysis::page::static_answer(plan, row.ty) {
                         let root = &checked.expanded.root;
                         let decl = root.resources.iter().find(|r| r.name == plan.str(row.name));
                         return Err(vec![contract_lower::LowerError {
