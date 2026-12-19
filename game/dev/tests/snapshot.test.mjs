@@ -18,7 +18,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fakeGame } from './games.mjs';
 import { loadPageShellOptions } from '../loop.mjs';
-import { buildCacheKey, devCacheRoot, snapshotCargoEnv } from '../build-cache.mjs';
+import {
+  buildCacheKey,
+  compileNativeCandidate,
+  compileSchemaCandidate,
+  compileWasmCandidate,
+  devCacheRoot,
+  generateSchemaSource,
+  snapshotCargoEnv,
+} from '../build-cache.mjs';
 import { readGame, resolvedPackages } from '../line.mjs';
 import { captureSnapshot, copyGenerationArtifacts, ignoredPreview } from '../snapshot.mjs';
 
@@ -367,6 +375,29 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     expect(res.files).toEqual([join(gen1, 'fixture.wasm')]);
     rmSync(built);
     expect(readFileSync(join(gen1, 'fixture.wasm'))).toEqual(Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+  });
+
+  test('only the preview schema skips optimization, including the first run', async () => {
+    const snapshotDir = makeTemp('preview schema ');
+    const calls = [];
+    const inputs = {
+      game: { name: 'demo', dir: snapshotDir },
+      snapshotDir,
+      targetDir: join(snapshotDir, 'target'),
+      spawn(args) {
+        calls.push(args);
+        return { stdout: 'schema', stderr: '', exited: Promise.resolve(0) };
+      },
+    };
+    expect((await generateSchemaSource(inputs)).schemaSource).toBe('schema');
+    expect((await compileSchemaCandidate(inputs)).ok).toBe(true);
+    await compileWasmCandidate(inputs);
+    await compileNativeCandidate(inputs);
+    const schema = ['--manifest-path', join(snapshotDir, 'Cargo.toml'), '--example', 'schema', '--quiet', '--config', 'profile.dev.opt-level=0'];
+    expect(calls[0]).toEqual(['cargo', 'run', ...schema]);
+    expect(calls[1]).toEqual(['cargo', 'build', ...schema]);
+    expect(calls[2]).not.toContain('--config');
+    expect(calls[3]).not.toContain('--config');
   });
 
   test('buildCacheKey and devCacheRoot stay strictly outside game/ and preserve cargoEnv isolation', () => {
