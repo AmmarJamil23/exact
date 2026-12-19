@@ -36,3 +36,9 @@ test "Retrying a failed read preserves the draft and the other error":
   expect tree missing "retry-list"
   expect text "title" == "Remember this"
   expect name "title" == "Title"
+
+test "A note the reply leaves unpinned shows no pin":
+  at "/"
+  answer fetch "https://notes.example/notes" with 200 [{"id":1,"title":"Groceries","pinned":true},{"id":2,"title":"Ideas"}]
+  expect tree has "pinned-1"
+  expect tree missing "pinned-2"
