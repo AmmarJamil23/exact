@@ -145,14 +145,14 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     return NSTextLayoutFragment(textElement: element, range: element.elementRange)
   }
 
-  private func selection(_ area: SceneTextAreaView) -> NSRange? {
-    area.isEditable && area.window?.firstResponder === area ? area.selectedRange() : nil
+  private func activeParagraphs(_ area: SceneTextAreaView) -> NSRange? {
+    guard area.isEditable, area.window?.firstResponder === area else { return nil }
+    return (area.string as NSString).paragraphRange(for: area.selectedRange())
   }
 
   func textViewDidChangeSelection(_ notification: Notification) {
     guard let area, !area.hasMarkedText(), !area.writingValue else { return }
-    let next = selection(area).map { (area.string as NSString).paragraphRange(for: $0) }
-    if next != paragraph { refresh() }
+    if activeParagraphs(area) != paragraph { refresh() }
   }
 
   // Coalesce typing and selection notifications. Keep only one parser job in flight.
@@ -166,10 +166,9 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       while let area = self.area, area.formatting === self, !area.hasMarkedText() {
         let version = self.generation
         let source = area.string
-        let selection = self.selection(area)
-        self.paragraph = selection.map { (source as NSString).paragraphRange(for: $0) }
-        let result = await Task.detached(priority: .userInitiated) {
-          MacMarkdownStyle(source, selection)
+        self.paragraph = self.activeParagraphs(area)
+        let result = await Task.detached(priority: .userInitiated) { [paragraph] in
+          MacMarkdownStyle(source, paragraph)
         }.value
         guard area.formatting === self, !area.hasMarkedText(), let style = result else { return }
         if version != self.generation || !source.utf8.elementsEqual(area.string.utf8) { continue }

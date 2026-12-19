@@ -462,7 +462,7 @@ extension ExactMacAppDelegate {
     mode(false)
     let sample =
       "\n# Shore\n🌊 [Guide](https://example.org) **tide** at https://example.org/bay"
-      + "\n[Call](tel:+15550100) or [archive](file:///private/example)\n\n---\n\n1. First"
+      + "\n[Call](tel:+15550100) or [archive](file:///private/example)\n\n---\r\n\n1. First"
     editor.setSelectedRange(NSRange(location: saved.utf16.count, length: 0))
     editor.insertText(sample, replacementRange: editor.selectedRange())
     let marked = saved + sample
@@ -483,7 +483,7 @@ extension ExactMacAppDelegate {
       editor.textStorage!.attribute(.link, at: call, effectiveRange: nil) as? URL
         == URL(string: "tel:+15550100"), "telephone link missing")
     precondition(editor.textStorage!.attribute(.link, at: archive, effectiveRange: nil) == nil)
-    let across = (marked as NSString).range(of: ")\n\n---\n\n1.")
+    let across = (marked as NSString).range(of: ")\n\n---\r\n\n1.")
     let layout = editor.textLayoutManager!
     let content = layout.textContentManager!
     func dividerVisible() -> Bool {
@@ -502,6 +502,9 @@ extension ExactMacAppDelegate {
     }
     until { dividerVisible() }
     capture("markdown")
+    // Moving left can place the caret between CR and LF.
+    editor.setSelectedRange(NSRange(location: across.location + 7, length: 0))
+    until { !dividerVisible() }
     editor.setSelectedRange(across)
     until { !dividerVisible() }
     precondition(editor.selectedRange() == across && editor.string.utf8.elementsEqual(marked.utf8))
