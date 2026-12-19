@@ -622,17 +622,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if let (Some(field), Some(eval), Some(state)) =
                     (rule.field(b.written), run, self.state.as_ref())
                 {
-                    // Each region row keeps the raw value from its last render.
-                    // Handler-free rows have no saved item scope to evaluate again.
-                    if matches!(field, Field::Style(P::LINE_HEIGHT, _)) {
-                        if let Some((_, value)) = state.region.as_ref().and_then(|region| {
-                            self.instances(region, *slot)
-                                .fields(*slot)
-                                .iter()
-                                .rfind(|(f, _)| *f == field)
-                        }) {
-                            dynamic.push((*slot, field, value.clone(), b_id));
-                            continue;
+                    // Handler-free rows have no item scope to evaluate again. A design edit
+                    // can reuse their raw line heights and leave numeric operands in place.
+                    if let (Field::Style(id, _), Some(region)) = (field, state.region.as_ref()) {
+                        if let Some((_, value)) = self
+                            .instances(region, *slot)
+                            .fields(*slot)
+                            .iter()
+                            .rfind(|(f, _)| *f == field)
+                        {
+                            if id == P::LINE_HEIGHT {
+                                dynamic.push((*slot, field, value.clone(), b_id));
+                                continue;
+                            }
+                            if changed.is_none()
+                                && id != P::FONT_FAMILY
+                                && matches!(value, Some(Value::Number(_)))
+                                && self.occurrence(*slot).is_none()
+                            {
+                                continue;
+                            }
                         }
                     }
                     let body = lower(&p.code_at(b.expr))?;
