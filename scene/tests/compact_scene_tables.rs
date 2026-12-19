@@ -2,57 +2,43 @@
 use exact_scene::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::time::Instant;
 
 struct CountingAlloc;
 
-thread_local! {
-    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
-    static LIVE_ALLOCS: Cell<isize> = const { Cell::new(0) };
-    static PEAK_BYTES: Cell<isize> = const { Cell::new(0) };
-    static TOTAL_ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
+static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
+static LIVE_ALLOCS: AtomicIsize = AtomicIsize::new(0);
+static PEAK_BYTES: AtomicIsize = AtomicIsize::new(0);
+static TOTAL_ALLOCS: AtomicUsize = AtomicUsize::new(0);
 
 #[allow(unsafe_code)]
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = System.alloc(layout);
         if !ptr.is_null() {
-            LIVE_BYTES.with(|c| {
-                let next = c.get() + layout.size() as isize;
-                c.set(next);
-                PEAK_BYTES.with(|p| {
-                    if next > p.get() {
-                        p.set(next);
-                    }
-                });
-            });
-            LIVE_ALLOCS.with(|c| c.set(c.get() + 1));
-            TOTAL_ALLOCS.with(|c| c.set(c.get() + 1));
+            let delta = layout.size() as isize;
+            let next = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
+            PEAK_BYTES.fetch_max(next, Ordering::Relaxed);
+            LIVE_ALLOCS.fetch_add(1, Ordering::Relaxed);
+            TOTAL_ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE_BYTES.with(|c| c.set(c.get() - layout.size() as isize));
-        LIVE_ALLOCS.with(|c| c.set(c.get() - 1));
+        LIVE_BYTES.fetch_sub(layout.size() as isize, Ordering::Relaxed);
+        LIVE_ALLOCS.fetch_sub(1, Ordering::Relaxed);
         System.dealloc(ptr, layout);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         let next = System.realloc(ptr, layout, new_size);
         if !next.is_null() {
-            LIVE_BYTES.with(|c| {
-                let cur = c.get() + new_size as isize - layout.size() as isize;
-                c.set(cur);
-                PEAK_BYTES.with(|p| {
-                    if cur > p.get() {
-                        p.set(cur);
-                    }
-                });
-            });
-            TOTAL_ALLOCS.with(|c| c.set(c.get() + 1));
+            let delta = new_size as isize - layout.size() as isize;
+            let cur = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
+            PEAK_BYTES.fetch_max(cur, Ordering::Relaxed);
+            TOTAL_ALLOCS.fetch_add(1, Ordering::Relaxed);
         }
         next
     }
@@ -71,17 +57,17 @@ struct Stats {
 }
 
 fn measure<T>(f: impl FnOnce() -> T) -> (T, Stats) {
-    let b0 = LIVE_BYTES.with(Cell::get);
-    let a0 = LIVE_ALLOCS.with(Cell::get);
-    let t0 = TOTAL_ALLOCS.with(Cell::get);
-    PEAK_BYTES.with(|p| p.set(b0));
+    let b0 = LIVE_BYTES.load(Ordering::Relaxed);
+    let a0 = LIVE_ALLOCS.load(Ordering::Relaxed);
+    let t0 = TOTAL_ALLOCS.load(Ordering::Relaxed);
+    PEAK_BYTES.store(b0, Ordering::Relaxed);
     let start = Instant::now();
     let out = f();
     let elapsed_ns = start.elapsed().as_nanos();
-    let b1 = LIVE_BYTES.with(Cell::get);
-    let a1 = LIVE_ALLOCS.with(Cell::get);
-    let p1 = PEAK_BYTES.with(Cell::get);
-    let t1 = TOTAL_ALLOCS.with(Cell::get);
+    let b1 = LIVE_BYTES.load(Ordering::Relaxed);
+    let a1 = LIVE_ALLOCS.load(Ordering::Relaxed);
+    let p1 = PEAK_BYTES.load(Ordering::Relaxed);
+    let t1 = TOTAL_ALLOCS.load(Ordering::Relaxed);
     (
         out,
         Stats {
