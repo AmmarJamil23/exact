@@ -82,23 +82,28 @@ func macWindowImages(_ host: SessionView) -> MacWindowImages {
   return images
 }
 
+@MainActor func trimMacImageCaches(_ host: SessionView) {
+  (host.imageLoaderStorage as? MacWindowImages)?.trimForIdle()
+}
+
 final class MacWindowImages {
   let loader = MacImageLoader()
   private var pendingSizes: [UInt32: (ExactSceneNaturalImageSize, String)] = [:]
 
-  var hasPendingLoads: Bool {
-    loader.hasPendingLoads || !pendingSizes.isEmpty
+  var hasPendingLoads: Bool { loader.hasPendingLoads || !pendingSizes.isEmpty }
+
+  @MainActor func trimForIdle() {
+    compactMacDict(&pendingSizes, floor: 32)
+    loader.trimForIdle()
   }
 
-  private var captionPending = false
-  private var flushingCaptions = false
+  private var captionPending = false, flushingCaptions = false
 
   // A symbol is already measured during apply. Submit that batch immediately
   // after acknowledgement so the first display uses the native width.
   func flushCaptions(_ host: SessionView) {
     guard captionPending, !flushingCaptions else { return }
-    captionPending = false
-    flushingCaptions = true
+    (captionPending, flushingCaptions) = (false, true)
     defer { flushingCaptions = false }
     flushSizes(host)
   }

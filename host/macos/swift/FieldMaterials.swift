@@ -9,6 +9,8 @@
     backgrounds.removeValue(forKey: id)?.removeFromSuperview()
   }
 
+  mutating func compact(floor: Int) { compactMacDict(&backgrounds, floor: floor) }
+
   mutating func place(_ field: NSView, _ node: ExactSceneNode, _ snapshot: Snapshot) {
     let id = node.node
     guard let row: ExactSceneMaterial = snapshot.row(id, .material),
@@ -42,4 +44,8 @@
     let paint: ExactScenePaint? = snapshot.row(id, .paint)
     background.configure(material, row: row, radius: CGFloat(paint?.top_left_x ?? 0), active: false)
   }
+}
+
+@MainActor func compactMacFieldMaterials(_ materials: inout MacFieldMaterials, floor: Int) {
+  materials.compact(floor: floor)
 }

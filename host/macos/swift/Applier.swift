@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import QuartzCore
 
 extension Snapshot {
@@ -90,11 +91,18 @@ func includeMacOwners(
 @MainActor struct MacRetiredViews {
   private static let limit = 128
   private static let defaultBorder = CALayer().borderColor
-  fileprivate var boxes: [SceneBoxView] = []
-  fileprivate var labels: [SceneTextView] = []
-  fileprivate var glyphs: [NSView] = []
+  fileprivate var boxes: [SceneBoxView] = [], labels: [SceneTextView] = [], glyphs: [NSView] = []
+  private var idleTrim: MacIdleTrimSchedule?
 
   var isEmpty: Bool { boxes.isEmpty && labels.isEmpty && glyphs.isEmpty }
+
+  mutating func drain() { (boxes, labels, glyphs) = ([], [], []) }
+  func cancelIdleTrim() { idleTrim?.cancel() }
+  mutating func armIdleTrim(delay: TimeInterval, _ body: @escaping @MainActor () -> Void) {
+    let schedule = idleTrim ?? MacIdleTrimSchedule()
+    if idleTrim == nil { idleTrim = schedule }
+    schedule.arm(delay: delay, body)
+  }
 
   mutating func save(_ view: NSView) {
     func prepare() -> Bool {
@@ -229,6 +237,11 @@ extension SessionView {
   }
 
   func apply(_ revision: Revision) throws {
+    retiredViews.cancelIdleTrim()
+    try autoreleasepool { try applyRevisionBody(revision) }
+  }
+
+  private func applyRevisionBody(_ revision: Revision) throws {
     let whole = revision.header.whole != 0
     let removed = revision.removals.compactMap {
       $0.table == SceneTable.node.rawValue ? UInt32(truncatingIfNeeded: $0.key) : nil
@@ -261,20 +274,20 @@ extension SessionView {
     }
     var transitions = MacTransitions(self, snapshot, revision)
     var focusTopologyChanged = whole || !removed.isEmpty || macTabRanksChanged(revision)
-    var inertRoots = [UInt32]()
-    var accessibilityRoots = [UInt32]()
-    var reorderedParents = [UInt32]()
+    var inertRoots: [UInt32] = []
+    var accessibilityRoots: [UInt32] = []
+    var reorderedParents: [UInt32] = []
+    var changedColumns: [UInt32] = []
+    var resnapRoots: [UInt32] = []
     var placementSet = Set<UInt32>()
     var placementOnly = Set<UInt32>()
     var movedParents = Set<UInt32>()
-    var changedColumns: [UInt32] = []
-    var motion = MacDocumentMotion()
     var extentTriggers = Set<UInt32>()
     var scrollExtentDirty = Set<UInt32>()
+    var motion = MacDocumentMotion()
     let grid = PixelGrid(scale: textScale)
     let newScale = grid.scale != placementScale
     let hasSurfaces = routeOwners.hasMounts || (macosHasDialogs && appOpenDialogsCount(self) > 0)
-    var resnapRoots: [UInt32] = []
     func markScrollAncestors(_ ids: some Sequence<UInt32>) {
       var seen = Set<UInt32>()
       for id in ids {
@@ -412,7 +425,8 @@ extension SessionView {
     let recycle = (!retiring.isEmpty || !retiredViews.isEmpty) && rowRecycleAllowed
     if !recycle && !retiredViews.isEmpty { retiredViews = MacRetiredViews() }
     let batchRetire = retiring.count > 1
-    let canPool = batchRetire && recycle
+    let canPool =
+      batchRetire && recycle && (whole ? !snapshot.all.isEmpty : !revision.nodes.isEmpty)
     var pool = MacRetirePool()
     var lockedViews = Set<ObjectIdentifier>()
     if canPool {
@@ -710,7 +724,9 @@ extension SessionView {
     pool.detachUnclaimed { self.detachView($0, recycle: recycle, unlink: $1) }
     detachDemotedViews()
     placementScale = grid.scale
-    if whole || snapshot.hasTable(.site) { applyMacGroupedLines(self, snapshot, placementIds) }
+    if (whole && !firstMount) || snapshot.hasTable(.site) {
+      applyMacGroupedLines(self, snapshot, placementIds)
+    }
     applyMacSectionHeaders(
       self, snapshot, placementIds, changed: whole || newScale ? nil : touched)
     lastApplyPlacementCount = placedCount
@@ -757,6 +773,41 @@ extension SessionView {
       let title = snapshotDocumentTitle(self, snapshot)
       if !title.isEmpty, window.title != title { window.title = title }
     }
+    if retiring.count >= 64 { compactSessionTables(floor: 128) }
+    if retiring.count >= 32 || !retiredViews.isEmpty { scheduleMacIdleTrim() }
+  }
+
+  func compactSessionTables(floor: Int = 128) {
+    compactMacDict(&views, floor: floor)
+    compactMacSet(&hiddenByScene, floor: floor)
+    compactMacDict(&testIds, floor: floor)
+    compactMacDict(&testIdSlots, floor: floor)
+    compactMacFieldMaterials(&fieldMaterials, floor: floor)
+    compactMacFades(fades, floor: floor)
+  }
+
+  func scheduleMacIdleTrim(delay: TimeInterval = 2.0) {
+    retiredViews.armIdleTrim(delay: delay) { [weak self] in self?.performMacIdleTrim() }
+  }
+
+  func performMacIdleTrim() {
+    guard !retired else { return }
+    if macScrollActivityActive(self) {
+      scheduleMacIdleTrim()
+      return
+    }
+    autoreleasepool {
+      retiredViews.drain()
+      updateFonts = MacUpdateFonts()
+      compactSessionTables(floor: 64)
+      trimMacScrollReports(self)
+      trimMacImageCaches(self)
+      trimMacFontCaches(self)
+      trimMacDialogCaches(self)
+      trimMacWorkspaceCaches(self)
+      trimMacMaterialCaches(self)
+    }
+    _ = Darwin.malloc_zone_pressure_relief(nil, 0)
   }
 
   @discardableResult
@@ -1068,11 +1119,8 @@ extension SessionView {
     }
 
     func configureBoxCommon(_ box: SceneBoxView, paint: ExactScenePaint?) {
-      box.paint = paint
-      box.pointerEventsNone = pointerNone
-      box.isDisabled = disabled || inert
-      box.isPressable = pressable
-      box.isFocusableNode = focusable || pressable
+      (box.paint, box.pointerEventsNone, box.isDisabled) = (paint, pointerNone, disabled || inert)
+      (box.isPressable, box.isFocusableNode) = (pressable, focusable || pressable)
       box.listensHover = (node.flags & SceneFlag.nativeHover) != 0
       box.listensKey = (node.flags & SceneFlag.fieldKey) != 0
       box.hitSlop =
@@ -1116,7 +1164,9 @@ extension SessionView {
         role: mapAppKitRole(snapshot.role(id), pressable: true).0,
         label: name.isEmpty ? rawText : name, identifier: identifier ?? "",
         enabled: !disabled && !inert, hidden: axHidden)
-      linkText.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+      if linkText.onPress == nil {
+        linkText.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+      }
       return z
     }
 
@@ -1163,7 +1213,9 @@ extension SessionView {
         bindDragLink(control, node, snapshot)
         bindSpringLink(control, node, snapshot)
         syncMacChoice(control, snapshot)
-        control.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+        if control.onPress == nil {
+          control.onPress = { [weak self] in _ = self?.performAccessiblePress(id, mouse: $0) }
+        }
         if let caption {
           let owner = caption.owner
           let size = CGFloat(snapshot.font(owner) ?? Float(NSFont.systemFontSize))
@@ -1334,20 +1386,20 @@ extension SessionView {
     let ap = window?.appearance ?? appearance
     var fonts = MacUpdateFonts()
     for id in ids {
-      guard let view = views[id] else { continue }
-      if let box = view as? SceneBoxView, !(box is SceneLinkTextView) {
-        box.invalidateLayer()
-        box.needsDisplay = true
-        applyAppBoxShadow(box, id, snapshot, self)
-        refreshAppMaterialAppearance(box, ap)
-      } else if let node = snapshot.node(id) {
-        do {
-          try configureView(view, id: id, node: node, snapshot: snapshot, fonts: &fonts)
-        } catch {
-          presentRefusal(String(describing: error))
+      autoreleasepool {
+        guard let view = views[id] else { return }
+        if let box = view as? SceneBoxView, !(box is SceneLinkTextView) {
+          box.invalidateLayer()
+          box.needsDisplay = true
+          applyAppBoxShadow(box, id, snapshot, self)
+          refreshAppMaterialAppearance(box, ap)
+        } else if let node = snapshot.node(id) {
+          do {
+            try configureView(view, id: id, node: node, snapshot: snapshot, fonts: &fonts)
+          } catch { presentRefusal(String(describing: error)) }
+          (view as? SceneLinkTextView)?.textView.needsDisplay = true
+          view.needsDisplay = true
         }
-        (view as? SceneLinkTextView)?.textView.needsDisplay = true
-        view.needsDisplay = true
       }
     }
   }

@@ -67,16 +67,16 @@ private final class MacMaterialView: NSView {
   private func blur(_ style: NSVisualEffectView.Material, _ radius: CGFloat) {
     let blur = use(NSVisualEffectView.self) {
       let view = NSVisualEffectView(frame: bounds)
-      view.blendingMode = .withinWindow
-      view.state = .followsWindowActiveState
-      view.wantsLayer = true
+      (view.blendingMode, view.state, view.wantsLayer) = (
+        .withinWindow, .followsWindowActiveState, true
+      )
       return view
     }
     if blur.material != style { blur.material = style }
     if let layer = blur.layer, layer.cornerRadius != radius {
-      layer.cornerRadius = radius
-      layer.cornerCurve = .continuous
-      layer.masksToBounds = radius > 0
+      (layer.cornerRadius, layer.cornerCurve, layer.masksToBounds) = (
+        radius, .continuous, radius > 0
+      )
     }
   }
 
@@ -123,18 +123,14 @@ func isAppBackdropSubview(_ view: NSView) -> Bool {
 // Reopening a panel usually creates new scene IDs. Keep only the two
 // decorative glass styles. Group containers own content and cannot be reused.
 struct MacGlassBackdrops {
-  fileprivate var regular: MacMaterialView?
-  fileprivate var clear: MacMaterialView?
+  fileprivate var regular, clear: MacMaterialView?
   fileprivate weak var deferredDialog: SceneBoxView?
 
   fileprivate mutating func take(_ material: MacMaterial) -> MacMaterialView? {
     guard case .glass(let transparent, _) = material else { return nil }
-    if transparent {
-      defer { clear = nil }
-      return clear
-    }
-    defer { regular = nil }
-    return regular
+    let view = transparent ? clear : regular
+    if transparent { clear = nil } else { regular = nil }
+    return view
   }
 }
 
@@ -236,4 +232,8 @@ func refreshAppMaterialAppearance(_ box: SceneBoxView, _ ap: NSAppearance?) {
   if let background = box.subviews.first as? MacMaterialView, !background.behindField {
     background.updateTint()
   }
+}
+
+@MainActor func trimMacMaterialCaches(_ host: SessionView) {
+  (host.glassBackdrops.regular, host.glassBackdrops.clear) = (nil, nil)
 }
