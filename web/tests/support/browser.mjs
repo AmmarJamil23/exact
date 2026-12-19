@@ -34,6 +34,13 @@ export function publishGestures() {
 
 export const fixtureDeadlineMs = 20000;
 
+// The pinned Chromium can evict a page as soon as it freezes under critical
+// memory pressure. Reserve one entry and verify persisted pageshow in the test.
+export const frozenDocument = {
+  needs: ['bfcache'],
+  args: ['--enable-features=BFCachePerformanceManagerPolicy:foreground_cache_size_on_critical_pressure/1/background_cache_size_on_critical_pressure/1'],
+};
+
 // Observe the fixture's own signal under one host deadline. Navigation may
 // destroy an execution context; no promise is held inside a departing page.
 export async function fixtureReady(page, fixture, signal) {

@@ -1020,10 +1020,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           #else
             let cover = viewportCover
           #endif
-          // The root placement still describes the previous viewport during
-          // rotation. Clamping it against the new bounds would report a
-          // page with the smaller dimension of each orientation.
-          if parent === self, frame.origin == .zero, frame.size == rotatingFrom,
+          // UIKit resizes the window before the scene gets its new placement.
+          // Clipping the old full-size root would mix the two displays' axes.
+          let prior = rotatingFrom ?? (usesOwnerViewport(self) ? viewport : nil)
+          if parent === self, frame.origin == .zero, frame.size == prior,
             frame.size != bounds.size
           {
             frame = bounds
@@ -1192,7 +1192,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
 
   // A detached sidebar can keep its last presentation layer until it returns.
   func barsMoving(ignoringPushes: Bool = false) -> Bool {
-    func moving(_ l: CALayer) -> Bool {
+    func moving(_ l: CALayer, in nav: UINavigationController) -> Bool {
       if let v = l.delegate as? UIView,
         isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true
       {
@@ -1207,16 +1207,22 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
               || $0.repeatCount >= .greatestFiniteMagnitude
           } ?? false
         }
-      if !standing, let p = l.presentation(),
-        p.opacity != l.opacity || p.position != l.position || p.bounds != l.bounds
-          || !CATransform3DEqualToTransform(p.transform, l.transform)
-      {
-        return true
+      if !standing, let p = l.presentation() {
+        if p.opacity != l.opacity || !CATransform3DEqualToTransform(p.transform, l.transform) {
+          return true
+        }
+        // A display change can leave the previous frame in the presentation layer.
+        // Without an animation or a transition, waiting for it stalls the new page.
+        if (p.position != l.position || p.bounds != l.bounds)
+          && (!ignoringPushes || !keys.isEmpty || nav.transitionCoordinator != nil)
+        {
+          return true
+        }
       }
-      return l.sublayers?.contains(where: moving) ?? false
+      return l.sublayers?.contains { moving($0, in: nav) } ?? false
     }
     func blocks(_ nav: UINavigationController) -> Bool {
-      nav.navigationBar.window != nil && moving(nav.navigationBar.layer)
+      nav.navigationBar.window != nil && moving(nav.navigationBar.layer, in: nav)
         && !(ignoringPushes && isPushing(nav.topViewController))
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
@@ -1359,6 +1365,20 @@ func deferPendingModalBarHidden(_ view: SessionView, group: UInt32, hidden: Bool
 private func inspectorGuardsDetail(_: some UIView, _: UINavigationController) -> Bool { false }
 private func mountedInspector(_: some UIView) -> UInt64? { nil }
 private func syncInspector(_: some UIView, _: [ExactSceneEntry]) -> UInt64? { nil }
+
+// A fixed root can exactly fill the old display. If the resize publishes no
+// new scene, its existing placement still determines the page to measure.
+@MainActor func settleWindowPlacement(_ host: SessionView, from previous: CGSize) {
+  guard usesOwnerViewport(host) else { return }
+  for outlet in host.navigation.keys {
+    if let (parent, frame) = host.placement(outlet), parent === host,
+      frame == CGRect(origin: .zero, size: previous)
+    {
+      host.layoutEntries()
+      return
+    }
+  }
+}
 
 private func usesOwnerViewport(_: some UIView) -> Bool { false }
 private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? {

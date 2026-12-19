@@ -288,7 +288,19 @@ Ask for access from the foreground request. For example, call
 On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
-Changing any of these purposes requires a new native release.
+
+For When In Use location on iOS, declare `requires geolocation`, add
+`geolocation` to the app's `grants` and supply a nonblank purpose in
+`apple.permissions.NSLocationWhenInUseUsageDescription`. The selected
+provider can call `requestWhenInUseAuthorization()` on its Core Location
+manager. Handle denial in the provider. Always authorization and
+background location updates are unsupported.
+
+Changing a selected purpose requires a new native release.
+
+Run `exact check ios` to see which keys in `apple.permissions` the selected
+providers leave out of `Info.plist`. Use `--strict` to fail the check on a
+warning.
 
 On Apple, use `self.context.present(call)` to receive the presenter and
 a single-use reply. Use `withSDKResult` for a dedicated callback channel.

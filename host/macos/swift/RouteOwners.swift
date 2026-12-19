@@ -1,6 +1,6 @@
 import AppKit
 
-/// Reports belong to a mounted route, even when the content view is reused.
+/// Reports belong to a mounted surface, even when the content view is reused.
 @MainActor
 struct AppRouteOwners {
   private struct Allocation: Equatable {
@@ -41,6 +41,11 @@ struct AppRouteOwners {
   func pane(_ id: UInt32, _ generation: UInt32) -> NSView? {
     guard let mount = mounts[id], mount.generation == generation else { return nil }
     return mount.pane
+  }
+
+  // A document change can leave every sheet's own bounds and insets unchanged.
+  func fitChanged() {
+    for mount in mounts.values { mount.pane?.onLayout?() }
   }
 
   func topInsetChanged(_ id: UInt32) -> Bool {
@@ -91,7 +96,8 @@ struct AppRouteOwners {
       guard size.width > safe.left + safe.right, size.height > safe.top + safe.bottom else {
         return nil
       }
-      let cover = window.styleMask.contains(.fullSizeContentView)
+      let cover =
+        (content.dialog ? content.window : window)?.styleMask.contains(.fullSizeContentView) == true
       guard let hierarchy = content.source.sample(content, host, safe: native) else { return nil }
       allocation = Allocation(
         size: size, safe: safe, nativeTop: native.top, cover: cover, hierarchy: hierarchy)
@@ -147,8 +153,16 @@ final class AppRoutePane: NSView {
   fileprivate let source = SheetSource()
   var onLayout: (() -> Void)?
 
+  var dialog = false
   var splitOwner: ExactContentOwnerId?
   weak var split: NSSplitView?
+
+  // The presenter can change height without a new scene or a layout of this pane.
+  func observeHeight(of parent: NSWindow) -> NSKeyValueObservation {
+    parent.observe(\.contentLayoutRect, options: [.old, .new]) { [weak self] _, change in
+      if change.oldValue?.height != change.newValue?.height { self?.onLayout?() }
+    }
+  }
 
   func belongs(to document: NSWindow, owner: ExactContentOwnerId) -> Bool {
     if let splitOwner {
@@ -163,5 +177,20 @@ final class AppRoutePane: NSView {
   override func layout() {
     super.layout()
     onLayout?()
+  }
+}
+
+extension SessionView {
+  @discardableResult func reportRoute(
+    _ id: ExactContentOwnerId, content: AppRoutePane?
+  ) -> Bool {
+    guard let status = routeOwners.update(self, id, content: content) else { return false }
+    if macCoreOffMain { return true }
+    if status > 0 {
+      take()
+    } else if status == 0 {
+      refreshNavigationInsets(self, route: id.node)
+    }
+    return true
   }
 }

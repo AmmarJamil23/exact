@@ -402,18 +402,50 @@ fn spent(
 pub(crate) const GATES_END: &str = "/*resource.gates.end*/";
 
 pub(crate) fn request_mount(template: &str, plan: &Plan) -> Checked<String> {
-    let requests = !plan.mutations.is_empty()
+    let admission = if !plan.mutations.is_empty()
         || plan.resources.iter().any(|row| {
             !platform(plan, row)
                 && !crate::world::resource(plan, row)
                 && !crate::app_data::esm::resource(plan, row)
-        });
-    let admission = if requests {
+        }) {
         "if(!r.isConnected)return 'OwnerGone';"
     } else {
         ""
     };
-    replace_once(template, "/*resource.mount*/", admission)
+    let mounted = replace_once(template, "/*resource.mount*/", admission)?;
+    if plan.fetches.is_empty() || !reads_failure(plan) {
+        return Ok(mounted);
+    }
+
+    let mut runtime = if template.contains("/*request.decode*/") {
+        let message = "source+': HTTP '+reply.status+' from '+origin";
+        replace_once(
+            &mounted,
+            &format!("['error',{message},'']"),
+            &format!("httpFailure(reply.body,{message})"),
+        )?
+    } else {
+        replace_once(
+            &mounted,
+            "resource.failure=kind?",
+            "resource.failure=kind==='Status'&&!reply.kind?httpFailure(reply.body,''):kind?",
+        )?
+    };
+    runtime.push_str(include_str!("http-failure.js"));
+    Ok(runtime)
+}
+
+fn reads_failure(plan: &Plan) -> bool {
+    use exact_plan::Opcode::{FailureMoreResource, FailureMutation, FailureResource};
+    let readers = [FailureResource, FailureMutation, FailureMoreResource];
+    let mut reads = false;
+    plan.each_code(&mut |body| {
+        reads = reads
+            || exact_plan::bytecode::instructions(&plan.code_at(body))
+                .flatten()
+                .any(|i| readers.contains(&i.op));
+    });
+    reads
 }
 
 fn replace_section(runtime: &mut String, from: &str, to: &str, body: &str) -> Checked<()> {
@@ -690,13 +722,12 @@ pub(crate) fn graphql<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = &'a str> +
 }
 /// Established scalar string/bool requests keep their delivered closure.
 pub(crate) fn carried(plan: &Plan, f: &exact_plan::FetchesRow) -> bool {
-    let params: Vec<_> = plan.fetch_parts(f.params).map(|(n, _)| n).collect();
     plan.str(f.origin) == exact_plan::Plan::SERVING_ORIGIN
         || !f.headers.is_empty()
         || !plan.str(f.pointer).is_empty()
         || !matches!(plan.str(f.body), "" | "json")
         || (!plan.str(f.body).is_empty()
-            && (params.windows(2).any(|w| w[0] > w[1])
+            && (!plan.fetch_parts(f.params).map(|(name, _)| name).is_sorted()
                 || plan.sources[f.source.0 as usize].params.iter().any(|p| {
                     !matches!(
                         plan.type_(plan.source_params[p.0 as usize].ty).kind,
@@ -735,12 +766,30 @@ fn template(text: &str, names: &[&str], url: bool) -> Checked<String> {
     parts.push(quote(rest));
     Ok(parts.join("+"))
 }
-fn member(name: &str) -> String {
-    quote(&(serde_json::to_string(name).unwrap() + ":"))
+
+/// Sort names for the wire and keep each value's declared index.
+/// Writing JSON text keeps integer-like keys in that order in JavaScript.
+fn encode_object<'a>(
+    plan: &Plan,
+    fields: impl Iterator<Item = (&'a str, TypesId)>,
+    value: &str,
+    depth: usize,
+) -> Checked<String> {
+    let mut fields: Vec<_> = fields.enumerate().collect();
+    fields.sort_by_key(|(_, (name, _))| *name);
+    let mut members = Vec::with_capacity(fields.len());
+    for (index, (name, ty)) in fields {
+        let key = quote(&(serde_json::to_string(name).unwrap() + ":"));
+        let item = encode(plan, ty, &format!("{value}[{index}]"), depth)?;
+        members.push(format!("{key}+{item}"));
+    }
+    if members.is_empty() {
+        return Ok("'{}'".into());
+    }
+    Ok(format!("'{{'+{}+'}}'", members.join("+','+")))
 }
 
-/// JSON text, rather than an intermediate object: sorted keys also stay sorted
-/// for integer-looking names. Numbers use the runner's JavaScript spelling.
+/// Numbers use the runner's JavaScript spelling.
 fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
     if depth > 64 {
         return Err("source argument shape nests deeper than 64".into());
@@ -762,37 +811,11 @@ fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
             encode(plan, row.elem.ok_or("list element")?, "v", depth + 1)?
         ),
         Form::Record => {
-            let mut fields: Vec<_> = row
-                .fields
-                .iter()
-                .enumerate()
-                .map(|(i, id)| {
-                    (
-                        plan.str(plan.fields[id.0 as usize].name),
-                        i,
-                        plan.fields[id.0 as usize].ty,
-                    )
-                })
-                .collect();
-            fields.sort_by_key(|(n, ..)| *n);
-            let fields = fields
-                .into_iter()
-                .map(|(n, i, t)| {
-                    Ok(format!(
-                        "{}+{}",
-                        member(n),
-                        encode(plan, t, &format!("{v}[{i}]"), depth + 1)?
-                    ))
-                })
-                .collect::<Checked<Vec<_>>>()?;
-            format!(
-                "'{{'+{}+'}}'",
-                if fields.is_empty() {
-                    "''".into()
-                } else {
-                    fields.join("+','+")
-                }
-            )
+            let fields = row.fields.iter().map(|id| {
+                let field = plan.field(id);
+                (plan.str(field.name), field.ty)
+            });
+            encode_object(plan, fields, v, depth + 1)?
         }
         Form::Refused(why) => return Err(why.into()),
     })
@@ -809,7 +832,7 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         headers,
         body,
         document,
-        pointer,
+        pointer: _,
     } = *f;
     carrier(Carrier::Method)?;
     carrier(Carrier::Pointer)?;
@@ -821,7 +844,6 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         _ => return Err("source body kind is unknown; use json".into()),
     };
     carrier(body_kind)?;
-    let _ = pointer;
     let mut hs = vec![];
     for (n, v) in plan.fetch_parts(headers) {
         carrier(if v.contains("{secret:") {
@@ -848,39 +870,15 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         .map(|(n, v)| format!("[{},{}]", quote(&n), v))
         .collect::<Vec<_>>()
         .join(",");
-    let signature = &plan.sources[source.0 as usize];
-    let mut fields = names
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (*n, i))
-        .collect::<Vec<_>>();
-    fields.sort_by_key(|(n, _)| *n);
     let body = if plan.str(body).is_empty() {
         "''".into()
     } else {
-        let fields = fields
-            .into_iter()
-            .map(|(n, i)| {
-                Ok(format!(
-                    "{}+{}",
-                    member(n),
-                    encode(
-                        plan,
-                        plan.source_params[signature.params.start as usize + i].ty,
-                        &format!("args[{i}]"),
-                        0
-                    )?
-                ))
-            })
-            .collect::<Checked<Vec<_>>>()?;
-        format!(
-            "'{{'+{}+'}}'",
-            if fields.is_empty() {
-                "''".into()
-            } else {
-                fields.join("+','+")
-            }
-        )
+        let start = plan.sources[source.0 as usize].params.start as usize;
+        let fields = names
+            .iter()
+            .enumerate()
+            .map(|(i, &name)| (name, plan.source_params[start + i].ty));
+        encode_object(plan, fields, "args", 0)?
     };
     let body = if matches!(body_kind, Carrier::GraphqlBody) {
         let document = serde_json::to_string(plan.str(document)).unwrap();

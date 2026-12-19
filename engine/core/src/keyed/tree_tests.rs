@@ -538,11 +538,26 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         children: vec![],
     };
     let writes = core::cell::Cell::new(0);
-    let publish = |_: Field, t: &mut Turn<'_>, id, value: Option<&i32>| {
+    let roles = core::cell::Cell::new(0);
+    let mut item = node("child", Some(8));
+    item.fields.extend([
+        (Field::Role, Some(2)),
+        (Field::Style(P::HEIGHT, true), Some(7)),
+    ]);
+    let mut original = item.fields.clone();
+    let publish = |field: Field, t: &mut Turn<'_>, id, value: Option<&i32>| {
+        if field == Field::Role {
+            assert_eq!(value, Some(&2));
+            roles.set(roles.get() + 1);
+            return t.set_role(id, value.map(|v| *v as u32));
+        }
+        let Field::Style(property, _) = field else {
+            unreachable!()
+        };
         writes.set(writes.get() + 1);
         t.set_style_value(
             id,
-            P::WIDTH,
+            property,
             value.map(|x| StyleOperand::Value(StyleValue::Length(*x * 64))),
         )
     };
@@ -556,7 +571,7 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
                     Placed::Insert {
                         at: 0,
                         node: Node {
-                            children: vec![node("child", Some(8))],
+                            children: vec![item],
                             ..node("a", Some(12))
                         },
                     },
@@ -581,6 +596,12 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
         s.computed_style(child).unwrap().width,
         StyleValue::Length(512)
     );
+    assert_eq!(roles.get(), 1);
+    assert_eq!(
+        s.computed_style(child).unwrap().height,
+        StyleValue::Length(448)
+    );
+    assert_eq!(live.fields(child), original);
     assert_eq!(live.fields(ids[0]), node("a", Some(12)).fields);
     let third = s
         .turn(|t| {
@@ -605,6 +626,26 @@ fn prepared_width_can_be_cleared_on_one_sibling() {
     assert_eq!(
         s.computed_style(third).unwrap().width,
         StyleValue::Length(1152)
+    );
+    // An update compares against all the original fields, including the role.
+    original[2].1 = Some(5);
+    s.turn(|t| {
+        publish_fields(
+            t,
+            child,
+            original,
+            &live,
+            &mut Instances::default(),
+            i32::eq,
+            publish,
+        )
+    })
+    .unwrap();
+    assert_eq!(roles.get(), 1);
+    assert_eq!(writes.replace(0), 1);
+    assert_eq!(
+        s.computed_style(child).unwrap().height,
+        StyleValue::Length(320)
     );
     let cleared = s.computed_style(p).unwrap().width;
     s.turn(|t| {

@@ -826,12 +826,11 @@ pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
     Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
-/// An accessibility role or state selects the accessibility presenter and the reader of state
-/// (LLP 1172.023.000 R11): a binding of a state prop, or a role binding whose code
-/// names a role the table presents with that source. A role computed from data, which the
-/// build cannot read, selects it too.
+/// Select the presenter for mapped roles, computed roles and states
+/// (LLP 1172.023.000 R11). The scene can also infer the link role from
+/// href without a role binding.
 pub fn accessibility(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, None)
+    hrefs(plan) || accessibility_rows(plan, None)
 }
 
 pub fn landmarks(plan: &exact_plan::Plan) -> bool {
@@ -971,6 +970,23 @@ pub fn alerts(plan: &exact_plan::Plan) -> bool {
                 }
                 _ => false,
             }
+    })
+}
+
+pub fn dialog_sheet(plan: &exact_plan::Plan) -> bool {
+    plan.nodes.iter().any(|node| {
+        let props = || {
+            node.bindings
+                .iter()
+                .map(|id| plan.binding(id))
+                .filter(|b| b.kind == exact_plan::BindingKind::Prop)
+        };
+        props().any(|b| {
+            b.id == PropId::SemanticTag as u16 && names_role(plan, b.expr, &["dialog".into()])
+        }) && !props().any(|b| {
+            b.id == PropId::AccessibilityRole as u16
+                && literal_string(plan, b.expr) == Some("alertdialog")
+        })
     })
 }
 

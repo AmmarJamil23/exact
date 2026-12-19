@@ -824,6 +824,12 @@ test "absent"
     assert!(rows[2]["failures"][0].is_string());
     assert_eq!(out.findings[0].id, "verify.incomplete");
     assert_eq!(out.findings[1].id, "verify.false");
+    assert_eq!(out.findings[0].lost.as_deref(), Some("Nothing ran."));
+    assert!(out.findings[0].actual.is_none());
+    assert_eq!(out.findings[1].lost.as_deref(), Some("The test failed."));
+    let checkpoint = rows[2]["checkpoint"].as_str().unwrap();
+    let trace = format!("open / -> checkpoint {checkpoint}");
+    assert_eq!(out.findings[1].actual.as_ref(), Some(&trace));
 }
 
 #[test]

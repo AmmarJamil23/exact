@@ -786,23 +786,24 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
             files.insert(format!("{module}.swiftmodule"), binary(module, &triple));
         }
         let index = kit.join("index.json");
-        let stage = |files: &BTreeMap<String, Vec<u8>>| {
-            let mut hashes = BTreeMap::new();
-            for (name, bytes) in files {
-                fs::write(kit.join(name), bytes).unwrap();
-                hashes.insert(name, crate::digest(bytes));
-            }
-            let record =
-                serde_json::json!({"abi":1,"commit":commit,"target":target,"files":hashes});
-            fs::write(&index, record.to_string()).unwrap();
-            record
+        let mut record = serde_json::json!({"abi":1,"commit":commit,"target":target,"files":{}});
+        for (name, bytes) in &files {
+            fs::write(kit.join(name), bytes).unwrap();
+            record["files"][name] = crate::digest(bytes).into();
+        }
+        fs::write(&index, record.to_string()).unwrap();
+        // Keep the index consistent so each mutation reaches the payload check.
+        let replace = |name: &str, bytes: &[u8]| {
+            fs::write(kit.join(name), bytes).unwrap();
+            let mut changed = record.clone();
+            changed["files"][name] = crate::digest(bytes).into();
+            fs::write(&index, changed.to_string()).unwrap();
         };
         let verify = || payload::verify_directory(part, &root, target, true);
         let refuse = |seed| {
             let refusal = verify().expect_err(seed);
             assert_eq!(refusal.code, "toolchain.payload-invalid", "{seed}");
         };
-        let record = stage(&files);
         verify().expect("complete SDK kit and host");
         // Device Rust archives can target iOS 10.0 with LC_VERSION_MIN_IPHONEOS.
         let mut legacy = good[..48].to_vec();
@@ -810,15 +811,13 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
             legacy[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
         let rust = build_bsd_archive(&[("compiler_builtins.o", &legacy)]);
-        let mut older = files.clone();
-        older.insert("libExactSession.a".into(), rust.clone());
-        stage(&older);
+        replace("libExactSession.a", &rust);
         if platform == 2 {
             verify().expect("device Rust objects carrying LC_VERSION_MIN_IPHONEOS");
         } else {
             refuse("device-only deployment command in a simulator archive");
         }
-        stage(&files);
+        replace("libExactSession.a", &files["libExactSession.a"]);
         fs::write(&host, &legacy).unwrap();
         refuse("legacy command in the prebuilt executable");
         fs::write(&host, &good).unwrap();
@@ -847,7 +846,7 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
         fs::remove_file(outside).unwrap();
         fs::write(kit.join("ExactHost.o"), [&good[..], &[0]].concat()).unwrap();
         refuse("stale digest on a well-formed object");
-        stage(&files);
+        fs::write(kit.join("ExactHost.o"), &good).unwrap();
         for (name, bad) in [
             ("ExactHost.o", object(other, false)),
             ("ExactHost.o", legacy),
@@ -892,16 +891,18 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
             ),
             ("Other.json", b"{}".to_vec()),
         ] {
-            let mut changed = files.clone();
-            changed.insert(name.to_string(), bad);
-            stage(&changed);
+            replace(name, &bad);
             refuse(name);
-            fs::remove_file(kit.join(name)).unwrap();
+            if let Some(original) = files.get(name) {
+                fs::write(kit.join(name), original).unwrap();
+            } else {
+                fs::remove_file(kit.join(name)).unwrap();
+            }
         }
         let name = "ExactModules.swiftmodule";
         fs::remove_file(kit.join(name)).unwrap();
-        files.remove(name);
-        stage(&files);
+        record["files"].as_object_mut().unwrap().remove(name);
+        fs::write(&index, record.to_string()).unwrap();
         refuse("missing Swift module even when omitted from index");
     }
 }

@@ -7,7 +7,7 @@
 use super::{capture_thunk, entry, known, lower_checked, Checked, Condition, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::bytecode::instructions;
-use exact_plan::{ArmsId, Code, Opcode, TypeKind, Value};
+use exact_plan::{Code, Opcode, TypeKind, Value};
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
@@ -496,6 +496,3 @@ pub(super) fn lazy_derive_entry(
         ..super::entry(js, false)
     }))
 }
-
-#[allow(dead_code)]
-pub(super) fn _keep_arms_import(_: Option<ArmsId>, _: &Condition) {}

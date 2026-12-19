@@ -13,6 +13,12 @@ pub(crate) const REGION_FALLBACK: Id = Id {
     severity: Severity::Warning,
     title: "The full route session is published",
 };
+pub(crate) const SHARE_TARGET: Id = Id {
+    name: "web.share-target-get",
+    class: Class::Finding,
+    severity: Severity::Warning,
+    title: "The web share target accepts text fields over GET",
+};
 pub(crate) const REPEATED: Id = Id {
     name: "web.repeated-active-site",
     class: Class::Finding,

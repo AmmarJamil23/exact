@@ -37,12 +37,13 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..64 {
+    for mask in 1..128 {
         let selected = SessionArchive {
             gestures: mask & 1 != 0,
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
             switch_control: mask & 32 != 0,
+            grouped_rows: mask & 64 != 0,
             key_routes: mask & 16 != 0,
             wall_clock: mask & 8 != 0,
         };
@@ -77,6 +78,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             flags.contains("exact_switch_control"),
             selected.switch_control
         );
+        assert_eq!(flags.contains("exact_grouped_rows"), selected.grouped_rows);
         assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
         assert_eq!(flags.contains("exact_wall_clock"), selected.wall_clock);
         assert_eq!(
@@ -131,7 +133,7 @@ fn ibex_features_reach_the_session_through_each_package() {
 }
 
 #[test]
-fn resident_control_sizing_tracks_the_uikit_host() {
+fn resident_rust_flags_match_the_uikit_host() {
     use crate::build::prebuilt::{Recipe, ResidentKind};
     for kind in [
         ResidentKind::Core,
@@ -144,10 +146,16 @@ fn resident_control_sizing_tracks_the_uikit_host() {
             let flags = recipe.rust_flags(measure);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
             assert_eq!(
+                flags.contains("'exact_wall_clock'"),
+                !kind.draws(),
+                "{flags}"
+            );
+            assert_eq!(
                 flags.contains("'exact_canvas_measure'"),
                 measure && kind.draws()
             );
             assert_eq!(flags.contains("'exact_switch_control'"), !kind.draws());
+            assert_eq!(flags.contains("'exact_grouped_rows'"), !kind.draws());
             assert_eq!(
                 flags.contains("'exact_select_control'"),
                 !kind.draws(),

@@ -176,18 +176,16 @@ where
         else {
             return Verdict::Dropped;
         };
-        let request = session.list_request(id);
-        let ack = ack.restore_scene_total(request);
-        if session.acknowledge_list(id, ack) {
+        let ack = ack.restore_scene_total(session.list_request(id));
+        let (changed, resume) = session.acknowledge_list(id, ack);
+        if changed || resume.is_some() {
             self.view.status.changed(false);
-            // A reveal can leave the clip still. Undo the prepared end without
-            // dispatching a scroll action or waiting for a position report.
-            if ack.supersedes_end(request) {
-                if let Err(verdict) =
-                    self.scroll_window(id, WindowTarget::Prepare(None), ack.offset, &mut Vec::new())
-                {
-                    return verdict;
-                }
+        }
+        if let Some(offset) = resume {
+            if let Err(verdict) =
+                self.scroll_window(id, WindowTarget::Prepare(None), offset, &mut Vec::new())
+            {
+                return verdict;
             }
         }
         Verdict::Accepted

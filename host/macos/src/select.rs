@@ -26,6 +26,7 @@ macro_rules! selection_flags {
             pub archive_plan: CoreArchivePlan,
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
+            pub route_heights: Vec<(u32, String)>,
             pub reader_loads: Vec<usize>,
             pub reader_messages: Vec<usize>,
             pub reader_closes: Vec<usize>,
@@ -56,6 +57,7 @@ macro_rules! selection_flags {
                     load: true,
                     error: true,
                 },
+                route_heights: Vec::new(),
                 reader_loads: Vec::new(),
                 reader_messages: Vec::new(),
                 reader_closes: Vec::new(),
@@ -91,6 +93,7 @@ macro_rules! selection_flags {
                 add("captured_shown", self.captured.is_some_and(|c| c.shown));
                 add("store", mac_store.is_some() || mac_store_package.is_some() || !mac_store_sources.is_empty());
                 add("launch", !self.launch.is_empty());
+                add("route_heights", !self.route_heights.is_empty());
                 add("reader", !self.reader_loads.is_empty() || !self.reader_messages.is_empty() || !self.reader_closes.is_empty());
                 flags
             }
@@ -110,6 +113,8 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
+        mac_selection: true,
+        mac_replacements: false,
         mac_markdown: true,
         geometry_observers: true,
         host_requires_std: true,
@@ -124,12 +129,14 @@ selection_flags! {
         clipboard_writer: false,
         bar_menus: false,
         arrangement: false,
+        hatches: false,
         key_routes: false,
         file_picker: false,
         bound_path: true,
         date_picker: true,
         select_control: false,
         switch_control: false,
+        grouped_rows: false,
         wall_clock: true,
         button_metrics: false,
         root_settings: false,
@@ -163,6 +170,7 @@ selection_flags! {
         window_name: true,
         keep_running: true,
         accessory: true,
+        image_data: true,
         image_edges: true,
         symbol_paint: true,
         field: true,
@@ -193,12 +201,16 @@ selection_flags! {
         retain_focus: true,
         dialogs: true => "macosHasDialogs",
         dialog_commands: true,
+        dialog_sheets: true,
         toggle_events: true => "macosHasToggleEvents",
         shortcuts: true,
         opening_keys: false,
         ordered_keys: false,
         prepare_editor: false,
         select_text: true,
+        field_selection: true,
+        document_selection: true,
+        range_frame: true,
         replace_text: true,
         context_menus: true,
         multi_window: true => "macosHasMultiWindow",
@@ -279,11 +291,9 @@ pub fn macos_target_triple() -> &'static str {
 
 /// Swift target triple for `xcrun --sdk macosx swiftc`.
 pub fn swift_target_triple(minimum_os: &str) -> String {
-    let arch = if cfg!(target_arch = "x86_64") {
-        "x86_64"
-    } else {
-        "arm64"
-    };
+    let arch = cfg!(target_arch = "x86_64")
+        .then_some("x86_64")
+        .unwrap_or("arm64");
     format!("{arch}-apple-macos{minimum_os}")
 }
 
@@ -350,6 +360,7 @@ pub(crate) fn select_with_modules(
     s.menus =
         s.shortcuts || has_props(&[PropId::MenuPlacement, PropId::MenuRemove, PropId::MenuKeys]);
     s.dialogs = selection::alerts(plan) || s.dialog_commands || s.toggle_events || context_popover;
+    s.dialog_sheets = s.dialogs && selection::dialog_sheet(plan);
     s.form_controls = plan_uses_form_controls(plan);
     s.nav_chrome = selection::navigation_chrome(plan);
     s.hrefs = selection::hrefs(plan);
@@ -386,11 +397,29 @@ pub(crate) fn select_with_modules(
     s.focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     s.growing_textarea = selection::growing_textarea(plan);
     s.image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
+    let command = |wanted: &str| exact_core_plan::any_command(plan, |name, _| name == wanted);
+    let listens = |kind: NodeType| {
+        exact_core_plan::native_tables::listeners(plan, Selectionchange)
+            .any(|(_, node)| node.node_type == kind as u8)
+    };
+    s.field = selection::native(plan, "Field");
+    s.text_selection = exact_core_plan::uses_text_selection(plan);
+    s.range_frame = exact_core_plan::uses_range_frame(plan);
+    s.replace_text = s.field && command("setRangeText");
+    s.field_selection = s.field
+        && (s.range_frame
+            || command("setSelectionRange")
+            || listens(NodeType::TextInput)
+            || (s.replace_text && plan.takes_event_record(Input, 1)));
+    s.document_selection = s.text_selection
+        && (s.range_frame || command("removeAllRanges") || listens(NodeType::Text));
+    let selection_input = s.field_selection || s.document_selection;
     let geometry_observers = handles(&[Resize, Intersect]);
     let native_input = s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
     s.scroll_policy = has_props(&exact_schema::safe_area::SCROLL_PROPERTIES);
     s.scroll_geometry = selection::geometry_scroll(plan);
-    let shown = s.native_views
+    let shown = selection_input
+        || s.native_views
         || s.dialogs
         || s.form_controls
         || s.context_menus
@@ -426,7 +455,6 @@ pub(crate) fn select_with_modules(
         || s.viewport;
 
     s.scroll = selection::native(plan, "Scroll");
-    s.field = selection::native(plan, "Field");
     s.textarea = selection::textarea(plan);
     s.tier2 = selection::needs_tier2_text(plan);
     s.test_identifiers = selection::test_identifiers(plan);
@@ -466,8 +494,10 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_markdown: markdown_reader,
+        mac_selection: selection_input,
         geometry_observers,
-        host_requires_std: s.webview
+        host_requires_std: selection_input
+            || s.webview
             || markdown_reader
             || s.markdown_editor
             || s.custom_fonts
@@ -506,10 +536,7 @@ pub(crate) fn select_with_modules(
     let keys = exact_core_plan::native_tables::key_listeners(plan);
     let keyboard = s.key_capture || s.shortcuts || keys.any;
     s.editor_keys = s.field && s.key_capture || keys.editor;
-    s.select_text =
-        s.host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
-    s.replace_text =
-        s.field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
+    s.select_text = s.host_commands && command("selectText");
     let can_focus = s.select_text
         || s.replace_text
         || selection::autofocus(plan)
@@ -528,6 +555,7 @@ pub(crate) fn select_with_modules(
                 && exact_core_plan::any_command(plan, |name, _| {
                     matches!(name, "focus" | "blur" | "setRangeText")
                 })));
+    s.archive_plan.mac_replacements = s.worker_engine && s.replace_text;
     s.archive_plan.mac_reader = s.worker_engine && s.webview;
 
     s.worker_font_weights = worker_font_weights(plan);
@@ -552,6 +580,7 @@ pub(crate) fn select_with_modules(
         .iter()
         .any(|row| exact_core_plan::host_facts::reads_window(plan, row, None));
     s.symbol_paint = has_style(StyleId::SymbolRendering);
+    s.image_data = images && exact_apple_tool::build::uses_image_data(plan);
     s.image_edges = has_prop(PropId::SafeAreaExtend);
     s.recipient_fields = text_input_has(PropId::Multiple);
     s.tab_strips = plan_uses_segments(plan, "tablist", "tab", AccessibilitySelected);
@@ -566,6 +595,17 @@ pub(crate) fn select_with_modules(
     s.heading = selection::heading(plan);
     s.route_inspectors = !plan.route_inspectors.is_empty();
     s.route_sheets = s.router && selection::route_sheets(plan);
+    if s.route_sheets {
+        for (index, route) in plan.routes.iter().enumerate() {
+            let first = plan
+                .str(route.detents)
+                .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                .find(|word| !word.is_empty());
+            if let Some(word) = first.filter(|word| exact_schema::detents::detent_word(word)) {
+                s.route_heights.push((index as u32 + 1, word.to_owned()));
+            }
+        }
+    }
     s.dock = s.menus && plan_uses_menu_placement(plan, "dock");
     s.status_items = s.menus && plan_uses_menu_placement(plan, "status");
     s.opening_keys = s.worker_engine && (keyboard || can_focus);
@@ -577,7 +617,6 @@ pub(crate) fn select_with_modules(
     s.local_drops = selection::local_drops(plan);
     s.spring_links = has_prop(PropId::Springload);
     s.gradient = exact_core_link::plan_uses_gradient(plan);
-    s.text_selection = exact_core_plan::uses_text_selection(plan);
     s.inline_paragraphs = markdown_reader || selection::inline_paragraphs(plan);
     s.prewarm_reader = s.webview && config.prewarm_reader;
     s.reader_messages = crate::reader::listeners(plan, exact_plan::EventKind::Message);

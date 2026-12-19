@@ -154,12 +154,10 @@ const NAMED: [(&str, [u8; 3]); 148] = [
 
 /// The colour a CSS colour keyword names.
 pub(crate) fn named(text: &str) -> Option<[u8; 3]> {
-    if text.len() > 20 || !text.is_ascii() {
-        return None;
-    }
-    let lower = text.to_ascii_lowercase();
+    let mut lower = [0; 20];
+    let key = super::ascii_key(text, &mut lower)?;
     NAMED
-        .binary_search_by(|(name, _)| (*name).cmp(lower.as_str()))
+        .binary_search_by(|(name, _)| name.as_bytes().cmp(key))
         .ok()
         .map(|i| NAMED[i].1)
 }

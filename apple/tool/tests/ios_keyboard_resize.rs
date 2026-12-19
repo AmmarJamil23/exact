@@ -1042,6 +1042,11 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     };
 
     let tmp = tempfile::tempdir().unwrap();
+    let mut controls = Vec::new();
+    let mut fault = |name: &str, source: String, failure: &'static str| {
+        assert_ne!(source, kb_src, "{name} must change the keyboard host");
+        controls.push((compile_full(tmp.path(), &source, name), failure));
+    };
 
     // P9: App.swift without KeyboardHost.swift (minimal hello/reference configuration) must
     // compile cleanly and emit zero KeyboardHost symbols.
@@ -1095,6 +1100,15 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         "P9: binary compiled without KeyboardHost.swift must contain zero KeyboardHost symbols"
     );
 
+    fault(
+        "keyboard_late",
+        kb_src.replacen(
+            "view.publishPendingViewport(forKeyboard: true)",
+            "_ = view",
+            1,
+        ),
+        "viewport missed the keyboard animation",
+    );
     let bin = compile_full(tmp.path(), &kb_src, "ios_keyboard_resize");
 
     // Each fault must trip its own assertion on the simulator.
@@ -1103,14 +1117,11 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         "    let prev = controller?.viewIfLoaded.flatMap { openKeyboardMinY(in: $0) }\n    observedFrame = rect",
         1,
     ).replacen("minY != laidOutMinY", "minY != prev", 1);
-    assert_ne!(
-        race_seed_src, kb_src,
-        "W1 laidOutMinY race anchor must exist in KeyboardHost.swift"
-    );
-    let mut controls = vec![(
-        compile_full(tmp.path(), &race_seed_src, "ios_keyboard_race_seed"),
+    fault(
+        "ios_keyboard_race_seed",
+        race_seed_src,
         "first-open keyboardWillChangeFrameNotification must shrink",
-    )];
+    );
     for (name, from, to, failure) in [
         (
             "guide_stretched",
@@ -1257,12 +1268,6 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "typing below the keyboard left the last line covered",
         ),
         (
-            "keyboard_late",
-            "view.publishPendingViewport(forKeyboard: true)",
-            "_ = view",
-            "viewport missed the keyboard animation",
-        ),
-        (
             "keyboard_clipped_editor",
             "scroll.scrollRectToVisible(target, animated: false)",
             "scroll.scrollRectToVisible(caret, animated: false)",
@@ -1372,8 +1377,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         ),
         (
             "keyboard_stale_end",
-            "guard let end, end == observedFrame,",
-            "guard let end,",
+            "guard let end, end == observedFrame",
+            "guard let end",
             "stale completion must be ignored",
         ),
         (
@@ -1385,7 +1390,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
         (
             "ios_keyboard_no_observers",
             "UIResponder.keyboardWillChangeFrameNotification,",
-            "",
+            "UIResponder.keyboardDidShowNotification,",
             "first-open keyboardWillChangeFrameNotification must shrink",
         ),
         (
@@ -1395,9 +1400,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             "keyboardWillHideNotification must restore",
         ),
     ] {
-        let source = kb_src.replacen(from, to, 1);
-        assert_ne!(source, kb_src, "{name} must change the keyboard host");
-        controls.push((compile_full(tmp.path(), &source, name), failure));
+        fault(name, kb_src.replacen(from, to, 1), failure);
     }
 
     let sim = Simulator::fresh_named("keyboard-resize").expect("owned simulator");

@@ -1,18 +1,36 @@
 import UIKit
 
 @MainActor
-func watchOwnerEdge(_ content: SceneContent) {
+func watchOwnerEdge(_ content: UIView, changed: @escaping @MainActor () -> Void) {
   guard readsVerticalBarEdge else { return }
-  // The registration ends with this view. Resolve the current mount on delivery.
-  _ = FoldHost.observeBarEdge(content) { [weak content] in
-    if let content { content.host?.scheduleOwnerReport(content) }
-  }
+  _ = FoldHost.observeBarEdge(content, changed: changed)
 }
 
 @inline(__always) private func sampleTabSidebar<T: UIView>(_: T, _: UIViewController) -> UInt8 { 0 }
 
 @inline(__always) private func readAdjacentBar<T: UIViewController>(_: T, _: inout ExactNativeBand)
 {}
+
+@inline(__always) private func refreshPresentedRoute<T: UIView>(_: T, _: UINavigationController) {}
+
+@inline(__always) private func refreshPresentedDialog<T: UIViewController>(_: T) {}
+
+@MainActor func refreshDocumentPresentation(_ host: SessionView) {
+  guard readsNativeHierarchy, let root = host.window?.rootViewController else { return }
+  refreshPresentation(host, root)
+}
+
+// UIKit can change a presenter’s safe area without laying out its sheet again.
+@MainActor private func refreshPresentation(_ host: SessionView, _ owner: UIViewController) {
+  guard let child = owner.presentedViewController, child.presentingViewController === owner,
+    !child.isBeingDismissed
+  else { return }
+  if let nav = child as? UINavigationController {
+    refreshPresentedRoute(host, nav)
+  } else {
+    refreshPresentedDialog(child)
+  }
+}
 
 // Snapshot the hierarchy with the allocation, without loading offscreen controllers.
 @MainActor
@@ -33,6 +51,7 @@ func reportController(
   var current: UIViewController? = controller
   var tab: UITabBarController?
   while let owner = current {
+    refreshPresentation(host, owner)
     var kinds: UInt16 = 0
     if owner is UINavigationController { kinds |= 1 }
     if let tabs = owner as? UITabBarController {

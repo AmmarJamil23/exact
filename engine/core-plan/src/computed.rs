@@ -839,7 +839,7 @@ impl BoundStyle for DynamicStyle {
                             .map(Declaration::Set)
                     })
                 })
-                .ok_or(CoreFault::InvalidPlan)?
+                .ok_or(CoreFault::MalformedStyle)?
         };
         if let Some((id, height)) = self.tracked {
             let scalar = choice_scalar(&d, height)?;

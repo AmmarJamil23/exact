@@ -1,5 +1,6 @@
 //! Pure iOS target admission check shared with `exact check ios` (`LLP 1258.003` D4.2/D4.3).
 
+use crate::build::native_views::local;
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
@@ -213,16 +214,17 @@ pub fn admit_ios_plan(
     app_dir: &Path,
     is_origin: bool,
 ) -> Result<(), Vec<IosAdmissionRefusal>> {
-    check_ios_plan(plan, app_dir, is_origin, true)
+    check_ios_plan(plan, app_dir, is_origin, true).map(drop)
 }
 
 /// Run UIKit presentation checks even when shared engine admission already refused the plan.
+/// Return the keys in `apple.permissions` that no selected provider writes to `Info.plist`.
 pub fn check_ios_plan(
     plan: &Plan,
     app_dir: &Path,
     is_origin: bool,
     check_links: bool,
-) -> Result<(), Vec<IosAdmissionRefusal>> {
+) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
     let app_error = |key, message, guidance| IosAdmissionRefusal {
         nodes: Vec::new(),
         binding: None,
@@ -360,32 +362,55 @@ pub fn check_ios_plan(
             }),
         });
     }
-    if is_origin {
-        return refusals.is_empty().then_some(()).ok_or(refusals);
-    }
-    if exact_core_link::plan_uses_native_views(plan)
-        || crate::build::native_views::local::has_calls(plan)
-    {
-        if let Err(errors) = crate::build::native_views::local::check(
-            plan,
-            app_dir,
-            exact_module_schema::Target::Ios,
-        ) {
-            refusals.extend(errors.into_iter().map(|error| IosAdmissionRefusal {
-                nodes: error.node.into_iter().collect(),
-                binding: None,
-                key: Some("host.ios.native-views.missing-module".into()),
-                message: error.message,
-                guidance: Some(
-                    "add the Swift provider under `modules/<slug>/ios/` or a legacy view under `modules/apple/`"
-                        .into(),
-                ),
-            }));
+    let mut omitted = manifest.json["apple"]["permissions"]
+        .as_object()
+        .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut has_hatches = false;
+    let legacy = local::legacy_requests(plan, exact_module_schema::Target::Ios);
+    let check_packages = if is_origin {
+        !legacy.hatches.is_empty()
+    } else {
+        !legacy.uses.is_empty()
+            || !legacy.hatches.is_empty()
+            || exact_core_link::plan_uses_native_views(plan)
+            || local::has_calls(plan)
+            || local::has_views(plan)
+    };
+    if check_packages {
+        let requests = if is_origin {
+            local::LegacyRequests {
+                uses: Vec::new(),
+                hatches: legacy.hatches,
+            }
+        } else {
+            legacy
+        };
+        match local::check_with_requests(plan, app_dir, exact_module_schema::Target::Ios, requests)
+        {
+            Ok(packages) => {
+                omitted.retain(|key| !packages.purposes.contains_key(key));
+                has_hatches = packages.has_hatches();
+                if has_hatches && !standalone {
+                    refusals.push(app_error(
+                        Some("host.ios.hatches.standalone".into()),
+                        "UIKit element hatches require a standalone UIKit app".into(),
+                        Some(
+                            "remove `modules/apple/*.swift` hatches or build a standalone UIKit app"
+                                .into(),
+                        ),
+                    ));
+                }
+            }
+            Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
         }
+    }
+    if is_origin {
+        return refusals.is_empty().then_some(omitted).ok_or(refusals);
     }
 
     if !check_links {
-        return refusals.is_empty().then_some(()).ok_or(refusals);
+        return refusals.is_empty().then_some(omitted).ok_or(refusals);
     }
     let vectors = crate::selection::native(plan, "Svg");
     let images = crate::selection::native(plan, "Image") || vectors;
@@ -394,7 +419,7 @@ pub fn check_ios_plan(
         || crate::selection::colour_scopes(plan)
         || exact_core_link::plan_uses_set_scheme(plan);
     let native_hints = crate::selection::native_hints(plan)
-        || scene.native_controls
+        || scene.native_hints
         || plan
             .bindings
             .iter()
@@ -415,6 +440,7 @@ pub fn check_ios_plan(
         || exact_core_plan::native_tables::uses_audio(plan)
         || exact_core_link::plan_uses_video(plan)
         || exact_core_link::plan_uses_native_views(plan)
+        || has_hatches
         || exact_core_link::plan_uses_refresh(plan)
         || crate::selection::viewport(plan);
 
@@ -449,16 +475,18 @@ pub fn check_ios_plan(
         refusals.push(app_error(key, message, guidance));
     }
 
-    refusals.is_empty().then_some(()).ok_or(refusals)
+    refusals.is_empty().then_some(omitted).ok_or(refusals)
 }
 
 struct SceneAdmission {
     refusals: Vec<IosAdmissionRefusal>,
-    native_controls: bool,
+    native_hints: bool,
     bar_menus: bool,
 }
 
 fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
+    use exact_plan::EventKind::{Pan, Pancancel, Panrelease};
+
     let mut refusals = Vec::new();
     // Keep the more specific guidance for controls refused by the scene catalogue.
     let mut catalogued = BTreeSet::new();
@@ -477,6 +505,7 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     let switch_control = crate::selection::switch_control(plan, canvas, false);
     let file_picker = crate::selection::file_picker(plan, canvas, false);
     let date_picker = crate::selection::date_picker(plan, canvas, false);
+    let bridge = exact_apple_stamp::gesture::needs_gesture_bridge(plan);
     let popovers = popovers::inspect(plan, inactive_site);
     if !popovers.refused.is_empty() {
         refusals.push(IosAdmissionRefusal {
@@ -511,6 +540,20 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                 });
             }
         };
+        if !bridge && !node.handlers.is_empty() {
+            let events = || node.handlers.iter().map(|id| plan.handler(id).event);
+            let layout_pan = events().any(|event| event == Pan);
+            for event in events().filter(|&event| crate::build::is_gesture_commit(event)) {
+                if layout_pan && matches!(event, Pan | Pancancel | Panrelease) {
+                    continue;
+                }
+                refuse(
+                    format!("handlers.event.{}", event.name()),
+                    format!("UIKit needs a gesture to deliver `{}`", event.name()),
+                    "Add a matching gesture to the element or remove the handler.",
+                );
+            }
+        }
         let control = node.node_type == NodeType::Control as u8;
         let mut native_role = None;
         if control {
@@ -624,21 +667,66 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
     }
     SceneAdmission {
         refusals,
-        native_controls: select_control || slider || switch_control || file_picker || date_picker,
+        native_hints: bridge
+            || select_control
+            || slider
+            || switch_control
+            || file_picker
+            || date_picker,
         bar_menus: !popovers.menus.is_empty(),
     }
 }
 
+impl From<local::ViewRefusal> for IosAdmissionRefusal {
+    fn from(error: local::ViewRefusal) -> Self {
+        use local::RefusalCause;
+        let (key, guidance) = match error.cause {
+            RefusalCause::MissingProvider => (
+                "host.ios.native-views.missing-module".into(),
+                Some("Add the Swift provider for this view under `modules/apple/`.".into()),
+            ),
+            RefusalCause::MissingPurpose(permission) => {
+                let key = format!("apple.permissions.{permission}");
+                let hint = format!(
+                    "In app.json, set `{key}` to a nonempty string explaining why the app needs access."
+                );
+                (key, Some(hint))
+            }
+            RefusalCause::Configuration => ("host.ios.native-views.configuration".into(), None),
+        };
+        Self {
+            nodes: error.node.into_iter().collect(),
+            binding: None,
+            key: Some(key),
+            message: error.message,
+            guidance,
+        }
+    }
+}
+
+pub(crate) fn ios_packages(
+    plan: &Plan,
+    app_dir: &Path,
+) -> Result<local::Packages, Vec<IosAdmissionRefusal>> {
+    local::check(plan, app_dir, exact_module_schema::Target::Ios)
+        .map_err(|errors| errors.into_iter().map(IosAdmissionRefusal::from).collect())
+}
+
 pub(crate) fn check_product(
     (plan, map): &(Plan, contract::SourceMap),
+    app_dir: &Path,
     canvas: bool,
     has_world: bool,
     other: Vec<String>,
     fix: &[&str],
-) -> crate::Result<bool> {
-    let scene = inspect_scene(plan, canvas, has_world);
-    if scene.refusals.is_empty() && other.is_empty() {
-        return Ok(scene.bar_menus);
+) -> crate::Result<(bool, local::Packages)> {
+    let mut scene = inspect_scene(plan, canvas, has_world);
+    match ios_packages(plan, app_dir) {
+        Ok(packages) if scene.refusals.is_empty() && other.is_empty() => {
+            return Ok((scene.bar_menus, packages));
+        }
+        Ok(_) => {}
+        Err(errors) => scene.refusals.extend(errors),
     }
     let sources: BTreeMap<_, _> = map.compiled_sources().collect();
     let range = |(file, span): (&Path, _)| {

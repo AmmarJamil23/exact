@@ -224,6 +224,21 @@ fn seeded_offscreen_baselines_keep_marks_that_reach_the_field() {
 }
 
 #[test]
+fn seeded_long_paragraphs_only_compare_runs_for_enough_color_ink() {
+    use bounds::ColorInk::*;
+    assert_eq!(bounds::color_ink(40, 0), Plain);
+    assert_eq!(bounds::color_ink(40, 1), Dense);
+    assert_eq!(bounds::color_ink(4095, 1), Mixed);
+    assert_eq!(bounds::color_ink(4096, 1), Sparse);
+    assert_eq!(bounds::color_ink(16_384, 16), Mixed);
+    assert_eq!(bounds::color_ink(16_384, 17), Dense);
+    assert_eq!(bounds::color_ink(16_384, 1), Sparse);
+    assert_eq!(bounds::color_ink(16_384, 32), Dense);
+    assert_eq!(bounds::color_ink(16_384, 0), Plain);
+    assert_eq!(Sparse.max(Dense), Dense);
+}
+
+#[test]
 fn seeded_many_short_runs_fit_a_bounded_repaint() {
     // Ten rows of Han and flags can reach 269 runs at 96 DPI.
     assert!(bounds::can_sample(268, 402, 2));

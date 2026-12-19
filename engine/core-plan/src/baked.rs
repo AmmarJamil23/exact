@@ -9,7 +9,7 @@ use exact_core::style_ir::{
     literal::{Baked, Literal},
     StylePropId, StyleValue,
 };
-use exact_plan::{BindingKind, BindingsRow, Plan, Value};
+use exact_plan::{BindingKind, BindingsId, BindingsRow, Plan, Value};
 
 impl Links {
     pub(crate) fn sheet_headers(self, p: &Plan) -> Option<Box<crate::tags::SheetHeaders>> {
@@ -60,6 +60,26 @@ impl Operands for Mounted {
         .then_some(self)
     }
 }
+
+// The last binding wins. A literal removes an earlier dynamic entry.
+pub(crate) fn style_binding(
+    plan: &Plan,
+    range: exact_plan::BindingsRange,
+    prop: StylePropId,
+    written: bool,
+) -> Option<(BindingsId, BindingsRow)> {
+    (range.start..range.start + range.len)
+        .rev()
+        .map(BindingsId)
+        .find_map(|id| {
+            let b = plan.binding(id);
+            (b.kind == BindingKind::Style
+                && b.written == written
+                && crate::rule_of(&b, None).and_then(|r| r.style()) == Some(prop))
+            .then_some((id, b))
+        })
+}
+
 impl Mounted {
     fn dynamic_decl(
         &self,
@@ -75,20 +95,12 @@ impl Mounted {
         {
             return None;
         }
-        // The last binding wins. A literal removes an earlier dynamic entry.
-        let binding = (row.bindings.start..row.bindings.start + row.bindings.len)
-            .rev()
-            .find_map(|id| {
-                let b = self.plan.binding(exact_plan::BindingsId(id));
-                (b.kind == BindingKind::Style
-                    && b.written == written
-                    && crate::rule_of(&b, None).and_then(|r| r.style()) == Some(prop))
-                .then_some(b)
-            })
-            .filter(|b| {
-                crate::code::Scan::scalar(&self.plan.code_at(b.expr)).is_none()
-                    && (!check_product || unit.prepare(&self.plan, b, false).is_some())
-            })?;
+        let (_, binding) = style_binding(&self.plan, row.bindings, prop, written)?;
+        if crate::code::Scan::scalar(&self.plan.code_at(binding.expr)).is_some()
+            || (check_product && unit.prepare(&self.plan, &binding, false).is_none())
+        {
+            return None;
+        }
         let val = match value {
             Literal::Number(n) => Value::Number(n),
             Literal::Str(s) => Value::str(s),

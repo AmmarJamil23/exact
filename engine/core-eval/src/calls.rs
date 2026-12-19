@@ -165,6 +165,7 @@ roster! {
     FormatNumber => format_number,
     FormatDay => format_day,
     Frame => frame,
+    RangeFrame => range_frame,
     Measure => measure,
 }
 
@@ -278,6 +279,10 @@ impl Args<'_> {
             .clock()
             .map(Value::Number)
             .ok_or_else(|| self.mismatch())
+    }
+    fn range_frame(&mut self) -> Result<Value, Trap> {
+        self.scope
+            .geometry(Stdlib::RangeFrame, self.values, self.pc)
     }
     fn frame(&mut self) -> Result<Value, Trap> {
         self.scope.geometry(Stdlib::Frame, self.values, self.pc)

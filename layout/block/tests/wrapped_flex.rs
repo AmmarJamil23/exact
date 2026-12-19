@@ -1,7 +1,72 @@
-//! Hypothetical cross sizes of wrapped flex items.
+//! Cross sizes of flex items and their descendants.
 mod common;
 use common::*;
 use exact_layout::*;
+
+#[test]
+fn percentage_height_through_auto_blocks_uses_the_stretched_item_only_in_quirks_mode() {
+    use LengthValue::{Auto, Percent, Px};
+    for budget in [1, u32::MAX] {
+        for (quirks, wrapper, expected) in [
+            (false, Auto, 7),
+            (false, Px(40.), 7),
+            (true, Auto, 36),
+            (true, Px(40.), 20),
+        ] {
+            let mut tree = SimpleTree::default();
+            let row = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    ..block()
+                },
+            );
+            let item = tree.insert(Some(row), block());
+            tree.insert(Some(row), sized(30., 72.));
+            let outer = tree.insert(
+                Some(item),
+                BoxStyle {
+                    size: [Auto, wrapper],
+                    ..block()
+                },
+            );
+            let inner = tree.insert(Some(outer), block());
+            tree.insert(
+                Some(inner),
+                BoxStyle {
+                    size: [Px(20.), Percent(0.5)],
+                    min_size: [Auto, Px(7.)],
+                    ..block()
+                },
+            );
+            let mut registry = registry();
+            if quirks {
+                registry.block = |_, kind| {
+                    Ok(Box::new(
+                        exact_layout_block::BlockFrame::new(kind)
+                            .with_quirks_percentage_heights(true),
+                    ))
+                };
+            }
+            let mut job = LayoutReleases::default().into_job(1, 1, tree, registry);
+            job.start(row, space(240), Solver::Flex).unwrap();
+            let mut id = finish(&mut job, budget).root;
+            for height in [
+                72,
+                if wrapper == Auto { expected } else { 40 },
+                expected,
+                expected,
+            ] {
+                id = job.arena().get(id).children.get(0).unwrap().fragment;
+                assert_eq!(
+                    job.arena().get(id).size.height,
+                    px(height),
+                    "{quirks} {wrapper:?}, budget {budget}"
+                );
+            }
+        }
+    }
+}
 
 /// Every item's hypothetical cross size is fit-content at its resolved main
 /// size (CSS Flexbox 1 §9.4), stretched or not: a wrapping column item with a

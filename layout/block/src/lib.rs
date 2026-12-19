@@ -225,13 +225,17 @@ type InlineEntry = fn(&mut MeasuredBlockFrame, &StepContext<'_>, Option<NodeKey>
 type Follows = fn(&mut MeasuredBlockFrame, &StepContext<'_>) -> Option<bool>;
 type ScanText<'a> = dyn FnMut(&dyn LayoutTree, NodeKey) -> Option<bool> + 'a;
 
+#[derive(Default)]
 pub(crate) enum QuestionTag {
+    #[default]
     Layout,
     Measure,
     Intrinsic,
 }
 
+#[derive(Default)]
 pub(crate) enum Phase {
+    #[default]
     Init,
     Resume,
     ResumeAnswer,
@@ -295,6 +299,7 @@ pub(crate) struct BlockExtras {
     pub(crate) resume: Option<Box<dyn resume::Resuming>>,
 }
 
+#[derive(Default)]
 pub(crate) struct MeasuredBlockFrame {
     shape_bands: Option<BandResolver>,
     /// What the inline phase keeps for the frame between its runs, held
@@ -318,6 +323,7 @@ pub(crate) struct MeasuredBlockFrame {
     paragraph: Option<Box<dyn InlinePhase>>,
     /// Inline alignment of block-level and positioned children, when built in.
     justify: Option<&'static flow::Alignment>,
+    quirks_percentage_heights: bool,
     arena: Option<FragmentArena>,
     /// Exclusion probes of independent boxes: one per index query, one per
     /// rectangle a linear scan would read.
@@ -426,6 +432,12 @@ impl BlockFrame {
         self.flow.justify = Some(&flow::ALIGNMENT);
         self
     }
+    /// Quirks Mode §3.5 for static horizontal blocks. Enable only where
+    /// height is the sole property that can read the inherited block basis.
+    pub fn with_quirks_percentage_heights(mut self, enabled: bool) -> Self {
+        self.flow.quirks_percentage_heights = enabled;
+        self
+    }
     pub fn with_inline_policies(
         mut self,
         bands: Option<BandResolver>,
@@ -444,66 +456,14 @@ impl BlockFrame {
 
 impl MeasuredBlockFrame {
     fn new(kind: &QuestionKind) -> Self {
-        let (tag, space) = match kind {
+        let mut frame = Self::default();
+        (frame.kind, frame.space) = match kind {
             QuestionKind::Intrinsic(i) => (QuestionTag::Intrinsic, i.constraint_space()),
-            QuestionKind::Layout(s) => (QuestionTag::Layout, s.clone()),
-            QuestionKind::Measure(s) => (QuestionTag::Measure, s.clone()),
+            QuestionKind::Layout(s) => (QuestionTag::Layout, *s),
+            QuestionKind::Measure(s) => (QuestionTag::Measure, *s),
         };
-        Self {
-            justify: None,
-            shape_bands: None,
-            held: None,
-            inline: None,
-            follows: None,
-            font_services: None,
-            kind: tag,
-            space,
-            metrics: Metrics::default(),
-            phase: Phase::Init,
-            index: 0,
-            inline_run_index: 0,
-            after_block: false,
-            child: None,
-            paragraph: None,
-            arena: None,
-            #[cfg(debug_assertions)]
-            exclusion_visits: 0,
-            #[cfg(debug_assertions)]
-            exclusion_reported: 0,
-            children: ChildList::default(),
-            extras: None,
-            cursor: LayoutSum::ZERO,
-            leading: MarginStrut::default(),
-            resolved_leading: Z,
-            pending: MarginStrut::default(),
-            cleared_end_margin: false,
-            adjoins: false,
-            separate: false,
-            has_content: false,
-            preceding_block: false,
-            own_text: false,
-            width: Z,
-            height: Z,
-            baselines: Baselines::default(),
-            intrinsics: MinMaxSizes::default(),
-            float_run: [Z; 2],
-            float_run_peak: Z,
-            lines: None,
-            overflow: LayoutRect::default(),
-            #[cfg(debug_assertions)]
-            unused_overflow_folds: 0,
-            measured: true,
-            independent: false,
-            export_all_oof: false,
-            #[cfg(debug_assertions)]
-            aligned_records: 0,
-            #[cfg(debug_assertions)]
-            omitted: None,
-            #[cfg(debug_assertions)]
-            place_reads: 0,
-            #[cfg(all(test, debug_assertions))]
-            place_excess: None,
-        }
+        frame.measured = true;
+        frame
     }
     /// The part of the place rule this development frame's paragraphs leave
     /// out.
@@ -589,7 +549,8 @@ impl MeasuredBlockFrame {
     #[inline(never)]
     fn child_space(&self, ctx: &StepContext<'_>, n: NodeKey) -> ConstraintSpace {
         let writing = ctx.tree.style(n).writing;
-        let orthogonal = logical::is_orthogonal(ctx.tree.style(ctx.node).writing, writing);
+        let parent = ctx.tree.style(ctx.node);
+        let orthogonal = logical::is_orthogonal(parent.writing, writing);
         let basis = self.child_percent_basis();
         let mut fallback = self.space.available;
         if !orthogonal {
@@ -598,7 +559,7 @@ impl MeasuredBlockFrame {
         // Swap the sizes together. Percentage edges still read the parent's
         // inline basis in an orthogonal flow (CSS Writing Modes 3 §7.3.1).
         let axes = if orthogonal { [1, 0] } else { [0, 1] };
-        ConstraintSpace {
+        let mut space = ConstraintSpace {
             available: axes.map(|a| basis[a].map_or(fallback[a], Available::Definite)),
             percent_basis: axes.map(|a| basis[a]),
             orthogonal_flow: orthogonal,
@@ -606,7 +567,20 @@ impl MeasuredBlockFrame {
             writing,
             env: self.space.env,
             ..Default::default()
+        };
+        // An automatic wrapper passes on the percentage basis without
+        // offering that height as available space. Stretch ends the walk.
+        if self.quirks_percentage_heights
+            && !orthogonal
+            && parent.writing.mode == WritingMode::HorizontalTb
+            && parent.display == Display::Block
+            && parent.position == Position::Static
+            && parent.size[1] == LengthValue::Auto
+            && basis[1].is_none()
+        {
+            space.percent_basis[1] = self.space.percent_basis[1];
         }
+        space
     }
     fn ask_box(&self, ctx: &StepContext<'_>, node: NodeKey, space: ConstraintSpace) -> FrameStep {
         let kind = if matches!(self.kind, QuestionTag::Measure) {
@@ -779,6 +753,11 @@ impl MeasuredBlockFrame {
             Ok(metrics) => self.metrics = metrics,
             Err(error) => return error.into(),
         }
+        if let (true, Some(size)) = (self.intrinsic(), s.size_containment()) {
+            self.intrinsics = MinMaxSizes::fixed(size.inline.unwrap_or(Z));
+            self.phase = Phase::Publish;
+            return FrameStep::Continue;
+        }
         self.separate = ctx.tree.parent(ctx.node).is_none()
             || self.space.new_formatting_context
             || column_content
@@ -839,16 +818,16 @@ impl MeasuredBlockFrame {
         self.independent = can_independent;
         self.children = ChildList::with_hint(children_len);
         self.phase = Phase::Children;
-        if !self.intrinsic() && leaf && !self.own_text && self.metrics.size[0].is_none() {
-            let empty = MinMaxSizes::fixed(self.metrics.edges[0]);
-            if let Err(error) = self.set_natural_width(ctx, empty) {
-                return error.into();
+        let simple_leaf = leaf && s.size_containment().is_none();
+        if simple_leaf && !self.own_text {
+            if !self.intrinsic() && self.metrics.size[0].is_none() {
+                let empty = MinMaxSizes::fixed(self.metrics.edges[0]);
+                if let Err(error) = self.set_natural_width(ctx, empty) {
+                    return error.into();
+                }
             }
-        }
-        if leaf && !self.own_text {
             self.complete_flow(ctx);
-        } else if leaf
-            && self.own_text
+        } else if simple_leaf
             && matches!(self.kind, QuestionTag::Measure)
             && matches!(self.space.available[0], Available::Definite(_))
             && self.space.exclusions.is_none()
@@ -1320,6 +1299,7 @@ impl SolverFrame for MeasuredBlockFrame {
     fn recycle(&mut self, _node: NodeKey, kind: &QuestionKind) -> bool {
         let mut fresh = Self::new(kind);
         fresh.justify = self.justify;
+        fresh.quirks_percentage_heights = self.quirks_percentage_heights;
         fresh.export_all_oof = self.export_all_oof;
         fresh.shape_bands = self.shape_bands;
         fresh.inline = self.inline;
@@ -1350,7 +1330,8 @@ impl SolverFrame for MeasuredBlockFrame {
         if self.omitted.is_some() {
             return false;
         }
-        true
+        // Simple block layout only forwards the immediate parent's basis.
+        !self.quirks_percentage_heights
     }
     fn finished_children(&self, run: CompletedChildren<'_>) {
         if self.independent {

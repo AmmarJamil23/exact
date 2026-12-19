@@ -68,9 +68,9 @@ fn length(property: P, n: f64, signed: bool) -> Option<V> {
     }
 }
 
-/// Pixel line heights must fit the nonnegative fixed-point leading on a text run.
+/// Literal and bound pixel line heights use the same grid as measured text.
 pub fn pixel_line_height(px: f32) -> Option<V> {
-    length(P::LINE_HEIGHT, f64::from(px), false)
+    crate::layout_seam::point_units(px).ok().map(V::Length)
 }
 
 fn text_number(number: &str) -> Option<f32> {

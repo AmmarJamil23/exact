@@ -985,7 +985,7 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
             false,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         for (file, linked) in [
@@ -1088,24 +1088,25 @@ fn ios_products_link_only_the_control_measurements_they_use() {
         "component App:\n  view:\n    input type=\"checkbox\" switch aria-label=\"On\"\n",
     )
     .unwrap();
-    for (app, options, switches) in [
-        (&hello, false, false),
-        (&select, true, false),
-        (&toggle, false, true),
+    let list = contract::compile(
+        "component App:\n  view:\n    list listStyle=\"inset-grouped\":\n      section:\n        row:\n          text \"Map\"\n",
+    ).unwrap();
+    for (app, options, switches, rows) in [
+        (&hello, false, false, false),
+        (&select, true, false, false),
+        (&toggle, false, true, false),
+        (&list, false, false, true),
     ] {
         let args = native_archive_args(app, true);
-        assert_eq!(
-            args.iter().any(|a| a.contains("exact_select_control")),
-            options
-        );
-        assert_eq!(
-            args.iter().any(|a| a.contains("exact_switch_control")),
-            switches
-        );
+        let has = |flag: &str| args.iter().any(|arg| arg.contains(flag));
+        assert_eq!(has("exact_select_control"), options);
+        assert_eq!(has("exact_switch_control"), switches);
+        assert_eq!(has("exact_grouped_rows"), rows);
     }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-native", "inputs", &[]);
     assert!(dev.iter().any(|a| a.contains("exact_select_control")));
     assert!(dev.iter().any(|a| a.contains("exact_switch_control")));
+    assert!(dev.iter().any(|a| a.contains("exact_grouped_rows")));
 }
 
 fn button_plan(attributes: &str) -> exact_plan::Plan {
@@ -1369,7 +1370,7 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
             false,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         own.register(

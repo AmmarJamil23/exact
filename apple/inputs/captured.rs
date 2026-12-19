@@ -409,10 +409,11 @@ macro_rules! shown_entries {
                 Ok((Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration, _)) => true,
                 Ok((verdict, recorded)) => {
                     *ran = recorded;
-                    session.record(match verdict {
+                    let result = match verdict {
                         Verdict::Accepted | Verdict::Idle => Ok(()),
-                        v => Err(format!("turn {v:?}; inspect the engine record")),
-                    })
+                        v => session.engine().and_then(|e| Err(e.engine.turn_error(v))),
+                    };
+                    session.record(result)
                 }
                 Err(error) => session.record(Err(error)),
             }

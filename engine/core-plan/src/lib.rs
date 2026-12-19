@@ -55,6 +55,7 @@ pub use exact_core_data::{
 };
 pub use exact_core_eval::{untyped, ReadSite, Trap};
 mod field;
+pub use field::style_refusal;
 pub mod live_time;
 mod panels;
 pub use panels::{native_bar, tabs};
@@ -93,7 +94,7 @@ pub use queries::{
     any_command, app_source_names, app_sources, back_guards_required, delivery_check_key,
     dialog_commands_required, haptic_commands_required, has_app_sources, list_seek_required,
     needs_dialogs, never_wakes, open_url_required, root_font_command_required,
-    surface_resource_reads,
+    surface_resource_reads, uses_range_frame,
 };
 mod regions;
 mod sites;
@@ -113,7 +114,7 @@ pub use exact_scroll_placement::{
     Ack as PlacementAck, Payload as PlacementPayload, Request as PlacementRequest,
 };
 #[cfg(not(exact_core_no_std))]
-pub use state::hooks::{ActionHook, CanonicalPlanOptions, RootSettings};
+pub use state::hooks::{geometry_record, ActionHook, CanonicalPlanOptions, RootSettings};
 pub use state::{
     boot_linked, boot_product, boot_selected, direct, geometry_bar, geometry_chrome,
     geometry_keyboard, geometry_keyboard_guide, geometry_keyboard_tracking, geometry_view,
@@ -130,20 +131,21 @@ pub const fn supports_colour_roles(column: Option<StyleColumn>) -> bool {
         && !matches!(column, Some(StyleColumn::Ios))
 }
 
-/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+/// Contract `InputEvent` in field order with UTF-16 offsets.
 pub fn input_record(
     value: &Value,
     checked: bool,
-    caret: usize,
+    [start, end]: [usize; 2],
+    direction: &str,
     kind: &str,
     data: Option<&str>,
 ) -> Value {
     Value::record(vec![
         value.clone(),
         Value::Bool(checked),
-        Value::Number(caret as f64),
-        Value::Number(caret as f64),
-        Value::str("none"),
+        Value::Number(start as f64),
+        Value::Number(end as f64),
+        Value::str(direction),
         Value::str(kind),
         data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
         Value::Bool(false),
@@ -287,6 +289,8 @@ pub struct Links {
     pub clipboard: Option<fn(&Plan, ClipboardSite<'_>, bool, &mut Option<bool>) -> bool>,
     /// The host may name a metric column distinct from its typography column.
     pub style_column: Option<StyleColumn>,
+    /// The UIKit grouped cell’s text inset in layout units, sampled at session creation.
+    pub uikit_row_inset: Option<i32>,
     /// The plan sets a property whose words select layout, publication or secure input, has a
     /// list, a region at a delivered list's places ([`delivers`]) or a row of the admission
     /// table with no unit, makes a call in a guard, toggles display or matches an option, sets a
@@ -525,6 +529,9 @@ impl Links {
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             let terminal = self.style_column == Some(StyleColumn::Terminal);
+            if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
+            }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
                     (host == AdmissionHost::UIKit || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::Filter as u16))
@@ -657,7 +664,8 @@ impl Links {
                     .entry(alloc::format!("opcode.{name}"))
                     .or_default() += 1;
             }
-            if let Some(f) = i.function {
+            if i.op == Opcode::Call {
+                let f = Stdlib::from_wire(i.args[0] as u8).unwrap();
                 let key = alloc::format!("stdlib.{}", f.name());
                 if lookup(&key).is_none() {
                     *admission.missing.entry(key).or_default() += 1;

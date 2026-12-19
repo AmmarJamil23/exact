@@ -565,8 +565,8 @@
         "keeps-raised-tier"
       ],
       "infrastructure": false,
-      "find": "      for id in revision.raising + movedChildren\n      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view) {\n        touched.insert(id)\n        replaced.append(id)\n",
-      "replace": "      for id in revision.raising + movedChildren\n      where (views[id] != nil) != (snapshot.node(id).map(snapshot.tier) == .view)\n        && !seeded(\"keeps-raised-tier\")\n      {\n        touched.insert(id)\n        replaced.append(id)\n"
+      "find": "      for id in revision.raising + movedChildren {\n        let view = views[id]\n        guard\n          (view != nil) != (snapshot.node(id).map(snapshot.tier) == .view)\n            || (view.map { hatchBindingLost(self, id, $0) } ?? false)\n        else { continue }\n        touched.insert(id)\n        replaced.append(id)\n",
+      "replace": "      for id in revision.raising + movedChildren {\n        let view = views[id]\n        guard\n          ((view != nil) != (snapshot.node(id).map(snapshot.tier) == .view)\n            && !seeded(\"keeps-raised-tier\"))\n            || (view.map { hatchBindingLost(self, id, $0) } ?? false)\n        else { continue }\n        touched.insert(id)\n        replaced.append(id)\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -732,8 +732,8 @@
         "keeps-class"
       ],
       "infrastructure": false,
-      "find": "      type = foregroundTextType(self, id, type)\n      if let held = views[id], Swift.type(of: held) != type { remove(id) }\n      #if APPEARANCE\n",
-      "replace": "      type = foregroundTextType(self, id, type)\n      if let held = views[id], Swift.type(of: held) != type && !seeded(\"keeps-class\") { remove(id) }\n      #if APPEARANCE\n"
+      "find": "      type = foregroundTextType(self, id, type)\n      if let held = views[id], Swift.type(of: held) != type || hatchBindingLost(self, id, held) {\n        remove(id)\n      }\n      #if APPEARANCE\n",
+      "replace": "      type = foregroundTextType(self, id, type)\n      if let held = views[id],\n        (Swift.type(of: held) != type && !seeded(\"keeps-class\")) || hatchBindingLost(self, id, held)\n      {\n        remove(id)\n      }\n      #if APPEARANCE\n"
     },
     {
       "file": "ApplierApply.swift",
@@ -2323,8 +2323,8 @@
         "drops-test-identifiers"
       ],
       "infrastructure": false,
-      "find": "    #endif\n    let cursor = exact_session_identifiers(\n",
-      "replace": "    #endif\n    guard !seeded(\"drops-test-identifiers\") else { return }\n    let cursor = exact_session_identifiers(\n"
+      "find": "    #endif\n    var state = (host: self, pending: [UInt32]())\n",
+      "replace": "    #endif\n    guard !seeded(\"drops-test-identifiers\") else { return }\n    var state = (host: self, pending: [UInt32]())\n"
     },
     {
       "file": "TestIdentifiers.swift",

@@ -571,6 +571,122 @@ The reference returned to the start. The port kept the reader at the end in both
 
 The picker in the port measured 44 points high in both presentations, compared with 34.3 in the reference. Tap 21 points above and below the center of each segment before folding, in the sheet and after reopening. Each tap switched the visible list. These checks cover settled positions and touch targets on the simulator. They do not measure the transition on hardware.
 
+### R83. Does the list move with the sheet?
+
+Open `card-1016`, tap Info and keep Map selected. On the iPhone 17 Pro simulator (402 by 874 points, iOS 27.2), leave the list at the start. On the SE simulator (375 by 667, iOS 26.5), first drag the list up 36 points at 70 points per second and hold for half a second. Both builds scrolled 24.5 points.
+
+Start 29 points above the picker center. Drag down 132 points at 210 points per second, hold for 0.9 seconds, then release. After the sheet returns, repeat with 500 points on the larger phone and 410 on the SE to dismiss it. Compare the reference at `7fdeb616b` with the port at `d50600ddf8` using the radio group from R12.
+
+In the screen recording, find the top edge of the sheet across its flat center. Measure down to the top of the white card surrounding the map and to the top of the selected segment by its contrast with the adjacent segment. Count the recorded frames from the first downward movement through cancellation and the second drag while the sheet edge stays above y = 241 points. Distances in the last two columns are display pixels.
+
+| Simulator and build | Frames | Sheet top at rest and at the first hold (pt) | Card | Selection |
+|---|---:|---:|---:|---:|
+| 17 Pro reference, 3× | 184 | 62 → 184⅓ | 334–335 | 58–60 |
+| 17 Pro port, 3× | 151 | 62 → 184 | 333–334 | 58–59 |
+| SE reference, 2× | 136 | 30 → 152 | 174–175 | 38–40 |
+| SE port, 2× | 160 | 30 → 152 | 173–174 | 38–40 |
+
+Within each run the card moved at most one pixel relative to the sheet. After cancellation, the picker, list, map and Location frames returned to their starting rectangles, including the scrolled position. After dismissal, XCTest reported Info as hittable again. Recording samples establish relative motion only. They cannot count layout passes or establish a frame rate.
+
+### R84. The same text edge can hide different card margins
+
+Open the same Info sheet on both phones with both runtimes, leaving the list at the start. Compare the leading edge of Location with a separate UIKit sheet presenting an inset-grouped table in a navigation controller. Use a default header and a value cell with its default content configuration. Read the table's horizontal layout margin and the cell's content margin separately. All distances below are points in left-to-right layout at the default text size.
+
+| iOS | Width | Table margin | Cell inset | UIKit heading and label | Reference label | Port label |
+|---|---:|---:|---:|---:|---:|---:|
+| 26.5 | 375 | 16 | 16 | 32 | 32 | 36 |
+| 26.5 | 402 | 20 | 16 | 36 | 32 | 36 |
+| 27.2 | 375 | 16 | 20 | 36 | 36 | 36 |
+| 27.2 | 402 | 16 | 20 | 36 | 36 | 36 |
+
+The controller minimum was 16 in all four cases. On the wider phone, switching runtimes moved the card and its inner inset in opposite directions. The label stayed put. The map has its own 20-point padding and began at 36 in both builds throughout.
+
+The fixed 20-point row inset in LLP 1263.004 D5 misses the SE label by four points on iOS 26.5. Using 16 throughout iOS 26.5 would still leave the wider table's outer margin unresolved. A fresh inset-grouped `UITableView` reported the measured inner distance in `separatorInset.left` before attachment at widths 0, 375 and 402. Its unattached layout margins did not predict the card edge. Check the two distances independently when replacing the fixed inset. Preserve authored padding and measure the mounted table separately from the controller minimum.
+
+### R85. Measure the cell separately from the controller
+
+Repeat R84 with the inset-grouped table inside a child controller and then as a subview of an ordinary view. Both arrangements gave the same label origins as the table controller. The separator inset of a fresh table predicted the inner margin in each case.
+
+Read that metric on the host (LLP 1263.004 D5). In the R83 release case the SE assertion at 32 points failed at 36 with the fixed inset. With the host reading, Location began at 32 on both iOS 26.5 phones and 36 on the 402-point phone on iOS 27.2. The map kept its authored padding and began at 36 throughout. A cancelled dismissal preserved the label frame. All three label origins match the reference.
+
+On the 402-point phone on iOS 26.5 the separate UIKit table still places the label four points farther in. The table uses 20 for its outer margin. The contract follows the controller minimum of 16 (LLP 1263.004 D6). Changing the inner inset to compensate would misalign the cell with its own card.
+
+### R86. Which native list matches a full-width grouped section?
+
+In the pushed list check, push Detail and place a UIKit collection view with an inset-grouped list layout in the same controller at the same frame. Give a list cell its default text configuration. Compare the card width with the cell width, the text inset with the cell’s content margin and both the first label and its heading with the cell’s text edge. Check the opening scroll offset and navigation bar separately.
+
+In both the grouped list and plain scroll view, the content must fit in the window but overflow the space below the bar. Otherwise a misplaced initial scroll position can go undetected. Size the plain content from the viewport height. The list requires a finite set of row heights, so choose one by window height. Check both inequalities after layout.
+
+These measurements in points agreed within half a point in both release and development builds.
+
+| Simulator | iOS | Card width | Inner inset | Heading and row start |
+|---|---|---:|---:|---:|
+| SE | 26.5 | 343 | 16 | 32 |
+| 17 Pro | 26.5 | 370 | 16 | 32 |
+| 17 Pro | 27.2 | 370 | 20 | 36 |
+| Duo folded | 27.1 | 362 | 20 | 40 |
+| Duo open | 27.1 | 847 | 20 | 40 |
+
+On the 402-point phone on iOS 26.5 the collection list and the reference agree. The table in R84 has a different outer margin. Forcing `cardInset=20` in the pushed case narrowed the card to 362 points and moved both labels to 36. The check rejected all three changes and accepted the unchanged 16-point inner inset.
+
+Keep the controller minimum for the full-width case (LLP 1263.004 D6). R87 covers partially inset lists. On the same phone on iOS 27.2, moving each edge of a native collection list inward by eight points kept its label at 36. Moving each edge inward by 16 points placed the label at 44. The two Duo measurements cover settled postures.
+
+### R87. How much of a controller margin has the list already cleared?
+
+Repeat R86 with six points outside the list on the left and 16 on the right. Compare a native collection list in the same frame. Read the label edge in page coordinates and the card width in points.
+
+| Simulator | iOS | Card width | Heading and row start |
+|---|---|---:|---:|
+| 17 Pro | 26.5 | 348 | 38 |
+| 17 Pro | 27.2 | 362 | 36 |
+| Duo folded | 27.1 | 346 | 40 |
+| Duo open | 27.1 | 831 | 40 |
+
+On iOS 26.5 both card margins stay at 16. On the 27.2 phone the left margin falls to 10 and the right to eight. Reversing the two gaps on a native list reversed the margins. On Duo the leading margin falls from 20 to 14 and the trailing minimum stays zero. A fresh view reported eight points on the 27.2 phone and zero on Duo. These values also held when a native list had 20 points of space on both sides outside its frame.
+
+Always applying both controller minimums put the heading and row six points too far right on all three iOS 27 allocations. It narrowed the card by 14 points on the phone and six on Duo. Credit the distance to the list edge once per side (LLP 1263.004 D6). Keep safe-area clearance independent. In a separate edge-to-edge Duo controller the trailing safe area was 84 points. A list ending 16 points before that edge had 68 points of clearance left to pay.
+
+In release and development builds, the full-width and partially inset lists matched the native widths and label edges in all four configurations. Open and refold the Duo simulator while the pushed page stays mounted. At three pixels per point the same process drew a white card 1038, 2493 and 1038 pixels wide. In each settled frame the card began at pixel 60. This measures the endpoints of each transition.
+
+### R88. Does the card fill the page as the display lights up?
+
+Keep the pushed list from R87 mounted on the Duo simulator running iOS 27.1. Record each display separately with `simctl io recordVideo` while cycling the hinge between 0 and 180 degrees. Compare with a native inset grouped collection list. At pixel rows 660 and 900, locate the card edges midway between the background and card brightness. Skip frames with less than four levels of contrast in green. Allow five pixels per edge for sampling and compression.
+
+On two unfolds the card stayed about 426 points wide for 343 and 377 milliseconds from the first measurable frame. The page ended at the old display width of 466 points. The native list already spanned the expanded safe area. UIKit had resized the navigation controller, but the pending acknowledgement waited for a bar layer whose presentation position differed without an animation or a controller transition.
+
+Let the next layout proceed in that case (LLP 1245.000 S3). Keep UIKit in charge of the navigation frame. Record three returns to each display per build. All 314 measurable release frames and 327 development frames matched the native card edges, including the first measurable frame on every return. The folded and open widths were 346 and 831 points. The heading and row stayed in place. This comparison covers visible geometry on the simulator. It cannot measure layout work while the display is dark.
+
+### R89. Which page sizes reach the engine during a display switch?
+
+Repeat R88 with the same pushed page and three round trips in each release build. Trace navigation frames, controller samples and nonempty scene takes from the first window transition through the last settled layout. This includes work that video cannot show. A positive controller result requests a new scene.
+
+| Six display changes on Duo, iOS 27.1 simulator | Clip the previous placement | Follow the window and sample it first |
+|---|---:|---:|
+| Changes reporting a 466 by 669 page | 6 | 0 |
+| Controller samples | 23 | 12 |
+| Positive controller results | 10 | 6 |
+| Nonempty scene takes | 16 | 12 |
+
+UIKit had already resized the navigation view. Clipping the previous placement combined the folded width with the open height. On every unfold the first page sample also lost the 84-point trailing inset. Resizing the navigation view alone still allowed a page report to run before the pending window sample.
+
+Use the last reported viewport to recognize the full root until the window report catches up (LLP 1245.000 S3). Let a pending window resize run before the asynchronous page report. Each switch then delivered one changed sample at the destination size with 84 points of trailing clearance and one unchanged sample. The counts measure reports and revisions. They do not measure CPU time or physical display latency.
+
+### R90. Does removing the intermediate page save CPU time?
+
+Compare the R88 and R89 uninstrumented release builds on the iOS 27.1 Duo simulator. Both ran identical plan bytes. Measure user plus system CPU time for the app process with `proc_pid_rusage`. Convert Mach ticks with the host timebase. A 180 ms CPU clock interval on this host measured 4.32 million ticks. Start before the hinge command and stop 1.6 seconds after it returns. The next 280 ms used at most 0.30 ms of CPU time.
+
+Run the two builds in ABBA then BAAB order, with A for R88 and B for R89. Discard the first round trip after each launch. Retain three round trips per launch, 12 per build. The median CPU time for unfolding and refolding together was 94.6 ms for A and 84.6 ms for B. Median physical footprint after a display change was 18.5 and 18.6 MiB respectively.
+
+Pair adjacent launches. The differences between launch medians, B minus A, were −14.1, +10.9, +0.4 and −16.6 ms. A separate build ran during the first block. In the second block each build won one pair. The work counts in R89 are reproducible. The timings do not establish a speedup or a result on hardware.
+
+### R91. Does a fixed outlet inherit the width of the next display?
+
+Set the pushed list’s root to 466 by 678 points with `viewport-fit="cover"`. It exactly fills the folded display. Unfold to 951 by 669. The fixed page should be 466 points wide and clipped to 669 high. Its trailing edge now lies inside the safe area. This is the size R89 rejects for a root that actually grows with the window.
+
+The card looked correct when the screen lit up. In two traces UIKit had already resized the controller and the window update returned no scene changes. The page first reported the entire 951-point width with 84 points of trailing clearance. The resulting scene restored the fixed outlet, triggering a second changed report at 466 points with zero clearance.
+
+If the window size changes without a pending scene, check whether the root placement still equals the previous window and apply it before measuring the controller (LLP 1245.000 S3). On three subsequent round trips the first reported width was 466 in both directions. The trailing inset was zero open and 84 folded. Each unfold took one scene revision. The session keeps no additional copy of the placement.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

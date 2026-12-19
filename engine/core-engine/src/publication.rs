@@ -298,23 +298,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
     }
 
+    pub(super) fn authored(&self, id: SlotId) -> Option<(Kind, Site)> {
+        self.authored.get(id.slot as usize).copied()
+    }
     pub(super) fn site(&self, core: &exact_core::CoreSession, id: SlotId) -> Option<(Kind, Site)> {
-        self.authored.get(id.slot as usize).copied().or_else(|| {
-            let declared = exact_plan::NodesId(core.declaration(id)?);
-            if const { SELECT & exact_core_plan::WINDOWS != 0 }
-                && declared.0 == exact_core_plan::lists::VIEW
-            {
-                return Some((
-                    Kind::Box,
-                    Site {
-                        declaration: declared.0,
-                        node_type: NodeType::View as u8,
-                        ..Site::default()
-                    },
-                ));
-            }
-            self.repeated_site(declared)
-        })
+        self.authored(id)
+            .or_else(|| self.repeated_site(core.declaration(id)?))
     }
 
     /// The whole projection; with `KEYED`, the index of keyed rows a structural revision
@@ -1225,6 +1214,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         #[cfg(exact_native)]
         if let Some(payload) = crate::carried::native_view_payload(kind, &row.properties) {
             insert(sides, exact_scene::NativeViewData::new(node), payload);
+        }
+        #[cfg(all(exact_native, exact_hatches))]
+        if let Some(payload) =
+            crate::carried::hatch_payload(kind, &row.properties, &self.plan, self.uikit)
+        {
+            insert(sides, exact_scene::Hatch::new(node), payload);
         }
         #[cfg(exact_vectors)]
         if matches!(kind, Kind::Svg | Kind::SvgPart) {

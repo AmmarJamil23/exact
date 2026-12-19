@@ -1,7 +1,7 @@
 //! Imperative `openWindow` runtime helper and `window=` policy table for Web
 //! (`LLP 1212.000` D3, `LLP 1212.001` D3).
 //!
-//! Emitted ONLY when the compiled plan invokes `openWindow(...)` (`P9`: zero bytes otherwise).
+//! Only routed plans with an `openWindow` command or a `window=` link need this helper.
 //! Uses UTF-8 FNV-1a 64-bit hashed `exact_<16-hex>` `window.name` tokens so entity URLs/PII
 //! never leak into cross-origin-observable `window.name`, RFC 3986 query decoding/encoding
 //! matching `location::canonical_entity_key`, and `BroadcastChannel` in-place reuse navigation
@@ -50,7 +50,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 
 /// Emits the `routeOpenWindow(raw, reuseOpt)` helper and sparse policy/identity tables.
-pub(crate) fn runtime(plan: &Plan, app_id: Option<&str>, webpage_origin: Option<&str>) -> String {
+pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: bool) -> String {
     if !enabled(plan) {
         return String::new();
     }
@@ -73,8 +73,10 @@ pub(crate) fn runtime(plan: &Plan, app_id: Option<&str>, webpage_origin: Option<
             }
         }
     }
-    let app_key = app_id_hash(plan, app_id);
-    let origin = webpage_origin
+    let app_key = app_id_hash(plan, census.app_id.as_deref());
+    let origin = census
+        .webpage_origin
+        .as_deref()
         .map(|s| s.trim_end_matches('/'))
         .filter(|s| !s.is_empty())
         .unwrap_or("");
@@ -94,6 +96,26 @@ pub(crate) fn runtime(plan: &Plan, app_id: Option<&str>, webpage_origin: Option<
     } else {
         ""
     };
+    // Loading a route view can replay the entire action. Validate each attempt
+    // but open the window only on acceptance. Links can run outside a turn.
+    let (deliver, end) = if crate::commands::selected(plan).queues_window(plan, data_module) {
+        let (issue, check) = if has_guards {
+            (
+                "const issued=routeAuthGen;",
+                "if(issued!==routeAuthGen)return;",
+            )
+        } else {
+            ("", "")
+        };
+        let queue =
+            "if(browserCommands)browserCommands.push([deliverWindow]);else deliverWindow();";
+        (
+            format!("{issue}{queue}function deliverWindow(){{{check}"),
+            "}",
+        )
+    } else {
+        (String::new(), "")
+    };
     let link_click = if has_link_window(plan) {
         "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});"
     } else {
@@ -107,7 +129,7 @@ function routeWinKey(d,p){{if(p===2)return 'exact:route:'+d.row.name;const u=d.u
 function routeWinOpenBc(){{try{{const c=new BroadcastChannel('exact:win:{app_key}');c.unref?.();c.onmessage=e=>{{const m=e.data;if(!m||!m.key)return;if(m.type==='ack'&&m.reqId){{const fn=routeWinAcks.get(m.reqId);if(fn){{routeWinAcks.delete(m.reqId);fn();}}return;}}if(window.name!==m.key)return;if(m.type==='focus')try{{window.focus();}}catch{{}}else if(m.type==='nav'&&typeof m.url==='string'){{{check_auth}try{{let nd=routeURL(m.url,false);{admit_nav}if(typeof turn==='function'){{const top=routeTop();const op=top&&top[1]===nd.row.name?'replace':'open';turn(()=>{{nav=routeMove(op,nav,nd.url+(nd.fragment?'#'+nd.fragment:''),nd);}});}}try{{window.focus();}}catch{{}}if(m.reqId)c.postMessage({{type:'ack',key:m.key,reqId:m.reqId}});}}catch{{}}}}}};return c;}}catch{{return null;}}}}\
 let routeWinBc=routeWinOpenBc();\
 if(typeof addEventListener==='function'){{addEventListener('pagehide',()=>{{try{{routeWinBc?.close();}}catch{{}}routeWinBc=null;}});addEventListener('pageshow',e=>{{if(e.persisted&&!routeWinBc)routeWinBc=routeWinOpenBc();}});}}\
-function routeOpenWindow(raw,reuseOpt){{for(const [k,v]of routeWins){{let dead=true;try{{dead=!v||!!v.closed;}}catch{{}}if(dead)routeWins.delete(k);}}const d=routeURL(String(raw),false),pol=routeWinPolicies[d.row.name]||0,reuse=typeof reuseOpt==='boolean'?reuseOpt:(pol===1||pol===2),full=d.url+(d.fragment?'#'+d.fragment:'');if(!reuse){{try{{window.open(full,'_blank','noopener');}}catch{{}}return;}}const name=routeWinHash(routeWinKey(d,pol));const held=routeWins.get(name);if(held&&!held.closed){{try{{held.focus();}}catch{{}}if(routeWinBc){{const reqId=Math.random().toString(36).slice(2);let done=false;const timer=setTimeout(()=>{{if(done)return;routeWinAcks.delete(reqId);try{{if(held&&!held.closed&&held.location.pathname+held.location.search!==d.url)held.location.assign(full);}}catch{{}}}},250);timer.unref?.();routeWinAcks.set(reqId,()=>{{done=true;clearTimeout(timer);}});try{{routeWinBc.postMessage({{type:'nav',key:name,url:full,reqId{send_auth}}});}}catch{{}}}}else{{try{{if(held.location.pathname+held.location.search!==d.url)held.location.assign(full);}}catch{{}}}}return;}}try{{const w=window.open(full,name);if(w){{routeWins.set(name,w);try{{w.focus();}}catch{{}}}}}}catch{{}}try{{routeWinBc?.postMessage({{type:'focus',key:name}});}}catch{{}}}}{link_click}",
+function routeOpenWindow(raw,reuseOpt){{for(const [k,v]of routeWins){{let dead=true;try{{dead=!v||!!v.closed;}}catch{{}}if(dead)routeWins.delete(k);}}const d=routeURL(String(raw),false),pol=routeWinPolicies[d.row.name]||0,reuse=typeof reuseOpt==='boolean'?reuseOpt:(pol===1||pol===2),full=d.url+(d.fragment?'#'+d.fragment:'');{deliver}if(!reuse){{try{{window.open(full,'_blank','noopener');}}catch{{}}return;}}const name=routeWinHash(routeWinKey(d,pol));const held=routeWins.get(name);if(held&&!held.closed){{try{{held.focus();}}catch{{}}if(routeWinBc){{const reqId=Math.random().toString(36).slice(2);let done=false;const timer=setTimeout(()=>{{if(done)return;routeWinAcks.delete(reqId);try{{if(held&&!held.closed&&held.location.pathname+held.location.search!==d.url)held.location.assign(full);}}catch{{}}}},250);timer.unref?.();routeWinAcks.set(reqId,()=>{{done=true;clearTimeout(timer);}});try{{routeWinBc.postMessage({{type:'nav',key:name,url:full,reqId{send_auth}}});}}catch{{}}}}else{{try{{if(held.location.pathname+held.location.search!==d.url)held.location.assign(full);}}catch{{}}}}return;}}try{{const w=window.open(full,name);if(w){{routeWins.set(name,w);try{{w.focus();}}catch{{}}}}}}catch{{}}try{{routeWinBc?.postMessage({{type:'focus',key:name}});}}catch{{}}{end}}}{link_click}",
         policies = crate::sanitize::escape_inline_script(
             &serde_json::Value::Object(policies).to_string()
         ),

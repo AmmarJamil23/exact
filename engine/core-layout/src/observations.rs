@@ -18,6 +18,8 @@ pub(super) struct Depths {
 #[derive(Clone, Default)]
 pub(super) struct Observations {
     expansions: BTreeMap<SlotId, Expansion>,
+    // The horizontal distance each list has already cleared, capped at the usable margin.
+    card_ports: BTreeMap<SlotId, [i32; 2]>,
     padding: BTreeMap<SlotId, [Option<i32>; 4]>,
     pub(super) containers: BTreeMap<SlotId, (i32, Option<i32>)>,
     pub(super) queries: BTreeMap<SlotId, PaneQuery>,
@@ -90,21 +92,28 @@ impl CoreLayoutDriver {
         &mut self,
         slices: &LayoutCheckpoints,
     ) -> Result<(), CoreFault> {
-        let Some(state) = self.observations.as_ref().filter(|s| !s.queries.is_empty()) else {
+        let Some(state) = self
+            .observations
+            .as_ref()
+            .filter(|s| !s.queries.is_empty() || !s.card_ports.is_empty())
+        else {
             return Ok(());
         };
         let mut changed = Vec::new();
-        let mut cache: HashMap<SlotId, PaneQuery> = HashMap::default();
+        let mut cache: HashMap<SlotId, (PaneQuery, Option<SlotId>, bool)> = HashMap::default();
+        let mut ports = BTreeMap::new();
         let mut chain = Vec::new();
         for (&slot, &old) in &state.queries {
             slices.charge().await;
             let mut query = PaneQuery::default();
+            let mut port = None;
+            let mut local = false;
             if !state.containers.is_empty() {
                 let mut at = Some(slot);
                 while let Some(id) = at {
                     slices.charge().await;
                     if let Some(&known) = cache.get(&id) {
-                        query = known;
+                        (query, port, local) = known;
                         break;
                     }
                     let declared = state.containers.get(&id).copied();
@@ -122,14 +131,38 @@ impl CoreLayoutDriver {
                         // Only a fitted height can inherit through a nearer pane.
                         let owner = state.owners.get(&id);
                         query.minimum_margins = owner.and_then(|o| o.minimum_margins);
+                        local = owner.is_some_and(|o| o.grouped_card_floor.is_some());
+                        port = None;
                         query.bar = owner.map_or([0; 2], |o| o.bar);
                     }
-                    cache.insert(id, query);
+                    if local
+                        && self
+                            .nodes
+                            .find(&slot_key(id))
+                            .is_some_and(|m| m.kind == LayoutKind::Scroll)
+                    {
+                        port = Some(id);
+                    }
+                    cache.insert(id, (query, port, local));
+                }
+            }
+            if let (Some(list), Some([left, right])) = (port, query.minimum_margins) {
+                if self
+                    .nodes
+                    .find(&slot_key(slot))
+                    .is_some_and(|m| m.style.reads_controller_margins())
+                {
+                    let [l, r] = state.card_ports.get(&list).copied().unwrap_or_default();
+                    ports.insert(list, [l, r]);
+                    query.minimum_margins = Some([(left - l).max(0), (right - r).max(0)]);
                 }
             }
             if query != old {
                 changed.push((slot, query));
             }
+        }
+        if state.card_ports != ports {
+            Rc::make_mut(self.observations.as_mut().unwrap()).card_ports = ports;
         }
         for (id, query) in changed {
             slices.charge().await;
@@ -166,7 +199,17 @@ impl CoreLayoutDriver {
             Some(r) => state.owners.insert(id, r).is_none(),
             None => state.owners.remove(&id).is_some(),
         };
-        if changed_space {
+        if let Some(meta) = self
+            .nodes
+            .find(&slot_key(id))
+            .filter(|m| m.kind == LayoutKind::Dialog)
+        {
+            if let Some(viewport) = meta.viewport() {
+                let style = self.dialog_viewport(id, meta.root_space().unwrap_or_default());
+                self.job.txn_set_shared_style(viewport, style);
+            }
+            self.releafed.push(id);
+        } else if changed_space {
             self.releafed.push(id);
         }
     }
@@ -257,6 +300,7 @@ impl CoreLayoutDriver {
         let state = Rc::make_mut(state);
         state.containers.remove(&slot);
         state.queries.remove(&slot);
+        state.card_ports.remove(&slot);
         state.owners.remove(&slot);
         state.expansions.remove(&slot);
         state.padding.remove(&slot);
@@ -383,6 +427,7 @@ impl CoreLayoutDriver {
             bar: [0; 2],
             reserved: 0,
             minimum_margins: None,
+            grouped_card_floor: None,
             regions: observations
                 .readers
                 .get(&slot)
@@ -398,11 +443,9 @@ impl CoreLayoutDriver {
         dirty_emit: &mut Vec<SlotId>,
         released: &mut BTreeMap<SlotId, u8>,
     ) -> Result<bool, CoreFault> {
-        let Some(state) = self
-            .observations
-            .as_ref()
-            .filter(|s| !s.expansions.is_empty() || !s.readers.is_empty())
-        else {
+        let Some(state) = self.observations.as_ref().filter(|s| {
+            !s.expansions.is_empty() || !s.readers.is_empty() || !s.card_ports.is_empty()
+        }) else {
             return Ok(false);
         };
         let mut changed = Vec::new();
@@ -439,8 +482,33 @@ impl CoreLayoutDriver {
                 }
             }
         }
+        let mut margins = Vec::new();
+        for (&port, &old) in &state.card_ports {
+            slices.charge().await;
+            let mut next = [0; 2];
+            if let Some((owner, x, _)) = self.allocation(state, port, &mut cache, slices).await {
+                if let (Some([left, right]), Some(floor)) =
+                    (owner.minimum_margins, owner.grouped_card_floor)
+                {
+                    let width = self.nodes.find(&slot_key(port)).unwrap().size.width.raw();
+                    let end = i64::from(owner.size.width) - x - i64::from(width);
+                    let credit =
+                        |gap: i64, side: i32| gap.clamp(0, i64::from((side - floor).max(0))) as i32;
+                    next = [credit(x, left), credit(end, right)];
+                }
+            }
+            if old != next {
+                margins.push((port, next));
+            }
+        }
         drop(cache);
-        let mut dirty = false;
+        let mut dirty = !margins.is_empty();
+        if dirty {
+            Rc::make_mut(self.observations.as_mut().unwrap())
+                .card_ports
+                .extend(margins);
+            self.refresh_queries(slices).await?;
+        }
         for (id, expansion, depth) in changed {
             slices.charge().await;
             let state = Rc::make_mut(self.observations.as_mut().unwrap());

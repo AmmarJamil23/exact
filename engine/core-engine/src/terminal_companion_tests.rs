@@ -158,4 +158,48 @@ component App
             .any(|m| m.test_id.as_deref() == Some("row-1")),
         "virtualized row must appear in terminal companion"
     );
+    #[cfg(debug_assertions)]
+    {
+        let session = engine.session.as_ref().unwrap();
+        let reader = session.reader();
+        let items = &engine.view.last.as_ref().unwrap().tables.items;
+        for item in items {
+            let id = reader.resolve(item.node.node).unwrap();
+            if engine.view.sites.authored(id).is_none() {
+                let declaration = session.core().declaration(id);
+                let name = session.role(id).and_then(|(_, name)| name);
+                assert_eq!(session.display_site(id), (declaration, name));
+            }
+        }
+        let sources: Vec<_> = items
+            .iter()
+            .filter_map(|item| {
+                let id = reader.resolve(item.node.node)?;
+                session.core().collection(id)
+            })
+            .collect();
+        let rows: usize = sources.iter().map(|source| source.iter().count()).sum();
+        assert!(rows >= 5);
+        for sparse in [false, true] {
+            let before: Vec<_> = sources.iter().map(|c| c.row_reads()).collect();
+            let display = if sparse {
+                engine.extract_terminal_companion::<true>(comp.revision)
+            } else {
+                engine.extract_terminal_companion::<false>(comp.revision)
+            };
+            for (source, start) in sources.iter().zip(before) {
+                assert_eq!(source.row_reads() - start, source.iter().count() as u64);
+            }
+            if !sparse {
+                assert_eq!(display, comp);
+            }
+            for i in 1..=5 {
+                let name = format!("row-{i}");
+                assert!(display
+                    .nodes
+                    .values()
+                    .any(|m| m.test_id.as_ref() == Some(&name)));
+            }
+        }
+    }
 }

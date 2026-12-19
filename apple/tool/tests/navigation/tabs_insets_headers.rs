@@ -359,14 +359,26 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
             "inactive tab root must not gain routeBackAction",
         ),
         (
+            "fixed-outlet",
+            "frame == CGRect(origin: .zero, size: previous)",
+            "false",
+            "fixed outlet kept the new window size",
+        ),
+        (
+            "mixed-display",
+            "rotatingFrom ?? (usesOwnerViewport(self) ? viewport : nil)",
+            "rotatingFrom",
+            "display change combined two window sizes",
+        ),
+        (
             "mixed-window",
-            "frame.size == rotatingFrom,",
+            "frame.size == prior,",
             "false,",
             "rotation combined two different window sizes",
         ),
         (
             "stretch-outlet",
-            "frame.size == rotatingFrom,",
+            "frame.size == prior,",
             "true,",
             "rotation expanded a partial outlet",
         ),

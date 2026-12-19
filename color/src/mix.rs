@@ -52,20 +52,24 @@ impl Interpolation {
 
     /// `in <space> [<method> hue]` at the start of `words`, and the words it took.
     pub fn parse(words: &[&str]) -> Option<(Interpolation, usize)> {
-        if words.first().map(|w| w.to_ascii_lowercase()) != Some("in".into()) {
+        if !words.first().is_some_and(|w| w.eq_ignore_ascii_case("in")) {
             return None;
         }
-        let space = MixSpace::from_name(&words.get(1)?.to_ascii_lowercase())?;
+        let space = MixSpace::from_name(words.get(1)?)?;
         let polar = space.is_polar();
         let method = match (words.get(2), words.get(3)) {
             (Some(m), Some(h)) if polar && h.eq_ignore_ascii_case("hue") => {
-                Some(match m.to_ascii_lowercase().as_str() {
-                    "shorter" => HueMethod::Shorter,
-                    "longer" => HueMethod::Longer,
-                    "increasing" => HueMethod::Increasing,
-                    "decreasing" => HueMethod::Decreasing,
-                    _ => return None,
-                })
+                if m.eq_ignore_ascii_case("shorter") {
+                    Some(HueMethod::Shorter)
+                } else if m.eq_ignore_ascii_case("longer") {
+                    Some(HueMethod::Longer)
+                } else if m.eq_ignore_ascii_case("increasing") {
+                    Some(HueMethod::Increasing)
+                } else if m.eq_ignore_ascii_case("decreasing") {
+                    Some(HueMethod::Decreasing)
+                } else {
+                    return None;
+                }
             }
             _ => None,
         };
@@ -113,22 +117,22 @@ impl MixSpace {
     }
 
     fn from_name(name: &str) -> Option<MixSpace> {
-        Some(match name {
-            "srgb" => MixSpace::Srgb,
-            "srgb-linear" => MixSpace::SrgbLinear,
-            "display-p3" => MixSpace::DisplayP3,
-            "display-p3-linear" => MixSpace::DisplayP3Linear,
-            "a98-rgb" => MixSpace::A98Rgb,
-            "prophoto-rgb" => MixSpace::ProphotoRgb,
-            "rec2020" => MixSpace::Rec2020,
-            "lab" => MixSpace::Lab,
-            "oklab" => MixSpace::Oklab,
-            "xyz" | "xyz-d65" => MixSpace::XyzD65,
-            "xyz-d50" => MixSpace::XyzD50,
-            "hsl" => MixSpace::Hsl,
-            "hwb" => MixSpace::Hwb,
-            "lch" => MixSpace::Lch,
-            "oklch" => MixSpace::Oklch,
+        Some(match crate::legacy::ascii_key(name, &mut [0; 20])? {
+            b"srgb" => MixSpace::Srgb,
+            b"srgb-linear" => MixSpace::SrgbLinear,
+            b"display-p3" => MixSpace::DisplayP3,
+            b"display-p3-linear" => MixSpace::DisplayP3Linear,
+            b"a98-rgb" => MixSpace::A98Rgb,
+            b"prophoto-rgb" => MixSpace::ProphotoRgb,
+            b"rec2020" => MixSpace::Rec2020,
+            b"lab" => MixSpace::Lab,
+            b"oklab" => MixSpace::Oklab,
+            b"xyz" | b"xyz-d65" => MixSpace::XyzD65,
+            b"xyz-d50" => MixSpace::XyzD50,
+            b"hsl" => MixSpace::Hsl,
+            b"hwb" => MixSpace::Hwb,
+            b"lch" => MixSpace::Lch,
+            b"oklch" => MixSpace::Oklch,
             _ => return None,
         })
     }
@@ -336,10 +340,23 @@ struct End {
 
 fn endpoint(w: &Wide, space: MixSpace) -> End {
     let written = space.own() == w.space;
+    let mut srgb_chroma = None;
     let c = if written {
         w.c
     } else {
-        space.from_linear_srgb(w.linear_srgb())
+        let linear = w.linear_srgb();
+        match space {
+            MixSpace::Hsl | MixSpace::Hwb => {
+                let rgb = linear.map(linear_to_srgb);
+                srgb_chroma = Some(rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2]));
+                if space == MixSpace::Hsl {
+                    rgb_to_hsl(rgb)
+                } else {
+                    rgb_to_hwb(rgb)
+                }
+            }
+            _ => space.from_linear_srgb(linear),
+        }
     };
     let mut missing = [false; 4];
     missing[3] = w.missing[3];
@@ -354,13 +371,7 @@ fn endpoint(w: &Wide, space: MixSpace) -> End {
     // A written hue acts as normal even on a gray (§4.4.1); only the hue a
     // conversion gives an achromatic colour is powerless, so missing.
     if space.is_polar() && !written {
-        let chroma = match space {
-            MixSpace::Hsl | MixSpace::Hwb => {
-                let rgb = MixSpace::Srgb.from_linear_srgb(w.linear_srgb());
-                rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2])
-            }
-            _ => c[1],
-        };
+        let chroma = srgb_chroma.unwrap_or(c[1]);
         missing[space.hue_index()] |= chroma.abs() < 1e-6;
     }
     End {

@@ -321,6 +321,9 @@ pub struct GridContainerStyle {
     pub justify_items: GridAlignment,
     pub align_items: GridAlignment,
     pub flow_tolerance: GridFlowTolerance,
+    /// Both axes share parent tracks. The parent places the projected
+    /// children directly and takes its baselines from them.
+    pub projected_subgrid: bool,
     /// Optional per-container track limit override (e.g. HTML tables laid out as
     /// grids, which allow up to `i16::MAX` rows). `None` uses `MAX_GRID_TRACKS`.
     pub track_limit: Option<u32>,
@@ -385,6 +388,23 @@ pub struct FlexOutset {
     pub fixed: LayoutUnit,
 }
 
+/// Intrinsic inner sizes of a size-contained block in logical axes.
+/// An absent override sizes the axis as if empty, which can still
+/// leave room for the block's own columns (CSS Sizing 4 §5.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeContainment {
+    pub inline: Option<LayoutUnit>,
+    pub block: Option<LayoutUnit>,
+}
+
+/// Columns, breaks and size containment share one optional allocation.
+/// Any of them disqualifies a box from the simple layout paths.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockStyle {
+    pub columns: ColumnStyle,
+    pub size_containment: Option<SizeContainment>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxStyle {
     pub display: Display,
@@ -428,9 +448,7 @@ pub struct BoxStyle {
     pub align_self: AlignSelf,
     pub align_content: AlignContent,
     pub gap: [LengthValue; 2],
-    /// Multi-column and break properties: none for a box that declares
-    /// none, so a tree without columns holds one empty pointer a box.
-    pub columns: Option<Box<ColumnStyle>>,
+    pub block: Option<Box<BlockStyle>>,
     pub order: i32,
     pub aspect_ratio: Option<AspectRatio>,
     /// The authored ratio with `auto` relates content-box dimensions.
@@ -483,7 +501,7 @@ impl Default for BoxStyle {
             align_self: AlignSelf::Auto,
             align_content: AlignContent::Normal,
             gap: [LengthValue::Px(0.); 2],
-            columns: None,
+            block: None,
             order: 0,
             aspect_ratio: None,
             aspect_ratio_content_box: false,
@@ -540,18 +558,32 @@ impl Default for ColumnStyle {
 }
 
 impl BoxStyle {
+    fn block_style_mut(&mut self) -> &mut BlockStyle {
+        self.block.get_or_insert_with(Default::default)
+    }
+    pub fn size_containment(&self) -> Option<&SizeContainment> {
+        self.block.as_deref()?.size_containment.as_ref()
+    }
+    /// Enable size containment, initially with both overrides absent.
+    pub fn size_containment_mut(&mut self) -> &mut SizeContainment {
+        self.block_style_mut()
+            .size_containment
+            .get_or_insert_default()
+    }
     /// The box's column and break properties, initial where it declares none.
     pub fn column_style(&self) -> &ColumnStyle {
-        self.columns.as_deref().unwrap_or(&ColumnStyle::INITIAL)
+        self.block
+            .as_deref()
+            .map_or(&ColumnStyle::INITIAL, |b| &b.columns)
     }
     /// The box's column and break properties to write.
     pub fn column_style_mut(&mut self) -> &mut ColumnStyle {
-        self.columns.get_or_insert_with(Default::default)
+        &mut self.block_style_mut().columns
     }
     pub fn establishes_columns(&self) -> bool {
-        self.columns
+        self.block
             .as_deref()
-            .is_some_and(|c| c.count.is_some() || c.width.is_some())
+            .is_some_and(|b| b.columns.count.is_some() || b.columns.width.is_some())
             && matches!(
                 self.display,
                 Display::Block | Display::FlowRoot | Display::InlineBlock

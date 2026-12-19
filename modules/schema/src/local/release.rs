@@ -254,7 +254,7 @@ pub(super) fn release_for(
             }
         }
         if target.is_apple() && !grants.is_empty() {
-            let approvals = apple_access(&app, id, target, grants)?;
+            let approvals = apple_access(&app, id, target, grants).map_err(|e| e.message)?;
             for scheme in &approvals.schemes {
                 protocol_routes.remove(scheme);
             }

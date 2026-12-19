@@ -278,6 +278,8 @@ final class AppearanceChecks {
       check(false, "missing grouped row separators")
       return
     }
+    let table = UITableView(frame: .zero, style: .insetGrouped)
+    let inset = max(table.separatorInset.left, table.separatorInset.right)
     func line(_ title: String, _ x: CGFloat?) -> Bool {
       guard let label = labels.first(where: { $0.text == title }),
         let text = snapshot.node(label.tag), let row = snapshot.node(snapshot.parent(label.tag))
@@ -287,12 +289,12 @@ final class AppearanceChecks {
         path.contains(CGPoint(x: x, y: y + dy))
       }
       guard let x else { return !inside(100) }
-      let end = row.frame.maxX - 20
+      let end = row.frame.maxX - inset
       return abs(text.frame.minX - x) < 0.5 && inside(x + 0.5) && !inside(x - 0.5)
         && inside(end - 0.5) && !inside(end + 0.5) && !inside(100, -1.5) && !inside(100, 0.5)
     }
-    check(line("Atlas", 20), "plain row separator")
-    check(line("Starred", 60), "symbol row separator")
+    check(line("Atlas", inset), "plain row separator")
+    check(line("Starred", inset + 40), "symbol row separator")
     check(line("Offset", stage == 1 ? 31 : 24), "separator follows title")
     check(line("Custom", nil) && line("Last", nil), "author and end edges")
   }

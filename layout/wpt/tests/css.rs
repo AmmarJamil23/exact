@@ -15,12 +15,19 @@ pub fn space(c: char) -> bool {
 type Specificity = (usize, usize, usize);
 const IDENT: &str = r"-?[_a-zA-Z][-_a-zA-Z0-9]*";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Subject {
+    Element,
+    Before,
+    FirstLine,
+    FirstLetter,
+}
+
 #[derive(Clone)]
 pub struct Selectors {
     reads_style: bool,
     reads_later_siblings: bool,
-    normal: Vec<(Selector, Specificity)>,
-    before: Vec<(Selector, Specificity)>,
+    parts: Vec<(Subject, Selector, Specificity)>,
     reads_attributes: bool,
 }
 
@@ -64,8 +71,7 @@ impl Selectors {
         let selector = Selector::parse(source).ok()?;
         let weight = (0, 1 + usize::from(guard.is_some()), 0);
         Some(Self {
-            normal: vec![(selector, weight)],
-            before: Vec::new(),
+            parts: vec![(Subject::Element, selector, weight)],
             reads_style: false,
             reads_later_siblings: false,
             reads_attributes: source.contains('['),
@@ -76,7 +82,7 @@ impl Selectors {
         Self::parse_inner(source, true)
     }
 
-    fn parse_inner(source: &str, allow_before: bool) -> Result<Self, String> {
+    fn parse_inner(source: &str, sheet: bool) -> Result<Self, String> {
         const ATTR_VALUE: &str = r#"(?:'[-_a-zA-Z0-9 ]+'|"[-_a-zA-Z0-9 ]+"|[-_a-zA-Z0-9]+)"#;
         static SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
             let attribute = format!(r"\[\s*{IDENT}\s*(?:[~|^$*]?=\s*{ATTR_VALUE}\s*)?\]");
@@ -89,20 +95,16 @@ impl Selectors {
             LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\([^)]*\)").unwrap());
         static TYPE: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(&format!(r"(?:^|[\s>+~]){IDENT}")).unwrap());
-        let mut normal = Vec::new();
-        let mut before = Vec::new();
+        let mut parts = Vec::new();
         for part in source.split(',').map(|s| s.trim_matches(space)) {
             if !part.is_ascii() || part.contains('\x0b') {
                 return Err(format!("selector {part}"));
             }
-            let (base, is_before) = if allow_before {
-                if let Some(stripped) = part.strip_suffix("::before") {
-                    (stripped, true)
-                } else {
-                    (part, false)
-                }
-            } else {
-                (part, false)
+            let (base, subject) = match part.rsplit_once("::") {
+                Some((base, "before")) if sheet => (base, Subject::Before),
+                Some((base, "first-line")) if sheet => (base, Subject::FirstLine),
+                Some((base, "first-letter")) if sheet => (base, Subject::FirstLetter),
+                _ => (part, Subject::Element),
             };
             if !SELECTOR.is_match(base) {
                 return Err(format!("selector {part}"));
@@ -122,19 +124,14 @@ impl Selectors {
             let specificity = (
                 count(b'#'),
                 count(b'.') + count(b'[') + count(b':'),
-                TYPE.find_iter(&structure).count() + usize::from(is_before),
+                TYPE.find_iter(&structure).count() + usize::from(subject != Subject::Element),
             );
             let parsed = Selector::parse(base).map_err(|_| format!("selector {part}"))?;
-            if is_before {
-                before.push((parsed, specificity));
-            } else {
-                normal.push((parsed, specificity));
-            }
+            parts.push((subject, parsed, specificity));
         }
         static STYLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\[\s*style\b").unwrap());
         Ok(Self {
-            normal,
-            before,
+            parts,
             reads_style: STYLE.is_match(source),
             reads_later_siblings: source.contains(":last-")
                 || source.contains(":only-")
@@ -144,24 +141,33 @@ impl Selectors {
     }
 
     pub fn matches(&self, element: ElementRef<'_>) -> bool {
-        self.specificity(element).is_some()
+        self.specificity(element, Subject::Element).is_some()
     }
 
     pub fn reads_attributes(&self) -> bool {
         self.reads_attributes
     }
 
-    fn specificity(&self, element: ElementRef<'_>) -> Option<Specificity> {
-        self.normal
-            .iter()
-            .filter_map(|(selector, weight)| selector.matches(&element).then_some(*weight))
-            .max()
+    // In quirks mode Chrome folds ASCII case in ID and class selectors.
+    // The checker can append a log before reading the boxes.
+    pub fn quirks_safe(&self) -> bool {
+        use scraper::selector::ToCss;
+        !self.reads_later_siblings
+            && !self.reads_attributes
+            && self.parts.iter().all(|(subject, selector, _)| {
+                *subject == Subject::Element
+                    && !selector
+                        .to_css_string()
+                        .bytes()
+                        .any(|b| b.is_ascii_uppercase())
+            })
     }
 
-    fn before_specificity(&self, element: ElementRef<'_>) -> Option<Specificity> {
-        self.before
+    fn specificity(&self, element: ElementRef<'_>, subject: Subject) -> Option<Specificity> {
+        self.parts
             .iter()
-            .filter_map(|(selector, weight)| selector.matches(&element).then_some(*weight))
+            .filter(|(target, selector, _)| *target == subject && selector.matches(&element))
+            .map(|(_, _, weight)| *weight)
             .max()
     }
 }
@@ -283,16 +289,23 @@ fn declarations(input: &mut Parser<'_>) -> Result<Vec<RawDeclaration>, String> {
 pub struct Rule(Selectors, Result<Vec<RawDeclaration>, String>);
 
 impl Rule {
+    pub fn styles_first_line(&self) -> bool {
+        self.0
+            .parts
+            .iter()
+            .any(|(subject, _, _)| matches!(subject, Subject::FirstLine | Subject::FirstLetter))
+    }
+
     pub fn unchanged_except_width(
         &self,
         old: ElementRef<'_>,
         new: ElementRef<'_>,
         target: bool,
     ) -> bool {
-        if self.0.before_specificity(old) != self.0.before_specificity(new) {
+        if self.0.specificity(old, Subject::Before) != self.0.specificity(new, Subject::Before) {
             return false;
         }
-        if self.0.specificity(old) == self.0.specificity(new) {
+        if self.0.specificity(old, Subject::Element) == self.0.specificity(new, Subject::Element) {
             return true;
         }
         target
@@ -304,11 +317,11 @@ impl Rule {
     }
 
     pub fn reads_id(&self) -> bool {
-        self.0
-            .normal
-            .iter()
-            .chain(&self.0.before)
-            .any(|(_, (ids, _, _))| *ids != 0)
+        self.0.parts.iter().any(|(_, _, (ids, _, _))| *ids != 0)
+    }
+
+    pub fn quirks_safe(&self) -> bool {
+        self.0.quirks_safe()
     }
 
     pub fn reads_attributes(&self) -> bool {
@@ -448,7 +461,14 @@ pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
         ahem = true;
     }
     let mut rules = Rules::default();
-    for parsed in StyleSheetParser::new(&mut parser, &mut rules) {
+    let mut sheet = StyleSheetParser::new(&mut parser, &mut rules);
+    while let Some(parsed) = sheet.next() {
+        // CSS Syntax §5.4.3 discards a qualified rule without a block
+        // at EOF. Earlier semicolons can be part of the next prelude.
+        if matches!(&parsed, Err((_, tail, _)) if tail.trim_matches(space) == ";" && sheet.input.is_exhausted())
+        {
+            break;
+        }
         parsed.map_err(|(error, source, _)| match error.kind {
             cssparser::ParseErrorKind::Custom(reason) => reason,
             _ => format!(
@@ -476,16 +496,7 @@ pub struct Cascade {
 
 impl Cascade {
     pub fn for_element(element: ElementRef<'_>, rules: &[Rule]) -> Result<Self, String> {
-        let mut cascade = Self::default();
-        for Rule(selectors, declarations) in rules {
-            if let Some(specificity) = selectors.specificity(element) {
-                cascade.add(
-                    declarations.as_ref().map_err(Clone::clone)?,
-                    false,
-                    specificity,
-                );
-            }
-        }
+        let mut cascade = Self::for_subject(element, rules, Subject::Element)?.unwrap_or_default();
         if let Some(style) = element.attr("style") {
             let inline = declarations(&mut Parser::new(style))?;
             cascade.add(&inline, true, (0, 0, 0));
@@ -493,11 +504,15 @@ impl Cascade {
         Ok(cascade)
     }
 
-    pub fn for_before(element: ElementRef<'_>, rules: &[Rule]) -> Result<Option<Self>, String> {
+    pub fn for_subject(
+        element: ElementRef<'_>,
+        rules: &[Rule],
+        subject: Subject,
+    ) -> Result<Option<Self>, String> {
         let mut cascade = Self::default();
         let mut matched = false;
         for Rule(selectors, declarations) in rules {
-            if let Some(specificity) = selectors.before_specificity(element) {
+            if let Some(specificity) = selectors.specificity(element, subject) {
                 matched = true;
                 cascade.add(
                     declarations.as_ref().map_err(Clone::clone)?,
