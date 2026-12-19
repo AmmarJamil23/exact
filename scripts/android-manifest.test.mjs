@@ -44,7 +44,8 @@ test('package implementation filters use the supplied identities and ignore unus
     assert.throws(() => packageConfig(app, 'web', { extensions }), /maps-tiles-missing/);
 }));
 
-test('an app can leave maps off Android without shipping its SDK or key', withPackages(['maps'], (app, extensions) => {
+test('an app can leave maps off Android without shipping its SDK or key', withPackages(['maps', 'usb'], (app, { maps, usb }) => {
+    const extensions = { maps };
     const write = (file, data) => writeFileSync(resolve(app, file), JSON.stringify(data));
     const release = { extensions, release: true };
     const android = () => packageConfigs(app, 'android', release);
@@ -69,6 +70,18 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     const impl = { kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' };
     const target = 'aarch64-linux-android', compat = { target, inputs: { platform: 'android' } };
     const fixture = { dir: app, manifest, target: resolve(app, 'target') };
+    const snapshot = (extensions, empty = false) => {
+      const inventories = [], { required, unbound } = androidHostInputs(app, fixture, { extensions, inventories });
+      if (empty) for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, provider, file)), file);
+      const metadata = nativeManifestMetadata(fixture.manifest, 'android', target, env, true, unbound);
+      assert.equal(metadata['packages.@exact/maps'], undefined);
+      const binary = { inputs: [], missing: [], directories: [], inventories };
+      const evidence = { metadata, files: [], directories: [], absent: [], links: [], inventories: inventories.map(i => ({ ...i, root: 'app', path: '' })) };
+      return expected => {
+        assert.deepEqual(pendingBuildInputs({ binary, graph: { extensions } }), expected);
+        assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), expected);
+      };
+    };
     // Dropping a direct dependency leaves the package installed in a workspace.
     for (const mode of ['named', 'automatic', 'kotlin']) {
       const named = mode === 'named', bound = mode === 'kotlin';
@@ -78,22 +91,20 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
       write('package.json', { dependencies });
       if (bound) assert.deepEqual(androidImplementations(app, extensions)[0].maven, []);
       else assert.deepEqual(android(), []);
-      const inventories = [], { required, unbound } = androidHostInputs(app, fixture, { extensions, inventories });
-      if (!bound) for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, provider, file)), file);
-      const metadata = nativeManifestMetadata(fixture.manifest, 'android', target, env, true, unbound);
-      assert.equal(metadata['packages.@exact/maps'], undefined);
-      const binary = { inputs: [], missing: [], directories: [], inventories };
-      const evidence = { metadata, files: [], directories: [], absent: [], links: [], inventories: inventories.map(i => ({ ...i, root: 'app', path: '' })) };
-      const check = expected => {
-        assert.deepEqual(pendingBuildInputs({ binary, graph: { extensions } }), expected);
-        assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), expected);
-      };
+      const check = snapshot(extensions, !bound);
       write('package.json', { description: 'edit', dependencies });
       check([]);
       write('package.json', {});
       check(named ? [] : ['Android providers']);
       if (!named) assert.throws(android, /maps-key-missing/);
     }
+    // USB carries no Android implementation. A dependency can supply the first one.
+    write(`${provider}/android/exact.json`, { ...impl, implements: '@exact/usb@^1', class: 'Custom', sources: { kotlin: ['.'] } });
+    assert.deepEqual(androidImplementations(app, { usb }), []);
+    const check = snapshot({ usb });
+    write('package.json', { dependencies });
+    assert.equal(androidImplementations(app, { usb })[0].className, 'Custom');
+    check(['Android providers']);
 }));
 
 test("push's Android configuration is the path of google-services.json, never required by packageConfig (LLP 1133.004.000 D6)", withPackages(['push'], (app, extensions) => {

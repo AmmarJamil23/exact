@@ -151,8 +151,8 @@ const ANDROID_READER_INPUTS = [
 /** Binary-input paths for an Android APK build receipt: reader Kotlin/Gradle, app Kotlin/locks, bound package Kotlin, and Firebase config. */
 export function androidHostInputs(root, app, { compat, extensions, env = process.env, inventories } = {}) {
   const { bound, unbound, identity } = androidBindings(app.dir, extensions, compat);
-  // A dependency change or export redirect can switch providers without editing either declaration.
-  if (bound.length || unbound.size) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity });
+  // An installed dependency can become the first provider without either package changing.
+  if (Object.keys(extensions ?? {}).length) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity });
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
   const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
   for (const impl of unbound.values()) required.push(resolve(impl.root, 'package.json'), resolve(impl.dir, 'exact.json'));
