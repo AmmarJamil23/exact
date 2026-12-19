@@ -1160,3 +1160,13 @@ fn line_height_follows_a_derive_inside_an_open_choice() {
 fn a_writer_reads_another_setting_across_list_callbacks() {
     metric_height!("copied-leading", base, &[26., base, 8.]);
 }
+
+#[test]
+fn a_height_prefix_survives_conditional_writes() {
+    metric_height!("stack-prefix-leading", base, &[26., base, 8., base]);
+}
+
+#[test]
+fn a_partial_height_read_does_not_hide_a_swapped_metric() {
+    metric_height!("swap-leading", base, &[20., base, 20., base]);
+}

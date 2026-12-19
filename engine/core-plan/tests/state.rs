@@ -300,7 +300,7 @@ fn conditional_height_checks_defaults_at_mount_and_open_writes_at_commit() {
     );
 }
 
-fn open_heights(p: &Plan) -> Vec<Value> {
+fn heights(p: &Plan) -> (Vec<Value>, bool) {
     let binding = p
         .bindings
         .iter()
@@ -309,7 +309,11 @@ fn open_heights(p: &Plan) -> Vec<Value> {
                 && b.id == exact_kernel_style::StyleId::LineHeight as u16
         })
         .unwrap();
-    let (values, closed) = exact_core_plan::LineHeights::known(p, &binding);
+    exact_core_plan::LineHeights::known(p, &binding)
+}
+
+fn open_heights(p: &Plan) -> Vec<Value> {
+    let (values, closed) = heights(p);
     assert!(!closed);
     values
 }
@@ -364,5 +368,137 @@ fn shared_height_choices_do_not_multiply_paths() {
     assert_eq!(values.len(), 3);
     for expected in ["26px", "space.md", "space.sm"] {
         assert!(values.contains(&Value::str(expected)));
+    }
+}
+
+#[test]
+fn a_height_prefix_survives_other_operands_in_a_choice() {
+    for expr in [
+        r#"(mode == "large" ? "md" : "sm")"#,
+        r#"(!([mode].map((s, i) => s == "").length == 0) ? "md" : "sm")"#,
+        r#"(match option { case some(n) => "md", case none => "sm" })"#,
+    ] {
+        let p = compile(&format!(
+            r#"component App:
+  state mode = "large"
+  state option = some(1)
+  view:
+    text "A" line-height=("space." + {expr})
+"#
+        ));
+        let values = open_heights(&p);
+        for expected in ["space.md", "space.sm"] {
+            assert!(values.contains(&Value::str(expected)), "{expr} {values:?}");
+        }
+    }
+}
+
+#[test]
+fn a_derived_fixed_height_remains_closed() {
+    let p = compile(
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  derive h = named("md")
+  view:
+    text "A" line-height=h
+"#,
+    );
+    assert_eq!(heights(&p), (vec![Value::str("space.md")], true));
+}
+
+#[test]
+fn a_height_read_in_a_cycle_can_still_supply_another_arm() {
+    let p = compile(
+        r#"component App:
+  state a = "space.md" persist
+  state b = "20px"
+  action swap:
+    let t = a
+    a = b
+    b = t
+  view:
+    text "A" line-height=(a != "" ? b : "24px")
+"#,
+    );
+    let values = open_heights(&p);
+    for expected in ["space.md", "20px", "24px"] {
+        assert!(values.contains(&Value::str(expected)), "{values:?}");
+    }
+}
+
+#[test]
+fn interned_action_bodies_leave_room_for_a_distinct_height_writer() {
+    use std::fmt::Write;
+    let mut src = String::from("component App:\n  state height = \"20px\" persist\n");
+    for n in 0..200 {
+        writeln!(src, "  action small{n}:\n    height = \"space.sm\"").unwrap();
+    }
+    src.push_str(
+        "  action large:\n    height = \"space.md\"\n  view:\n    text \"A\" line-height=height\n",
+    );
+    let p = compile(&src);
+    assert_eq!(p.actions[0].body, p.actions[199].body);
+    let values = open_heights(&p);
+    assert_eq!(values, ["20px", "space.sm", "space.md"].map(Value::str));
+}
+
+#[test]
+fn a_large_height_template_spends_budget_on_bytes() {
+    let p = compile(&format!(
+        r#"component App:
+  state query = "md" persist
+  view:
+    text "A" line-height=("{}" + query)
+"#,
+        "x".repeat(65_536)
+    ));
+    assert!(open_heights(&p).is_empty());
+
+    // Small literals also expand quickly when a local is reused on both sides.
+    use std::fmt::Write;
+    let mut src = String::from(
+        r#"component App:
+  state height = "26px" persist
+  action change:
+    let h0 = "x"
+"#,
+    );
+    for i in 0..20 {
+        writeln!(src, "    let h{} = h{i} + h{i}", i + 1).unwrap();
+    }
+    src.push_str("    height = h20\n  view:\n    text \"A\" line-height=height\n");
+    let values = open_heights(&compile(&src));
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0], Value::str("26px"));
+}
+
+#[test]
+fn unrelated_list_slots_and_boolean_derives_leave_room_for_height_writers() {
+    use std::fmt::Write;
+    let mut src = String::from("component App:\n  state height = \"26px\" persist\n");
+    let mut guards = Vec::new();
+    for n in 0..16 {
+        writeln!(
+            src,
+            "  state items{n} = [1]\n  state x{n} = {n}\n  derive set{n} = x{n} > 0"
+        )
+        .unwrap();
+        guards.push(format!("items{n}.length > 0 && set{n}"));
+    }
+    for n in 0..512 {
+        writeln!(src, "  action small{n}:\n    height = \"space.sm\"").unwrap();
+    }
+    writeln!(
+        src,
+        r#"  action large:
+    height = "space.md"
+  view:
+    text "A" line-height=({} ? height : "24px")"#,
+        guards.join(" && ")
+    )
+    .unwrap();
+    let values = open_heights(&compile(&src));
+    for expected in ["26px", "space.md", "space.sm", "24px"] {
+        assert!(values.contains(&Value::str(expected)), "{values:?}");
     }
 }

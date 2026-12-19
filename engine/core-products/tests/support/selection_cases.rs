@@ -559,6 +559,29 @@ component App:
         "height",
     ),
     metric_pair!(
+        "stack-prefix-leading",
+        r#"component App:
+  state height = "26px" persist
+  state mode = "large"
+  action change:
+    height = "space." + (mode == "large" ? "md" : "sm")
+    mode = mode == "large" ? "small" : "large"
+"#,
+        "height",
+    ),
+    metric_pair!(
+        "swap-leading",
+        r#"component App:
+  state a = "space.md" persist
+  state b = "20px"
+  action change:
+    let t = a
+    a = b
+    b = t
+"#,
+        r#"(a != "" ? b : "24px")"#,
+    ),
+    metric_pair!(
         "choice-helper-leading",
         r#"fn named(s: string) -> string = `space.${s}`
 component App:

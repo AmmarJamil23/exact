@@ -110,7 +110,8 @@ impl LineHeights {
         })
         .or_else(|| {
             values.clear();
-            HeightReads::default().heights::<false>(p, b.expr, None, &mut values)
+            let expr = crate::code::value_expr(p, b)?;
+            HeightReads::default().heights::<false>(p, expr, None, &mut values)
         })
         .is_some();
         (values, closed)
@@ -452,10 +453,11 @@ pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<De
 // records whether a value can reach the first mount without an action.
 type Candidates = Rc<Vec<(Value, bool)>>;
 
-// Expand a shared dependency once. A slot may read itself in its writers.
+// Cache complete reads. An active slot or derive records its stack depth.
 #[derive(Default)]
 struct HeightReads {
-    values: BTreeMap<(bool, u32), Candidates>,
+    values: BTreeMap<(bool, u32), Result<Candidates, usize>>,
+    earliest: usize,
     depth: usize,
     remaining: usize,
 }
@@ -468,15 +470,33 @@ struct Template {
 }
 
 impl HeightReads {
+    fn charge(&mut self, cost: usize) -> Option<()> {
+        self.remaining = self.remaining.checked_sub(cost)?;
+        Some(())
+    }
+
     fn read(&mut self, p: &Plan, slot: bool, id: u32) -> Candidates {
+        use exact_plan::{SlotsId, TypeKind};
         let key = (slot, id);
         if let Some(v) = self.values.get(&key) {
-            return v.clone();
+            return v.clone().unwrap_or_else(|active| {
+                self.earliest = self.earliest.min(active);
+                Candidates::default()
+            });
         }
-        if self.depth == crate::code::MAX_CHOICE_DEPTH {
+        let kind = if slot {
+            p.slots.get(id as usize).map(|r| p.type_(r.ty).kind)
+        } else {
+            p.derives.get(id as usize).map(|r| p.type_(r.ty).kind)
+        };
+        if self.depth == crate::code::MAX_CHOICE_DEPTH
+            || !matches!(kind, Some(TypeKind::Number | TypeKind::String))
+            || (slot && Some(SlotsId(id)) == p.router)
+        {
             return Candidates::default();
         }
-        self.values.insert(key, Candidates::default());
+        let previous = core::mem::replace(&mut self.earliest, self.depth);
+        self.values.insert(key, Err(self.depth));
         self.depth += 1;
         let mut values = Vec::new();
         if !slot {
@@ -484,26 +504,29 @@ impl HeightReads {
                 self.heights::<false>(p, body, None, &mut values);
             }
         } else {
-            let slot = exact_plan::SlotsId(id);
-            if Some(slot) != p.router && p.type_(p.slot(slot).ty).kind != exact_plan::TypeKind::Bool
-            {
-                self.heights::<false>(p, p.slot(slot).init, None, &mut values);
-                let scans = p.actions.len() + p.writes.len();
-                if let Some(remaining) = self.remaining.checked_sub(scans) {
-                    self.remaining = remaining;
-                    for action in p
-                        .actions
-                        .iter()
-                        .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
-                    {
-                        self.heights::<false>(p, action.body, Some(id), &mut values);
-                    }
+            let slot = SlotsId(id);
+            self.heights::<false>(p, p.slot(slot).init, None, &mut values);
+            if self.charge(p.actions.len() + p.writes.len()).is_some() {
+                let mut seen = alloc::collections::BTreeSet::new();
+                for action in p
+                    .actions
+                    .iter()
+                    .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
+                    .filter(|r| seen.insert((r.body.offset, r.body.len)))
+                {
+                    self.heights::<false>(p, action.body, Some(id), &mut values);
                 }
             }
         }
         self.depth -= 1;
         let result = Rc::new(values);
-        self.values.insert(key, result.clone());
+        // A dependency that read an unfinished ancestor must be revisited.
+        if self.earliest < self.depth {
+            self.values.remove(&key);
+        } else {
+            self.values.insert(key, Ok(result.clone()));
+        }
+        self.earliest = self.earliest.min(previous);
         result
     }
 
@@ -514,23 +537,24 @@ impl HeightReads {
         writer: Option<u32>,
         output: &mut Vec<(Value, bool)>,
     ) -> Option<()> {
-        use exact_plan::Opcode::{
-            BindLocal, DropLocal, Filter, Jump, JumpIfFalse, JumpIfNone, LoadDerive, LoadSlot, Map,
-            Return, StoreSlot,
-        };
+        use core::option::Option::{None, Some};
+        use exact_plan::Opcode::*;
         if self.depth == 0 {
-            self.remaining = p.code_len().saturating_mul(8);
+            let wire = p.code_len() + p.actions.len() + p.writes.len();
+            self.remaining = wire.saturating_mul(8);
         }
-        self.remaining = self.remaining.checked_sub(body.len as usize)?;
+        self.charge(body.len as usize)?;
         let code = p.code_at(body);
         let mut reader = exact_plan::bytes::Reader::new(&code);
         let mut joins = BTreeMap::<usize, Candidates>::new();
-        let mut scopes = BTreeMap::new();
+        let mut scopes = BTreeMap::<_, (_, usize)>::new();
         let mut t = Template::default();
         let mut fixed = true;
         while !reader.is_empty() {
-            if let Some(locals) = scopes.remove(&reader.position()) {
+            if let Some((locals, depth)) = scopes.remove(&reader.position()) {
                 t.locals = locals;
+                self.charge(depth.saturating_sub(t.stack.len()))?;
+                t.stack.resize_with(depth, Candidates::default);
             }
             if let Some(mut choices) = joins.remove(&reader.position()) {
                 let other = t.stack.pop().unwrap_or_default();
@@ -539,8 +563,9 @@ impl HeightReads {
             }
             let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
             if matches!(op, BindLocal | DropLocal) && Rc::strong_count(&t.locals) > 1 {
-                self.remaining = self.remaining.checked_sub(t.locals.len())?;
+                self.charge(t.locals.len())?;
             }
+            let depth = t.stack.len();
             if self.step(&mut t, p, op, arg).is_some() {
                 continue;
             }
@@ -550,10 +575,10 @@ impl HeightReads {
             let operand = arg as usize;
             match op {
                 JumpIfFalse | JumpIfNone => {
-                    scopes.insert(operand, t.locals.clone());
                     if op == JumpIfFalse {
                         t.stack.pop();
                     }
+                    scopes.insert(operand, (t.locals.clone(), t.stack.len()));
                 }
                 Jump => {
                     let top = t.stack.pop().unwrap_or_default();
@@ -563,22 +588,36 @@ impl HeightReads {
                 Map | Filter => {
                     // Callback locals and their result belong to the list.
                     reader.bytes(operand.checked_sub(reader.position())?).ok()?;
-                    t.stack.clear();
+                    *t.stack.last_mut()? = Candidates::default();
                 }
-                StoreSlot if writer == Some(arg as u32) => {
-                    if let Some(choices) = t.stack.pop() {
-                        self.remaining = self.remaining.checked_sub(choices.len())?;
+                StoreSlot | Pop => {
+                    let choices = t.stack.pop()?;
+                    if op == StoreSlot && writer == Some(arg as u32) {
+                        self.charge(choices.len())?;
                         output.extend(choices.iter().map(|(v, _)| (v.clone(), false)));
                     }
-                    t.stack.clear();
                 }
                 Return if writer.is_none() && reader.is_empty() => {
                     let choices = t.stack.pop()?;
-                    self.remaining = self.remaining.checked_sub(choices.len())?;
+                    self.charge(choices.len())?;
                     output.extend_from_slice(&choices);
                     return (fixed && choices.len() == 1 && (!FIXED || t.joined)).then_some(());
                 }
-                _ => t.stack.clear(),
+                Command | Send | Refresh | MoreResource | RetryResource => t.stack.clear(),
+                _ => {
+                    // An unknown result consumes only its own operands.
+                    let arity = match op {
+                        Add | Sub | Mul | Div | Rem | Eq | Ne | Lt | Le | Gt | Ge | Concat => 2,
+                        Field | Neg | Not | Unwrap | exact_plan::Opcode::Some => 1,
+                        Call => exact_plan::Stdlib::from_wire(arg as u8)?.arity(),
+                        List => operand,
+                        NativeProps => operand.checked_mul(2)?,
+                        Record => p.type_(exact_plan::TypesId(arg as u32)).fields.len as usize,
+                        _ => 0,
+                    };
+                    t.stack.truncate(depth.checked_sub(arity)?);
+                    t.stack.push(Candidates::default());
+                }
             }
             fixed = false;
         }
@@ -591,10 +630,10 @@ impl HeightReads {
         if into.is_empty() {
             *into = other;
         } else if !other.is_empty() && !Rc::ptr_eq(into, &other) {
-            self.remaining = self.remaining.checked_sub(into.len() + other.len())?;
             let mut seen = alloc::collections::BTreeSet::new();
             let mut merged = Vec::new();
             for (v, initial) in into.iter().chain(other.iter()) {
+                self.charge(1 + v.text_len() / 32)?;
                 if seen.insert((v.as_str(), v.as_number().map(f64::to_bits), *initial)) {
                     merged.push((v.clone(), *initial));
                 }
@@ -607,12 +646,17 @@ impl HeightReads {
     fn map(
         &mut self,
         input: Candidates,
+        extra: usize,
         f: impl Fn(&Value) -> Option<Value>,
     ) -> Option<Candidates> {
-        self.remaining = self.remaining.checked_sub(input.len())?;
+        self.charge(input.len())?;
         input
             .iter()
-            .map(|(v, initial)| Some((f(v)?, *initial)))
+            .map(|(v, initial)| {
+                // Charge long text in 32-byte blocks before allocating the result.
+                self.charge((v.text_len() + extra) / 32)?;
+                Some((f(v)?, *initial))
+            })
             .collect::<Option<Vec<_>>>()
             .map(Rc::new)
     }
@@ -632,11 +676,15 @@ impl HeightReads {
                 return Some(());
             }
             LoadLocal => t.locals.get(arg as usize)?.clone(),
-            Str => Rc::new(vec![(Value::str(p.strings.get(arg as usize)?), true)]),
+            Str => {
+                let text = p.strings.get(arg as usize)?;
+                self.charge(text.len() / 32)?;
+                Rc::new(vec![(Value::str(text), true)])
+            }
             Number => Rc::new(vec![(Value::Number(f64::from_bits(arg)), true)]),
-            Neg => self.map(t.stack.pop()?, |v| Some(Value::Number(-v.as_number()?)))?,
+            Neg => self.map(t.stack.pop()?, 0, |v| Some(Value::Number(-v.as_number()?)))?,
             Call if arg == Stdlib::ToString as u64 => {
-                self.map(t.stack.pop()?, exact_core_eval::calls::text_of)?
+                self.map(t.stack.pop()?, 0, exact_core_eval::calls::text_of)?
             }
             Concat => {
                 t.joined = true;
@@ -644,9 +692,11 @@ impl HeightReads {
                 let left = t.stack.pop()?;
                 use exact_core_eval::strings::join_text;
                 if let [(prefix, true)] = left.as_slice() {
-                    self.map(right, |v| join_text(prefix.as_str()?, v.as_str()?))?
+                    let prefix = prefix.as_str()?;
+                    self.map(right, prefix.len(), |v| join_text(prefix, v.as_str()?))?
                 } else if let [(suffix, true)] = right.as_slice() {
-                    self.map(left, |v| join_text(v.as_str()?, suffix.as_str()?))?
+                    let suffix = suffix.as_str()?;
+                    self.map(left, suffix.len(), |v| join_text(v.as_str()?, suffix))?
                 } else {
                     return None;
                 }
