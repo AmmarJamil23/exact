@@ -1,6 +1,41 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn paste_refusal_distinguishes_text_edits_from_image_attachments() {
+    let app = br#"component App:
+  state v = ""
+  action edit(value: string):
+    v = value
+  action pasted:
+    v = "pasted"
+  view:
+    textarea value=v input=edit paste=pasted aria-label="Note"
+"#;
+    let files = &[("app.contract", app.as_slice())];
+    assert_eq!(run("exact check", files).0.exit_code, 0);
+    let (out, _) = run("exact check ios", files);
+    let error = finding(&out, "handlers.event.paste").unwrap();
+    let range = error.range.as_ref().unwrap();
+    assert_eq!((range.line, range.column), (8, 33));
+    for term in ["input=", "image/*", "change=", "paste"] {
+        assert!(error.message.contains(term), "{error:?}");
+    }
+    let picker = br#"component App:
+  state v = ""
+  action edit(value: string):
+    v = value
+  action picked(files: Picked[]):
+    v = "picked"
+  view:
+    column:
+      textarea value=v input=edit aria-label="Note"
+      input type="file" accept="image/*" multiple change=picked aria-label="Attach images"
+"#;
+    let (out, _) = run("exact check ios", &[("app.contract", picker)]);
+    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+}
+
+#[test]
 fn selectable_label_names_the_wrap_conflict_and_accepts_the_repair() {
     let app = r#"component App:
   view:
