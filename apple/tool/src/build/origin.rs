@@ -30,17 +30,7 @@ pub(super) fn compile(
     target: Target<'_>,
     compiler_error: impl Fn(Vec<CompileError>) -> Failure,
 ) -> Result<(Plan, SourceMap)> {
-    compile_in(None, source, target, compiler_error)
-}
-
-pub(super) fn compile_in(
-    session: Option<&mut contract::CompileSession>,
-    source: &Path,
-    target: Target<'_>,
-    compiler_error: impl Fn(Vec<CompileError>) -> Failure,
-) -> Result<(Plan, SourceMap)> {
-    compile_for_build_in(session, source, target, false, compiler_error)
-        .map(|(compiled, _)| compiled)
+    compile_for_build(source, target, false, compiler_error).map(|(compiled, _)| compiled)
 }
 
 pub(super) fn compile_for_build(
