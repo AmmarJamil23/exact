@@ -1,6 +1,8 @@
 //! Admission of the tables, bindings and nodes selected by a product.
 use super::*;
 
+mod selected;
+
 pub(super) fn inspect_selected<const DATA: bool, const SELECT: u32>(
     input: exact_plan::input::PlanView<'_>,
     lookup: impl Fn(&str) -> Option<Lower>,
@@ -27,6 +29,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     links: Links,
     mut site: impl FnMut(AdmissionSite, &str),
 ) -> Result<Admission, String> {
+    use alloc::collections::{BTreeMap, BTreeSet};
+    use exact_core::style_ir::StylePropId as P;
+    use exact_core::vm::KeyTable;
+    use exact_plan::{BindingsId, Code, NodesId, ResourcesId};
+    use vocab::{NodeType, PropId, StyleId};
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
@@ -49,17 +56,19 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if links.fetches.is_none() && !p.fetches.is_empty() {
             record("fetches.unlinked", 1);
         }
-        let bad_fetch = |r: &exact_plan::FetchesRow| {
-            p.sources.get(r.source.0 as usize).map(|s| s.params.len) != Some(r.params.len)
-        };
         record(
             "fetches.signature",
-            p.fetches.iter().filter(|r| bad_fetch(r)).count(),
+            p.fetches
+                .iter()
+                .filter(|r| {
+                    p.sources.get(r.source.0 as usize).map(|s| s.params.len) != Some(r.params.len)
+                })
+                .count(),
         );
         // A reply settles its destination's type: a resource declared unlike its
         // source, or a type too deep or too large for its stand-in, is refused here.
         for (index, r) in p.resources.iter().enumerate() {
-            let res_id = exact_plan::ResourcesId(index as u32);
+            let res_id = ResourcesId(index as u32);
             let mut missing_resource = |key: &str| {
                 site(AdmissionSite::Resource(res_id), key);
                 record(key, 1);
@@ -177,7 +186,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             record(&key, 1);
         });
     }
-    let mutation_slots: alloc::collections::BTreeSet<_> = p
+    let mutation_slots: BTreeSet<_> = p
         .mutations
         .iter()
         .filter(|_| DATA)
@@ -185,12 +194,29 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         .collect();
     // Wire ordinals index the generated tables. Format one key per distinct
     // instruction and call while charging every reference to shared bodies.
+    let code_pool = p.code_bytes();
+    let code_at = |c: Code| &code_pool[c.offset as usize..(c.offset + c.len) as usize];
+    let keep_codes = links.product.is_some() && links.body.admits.is_some();
     let mut opcodes = [0; Opcode::ALL.len()];
     let mut calls = [0; Stdlib::ALL.len()];
-    let mut code_counts = exact_core::vm::KeyTable::<usize>::new();
-    p.each_code(&mut |body| code_counts.bump_pair(body.offset, body.len));
+    let mut code_counts = KeyTable::<usize>::new();
+    #[cfg(test)]
+    let mut seen_scalars = BTreeSet::new();
+    p.each_code(&mut |body| {
+        let bytes = code_at(body);
+        if !keep_codes && code::Scan::scalar(bytes).is_some() {
+            #[cfg(test)]
+            if seen_scalars.insert((body.offset, body.len)) {
+                scan.instructions += 2;
+            }
+            opcodes[bytes[0] as usize] += 1;
+            opcodes[Opcode::Return as usize] += 1;
+        } else {
+            code_counts.bump_pair(body.offset, body.len);
+        }
+    });
     for (offset, len, count) in code_counts.iter_pairs() {
-        scan.walk(&p.code_at(exact_plan::Code { offset, len }), |i| {
+        scan.walk(code_at(Code { offset, len }), |i| {
             opcodes[i.op as usize] += count;
             if let Some(f) = i.function {
                 calls[f as usize] += count;
@@ -264,15 +290,15 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
         });
     }
-    for (op, n) in Opcode::ALL
-        .into_iter()
-        .zip(opcodes)
-        .filter(|&(_, n)| n != 0)
-    {
-        record(&format!("opcode.{op:?}"), n);
+    for (op, n) in Opcode::ALL.into_iter().zip(opcodes) {
+        if n != 0 {
+            record(&format!("opcode.{op:?}"), n);
+        }
     }
-    for (f, n) in Stdlib::ALL.into_iter().zip(calls).filter(|&(_, n)| n != 0) {
-        record(&format!("stdlib.{}", f.name()), n);
+    for (f, n) in Stdlib::ALL.into_iter().zip(calls) {
+        if n != 0 {
+            record(&format!("stdlib.{}", f.name()), n);
+        }
     }
     if (p.surface == "terminal" && links.style_column != Some(StyleColumn::Terminal))
         || !matches!(p.surface.as_str(), "" | "gui" | "terminal")
@@ -301,30 +327,37 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         record("timers.unlinked", p.timers.len());
     }
     for timer in &p.timers {
-        let key = match (timer.frame, timer.change) {
-            (true, _) => "completion.timers.frame",
-            (_, true) => "completion.timers.change",
-            _ => "completion.timers.interval_ms",
-        };
-        record(key, 1);
+        record(
+            match (timer.frame, timer.change) {
+                (true, _) => "completion.timers.frame",
+                (_, true) => "completion.timers.change",
+                _ => "completion.timers.interval_ms",
+            },
+            1,
+        );
     }
     record("completion.module_events", p.module_events.len());
     if !theme::contextual(links) {
-        let ended = p.sequences.iter().filter(|r| r.ended.is_some()).count();
-        record("completion.sequences.ended", ended);
+        record(
+            "completion.sequences.ended",
+            p.sequences.iter().filter(|r| r.ended.is_some()).count(),
+        );
     }
     if let Some(router) = p.router {
         record("routes.unlinked", usize::from(links.routes.is_none()));
-        let writes = p.writes.iter().filter(|r| r.slot == router).count();
-        record("routes.navigation-effect", writes);
+        record(
+            "routes.navigation-effect",
+            p.writes.iter().filter(|r| r.slot == router).count(),
+        );
     }
     for r in &p.routes {
         let pattern = p.str(r.pattern);
         record("routes.pattern.root", usize::from(pattern == "/"));
         for seg in pattern.split('/').filter(|s| !s.is_empty()) {
-            let key = match seg.starts_with(':') {
-                true => "routes.pattern.parameter",
-                false => "routes.pattern.literal",
+            let key = if seg.starts_with(':') {
+                "routes.pattern.parameter"
+            } else {
+                "routes.pattern.literal"
             };
             record(key, 1);
         }
@@ -334,9 +367,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     record("nodes.empty-revision", usize::from(nodes == 0));
     record("nodes.boot-budget", nodes.saturating_sub(limit));
     for row in &p.derives {
-        let alias = state::direct(&p.code_at(row.body), Opcode::LoadSlot).map(SlotsId);
+        let body = code_at(row.body);
+        let alias = state::direct(body, Opcode::LoadSlot).map(SlotsId);
         if row.unsettled && row.owner.is_none() {
-            scan.walk(&p.code_at(row.body), |i| {
+            scan.walk(body, |i| {
                 if matches!(
                     i.op,
                     Opcode::LoadItem | Opcode::LoadIndex | Opcode::LoadBound
@@ -383,33 +417,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
     }
     let rule_key = |kind: BindingKind, id: u16| (u128::from(kind as u8) << 16) | u128::from(id);
-    let mut rules = exact_core::vm::KeyTable::<(String, Option<Lower>, usize, [u16; 4])>::new();
-    #[derive(Default, PartialEq)]
-    struct CheckedBinding {
-        rule_idx: u32,
-        literal: Option<translate::Binding>,
-        computed: bool,
-        themed_display: bool,
-        block_choice: Option<bool>,
-        check_press_target: bool,
-        percent_block_offset: bool,
-        border: u8,
-        node_check: bool,
-        refused_layout: bool,
-        refused_axis: Option<&'static str>,
-    }
+    let mut rules = KeyTable::<(String, Option<Lower>, usize, [u16; 4])>::new();
+    use selected::{BindingPage, CheckedBinding, PAGE};
     // Candidate indices can outlive a page. Only a full match in the current
     // page permits reuse, including the property and any deferred refusal.
-    const PAGE: usize = 4096;
-    struct BindingPage {
-        indices: Vec<u16>,
-        rows: Vec<CheckedBinding>,
-    }
-    impl BindingPage {
-        fn get(&self, slot: usize) -> &CheckedBinding {
-            &self.rows[self.indices[slot % PAGE] as usize]
-        }
-    }
     let (count, slot) = p.bindings.fact_slots();
     let shared_slots = count < p.bindings.len();
     let mut pages = Vec::<BindingPage>::with_capacity(count.div_ceil(PAGE));
@@ -417,13 +428,12 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut implied_count = 0;
     let mut refused_layout = 0;
     let mut duplicate_layout = false;
-    let mut slot_events = alloc::collections::BTreeMap::<usize, Vec<String>>::new();
-    let mut refused_axes = alloc::collections::BTreeMap::new();
+    let mut slot_events = BTreeMap::<usize, Vec<String>>::new();
+    let mut refused_axes = BTreeMap::new();
     let placed_grid = core::cell::LazyCell::new(|| {
         p.bindings.iter().any(|b| {
             b.kind == BindingKind::Style
-                && (b.id == vocab::StyleId::GridColumn as u16
-                    || b.id == vocab::StyleId::GridRow as u16)
+                && (b.id == StyleId::GridColumn as u16 || b.id == StyleId::GridRow as u16)
         })
     });
     let bound_styles = styles.filter(|_| SELECT & BOUND_STYLE != 0);
@@ -456,7 +466,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     #[cfg(exact_native)]
     let mut native_required = native_tables::handlers(p);
     for (index, b) in p.bindings.iter().enumerate() {
-        let id = exact_plan::BindingsId(index as u32);
+        let id = BindingsId(index as u32);
         let switch_size = SELECT & LISTS != 0 && implicit_control_size(&b);
         if b.kind == BindingKind::Style && !b.written {
             site(AdmissionSite::Binding(id), "style-binding.implied");
@@ -464,7 +474,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
         let s = slot(id);
         if s < next {
-            let c = pages[s / PAGE].get(s);
+            let page = &pages[s / PAGE];
+            let c = &page.rows[page.indices[s % PAGE] as usize];
             rules.by_index_mut(c.rule_idx).2 += 1;
             for key in slot_events.get(&s).into_iter().flatten() {
                 site(AdmissionSite::Binding(id), key);
@@ -539,7 +550,6 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let style = rule.and_then(Lower::style);
         // A style row nothing lowers asks no style link of its product.
         let lowered = b.kind == BindingKind::Style && !matches!(rule, Some(Lower::Metadata));
-        use exact_core::style_ir::StylePropId as P;
         let controls_need_style = controls() && matches!(style, Some(P::GRID_COLUMNS | P::DISPLAY));
         let unlinked = if SELECT & STYLED == 0 && (lowered || style.is_some()) {
             Some("style.unlinked")
@@ -561,7 +571,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             } else {
                 emit(reason);
             }
-            if controls_need_style && scan.literal(&p.code_at(b.expr)).is_err() {
+            if controls_need_style && scan.literal(code_at(b.expr)).is_err() {
                 site(AdmissionSite::Binding(id), "style-binding.computed");
                 refused_layout += 1;
                 c.refused_layout = true;
@@ -569,9 +579,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         } else if host != AdmissionHost::UIKit && key == "style.press_haptic" {
             c.check_press_target = code::selected_press_cue::<SELECT>(p, &b, links.property_mask);
         } else if let Some(rule) = rule {
-            match scan.literal(&p.code_at(b.expr)) {
+            match scan.literal(code_at(b.expr)) {
                 Ok(value) => {
-                    c.literal = translate::binding::<SELECT>(p, &b, rule, value, links);
+                    c.literal = match (rule, value) {
+                        (Lower::Property(support::Field::Text), code::Value::Str(_)) => {
+                            Some(translate::Binding::Text(exact_plan::StrId(0)))
+                        }
+                        _ => translate::binding::<SELECT>(p, &b, rule, value, links),
+                    };
                     let word = match value {
                         code::Value::Str(id) => Some(p.str(id)),
                         _ => None,
@@ -648,8 +663,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             )
                         )
                     {
-                        let initial = state::direct(&p.code_at(b.expr), Opcode::LoadSlot)
-                            .and_then(|id| scan.literal(&p.code_at(p.slot(SlotsId(id)).init)).ok());
+                        let initial = state::direct(code_at(b.expr), Opcode::LoadSlot)
+                            .and_then(|id| scan.literal(code_at(p.slot(SlotsId(id)).init)).ok());
                         if let Some(code::Value::Str(word)) = initial {
                             if !translate::first_word(rule, p.str(word)) {
                                 emit(&format!("value.{key}"));
@@ -790,9 +805,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         c.percent_block_offset = SELECT & BOUND_STYLE != 0
             && c.computed
             && style_selection::percent_block_offset::<SELECT>(p, &b, styles);
+        c.written = b.written;
         c.node_check = c.check_press_target
             || c.refused_axis.is_some()
-            || needs_node_check::<SELECT>(p, &b, rule, c.computed);
+            || selected::needs_node_check::<SELECT>(p, &b, rule, c.computed);
         next += 1;
         if s % PAGE == 0 {
             pages.push(BindingPage {
@@ -813,8 +829,9 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     drop(slot_events);
     let binding = |id| {
-        let i = slot(id);
-        pages[i / PAGE].get(i)
+        let s = slot(id);
+        let page = &pages[s / PAGE];
+        &page.rows[page.indices[s % PAGE] as usize]
     };
     a.count_str("style-binding.implied", implied_count, true);
     for (key, _, n, _) in rules.values() {
@@ -851,12 +868,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     let mut boxes = Vec::with_capacity(p.nodes.len());
     let mut children = vec![0usize; p.nodes.len()];
-    let has_prop = |id: vocab::PropId| rules.contains_key(rule_key(BindingKind::Prop, id as u16));
-    let has_style =
-        |id: vocab::StyleId| rules.contains_key(rule_key(BindingKind::Style, id as u16));
-    let has_list_props = has_prop(vocab::PropId::Virtualized)
-        || has_prop(vocab::PropId::InitialItemCount)
-        || has_prop(vocab::PropId::ReachMargin);
+    let has_prop = |id: PropId| rules.contains_key(rule_key(BindingKind::Prop, id as u16));
+    let has_style = |id: StyleId| rules.contains_key(rule_key(BindingKind::Style, id as u16));
+    let has_list_props = has_prop(PropId::Virtualized)
+        || has_prop(PropId::InitialItemCount)
+        || has_prop(PropId::ReachMargin);
     for n in p.nodes.iter() {
         if let Some(parent) = n.parent {
             children[parent.0 as usize] += 1;
@@ -869,15 +885,16 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             .filter_map(|r| r.parent)
             .chain(p.component_uses.iter().filter_map(|u| u.parent))
             .chain(p.component_slots.iter().filter_map(|s| s.parent))
-            .collect::<alloc::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
     });
-    let fixed_children = |i: usize, count| {
-        children[i] == count && !mount_parents.contains(&exact_plan::NodesId(i as u32))
-    };
+    let fixed_children =
+        |i: usize, count| children[i] == count && !mount_parents.contains(&NodesId(i as u32));
     let is_leaf = |i| fixed_children(i, 0);
-    let control_ancestors = (SELECT & BOUND_STYLE != 0 && has_computed)
-        .then(|| computed::control_ancestors(p))
-        .unwrap_or_default();
+    let control_ancestors = (SELECT & BOUND_STYLE != 0
+        && has_computed
+        && (has_style(StyleId::Direction) || has_style(StyleId::Appearance)))
+    .then(|| computed::control_ancestors(p))
+    .unwrap_or_default();
     let mut region_span = None;
     let mut in_region = |n| {
         let span = region_span.get_or_insert_with(|| links.regions.and_then(|r| (r.interval)(p)));
@@ -886,27 +903,28 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
-    let filters = host == AdmissionHost::UIKit && has_style(vocab::StyleId::Filter);
-    let has_semantic_tag = has_prop(vocab::PropId::SemanticTag);
-    let has_refreshing = has_prop(vocab::PropId::Refreshing);
+    let filters = host == AdmissionHost::UIKit && has_style(StyleId::Filter);
+    let has_semantic_tag = has_prop(PropId::SemanticTag);
+    let has_refreshing = has_prop(PropId::Refreshing);
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
     let android_motion = host == AdmissionHost::AndroidCanvas
-        && (has_style(vocab::StyleId::Rotate)
-            || has_style(vocab::StyleId::RotateAxis)
-            || has_style(vocab::StyleId::LayoutTransition));
+        && (has_style(StyleId::Rotate)
+            || has_style(StyleId::RotateAxis)
+            || has_style(StyleId::LayoutTransition));
     let mut node_counts = [0usize; 256];
     let mut node_info: [Option<(Option<&'static str>, bool)>; 256] = [None; 256];
     let (mut arm_nodes, mut surface_nodes) = (0usize, 0usize);
+    let mut box_cache = selected::BoxCache::new();
+    let mut sig = Vec::new();
+    let mut display_checked = KeyTable::<bool>::new();
     for (i, n) in p.nodes.iter().enumerate() {
-        let node_id = exact_plan::NodesId(i as u32);
+        let node_id = NodesId(i as u32);
         if SELECT & LISTS != 0
             && links.property_mask & LISTS != 0
-            && (n.node_type == vocab::NodeType::List as u8
-                || !n.handlers.is_empty()
-                || has_list_props)
+            && (n.node_type == NodeType::List as u8 || !n.handlers.is_empty() || has_list_props)
         {
             lists::inspect::<SELECT>(p, node_id, links, host, &fixed_children, &mut |key, row| {
                 site(row, &key);
@@ -916,11 +934,10 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if filters {
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
-                b.kind == BindingKind::Style && b.id == vocab::StyleId::Filter as u16
+                b.kind == BindingKind::Style && b.id == StyleId::Filter as u16
             }) {
                 if !is_leaf(i)
-                    || (n.node_type != vocab::NodeType::Image as u8
-                        && !sites::foreground_text(p, node_id))
+                    || (n.node_type != NodeType::Image as u8 && !sites::foreground_text(p, node_id))
                 {
                     site(AdmissionSite::Binding(id), "value.style.filter");
                     a.count_str("value.style.filter", 1, true);
@@ -930,15 +947,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if SELECT & BOUND_STYLE != 0
             && control_ancestors.get(i) == Some(&true)
             && n.bindings.iter().any(|id| {
-                use exact_core::style_ir::StylePropId as P;
-                use vocab::NodeType as N;
                 let b = binding(id);
                 b.computed
                     && match rules.by_index(b.rule_idx).1.and_then(Lower::style) {
                         Some(P::DIRECTION) => true,
                         Some(P::APPEARANCE) => matches!(
-                            N::from_wire(n.node_type),
-                            Some(N::Control | N::Pressable | N::TextInput)
+                            NodeType::from_wire(n.node_type),
+                            Some(NodeType::Control | NodeType::Pressable | NodeType::TextInput)
                         ),
                         _ => false,
                     }
@@ -958,8 +973,8 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             && n.bindings.iter().any(|id| {
                 let b = p.binding(id);
                 b.kind == BindingKind::Prop
-                    && b.id == vocab::PropId::SemanticTag as u16
-                    && direct(&p.code_at(b.expr), Opcode::Str).is_none()
+                    && b.id == PropId::SemanticTag as u16
+                    && direct(code_at(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
             })
@@ -984,12 +999,14 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
         if name == Some("Video") {
-            for b in n.bindings.iter().map(|id| p.binding(id)) {
-                if b.kind != BindingKind::Prop {
-                    continue;
-                }
-                if b.id == vocab::PropId::SemanticTag as u16
-                    && direct(&p.code_at(b.expr), Opcode::Str)
+            for b in n
+                .bindings
+                .iter()
+                .map(|id| p.binding(id))
+                .filter(|b| b.kind == BindingKind::Prop)
+            {
+                if b.id == PropId::SemanticTag as u16
+                    && direct(code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
                 {
                     a.count_str("node.Audio", 1, true);
@@ -1041,13 +1058,13 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         };
         for h in n.handlers.iter().map(|id| p.handler(id)) {
             use exact_plan::EventKind as E;
-            match h.event {
+            let gap = match h.event {
                 E::Drop
                     if !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                        b.kind == BindingKind::Prop && b.id == vocab::PropId::DropAccept as u16
+                        b.kind == BindingKind::Prop && b.id == PropId::DropAccept as u16
                     }) =>
                 {
-                    a.count_str("handlers.drop-target", 1, true);
+                    Some("handlers.drop-target")
                 }
                 E::Submit
                     if has_submit
@@ -1055,20 +1072,21 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                         && (name != Some("TextInput")
                             || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
                                 b.kind == BindingKind::Prop
-                                    && b.id == vocab::PropId::SemanticTag as u16
-                                    && direct(&p.code_at(b.expr), Opcode::Str)
+                                    && b.id == PropId::SemanticTag as u16
+                                    && direct(code_at(b.expr), Opcode::Str)
                                         .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
                             })) =>
                 {
-                    a.count_str("handlers.submit-target", 1, true);
+                    Some("handlers.submit-target")
                 }
-                E::Error if has_error && name != Some("Image") => {
-                    a.count_str("handlers.error-target", 1, true);
-                }
+                E::Error if has_error && name != Some("Image") => Some("handlers.error-target"),
                 E::Refresh if has_refresh && !is_refresh_owner(n.node_type) => {
-                    a.count_str("handlers.refresh-target", 1, true);
+                    Some("handlers.refresh-target")
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(key) = gap {
+                a.count_str(key, 1, true);
             }
         }
         if has_refreshing && !is_refresh_owner(n.node_type) && node_binds_refreshing(p, &n) {
@@ -1086,55 +1104,82 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if kind.button_box && links.product.is_some_and(|g| !g.buttons) {
             a.count_str("layout.button-frame-unlinked", 1, true);
         }
-        let mut offset_basis = None;
-        let declarations = n.bindings.iter().map(|id| {
-            let checked = binding(id);
-            let (name, rule, _, _) = rules.by_index(checked.rule_idx);
-            let value = match checked.literal {
-                Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => Some(v),
-                _ => None,
-            };
-            BindingUse {
-                name,
-                computed: matches!(
-                    rule,
-                    Some(Lower::Style(_) | Lower::Paint(_) | Lower::PlaceholderColour)
-                )
-                .then_some(checked.literal.is_none()),
-                computed_block_offset: checked.percent_block_offset
-                    && !offsets.as_mut().is_some_and(|(proof, parse, bases)| {
-                        *offset_basis.get_or_insert_with(|| {
-                            let terminal = links.style_column == Some(StyleColumn::Terminal);
-                            (proof.covers)(bases, p, &n, *parse, terminal)
-                        })
-                    }),
-                style: rule.and_then(Lower::style).map(|p| (p, value)),
-                text: matches!(rule, Some(Lower::Property(support::Field::Text))),
-                written: p.binding(id).written,
-            }
-        });
         let layout_parent = parent(&n);
-        let direct_child = layout_parent.is_none_or(|id| parent(&p.node(id)).is_none());
-        let mut box_style = BoxStyle::inspect(kind, direct_child, declarations, |key| {
-            if regional_description && key == "style-binding.duplicate-computed" {
-                duplicate_layout = true;
-            }
-            a.count(key, 1, true);
-        });
+        let direct_child =
+            !kind.image || layout_parent.is_none_or(|id| parent(&p.node(id)).is_none());
+        let (mut fixed_border, mut any_node_check, mut has_percent) = (0u8, false, false);
+        let (mut display_count, mut grid_count) = (0u8, 0u8);
+        sig.clear();
+        for id in n.bindings.iter() {
+            let s = slot(id);
+            let (page, row) = (s / PAGE, pages[s / PAGE].indices[s % PAGE]);
+            let checked = &pages[page].rows[row as usize];
+            fixed_border = (fixed_border & !(checked.border >> 4)) | (checked.border & 0x0f);
+            any_node_check |= checked.node_check;
+            has_percent |= checked.percent_block_offset;
+            sig.push(((page as u32) << 16) | u32::from(row));
+            let style = rules.by_index(checked.rule_idx).1.and_then(Lower::style);
+            display_count = display_count.saturating_add(u8::from(style == Some(P::DISPLAY)));
+            grid_count = grid_count.saturating_add(u8::from(style == Some(P::GRID_COLUMNS)));
+        }
+        let cacheable = !has_percent && p.nodes.len() >= 128;
+        let summary = box_cache.inspect_or_cached(
+            cacheable,
+            kind,
+            direct_child,
+            &sig,
+            SELECT & VIEWPORT_MINIMA != 0,
+            |key| {
+                duplicate_layout |=
+                    regional_description && key == "style-binding.duplicate-computed";
+                a.count_str(key, 1, true);
+            },
+            |kind, on_gap| {
+                let mut offset_basis = None;
+                let declarations = sig.iter().map(|&packed| {
+                    let checked = &pages[(packed >> 16) as usize].rows[(packed & 0xffff) as usize];
+                    let (name, rule, _, _) = rules.by_index(checked.rule_idx);
+                    let value = match checked.literal {
+                        Some(translate::Binding::Style(_, v))
+                        | Some(translate::Binding::Linked(_, v)) => Some(v),
+                        _ => None,
+                    };
+                    BindingUse {
+                        name,
+                        computed: matches!(
+                            rule,
+                            Some(Lower::Style(_) | Lower::Paint(_) | Lower::PlaceholderColour)
+                        )
+                        .then_some(checked.literal.is_none()),
+                        computed_block_offset: checked.percent_block_offset
+                            && !offsets.as_mut().is_some_and(|(proof, parse, bases)| {
+                                *offset_basis.get_or_insert_with(|| {
+                                    let terminal =
+                                        links.style_column == Some(StyleColumn::Terminal);
+                                    (proof.covers)(bases, p, &n, *parse, terminal)
+                                })
+                            }),
+                        style: rule.and_then(Lower::style).map(|p| (p, value)),
+                        text: matches!(rule, Some(Lower::Property(support::Field::Text))),
+                        written: checked.written,
+                    }
+                });
+                let mut box_style = BoxStyle::inspect(kind, direct_child, declarations, on_gap);
+                box_style.fixed_border_colours = fixed_border;
+                box_style
+            },
+        );
         #[cfg(not(exact_core_no_std))]
         let mut rotation = None;
         #[cfg(not(exact_core_no_std))]
         let painted_leaf = android_motion
             && is_leaf(i)
             && matches!(name, Some("Text" | "Image" | "View" | "Pressable"));
-        for id in n.bindings.iter() {
+        for id in n.bindings.iter().filter(|_| any_node_check) {
             let checked = binding(id);
-            box_style.fixed_border_colours =
-                (box_style.fixed_border_colours & !(checked.border >> 4)) | (checked.border & 0x0f);
             if !checked.node_check {
                 continue;
             }
-            use vocab::StyleId;
             let b = p.binding(id);
             let (bname, rule, _, _) = rules.by_index(checked.rule_idx);
             let is_style = |prop: StyleId| b.kind == BindingKind::Style && b.id == prop as u16;
@@ -1273,23 +1318,25 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 if display
                     && checked.block_choice.is_none()
                     && ((checked.themed_display && in_region(n))
-                        || !display_scope.is_some_and(|check| check(&mut scope, &n, &b)))
+                        || !display_scope.is_some_and(|check| {
+                            let key = (u128::from(n.arm.map_or(u32::MAX, |a| a.0)) << 64)
+                                | (u128::from(b.expr.offset) << 32)
+                                | u128::from(b.expr.len);
+                            let (idx, _) = display_checked
+                                .get_or_insert_with(key, || check(&mut scope, &n, &b));
+                            *display_checked.by_index(idx)
+                        }))
                 {
                     mark(location, "style-binding.computed", false);
                     refused_layout += 1;
                 }
-                if (grid || display)
-                    && n.bindings.iter().any(|other| {
-                        let row = p.binding(other);
-                        other != id && row.kind == b.kind && row.id == b.id
-                    })
-                {
+                if (grid && grid_count > 1) || (display && display_count > 1) {
                     mark(location, "style-binding.duplicate-computed", false);
                     duplicate_layout = true;
                 }
                 if grid {
                     // A wire binding may be shared by nodes in different arms.
-                    scan.walk(&p.code_at(b.expr), |step| {
+                    scan.walk(code_at(b.expr), |step| {
                         if step.op == Opcode::LoadSlot {
                             let owner = p.slot(SlotsId(step.operand as u32)).owner;
                             if owner.is_some_and(|id| {
@@ -1313,7 +1360,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 );
             }
         }
-        boxes.push(box_style.summary(SELECT & VIEWPORT_MINIMA != 0));
+        boxes.push(summary);
     }
     for (ty, count) in node_counts.into_iter().enumerate() {
         if count != 0 {
@@ -1324,7 +1371,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if !theme::contextual(links) {
         a.count_str("nodes.surface", surface_nodes, true);
     }
-    let node = |i: usize| p.node(exact_plan::NodesId(i as u32));
+    let node = |i: usize| p.node(NodesId(i as u32));
     let layout_parent = |i| parent(&node(i)).map(|n| n.0 as usize);
     let zero_minima = style_selection::positioned_gaps::<SELECT>(
         p,
@@ -1358,10 +1405,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     );
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
-            || ((host == AdmissionHost::AppKit
-                || native_tables::uikit_scene(host, links.style_column))
-                && key == "command.stopPropagation"
-                && code::non_key_stop(p))
+            || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), controls())
         {
             a.missing.insert(key.clone(), n);
@@ -1379,7 +1423,7 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // Mount selects windows from SELECT even when a controls host masks them.
     if const { SELECT & WINDOWS != 0 && SELECT & COMPONENTS != 0 } && !p.component_slots.is_empty()
     {
-        let mut filled = alloc::collections::BTreeSet::new();
+        let mut filled = BTreeSet::new();
         let windows = lists::window_arms(p, &links, &mut filled);
         for slot in &p.component_slots {
             if let Some(list) = slot
@@ -1441,48 +1485,11 @@ fn inspect_rows<const DATA: bool, const SELECT: u32>(
             a.count_str("evaluator.unlinked", 1, false);
         } else if let Some(admits) = links.body.admits.filter(|_| a.missing.is_empty()) {
             for (offset, len, count) in code_counts.iter_pairs() {
-                if len != 0 && !admits(&p.code_at(exact_plan::Code { offset, len })) {
+                if len != 0 && !admits(code_at(Code { offset, len })) {
                     a.count_str("evaluator.body-unlinked", count, false);
                 }
             }
         }
     }
     Ok(state::delivered::admitted::<SELECT>(p, &links, a))
-}
-
-fn needs_node_check<const SELECT: u32>(
-    p: &Plan,
-    b: &exact_plan::BindingsRow,
-    rule: Option<Lower>,
-    computed: bool,
-) -> bool {
-    use vocab::StyleId as S;
-    if b.kind == BindingKind::Prop {
-        return b.id == vocab::PropId::TransformDragFor as u16;
-    }
-    match S::from_bit(u32::from(b.id)) {
-        Some(
-            S::ControlSize
-            | S::ClipRule
-            | S::FieldSizing
-            | S::Resize
-            | S::BackgroundImage
-            | S::TransformOrigin
-            | S::SymbolRendering
-            | S::SymbolPalette
-            | S::Rotate
-            | S::RotateAxis
-            | S::LayoutTransition,
-        ) => true,
-        Some(S::FlexDirection) => sites::reverses_scroll(p, b),
-        Some(S::OverflowX | S::GridTemplateColumns | S::Display) => {
-            SELECT & BOUND_STYLE != 0 && computed
-        }
-        _ => {
-            (const { SELECT & support::PLAIN_TEXT_NONE != 0 }
-                && rule.is_some()
-                && support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id))
-                || (SELECT & HIDDEN_TEXT != 0 && visibility::declaration(b))
-        }
-    }
 }
