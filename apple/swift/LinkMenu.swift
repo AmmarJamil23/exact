@@ -64,6 +64,29 @@ final class LinkMenu: UIContextMenuInteraction {
     else { return nil }
     return snapshot.node(binding.target)
   }
+
+  fileprivate func preview(_ host: SessionView) -> UITargetedPreview? {
+    guard source(host) != nil, let scene = host.snapshot,
+      let rowID = UInt32(exactly: scene.parent(id)), let row = host.views[rowID],
+      view?.superview === row, let parent = row.superview, let window = row.window
+    else { return nil }
+    // Only a marked grouped row or a direct list child can lift. A link that is
+    // itself a row shares its card with other rows.
+    let site: ExactSceneSite? = scene.row(rowID, .site)
+    if (site?.grouped_edges ?? 0) & 1 == 0 {
+      guard let list = UInt32(exactly: scene.parent(rowID)), scene.role(list) == .list
+      else { return nil }
+    }
+    // A separate paint layer can cover a preview in the row's parent. Lift above it
+    // in the window and carry the row's current fill with the preview.
+    let parameters = UIPreviewParameters()
+    if let paint: ExactScenePaint = scene.row(rowID, .paint) {
+      let fill = host.packedControlColour(paint.background_light, paint.background_dark)
+      parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
+    }
+    let target = UIPreviewTarget(container: window, center: parent.convert(row.center, to: window))
+    return UITargetedPreview(view: row, parameters: parameters, target: target)
+  }
 }
 
 @MainActor
@@ -98,4 +121,14 @@ extension SessionView: UIContextMenuInteractionDelegate {
       return UIMenu(children: [deferred])
     }
   }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+    highlightPreviewForItemWithIdentifier identifier: NSCopying
+  ) -> UITargetedPreview? { (interaction as? LinkMenu)?.preview(self) }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+    dismissalPreviewForItemWithIdentifier identifier: NSCopying
+  ) -> UITargetedPreview? { (interaction as? LinkMenu)?.preview(self) }
 }
