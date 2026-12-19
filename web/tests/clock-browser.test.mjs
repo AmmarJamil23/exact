@@ -45,7 +45,9 @@ for(const tabs of [false,true])test(`clock ${tabs?'tabs visit':'single root'} br
       ['fires every keystroke',s=>s.replace('n+t.d','n')],
       ['fires after retirement',s=>s.replace('if(k!==t.k)', 'if(k!==null&&k!==t.k)')],
       ['never cancels on rearm',s=>s.replace('c.clear(h);','')],
-      ['admits without helper',s=>s.replace(/const T=[\s\S]*?const session=/,'const session='), 'route', /ReferenceError/],
+      // A turn catches its own failure. Expose it to the same observer as uncaught page errors.
+      ['admits without helper', s => s.replace(/const T=[\s\S]*?const session=/, 'const session=')
+        .replace('turn.error=error;', 'turn.error=self.clockError=error;'), 'route', /ReferenceError/],
       ['detached owner',s=>s.replace('if(s!==z||hidden||!r.isConnected)', 'if(s!==z||hidden)'), 'mount'],
     ];
     for(const [name,mutate,retirement,error] of seeds){
