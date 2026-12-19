@@ -491,6 +491,11 @@ while focus stays on **Review**. Check that `IsOffscreen` changes
 to false when the field appears. It should stay false while any part
 of the field is visible, including just the border.
 
+Replace **Message** with `A🚆 Platform_24 19.45`. On the document range,
+`GetText(2)` should return `A` because the train needs two UTF-16 units.
+`GetText(3)` should include the train. Check that `GetText(-1)` keeps
+the underscore and the decimal point.
+
 In a long draft, put **🦊Oak** near the start and **🦊OAK** near the
 end. Ask UI Automation for **🦊oak** with case ignored. Check that
 forward search returns the first spelling and backward search returns

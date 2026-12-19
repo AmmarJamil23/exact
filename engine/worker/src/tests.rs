@@ -1375,5 +1375,8 @@ fn pointer_moves_replace_only_a_queued_move_for_the_same_node() {
 #[path = "scroll_publish_tests.rs"]
 mod scroll_publish_tests;
 
+#[path = "tests/retention.rs"]
+mod retention;
+
 #[path = "deliver_batch_tests.rs"]
 mod deliver_batch_tests;
