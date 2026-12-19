@@ -77,6 +77,7 @@ private final class FakeCaptureEngine: CaptureAudioEngine {
     var installTapFormats: [AVAudioFormat] = []
     var startError: Error?
     var onStart: ((FakeCaptureEngine) -> Void)?
+    var onRemove: ((FakeCaptureEngine) -> Void)?
     var tapBlock: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?
 
     init(format: AVAudioFormat, hatchFormat: AVAudioFormat? = nil) {
@@ -95,6 +96,7 @@ private final class FakeCaptureEngine: CaptureAudioEngine {
     }
     func removeInputTap() {
         removeTapCount += 1
+        onRemove?(self)
         tapBlock = nil
     }
     func start() throws {
@@ -157,6 +159,9 @@ private func testProcessCaptureReopen() throws {
     check(created.count == 1 && first.stopCount == 0 && capture.format == f48, "startup config change keeps the same engine")
 
     // 2. Configuration change burst coalesces into one in-place restart on the new input format.
+    let priorInput = first.tapBlock
+    first.onRemove = { $0.emit() }
+    first.onStart = { $0.emit() }
     first.format = f44
     NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: first.token)
     NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: first.token)
@@ -164,8 +169,13 @@ private func testProcessCaptureReopen() throws {
     RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
     check(created.count == 1 && first.startCount == 3 && first.stopCount == 0, "reopen keeps the same engine without rebuilding or looping")
     check(first.removeTapCount == 2 && first.installTapFormats == [f48, f48, f44] && capture.format == f44, "reopen reinstalls tap on the new input format")
-    first.emit()
-    check(receivedFormats.last == f44, "restarted engine delivers audio at the new format")
+    let pcm = PCM()
+    pcm.format = f48
+    let held = pcm.buffer(480), time = AVAudioTime(sampleTime: 480, atRate: 48000)
+    priorInput?(held, time)
+    first.onRemove = nil
+    first.onStart = nil
+    check(priorInput != nil && receivedFormats == [f44], "only the current input reaches a surviving reader after a restart")
 
     // 3. In-place restart reevaluates call voice-processing policy when entering and leaving a call.
     inCallNow = true
@@ -229,11 +239,16 @@ private func testProcessCaptureReopen() throws {
     check(third.stopCount == 1 && fourth.startCount == 1 && capture.format == f48, "fallback rebuild recovers from throwing start")
 
     // 8. When both in-place restart and rebuild fail, the session claim is cancelled.
+    var failedTap: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?
+    fourth.onStart = { failedTap = $0.tapBlock }
     fourth.startError = CaptureError("in-place failed")
     nextEngine = { throw CaptureError("rebuild failed") }
     NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: fourth.token)
     check(runMain(until: { activeClaims == 0 }), "failed rebuild cancels the audio session claim")
 
+    receivedFormats.removeAll()
+    failedTap?(held, time)
+    check(failedTap != nil && receivedFormats.isEmpty, "a late packet cannot reach the reader after capture stops")
     tap.cancel()
     capture.unlease()
 }

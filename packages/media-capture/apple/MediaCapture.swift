@@ -747,6 +747,8 @@ final class ProcessCapture: ExactAudioSource {
     private let lock = NSLock()
     private var taps: [Int: (AVAudioPCMBuffer, AVAudioTime) -> Void] = [:]
     private var nextTap = 0
+    // The same engine can replace its tap without replacing its notification observer.
+    private var installedTap: NSObject?
     private var activeClaim = 0
     private var admittedGrants: [ExactTrackCause] = []
     private var tracksAdmission = false
@@ -899,11 +901,13 @@ final class ProcessCapture: ExactAudioSource {
     }
 
     private func installInputTap(on engine: CaptureAudioEngine, format: AVAudioFormat) throws {
+        let tap = NSObject()
         try engine.installInputTap(format: format) { [weak self] buffer, time in
             guard let self else { return }
-            self.lock.lock(); let taps = Array(self.taps.values); self.lock.unlock()
-            for tap in taps { tap(buffer, time) }
+            let readers = self.lock.withLock { self.installedTap === tap ? Array(self.taps.values) : [] }
+            for reader in readers { reader(buffer, time) }
         }
+        lock.withLock { installedTap = tap }
     }
 
     private func buildLiveEngine(_ options: CaptureOptions, log: @escaping (String) -> Void) throws -> LiveCaptureEngine {
@@ -1033,6 +1037,7 @@ final class ProcessCapture: ExactAudioSource {
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         lock.lock()
+        installedTap = nil
         activeGeneration = 0
         pendingReopenGeneration = nil
         lock.unlock()
@@ -1047,6 +1052,7 @@ final class ProcessCapture: ExactAudioSource {
     private func tryRestartInPlace(_ options: CaptureOptions, log: @escaping (String) -> Void) -> Bool {
         guard openEngine == nil, let engine, !engine.needsRebuild else { return false }
         do {
+            lock.withLock { installedTap = nil }
             try engine.removeInputTap()
             let wantVP = Self.wantsVoiceProcessing(options, inCall: isInCall())
             if engine.voiceProcessingEnabled != wantVP {
