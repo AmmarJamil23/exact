@@ -86,7 +86,9 @@ impl RenderedWorld {
                 (sides.wake)();
             }
             let mut rendered = Self {
-                revision: inner.save_revision(),
+                revision: sides
+                    .revision
+                    .and_then(|mark| inner.session().sim().map(mark)),
                 inner,
                 sides,
                 surface,
@@ -229,8 +231,8 @@ impl World<AppleDeviceEvent> for RenderedWorld {
 
     fn frame(&mut self, clock: FrameClock, out: &mut Frame) -> Result<FrameAnswer, Failed> {
         let answer = self.inner.frame(clock, out)?;
-        if let Some(old) = self.revision {
-            if let Some(new) = self.inner.save_revision() {
+        if let (Some(old), Some(mark)) = (self.revision, self.sides.revision) {
+            if let Some(new) = self.inner.session().sim().map(mark) {
                 if new != old
                     && self
                         .sides

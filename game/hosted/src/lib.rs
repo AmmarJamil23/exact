@@ -144,7 +144,6 @@ pub struct HostedWorld {
     last_save: Option<WallTime>,
     post: Option<Post>,
     absence: Option<Absence>,
-    revision: Option<fn(&Sim) -> u64>,
     record_fn: Option<RecordFn>,
     pressure_hook: Option<PressureHook>,
     haptics_fn: Option<HapticsFn>,
@@ -199,7 +198,6 @@ impl HostedWorld {
             last_save: None,
             post: None,
             absence: None,
-            revision: None,
             record_fn: None,
             pressure_hook: None,
             haptics_fn: None,
@@ -478,18 +476,6 @@ impl HostedWorld {
         })
     }
 
-    /// Let a supporting host save a completed turn when this mark changes.
-    pub fn with_save_revision(mut self, revision: fn(&Sim) -> u64) -> Self {
-        self.revision = Some(revision);
-        self
-    }
-
-    pub fn save_revision(&self) -> Option<u64> {
-        self.revision
-            .zip(self.session.sim())
-            .map(|(mark, sim)| mark(sim))
-    }
-
     /// Capture a recovery point without releasing live controls. Cold load
     /// reconciles the saved inputs through Session::resume_live.
     pub fn capture(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
@@ -524,11 +510,8 @@ impl HostedWorld {
         self.queue.release_devices(|_| true);
         // The releases of held controls run at the next tick, as after a cold
         // restore, so a resting world wakes for them (LLP 1187.000 A14).
-        if self
-            .session
-            .sim()
-            .is_some_and(|sim| !sim.holding().is_empty())
-        {
+        let sim = self.session.sim();
+        if sim.is_some_and(|sim| !sim.holding().is_empty()) {
             self.session.wake();
             self.owed = true;
         }
