@@ -7,6 +7,7 @@ use exact_layout_unit::FlexItem;
 /// A flex factor as the pinned browser holds it: single precision, widened
 /// exactly. One that is not positive, or not a number, is zero, and an
 /// infinite one is the largest finite value.
+#[inline]
 pub(crate) fn factor(v: f32) -> f64 {
     if v > 0. {
         f64::from(v.min(f32::MAX))
@@ -28,6 +29,7 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    #[inline]
     pub fn new(css: FlexItem) -> Self {
         Self {
             size: css.base,
@@ -38,6 +40,7 @@ impl Target {
             violation: 0,
         }
     }
+    #[inline]
     pub fn hypothetical(&self) -> U {
         self.css.base.min(self.css.max).max(self.css.min).max(ZERO)
     }
@@ -51,6 +54,7 @@ pub(crate) struct PhaseShares {
 }
 
 impl PhaseShares {
+    #[inline]
     pub fn new(remaining: i64) -> Self {
         Self { remaining }
     }
@@ -59,8 +63,9 @@ impl PhaseShares {
     /// of the weights from the first unfrozen item to this one, added in
     /// CSS order in binary64. That sum is the weights left; the pinned
     /// browser does not form it by subtracting the weights already served.
+    #[inline]
     pub fn next(&mut self, weight: f64, through: f64) -> i64 {
-        if weight == 0. {
+        if weight == 0. || self.remaining == 0 {
             return 0;
         }
         // The pinned browser divides the weight by the weights left before

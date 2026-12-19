@@ -184,6 +184,8 @@ const MAX_SCRATCH_CAP: usize = 64;
 pub(crate) struct FlexScratch {
     pub items: Vec<Item>,
     pub targets: Vec<Target>,
+    pub source_order: Vec<NodeKey>,
+    lines_rest: Vec<Line>,
 }
 
 /// A frame holds a fragment for each unplaced item it laid out: if the frame is
@@ -214,15 +216,26 @@ impl Layout {
         }
         let mut items = core::mem::take(&mut self.items);
         let mut targets = core::mem::take(&mut self.targets);
+        let mut lines_rest = core::mem::take(&mut self.lines.rest);
         items.clear();
         targets.clear();
+        lines_rest.clear();
         if items.capacity() > MAX_SCRATCH_CAP {
             items = Vec::new();
         }
         if targets.capacity() > MAX_SCRATCH_CAP {
             targets = Vec::new();
         }
-        FlexScratch { items, targets }
+        if lines_rest.capacity() > 16 {
+            lines_rest = Vec::new();
+        }
+        let source_order = self.in_source_order.take_scratch(MAX_SCRATCH_CAP);
+        FlexScratch {
+            items,
+            targets,
+            source_order,
+            lines_rest,
+        }
     }
 
     #[inline(never)]
@@ -296,13 +309,16 @@ impl Layout {
             space,
             phase,
             children,
-            in_source_order: SourceOrder::default(),
+            in_source_order: SourceOrder::from_scratch(scratch.source_order),
             admission,
             fast: mode == FlexMode::Fast,
             mode,
             items: scratch.items,
             targets: scratch.targets,
-            lines: SmallLines::default(),
+            lines: SmallLines {
+                first: None,
+                rest: scratch.lines_rest,
+            },
             line: 0,
             i: 0,
             natural_main: ZERO,

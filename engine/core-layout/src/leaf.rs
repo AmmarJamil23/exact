@@ -776,7 +776,9 @@ impl super::CoreLayoutDriver {
     }
 
     pub(crate) fn releaf_stale_children(&mut self, parent_key: NodeKey) {
-        for child in self.job.tree().children(parent_key).to_vec() {
+        let count = self.job.tree().children(parent_key).len();
+        for idx in 0..count {
+            let child = self.job.tree().children(parent_key)[idx];
             let Some(&slot) = self.key_to_slot.find(&child) else {
                 continue;
             };

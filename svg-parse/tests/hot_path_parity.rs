@@ -66,6 +66,15 @@ fn transform_list_parse_css_and_case_folding_parity() {
         assert!((a - b).abs() < 1e-3, "matrix mismatch: {m1:?} vs {m2:?}");
     }
 
+    assert_eq!(
+        TransformList::parse(&raw.to_ascii_uppercase()),
+        Some(parsed)
+    );
+    assert_eq!(
+        TransformList::parse("rotate(1e2gRaD)").unwrap().0,
+        [TransformFn::Rotate(90.0, 0.0, 0.0)]
+    );
+    assert!(TransformList::parse("translate(2πx)").is_none());
     assert_eq!(TransformList::parse("NONE").unwrap().css(), "none");
     assert!(TransformList::parse("matrix(1, 2, 3, 4, 5, 6, 7)").is_none());
     assert!(TransformList::parse("unknownTransformFn(1)").is_none());

@@ -1136,36 +1136,33 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     let stale = kb_src.replace(drag, &format!("reported.isEmpty, {drag}"));
     assert_ne!(stale, kb_src);
     let stale_bin = compile_full(tmp.path(), &stale, "guide_stale");
-    let reset = kb_src.replace("moved && !rect.isEmpty", "!rect.isEmpty");
-    assert_ne!(reset, kb_src);
-    let reset_bin = compile_full(tmp.path(), &reset, "guide_reset");
-    let late = kb_src.replace(" && undockedFrame != rect", "");
-    assert_ne!(late, kb_src);
-    let late_bin = compile_full(tmp.path(), &late, "guide_late");
-    let dismissed = kb_src.replace("reported != .zero,", "");
-    assert_ne!(dismissed, kb_src);
-    let dismissed_bin = compile_full(tmp.path(), &dismissed, "guide_dismissed");
-    let stationary = kb_src.replace("if moved, minY == nil", "if false, minY == nil");
-    assert_ne!(stationary, kb_src);
-    let stationary_bin = compile_full(tmp.path(), &stationary, "floating_over_caret");
-    let vertical = kb_src.replace(
+    let variant = |name: &str, from: &str, to: &str| {
+        let changed = kb_src.replace(from, to);
+        assert_ne!(changed, kb_src, "missing keyboard mutation {name}");
+        compile_full(tmp.path(), &changed, name)
+    };
+    let reset_bin = variant("guide_reset", "moved && !rect.isEmpty", "!rect.isEmpty");
+    let late_bin = variant("guide_late", " && undockedFrame != rect", "");
+    let dismissed_bin = variant("guide_dismissed", "reported != .zero,", "");
+    let stationary_bin = variant(
+        "floating_over_caret",
+        "if moved, minY == nil",
+        "if false, minY == nil",
+    );
+    let vertical_bin = variant(
+        "floating_vertical_only",
         "guard abs(step) < best",
         "guard !horizontal, abs(step) < best",
     );
-    assert_ne!(vertical, kb_src);
-    let vertical_bin = compile_full(tmp.path(), &vertical, "floating_vertical_only");
-    let repeated = kb_src.replace("if moved, minY == nil", "if minY == nil");
-    assert_ne!(repeated, kb_src);
-    let repeated_bin = compile_full(tmp.path(), &repeated, "floating_repeated");
-    let tap = kb_src.replace(".dropFirst().contains", ".contains");
-    assert_ne!(tap, kb_src);
-    let tap_bin = compile_full(tmp.path(), &tap, "tracking_selection");
-    let drag = kb_src.replace(" || scroll.isDragging", "");
-    assert_ne!(drag, kb_src);
-    let drag_bin = compile_full(tmp.path(), &drag, "nested_drag");
-    let coast = kb_src.replace(" || scroll.isDecelerating", "");
-    assert_ne!(coast, kb_src);
-    let coast_bin = compile_full(tmp.path(), &coast, "nested_deceleration");
+    let repeated_bin = variant(
+        "floating_repeated",
+        "if moved, minY == nil",
+        "if minY == nil",
+    );
+    let tap_bin = variant("tracking_selection", ".dropFirst().contains", ".contains");
+    let drag_bin = variant("nested_drag", " || scroll.isDragging", "");
+    let coast_bin = variant("nested_deceleration", " || scroll.isDecelerating", "");
+    let band_bin = variant("floating_band", "max(keys.maxY, exposed.minY)", "keys.maxY");
     let unpaid = kb_src.replace(
         "let paid = credit(scroll, in: owner)",
         "let paid = UIEdgeInsets.zero",
@@ -1387,6 +1384,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             &outer_bin,
             "the outer reader moved when the inner editor had room",
         ),
+        (&band_bin, "the caret stopped inside the clipped band"),
         (
             &mask_bin,
             "the nearest opening put the caret outside a clipping view",

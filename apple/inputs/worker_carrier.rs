@@ -117,16 +117,32 @@ impl WorkerSession {
     ) {
         self.work_queue.extend(work);
         if !cancelled.is_empty() {
-            if cancelled.len() == 1 && self.work_queue.is_empty() && self.pending_replies.is_empty()
-            {
-                self.cancelled_queue.push_back(cancelled[0]);
-                return;
-            }
             // A request and its cancellation can arrive between carrier polls.
             // Only abort requests the host has actually started.
-            let mut retired: std::collections::BTreeSet<_> = cancelled.iter().copied().collect();
+            let (mut small, mut len, mut mask) = ([0u64; 8], 0usize, 0u16);
+            let mut big = std::collections::BTreeSet::new();
+            if cancelled.len() <= small.len() {
+                for &t in &cancelled {
+                    if !small[..len].contains(&t) {
+                        small[len] = t;
+                        len += 1;
+                    }
+                }
+                mask = (1u16 << len) - 1;
+            } else {
+                big.extend(cancelled.iter().copied());
+            }
+            let mut take = |t: Ticket| match len {
+                0 => big.remove(&t),
+                n => small[..n].iter().position(|&x| x == t).is_some_and(|i| {
+                    let bit = 1u16 << i;
+                    let was = (mask & bit) != 0;
+                    mask &= !bit;
+                    was
+                }),
+            };
             self.work_queue
-                .retain(|request| !retired.remove(&request.capability.ticket));
+                .retain(|request| !take(request.capability.ticket));
             self.pending_replies.retain(|(capability, _)| {
                 #[cfg(exact_mac_modules)]
                 if capability.module.is_some() {
@@ -136,13 +152,10 @@ impl WorkerSession {
                 if capability.app_call.is_some() {
                     return true;
                 }
-                !retired.remove(&capability.ticket)
+                !take(capability.ticket)
             });
-            self.cancelled_queue.extend(
-                cancelled
-                    .into_iter()
-                    .filter(|ticket| retired.remove(ticket)),
-            );
+            self.cancelled_queue
+                .extend(cancelled.into_iter().filter(|&ticket| take(ticket)));
         }
     }
 

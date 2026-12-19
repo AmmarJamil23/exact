@@ -169,10 +169,11 @@ final class KeyboardHost: NSObject {
           best = abs(step)
           target = CGPoint(x: scroll.contentOffset.x + dx, y: scroll.contentOffset.y + dy)
         }
-        tryMove(cursor.maxY - keys.minY, horizontal: false)
-        tryMove(cursor.minY - keys.maxY, horizontal: false)
-        tryMove(cursor.maxX - keys.minX, horizontal: true)
-        tryMove(cursor.minX - keys.maxX, horizontal: true)
+        // The keyboard edge itself can be behind an enclosing clip.
+        tryMove(cursor.maxY - min(keys.minY, exposed.maxY), horizontal: false)
+        tryMove(cursor.minY - max(keys.maxY, exposed.minY), horizontal: false)
+        tryMove(cursor.maxX - min(keys.minX, exposed.maxX), horizontal: true)
+        tryMove(cursor.minX - max(keys.maxX, exposed.minX), horizontal: true)
         if best.isFinite { choice = (scroll, target) }
       }
       if let (port, offset) = choice { port.setContentOffset(offset, animated: false) }

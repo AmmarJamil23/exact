@@ -18,13 +18,14 @@ impl IdentifierRows {
         Some((slot, id, &self.text[self.end(index)..end]))
     }
 
-    fn prefix(&self, count: usize) -> Self {
+    fn prefix(&self, count: usize, exact: bool) -> Self {
+        let text_end = self.end(count);
         let mut rows = Self {
-            entries: Vec::with_capacity(self.entries.len()),
-            text: String::with_capacity(self.text.len()),
+            entries: Vec::with_capacity(if exact { count } else { self.entries.len() }),
+            text: String::with_capacity(if exact { text_end } else { self.text.len() }),
         };
         rows.entries.extend_from_slice(&self.entries[..count]);
-        rows.text.push_str(&self.text[..self.end(count)]);
+        rows.text.push_str(&self.text[..text_end]);
         rows
     }
 }
@@ -57,7 +58,7 @@ impl Frame {
                 matching += 1;
                 return;
             }
-            let rows = changed.get_or_insert_with(|| old.prefix(matching));
+            let rows = changed.get_or_insert_with(|| old.prefix(matching, false));
             rows.text.push_str(name);
             rows.entries.push((slot, id, rows.text.len()));
         });
@@ -66,7 +67,7 @@ impl Frame {
         if let Some(rows) = changed {
             self.rows = Some(Arc::new(rows));
         } else if matching != old.entries.len() {
-            self.rows = (matching != 0).then(|| Arc::new(old.prefix(matching)));
+            self.rows = (matching != 0).then(|| Arc::new(old.prefix(matching, true)));
         } else if self.stamp.is_some_and(|s| s.0 == stamp.0) {
             return;
         }

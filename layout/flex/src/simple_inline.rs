@@ -189,9 +189,10 @@ fn solve_simple_flex(
             | (u8::from(cold.has_builtin(Solver::Grid)) * ALLOW_GRID)
             | (u8::from(cold.has_builtin_leaf()) * ALLOW_LEAF)
     };
-    let (mut sole_flex, visible_kids, abs_count) = validate_flex_children(
-        tree, ctx.arena, node, s, a, kids, cold.prev, depth, allowed, validated,
-    )?;
+    let (mut sole_flex, visible_kids, abs_count, has_container, any_explicit_flex_basis) =
+        validate_flex_children(
+            tree, ctx.arena, node, s, a, kids, cold.prev, depth, allowed, validated,
+        )?;
     if visible_kids == 0 {
         if abs_count > 0 && s.position != Position::Static {
             let obs_mark = cold.obs_mark();
@@ -298,17 +299,9 @@ fn solve_simple_flex(
             || deps.percentage[0] != 0
             || deps.calc[0] != 0
             || s.gap[0].reads_basis(calc)
+            || any_explicit_flex_basis
         {
             return None;
-        }
-        for &ch in kids {
-            let cs = tree.style(ch);
-            if cs.display != Display::None
-                && cs.position != Position::Absolute
-                && cs.flex_basis != LengthValue::Auto
-            {
-                return None;
-            }
         }
     }
     if a == 1 && !c_definite[0] {
@@ -375,10 +368,15 @@ fn solve_simple_flex(
         3..=4 => run_buf!(4),
         5..=8 => run_buf!(8),
         9..=MAX_INLINE_ITEMS => run_buf!(MAX_INLINE_ITEMS),
-        17..=32 if depth >= 24 => run_buf!(32),
+        17..=32 if depth >= 20 => run_buf!(32),
+        33..=64 if depth >= 28 => run_buf!(64),
         _ => {
             let mut items = vec![SimpleItem::EMPTY; visible_kids];
-            let mut ids = vec![None; visible_kids];
+            let mut ids = if has_container {
+                vec![None; visible_kids]
+            } else {
+                Vec::new()
+            };
             solve_simple_flex_items(
                 node,
                 &info,
@@ -751,7 +749,7 @@ fn solve_simple_flex_items(
                 guard.set(n, child_id);
                 it.prebuilt_size = sz;
                 it.prebuilt_overflow = ov;
-                it.prebuilt_baselines = bl;
+                it.prebuilt_baselines = [OptU::from_opt(bl.first), OptU::from_opt(bl.last)];
                 it.prebuilt_proof = pr;
                 (sz[a] - edges[a]).max(ZERO)
             }
@@ -771,7 +769,7 @@ fn solve_simple_flex_items(
                 it.nat_min_w = min_w;
                 it.nat_w = max_w;
                 it.nat_h = nat_h;
-                it.nat_baseline = bl;
+                it.nat_baseline = OptU::from_opt(bl);
                 it.nat_block_cap = OptU::from_opt(known_b);
                 if automatic_min {
                     let sugg = (min_w + edges[0])
@@ -793,7 +791,7 @@ fn solve_simple_flex_items(
                 it.set_measured_constrained(true);
                 it.nat_w = known_w;
                 it.nat_h = nat_h;
-                it.nat_baseline = bl;
+                it.nat_baseline = OptU::from_opt(bl);
                 it.nat_block_cap = OptU::NONE;
                 if automatic_min {
                     let sugg = (it.nat_h + edges[1])
@@ -835,13 +833,13 @@ fn solve_simple_flex_items(
                     };
                     it.set_measured_constrained(true);
                     it.nat_h = height;
-                    it.nat_baseline = baseline;
+                    it.nat_baseline = OptU::from_opt(baseline);
                     it.nat_block_cap = OptU::NONE;
                 } else {
                     it.set_measured_unconstrained(true);
                     it.nat_w = max_w;
                     it.nat_h = nat_h;
-                    it.nat_baseline = bl;
+                    it.nat_baseline = OptU::from_opt(bl);
                     it.nat_block_cap = OptU::NONE;
                 }
                 if automatic_min {
@@ -984,7 +982,7 @@ fn solve_simple_flex_items(
                     guard.set(idx, child_id);
                     it.prebuilt_size = sz;
                     it.prebuilt_overflow = ov;
-                    it.prebuilt_baselines = bl;
+                    it.prebuilt_baselines = [OptU::from_opt(bl.first), OptU::from_opt(bl.last)];
                     it.prebuilt_proof = pr;
                     it.cross_used = sz[b];
                 }
@@ -1002,7 +1000,7 @@ fn solve_simple_flex_items(
                     it.clamp(b, it.edges[b])
                 };
                 it.cross_used = cross;
-                it.baseline = None;
+                it.baseline = OptU::NONE;
             } else {
                 measure_leaf_cross(a, col_max_content, it, tree, space.env, cold.leaf_memos)?;
             }
@@ -1010,9 +1008,9 @@ fn solve_simple_flex_items(
             line_cross = line_cross.max(outer_cross);
             if a == 0 && it.align == AlignItems::Baseline && !it.auto_side(0) && !it.auto_side(2) {
                 let bl = if it.is_container() {
-                    it.prebuilt_baselines.first
+                    it.prebuilt_baselines[0].get()
                 } else {
-                    it.baseline
+                    it.baseline.get()
                 }
                 .unwrap_or(it.cross_used);
                 let ascent = bl + it.margin[0];
@@ -1115,7 +1113,7 @@ fn solve_simple_flex_items(
             guard.set(idx, child_id);
             it.prebuilt_size = sz;
             it.prebuilt_overflow = ov;
-            it.prebuilt_baselines = bl;
+            it.prebuilt_baselines = [OptU::from_opt(bl.first), OptU::from_opt(bl.last)];
             it.prebuilt_proof = pr;
         }
     }
@@ -1195,9 +1193,9 @@ fn solve_simple_flex_items(
                 }
             } else if a == 0 && it.align == AlignItems::Baseline {
                 let bl = if it.is_container() {
-                    it.prebuilt_baselines.first
+                    it.prebuilt_baselines[0].get()
                 } else {
-                    it.baseline
+                    it.baseline.get()
                 }
                 .unwrap_or(final_cross);
                 i64::from((line.ascent.unwrap_or(ZERO) - bl - it.margin[0]).raw())
@@ -1236,19 +1234,22 @@ fn solve_simple_flex_items(
                 (
                     cid,
                     it.prebuilt_overflow,
-                    it.prebuilt_baselines,
+                    Baselines {
+                        first: it.prebuilt_baselines[0].get(),
+                        last: it.prebuilt_baselines[1].get(),
+                    },
                     it.prebuilt_proof,
                 )
             } else {
                 let child_baseline =
                     if it.is_leaf() && a == 0 && it.stretch() && final_cross != it.cross_used {
                         let content_h = (h - it.edges[1]).max(ZERO);
-                        it.baseline.map(|bl| {
+                        it.baseline.get().map(|bl| {
                             let top_inset = it.padding.top + it.border.top;
                             (bl - top_inset).min(content_h) + top_inset
                         })
                     } else {
-                        it.baseline
+                        it.baseline.get()
                     };
                 let cinfo = tree.node_info(it.node);
                 let child_space = support::leaf_layout_space(
