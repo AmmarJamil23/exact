@@ -82,8 +82,8 @@ fn an_accent_pair_marks_only_the_colours_it_paints() {
 #[cfg(all(exact_native, not(any(exact_host_appkit, target_os = "android"))))]
 #[test]
 fn accent_buttons_publish_their_role_and_sheet_invocations() {
-    use crate::failure_tests::{Host, Op, test_host};
-    use exact_core_plan::{StyleColumn, native_tables::NativeTables};
+    use crate::failure_tests::{test_host, Host, Op};
+    use exact_core_plan::{native_tables::NativeTables, StyleColumn};
     use exact_engine_api::Engine;
     use exact_scene::{Invocation, Paint};
 
