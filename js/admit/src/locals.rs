@@ -202,8 +202,6 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
     }
 }
 
-// LLP 1192.000 D1. Check initializers and stores with an empty set so a
-// binding can never supply the proof of its own numeric type.
 fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) -> bool {
     if depth > 16 {
         return false;
@@ -235,18 +233,14 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
     }
 }
 
-fn independent_number(expr: &Expression<'_>) -> bool {
-    numeric(expr, &HashSet::new(), 0)
-}
-
-fn preserves_number(parent: AstKind<'_>) -> bool {
+fn preserves_number(parent: AstKind<'_>, numbers: &HashSet<ReferenceId>) -> bool {
     use AssignmentOperator::{Addition, Assign, Subtraction};
     match parent {
         AstKind::UpdateExpression(_) => true,
         AstKind::AssignmentExpression(a) => {
             matches!(a.left, AssignmentTarget::AssignmentTargetIdentifier(_))
                 && matches!(a.operator, Assign | Addition | Subtraction)
-                && independent_number(&a.right)
+                && numeric(&a.right, numbers, 0)
         }
         _ => false,
     }
@@ -279,6 +273,7 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
     let mut numbers = HashSet::new();
+    // LLP 1192.000 D2. Prove all writes before publishing the references.
     for symbol in scopes.symbol_ids() {
         let decl_id = scopes.symbol_declaration(symbol);
         let AstKind::VariableDeclarator(decl) = nodes.kind(decl_id) else {
@@ -291,7 +286,7 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         let scope = scopes.symbol_scope_id(symbol);
         if !matches!(decl.id, BindingPattern::BindingIdentifier(_))
             || !scopes.symbol_redeclarations(symbol).is_empty()
-            || !decl.init.as_ref().is_some_and(independent_number)
+            || !decl.init.as_ref().is_some_and(|init| numeric(init, &numbers, 0))
             // Other segments can write a mutable module binding.
             || (scope == scopes.root_scope_id() && vars.kind != VariableDeclarationKind::Const)
         {
@@ -299,7 +294,7 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         }
         if scopes
             .get_resolved_references(symbol)
-            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id())))
+            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id()), &numbers))
         {
             continue;
         }
