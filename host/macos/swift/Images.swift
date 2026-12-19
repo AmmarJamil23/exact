@@ -5,18 +5,13 @@ import Foundation
 import ImageIO
 import QuartzCore
 
-/// Multi-session-safe persistent encoded image disk cache (`EXIC` v1, RFC 9111) + bounded
-/// concurrent off-main `CGImageSource` decoder + native `SceneImageView` (`CALayer.contents`)
-/// for macOS (`LLP 1240.003`, `LLP 1240.005`, `LLP 1252` Slice 1c).
-///
-/// Owns zero global state (`P12`) and installs zero per-node tracking areas (`D3.2`).
+// Each loader owns one session. Its delegate limits encoded bytes before decode (LLP 1240.003).
 final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var buffers: [Int: Data] = [:]
   private var responses: [Int: HTTPURLResponse] = [:]
   private var refusals: [Int: Error] = [:]
   private var handlers: [Int: (Data?, HTTPURLResponse?, Error?) -> Void] = [:]
-  static let encodedLimit = 16 * 1024 * 1024
 
   func register(
     _ task: URLSessionDataTask, done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
@@ -57,9 +52,10 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
       return
     }
     let next = (buffers[id]?.count ?? 0) + data.count
-    if next > Self.encodedLimit {
+    if next > ImagePixels.encodedLimit {
       refusals[id] = NSError(
-        domain: "body-ceiling: image response \(next) exceeds \(Self.encodedLimit)", code: 413)
+        domain: "body-ceiling: image response \(next) exceeds \(ImagePixels.encodedLimit)",
+        code: 413)
       buffers.removeValue(forKey: id)
       lock.unlock()
       dataTask.cancel()
@@ -84,14 +80,11 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
 final class MacLoadedImage {
   let cgImage: CGImage
   let natural: CGSize
-  let isTemplate: Bool
-  let decodedOnMain: Bool
+  let decodedOnMain = Thread.isMainThread
 
-  init(cgImage: CGImage, natural: CGSize, isTemplate: Bool = false, decodedOnMain: Bool = false) {
+  init(cgImage: CGImage, natural: CGSize) {
     self.cgImage = cgImage
     self.natural = natural
-    self.isTemplate = isTemplate
-    self.decodedOnMain = decodedOnMain
   }
 
   var bytes: Int { cgImage.bytesPerRow * cgImage.height }
@@ -409,8 +402,7 @@ final class MacImageLoader {
   {
     let (cg, natural) = try ImagePixels.decode(
       source, pixels: pixels, fit: fit, allowFullImage: true)
-    return MacLoadedImage(
-      cgImage: cg, natural: natural, isTemplate: false, decodedOnMain: Thread.isMainThread)
+    return MacLoadedImage(cgImage: cg, natural: natural)
   }
 
   @discardableResult
@@ -592,6 +584,8 @@ final class MacImageLoader {
   }
 
   private var assetWaiters: [CacheKey: [(Result<MacLoadedImage, Error>) -> Void]] = [:]
+  private lazy var appFiles = ImagePixels.AppFiles(
+    home: NSHomeDirectory(), mac: (Bundle.main.bundleIdentifier ?? "", NSTemporaryDirectory()))
 
   var hasPendingLoads: Bool { !flights.isEmpty || !assetWaiters.isEmpty }
 
@@ -599,28 +593,33 @@ final class MacImageLoader {
     _ relPath: String, pixels: CGSize, fit: UInt32 = 0,
     done: @escaping (Result<MacLoadedImage, Error>) -> Void
   ) {
-    let key = CacheKey(relPath, pixels, fit, bundled: true)
-    if let cached = cachedImage(key) {
+    let appFile = relPath.utf8.starts(with: "app:/".utf8)
+    // A file can change while another request for the same path is in flight.
+    let key = CacheKey(appFile ? "app:/\(UUID())" : relPath, pixels, fit, bundled: true)
+    if !appFile, let cached = cachedImage(key) {
       done(.success(cached))
-      return
-    }
-    guard let resDir = Bundle.main.resourceURL else {
-      done(.failure(NSError(domain: "missing bundle Resources directory", code: 1)))
       return
     }
     assetWaiters[key, default: []].append(done)
     guard assetWaiters[key]?.count == 1 else { return }
-    decodeQueue.async { [weak self] in
+    let queue = appFile ? diskQueue : decodeQueue
+    queue.async { [weak self] in
       guard let self else { return }
       let result = Result {
-        let source =
-          try imageDataURL(relPath, limit: MacImageSessionDelegate.encodedLimit)
-          ?? ImagePixels.source(Data(contentsOf: resDir.appendingPathComponent(relPath)))
+        let source: CGImageSource?
+        if appFile {
+          source = try self.appFiles.source(relPath)
+        } else {
+          guard let dir = Bundle.main.resourceURL else { throw CocoaError(.fileNoSuchFile) }
+          source =
+            try imageDataURL(relPath, limit: ImagePixels.encodedLimit)
+            ?? ImagePixels.source(Data(contentsOf: dir.appendingPathComponent(relPath)))
+        }
         return try Self.decodeCGImage(source, pixels: pixels, fit: fit)
       }
       DispatchQueue.main.async {
         let waiters = self.assetWaiters.removeValue(forKey: key) ?? []
-        if case .success(let img) = result { self.remember(img, key) }
+        if !appFile, case .success(let img) = result { self.remember(img, key) }
         for waiter in waiters { waiter(result) }
       }
     }
@@ -737,9 +736,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   func resetForRecycle(newId: UInt32, bundledSource: @autoclosure () -> String? = nil) {
     imageEdges = 0
     nodeId = newId
-    // A finished bundled raster is immutable. The new row still owns
-    // a fresh size report, even if both nodes had the same generation.
+    // A finished bundled raster is immutable, unlike a file the app wrote. The new row still
+    // owns a fresh size report, even if both nodes had the same generation.
     if kind == 1, !loadingRaster, currentImage != nil, renderedTint == nil,
+      !source.utf8.starts(with: "app:/".utf8),
       let next = bundledSource(), source.utf8.elementsEqual(next.utf8)
     {
       incarnation &+= 1

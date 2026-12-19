@@ -25,6 +25,7 @@ mod controls;
 mod definite;
 mod fieldset;
 mod first_line;
+mod flex_percentages;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
@@ -112,6 +113,7 @@ mod trim;
 
 pub struct Case {
     tree: SimpleTree,
+    quirks_percentage_heights: bool,
     buttons: BTreeMap<NodeKey, bool>,
     pub unverified_rows: Vec<usize>,
     pub nodes: Vec<NodeKey>,
@@ -410,22 +412,7 @@ fn compute(
                 _ => unreachable!(),
             },
         );
-        if matches!(name, "body" | "p" | "figure" | "pre") || heading.is_some() {
-            for (index, side) in ["top", "right", "bottom", "left"].into_iter().enumerate() {
-                let key = format!("margin-{side}");
-                if !rules.contains_key(&key) {
-                    let value = match name {
-                        "body" => "8px".into(),
-                        "figure" if index % 2 == 1 => "40px".into(),
-                        _ if index % 2 == 0 => {
-                            format!("{}px", size * heading.map_or(1., |(_, margin)| margin))
-                        }
-                        _ => "0px".into(),
-                    };
-                    emit(&key, &value);
-                }
-            }
-        }
+        flow::default_margins(name, doc.quirks, size, &rules, &mut emit);
         if name == "pre" && get("white-space").is_none() {
             emit("white-space", "pre");
         }
@@ -1006,6 +993,7 @@ pub fn convert_with_overrides(
     let generated = before_boxes.iter().any(Option::is_some);
     let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
+    flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
     if formatted.lines.is_empty() {
         independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
@@ -1071,6 +1059,7 @@ pub fn convert_with_overrides(
     });
     Ok(Case {
         tree,
+        quirks_percentage_heights: doc.quirks,
         buttons,
         unverified_rows,
         nodes,
@@ -1422,6 +1411,9 @@ impl Case {
         registry.register_measured_leaves();
         exact_layout_columns::register_columns(&mut registry);
         exact_layout_flex::register_flex(&mut registry);
+        if self.quirks_percentage_heights {
+            registry.flex = exact_layout_flex::quirks_flex_factory;
+        }
         exact_layout_grid::register_grid(&mut registry);
         registry.table = registry.grid;
         let (flex, grid) = (registry.flex, registry.grid);
@@ -1430,6 +1422,7 @@ impl Case {
             Solver::Block => Some(Ok(Box::new(
                 exact_layout_block::BlockFrame::new(&question.kind)
                     .with_block_alignment()
+                    .with_quirks_percentage_heights(self.quirks_percentage_heights)
                     .with_font_services(Box::new(metrics.clone())),
             ))),
             Solver::Flex => controls::frame(&self.buttons, question, flex),

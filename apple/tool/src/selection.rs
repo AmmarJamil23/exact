@@ -826,12 +826,11 @@ pub fn image_roots(symbols: &str) -> crate::Result<Vec<&'static str>> {
     Ok(SymbolIndex::parse(symbols)?.image_roots())
 }
 
-/// An accessibility role or state selects the accessibility presenter and the reader of state
-/// (LLP 1172.023.000 R11): a binding of a state prop, or a role binding whose code
-/// names a role the table presents with that source. A role computed from data, which the
-/// build cannot read, selects it too.
+/// Select the presenter for mapped roles, computed roles and states
+/// (LLP 1172.023.000 R11). The scene can also infer the link role from
+/// href without a role binding.
 pub fn accessibility(plan: &exact_plan::Plan) -> bool {
-    accessibility_rows(plan, None)
+    hrefs(plan) || accessibility_rows(plan, None)
 }
 
 pub fn landmarks(plan: &exact_plan::Plan) -> bool {

@@ -1989,6 +1989,11 @@ last enabled item goes away while hidden. Without a way back, Close ends
 the session and `hideWindow()` is refused even with `keepRunning`. The
 accessory window tests exercise both initial states and both engines.
 
+When a status button opens a popover, request activation only for an
+accessory app that links the clipboard writer and has a hidden primary
+window. A visible popover alone cannot authorize a clipboard write.
+The app must be active (LLP 1172.008).
+
 `choosing_a_pickup_location` checks two close and reopen cycles and Quit.
 The list window tests check that the scrolled inbox and a second window
 keep their state when the primary is hidden and a third window closes.
@@ -2297,6 +2302,16 @@ used end of the list. Evict from the opposite end until the next bitmap
 fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
 in the number of images. The image test fills a two-image cache, reuses
 one image and checks which survives a third insertion on both paths.
+
+An `app:/` image names a file the app can replace. Under the user's
+Library, read `data` from `Application Support/<bundle id>/data/` and
+`cache` from `Caches/<bundle id>/cache/`. Read `tmp` from the folder
+named by the bundle identifier in the system temporary directory.
+Use the window's serial disk queue. Give each request a separate read
+even when another request for that path is pending. Skip the decoded
+cache and discard the bitmap on row reuse. The AppKit image test
+replaces a 40 by 20 image with a 30 by 10 image before the first
+result arrives and checks both sizes.
 
 Bundled images and system symbols need no network session or disk cache.
 For a remote image, the window's serial disk queue resolves the cache

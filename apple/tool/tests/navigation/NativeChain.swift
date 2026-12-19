@@ -312,6 +312,29 @@ extension FoldHostProbeMain {
 
 extension FoldHostProbeMain {
   // The first layout enqueues a report. Its take can enqueue a second one.
+  static func displayOwner(_ host: SessionView, _ page: SceneContent) {
+    host.rotatingFrom = nil
+    let prior = probe_owner_calls()
+    for replacing in [false, true] {
+      host.viewport = CGSize(width: 466, height: 678)
+      host.viewportUpdatePending = true
+      host.scheduleOwnerReport(page)
+      let before = probe_owner_calls()
+      DispatchQueue.main.async {
+        check(probe_owner_calls() == before, "page ran ahead of a pending display resize")
+        host.viewport = host.bounds.size
+        host.viewportUpdatePending = false
+        if replacing {
+          host.controllers[42] = nil
+        } else {
+          host.scheduleOwnerReport(page)
+        }
+      }
+      drainOwnerReports()
+      check(probe_owner_calls() == prior + 1, "display resize repeated or lost the mounted page")
+    }
+  }
+
   static func drainOwnerReports() {
     var finished = false
     DispatchQueue.main.async {

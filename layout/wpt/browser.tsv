@@ -232,7 +232,10 @@ css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html	pass	2	1
 css/css-flexbox/percentage-heights-011.html	pass	1	1
 css/css-flexbox/percentage-heights-012.html	pass	10	1
 css/css-flexbox/percentage-max-width-cross-axis.html	pass	2	1
+css/css-flexbox/percentage-size-quirks-002.html	pass	2	1
+css/css-flexbox/percentage-size-quirks.html	pass	8	1
 css/css-flexbox/percentage-size.html	pass	8	1
+css/css-flexbox/quirks-auto-block-size-with-percentage-item.html	pass	1	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
 css/css-flexbox/svg-root-as-flex-item-006.html	pass	1	1

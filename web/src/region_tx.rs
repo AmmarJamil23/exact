@@ -5,7 +5,7 @@ use crate::{
     routes, tab_keys,
 };
 use exact_core_engine::DevStyleSnapshot;
-use exact_plan::{EventKind, Opcode, Operand, Stdlib, Value};
+use exact_plan::{EventKind, Opcode, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const TX_BOOT_MARK: &str = "/*tx.region.boot*/";
@@ -382,33 +382,11 @@ pub(crate) fn constant_derives(
         }
         let ops = active::walk(plan, vec![d.body]);
         let is_pure = ops.iter().all(|ins| {
-            !ins.op.operands().contains(&Operand::Idx("resources"))
+            !crate::tx_opt::needs_live_input(ins)
                 && !matches!(
                     ins.op,
-                    Opcode::LoadSlot
-                        | Opcode::PendingMutation
-                        | Opcode::FailedMutation
-                        | Opcode::FailureMutation
-                        | Opcode::LoadParam
-                        | Opcode::LoadItem
-                        | Opcode::LoadBound
+                    Opcode::LoadParam | Opcode::LoadItem | Opcode::LoadBound
                 )
-                && !(ins.op == Opcode::Call
-                    && matches!(
-                        Stdlib::from_wire(ins.args[0] as u8),
-                        Some(
-                            Stdlib::PerformanceNow
-                                | Stdlib::SearchParam
-                                | Stdlib::Fragment
-                                | Stdlib::SharedFiles
-                                | Stdlib::Frame
-                                | Stdlib::Measure
-                                | Stdlib::RangeFrame
-                                | Stdlib::ElementFromPoint
-                                | Stdlib::ElementsFromPoint
-                                | Stdlib::QuerySelectorAll
-                        )
-                    ))
         });
         if is_pure {
             pure.insert(i as u32);

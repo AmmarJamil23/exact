@@ -862,10 +862,21 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
         Ok(())
     };
     let list = include_str!("navigation/pushed_list.contract");
-    check_scroll_clearance("pushed-list", list, "--pushed-list", |row| {
-        assert!(row["geometry"][1]["nativeCard"].is_number(), "{row}");
-        check(row)
-    })?;
+    let inset = list.replace(
+        r#"listStyle="inset-grouped" width="100%""#,
+        r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
+    );
+    for (name, source, start) in [
+        ("pushed-list", list, 0.),
+        ("pushed-inset", inset.as_str(), 6.),
+    ] {
+        check_scroll_clearance(name, source, "--pushed-list", |row| {
+            let card = &row["geometry"][1];
+            assert!(card["nativeCard"].is_number(), "{row}");
+            assert_eq!(card["listStart"].as_f64(), Some(start), "{row}");
+            check(row)
+        })?;
+    }
     let named = include_str!("navigation/pushed_scroll.contract");
     check_scroll_clearance("pushed-scroll", named, "--pushed-scroll", check)
 }

@@ -76,10 +76,13 @@ Instead, `host/terminal` follows `scene/focus`'s separate-crate companion patter
   - per-node optional metadata (`id`, `test_id`, `href`, `aria_keyshortcuts`, `placeholder`, `secure`, `value`, `role_log`, `aria_busy`, `markup_markdown`, `image_source`),
   - per-node terminal visual decorations (`border_style`, `opacity`, `text_decoration`, `font_slant`, `white_space`, `text_overflow`, `z_index`),
   - per-scroller content bounds (`content_width`, `content_height`) for scroll clamping and scrollbar rendering.
+- Log metadata accepts the resolved log role or a complete, case-sensitive `log` token separated by ASCII whitespace. Read the tokens from the published row. The allocation check `display_metadata_reads_role_tokens_without_copying_each_one` permits at most one extra request per three displayed nodes for the companion on its 96-button fixture.
 - The terminal keeps the complete node map. A pixel display can omit an opaque passive box with no other metadata (LLP 1231 D3). Compare a later metadata-only update to the omitted defaults so changing opacity alone can publish a revision.
 - `host/terminal` applies `(Revision, TerminalCompanion)` as one atomic pair, paints into `Grid` + `Painted`, flushes the ANSI bytes (or `vt100` stream), and only *after* flush activates the new `Painted` hit map and acknowledges `revision`.
 
 When building a companion, resolve each host number and read its metadata from the same borrowed row (LLP 1190 C1). A retired number yields no row. Finish the row borrow before resolving a height handle through a second reader. Keep only the owned metadata in the companion. Skip the extra property lookups for rows with no carried properties or only a list key, position and set size. Other properties follow the full path. Missing properties keep their defaults. A painted placeholder colour still applies when the field carries no input preferences. Check busy flags, live regions, tab order and placeholder colours with `cargo test -p exact-core-engine --lib terminal_companion::tests::carried`.
+
+Both the complete and sparse companions resolve each repeated declaration and its fallback test name with one keyed row read. The virtualized list test counts reads per collection, compares identity with separate lookups and checks all five labels. A fixed site keeps its direct lookup.
 
 After resolving a live companion handler, refresh the frames its action can read from the current scene. Use the same geometry read as native action dispatch. Skip frame collection for plans without geometry reads. A drag that spans a viewport change must compare the release point to the newly displayed frame (LLP 1263.003 D1).
 

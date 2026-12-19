@@ -102,6 +102,8 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     if selected.archive_plan.clipboard_writer {
         exact_apple_tool::build::clipboard::register(prefix, header, swift);
     } else {
+        swift.push_str("func activateClipboardPopover(_: SessionView, _: NSView) {}\n");
+        swift.push_str("@inline(__always) func afterClipboardWrites(_: SessionView, _ close: () -> Void) { close() }\n");
         swift.push_str("@inline(__always) func drainClipboardWrites(_: SessionView) {}\n@inline(__always) func closeClipboardWriter(_: SessionView) {}\n");
     }
     swift.push_str(if selected.mouse_press {

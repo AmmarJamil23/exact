@@ -175,6 +175,18 @@ The hostless Slice 3 encoder extends this mini-plan with version 2. A length-del
 
 Every cross-structure reference to a session object carries `SlotId { slot: u32, generation: u32 }`. All journaled session columns use fixed-size pages addressed by slot number. This includes document and reactive values, membership, parentage, bindings, order nodes, layout records and the slot allocator's metadata. Page lookup has bounded depth for the fixed-width slot space. Each page directory doubles as it grows and holds one pointer per page. A journaled column uses 64 entries per page.
 
+A display reads a repeated row's declaration and test name together.
+The row is borrowed only while resolving the current slot and generation.
+An explicit test identifier wins over the mounted name, which in turn
+wins over the name from the repeated row. The display retains its own copy.
+
+Display extraction reads the published row's string fields in place. It
+copies strings that the result owns while the row still holds the source.
+Heading typography requires the entire role value to equal `heading`.
+For a text node the displayed text takes precedence over an input value.
+An empty displayed string contributes no text. The retained snapshot and
+a later edit are checked by `display_text_and_roles_follow_the_published_row`.
+
 A shared pool uses 16 entries per page because a single entry can hold
 a scene directory node with 16 links. A free entry stores the next free
 slot in the space a live entry uses for its value and owner count.

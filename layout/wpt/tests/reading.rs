@@ -109,7 +109,7 @@ impl Styles {
 }
 
 pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
-    let mut out = String::from("<!DOCTYPE html>");
+    let mut out = String::from(if doc.quirks { "" } else { "<!DOCTYPE html>" });
     let mut extra_style = String::new();
     styles.line_rules(doc, &mut extra_style);
     for (idx, bs) in styles.before.iter().enumerate() {

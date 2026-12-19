@@ -148,6 +148,21 @@ impl Selectors {
         self.reads_attributes
     }
 
+    // In quirks mode Chrome folds ASCII case in ID and class selectors.
+    // The checker can append a log before reading the boxes.
+    pub fn quirks_safe(&self) -> bool {
+        use scraper::selector::ToCss;
+        !self.reads_later_siblings
+            && !self.reads_attributes
+            && self.parts.iter().all(|(subject, selector, _)| {
+                *subject == Subject::Element
+                    && !selector
+                        .to_css_string()
+                        .bytes()
+                        .any(|b| b.is_ascii_uppercase())
+            })
+    }
+
     fn specificity(&self, element: ElementRef<'_>, subject: Subject) -> Option<Specificity> {
         self.parts
             .iter()
@@ -305,6 +320,10 @@ impl Rule {
         self.0.parts.iter().any(|(_, _, (ids, _, _))| *ids != 0)
     }
 
+    pub fn quirks_safe(&self) -> bool {
+        self.0.quirks_safe()
+    }
+
     pub fn reads_attributes(&self) -> bool {
         self.0.reads_attributes()
     }
@@ -442,7 +461,14 @@ pub fn sheet(source: &str) -> Result<(bool, Vec<Rule>), String> {
         ahem = true;
     }
     let mut rules = Rules::default();
-    for parsed in StyleSheetParser::new(&mut parser, &mut rules) {
+    let mut sheet = StyleSheetParser::new(&mut parser, &mut rules);
+    while let Some(parsed) = sheet.next() {
+        // CSS Syntax §5.4.3 discards a qualified rule without a block
+        // at EOF. Earlier semicolons can be part of the next prelude.
+        if matches!(&parsed, Err((_, tail, _)) if tail.trim_matches(space) == ";" && sheet.input.is_exhausted())
+        {
+            break;
+        }
         parsed.map_err(|(error, source, _)| match error.kind {
             cssparser::ParseErrorKind::Custom(reason) => reason,
             _ => format!(

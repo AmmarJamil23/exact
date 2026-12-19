@@ -629,7 +629,47 @@ These measurements in points agreed within half a point in both release and deve
 
 On the 402-point phone on iOS 26.5 the collection list and the reference agree. The table in R84 has a different outer margin. Forcing `cardInset=20` in the pushed case narrowed the card to 362 points and moved both labels to 36. The check rejected all three changes and accepted the unchanged 16-point inner inset.
 
-Keep the controller minimum for the full-width case (LLP 1263.004 D6). A partially inset list needs a separate comparison. On the same phone on iOS 27.2, moving each edge of a native collection list inward by eight points kept its label at 36. Moving each edge inward by 16 points placed the label at 44. The two Duo measurements cover settled postures.
+Keep the controller minimum for the full-width case (LLP 1263.004 D6). R87 covers partially inset lists. On the same phone on iOS 27.2, moving each edge of a native collection list inward by eight points kept its label at 36. Moving each edge inward by 16 points placed the label at 44. The two Duo measurements cover settled postures.
+
+### R87. How much of a controller margin has the list already cleared?
+
+Repeat R86 with six points outside the list on the left and 16 on the right. Compare a native collection list in the same frame. Read the label edge in page coordinates and the card width in points.
+
+| Simulator | iOS | Card width | Heading and row start |
+|---|---|---:|---:|
+| 17 Pro | 26.5 | 348 | 38 |
+| 17 Pro | 27.2 | 362 | 36 |
+| Duo folded | 27.1 | 346 | 40 |
+| Duo open | 27.1 | 831 | 40 |
+
+On iOS 26.5 both card margins stay at 16. On the 27.2 phone the left margin falls to 10 and the right to eight. Reversing the two gaps on a native list reversed the margins. On Duo the leading margin falls from 20 to 14 and the trailing minimum stays zero. A fresh view reported eight points on the 27.2 phone and zero on Duo. These values also held when a native list had 20 points of space on both sides outside its frame.
+
+Always applying both controller minimums put the heading and row six points too far right on all three iOS 27 allocations. It narrowed the card by 14 points on the phone and six on Duo. Credit the distance to the list edge once per side (LLP 1263.004 D6). Keep safe-area clearance independent. In a separate edge-to-edge Duo controller the trailing safe area was 84 points. A list ending 16 points before that edge had 68 points of clearance left to pay.
+
+In release and development builds, the full-width and partially inset lists matched the native widths and label edges in all four configurations. Open and refold the Duo simulator while the pushed page stays mounted. At three pixels per point the same process drew a white card 1038, 2493 and 1038 pixels wide. In each settled frame the card began at pixel 60. This measures the endpoints of each transition.
+
+### R88. Does the card fill the page as the display lights up?
+
+Keep the pushed list from R87 mounted on the Duo simulator running iOS 27.1. Record each display separately with `simctl io recordVideo` while cycling the hinge between 0 and 180 degrees. Compare with a native inset grouped collection list. At pixel rows 660 and 900, locate the card edges midway between the background and card brightness. Skip frames with less than four levels of contrast in green. Allow five pixels per edge for sampling and compression.
+
+On two unfolds the card stayed about 426 points wide for 343 and 377 milliseconds from the first measurable frame. The page ended at the old display width of 466 points. The native list already spanned the expanded safe area. UIKit had resized the navigation controller, but the pending acknowledgement waited for a bar layer whose presentation position differed without an animation or a controller transition.
+
+Let the next layout proceed in that case (LLP 1245.000 S3). Keep UIKit in charge of the navigation frame. Record three returns to each display per build. All 314 measurable release frames and 327 development frames matched the native card edges, including the first measurable frame on every return. The folded and open widths were 346 and 831 points. The heading and row stayed in place. This comparison covers visible geometry on the simulator. It cannot measure layout work while the display is dark.
+
+### R89. Which page sizes reach the engine during a display switch?
+
+Repeat R88 with the same pushed page and three round trips in each release build. Trace navigation frames, controller samples and nonempty scene takes from the first window transition through the last settled layout. This includes work that video cannot show. A positive controller result requests a new scene.
+
+| Six display changes on Duo, iOS 27.1 simulator | Clip the previous placement | Follow the window and sample it first |
+|---|---:|---:|
+| Changes reporting a 466 by 669 page | 6 | 0 |
+| Controller samples | 23 | 12 |
+| Positive controller results | 10 | 6 |
+| Nonempty scene takes | 16 | 12 |
+
+UIKit had already resized the navigation view. Clipping the previous placement combined the folded width with the open height. On every unfold the first page sample also lost the 84-point trailing inset. Resizing the navigation view alone still allowed a page report to run before the pending window sample.
+
+Use the last reported viewport to recognize the full root until the window report catches up (LLP 1245.000 S3). Let a pending window resize run before the asynchronous page report. Each switch then delivered one changed sample at the destination size with 84 points of trailing clearance and one unchanged sample. The counts measure reports and revisions. They do not measure CPU time or physical display latency.
 
 ## Confidence and exit criteria
 

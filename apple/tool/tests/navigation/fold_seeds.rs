@@ -438,6 +438,12 @@ pub fn compile_seeds(
             "nonrotating resize forced an owner report",
         ),
         (
+            "early_page",
+            "host.viewportUpdatePending,",
+            "false,",
+            "page ran ahead of a pending display resize",
+        ),
+        (
             "late_owner",
             "OwnerReport.forContent(content).deliver(content)",
             "host.scheduleOwnerReport(content)",

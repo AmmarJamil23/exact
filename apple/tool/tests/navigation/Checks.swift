@@ -343,6 +343,7 @@ final class NavigationChecks {
     let title = label.convert(label.bounds, to: page).minX
     let header = heading.convert(heading.bounds, to: page).minX
     geometry.append([
+      "listStart": native.frame.minX,
       "card": row.frame.width, "nativeCard": item.bounds.width,
       "inset": text.frame.minX, "nativeInset": margins.left, "title": title, "header": header,
       "nativeTitle": edge,

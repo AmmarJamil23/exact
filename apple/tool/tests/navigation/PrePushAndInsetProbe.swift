@@ -174,7 +174,11 @@ func projectNativeNavigationItem(_ host: SessionView, _ controller: UIViewContro
   item.leftBarButtonItems = [menu] + (item.leftBarButtonItems ?? []).filter { $0 !== menu }
 }
 
+@MainActor func usesOwnerViewport(_ host: SessionView) -> Bool { host.ownerViewport }
+
 final class SessionView: UIView {
+  var ownerViewport = false
+  var viewport = CGSize.zero
   var menu: UIBarButtonItem?
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
@@ -715,6 +719,31 @@ struct PrePushAndInsetProbeMain {
       host.placed = (host, old)
       host.layoutEntries()
       check(altNav.view.frame == old.intersection(next), "new placement lost to the window")
+    }
+
+    let closed = CGRect(x: 0, y: 0, width: 466, height: 678)
+    let open = CGRect(x: 0, y: 0, width: 951, height: 669)
+    for (old, next) in [(closed, open), (open, closed)] {
+      host.viewport = old.size
+      host.frame = next
+      host.placed = (host, old)
+      host.ownerViewport = false
+      host.layoutEntries()
+      check(altNav.view.frame == old.intersection(next), "a content viewport grew to the display")
+      host.ownerViewport = true
+      host.layoutEntries()
+      host.layoutEntries()
+      check(altNav.view.frame == next, "display change combined two window sizes")
+      check(tab1Root.view.bounds.size == next.size, "display change delivered an intermediate page")
+      let partial = CGRect(x: 0, y: 0, width: old.width, height: 160)
+      host.placed = (host, partial)
+      host.layoutEntries()
+      check(
+        altNav.view.frame == partial.intersection(next), "display change expanded a partial outlet")
+      host.viewport = next.size
+      host.placed = (host, old)
+      host.layoutEntries()
+      check(altNav.view.frame == old.intersection(next), "resized scene lost its own placement")
     }
 
     if failures.isEmpty {

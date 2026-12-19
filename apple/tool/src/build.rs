@@ -1243,6 +1243,7 @@ fn build_at(
         images::refresh_assets(
             &bundle,
             app_dir,
+            &map,
             images
                 || canvas
                 || media

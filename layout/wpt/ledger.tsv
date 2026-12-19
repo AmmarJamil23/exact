@@ -3,7 +3,7 @@ css/CSS2	18	16	0	2	0	0	4da0d3b98306be812abaeeab0896f50168465fd744632ceb35340f582
 css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	143	0	92	0	0	e687c9b425d01d6197211f255b96fd3b3003a7f701533004d6b9574db80461a4
+css/css-flexbox	235	146	0	89	0	0	e4050cf4d091bc633278633f91b90ae6671d0db6ce25a413c41c24fe7165e18c
 css/css-grid	574	277	0	297	0	0	90593c5f95ec4d8d57c754734056afb5e50b679b6bc1964ad90b0dc169a22af6
 css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
 css/css-sizing	100	62	0	38	0	0	d8ea691db314318d299ee1af22757c93575f8f74acc9c155294f8bd52ae7b895
@@ -235,7 +235,10 @@ css/css-flexbox/orthogonal-writing-modes-and-intrinsic-sizing.html
 css/css-flexbox/percentage-heights-011.html
 css/css-flexbox/percentage-heights-012.html
 css/css-flexbox/percentage-max-width-cross-axis.html
+css/css-flexbox/percentage-size-quirks-002.html
+css/css-flexbox/percentage-size-quirks.html
 css/css-flexbox/percentage-size.html
+css/css-flexbox/quirks-auto-block-size-with-percentage-item.html
 css/css-flexbox/relayout-align-items.html
 css/css-flexbox/stretch-after-sibling-size-change.html
 css/css-flexbox/svg-root-as-flex-item-006.html

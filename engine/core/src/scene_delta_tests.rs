@@ -601,3 +601,41 @@ fn bulk_release_preserves_a_borrowed_text() {
     assert!(session.staged_text.rows.get(last.slot).is_none());
     session.acknowledge(epoch).unwrap();
 }
+
+#[test]
+fn display_text_and_roles_follow_the_published_row() {
+    use StringProperty::{Label, RoleTokens, Value};
+    let mut session = crate::CoreSession::new(1);
+    let id = session
+        .turn(|t| {
+            let id = t.create_text("Résumé")?;
+            t.set_string_property(id, RoleTokens, "heading")?;
+            t.set_heading_level(id, 3)?;
+            t.set_string_property(id, Label, "Title")?;
+            t.set_string_property(id, Value, "draft")?;
+            Ok(id)
+        })
+        .unwrap();
+    let held = session.reader();
+    session
+        .turn(|t| {
+            t.set_string_property(id, RoleTokens, "heading\tlog")?;
+            t.set_string_property(id, Value, "")?;
+            t.clear_string_property(id, Label)
+        })
+        .unwrap();
+    let current = session.reader().get(id).unwrap();
+    let fields = current.display_fields(false, true).unwrap();
+    assert!(fields.heading.is_none() && fields.text.is_none() && fields.label.is_none());
+    assert!(current.properties.has_role_token("log"));
+    assert!(!current.properties.has_role_token("LOG"));
+    let old = held.get(id).unwrap();
+    assert!(!old.properties.has_role_token("log"));
+    let title = old.display_fields(true, true).unwrap();
+    assert_eq!(title.heading.unwrap().0, 3);
+    assert_eq!(title.text.as_deref(), Some("Résumé"));
+    assert_eq!(title.label.as_deref(), Some("Title"));
+    let input = old.display_fields(false, true).unwrap();
+    assert_eq!(input.text.as_deref(), Some("draft"));
+    assert!(old.display_fields(false, false).unwrap().text.is_none());
+}
