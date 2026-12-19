@@ -202,19 +202,14 @@ fn admit(
     let raw_fail = |origin, f: &exact_js_admit::Finding, base: usize| {
         let l = base + f.line.max(1);
         let mut loc = locs.get(l.saturating_sub(1)).cloned().flatten();
-        if let Some(src) = &mut loc {
+        let where_str = if let Some(src) = &mut loc {
             if let Some((path, _)) = mounts.resolve(&src.file) {
                 src.file = path;
             }
-        }
-        let where_str = match &loc {
-            Some(src) => format!(
-                "{}:{}:{} (bundle line {l})",
-                src.file.display(),
-                src.line,
-                src.col
-            ),
-            None => format!("bundle line {l}"),
+            let file = src.file.display();
+            format!("{file}:{}:{} (bundle line {l})", src.line, src.col)
+        } else {
+            format!("bundle line {l}")
         };
         let helper = if base == 0 && loc.is_none() {
             let end = lines
@@ -231,10 +226,13 @@ fn admit(
             ModuleOrigin::NodeModules => "node_modules",
             ModuleOrigin::AppAuthored => "app",
         });
-        let hint = if f.symbol == "[<dynamic>]" && helper.is_none() {
-            "; use `switch`/`if` or `Map.get(...)` instead of dynamic object key indexing (`obj[key]`), or `.at(i)` for array lookup"
-        } else {
-            ""
+        let hint = match (f.symbol.as_str(), origin, &helper) {
+            ("[<dynamic>]", ModuleOrigin::AppAuthored, None) =>
+                ". Use a numeric loop counter starting at 0 for array reads and writes, \
+                 or `.at(i)` for nonnegative integer reads. For object keys use a switch or `myMap.get(key)`",
+            ("[<dynamic>]", _, _) =>
+                ". Try a narrower import and check that entry point in a release build",
+            _ => "",
         };
         let msg = format!(
             "JS admission refused `{}` in {tag} at {where_str}: {}{hint}",
