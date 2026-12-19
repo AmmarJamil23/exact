@@ -220,6 +220,8 @@ final class SessionView: UIView {
       var changeDrafts: [UInt32: FieldChangeDraft] = [:]
     #endif
     var composingFields: [UInt32: FieldComposition] = [:], postedRuns = 0
+  #else
+    @inline(__always) var applyingFieldRevision: Bool { false }
   #endif
   #if FIELD_KEYS
     var heldKeys: [UIKeyboardHIDUsage: UInt32] = [:]

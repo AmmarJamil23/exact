@@ -12,7 +12,7 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 53] {
+) -> [(PathBuf, &'static str, bool); 64] {
     [
         (
             "result_title",
@@ -174,7 +174,31 @@ pub fn viewport_seeds(
             "near_strip_end",
             "guard moved || previous != nil else { return }",
             "guard moved else { return }",
-            "sidebar resize expected 21.0 at 21.",
+            "inset exchange requested the fractional end",
+        ),
+        (
+            "strip_before_resize",
+            "inset.left - expected) > halfPixel",
+            "inset.left - expected) > 0.5",
+            "compact gallery at width 350.0 expected 282.",
+        ),
+        (
+            "strip_after_resize",
+            "saved.expected) <= halfPixel",
+            "saved.expected) <= 0.5",
+            "a new scroll lost to an earlier position",
+        ),
+        (
+            "strip_pixel_edge",
+            "!left && offset.x >= size.width + inset.right - scroll.bounds.width - tolerance",
+            "!left && offset.x >= size.width + inset.right - scroll.bounds.width - 0.5",
+            "sidebar resize expected 21.0 at 22.0",
+        ),
+        (
+            "strip_new_extent",
+            "guard abs(contentOffset.x + inset.left - expected)",
+            "guard saved.size == contentSize, abs(contentOffset.x + inset.left - expected)",
+            "inset exchange requested the fractional end",
         ),
         (
             "idle_strip",
@@ -297,14 +321,56 @@ pub fn viewport_seeds(
             "local clearance 34.0 expected 7.0",
         ),
         (
+            "pixel_bar",
+            "lost > scroll.halfPixel",
+            "lost > 0.5",
+            "the returning bar lost a pixel",
+        ),
+        (
+            "pixel_top",
+            "-inset.top + tolerance",
+            "-inset.top + 0.5",
+            "the returning bar lost a pixel",
+        ),
+        (
+            "pixel_bottom",
+            "inset.bottom - height - tolerance",
+            "inset.bottom - height - 0.5",
+            "inspector height 489.0 expected 32.",
+        ),
+        (
+            "pixel_interior",
+            "abs(distance - reader.expected) < tolerance",
+            "abs(distance - reader.expected) <= 0.5",
+            "lost a one-pixel move to 6.",
+        ),
+        (
+            "pixel_end",
+            "reader.expected + tolerance",
+            "reader.expected + 0.5",
+            "lost a one-pixel move to 20.0",
+        ),
+        (
+            "pixel_clamp",
+            "y > limit + tolerance",
+            "y > limit + 0.5",
+            "inspector height 489.0 expected 33.",
+        ),
+        (
+            "pixel_fitting",
+            "limit > tolerance || (saved?.followsEnd",
+            "limit > 0.5 || (saved?.followsEnd",
+            "local clearance 34.0 expected 34.",
+        ),
+        (
             "end_inspector",
-            "limit > 0.5 || (saved?.followsEnd ?? prior.bottom)",
-            "limit > 0.5",
+            "limit > tolerance || (saved?.followsEnd ?? prior.bottom)",
+            "limit > tolerance",
             "local clearance 180.0 expected 166.0",
         ),
         (
             "moved_inspector",
-            "prior.atBottom && distance <= reader.expected + 0.5",
+            "prior.atBottom && distance <= reader.expected + tolerance",
             "prior.atBottom",
             "the sheet overrode a move to the new end",
         ),

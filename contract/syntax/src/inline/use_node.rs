@@ -215,11 +215,25 @@ fn split_slot_children(children: &[Node]) -> (Vec<Node>, BTreeMap<String, Vec<No
     let mut default_nodes = Vec::new();
     let mut named: BTreeMap<String, Vec<Node>> = BTreeMap::new();
     for ch in children {
-        if let Node::Section { name, body, .. } = ch {
-            named
-                .entry(name.clone())
-                .or_default()
-                .extend_from_slice(body);
+        if let Node::Section {
+            name,
+            when,
+            body,
+            span,
+            ..
+        } = ch
+        {
+            let fill = named.entry(name.clone()).or_default();
+            match when {
+                Some(cond) => fill.push(Node::When {
+                    tag: 0,
+                    cond: cond.clone(),
+                    then: body.clone(),
+                    otherwise: Vec::new(),
+                    span: *span,
+                }),
+                None => fill.extend_from_slice(body),
+            }
         } else {
             default_nodes.push(ch.clone());
         }

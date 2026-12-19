@@ -108,28 +108,29 @@ impl<I: Iterator<Item = u8>> Json<I> {
         let mut left = self.token_limit - 1;
         let mut run = [0u8; 64];
         let mut held = 0;
-        let flush = |run: &[u8], emit: &mut dyn FnMut(&str) -> Result<(), CoreFault>| match run
-            .is_empty()
-        {
-            true => Ok(()),
-            false => emit(core::str::from_utf8(run).map_err(|_| Bad)?),
-        };
         loop {
             let first = match self.token_byte(&mut left) {
                 Ok(b) => b,
-                Err(e) => return flush(&run[..held], &mut emit).and(Err(e)),
+                Err(e) => {
+                    if held > 0 {
+                        emit(core::str::from_utf8(&run[..held]).map_err(|_| Bad)?)?;
+                    }
+                    return Err(e);
+                }
             };
             if (32..=127).contains(&first) && first != b'"' && first != b'\\' {
                 run[held] = first;
                 held += 1;
                 if held == run.len() {
-                    flush(&run[..held], &mut emit)?;
+                    emit(core::str::from_utf8(&run[..held]).map_err(|_| Bad)?)?;
                     held = 0;
                 }
                 continue;
             }
-            flush(&run[..held], &mut emit)?;
-            held = 0;
+            if held > 0 {
+                emit(core::str::from_utf8(&run[..held]).map_err(|_| Bad)?)?;
+                held = 0;
+            }
             let mut bytes = [0; 4];
             match first {
                 b'"' => return Ok(()),
@@ -226,14 +227,14 @@ impl<I: Iterator<Item = u8>> Json<I> {
     }
     /// Scale the decimal mantissa exactly. Integers above 2^53 retain every digit.
     fn number(&mut self, typed: bool) -> Result<i64, CoreFault> {
-        let mut digits = Vec::new();
+        let mut spill = Vec::new();
         #[cfg(test)]
         if self.seed_input_sized_token {
-            digits.try_reserve_exact(self.input.size_hint().1.unwrap())?;
+            spill.try_reserve_exact(self.input.size_hint().1.unwrap())?;
         }
-        let result = self.number_with(typed, &mut digits);
+        let result = self.number_with(typed, &mut spill);
         #[cfg(test)]
-        self.observe_token_capacity(digits.capacity());
+        self.observe_token_capacity(spill.capacity());
         result
     }
     #[cfg(test)]
@@ -241,17 +242,29 @@ impl<I: Iterator<Item = u8>> Json<I> {
         // Each token buffer grows monotonically until the token ends or refuses.
         self.peak_token_capacity = self.peak_token_capacity.max(allocated);
     }
-    fn number_with(&mut self, typed: bool, digits: &mut Vec<u8>) -> Result<i64, CoreFault> {
+    fn number_with(&mut self, typed: bool, spill: &mut Vec<u8>) -> Result<i64, CoreFault> {
         let mut left = self.token_limit;
         let negative = self.peek() == Some(b'-');
         if negative {
             self.token_byte(&mut left)?;
         }
+        let mut inline = [0u8; 32];
+        let mut inline_len = 0usize;
         let mut push = |digit| {
-            if typed {
-                digits.try_reserve(1)?;
-                digits.push(digit);
+            if !typed {
+                return Ok(());
             }
+            if spill.is_empty() {
+                if inline_len < inline.len() {
+                    inline[inline_len] = digit;
+                    inline_len += 1;
+                    return Ok(());
+                }
+                spill.try_reserve(inline.len() * 2)?;
+                spill.extend_from_slice(&inline[..inline_len]);
+            }
+            spill.try_reserve(1)?;
+            spill.push(digit);
             Ok(())
         };
         if self.peek() == Some(b'0') {
@@ -285,25 +298,41 @@ impl<I: Iterator<Item = u8>> Json<I> {
                 exp = -exp;
             }
         }
-        if !typed || digits.iter().all(|&d| d == 0) {
+        if !typed {
+            return Ok(0);
+        }
+        let mut slice = if spill.is_empty() {
+            &inline[..inline_len]
+        } else {
+            spill.as_slice()
+        };
+        // Every 18-digit magnitude fits in i64, with either sign.
+        if fraction == 0 && exp == 0 && slice.len() <= 18 {
+            let mut n = 0i64;
+            for &d in slice {
+                n = n * 10 + i64::from(d);
+            }
+            return Ok(if negative { -n } else { n });
+        }
+        if slice.iter().all(|&d| d == 0) {
             return Ok(0);
         }
         let scale = exp.saturating_sub(i64::try_from(fraction).map_err(|_| Bad)?);
         if scale < 0 {
-            let keep = digits
+            let keep = slice
                 .len()
                 .checked_sub(usize::try_from(scale.unsigned_abs()).map_err(|_| Bad)?)
                 .ok_or(Bad)?;
-            if digits[keep..].iter().any(|&d| d != 0) {
+            if slice[keep..].iter().any(|&d| d != 0) {
                 return Err(Bad);
             }
-            digits.truncate(keep);
+            slice = &slice[..keep];
         }
         if scale > 19 {
             return Err(Bad);
         }
         let mut n = 0i64;
-        for d in digits
+        for d in slice
             .iter()
             .copied()
             .chain(core::iter::repeat_n(0, scale.max(0) as usize))

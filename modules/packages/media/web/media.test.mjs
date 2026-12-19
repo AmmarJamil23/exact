@@ -263,6 +263,27 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     honestCamera.destroy();
   });
 
+  test("a camera the browser refuses or cannot find is CameraUnavailable, and a later photo still works", async () => {
+    const { env, tracks } = makeMediaEnv({ now: 0 });
+    let refusal = "NotAllowedError";
+    const camera = createCameraMediaSession({
+      ...env,
+      mediaDevices: {
+        async getUserMedia(constraints) {
+          if (refusal) throw new DOMException("refused", refusal);
+          return env.mediaDevices.getUserMedia(constraints);
+        },
+      },
+    });
+    await expect(camera.takePhoto()).rejects.toMatchObject({ code: "CameraUnavailable" });
+    refusal = "NotFoundError";
+    await expect(camera.takePhoto()).rejects.toMatchObject({ code: "CameraUnavailable" });
+    refusal = null;
+    expect(await camera.takePhoto()).toStartWith("blob:");
+    expect(tracks[0].stopped).toBe(true);
+    camera.destroy();
+  });
+
   test("combined session enforces duration cap, background refusal, mid-flight destroy, and two-session isolation", async () => {
     const clockA = { now: 0 };
     const clockB = { now: 0 };

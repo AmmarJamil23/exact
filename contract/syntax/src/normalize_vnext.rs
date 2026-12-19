@@ -6,9 +6,10 @@
 //! - Resolves inferred `resource`/`mutation` shapes (`TypeExpr::Infer`) from `source_shapes`.
 //! - Resolves shorthand string-vocabulary `enum Sort = *"a" | "b"` across all files.
 //! - Resolves `style Child = Base with` inheritance (including `reduced_motion`) across `file.styles`.
+//! - Expands local `fragment` calls before checking which styles are applied.
 //! - Synthesizes root `resource @exact_rm = exactViewport() as shape @ExactRM` if and only if
 //!   at least one applied style carries `@media (prefers-reduced-motion: reduce)` (`0 B` when unused).
-//! - Expands local `fragment`s, `style=[...]`, `list` `@section`s (`@grid`/`@empty`/`@sticky`/`@rows`),
+//! - Expands `style=[...]`, `list` `@section`s (`@grid`/`@empty`/`@sticky`/`@rows`),
 //!   validates `with style(...)` inherited properties (leaving `Node::WithStyle` for post-inlining lowering),
 //!   drops `Node::Empty`, and performs lexically hygienic `Outcome` rewriting + gated `when` hoisting.
 //!
@@ -90,14 +91,29 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
     //    (including inherited `reduced_motion` rows and nested host-state refusal).
     resolve_style_inheritance(file)?;
 
+    // Only invoked fragments can contribute styles or an outlet.
+    if let Some(vnext) = file.names.vnext().filter(|v| !v.fragments.is_empty()) {
+        for c in &mut file.components {
+            let local_frags: BTreeMap<_, _> = vnext
+                .fragments
+                .iter()
+                .filter(|((comp, _), _)| comp == &c.name)
+                .map(|((_, name), decl)| (name.as_str(), decl))
+                .collect();
+            if !local_frags.is_empty() {
+                c.view = expand_fragments(&c.view, &local_frags, &mut Vec::new())?;
+            }
+        }
+    }
+
     // 5. Synthesize root `@exact_rm = exactViewport()` if and only if an applied style
     //    declares `@media (prefers-reduced-motion: reduce)` (`0 B` when unused, `P9`).
     if let Some(rm_res) = ensure_reduced_motion_resource(file) {
         fold_reduced_motion_styles(file, &rm_res);
     }
 
-    // Snapshot style & vNext metadata for component normalization.
-    let vnext_snapshot = file.names.vnext().cloned().unwrap_or_default();
+    let empty = VNextSyntax::default();
+    let vnext = file.names.vnext().unwrap_or(&empty);
     let route_comps: BTreeSet<String> = file
         .routes
         .as_ref()
@@ -114,14 +130,14 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         .map(|s| (s.name.clone(), s.clone()))
         .collect();
 
-    // 6. Normalize each component: `TypeExpr::Infer`, local `fragment` expansion,
+    // 6. Normalize each component: `TypeExpr::Infer`,
     //    view normalization (`style=[...]`, `list` `@section`s, `with style` validation, `Empty`),
     //    pre-inlining `chrome` title/bar binding on single-root route components,
     //    gated resource `when` hoisting, and lexically hygienic `Outcome` lowering.
     for comp in &mut file.components {
         normalize_component(
             comp,
-            &vnext_snapshot,
+            vnext,
             &styles_map,
             &file.shapes,
             route_comps.contains(&comp.name),
@@ -566,7 +582,7 @@ fn resolve_one_style(
     Ok(depth)
 }
 
-/// Collect style names applied anywhere via `class=` or `style=[...]` across views & fragments.
+/// Collect styles applied by `class=` or `style=[...]` in views reachable from the root.
 fn collect_applied_styles(file: &File) -> BTreeSet<String> {
     fn from_expr(e: &Expr, out: &mut BTreeSet<String>) {
         match e {
@@ -588,68 +604,30 @@ fn collect_applied_styles(file: &File) -> BTreeSet<String> {
             _ => {}
         }
     }
-    fn from_nodes(nodes: &[Node], out: &mut BTreeSet<String>) {
-        for n in Node::walk(nodes) {
-            if let Node::Element { attrs, .. } = n {
-                for a in attrs {
-                    if a.name == "class" || a.name == STYLE_LIST_ATTR {
-                        from_expr(&a.value, out);
+    let mut out = BTreeSet::new();
+    let Some(root) = file.components.first() else {
+        return out;
+    };
+    // Outlet expansion includes pending components only when a guard reads a resource.
+    let expanded = crate::inline::routes::expand_outlets(file, &root.view);
+    let mut worklist = vec![expanded.as_deref().unwrap_or(&root.view)];
+    let mut seen = BTreeSet::from([root.name.as_str()]);
+    while let Some(view) = worklist.pop() {
+        for node in Node::walk(view) {
+            match node {
+                Node::Use { name, .. } if seen.insert(name.as_str()) => {
+                    if let Some(c) = file.components.iter().find(|c| c.name == *name) {
+                        worklist.push(&c.view);
                     }
                 }
-            }
-        }
-    }
-    // Walk only components reachable from the root (and route screen components) so
-    // preview-only helper components do not inject `@exact_rm` into shipped Plans (`P9`).
-    let mut reachable: BTreeSet<String> = BTreeSet::new();
-    let mut worklist: Vec<String> = Vec::new();
-    if let Some(root) = file.components.first() {
-        worklist.push(root.name.clone());
-    }
-    if let Some(routes) = &file.routes {
-        for row in &routes.rows {
-            if let Some(comp) = &row.component {
-                worklist.push(comp.clone());
-            }
-        }
-    }
-    while let Some(cname) = worklist.pop() {
-        if !reachable.insert(cname.clone()) {
-            continue;
-        }
-        if let Some(c) = file.components.iter().find(|c| c.name == cname) {
-            for n in Node::walk(&c.view) {
-                if let Node::Use { name, .. } = n {
-                    if !reachable.contains(name) {
-                        worklist.push(name.clone());
-                    }
-                }
-            }
-        }
-        if let Some(vn) = file.names.vnext() {
-            for ((owner, _), frag) in &vn.fragments {
-                if owner == &cname {
-                    for n in Node::walk(&frag.body) {
-                        if let Node::Use { name, .. } = n {
-                            if !reachable.contains(name) {
-                                worklist.push(name.clone());
-                            }
+                Node::Element { attrs, .. } => {
+                    for a in attrs {
+                        if a.name == "class" || a.name == STYLE_LIST_ATTR {
+                            from_expr(&a.value, &mut out);
                         }
                     }
                 }
-            }
-        }
-    }
-    let mut out = BTreeSet::new();
-    for c in &file.components {
-        if reachable.contains(&c.name) {
-            from_nodes(&c.view, &mut out);
-        }
-    }
-    if let Some(vn) = file.names.vnext() {
-        for ((owner, _), f) in &vn.fragments {
-            if reachable.contains(owner) {
-                from_nodes(&f.body, &mut out);
+                _ => {}
             }
         }
     }
@@ -800,26 +778,13 @@ fn normalize_component(
         }
     }
 
-    // 2. Expand local `fragment` calls inside `c.view` first so Outcome & view normalization
-    //    see expanded fragment bodies.
-    let local_frags: BTreeMap<String, FragmentDecl> = vnext
-        .fragments
-        .iter()
-        .filter(|((comp, _), _)| comp == &c.name)
-        .map(|((_, fname), decl)| (fname.clone(), decl.clone()))
-        .collect();
-    if !local_frags.is_empty() {
-        let mut stack = Vec::new();
-        c.view = expand_fragments(&c.view, &local_frags, &mut stack)?;
-    }
-
-    // 3. Normalize view nodes (`style=[...]`, `list` `@section`s, `with style` validation, `Empty`).
+    // 2. Normalize view nodes (`style=[...]`, `list` `@section`s, `with style` validation, `Empty`).
     c.view = normalize_view_nodes(&c.view, styles)?;
 
-    // 3a. Desugar `bind=<state_slot>` on `input`, `textarea`, and `select` (`LLP 1259.003`).
+    // 2a. Desugar `bind=<state_slot>` on `input`, `textarea`, and `select` (`LLP 1259.003`).
     desugar_control_binds(c)?;
 
-    // 3b. Attach `chrome` `title`/`bar` on single-element route roots pre-inlining so dynamic
+    // 2b. Attach `chrome` `title`/`bar` on single-element route roots pre-inlining so dynamic
     //     references to props/state/resources get rewritten by `rewrite_component_outcomes` and
     //     `inline::expand`. `scroll-edge = primary`, `tab-bar`, and `lower-chrome-*` checks stay
     //     post-inlining in `contract/lower/src/chrome.rs`.
@@ -868,7 +833,7 @@ fn normalize_component(
         }
     }
 
-    // 4. Hoist gated resource `when cond` into declaring component's `derives` (`__gate_<r>`),
+    // 3. Hoist gated resource `when cond` into declaring component's `derives` (`__gate_<r>`),
     //    then run lexically hygienic `Outcome` rewriting (`.ok`/`.err`/`is`/match subjects).
     rewrite_component_outcomes(c, shapes);
 
@@ -878,7 +843,7 @@ fn normalize_component(
 /// Expand component-local pure `fragment` invocations with cycle detection (`syntax-fragment-cycle`).
 fn expand_fragments(
     nodes: &[Node],
-    frags: &BTreeMap<String, FragmentDecl>,
+    frags: &BTreeMap<&str, &FragmentDecl>,
     stack: &mut Vec<String>,
 ) -> Result<Vec<Node>, SyntaxError> {
     let mut out = Vec::new();

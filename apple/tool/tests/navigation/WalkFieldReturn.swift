@@ -45,6 +45,45 @@ final class WalkKeyboard {
       field.resignFirstResponder()
     }
 
+    func walkFieldKeys(_ step: [String: String], _ h: SessionView) throws {
+      if let name = step["keyboard-return"] { try walkFieldReturn(name, step, h) }
+      guard let phase = step["keyboard-fit"], let window = h.window,
+        let field = editField(h, named: "Secret")
+      else { return }
+      let layer = window.layer
+      let index = walk.count - 1
+      if phase == "read" {
+        walk[index]["shownY"] = field.layer.presentation()?.frame.midY
+        let end = layer.timeOffset + 1
+        layer.speed = 1
+        layer.timeOffset = 0
+        layer.beginTime = 0
+        layer.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) - end
+        return
+      }
+      // Hold the layer clock halfway through a linear keyboard transition.
+      let start = layer.convertTime(CACurrentMediaTime(), from: nil)
+      layer.speed = 0
+      layer.timeOffset = start
+      let rect = window.bounds.divided(atDistance: 280, from: .maxYEdge).slice
+      let name =
+        phase == "show"
+        ? UIResponder.keyboardWillChangeFrameNotification : UIResponder.keyboardWillHideNotification
+      walk[index]["startY"] = field.frame.midY
+      NotificationCenter.default.post(
+        name: name, object: nil,
+        userInfo: [
+          UIResponder.keyboardFrameEndUserInfoKey: NSValue(
+            cgRect: window.convert(rect, to: nil as UIWindow?)),
+          UIResponder.keyboardAnimationDurationUserInfoKey: 1.0,
+          UIResponder.keyboardAnimationCurveUserInfoKey: UIView.AnimationCurve.linear.rawValue,
+        ])
+      walk[index]["endY"] = field.frame.midY
+      if step["snap-field"] != nil { field.layer.removeAllAnimations() }
+      CATransaction.flush()
+      layer.timeOffset = start + 0.5
+    }
+
     func walkFieldReturn(_ name: String, _ step: [String: String], _ h: SessionView) throws {
       guard
         let field = h.views.values.compactMap({ $0 as? UITextField })

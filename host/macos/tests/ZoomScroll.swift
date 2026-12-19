@@ -42,6 +42,122 @@ MainActor.assumeIsolated {
     check(40)
   }
 
+  // A full backing pixel separates an interior reader from the last card.
+  // Give the row room to fit, then reserve space for a side panel.
+  for factor in [0.75, 1.0, 1.25, 2.0] {
+    zoom(factor)
+    let pixel = 1 / (window.backingScaleFactor * factor)
+    for start in [pixel, 78 - pixel, 78] {
+      let strip = SceneScrollView(nodeId: 33, frame: NSMakeRect(0, 0, 300, 140))
+      host.addSubview(strip)
+      defer { strip.removeFromSuperview() }
+      strip.reportAxis = 1
+      strip.updateExtent(CGSize(width: 378, height: 140))
+      let clip = strip.contentView
+      clip.scrollToPosition(CGPoint(x: start, y: 0))
+      strip.reflectScrolledClipView(clip)
+      precondition(abs(clip.scrollPosition.x - start) < pixel / 2)
+      for width: CGFloat in [368, 384, 218, 300] {
+        let pane = CGSize(width: width, height: 140)
+        let document = CGSize(width: max(width, 378), height: 140)
+        updateAppScrollExtent(strip, document, paneSize: pane) { strip.frame.size = pane }
+        strip.layoutSubtreeIfNeeded()
+        let range = clip.scrollRange.width
+        let expected = start == 78 ? range : min(start, range)
+        precondition(
+          abs(clip.scrollPosition.x - expected) < pixel / 2
+            && strip.mainAxis().offset == clip.scrollPosition.x,
+          "zoom \(factor), strip from \(start) to \(clip.scrollPosition.x), expected \(expected) of \(range)"
+        )
+      }
+    }
+  }
+
+  // A safe edge can add just one backing pixel of travel to an otherwise fitting row.
+  for factor in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+    zoom(factor)
+    let pixel = 1 / (window.backingScaleFactor * factor)
+    let rect = NSMakeRect(0, 80, 300, 200)
+    let outer = SceneScrollView(nodeId: 80, frame: rect)
+    host.addSubview(outer)
+    defer { outer.removeFromSuperview() }
+    outer.updateExtent(CGSize(width: 600, height: 800))
+    let row = SceneScrollView(nodeId: 81, frame: outer.bounds)
+    outer.flippedDoc.addSubview(row)
+    row.updateExtent(rect.size)
+    row.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+    host.layoutSubtreeIfNeeded()
+    row.additionalSafeAreaInsets.right = pixel
+    row.needsLayout = true
+    host.layoutSubtreeIfNeeded()
+    let axis = row.mainAxis()
+    precondition(
+      axis.across && abs(axis.maximum - pixel) < 1e-6,
+      "zoom \(factor) lost horizontal travel of \(pixel)")
+    func wheel(_ phase: CGScrollPhase) {
+      let raw = CGEvent(
+        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -1,
+        wheel3: 0)!
+      raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+      row.scrollWheel(with: NSEvent(cgEvent: raw)!)
+    }
+    wheel(.began)
+    precondition(row.wheels.count == 1 && outer.wheels.isEmpty, "one pixel went to the parent")
+    wheel(.ended)
+    row.contentView.scrollToPosition(CGPoint(x: pixel, y: 0))
+    wheel(.began)
+    precondition(outer.wheels.count == 1, "the parent missed the end of the strip")
+    wheel(.ended)
+
+    let pane = SceneScrollView(nodeId: 82, frame: rect)
+    let native = NSScrollView(frame: rect)
+    native.documentView = FlippedDocumentView(frame: NSMakeRect(0, 0, 420, 320))
+    native.automaticallyAdjustsContentInsets = true
+    host.addSubview(native)
+    host.addSubview(pane)
+    defer {
+      native.removeFromSuperview()
+      pane.removeFromSuperview()
+    }
+    pane.updateExtent(native.documentView!.frame.size)
+    pane.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets(), readsInset: true)
+    let clip = pane.contentView
+    for start in [0, pixel, 120 - pixel, 120] {
+      for view in [native, pane] {
+        view.additionalSafeAreaInsets = NSEdgeInsets()
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+        view.contentView.scrollToPosition(CGPoint(x: start, y: start))
+        view.reflectScrolledClipView(view.contentView)
+        if view === pane {
+          precondition(pane.canConsumeWheel(dx: 1, dy: 0) == (start > 0))
+          precondition(pane.canConsumeWheel(dx: 0, dy: -1) == (start < 120))
+        }
+        view.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: 34, right: 84)
+        view.needsLayout = true
+        view.layoutSubtreeIfNeeded()
+      }
+      let reference = native.contentView
+      precondition(
+        clip.scrollRange == reference.scrollRange
+          && clip.scrollRange.size == CGSize(width: 204, height: 154))
+      let expected = start == 120 ? CGPoint(x: 204, y: 154) : reference.scrollPosition
+      precondition(
+        abs(clip.scrollPosition.x - expected.x) < pixel / 2
+          && abs(clip.scrollPosition.y - expected.y) < pixel / 2,
+        "zoom \(factor) moved \(start) to \(clip.scrollPosition), expected \(expected)")
+    }
+
+    // Explicit end following allows one full pixel (LLP 1172.002.001).
+    let end = clip.scrollRange.height
+    for steps in [1, 2] {
+      clip.scrollToPosition(CGPoint(x: 0, y: end - CGFloat(steps) * pixel))
+      precondition(
+        pane.leavesMeasuredEnd(at: clip.scrollPosition.y) == (steps > 1),
+        "zoom \(factor) misread a list \(steps) pixel steps from the end")
+    }
+  }
+
   // A fixed frame gets no resize callback on a change of zoom.
   scroll.frame = NSMakeRect(0, 8, 200, 200)
   scroll.additionalSafeAreaInsets.top = 3

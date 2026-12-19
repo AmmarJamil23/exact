@@ -282,13 +282,14 @@ extension SessionView {
     let (r, scroll): (ExactSceneClipRect?, SceneScroll?) = (
       snapshot?.row(id, .cliprect), view as? SceneScroll
     )
-    if let scroll, scroll.clipsToBounds != (r != nil) { scroll.clipsToBounds = r != nil }
+    let clipToBounds = r != nil && !hasGlassRoom(scroll)
+    if let scroll, scroll.clipsToBounds != clipToBounds { scroll.clipsToBounds = clipToBounds }
     func clearClip() {
       if view.layer.mask != nil { view.layer.mask = nil }
       if view.layer.cornerRadius != 0 { view.layer.cornerRadius = 0 }
       scroll?.hasClipMask = false
     }
-    guard let r else {
+    guard var r else {
       if !isVideoViewHook(self, view) { clearClip() }
       return
     }
@@ -296,7 +297,10 @@ extension SessionView {
     let rounded = painted.map { hasCornerRadii($0) } ?? false
     #if NAV_CHROME && VIEWPORT && SCROLL
       if !rounded, scroll?.superview is SceneContent, fullListClip(id, r) {
-        return clearClip()
+        if clipToBounds { return clearClip() }
+        // The backing scroll view extends under the navigation bar.
+        r.width = Float(view.bounds.width)
+        r.height = Float(view.bounds.height)
       }
     #endif
     #if BOX_PAINT
@@ -331,20 +335,13 @@ extension SessionView {
       || p.bottom_right_x > 0 || p.bottom_right_y > 0 || p.bottom_left_x > 0
       || p.bottom_left_y > 0
   }
-  private func clipBoxCorners(_ id: UInt32, _ layer: CALayer?, fallbackRadius: CGFloat = 0) {
+  private func clipBoxCorners(_ id: UInt32, fallbackRadius: CGFloat = 0) {
     guard let view = views[id], view is SceneBox || view is SceneScroll else { return }
-    guard let r: ExactSceneClipRect = snapshot?.row(id, .cliprect) else {
-      if view.layer.cornerRadius != fallbackRadius { view.layer.cornerRadius = fallbackRadius }
-      return
+    if snapshot?.row(id, .cliprect) as ExactSceneClipRect? != nil {
+      clip(id, view)
+    } else if view.layer.cornerRadius != fallbackRadius {
+      view.layer.cornerRadius = fallbackRadius
     }
-    if let scroll = view as? SceneScroll, scroll.clipsToBounds, let layer,
-      r.x == 0 && r.y == 0 && CGFloat(r.width) == view.bounds.width
-        && CGFloat(r.height) == view.bounds.height,
-      applyNativeCornerClip(scroll, layer)
-    {
-      return
-    }
-    clip(id, view)
   }
   func labelInk(_ ink: ExactSceneTextColour?) -> UIColor {
     guard let ink else { return .label }
@@ -489,7 +486,7 @@ extension SessionView {
       let r = min(CGFloat(max(0, p.top_left_x)), min(n.frame.width, n.frame.height) / 2)
       directBackground(packedColour(p.background_light, p.background_dark).cgColor, r)
       clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)
-      clipBoxCorners(id, nil, fallbackRadius: r)
+      clipBoxCorners(id, fallbackRadius: r)
       return
     }
     directBackground(nil)
@@ -526,7 +523,7 @@ extension SessionView {
     clipVideoCornersHook(self, id, layer)
     clipNativeViewCornersHook(self, id, layer)
     clipMaterialCornersHook(self, id, layer)
-    clipBoxCorners(id, layer)
+    clipBoxCorners(id)
   }
   func mountOrder(_ roots: [UInt32]) -> [UInt32] {
     guard let snapshot = snapshot else { return [] }
@@ -768,6 +765,7 @@ private func clipNativeViewCornersHook(_: some UIView, _: UInt32, _: CALayer?) {
 private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func isVectorViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func hasGlassRoom(_: (some UIView)?) -> Bool { false }
 private func clipMaterialCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
 private func paintInspectorSheet(_: some UIView, _: UInt32) {}
 private func paintFitSheet(_: some UIView, _: UInt32) {}

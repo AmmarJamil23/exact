@@ -107,6 +107,8 @@ fn write_atomic_source(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<
     use std::fs::OpenOptions;
     use std::io::Write as _;
 
+    // A rename onto a symlink would replace the link and leave its target as it was.
+    let path = &std::fs::canonicalize(path)?;
     let meta = std::fs::metadata(path)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut temp_path = None;
@@ -148,21 +150,5 @@ fn write_atomic_source(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn write_atomic_source_replaces_file_and_leaves_no_temp_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("app.contract");
-        std::fs::write(&target, "old\n").unwrap();
-        write_atomic_source(&target, b"new\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
-        let entries: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        assert_eq!(entries.len(), 1);
-    }
-}
+#[path = "fmt_tests.rs"]
+mod tests;

@@ -153,6 +153,28 @@ component App:
 }
 
 #[test]
+fn svg_references_publish_ids_that_css_escapes() {
+    let html = crate::expr_tests::build(
+        r#"component References:
+  view:
+    column:
+      svg width=40 height=20:
+        path d="M0 0L20 10" fill="url('#soft shade')" stroke="url('#edge(ink') currentcolor"
+          marker-end="url('#arrow head')" mask="url('#soft mask')"
+"#,
+    )
+    .unwrap();
+    for css in [
+        r"fill:url(#soft\20 shade)",
+        r"stroke:url(#edge\(ink) currentcolor",
+        r"marker-end:url(#arrow\20 head)",
+        r"mask:url(#soft\20 mask)",
+    ] {
+        assert!(html.contains(css), "{css} in {html}");
+    }
+}
+
+#[test]
 fn mutable_background_resolves_forma_tokens_in_the_snapshot_and_script() {
     use crate::component_factories::component_dom;
 

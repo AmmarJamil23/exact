@@ -9,7 +9,7 @@ pub use json::Json as Tokens;
 mod matching;
 use alloc::{vec, vec::Vec};
 use exact_core::{
-    keyed::{KeyedCollection, KeyedEdit, KeyedReceipt, Scalar},
+    keyed::{KeyedCollection, KeyedEdit, KeyedReceipt},
     CoreFault,
 };
 use json::Json;
@@ -191,9 +191,10 @@ impl<'a> StreamingJsonDecoder<'a> {
         let mut at = 0u32;
         json.expect(b'[')?;
         if !json.take(b']') {
+            let mut scratch = vec![None; self.names.len()];
             loop {
                 json.expect(b'{')?;
-                let mut fields = vec![None; self.names.len()];
+                let mut filled = 0usize;
                 if !json.take(b'}') {
                     loop {
                         let field = json.name(self.names, name_limit)?;
@@ -202,10 +203,11 @@ impl<'a> StreamingJsonDecoder<'a> {
                             let desc = &schema.desc.fields[i];
                             let value = json.value(desc.wire_kind, desc.max_len)?;
                             if value.with_bytes(|b| b.len() > desc.max_len as usize)
-                                || fields[i].replace(value).is_some()
+                                || scratch[i].replace(value).is_some()
                             {
                                 return Err(CoreFault::MalformedRecord);
                             }
+                            filled += 1;
                             #[cfg(debug_assertions)]
                             {
                                 m.counts.fields += 1;
@@ -219,27 +221,31 @@ impl<'a> StreamingJsonDecoder<'a> {
                         json.expect(b',')?;
                     }
                 }
-                let fields = fields
-                    .into_iter()
-                    .collect::<Option<Vec<Scalar>>>()
-                    .ok_or(CoreFault::MalformedRecord)?;
-                if let Some(id) = m.resolve(&fields[schema.key_field], &mut sink)? {
+                if filled != self.names.len() {
+                    return Err(CoreFault::MalformedRecord);
+                }
+                let key = scratch[schema.key_field].as_ref().unwrap();
+                if let Some(id) = m.resolve(key, &mut sink)? {
                     let row = old.row(id).ok_or(CoreFault::StaleBase)?;
                     #[cfg(debug_assertions)]
                     {
                         m.counts.old_rows += 1;
                     }
-                    let equal = row.fields().iter().zip(&fields).all(|(a, b)| {
+                    let equal = row.fields().iter().zip(&scratch).all(|(a, b)| {
                         #[cfg(debug_assertions)]
                         {
                             m.counts.comparisons += 1;
                         }
-                        a == b
+                        a == b.as_ref().unwrap()
                     });
-                    if !equal {
+                    if equal {
+                        scratch.fill(None);
+                    } else {
+                        let fields = scratch.iter_mut().map(|s| s.take().unwrap()).collect();
                         sink(KeyedEdit::Update { id, fields })?
                     }
                 } else {
+                    let fields = scratch.iter_mut().map(|s| s.take().unwrap()).collect();
                     inserts.try_reserve(1)?;
                     inserts.push(KeyedEdit::Insert { at, fields })
                 }

@@ -731,10 +731,8 @@ fn only_dynamic_padding_selects_clearance_without_a_new_scene() {
 fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
-    assert!(
-        !plain.contains("KeyboardHost"),
-        "P9: default Links.swift must not mention KeyboardHost"
-    );
+    assert!(!plain.contains("KeyboardHost"));
+    assert!(!plain.contains("func animatingKeyboardResize("));
     assert!(!plain.contains("func prepareKeyboardHost("));
     assert!(!plain.contains("func recordKeyboardLayout("));
     assert!(!plain.contains("func observedKeyboardOverlap("));
@@ -755,6 +753,7 @@ fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
     ] {
         let mut wired = String::new();
         hooks.emit(&mut wired);
+        assert!(wired.contains("KeyboardHost.animatingResize(view)"));
         assert!(wired.contains("func prepareKeyboardHost(_ screen: ScreenController)"));
         assert!(wired.contains(
             "func recordKeyboardLayout(_ screen: ScreenController, _ base: CGRect, _ minY: CGFloat?)"

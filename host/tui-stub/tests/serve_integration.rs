@@ -108,6 +108,9 @@ const srv = tui.serve(
     if (url.pathname === "/ping") {
       return new Response("pong", { headers: { "x-ok": "yes" } });
     }
+    if (url.pathname === "/headers") {
+      return new Response(req.headers.get("x-tag") + "|" + req.headers.get("cookie"));
+    }
     if (url.pathname === "/echo" && req.method === "POST") {
       const body = await req.text();
       return new Response("echo:" + body, { status: 201 });
@@ -212,6 +215,18 @@ export function getInfo() {
         "missing header: {resp}"
     );
     assert!(resp.ends_with("pong"), "unexpected GET body: {resp}");
+
+    // A repeated field is one list (RFC 9110 §5.3), and cookie pairs stay separated by "; ".
+    let resp = raw_http_exchange(
+        port,
+        &format!(
+            "GET /headers HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Tag: a\r\nCookie: c=1\r\nX-Tag: b\r\nCookie: d=2\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(
+        resp.ends_with("\r\n\r\na, b|c=1; d=2"),
+        "unexpected repeated headers: {resp}"
+    );
 
     // 2. Async POST /echo
     let resp_post = raw_http_exchange(

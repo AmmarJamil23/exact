@@ -108,13 +108,19 @@ impl SwiftHooks {
         }
         if self.field {
             types.push_str("  case SceneKind.field.rawValue:\n");
+            let base = if self.growing_textarea {
+                "GrowingTextArea"
+            } else {
+                "SceneTextArea"
+            };
+            let area = if self.textarea && self.markdown {
+                let _ = writeln!(out, "typealias MarkdownTextAreaBase = {base}");
+                "MarkdownTextArea"
+            } else {
+                base
+            };
             out.push_str("@MainActor func installEditor(_ view: SessionView, _ child: UIView) {\n  if let field = child as? UITextField { view.installField(field) }\n");
             if self.textarea {
-                let area = if self.growing_textarea {
-                    "GrowingTextArea"
-                } else {
-                    "SceneTextArea"
-                };
                 let _ = writeln!(
                     types,
                     "    if node.flags & SceneFlag.fieldMultiline != 0 {{ return {area}.self }}"

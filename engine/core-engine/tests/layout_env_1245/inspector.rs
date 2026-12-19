@@ -238,6 +238,99 @@ fn keyed_modal_without_an_inspector_is_an_ordinary_sheet() {
 }
 
 #[test]
+fn keyed_modal_follows_the_selected_tab_until_cancel() {
+    let source = r#"
+routes nav:
+  tab home "/":
+    rename "/rename"
+  tab other "/other"
+
+component App:
+  action open:
+    nav = push(nav, "/rename")
+  action pick(name: string):
+    nav = select(nav, name)
+  action back:
+    nav = back(nav)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%" viewport-fit="cover":
+      column position="relative" flex=1:
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+            for e in t.stack key=e.id:
+              if e.name == "home":
+                column navigationKey=`${e.id}` position="absolute" inset=0:
+                  button "Open modal" press=open testId="rename"
+              elif e.name == "rename":
+                column navigationKey=`${e.id}` navigationBar="none" navigationPresentation="modal" position="absolute" inset=0 testId="sheet":
+                  button "Cancel" press=back testId="cancel"
+              else:
+                column navigationKey=`${e.id}` position="absolute" inset=0:
+                  text "Other"
+      row role="tablist":
+        button "Home" role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home") testId="home"
+        button "Other" role="tab" aria-controls="panel-other" aria-selected=(nav.tab == "other") press=pick("other")
+"#;
+    let plan = compile(source);
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let press = |engine: &mut CoreEngine, scene: &mut Snapshot, id: &str| {
+        let node = node_id(engine, id);
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(engine, scene);
+    };
+    press(&mut engine, &mut scene, "rename");
+    assert_eq!(engine.url(), "/rename");
+    let sheet = node_id(&mut engine, "sheet");
+    let entry = |scene: &Snapshot| {
+        scene
+            .entries()
+            .into_iter()
+            .find(|(e, _)| e.node == sheet)
+            .unwrap()
+            .0
+    };
+    let modal = entry(&scene);
+    assert_eq!(modal.presentation, exact_scene::Presentation::Sheet as u32);
+    assert_eq!(modal.modal_group, modal.visit as u32 + 1);
+    assert_eq!(
+        engine.set_modal_container_bounds(modal.modal_group, 360., 420.),
+        Verdict::Accepted
+    );
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_frame(&mut engine, &scene, "sheet"),
+        (0., 0., 360., 420.)
+    );
+
+    #[cfg(exact_native)]
+    {
+        assert_ne!(modal.presented_stack, 0);
+        assert!(scene.inert(node_id(&mut engine, "rename")));
+        engine.open("/other").unwrap();
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(entry(&scene).presented_stack, 0);
+        assert!(scene.inert(sheet));
+        press(&mut engine, &mut scene, "home");
+        assert_eq!(engine.url(), "/rename");
+        assert_eq!(entry(&scene).modal_group, modal.modal_group);
+        assert_eq!(entry(&scene).presented_stack, modal.presented_stack);
+    }
+    assert!(!scene.inert(node_id(&mut engine, "cancel")));
+    press(&mut engine, &mut scene, "cancel");
+    assert_eq!(engine.url(), "/");
+    assert!(scene.entries().iter().all(|(e, _)| e.modal_group == 0));
+    #[cfg(exact_native)]
+    assert!(!scene.inert(node_id(&mut engine, "rename")));
+}
+
+#[test]
 fn keyed_info_requires_a_keyed_sheet_and_unique_valid_routes() {
     for src in [
         SOURCE.replace("navigationPresentation=\"modal\"", ""),

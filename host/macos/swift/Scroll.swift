@@ -98,6 +98,7 @@ final class FlippedDocumentView: NSView {
 extension NSClipView {
   // Core and snap offsets start at rest, where AppKit includes the leading insets.
   var scrollRange: CGRect { measuredScrollRange.range }
+  var scrollPixel: CGFloat { 1 / macRasterScale(self, window?.backingScaleFactor ?? 2) }
 
   fileprivate var measuredScrollRange: (range: CGRect, valid: Bool) {
     let edges = contentInsets
@@ -122,7 +123,7 @@ extension NSClipView {
 final class RangeClipView: NSClipView {
   override func scroll(to newOrigin: NSPoint) {
     guard documentView != nil else { return super.scroll(to: newOrigin) }
-    let eps = 1 / macRasterScale(self, window?.backingScaleFactor ?? 2)
+    let eps = scrollPixel
     let range = scrollRange
     var p = newOrigin
     if p.x < range.minX && p.x > range.minX - eps { p.x = range.minX }
@@ -409,8 +410,8 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     let delta = vertical ? dy : dx
     let origin = vertical ? contentView.scrollPosition.y : contentView.scrollPosition.x
     let limit = vertical ? contentView.scrollRange.height : contentView.scrollRange.width
-    let atEdge = (delta > 0 && origin <= 0.5) || (delta < 0 && origin >= limit - 0.5)
-    return limit > 0.5 && !atEdge
+    let tolerance = contentView.scrollPixel / 2
+    return limit > tolerance && (delta > 0 ? origin : limit - origin) > tolerance
   }
 
   private func wheelParent(dx: CGFloat, dy: CGFloat) -> SceneScrollView? {
@@ -491,13 +492,14 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
       origin = clip.bounds.origin
       let range = clip.scrollRange
       offsetY = origin.y - range.minY
-      left = origin.x <= range.minX + 0.5
-      right = origin.x >= range.maxX - 0.5
+      let tolerance = clip.scrollPixel / 2
+      left = origin.x <= range.minX + tolerance
+      right = origin.x >= range.maxX - tolerance
       // A short list touches both edges. A pending append decides which edge wins.
       let remaining = range.maxY - origin.y
       let follow = following ?? (scroll.listAnchor?.follows(remaining: remaining) == true)
-      top = !follow && origin.y <= range.minY + 0.5
-      bottom = follow || (following == nil && remaining <= 0.5)
+      top = !follow && origin.y <= range.minY + tolerance
+      bottom = follow || (following == nil && remaining <= tolerance)
     }
   }
   private var beforeResize: ClipPosition?
@@ -837,8 +839,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   func leavesMeasuredEnd(at offset: CGFloat) -> Bool {
-    let pixel = 1 / (window?.backingScaleFactor ?? 2)
-    return contentView.scrollRange.height - offset > pixel + 1e-6
+    contentView.scrollRange.height - offset > (1 + 1e-6) * contentView.scrollPixel
   }
 
   func discardDeferredPlacement(leavingEnd: Bool) {
@@ -919,16 +920,17 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
 
   func mainAxis() -> (offset: Double, maximum: Double, across: Bool, position: CGPoint, valid: Bool)
   {
-    let docSize = flippedDoc.frame.size
-    let port = contentView.bounds.size
     let position = contentView.scrollPosition
     let (range, valid) = contentView.measuredScrollRange
     // Safe edges can make an otherwise fitting strip scroll. Keyed lists stay vertical.
-    let strip = docSize.width > port.width + 0.5 && docSize.height <= port.height + 0.5
-    let across =
-      reportAxis == 0
-      ? listAnchor == nil && (strip || (range.width > 0.5 && range.height <= 0.5))
-      : reportAxis == 1
+    var across = reportAxis == 1
+    if reportAxis == 0, listAnchor == nil, range.width > 0 {
+      let tolerance = contentView.scrollPixel / 2
+      let doc = flippedDoc.frame.size
+      let port = contentView.bounds.size
+      let strip = doc.width > port.width + tolerance && doc.height <= port.height + tolerance
+      across = strip || (range.width > tolerance && range.height <= tolerance)
+    }
     let maxVal = across ? range.width : range.height
     // Exclude elastic overscroll from the report.
     let clamped = CGPoint(

@@ -677,6 +677,39 @@ component Label
 }
 
 #[test]
+fn only_a_visit_in_the_routers_tab_stack_declares_a_sheet() {
+    let source = r#"
+routes nav:
+  tab feed "/":
+    edit "/edit"
+  tab search "/search"
+component App:
+  view:
+    main navigationKey=`${top(nav).id}`:
+      for tab in nav.tabs key=tab.name:
+        column role="tabpanel" id=`panel-${tab.name}`:
+          for visit in tab.stack key=visit.id:
+            if visit.name == "edit":
+              column navigationKey=`${visit.id}` navigationPresentation="modal"
+"#;
+    let presentation = |src: &str| {
+        crate::parse(src).unwrap().routes.unwrap().rows[1]
+            .presentation
+            .clone()
+    };
+    assert_eq!(presentation(source).as_deref(), Some("modal"));
+    for src in [
+        source.replace("nav.tabs", "data.tabs"),
+        source.replace("tabpanel", "group"),
+        source.replace("tab.stack", "data.stack"),
+        source.replace("key=visit.id", "key=visit.name"),
+        source.replace("`${visit.id}`", "`${tab.name}`"),
+    ] {
+        assert_eq!(presentation(&src), None, "{src}");
+    }
+}
+
+#[test]
 fn only_the_outlet_panel_owns_a_lazy_arm() {
     use crate::Node;
     let file = crate::parse(

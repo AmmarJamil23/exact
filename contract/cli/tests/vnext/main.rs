@@ -523,6 +523,43 @@ component App
     assert!(report_a.wrap_diff_lines > 0);
 }
 
+/// A named slot's fill shows only while its `when` condition holds.
+#[test]
+fn a_slot_fill_follows_its_condition() {
+    let src = r#"
+component App:
+  state titled = false
+  action toggle:
+    titled = !titled
+  view:
+    column:
+      button("Toggle", press=toggle, testId="toggle")
+      Card():
+        @header when titled:
+          text("Title", testId="title")
+        text("Body", testId="body")
+
+component Card:
+  slot header
+  slot
+  view:
+    column:
+      @header
+      children
+"#;
+    let (_plan, mut r) = boot(src, EmptySource);
+    assert_eq!(text_of(&r, "body"), "Body");
+    assert!(
+        r.kernel().find_by_test_id("title").is_empty(),
+        "the fill shows while its condition is false"
+    );
+    let toggle = view_id(&r, "toggle");
+    r.dispatch(toggle, Event::Press).unwrap();
+    assert_eq!(text_of(&r, "title"), "Title");
+    r.dispatch(toggle, Event::Press).unwrap();
+    assert!(r.kernel().find_by_test_id("title").is_empty());
+}
+
 /// Property `1218.000/style-chrome-a11y-api-query` (D4):
 /// `style Child = Base with`, parameterized `style`, `style=[...]`, `&:hover` / `@media`,
 /// lexical `with style(...)`, upward `chrome`, `a11y-merge=true`, shared `api` transport group,

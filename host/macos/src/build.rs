@@ -702,7 +702,7 @@ fn build_compiled(
     let ws = root();
     let update_archive = delivery_json
         .as_ref()
-        .map(|_| delivery::target_archive(macos_target_triple()))
+        .map(|_| delivery::target_archive(&selected.archive_plan))
         .transpose()
         .map_err(|e| format!("build Mac update archive: {e:?}"))?;
     write_host_headers(&work_dir, &selected, (links_h, links_swift), false)?;

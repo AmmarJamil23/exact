@@ -451,7 +451,13 @@ pub struct WindowLinks {
     base: fn(&OriginState, &[Value]) -> Run,
 }
 
-type ProjectedBase = fn(&OriginState, Head, Vec<Value>, usize, BTreeMap<String, Value>) -> Run;
+type ProjectedBase = for<'a> fn(
+    &'a OriginState,
+    Head,
+    Vec<Value>,
+    usize,
+    std::collections::HashMap<answers::DiffKey<'a>, Value>,
+) -> Run;
 
 /// Entries for a window ordered by a projected field.
 pub struct ProjectedOrderLinks {

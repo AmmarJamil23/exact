@@ -290,7 +290,7 @@ component App
               button press=topEdge testId="top"
                 text "Top"
               column height=1200
-            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)"
+            column position="absolute" inset=0 pointer-events="none" padding-top="var(--exact-safe-area-inset-top, 0px)" CLEARANCE
               column testId="safe" flex=1 position="relative"
                 column testId="rail" position="absolute" right=15 bottom=16 width=76 max-height="calc(100% - 32px)" gap=20
                   scroll testId="badges" width="100%" min-height=0 flex-shrink=1 pointer-events="auto"
@@ -300,13 +300,23 @@ component App
         else
           column navigationKey=`${e.id}` position="absolute" inset=0
 "#;
-    for plan in controller_plans(source) {
-        check_controller_edges(plan);
+    // The window has no bottom inset. Only the controller reserves 34 points.
+    for (padding, local_padding) in [
+        ("", false),
+        (r#"padding-bottom="env(safe-area-inset-bottom)""#, false),
+        (
+            r#"padding-bottom="var(--exact-safe-area-inset-bottom, 0px)""#,
+            true,
+        ),
+    ] {
+        for plan in controller_plans(&source.replace("CLEARANCE", padding)) {
+            check_controller_edges(plan, local_padding);
+        }
     }
 }
 
 #[cfg(exact_native)]
-fn check_controller_edges(plan: Plan) {
+fn check_controller_edges(plan: Plan, local_padding: bool) {
     let mut engine = CoreEngine::new(&plan, 1, host(sample_at(951., 669.).viewport())).unwrap();
     engine.open("/sheet").unwrap();
     let mut scene = Snapshot::default();
@@ -355,7 +365,17 @@ fn check_controller_edges(plan: Plan) {
         let list = mounted(&mut engine, &scene, "list");
         assert_eq!(engine.local_safe_area(list).unwrap().top, 70. - top);
         assert_eq!(node_frame(&mut engine, &scene, "bar").1, 70. - top);
-        check_badge_port(&mut engine, &scene, report, top, bottom);
+        let terms = engine
+            .scroll_terms(scene.header.revision, list.node)
+            .unwrap();
+        assert_eq!(terms.reach.bottom, bottom);
+        assert_eq!(terms.overlap.bottom, report.safe_area.bottom - bottom);
+        let badge_bottom = if local_padding {
+            report.safe_area.bottom
+        } else {
+            bottom
+        };
+        check_badge_port(&mut engine, &scene, report, top, badge_bottom);
         if action == "bar" && top > 0. {
             assert_eq!(
                 engine.update_controller(sheet, report, None, [16., 16.]),

@@ -22,6 +22,8 @@ extension ExactSceneNode {
   }
 }
 
+typealias MarkdownTextAreaBase = GrowingTextArea
+
 // The Rust bridge has a separate UTF-16 wire test. This double makes the
 // delegate boundary observable without linking an engine into the probe.
 func exact_mac_markdown(
@@ -36,6 +38,10 @@ func exact_mac_markdown(
     return strdup("{\"replacements\":[[2,2,\"**\"],[5,5,\"**\"]],\"selection\":[4,7]}")
   case ("bold", 1, 5):
     return strdup("{\"replacements\":[[1,1,\"**\"],[5,5,\"**\"]],\"selection\":[3,7]}")
+  case ("newline", 4, 6):
+    return strdup("{\"selection\":[3,3],\"replacements\":[[2,8,\"\\n\"]]}")
+  case ("paragraph", 7, 7):
+    return strdup("{\"selection\":[9,9],\"replacements\":[[7,7,\"\\n\\n\"]]}")
   default: return nil
   }
 }
@@ -701,7 +707,7 @@ struct TextAreaProbeMain {
       area.isEditable == false && area.isUserInteractionEnabled == false,
       "disabled textarea must disable editing and interaction")
 
-    checkMarkdownMenu(host, s, area.frame)
+    checkMarkdownEditor(host, s, area.frame)
 
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
     changeArea.tag = 3
@@ -864,9 +870,9 @@ struct TextAreaProbeMain {
     s.hints[2]!.selection_change = 0
   }
 
-  private static func checkMarkdownMenu(_ host: SessionView, _ s: Snapshot, _ frame: CGRect) {
+  private static func checkMarkdownEditor(_ host: SessionView, _ s: Snapshot, _ frame: CGRect) {
     // Only the current, writable source editor adds formatting to the system menu.
-    let sourceEditor = SceneTextArea(frame: frame)
+    let sourceEditor = MarkdownTextArea(frame: frame)
     sourceEditor.tag = 4
     host.views[4] = sourceEditor
     host.addSubview(sourceEditor)
@@ -915,6 +921,9 @@ struct TextAreaProbeMain {
     check(command.state == .off, "unformatted text marked bold")
     let sender = UIControl()
     let beforeFormat = host.posts.count
+    func shiftReturn() -> UIKeyCommand? {
+      sourceEditor.keyCommands?.first { $0.input == "\r" && $0.modifierFlags == .shift }
+    }
     if #available(iOS 26.0, *) {
       let split = [NSRange(2..<3), NSRange(4..<5)]
       sourceEditor.selectedRanges = split
@@ -922,6 +931,9 @@ struct TextAreaProbeMain {
         sourceEditor.selectedRanges == split && sourceEditor.selectedRange == word,
         "selection did not split")
       check(menu() == nil, "multiple selections gained a format menu")
+      s.hints[4]!.markdown = 2
+      check(shiftReturn() == nil, "a split selection claimed Shift-Return")
+      s.hints[4]!.markdown = 1
       sender.sendAction(command)
       check(sourceEditor.text == originalSource, "stale command formatted an unselected gap")
       sourceEditor.selectedRange = word
@@ -969,9 +981,58 @@ struct TextAreaProbeMain {
     sourceEditor.setMarkedText("apt", selectedRange: NSRange(0..<3))
     check(sourceEditor.markedTextRange != nil && menu() == nil, "composition gained a format menu")
     sourceEditor.unmarkText()
+    host.textViewDidChangeSelection(sourceEditor)
+    settleComposition(host, 4)
     sourceEditor.selectedRange = word
     sourceEditor.isEditable = false
     check(menu() == nil, "read-only source editor permitted a command")
+    sourceEditor.isEditable = true
+    check(sourceEditor.becomeFirstResponder(), "Markdown editor did not focus")
+
+    func pressReturn(_ expected: String, caret: Int, shift: Bool = false) {
+      let before = host.posts.count
+      if shift {
+        let key = shiftReturn()
+        guard let action = key?.action, key?.wantsPriorityOverSystemBehavior == true,
+          sourceEditor.target(forAction: action, withSender: key) as? UIView === sourceEditor
+        else {
+          check(false, "Shift-Return did not reach the editor")
+          return
+        }
+        // Without UIApplication, invoke the action UIKit chose.
+        _ = sourceEditor.perform(action)
+      } else {
+        sourceEditor.insertText("\n")
+      }
+      check(
+        sourceEditor.text == expected,
+        "Return expected \(expected.debugDescription), got \(sourceEditor.text.debugDescription)")
+      check(
+        sourceEditor.selectedRange == NSRange(location: caret, length: 0), "Return lost its caret")
+      check(
+        host.posts.count == before + 1 && host.posts.last?.0.node == 4
+          && host.posts.last?.1 == expected, "Return must deliver one complete edit")
+    }
+    for (mode, shift): (UInt32, Bool) in [(1, false), (2, false), (2, true), (0, false)] {
+      sourceEditor.text = "🎵 note"
+      sourceEditor.selectedRange = NSRange(location: 7, length: 0)
+      s.hints[4]!.markdown = mode
+      let expected = mode == 2 && !shift ? "🎵 note\n\n" : "🎵 note\n"
+      pressReturn(expected, caret: expected.utf16.count, shift: shift)
+      host.settleFields()
+    }
+
+    s.hints[4]!.markdown = 1
+    sourceEditor.text = "A **🌊** B"
+    sourceEditor.selectedRange = NSRange(4..<6)
+    sourceEditor.undoManager?.removeAllActions()
+    pressReturn("A \n B", caret: 3)
+    sourceEditor.undoManager?.undo()
+    check(sourceEditor.text == "A **🌊** B", "Undo must restore both delimiters")
+    sourceEditor.undoManager?.redo()
+    check(sourceEditor.text == "A \n B", "Redo must remove both delimiters")
+    host.settleFields()
+    check(sourceEditor.resignFirstResponder(), "Markdown editor did not blur")
     sourceEditor.removeFromSuperview()
   }
 
