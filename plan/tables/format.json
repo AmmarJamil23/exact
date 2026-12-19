@@ -72,10 +72,6 @@
         {
           "name": "ty",
           "codec": "idx:types"
-        },
-        {
-          "name": "default",
-          "codec": "bytes"
         }
       ]
     },
@@ -1272,6 +1268,14 @@
       "fields": [
         {"name": "timer", "codec": "idx:timers"},
         {"name": "delay", "codec": "code"}
+      ]
+    },
+    {
+      "name": "field_defaults", "format_extension": true, "default_extension": true,
+      "_comment": "One encoded literal per defaulted record field in ascending field order.",
+      "fields": [
+        {"name": "field", "codec": "idx:fields"},
+        {"name": "value", "codec": "bytes"}
       ]
     }
   ],
