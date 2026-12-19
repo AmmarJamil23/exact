@@ -1,6 +1,6 @@
 //! Single-pass per-field JSON Pointer extraction for bound collection replies.
 use super::super::{array_index, json_kind, scalar_kind, Counts, Got, Reader, Selection};
-use super::{spelled_number, Checked, Numbers};
+use super::{Checked, Numbers};
 use exact_core::CoreFault::{self, MalformedRecord as Bad};
 use exact_js_value::Shape;
 use exact_plan::Value;
@@ -45,10 +45,7 @@ fn scalar(shape: &Shape) -> &Shape {
 impl Numbers for Mapped<'_> {
     type Errors = Checked;
 
-    #[inline(always)]
-    fn number(r: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        spelled_number(r, shape)
-    }
+    const AS_TEXT: bool = true;
 
     fn leaf(r: &mut Reader<'_, Self>, _: &Selection<'_>, depth: usize) -> Result<Got, CoreFault> {
         let Mapped {
@@ -93,7 +90,7 @@ impl Numbers for Mapped<'_> {
                     (Some(v), Shape::Option(_), _) => values.push(Value::some(v)),
                     (Some(v), _, _) => values.push(v),
                     (None, _, "missing") if shape.has_default() => {
-                        values.push(shape.default_value().unwrap());
+                        values.push(r.numbers.literal(shape.default_value().unwrap())?);
                     }
                     (None, Shape::Option(_), "missing" | "null") => values.push(Value::NONE),
                     _ => {

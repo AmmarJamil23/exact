@@ -617,8 +617,8 @@ impl<'b, P: Numbers> Reader<'b, P> {
                     for (found, (_, shape)) in found.iter_mut().zip(fields) {
                         match (found.take(), shape) {
                             (Some(Ok(v)), _) => values.push(v),
-                            (None, _) if shape.has_default() => {
-                                values.push(shape.default_value().unwrap());
+                            (None, Shape::Default(_, d)) => {
+                                values.push(self.numbers.literal(d.to_value())?)
                             }
                             (None, Shape::Option(_)) => values.push(Value::NONE),
                             (value, shape) => {
