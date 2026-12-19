@@ -744,7 +744,8 @@ function publish({ bridgeWire, publications, messagesOut }, options, data, repor
       }
       if (pathname === '/' || pathname === '/index.html') {
         const htmlPath = join(game.dir, 'web/index.html');
-        const rawHtml = page?.get(htmlFile)?.toString('utf8') ?? (existsSync(htmlPath)
+        const useDefault = !htmlFile && (page || !resources.size);
+        const rawHtml = page?.get(htmlFile)?.toString('utf8') ?? (useDefault && existsSync(htmlPath)
           ? readFileSync(htmlPath, 'utf8')
           : '<!doctype html><meta charset="utf-8"><canvas id="game" width="640" height="360"></canvas>');
         const html = rawHtml + `

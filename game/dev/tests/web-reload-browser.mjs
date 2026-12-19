@@ -111,16 +111,20 @@ try {
   const context = await browser.newContext({ viewport: { width: 800, height: 600 } });
   // A missing page file can leave the first tab on the fallback canvas.
   const htmlFile = 'web/index.html';
+  mkdirSync(join(cacheRoot, 'web'));
+  writeFileSync(join(cacheRoot, htmlFile), '');
   const startup = startWebReloadServer({
+    files: ['web/app.mjs'],
     game: { ...game, dir: cacheRoot }, cacheRoot, htmlFile, defaultArgs: { paused: false, stride: 4 },
   });
   const waiting = await context.newPage();
   try {
     await waiting.goto(startup.url);
+    assert(await waiting.locator('canvas').count() > 0, 'an incomplete page needs the fallback canvas');
     await waiting.waitForFunction(() => window.__exactReload);
     assert.equal(await waiting.title(), '');
     const repaired = '<title>Ready</title><canvas width="640" height="360"></canvas>';
-    startup.setPage(new Map([[htmlFile, repaired]]), 'ready');
+    startup.setPage(new Map([[htmlFile, repaired], ['web/app.mjs', '']]), 'ready');
     startup.broadcast('generation', {
       gen: 1, pageDigest: 'ready', wasmUrl: '/gen/1/fixture.wasm', schemaUrl: '/gen/1/schema.mjs',
     });
