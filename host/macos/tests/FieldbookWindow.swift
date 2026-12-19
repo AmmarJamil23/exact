@@ -462,7 +462,7 @@ extension ExactMacAppDelegate {
     mode(false)
     let sample =
       "\n# Shore\n🌊 [Guide](https://example.org) **tide** at https://example.org/bay"
-      + "\n[Call](tel:+15550100) or [archive](file:///private/example)\n1. First"
+      + "\n[Call](tel:+15550100) or [archive](file:///private/example)\n\n---\n\n1. First"
     editor.setSelectedRange(NSRange(location: saved.utf16.count, length: 0))
     editor.insertText(sample, replacementRange: editor.selectedRange())
     let marked = saved + sample
@@ -483,7 +483,37 @@ extension ExactMacAppDelegate {
       editor.textStorage!.attribute(.link, at: call, effectiveRange: nil) as? URL
         == URL(string: "tel:+15550100"), "telephone link missing")
     precondition(editor.textStorage!.attribute(.link, at: archive, effectiveRange: nil) == nil)
+    let across = (marked as NSString).range(of: ")\n\n---\n\n1.")
+    let layout = editor.textLayoutManager!
+    let content = layout.textContentManager!
+    func dividerVisible() -> Bool {
+      let start = content.location(content.documentRange.location, offsetBy: across.location + 3)!
+      layout.ensureLayout(for: content.documentRange)
+      guard let fragment = layout.textLayoutFragment(for: start),
+        fragment.renderingSurfaceBounds.width > editor.bounds.width / 2,
+        let bitmap = CGContext(
+          data: nil, width: 1, height: 80, bitsPerComponent: 8, bytesPerRow: 4,
+          space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      else { return false }
+      // A line inked at the middle of the column is wider than the three source dashes.
+      fragment.draw(at: CGPoint(x: -editor.bounds.midX, y: 0), in: bitmap)
+      return (0..<80).contains { bitmap.data!.load(fromByteOffset: $0 * 4, as: UInt32.self) != 0 }
+    }
+    until { dividerVisible() }
     capture("markdown")
+    editor.setSelectedRange(across)
+    until { !dividerVisible() }
+    precondition(editor.selectedRange() == across && editor.string.utf8.elementsEqual(marked.utf8))
+    editor.breakUndoCoalescing()
+    editor.deleteBackward(nil)
+    let deleted = (marked as NSString).replacingCharacters(in: across, with: "")
+    until { host.snapshot?.text(id) == deleted }
+    precondition(editor.performKeyEquivalent(with: key("z", 6)), "undo across divider")
+    precondition(editor.string.utf8.elementsEqual(marked.utf8))
+    precondition(editor.textLayoutManager === layout)
+    editor.setSelectedRange(NSRange(location: marked.utf16.count, length: 0))
+    until { host.snapshot?.text(id) == marked && dividerVisible() }
     editor.keyDown(with: enter)
     precondition(editor.string == marked + "\n2. ", "ordered list continuation")
     until { host.snapshot?.text(id) == editor.string }
