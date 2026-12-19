@@ -492,6 +492,12 @@ fn seeded_service_can_redirect_a_split_character_without_moving_the_range() -> R
         assert_eq!(store.selection(), 0..2);
         assert_eq!(decode(0xdd8a), expected);
     }
+    // A client moves to the end, then the service selects the original range again.
+    assert_eq!(decode(0xd83e), None);
+    store.select_span(2..2)?;
+    unsafe { text.RequestLock(TS_LF_READWRITE.0)?.ok()? };
+    assert_eq!(store.selection(), 0..2);
+    assert_eq!(decode(0xdd8a), None, "joined across a selection change");
     unsafe { text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>()) }
 }
 

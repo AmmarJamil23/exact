@@ -701,14 +701,15 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
 
     /// The login the account record shows: a signed-in login whose partition was refused
     /// says why in its `error`, which names the collection and no file.
-    fn shown(&self) -> AccountSnapshot {
-        let mut snapshot = self.controller.snapshot().clone();
-        if let (Stage::Outside(_, under), Some(refused)) = (&self.stage, &self.refused) {
-            if under.refused {
+    fn shown(&self) -> std::borrow::Cow<'_, AccountSnapshot> {
+        match (&self.stage, &self.refused) {
+            (Stage::Outside(_, under), Some(refused)) if under.refused => {
+                let mut snapshot = self.controller.snapshot().clone();
                 snapshot.error = refused.message();
+                std::borrow::Cow::Owned(snapshot)
             }
+            _ => std::borrow::Cow::Borrowed(self.controller.snapshot()),
         }
-        snapshot
     }
 
     /// Answer an account operation's `call` with `outcome`. A changed login raises the

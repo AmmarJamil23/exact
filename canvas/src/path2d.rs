@@ -785,7 +785,12 @@ mod tests {
         ctx.fill_with_path_2d(&path);
         ctx.stroke_with_path(&path);
         ctx.clip_with_path_2d(&path);
+        let copy = Path2d::new();
+        copy.add_path(&path);
         assert_eq!(path.d().copied_segments, 0);
+        assert_eq!(copy.segs(), path.segs());
+        copy.add_path(&copy);
+        assert_eq!(copy.segs(), path.segs().repeat(2));
     }
 
     #[test]

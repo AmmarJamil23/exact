@@ -3,6 +3,8 @@
 //! "error":null|string,"notes":[string…]}`, read without a JSON library so
 //! the web's wasm and native hosts share it.
 
+use std::borrow::Cow;
+
 /// A draw's reply from a TypeScript module.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SeamReply {
@@ -52,7 +54,7 @@ impl<'a> Cursor<'a> {
             false
         }
     }
-    fn string(&mut self) -> Result<String, String> {
+    fn string(&mut self) -> Result<Cow<'a, str>, String> {
         self.eat(b'"')?;
         let mut out = String::new();
         let mut plain_start = self.at;
@@ -65,15 +67,13 @@ impl<'a> Cursor<'a> {
                     let chunk = &self.s[plain_start..self.at];
                     self.at += 1;
                     if out.is_empty() {
-                        return Ok(std::str::from_utf8(chunk)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|_| String::from_utf8_lossy(chunk).into_owned()));
+                        return Ok(String::from_utf8_lossy(chunk));
                     }
-                    push_utf8_lossy(&mut out, chunk);
-                    return Ok(out);
+                    out.push_str(&String::from_utf8_lossy(chunk));
+                    return Ok(Cow::Owned(out));
                 }
                 b'\\' => {
-                    push_utf8_lossy(&mut out, &self.s[plain_start..self.at]);
+                    out.push_str(&String::from_utf8_lossy(&self.s[plain_start..self.at]));
                     self.at += 1;
                     let e = *self.s.get(self.at).ok_or("seam reply: bad escape")?;
                     self.at += 1;
@@ -120,28 +120,10 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    fn string_borrowed_or_owned(&mut self) -> Result<std::borrow::Cow<'a, str>, String> {
-        self.eat(b'"')?;
-        let start = self.at;
-        while let Some(&c) = self.s.get(self.at) {
-            if c == b'"' {
-                let raw = &self.s[start..self.at];
-                self.at += 1;
-                return Ok(match std::str::from_utf8(raw) {
-                    Ok(s) => std::borrow::Cow::Borrowed(s),
-                    Err(_) => std::borrow::Cow::Owned(String::from_utf8_lossy(raw).into_owned()),
-                });
-            }
-            if c == b'\\' {
-                self.at = start - 1;
-                return self.string().map(std::borrow::Cow::Owned);
-            }
-            self.at += 1;
-        }
-        Err("seam reply: unterminated string".into())
-    }
-
-    fn base64_lists(&mut self) -> Result<Vec<Vec<u8>>, String> {
+    fn strings<T>(
+        &mut self,
+        read: impl Fn(Cow<'a, str>) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
         self.eat(b'[')?;
         let mut out = Vec::new();
         if self.peek() == Some(b']') {
@@ -149,8 +131,7 @@ impl<'a> Cursor<'a> {
             return Ok(out);
         }
         loop {
-            let encoded = self.string_borrowed_or_owned()?;
-            out.push(base64_decode(&encoded)?);
+            out.push(read(self.string()?)?);
             match self.peek() {
                 Some(b',') => self.at += 1,
                 Some(b']') => {
@@ -160,33 +141,6 @@ impl<'a> Cursor<'a> {
                 _ => return Err("seam reply: bad array".into()),
             }
         }
-    }
-    fn strings(&mut self) -> Result<Vec<String>, String> {
-        self.eat(b'[')?;
-        let mut out = Vec::new();
-        if self.peek() == Some(b']') {
-            self.at += 1;
-            return Ok(out);
-        }
-        loop {
-            out.push(self.string()?);
-            match self.peek() {
-                Some(b',') => self.at += 1,
-                Some(b']') => {
-                    self.at += 1;
-                    return Ok(out);
-                }
-                _ => return Err("seam reply: bad array".into()),
-            }
-        }
-    }
-}
-
-fn push_utf8_lossy(out: &mut String, bytes: &[u8]) {
-    if let Ok(s) = std::str::from_utf8(bytes) {
-        out.push_str(s);
-    } else {
-        out.push_str(&String::from_utf8_lossy(bytes));
     }
 }
 
@@ -296,17 +250,17 @@ pub fn reply(json: &str) -> Result<SeamReply, String> {
         return Ok(out);
     }
     loop {
-        let key = c.string_borrowed_or_owned()?;
+        let key = c.string()?;
         c.eat(b':')?;
         match key.as_ref() {
-            "lists" => out.lists = c.base64_lists()?,
-            "notes" => out.notes = c.strings()?,
+            "lists" => out.lists = c.strings(|s| base64_decode(&s))?,
+            "notes" => out.notes = c.strings(|s| Ok(s.into_owned()))?,
             "frame" => out.frame = c.word("true") || !c.word("false"),
             "error" => {
                 out.error = if c.word("null") {
                     None
                 } else {
-                    Some(c.string()?)
+                    Some(c.string()?.into_owned())
                 }
             }
             other => return Err(format!("seam reply: unknown field `{other}`")),

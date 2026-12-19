@@ -100,21 +100,24 @@ pub fn help_fix(verb: Option<&str>) -> Fix {
 /// The word in `candidates` nearest to `word`, if it is near enough to be a
 /// likely slip.
 pub fn nearest<'a>(word: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let limit = (word.chars().count() / 3).max(1);
+    let len = word.chars().count();
+    let limit = (len / 3).max(1);
     candidates
         .into_iter()
+        .filter(|c| len.abs_diff(c.chars().count()) <= limit)
         .filter_map(|c| {
-            let d = distance(word, c, limit);
+            let d = if len == word.len() && c.is_ascii() {
+                edit_distance(word.bytes(), c.as_bytes())
+            } else {
+                edit_distance(word.chars(), &c.chars().collect::<Vec<_>>())
+            };
             (d <= limit).then_some((d, c))
         })
         .min_by_key(|&(d, _)| d)
         .map(|(_, c)| c)
 }
 
-fn edit_distance<T: Copy + Eq>(a: &[T], b: &[T], limit: usize) -> usize {
-    if a.len().abs_diff(b.len()) > limit {
-        return limit + 1;
-    }
+fn edit_distance<T: Copy + Eq>(a: impl Iterator<Item = T>, b: &[T]) -> usize {
     let (mut stack, mut heap) = ([0usize; 65], Vec::new());
     let row: &mut [usize] = if b.len() < stack.len() {
         &mut stack[..=b.len()]
@@ -125,7 +128,7 @@ fn edit_distance<T: Copy + Eq>(a: &[T], b: &[T], limit: usize) -> usize {
     for (j, slot) in row.iter_mut().enumerate() {
         *slot = j;
     }
-    for (i, &ca) in a.iter().enumerate() {
+    for (i, ca) in a.enumerate() {
         let mut diag = row[0];
         row[0] = i + 1;
         for (j, &cb) in b.iter().enumerate() {
@@ -137,14 +140,6 @@ fn edit_distance<T: Copy + Eq>(a: &[T], b: &[T], limit: usize) -> usize {
         }
     }
     row[b.len()]
-}
-
-fn distance(a: &str, b: &str, limit: usize) -> usize {
-    if a.is_ascii() && b.is_ascii() {
-        return edit_distance(a.as_bytes(), b.as_bytes(), limit);
-    }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    edit_distance(&a, &b, limit)
 }
 
 /// `word`, at argument `i`, names no verb of the table.
@@ -744,5 +739,8 @@ mod tests {
     fn nearest_finds_a_slip_and_nothing_else() {
         assert_eq!(nearest("verison", ["help", "version"]), Some("version"));
         assert_eq!(nearest("deploy", ["help", "version"]), None);
+        assert_eq!(nearest("h字lp", ["help"]), Some("help"));
+        let long = "a".repeat(65);
+        assert_eq!(nearest(&long[1..], [long.as_str()]), Some(long.as_str()));
     }
 }

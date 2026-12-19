@@ -2375,6 +2375,12 @@ composition or conversion target. Compare the count across replay so
 the host's own edits can advance the caret. Preserve the queue for
 reads, unchanged selections and refused replacements.
 
+Include the service change count in each saved input target. Two
+completed requests can move the caret and restore it before the host
+resumes. [Discard the pending drag, paste and queued typing](../host/windows/form/tests/desktop/actions.rs)
+even when the final selection matches. [Reject a split character](../host/windows/editor/tests/tsf.rs)
+if the two UTF-16 units arrived on opposite sides of these requests.
+
 [Test the draft](../host/windows/form/tests/desktop/reflow.rs) on a separate
 desktop. Paste a long paragraph, press Up and Home, then send two
 presses of an edit key in one message and type 🦊. Check Backspace and

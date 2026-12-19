@@ -52,7 +52,13 @@ impl<'a> From<&'a FetchTarget> for FetchTargetRef<'a> {
     }
 }
 
-fn fetch_target_ref_subsumes(wider: FetchTargetRef<'_>, narrower: FetchTargetRef<'_>) -> bool {
+const HTTP_SCHEMES: [&str; 2] = ["http", "https"];
+
+fn target_subsumes(
+    wider: FetchTargetRef<'_>,
+    narrower: FetchTargetRef<'_>,
+    local_schemes: [&str; 2],
+) -> bool {
     match (wider, narrower) {
         (FetchTargetRef::Origin(w), FetchTargetRef::Origin(n)) => w == n,
         (FetchTargetRef::Subdomains(w), FetchTargetRef::Origin(n)) => {
@@ -66,13 +72,13 @@ fn fetch_target_ref_subsumes(wider: FetchTargetRef<'_>, narrower: FetchTargetRef
         (FetchTargetRef::Scheme(ws), FetchTargetRef::Origin(n)) => n.scheme == ws,
         (FetchTargetRef::Scheme(ws), FetchTargetRef::Subdomains(n)) => n.scheme == ws,
         (FetchTargetRef::Scheme(ws), FetchTargetRef::Scheme(ns)) => ws == ns,
-        // `LocalNetwork` spans both `http` and `https`; a single scheme cannot cover it alone.
+        // A local network grant covers both schemes in its family.
         (FetchTargetRef::Scheme(_), FetchTargetRef::LocalNetwork { .. }) => false,
         (FetchTargetRef::LocalNetwork { loopback: w }, FetchTargetRef::Origin(n)) => {
-            matches!(n.scheme.as_str(), "http" | "https") && is_local_network(&n.host, w)
+            local_schemes.contains(&n.scheme.as_str()) && is_local_network(&n.host, w)
         }
         (FetchTargetRef::LocalNetwork { .. }, FetchTargetRef::Subdomains(n)) => {
-            matches!(n.scheme.as_str(), "http" | "https") && is_local_domain_suffix(&n.host)
+            local_schemes.contains(&n.scheme.as_str()) && is_local_domain_suffix(&n.host)
         }
         (
             FetchTargetRef::LocalNetwork { loopback: w },
@@ -84,7 +90,7 @@ fn fetch_target_ref_subsumes(wider: FetchTargetRef<'_>, narrower: FetchTargetRef
 
 /// True when every origin admitted by `narrower` is admitted by `wider` for HTTP fetch.
 pub fn fetch_target_subsumes(wider: &FetchTarget, narrower: &FetchTarget) -> bool {
-    fetch_target_ref_subsumes(wider.into(), narrower.into())
+    target_subsumes(wider.into(), narrower.into(), HTTP_SCHEMES)
 }
 
 fn ws_target_of(grant: &Grant) -> Option<FetchTargetRef<'_>> {
@@ -96,35 +102,6 @@ fn ws_target_of(grant: &Grant) -> Option<FetchTargetRef<'_>> {
             loopback: *loopback,
         }),
         _ => None,
-    }
-}
-
-fn ws_target_subsumes(wider: FetchTargetRef<'_>, narrower: FetchTargetRef<'_>) -> bool {
-    match (wider, narrower) {
-        (FetchTargetRef::Origin(w), FetchTargetRef::Origin(n)) => w == n,
-        (FetchTargetRef::Subdomains(w), FetchTargetRef::Origin(n)) => {
-            n.scheme == w.scheme && n.port == w.port && host_strictly_under(&n.host, &w.host)
-        }
-        (FetchTargetRef::Subdomains(w), FetchTargetRef::Subdomains(n)) => {
-            n.scheme == w.scheme
-                && n.port == w.port
-                && (n.host == w.host || host_strictly_under(&n.host, &w.host))
-        }
-        (FetchTargetRef::Scheme(ws), FetchTargetRef::Origin(n)) => n.scheme == ws,
-        (FetchTargetRef::Scheme(ws), FetchTargetRef::Subdomains(n)) => n.scheme == ws,
-        (FetchTargetRef::Scheme(ws), FetchTargetRef::Scheme(ns)) => ws == ns,
-        (FetchTargetRef::Scheme(_), FetchTargetRef::LocalNetwork { .. }) => false,
-        (FetchTargetRef::LocalNetwork { loopback: w }, FetchTargetRef::Origin(n)) => {
-            matches!(n.scheme.as_str(), "ws" | "wss") && is_local_network(&n.host, w)
-        }
-        (FetchTargetRef::LocalNetwork { .. }, FetchTargetRef::Subdomains(n)) => {
-            matches!(n.scheme.as_str(), "ws" | "wss") && is_local_domain_suffix(&n.host)
-        }
-        (
-            FetchTargetRef::LocalNetwork { loopback: w },
-            FetchTargetRef::LocalNetwork { loopback: n },
-        ) => w || !n,
-        _ => false,
     }
 }
 
@@ -157,7 +134,7 @@ fn grant_covers_fetch_method(
     let Some((wt, wm)) = fetch_parts(wider) else {
         return false;
     };
-    if !fetch_target_ref_subsumes(wt, target) {
+    if !target_subsumes(wt, target, HTTP_SCHEMES) {
         return false;
     }
     match wm {
@@ -196,7 +173,7 @@ fn set_covers_fetch_method(
 /// True when single grant `wider` admits every operation admitted by single grant `narrower`.
 pub fn grant_subsumes(wider: &Grant, narrower: &Grant) -> bool {
     if let (Some((wt, wm)), Some((nt, nm))) = (fetch_parts(wider), fetch_parts(narrower)) {
-        if !fetch_target_ref_subsumes(wt, nt) {
+        if !target_subsumes(wt, nt, HTTP_SCHEMES) {
             return false;
         }
         return match (wm, nm) {
@@ -208,7 +185,7 @@ pub fn grant_subsumes(wider: &Grant, narrower: &Grant) -> bool {
         };
     }
     if let (Some(wt), Some(nt)) = (ws_target_of(wider), ws_target_of(narrower)) {
-        return ws_target_subsumes(wt, nt);
+        return target_subsumes(wt, nt, ["ws", "wss"]);
     }
     match (wider, narrower) {
         (Grant::FsRead(w), Grant::FsRead(n))

@@ -212,7 +212,8 @@ fn tokens(s: &str) -> Option<Vec<&str>> {
 
 fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let split = s.len().checked_sub(suffix.len())?;
-    (s.is_char_boundary(split) && s[split..].eq_ignore_ascii_case(suffix)).then_some(&s[..split])
+    let (number, unit) = s.split_at_checked(split)?;
+    unit.eq_ignore_ascii_case(suffix).then_some(number)
 }
 
 /// A CSS length in px, with relative units against [`BASE_SIZE`].
@@ -333,7 +334,7 @@ fn families(toks: &[&str]) -> Option<Vec<String>> {
             if !cur.is_empty() || quoted.is_some() || t.len() < 2 {
                 return None;
             }
-            quoted = Some(&t[1..t.len() - 1]);
+            quoted = Some(t[1..].strip_suffix(&t[..1])?);
             continue;
         }
         if quoted.is_some() || t == "/" {
@@ -681,6 +682,8 @@ mod tests {
         );
         assert_eq!(s("12px"), None);
         assert_eq!(s("bad"), None);
+        assert_eq!(s("大 serif"), None);
+        assert_eq!(s("12px 'serif'大"), None);
         assert_eq!(s("100 12px a").as_deref(), Some("100 12px a"));
         assert_eq!(s("x-small serif").as_deref(), Some("10px serif"));
         assert_eq!(s("12.5px a").as_deref(), Some("12.5px a"));

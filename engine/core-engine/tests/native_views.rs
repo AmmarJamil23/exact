@@ -1392,6 +1392,10 @@ fn mount_voice(source: &str, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>)
     let plan =
         contract::compile(&source.replace(r#""Voice" press"#, r#""Voice" testId="voice" press"#))
             .unwrap();
+    mount(plan, names)
+}
+
+fn mount(plan: Plan, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>) {
     let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
@@ -1440,3 +1444,32 @@ fn check_voice(source: &str, names: &[&str]) {
 
 #[path = "native_views/search.rs"]
 mod search;
+
+#[test]
+fn markdown_return_mode_tracks_the_live_editor() {
+    let manifest = r#"{"name":"Notes","app":{"id":"org.example.notes","name":"Notes"},"data":["markdown-paragraphs"]}"#;
+    let source = r#"component App:
+  state body = "A note"
+  state step = 0
+  action advance:
+    step = step + 1
+  view:
+    column:
+      textarea bind=body testId="body" aria-label="Body" markup=(step == 2 ? "none" : "markdown") data-markdown-paragraphs=(step == 0 ? none : some(step == 3 ? "false" : "true"))
+      button "Next" testId="next" press=advance
+"#;
+    let (mut engine, mut snapshot, nodes) =
+        mount(compile_app(manifest, source).unwrap(), &["body", "next"]);
+    let [body, next] = nodes[..] else {
+        unreachable!()
+    };
+    for (step, expected) in [1, 2, 0, 1, 2].into_iter().enumerate() {
+        if step > 0 {
+            assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(&mut engine, &mut snapshot);
+        }
+        let (row, _) = snapshot.row::<exact_scene::FieldHints>(body).unwrap();
+        assert_eq!(row.markdown, expected, "step {step}");
+    }
+}

@@ -340,18 +340,8 @@ impl CanvasPattern {
         if !ops.iter().all(|v| v.is_finite()) {
             return throw("TypeError", "The matrix has non-finite entries.");
         }
-        lock(&self.inner).op(
-            Op::PatternTransform,
-            &[
-                self.id as f64,
-                ops[0],
-                ops[1],
-                ops[2],
-                ops[3],
-                ops[4],
-                ops[5],
-            ],
-        );
+        let [a, b, c, d, e, f] = ops;
+        lock(&self.inner).op(Op::PatternTransform, &[self.id as f64, a, b, c, d, e, f]);
         Ok(())
     }
 }

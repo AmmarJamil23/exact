@@ -188,18 +188,14 @@ impl AppGrantPolicy {
         // 3. Inductive privileged-package closure (Ibex design record 0013.000 §3.2):
         //    Seed = every package with non-empty `grants`.
         //    Step = every non-"app" package listed in `allowImporters` of a privileged package.
-        let mut privileged_packages: BTreeSet<String> = self
-            .packages
-            .iter()
-            .filter(|(_, cfg)| !cfg.grants.is_empty())
-            .map(|(pkg_id, _)| pkg_id.clone())
-            .collect();
         let mut queue: VecDeque<&str> = self
             .packages
             .iter()
             .filter(|(_, cfg)| !cfg.grants.is_empty())
             .map(|(pkg_id, _)| pkg_id.as_str())
             .collect();
+        let mut privileged_packages: BTreeSet<String> =
+            queue.iter().map(|&pkg| pkg.to_owned()).collect();
         while let Some(priv_pkg) = queue.pop_front() {
             let Some(cfg) = self.packages.get(priv_pkg) else {
                 continue;
@@ -1029,6 +1025,9 @@ fn compute_resolved_policy_digest(
 
 fn hash_grant_set(h: &mut Sha256, set: &GrantSet) {
     h.update_u64(set.grants.len() as u64);
+    if set.is_empty() {
+        return;
+    }
     let mut scratch = String::with_capacity(64);
     for grant in set.iter() {
         scratch.clear();

@@ -1,4 +1,5 @@
 use super::captured_inputs::CapturedInputs;
+use super::swift_if;
 use std::path::PathBuf;
 
 pub(super) fn uses_share(plan: &exact_plan::Plan) -> bool {
@@ -165,16 +166,12 @@ pub(super) fn emit(
 "#,
         );
     }
-    if commands.open_url {
-        sources.push(crate::root().join("apple/swift/OpenURL.swift"));
-    }
+    sources.extend(swift_if(commands.open_url, "OpenURL"));
     if commands.share {
         sources.push(crate::root().join("apple/swift/ShareRequest.swift"));
         sources.push(crate::root().join("apple/swift/Share.swift"));
     }
-    if commands.reveal {
-        sources.push(crate::root().join("apple/swift/Reveal.swift"));
-    }
+    sources.extend(swift_if(commands.reveal, "Reveal"));
 }
 
 #[cfg(test)]

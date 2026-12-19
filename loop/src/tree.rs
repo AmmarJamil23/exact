@@ -145,10 +145,9 @@ pub(crate) fn inventory_with(
     }
     for (name, input) in &inputs {
         if let Some((_, rel)) = &input.link {
-            let p = format!("{rel}/");
-            if !inputs.contains_key(rel)
-                && !inputs.range(p..).next().is_some_and(|(k, _)| crate::under(k, rel))
-            {
+            let prefix = format!("{rel}/");
+            let first = inputs.range::<String, _>(&prefix..).next();
+            if !inputs.contains_key(rel) && !first.is_some_and(|(k, _)| k.starts_with(&prefix)) {
                 return Err(format!("{name}: link target is not a source input; track its target before running the gate"));
             }
         }

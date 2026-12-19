@@ -4,11 +4,11 @@
 //! boundary to the pure route operations.
 extern crate alloc;
 use alloc::borrow::Cow;
-use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::{
     borrow::ToOwned,
+    boxed::Box,
     format,
     string::{String, ToString},
     vec,
@@ -878,14 +878,23 @@ impl Routes {
             return None;
         };
         let next = integer(next)?;
-        let (mut total, mut seen) = (0usize, None::<BTreeSet<u64>>);
+        const SMALL: usize = 32;
+        let mut names = BTreeSet::new();
+        let mut ids = [0; SMALL];
+        let mut total = 0;
+        let mut seen = BTreeSet::new();
         let mut tabs = Vec::<Tab>::with_capacity(raw_tabs.len());
         for value in raw_tabs.iter() {
             let [name, Value::List(entries)] = fields(value)? else {
                 return None;
             };
             let name = name.as_str()?;
-            if tabs.iter().any(|t| t.name == name) {
+            let duplicate = if raw_tabs.len() <= SMALL {
+                tabs.iter().any(|t| t.name == name)
+            } else {
+                !names.insert(name)
+            };
+            if duplicate {
                 return None;
             }
             let mut stack = Vec::<Entry>::with_capacity(entries.len());
@@ -897,21 +906,16 @@ impl Routes {
                 if entry_tab.as_str()? != name || id >= next {
                     return None;
                 }
-                if total < 32 {
-                    if stack.iter().any(|e| e.id == id)
-                        || tabs.iter().any(|t| t.stack.iter().any(|e| e.id == id))
-                    {
+                if total < SMALL {
+                    if ids[..total].contains(&id) {
                         return None;
                     }
+                    ids[total] = id;
                 } else {
-                    let set = seen.get_or_insert_with(|| {
-                        tabs.iter()
-                            .flat_map(|t| &t.stack)
-                            .chain(&stack)
-                            .map(|e| e.id)
-                            .collect()
-                    });
-                    if set.len() >= 1 << 31 || !set.insert(id) {
+                    if total == SMALL {
+                        seen.extend(ids);
+                    }
+                    if total >= 1 << 31 || !seen.insert(id) {
                         return None;
                     }
                 }

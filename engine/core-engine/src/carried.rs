@@ -578,12 +578,12 @@ pub(super) fn sanitize_range_value(min: f64, max: f64, step: Option<f64>, value:
     let round = |x: f64| x.round();
     #[cfg(exact_core_no_std)]
     let round = |x: f64| libm::round(x);
+    let tidy = |x: f64| round(x * 1e9) / 1e9;
     let mut snapped = min + floor((clamped - min) / step + 0.5) * step;
-    if snapped > max {
+    if snapped > max && (tidy(snapped) != max || tidy(min) != min || tidy(step) != step) {
         snapped -= step;
     }
-    let tidy = round(snapped * 1e9) / 1e9;
-    tidy.clamp(min, max)
+    tidy(snapped).clamp(min, max)
 }
 
 /// Shared form-control row and authored state for native controls

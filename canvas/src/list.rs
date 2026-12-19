@@ -237,26 +237,17 @@ impl Writer {
 
     /// One record.
     pub fn op(&mut self, op: Op, operands: &[f64]) {
-        debug_assert!(op.arity().is_none_or(|n| n == operands.len()));
-        let total = 8 + operands.len() * 8;
-        if operands.len() <= 9 {
-            let mut buf = [0u8; 80];
-            buf[0..4].copy_from_slice(&(op as u32).to_le_bytes());
-            buf[4..8].copy_from_slice(&(operands.len() as u32).to_le_bytes());
-            for (i, v) in operands.iter().enumerate() {
-                let at = 8 + i * 8;
-                buf[at..at + 8].copy_from_slice(&v.to_le_bytes());
-            }
-            self.bytes.extend_from_slice(&buf[..total]);
-        } else {
-            self.bytes.reserve(total);
-            self.bytes.extend_from_slice(&(op as u32).to_le_bytes());
-            self.bytes
-                .extend_from_slice(&(operands.len() as u32).to_le_bytes());
-            for v in operands {
-                self.bytes.extend_from_slice(&v.to_le_bytes());
-            }
+        if operands.len() > 9 {
+            return self.op_iter(op, operands.len(), operands.iter().copied());
         }
+        debug_assert!(op.arity().is_none_or(|n| n == operands.len()));
+        let mut buf = [0u8; 80];
+        buf[0..4].copy_from_slice(&(op as u32).to_le_bytes());
+        buf[4..8].copy_from_slice(&(operands.len() as u32).to_le_bytes());
+        for (slot, v) in buf[8..].chunks_exact_mut(8).zip(operands) {
+            slot.copy_from_slice(&v.to_le_bytes());
+        }
+        self.bytes.extend_from_slice(&buf[..8 + operands.len() * 8]);
         self.ops += 1;
     }
 
@@ -412,49 +403,30 @@ fn each<'a>(
 }
 
 enum IdLookup {
-    /// Every created id lies in `start..start + len` (the recorder's monotonic sequence).
-    Contiguous { start: u32, len: u32 },
-    /// Small non-contiguous slice scanned directly on `ids`.
     Linear,
-    /// Large non-contiguous set indexed in O(1).
+    Contiguous { first: u32, last: u32 },
     Set(HashSet<u32>),
 }
 
 impl IdLookup {
-    fn from_existing(ids: &[u32]) -> Self {
-        if ids.is_empty() {
-            return Self::Contiguous { start: 0, len: 0 };
-        }
-        let start = ids[0];
-        let contiguous = ids
-            .iter()
-            .enumerate()
-            .all(|(i, &id)| u32::try_from(i).ok().and_then(|o| start.checked_add(o)) == Some(id));
-        if contiguous {
-            if let Ok(len) = u32::try_from(ids.len()) {
-                return Self::Contiguous { start, len };
-            }
-        }
-        if ids.len() <= 16 {
-            Self::Linear
-        } else {
-            Self::Set(ids.iter().copied().collect())
-        }
-    }
-
     fn contains(&mut self, id: u32, ids: &[u32]) -> bool {
-        match self {
-            Self::Contiguous { start, len } => *len > 0 && id >= *start && (id - *start) < *len,
-            Self::Linear => {
-                if ids.len() > 16 {
-                    let set: HashSet<u32> = ids.iter().copied().collect();
-                    let found = set.contains(&id);
-                    *self = Self::Set(set);
-                    found
-                } else {
-                    ids.contains(&id)
+        // A list that never refers to an object need not scan earlier lists' ids.
+        if matches!(self, Self::Linear) && ids.len() > 16 {
+            *self = if ids
+                .windows(2)
+                .all(|pair| pair[0].checked_add(1) == Some(pair[1]))
+            {
+                Self::Contiguous {
+                    first: ids[0],
+                    last: ids[ids.len() - 1],
                 }
-            }
+            } else {
+                Self::Set(ids.iter().copied().collect())
+            };
+        }
+        match self {
+            Self::Linear => ids.contains(&id),
+            Self::Contiguous { first, last } => (*first..=*last).contains(&id),
             Self::Set(set) => set.contains(&id),
         }
     }
@@ -462,21 +434,14 @@ impl IdLookup {
     fn insert(&mut self, id: u32, ids: &mut Vec<u32>) {
         ids.push(id);
         match self {
-            Self::Contiguous { start, len } => {
-                if *len == 0 {
-                    *start = id;
-                    *len = 1;
-                } else if start.checked_add(*len) == Some(id) {
-                    *len += 1;
-                } else if id >= *start && (id - *start) < *len {
-                    // Already covered by the contiguous range.
-                } else if ids.len() <= 16 {
-                    *self = Self::Linear;
-                } else {
+            Self::Linear => {}
+            Self::Contiguous { first, last } => {
+                if last.checked_add(1) == Some(id) {
+                    *last = id;
+                } else if !(*first..=*last).contains(&id) {
                     *self = Self::Set(ids.iter().copied().collect());
                 }
             }
-            Self::Linear => {}
             Self::Set(set) => {
                 set.insert(id);
             }
@@ -491,7 +456,7 @@ impl IdLookup {
 pub fn check(bytes: &[u8], ids: &mut Vec<u32>) -> Result<usize, Malformed> {
     let valid_enum =
         |v: f64, bound: usize| v.is_finite() && v >= 0.0 && v < bound as f64 && v.fract() == 0.0;
-    let mut lookup = IdLookup::from_existing(ids);
+    let mut lookup = IdLookup::Linear;
     each(bytes, |r| {
         let unknown = |at: usize| {
             Err(Malformed(format!(
@@ -731,6 +696,24 @@ mod tests {
                 "expected check to refuse {ops:?}"
             );
         }
+    }
+
+    #[test]
+    fn object_references_preserve_gaps_across_lists() {
+        let mut ids: Vec<_> = (1..=17).collect();
+        let mut w = Writer::new();
+        w.op(Op::FillGradient, &[17.0]);
+        w.op(Op::LinearGradient, &[19.0, 0.0, 0.0, 1.0, 1.0]);
+        w.op(Op::FillGradient, &[19.0]);
+        assert_eq!(check(&w.finish(), &mut ids), Ok(3));
+
+        let mut w = Writer::new();
+        w.op(Op::FillGradient, &[1.0]);
+        w.op(Op::FillGradient, &[18.0]);
+        assert!(check(&w.finish(), &mut ids)
+            .unwrap_err()
+            .0
+            .contains("object 18 "));
     }
 
     #[test]

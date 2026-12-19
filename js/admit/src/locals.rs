@@ -7,10 +7,10 @@ use oxc_ast::{
     },
     AstKind,
 };
-use oxc_parser::Parser;
+use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(crate) struct Locals {
@@ -19,7 +19,8 @@ pub(crate) struct Locals {
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
     pub numeric_members: HashSet<usize>,
-    pub annotations: HashMap<usize, usize>,
+    /// Sorted `(start, end)` spans of TypeScript type annotations.
+    pub annotations: Vec<(usize, usize)>,
 }
 
 pub(crate) enum Scope {
@@ -27,24 +28,45 @@ pub(crate) enum Scope {
     Segment,
 }
 
+/// Conservative byte-level prefilter for `intl_usage`: every identifier or property
+/// inspected by `intl_usage` contains one of these ASCII substrings unless escaped with `\`.
+pub(crate) fn might_use_intl(src: &str) -> bool {
+    src.contains("Intl")
+        || src.contains("Locale")
+        || src.contains("locale")
+        || src.contains("format")
+        || src.as_bytes().contains(&b'\\')
+}
+
 // Plain object literals also contain colons. They need no scope analysis
-// until a caller asks about a binding or a computed key.
-pub(crate) fn parses_as_js(src: &str) -> bool {
-    let allocator = Allocator::default();
-    Parser::new(&allocator, src, SourceType::mjs())
-        .parse()
-        .diagnostics
-        .is_empty()
+// until a caller asks about a binding or a computed key. When JS parsing
+// fails on a module, reuse the same arena to analyze it as TypeScript once.
+pub(crate) fn parses_as_js_or_analyze_ts(src: &str) -> Option<Locals> {
+    let mut allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
+    if parsed.diagnostics.is_empty() {
+        return None;
+    }
+    drop(parsed);
+    allocator.reset();
+    let mut parsed = Parser::new(&allocator, src, SourceType::ts()).parse();
+    Some(build_locals(src, Scope::Module, &mut parsed))
 }
 
 // Origin segments can be incomplete JavaScript. Require a complete parse
 // before exempting any reference or member site in the segment.
 pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
-    let allocator = Allocator::default();
+    let mut allocator = Allocator::default();
     let mut parsed = Parser::new(&allocator, src, SourceType::mjs()).parse();
     if !parsed.diagnostics.is_empty() && matches!(scope, Scope::Module) {
+        drop(parsed);
+        allocator.reset();
         parsed = Parser::new(&allocator, src, SourceType::ts()).parse();
     }
+    build_locals(src, scope, &mut parsed)
+}
+
+fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Locals {
     if !parsed.diagnostics.is_empty() {
         return Locals::default();
     }
@@ -67,7 +89,7 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
         return Locals::default();
     }
     let mut locals = Locals::default();
-    if matches!(scope, Scope::Module) {
+    if matches!(scope, Scope::Module) && might_use_intl(src) {
         intl_usage(src, &built.semantic, &mut locals);
     }
     if parsed.program.source_type.is_typescript() {
@@ -76,18 +98,20 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
             if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
                 locals
                     .annotations
-                    .insert(annotation.span.start as usize, annotation.span.end as usize);
+                    .push((annotation.span.start as usize, annotation.span.end as usize));
             }
         }
+        locals.annotations.sort_unstable_by_key(|&(start, _)| start);
         return locals;
     }
     let scoping = built.semantic.scoping();
-    let numbers = numeric_references(&built.semantic);
+    let mut numbers: Option<HashSet<ReferenceId>> = None;
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
-                if numeric(&member.expression, &numbers, 0) {
+                let nums = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
+                if numeric(&member.expression, Some(nums), 0) {
                     locals.numeric_members.insert(member.span.end as usize);
                 }
                 continue;
@@ -204,11 +228,12 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
 
 // LLP 1192.000 D1. Check initializers and stores with an empty set so a
 // binding can never supply the proof of its own numeric type.
-fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) -> bool {
+fn numeric(expr: &Expression<'_>, numbers: Option<&HashSet<ReferenceId>>, depth: usize) -> bool {
     if depth > 16 {
         return false;
     }
-    let known = |id: Option<ReferenceId>| id.is_some_and(|r| numbers.contains(&r));
+    let known =
+        |id: Option<ReferenceId>| numbers.is_some_and(|set| id.is_some_and(|r| set.contains(&r)));
     let operand = |expr| numeric(expr, numbers, depth + 1);
     match expr.without_parentheses() {
         Expression::NumericLiteral(_) => true,
@@ -236,7 +261,7 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
 }
 
 fn independent_number(expr: &Expression<'_>) -> bool {
-    numeric(expr, &HashSet::new(), 0)
+    numeric(expr, None, 0)
 }
 
 fn preserves_number(parent: AstKind<'_>) -> bool {

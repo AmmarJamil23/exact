@@ -6,6 +6,7 @@ use crate::DoorError;
 use exact_module_schema::{ContentionPolicy, CoordinatorPolicy, ResourceKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LeaseId(pub u64);
@@ -95,10 +96,13 @@ impl HostCoordinatorRegistry {
 
     pub fn mark_acquired(&mut self, key: &ResourceKey, session_id: u64) {
         if self.policies.contains_key(key) {
-            self.holders
-                .entry(key.clone())
-                .or_default()
-                .insert(session_id);
+            if let Some(set) = self.holders.get_mut(key) {
+                set.insert(session_id);
+            } else {
+                let mut set = BTreeSet::new();
+                set.insert(session_id);
+                self.holders.insert(key.clone(), set);
+            }
         }
     }
 
@@ -130,17 +134,56 @@ impl HostCoordinatorRegistry {
     }
 }
 
+#[derive(Clone, Debug)]
+struct LeaseRecord {
+    id: LeaseId,
+    session_id: u64,
+    request_id: u64,
+    #[allow(dead_code)]
+    operation_name: Arc<str>,
+    resources: Arc<Vec<Arc<ResourceKey>>>,
+    retain_across_callbacks: bool,
+    allowed_reentrant_ops: Arc<BTreeSet<String>>,
+    depth: u32,
+}
+
+#[derive(Clone, Debug)]
+struct WaiterRecord {
+    waiter_id: WaiterId,
+    session_id: u64,
+    request_id: u64,
+    operation_name: Arc<str>,
+    resources: Arc<Vec<Arc<ResourceKey>>>,
+    retain_across_callbacks: bool,
+    allowed_reentrant_ops: Arc<BTreeSet<String>>,
+}
+
+/// Returns `true` if every element of sorted slice `sub` is present in sorted slice `sup`.
+fn sorted_is_subset(sub: &[Arc<ResourceKey>], sup: &[Arc<ResourceKey>]) -> bool {
+    let mut j = 0usize;
+    for key in sub {
+        while j < sup.len() && sup[j].as_ref() < key.as_ref() {
+            j += 1;
+        }
+        if j >= sup.len() || sup[j].as_ref() != key.as_ref() {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
 /// Manages globally ordered resource leases, reentrant subset inheritance, and lease-free cancellation.
 #[derive(Clone, Debug, Default)]
 pub struct LeaseManager {
     next_lease: u64,
     next_waiter: u64,
-    active: BTreeMap<LeaseId, ActiveLease>,
+    active: BTreeMap<LeaseId, LeaseRecord>,
     /// Owner lease currently holding each resource (sorted deterministically by `ResourceKey`).
-    resource_owner: BTreeMap<ResourceKey, LeaseId>,
+    resource_owner: BTreeMap<Arc<ResourceKey>, LeaseId>,
     /// Monotonic mutation epoch per resource for `StaleLease` detection on non-reentrant resume.
-    resource_epoch: BTreeMap<ResourceKey, u64>,
-    queue: VecDeque<QueuedWaiter>,
+    resource_epoch: BTreeMap<Arc<ResourceKey>, u64>,
+    queue: VecDeque<WaiterRecord>,
     /// Cancelled requests recorded without acquiring any resource lease (E2).
     cancelled_requests: BTreeSet<u64>,
 }
@@ -165,30 +208,36 @@ impl LeaseManager {
         allowed_reentrant_ops: BTreeSet<String>,
         parent_lease: Option<LeaseId>,
     ) -> Result<Admission, DoorError> {
-        self.admit_owned(
+        let shared_resources = Arc::new(
+            resources
+                .iter()
+                .map(|r| Arc::new(r.clone()))
+                .collect::<Vec<_>>(),
+        );
+        self.admit_shared(
             coordinators,
             session_id,
             request_id,
-            operation_name,
-            resources.clone(),
+            Arc::from(operation_name),
+            shared_resources,
             contention,
             retain_across_callbacks,
-            allowed_reentrant_ops,
+            Arc::new(allowed_reentrant_ops),
             parent_lease,
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn admit_owned(
+    pub(crate) fn admit_shared(
         &mut self,
         coordinators: &mut HostCoordinatorRegistry,
         session_id: u64,
         request_id: u64,
-        operation_name: &str,
-        resources: BTreeSet<ResourceKey>,
+        operation_name: Arc<str>,
+        resources: Arc<Vec<Arc<ResourceKey>>>,
         contention: ContentionPolicy,
         retain_across_callbacks: bool,
-        allowed_reentrant_ops: BTreeSet<String>,
+        allowed_reentrant_ops: Arc<BTreeSet<String>>,
         parent_lease: Option<LeaseId>,
     ) -> Result<Admission, DoorError> {
         if self.cancelled_requests.contains(&request_id) {
@@ -199,7 +248,9 @@ impl LeaseManager {
         if let Some(parent_id) = parent_lease {
             if let Some(outer) = self.active.get_mut(&parent_id) {
                 if !outer.retain_across_callbacks
-                    || !outer.allowed_reentrant_ops.contains(operation_name)
+                    || !outer
+                        .allowed_reentrant_ops
+                        .contains(operation_name.as_ref())
                 {
                     return Err(DoorError::ReentrancyError {
                         reason: format!(
@@ -208,9 +259,15 @@ impl LeaseManager {
                         ),
                     });
                 }
-                if !resources.is_subset(&outer.resources) {
+                if !sorted_is_subset(&resources, &outer.resources) {
                     let extra: Vec<String> = resources
-                        .difference(&outer.resources)
+                        .iter()
+                        .filter(|r| {
+                            outer
+                                .resources
+                                .binary_search_by(|o| o.as_ref().cmp(r.as_ref()))
+                                .is_err()
+                        })
                         .map(|r| format!("{}:{}", r.package_id, r.resource_name))
                         .collect();
                     return Err(DoorError::ReentrancyError {
@@ -230,10 +287,11 @@ impl LeaseManager {
         }
 
         // Case 4: top-level or non-reentrant call (`parent_lease = None`).
-        // Check all resources and coordinators in deterministic `BTreeSet<ResourceKey>` order.
+        // Check all resources and coordinators in deterministic sorted `ResourceKey` order.
         let mut busy_resource = None;
-        for key in &resources {
-            if !coordinators.can_acquire(key, session_id)? || self.resource_owner.contains_key(key)
+        for key in resources.iter() {
+            if !coordinators.can_acquire(key.as_ref(), session_id)?
+                || self.resource_owner.contains_key(key.as_ref())
             {
                 busy_resource = Some(key);
                 break;
@@ -248,11 +306,11 @@ impl LeaseManager {
                 ContentionPolicy::Queue => {
                     self.next_waiter += 1;
                     let waiter_id = WaiterId(self.next_waiter);
-                    self.queue.push_back(QueuedWaiter {
+                    self.queue.push_back(WaiterRecord {
                         waiter_id,
                         session_id,
                         request_id,
-                        operation_name: operation_name.to_string(),
+                        operation_name,
                         resources,
                         retain_across_callbacks,
                         allowed_reentrant_ops,
@@ -266,7 +324,7 @@ impl LeaseManager {
             coordinators,
             session_id,
             request_id,
-            operation_name.to_string(),
+            operation_name,
             resources,
             retain_across_callbacks,
             allowed_reentrant_ops,
@@ -280,20 +338,20 @@ impl LeaseManager {
         coordinators: &mut HostCoordinatorRegistry,
         session_id: u64,
         request_id: u64,
-        operation_name: String,
-        resources: BTreeSet<ResourceKey>,
+        operation_name: Arc<str>,
+        resources: Arc<Vec<Arc<ResourceKey>>>,
         retain_across_callbacks: bool,
-        allowed_reentrant_ops: BTreeSet<String>,
+        allowed_reentrant_ops: Arc<BTreeSet<String>>,
     ) -> LeaseId {
         self.next_lease += 1;
         let lease_id = LeaseId(self.next_lease);
-        for key in &resources {
-            coordinators.mark_acquired(key, session_id);
-            self.resource_owner.insert(key.clone(), lease_id);
+        for key in resources.iter() {
+            coordinators.mark_acquired(key.as_ref(), session_id);
+            self.resource_owner.insert(Arc::clone(key), lease_id);
         }
         self.active.insert(
             lease_id,
-            ActiveLease {
+            LeaseRecord {
                 id: lease_id,
                 session_id,
                 request_id,
@@ -320,18 +378,26 @@ impl LeaseManager {
         if lease.depth > 1 {
             lease.depth -= 1;
             if mutated {
-                for key in &lease.resources {
-                    *self.resource_epoch.entry(key.clone()).or_insert(0) += 1;
+                for key in lease.resources.iter() {
+                    if let Some(epoch) = self.resource_epoch.get_mut(key.as_ref()) {
+                        *epoch += 1;
+                    } else {
+                        self.resource_epoch.insert(Arc::clone(key), 1);
+                    }
                 }
             }
             return vec![];
         }
         let lease = self.active.remove(&lease_id).unwrap();
-        for key in &lease.resources {
-            self.resource_owner.remove(key);
-            coordinators.mark_released(key, lease.session_id);
+        for key in lease.resources.iter() {
+            self.resource_owner.remove(key.as_ref());
+            coordinators.mark_released(key.as_ref(), lease.session_id);
             if mutated {
-                *self.resource_epoch.entry(key.clone()).or_insert(0) += 1;
+                if let Some(epoch) = self.resource_epoch.get_mut(key.as_ref()) {
+                    *epoch += 1;
+                } else {
+                    self.resource_epoch.insert(Arc::clone(key), 1);
+                }
             }
         }
         self.drain_queue(coordinators)
@@ -351,11 +417,16 @@ impl LeaseManager {
         let epochs = lease
             .resources
             .iter()
-            .map(|k| (k.clone(), self.resource_epoch.get(k).copied().unwrap_or(0)))
+            .map(|k| {
+                (
+                    (**k).clone(),
+                    self.resource_epoch.get(k.as_ref()).copied().unwrap_or(0),
+                )
+            })
             .collect();
         let token = SuspendedLeaseToken {
             request_id: lease.request_id,
-            resources: lease.resources.clone(),
+            resources: lease.resources.iter().map(|k| (**k).clone()).collect(),
             epochs,
         };
         let woken = self.release(coordinators, lease_id, false);
@@ -413,19 +484,22 @@ impl LeaseManager {
     }
 
     fn drain_queue(&mut self, coordinators: &mut HostCoordinatorRegistry) -> Vec<WokenWaiter> {
-        if self.queue.is_empty() {
+        let pending = self.queue.len();
+        if pending == 0 {
             return Vec::new();
         }
         let mut woken = Vec::new();
-        let mut remaining = VecDeque::new();
-        while let Some(waiter) = self.queue.pop_front() {
+        for _ in 0..pending {
+            let Some(waiter) = self.queue.pop_front() else {
+                break;
+            };
             if self.cancelled_requests.contains(&waiter.request_id) {
                 continue;
             }
             let can_grant = waiter.resources.iter().all(|key| {
-                !self.resource_owner.contains_key(key)
+                !self.resource_owner.contains_key(key.as_ref())
                     && coordinators
-                        .can_acquire(key, waiter.session_id)
+                        .can_acquire(key.as_ref(), waiter.session_id)
                         .unwrap_or(false)
             });
             if can_grant {
@@ -440,10 +514,9 @@ impl LeaseManager {
                 );
                 woken.push((waiter.waiter_id, waiter.request_id, lease_id));
             } else {
-                remaining.push_back(waiter);
+                self.queue.push_back(waiter);
             }
         }
-        self.queue = remaining;
         woken
     }
 
@@ -457,8 +530,8 @@ impl LeaseManager {
         self.queue.retain(|w| w.session_id != session_id);
         for lease_id in doomed {
             if let Some(lease) = self.active.remove(&lease_id) {
-                for key in &lease.resources {
-                    self.resource_owner.remove(key);
+                for key in lease.resources.iter() {
+                    self.resource_owner.remove(key.as_ref());
                 }
             }
         }

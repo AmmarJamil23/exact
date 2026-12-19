@@ -288,20 +288,20 @@ impl std::fmt::Debug for Inner {
 }
 
 impl Inner {
-    pub(crate) fn op(&mut self, op: Op, operands: &[f64]) {
-        if self.writer.len() + 8 + operands.len() * 8 > SEAL_BYTES && !self.writer.is_empty() {
-            let full = std::mem::take(&mut self.writer);
-            self.sealed.push(full.finish());
-        }
-        self.writer.op(op, operands);
-    }
-
-    pub(crate) fn op_iter(&mut self, op: Op, len: usize, operands: impl Iterator<Item = f64>) {
+    fn writer_for(&mut self, len: usize) -> &mut Writer {
         if self.writer.len() + 8 + len * 8 > SEAL_BYTES && !self.writer.is_empty() {
             let full = std::mem::take(&mut self.writer);
             self.sealed.push(full.finish());
         }
-        self.writer.op_iter(op, len, operands);
+        &mut self.writer
+    }
+
+    pub(crate) fn op(&mut self, op: Op, operands: &[f64]) {
+        self.writer_for(operands.len()).op(op, operands);
+    }
+
+    pub(crate) fn op_iter(&mut self, op: Op, len: usize, operands: impl Iterator<Item = f64>) {
+        self.writer_for(len).op_iter(op, len, operands);
     }
 
     pub(crate) fn paint_op(&mut self, fill: bool, paint: &Paint) {

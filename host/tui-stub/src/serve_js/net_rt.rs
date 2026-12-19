@@ -512,11 +512,21 @@ pub(super) async fn handle_http_request(
         .unwrap_or("/");
     let url = format!("{scheme_host}{path_and_query}");
 
-    let mut headers = Vec::with_capacity(req.headers().len());
-    for (name, val) in req.headers() {
-        if let Ok(v) = val.to_str() {
-            headers.push((name.as_str().to_string(), v.to_string()));
+    let mut headers = Vec::with_capacity(req.headers().keys_len());
+    for name in req.headers().keys() {
+        let lines = req.headers().get_all(name).iter();
+        let mut values = lines.filter_map(|v| v.to_str().ok());
+        let Some(first) = values.next() else {
+            continue;
+        };
+        let cookie = name == http::header::COOKIE;
+        let mut combined = first.to_owned();
+        for value in values {
+            // Cookie pairs use a semicolon and a space (RFC 9113 §8.2.3).
+            combined.push_str(if cookie { "; " } else { ", " });
+            combined.push_str(value);
         }
+        headers.push((name.as_str().to_owned(), combined));
     }
 
     // Read HTTP body (bounded by both max_req_body_bytes and listener-wide budget).

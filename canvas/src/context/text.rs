@@ -91,40 +91,32 @@ impl Inner {
         ];
         let family_chars = f.families.iter().map(|s| s.chars().count()).sum::<usize>()
             + f.families.len().saturating_sub(1);
-        let total = 9 + family_chars;
-        let mut stack_buf = [0.0f64; 64];
-        let mut heap_buf = Vec::new();
-        let rec: &[f64] = if total <= stack_buf.len() {
-            stack_buf[..9].copy_from_slice(&head);
-            let mut at = 9;
-            for (i, fam) in f.families.iter().enumerate() {
-                if i > 0 {
-                    stack_buf[at] = b',' as u32 as f64;
-                    at += 1;
-                }
-                for c in fam.chars() {
-                    stack_buf[at] = c as u32 as f64;
-                    at += 1;
-                }
-            }
-            &stack_buf[..total]
+        let total = head.len() + family_chars;
+        let mut stack = [0.0; 64];
+        let mut heap;
+        let rec = if total <= stack.len() {
+            &mut stack[..total]
         } else {
-            heap_buf.reserve_exact(total);
-            heap_buf.extend_from_slice(&head);
-            for (i, fam) in f.families.iter().enumerate() {
-                if i > 0 {
-                    heap_buf.push(b',' as u32 as f64);
-                }
-                heap_buf.extend(fam.chars().map(|c| c as u32 as f64));
-            }
-            &heap_buf[..]
+            heap = vec![0.0; total];
+            &mut heap[..]
         };
+        rec[..head.len()].copy_from_slice(&head);
+        let mut tail = rec[head.len()..].iter_mut();
+        for (i, family) in f.families.iter().enumerate() {
+            if i > 0 {
+                *tail.next().unwrap() = f64::from(b',');
+            }
+            for c in family.chars() {
+                *tail.next().unwrap() = c as u32 as f64;
+            }
+        }
+        let rec: &[f64] = rec;
         if self.state.font_sent.as_deref() != Some(rec) {
             let owned = if let Some(cached) = self.font_records.iter().find(|r| &***r == rec) {
                 Arc::clone(cached)
             } else {
                 let owned: Arc<[f64]> = Arc::from(rec);
-                if self.font_records.len() == 8 {
+                if self.font_records.len() == super::FONT_CACHE {
                     self.font_records.remove(0);
                 }
                 self.font_records.push(Arc::clone(&owned));
@@ -391,5 +383,34 @@ impl Context2d {
         let raw = g.measure_raw(&text);
         let t = &g.state.text;
         Ok(font::metrics(&raw, t.align, t.baseline, g.rtl()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::list::{records, text_at};
+
+    #[test]
+    fn cached_font_records_follow_saved_text_state() {
+        let ctx = Context2d::new();
+        let family = "字".repeat(60);
+        ctx.set_font(&format!("12px {family}, serif"));
+        ctx.fill_text("a", 0., 0.).unwrap();
+        ctx.save();
+        ctx.set_font_variant_caps("small-caps");
+        ctx.fill_text("b", 0., 0.).unwrap();
+        ctx.restore();
+        ctx.fill_text("c", 0., 0.).unwrap();
+        let lists = ctx.take_lists();
+        let fonts: Vec<_> = records(&lists[0])
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.op == Op::Font)
+            .collect();
+        assert_eq!(fonts.len(), 2);
+        assert_eq!([fonts[0].at(4), fonts[1].at(4)], [0., 1.]);
+        assert_eq!(text_at(&fonts[0], 9), format!("{family},serif"));
+        assert_eq!(ctx.font_variant_caps(), "normal");
     }
 }

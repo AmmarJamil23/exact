@@ -180,7 +180,7 @@ pub fn row_json(row: StyleId, v: RowValue<'_>, out: &mut String) {
         RowValue::Transform(t) => quote(&t.css(), out),
         RowValue::TransformOrigin(t) => quote(&t.css(), out),
         RowValue::PaintOrder(p) => quote(&p.css(), out),
-        RowValue::Marker(m) => quote(&m.css(), out),
+        RowValue::Marker(m) => quote(&m.browser_css(), out),
         RowValue::Filter(f) => quote(&f.css(), out),
         RowValue::BackdropFilter(f) => quote(&f.css(), out),
         RowValue::Animations(a) => quote(&a.css(), out),
