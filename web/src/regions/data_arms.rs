@@ -19,7 +19,7 @@
 //! A document loads its own routes before activation.
 use super::data_library::{read, splice, through};
 use crate::plan::Plan;
-use exact_plan::{ArmsId, NodesId, Opcode as O, RegionKind, Stdlib, StrId};
+use exact_plan::{ArmsId, NodesId, Opcode as O, RegionKind, Stdlib};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
@@ -49,18 +49,10 @@ const NAMES: [&str; 9] = [
 /// A comparison of any other value, a query among them, selects nothing.
 pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     let router = u64::from(plan.router?.0);
-    let ops = |code| {
-        exact_plan::bytecode::instructions(plan.code(code))
-            .map(|i| i.ok().map(|i| (i.op, i.args[0])))
-            .collect::<Option<Vec<_>>>()
-            .unwrap_or_default()
-    };
     let row = &plan.regions[region];
-    let test = ops(row.subject);
-    let [entry @ .., (O::Str, name), (O::Eq, _), (O::Return, _)] = test.as_slice() else {
-        return None;
-    };
-    let name = plan.str(StrId(*name as u32));
+    let test = super::ops(plan, row.subject);
+    let (entry, name) = super::name_comparison(&test)?;
+    let name = plan.strings.get(name)?;
     if !plan.routes.iter().any(|route| plan.str(route.name) == name) {
         return None;
     }
@@ -75,7 +67,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
         }
         [(O::LoadDerive, d), (O::Field, 1)] => {
             let d = &plan.derives[*d as usize];
-            d.owner.is_none() && ops(d.body) == read(Stdlib::Top)
+            d.owner.is_none() && super::ops(plan, d.body) == read(Stdlib::Top)
         }
         [(O::LoadItem, depth), (O::Field, 1)] => {
             #[cfg(test)]
@@ -86,7 +78,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
                 let region_id = plan.arm(arm).region;
                 let each = &plan.regions[region_id.0 as usize];
                 each.kind == RegionKind::Each
-                    && (ops(each.subject) == read(Stdlib::Stack)
+                    && (super::ops(plan, each.subject) == read(Stdlib::Stack)
                         || crate::route_scroll::entry_tabs(plan, region_id).is_some())
             })
         }

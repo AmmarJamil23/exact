@@ -98,7 +98,7 @@ component Routes:
           text "No route module holds it" testId="query-about-4"
           text "The comparison names a route only by its text" testId="query-about-5"
           text "So it selects nothing" testId="query-about-6"
-      if entry.name == "item":
+      if "item" == entry.name:
         column testId="item-second-view":
           text "Second item view" testId="item-second"
           text `Second view of ${entry.params.id}` testId="item-second-id"

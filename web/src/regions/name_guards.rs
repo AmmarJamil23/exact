@@ -96,23 +96,29 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
     })
 }
 
+pub(super) fn ops(plan: &Plan, code: Code) -> Vec<(Opcode, u64)> {
+    exact_plan::bytecode::instructions(plan.code(code))
+        .map(|i| i.map(|i| (i.op, i.args[0])))
+        .collect::<Result<_, _>>()
+        .unwrap_or_default()
+}
+
+pub(super) fn name_comparison(test: &[(Opcode, u64)]) -> Option<(&[(Opcode, u64)], usize)> {
+    use Opcode::{Eq, Return, Str};
+    match test {
+        [entry @ .., (Str, name), (Eq, _), (Return, _)]
+        | [(Str, name), entry @ .., (Eq, _), (Return, _)] => Some((entry, *name as usize)),
+        _ => None,
+    }
+}
+
 pub(super) fn direct_name_guard<'a>(plan: &'a Plan<'_>, code: Code) -> Option<&'a str> {
-    use Opcode::{Call, Eq, Field, LoadSlot, Return, Str};
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .map(|op| op.map(|op| (op.op, op.args[0])))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let name = match ops.as_slice() {
-        [(LoadSlot, slot), (Call, top), (Field, 1), (Str, name), (Eq, _), (Return, _)]
-        | [(Str, name), (LoadSlot, slot), (Call, top), (Field, 1), (Eq, _), (Return, _)]
-            if *top == Stdlib::Top as u64
-                && plan.router.is_some_and(|id| u64::from(id.0) == *slot) =>
-        {
-            *name as usize
-        }
-        _ => return None,
-    };
-    plan.strings.get(name)
+    use Opcode::{Call, Field, LoadSlot};
+    let test = ops(plan, code);
+    let (entry, name) = name_comparison(&test)?;
+    let router = u64::from(plan.router?.0);
+    (entry == [(LoadSlot, router), (Call, Stdlib::Top as u64), (Field, 1)])
+        .then_some(plan.strings.get(name)?)
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {
