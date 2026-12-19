@@ -869,14 +869,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     for cfg in host_cfgs(plan, links) {
         flags.extend(["--cfg", cfg]);
     }
-    if !plan.development && plan.target.ends_with("-darwin") {
-        // Keep the speed profile for engine, layout and UTF-8 validation.
-        flags.extend([
-            "-Cpasses=mergefunc",
-            "-Cllvm-args=-mergefunc-use-aliases",
-            "-Cllvm-args=-tail-merge-size=2",
-        ]);
-    }
+    flags.extend(macos_release_flags(target, plan.development));
     push_rustflags(&mut args, &flags);
     args
 }

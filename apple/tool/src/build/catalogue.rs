@@ -1278,7 +1278,6 @@ pub(super) fn archive_command(
     // Cargo can reuse a source with a restored timestamp, or ignore a wrapper's contents.
     let build_directory = format!("{directory}/inputs-{key}");
     force_build_directory(args, &build_directory);
-    append_macos_release_outliner(args);
     // Cargo tracks the SDK and include paths read by native dependencies.
     // Enter the same SDK environment as a caller launched by xcrun, while
     // keeping Cargo selected by PATH and the workspace toolchain.

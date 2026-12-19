@@ -57,6 +57,27 @@ fn catalogue_flags(flags: &mut Vec<&str>, catalogue: &str, images: bool) {
     }
 }
 
+// Both flavors use Cargo's release profile. Only shipping archives trade
+// extra code generation time for a smaller executable (LLP 1258.002 D3).
+fn macos_release_flags(target: &str, development: bool) -> Vec<&'static str> {
+    if development || !target.ends_with("-apple-darwin") {
+        return Vec::new();
+    }
+    let mut flags = vec![
+        "-Cpasses=mergefunc",
+        "-Cllvm-args=-mergefunc-use-aliases",
+        "-Cllvm-args=-tail-merge-size=2",
+    ];
+    if target == "aarch64-apple-darwin" {
+        // Include speed-optimized crates and the standard library in outlining.
+        flags.extend([
+            "-Cllvm-args=-enable-machine-outliner=always",
+            "-Cllvm-args=-machine-outliner-reruns=2",
+        ]);
+    }
+    flags
+}
+
 fn push_rustflags(args: &mut Vec<String>, flags: &[&str]) {
     if !flags.is_empty() {
         args.push("--config".into());

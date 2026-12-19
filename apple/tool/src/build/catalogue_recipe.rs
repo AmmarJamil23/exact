@@ -1,49 +1,6 @@
 pub(super) const RELEASE_CONFIG: &str = "toolchain/device/release.toml";
 pub(super) const REMAP_WRAPPER: &str = "toolchain/device/remap-rustc";
 
-/// LLVM function-merging and tail-merging flags for macOS release staticlibs.
-pub(super) const MACOS_RELEASE_MERGE_FLAGS: [&str; 3] = [
-    "-Cpasses=mergefunc",
-    "-Cllvm-args=-mergefunc-use-aliases",
-    "-Cllvm-args=-tail-merge-size=2",
-];
-
-/// AArch64 machine outliner flags applied during fat-LTO codegen of macOS release staticlibs.
-/// Default AArch64 outlining skips non-`minsize` functions (including sysroot `core`/`alloc`/`std`
-/// and `-O3` crates); `always` with two reruns outlines repeated instruction sequences across the
-/// full linked archive while keeping the speed profile intact.
-const MACOS_RELEASE_OUTLINER_FLAGS: [&str; 2] = [
-    "-Cllvm-args=-enable-machine-outliner=always",
-    "-Cllvm-args=-machine-outliner-reruns=2",
-];
-
-fn is_macos_release_staticlib(args: &[String]) -> bool {
-    args.first().map(String::as_str) == Some("rustc")
-        && flag(args, "--crate-type") == Some("staticlib")
-        && flag(args, "--target").is_some_and(|target| target.ends_with("-apple-darwin"))
-        && recipe_configs(args).any(|config| config == RELEASE_CONFIG)
-        && recipe_configs(args).any(|config| {
-            config.starts_with("build.rustflags=") && config.contains("-Cpasses=mergefunc")
-        })
-}
-
-fn append_macos_release_outliner(args: &mut Vec<String>) {
-    if !is_macos_release_staticlib(args)
-        || recipe_configs(args).any(|config| {
-            config.starts_with("build.rustflags=")
-                && config.contains("-enable-machine-outliner=always")
-        })
-    {
-        return;
-    }
-    let config = format!(
-        "build.rustflags=['{}']",
-        MACOS_RELEASE_OUTLINER_FLAGS.join("','")
-    );
-    let position = cargo_options_end(args);
-    args.splice(position..position, strings(&["--config", &config]));
-}
-
 pub(super) fn names(simulator: bool) -> (&'static str, &'static str, &'static str) {
     if simulator {
         ("simulator", "iphonesimulator", "cache:apple-simulator")
