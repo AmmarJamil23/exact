@@ -719,6 +719,31 @@ impl Store {
         self.insert_repeated('\n', count, Kind::Atomic)
     }
 
+    #[cfg(feature = "markdown")]
+    pub fn format(&self, format: crate::Format) -> Result<bool> {
+        self.begin_host_action()?;
+        if self.is_read_only() || self.is_composing() {
+            return Ok(false);
+        }
+        let before = self.selection();
+        let Some(edit) = self
+            .markdown()?
+            .and_then(|md| md.format(before.clone(), format))
+        else {
+            return Ok(false);
+        };
+        let mut change = None;
+        self.with_service_history(|| {
+            change = self.replace(edit.at, &edit.text, Kind::Atomic)?;
+            if change.is_some() {
+                self.set_selection(edit.selection, caret())?;
+            }
+            Ok(())
+        })?;
+        self.notify(change, before != self.selection())?;
+        Ok(change.is_some())
+    }
+
     fn insert_repeated(&self, ch: char, count: u16, kind: Kind) -> Result<()> {
         let mut bytes = [0; 4];
         let text = self.document.borrow().typed_text(ch, count, &mut bytes);

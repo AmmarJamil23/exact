@@ -65,6 +65,7 @@ pub(crate) fn requires_authored_value(name: &str) -> bool {
 /// Look up an attribute as written, routing names whose admission depends on the value.
 pub fn attr_valued(name: &str, value: &contract_syntax::Expr) -> Option<AttrTarget> {
     use contract_syntax::Expr;
+    let value = crate::values::style_binding(value);
     match (value_admission(name), value) {
         // A reset-only outline keeps the single style row used by existing native plans.
         (Some(ValueAdmission::Outline), _)

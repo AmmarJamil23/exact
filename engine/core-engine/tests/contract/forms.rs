@@ -64,6 +64,70 @@ fn seeded_select_matches_a_live_option_with_a_distinct_value() {
 }
 
 #[test]
+fn control_edits_supply_the_input_event() {
+    use exact_core_engine::forms::ControlEdit;
+    let plan = contract::compile(
+        r#"component App:
+  state done = false
+  state news = true
+  state level = 10
+  state size = "s"
+  state log = ""
+  action note(e: InputEvent):
+    log = e.value + (e.checked ? " on " : " off ") + e.selectionDirection
+  action flip(checked: bool, e: InputEvent):
+    done = checked
+    note(e)
+  action subscribe(checked: bool, e: InputEvent):
+    news = checked
+    note(e)
+  action slide(value: number, e: InputEvent):
+    level = value
+    note(e)
+  action fit(value: string, e: InputEvent):
+    size = value
+    note(e)
+  view:
+    column:
+      input type="checkbox" checked=done change=flip aria-label="Done"
+      input type="checkbox" switch checked=news value=(news ? "weekly" : "") input=subscribe aria-label="News"
+      input type="range" min=0 max=50 step=5 value=level change=slide aria-label="Level"
+      select value=size change=fit aria-label="Size":
+        option "Small" value="s"
+        option "Large" value="l"
+      text log
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    present(&mut engine, &mut scene);
+    let ids = &scene.item(scene.tables().roots[0]).unwrap().children;
+    let &[done, news, level, size, log] = ids.as_slice() else {
+        panic!("unexpected controls projection")
+    };
+    let slide = ControlEdit::Adjust {
+        value: 16.,
+        commit: true,
+    };
+    for (node, edit, expected) in [
+        (done, ControlEdit::Toggle, "on on none"),
+        (news, ControlEdit::Toggle, "weekly off none"),
+        (news, ControlEdit::Toggle, " on none"),
+        (level, slide, "15 off none"),
+    ] {
+        assert!(engine.edit_control(node, edit).unwrap());
+        present(&mut engine, &mut scene);
+        assert_eq!(scene.row::<Text>(log).unwrap().1, expected);
+    }
+    let large = Choices::read(&scene, size).unwrap().options[1].clone();
+    assert!(engine.choose(size, &large).unwrap());
+    present(&mut engine, &mut scene);
+    assert_eq!(scene.row::<Text>(log).unwrap().1, "l off none");
+}
+
+#[test]
 fn seeded_forms_keep_boolean_state_and_commit_a_stepped_range_once() {
     use exact_core_engine::forms::{ControlEdit, FormState};
     let plan = contract::compile(include_str!(

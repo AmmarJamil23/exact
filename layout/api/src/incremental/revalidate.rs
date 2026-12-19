@@ -1,4 +1,5 @@
 //! Revalidate the dirty boundaries against their accepted questions.
+use super::observe::ObservedQuestions;
 use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
@@ -114,10 +115,10 @@ impl LayoutJob {
         }
         self.state.txn.dirty_set.reclaim(&self.state.arena);
         let result: Result<(), LayoutRefusal> = async {
-            let mut questions = Vec::new();
+            let mut questions = ObservedQuestions::Empty;
             let mut updated = HeldAnswers {
                 arena: self.state.arena.clone(),
-                answers: Vec::new(),
+                answers: ObservedQuestions::Empty,
             };
             while let Some((_, node)) = heap.pop() {
                 slices.charge().await;
@@ -209,8 +210,7 @@ impl LayoutJob {
                 let parent = match isolated {
                     Some(parent) if self.isolates(node, slices).await => {
                         let obs = self.state.caches.observation(&node);
-                        questions.clear();
-                        questions.extend_from_slice(obs.expect("read above").questions.as_slice());
+                        questions = obs.expect("read above").questions.clone();
                         Some(parent)
                     }
                     _ => None,
@@ -240,10 +240,9 @@ impl LayoutJob {
                 out.nodes_revalidated += 1;
                 let node_epoch = self.tree.epoch(node);
                 let mut all_equal = true;
-                updated.answers.reserve_exact(questions.len());
                 let mut layout_diff: Option<(FragmentId, FragmentId)> = None;
                 let mut layout_run_serial: u64 = 0;
-                for ans in &questions {
+                for ans in questions.as_slice() {
                     let solver = ans.solver();
                     let qkind = match *ans {
                         ObservedEntry::Box(CacheKind::Layout, _, space, _) => {
@@ -364,11 +363,7 @@ impl LayoutJob {
                     self.save_observed_for_txn(node);
                     let obs = self.state.caches.observation_mut(&node).unwrap();
                     // Replay replaces each answer in order, including the standing prefix.
-                    for (i, answer) in updated.answers.drain(..).enumerate() {
-                        obs.questions
-                            .replace_at(i, answer)
-                            .release(&self.state.arena);
-                    }
+                    updated.install_into(&mut obs.questions);
                     if layout_run_serial != 0 {
                         obs.run_serial = layout_run_serial;
                     }
@@ -393,7 +388,11 @@ impl LayoutJob {
             Ok(())
         }
         .await;
-        heap.clear();
+        if heap.capacity() > 64 {
+            heap = Default::default();
+        } else {
+            heap.clear();
+        }
         self.state.txn.scratch_queued.reclaim(&self.state.arena);
         self.state.txn.scratch_heap = heap;
         self.state.txn.flushed_since_turn = true;
@@ -414,13 +413,14 @@ impl Drop for HeldFragment {
 /// poll returns each answer that has not yet been installed in the job.
 struct HeldAnswers {
     arena: FragmentArena,
-    answers: Vec<ObservedEntry>,
+    answers: ObservedQuestions,
 }
 impl HeldAnswers {
     fn clear(&mut self) {
-        for answer in self.answers.drain(..) {
-            answer.release(&self.arena);
-        }
+        self.answers.drain_from(0, &self.arena);
+    }
+    fn install_into(&mut self, target: &mut ObservedQuestions) {
+        core::mem::replace(target, core::mem::take(&mut self.answers)).drain_from(0, &self.arena);
     }
 }
 impl Drop for HeldAnswers {

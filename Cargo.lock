@@ -4113,6 +4113,7 @@ dependencies = [
  "exact-windows",
  "exact-windows-editor",
  "exact-windows-password",
+ "tempfile",
  "windows",
  "windows-core",
 ]

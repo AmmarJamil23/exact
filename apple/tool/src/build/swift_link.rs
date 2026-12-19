@@ -778,16 +778,16 @@ fn has_app_swift(packages: &native_views::local::Packages, launch: bool) -> bool
 }
 
 fn macos_release_swift_flags(app_swift: bool) -> Vec<String> {
-    let mut compile = Vec::new();
-    for flag in [
+    let mut compile = strings(&[
+        "-Xfrontend",
         "-internalize-at-link",
-        "-conditional-runtime-records",
+        "-Xfrontend",
         "-mergeable-traps",
-    ] {
-        compile.extend(strings(&["-Xfrontend", flag]));
-    }
-    // App code sharing the host object can inspect stored fields with Mirror.
+    ]);
+    // AppKit can look up an app view by class name when it starts observing it.
+    // App code can also inspect stored fields with Mirror.
     if !app_swift {
+        compile.extend(strings(&["-Xfrontend", "-conditional-runtime-records"]));
         compile.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
     }
     compile

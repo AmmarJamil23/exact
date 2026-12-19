@@ -675,12 +675,9 @@ where
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
         let changed = session
-            .dispatch_at(
-                slot,
-                exact_plan::EventKind::Key,
-                Some(exact_plan::Value::str(chord)),
-                None,
-            )
+            .dispatch_terminal_key(slot, chord, || {
+                crate::carried::keyboard_event(chord, None).1
+            })
             .map_err(|e| format!("key dispatch failed: {e:?}"))?;
         let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
         if routed {

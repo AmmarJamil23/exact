@@ -156,6 +156,35 @@ fn field() -> Document {
     .unwrap()
 }
 
+#[cfg(feature = "markdown")]
+#[test]
+fn seeded_formatting_is_one_edit_or_leaves_the_field_alone() -> Result<()> {
+    use exact_windows_editor::Format;
+    for doc in [field(), field().with_limit(3).with_markdown()] {
+        let store = Store::multiline(HWND::default(), doc);
+        store.enable_history();
+        store.select_span(0..2)?;
+        assert!(!store.format(Format::Bold)?);
+        assert_eq!(store.value()?, "ab");
+        assert_eq!(store.selection(), 0..2);
+        assert_eq!(store.history_steps(), (false, false));
+        assert!(store.take_edits().is_empty());
+    }
+    for (style, marked) in [(Format::Code, "`ab`"), (Format::Strike, "~~ab~~")] {
+        let store = Store::multiline(HWND::default(), field().with_markdown());
+        store.enable_history();
+        store.select_span(0..2)?;
+        assert!(store.format(style)?);
+        assert_eq!(store.value()?, marked);
+        assert_eq!(store.take_edits().len(), 1);
+        assert_eq!(store.selected_text()?, "ab");
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, "ab");
+        assert_eq!(store.selection(), 0..2);
+    }
+    Ok(())
+}
+
 #[test]
 fn seeded_only_changes_to_the_composition_reach_text_edit() -> Result<()> {
     use exact_windows_editor::tsf::CompositionEvent::*;

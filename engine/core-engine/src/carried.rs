@@ -322,12 +322,14 @@ pub(super) fn hatch_payload(
     Some(payload)
 }
 
-/// Parse the wire keyboard record (`chord[\ncode\nrepeat[\nisComposing]]`).
-#[cfg(exact_native)]
-pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan::Value)> {
+/// The terminal supplies a decoded chord. Only the native wire format uses
+/// line feeds to separate the chord from the other fields.
+#[cfg(any(exact_native, not(exact_core_no_std)))]
+pub(super) fn keyboard_event<'a>(
+    chord: &'a str,
+    native: Option<(&str, bool, bool)>,
+) -> (&'a str, exact_plan::Value) {
     use exact_plan::Value;
-    let mut lines = payload.split('\n');
-    let chord = lines.next()?;
     let (mut shift, mut ctrl, mut alt, mut meta) = (false, false, false, false);
     let mut rest = chord;
     while let Some((name, key)) = rest.split_once('+').filter(|(_, key)| !key.is_empty()) {
@@ -340,16 +342,34 @@ pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan:
         }
         rest = key;
     }
-    if rest.is_empty() {
-        return None;
+    if native.is_none() && rest == "Space" {
+        rest = " ";
     }
-    let key = rest.to_owned();
-    let (mut code, mut repeat, mut is_composing) = (String::new(), false, false);
+    let (code, repeat, is_composing) = native.unwrap_or_default();
+    let record = Value::record(vec![
+        Value::str(rest),
+        Value::Bool(shift),
+        Value::Bool(ctrl),
+        Value::Bool(alt),
+        Value::Bool(meta),
+        Value::str(code),
+        Value::Bool(repeat),
+        Value::Bool(is_composing),
+    ]);
+    (rest, record)
+}
+
+/// Parse the wire keyboard record (`chord[\ncode\nrepeat[\nisComposing]]`).
+#[cfg(exact_native)]
+pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan::Value)> {
+    let mut lines = payload.split('\n');
+    let chord = lines.next().filter(|s| !s.is_empty())?;
+    let (mut code, mut repeat, mut is_composing) = ("", false, false);
     if let Some(c) = lines.next() {
         if !c.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
         }
-        code = c.to_owned();
+        code = c;
         let flag = |line: Option<&str>| match line? {
             "true" => Some(true),
             "false" => Some(false),
@@ -363,17 +383,8 @@ pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan:
             return None;
         }
     }
-    let record = Value::record(vec![
-        Value::str(&key),
-        Value::Bool(shift),
-        Value::Bool(ctrl),
-        Value::Bool(alt),
-        Value::Bool(meta),
-        Value::str(&code),
-        Value::Bool(repeat),
-        Value::Bool(is_composing),
-    ]);
-    Some((key, record))
+    let (key, record) = keyboard_event(chord, Some((code, repeat, is_composing)));
+    Some((key.to_owned(), record))
 }
 
 /// Carried material / Liquid Glass / native button-style state (`LLP 1053.000`, `LLP 1069.011`).

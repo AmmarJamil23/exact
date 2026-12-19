@@ -70,7 +70,7 @@ fn macos_release_exports_only_compiled_app_and_provider_hooks() {
     let app = dir.join("App.swift");
     fs::write(
         &app,
-        r#"import Darwin
+        r#"import Foundation
 @_cdecl(/* callback */ "app_hook")
 public func appHook() -> Int32 { 42 }
 @_cdecl("exact_mac_bundled_plan")
@@ -84,8 +84,18 @@ public func inactive() -> Int32 { 23 }
 
 struct Entry { let price: Int }
 
+private final class Pane: NSObject {
+  @objc dynamic var inset = 0
+}
+
 @main struct App {
   static func main() {
+    let pane = Pane()
+    print(NSClassFromString(NSStringFromClass(type(of: pane))) === Pane.self)
+    let watch = pane.observe(\.inset, options: .new) { _, change in
+      print(change.newValue ?? -1)
+    }
+    withExtendedLifetime(watch) { pane.inset = 34 }
     let fields = Mirror(reflecting: Entry(price: 13)).children
     print(fields.first?.label ?? "missing")
     for name in ["app_hook", "_provider_hook"] {
@@ -155,7 +165,7 @@ public func deadModuleHelper() -> Int32 { 88 }
         exports.lines().collect::<Vec<_>>(),
         ["__provider_hook", "_app_hook", "_main"]
     );
-    assert_eq!(run(path, &[]).unwrap(), "price\n42\n77");
+    assert_eq!(run(path, &[]).unwrap(), "true\n34\nprice\n42\n77");
 }
 
 #[test]

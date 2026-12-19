@@ -51,8 +51,8 @@ pub(crate) fn pages_source(
             unreachable!();
         };
         let mut param_tys = Vec::with_capacity(args.len());
-        for arg in args {
-            param_tys.push(match arg {
+        for (i, arg) in args.iter().enumerate() {
+            let ty = match arg {
                 Expr::Number(..) => Ty::Number,
                 Expr::Str(..) => Ty::String,
                 Expr::Bool(..) => Ty::Bool,
@@ -66,7 +66,9 @@ pub(crate) fn pages_source(
                         other.span(),
                     )
                 }
-            });
+            };
+            let declared = crate::declared::argument(arg, i, source, &ty, root_scope, shapes);
+            param_tys.push(declared.unwrap_or(ty));
         }
         crate::account::other(source, field.span)?;
         let list = Ty::List(Box::new(Ty::String));

@@ -459,6 +459,16 @@ const SEEDS: &[(&str, &str, &str)] = &[
         "host_session::crash_marker_slot_outlives_its_session_and_follows_its_arming",
         "a retained slot writes after its session is gone",
     ),
+    (
+        "seeded_host_streams_published_metadata_strictly",
+        "host_session::streamed_updates_accept_a_root_rotation_the_store_already_holds",
+        "an interrupted update must resume past its accepted root",
+    ),
+    (
+        "seeded_host_bundles_published_metadata_strictly",
+        "host_session::bundled_updates_accept_a_root_rotation_the_store_already_holds",
+        "a release after the rotation must install",
+    ),
 ];
 
 fn apply(root: &Path, patch: &Path, flags: &[&str]) -> Result<(), String> {

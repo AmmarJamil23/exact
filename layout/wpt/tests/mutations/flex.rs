@@ -1,7 +1,7 @@
 //! A final body script forces layout before changing a flex size.
 use super::{
-    css_name, global_function_name, skip_comments, stable_targets, Document, Input, ParsedScript,
-    ScriptAction, Selectors, MAX_ACTIONS,
+    css_name, global_counter, global_variable_name, skip_comments, stable_targets, Document, Input,
+    ParsedScript, ScriptAction, Selectors, MAX_ACTIONS,
 };
 
 pub(crate) enum Edit {
@@ -52,25 +52,12 @@ fn padding(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     })
 }
 
-// A top-level var writes a Window property. Read-only attributes silently
-// discard the collection and some setters coerce it to a different value.
-fn collection_binding(name: &str) -> bool {
-    const WINDOW: &str = "length name status frames closed history screen customElements \
-        frameElement styleMedia isSecureContext crossOriginIsolated trustedTypes crypto \
-        indexedDB localStorage sessionStorage crashReport cookieStore caches \
-        documentPictureInPicture originAgentCluster credentialless fence launchQueue \
-        speechSynthesis TEMPORARY PERSISTENT";
-    global_function_name(name)
-        && !name.starts_with("on")
-        && !WINDOW.split_ascii_whitespace().any(|key| key == name)
-}
-
 // The collection is live. Walking backwards visits each original member
 // once, so the transaction can remove them in reverse document order.
 fn removals(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     input.exact_word("var")?;
     let list = input.word()?;
-    if !collection_binding(list) {
+    if !global_variable_name(list) {
         return None;
     }
     input.expect("=")?;
@@ -81,7 +68,7 @@ fn removals(input: &mut Input<'_>, doc: &Document<'_>) -> Option<Edit> {
     input.expect("(")?;
     input.exact_word("var")?;
     let index = input.word()?;
-    if index == list || index.len() != 1 || !index.starts_with(|c: char| c.is_ascii_alphabetic()) {
+    if index == list || !global_counter(index) {
         return None;
     }
     input.expect("=")?;
@@ -135,7 +122,7 @@ fn program(edit: Edit, selectors: Selectors) -> ParsedScript {
             },
         ],
         has_done_call: false,
-        guard: None,
+        guards: vec![],
         grid_resize: None,
     }
 }

@@ -38,6 +38,7 @@ mod diagnostics;
 mod disabled_look;
 mod docs;
 mod document;
+mod enum_prop_literals;
 #[path = "../support/core_runner.rs"]
 pub(crate) mod exact_runner;
 mod first;

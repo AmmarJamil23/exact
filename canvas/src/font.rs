@@ -92,6 +92,9 @@ pub struct Font {
     pub style: u8,
     /// 1–1000.
     pub weight: u16,
+    /// A fraction visible at Chrome's quarter-step precision keeps 400
+    /// and 700 numeric when the shorthand is read back.
+    pub fractional_weight: bool,
     /// A percentage: 100 is normal.
     pub stretch: f64,
     /// Index into [`CAPS`].
@@ -108,12 +111,46 @@ impl Default for Font {
         Font {
             style: 0,
             weight: 400,
+            fractional_weight: false,
             stretch: 100.0,
             caps: 0,
             size: 10.0,
             families: vec!["sans-serif".into()],
         }
     }
+}
+
+/// Chrome rounds a single-precision number to six significant digits.
+/// Only exponential notation keeps trailing zeros.
+pub(crate) fn push_number(out: &mut String, value: f64) {
+    let mut n = f64::from((value as f32).clamp(-f32::MAX, f32::MAX));
+    if n.fract() == 0.0 && n.abs() < 1e6 {
+        return exact_num::push_js(n, out);
+    }
+    let mut exponent = 5;
+    while n.abs() < 1e5 {
+        n *= 10.0;
+        exponent -= 1;
+    }
+    while n.abs() >= 1e6 {
+        n /= 10.0;
+        exponent += 1;
+    }
+    n = n.round();
+    if n.abs() == 1e6 {
+        n /= 10.0;
+        exponent += 1;
+    }
+    if (-6..6).contains(&exponent) {
+        return exact_num::push_js(n / 10_f64.powi(5 - exponent), out);
+    }
+    let digits = n as i32;
+    let _ = write!(
+        out,
+        "{}.{:05}e{exponent:+}",
+        digits / 100000,
+        digits.abs() % 100000
+    );
 }
 
 impl Font {
@@ -126,8 +163,8 @@ impl Font {
             s.push_str("italic ");
         }
         match self.weight {
-            400 => {}
-            700 => s.push_str("bold "),
+            400 if !self.fractional_weight => {}
+            700 if !self.fractional_weight => s.push_str("bold "),
             w => {
                 let _ = write!(s, "{w} ");
             }
@@ -135,7 +172,8 @@ impl Font {
         if self.caps == 1 {
             s.push_str("small-caps ");
         }
-        let _ = write!(s, "{}px ", exact_num::js(self.size));
+        push_number(&mut s, self.size);
+        s.push_str("px ");
         for (i, f) in self.families.iter().enumerate() {
             if i > 0 {
                 s.push_str(", ");
@@ -210,6 +248,16 @@ fn tokens(s: &str) -> Option<Vec<&str>> {
     Some(out)
 }
 
+/// Chrome bounds CSS numbers to the float range before applying units.
+/// Keep the precision of ordinary lengths for measurement and drawing.
+pub(crate) fn num(t: &str) -> Option<f64> {
+    if !exact_num::is_css_number(t) {
+        return None;
+    }
+    let value = exact_num::parse_f64(t).ok()?;
+    Some(value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)))
+}
+
 fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
     let split = s.len().checked_sub(suffix.len())?;
     let (number, unit) = s.split_at_checked(split)?;
@@ -245,19 +293,6 @@ pub fn length_px(t: &str, allow_percent: bool) -> Option<f64> {
     None
 }
 
-fn num(t: &str) -> Option<f64> {
-    let ok = !t.is_empty()
-        && t.bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E'))
-        && t.bytes().any(|b| b.is_ascii_digit());
-    let v = if ok {
-        exact_num::parse_f64(t).ok()?
-    } else {
-        return None;
-    };
-    v.is_finite().then_some(v)
-}
-
 fn font_size(t: &str) -> Option<f64> {
     const KEYWORDS: [(&str, f64); 10] = [
         ("xx-small", 9.0),
@@ -271,6 +306,10 @@ fn font_size(t: &str) -> Option<f64> {
         ("larger", BASE_SIZE * 1.2),
         ("smaller", BASE_SIZE / 1.2),
     ];
+    // A zero needs no unit.
+    if num(t) == Some(0.0) {
+        return Some(0.0);
+    }
     let keyword = if t.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
         KEYWORDS
             .iter()
@@ -353,6 +392,7 @@ pub fn parse(input: &str) -> Option<Font> {
     let mut font = Font {
         style: 0,
         weight: 400,
+        fractional_weight: false,
         stretch: 100.0,
         caps: 0,
         size: 10.0,
@@ -393,17 +433,16 @@ pub fn parse(input: &str) -> Option<Font> {
         }
         if !weight {
             let w = if t.eq_ignore_ascii_case("bold") || t.eq_ignore_ascii_case("bolder") {
-                Some(700)
+                Some(700.0)
             } else if t.eq_ignore_ascii_case("lighter") {
-                Some(100)
+                Some(100.0)
             } else {
-                num(t)
-                    .filter(|v| (1.0..=1000.0).contains(v) && !t.contains(['e', 'E']))
-                    .map(|v| v.round() as u16)
+                num(t).filter(|v| (1.0..=1000.0).contains(v))
             };
             if let Some(w) = w {
                 weight = true;
-                font.weight = w;
+                font.weight = w as u16;
+                font.fractional_weight = w.fract() >= 0.25;
                 i += 1;
                 continue;
             }
@@ -422,8 +461,7 @@ pub fn parse(input: &str) -> Option<Font> {
     i += 1;
     if toks.get(i).copied() == Some("/") {
         let &lh = toks.get(i + 1)?;
-        if !lh.eq_ignore_ascii_case("normal") && num(lh).is_none() && length_px(lh, true).is_none()
-        {
+        if !lh.eq_ignore_ascii_case("normal") && num(lh).or_else(|| length_px(lh, true))? < 0.0 {
             return None;
         }
         i += 2;
@@ -692,6 +730,36 @@ mod tests {
             Some("italic 12px \"My Font\"")
         );
         assert_eq!(parse("condensed 12px a").unwrap().stretch, 75.0);
+    }
+
+    /// What Chrome 159 reads back. CSS Syntax 3 §4.3.13 gives a number's
+    /// grammar, and a length of zero needs no unit (CSS Values 4 §6).
+    #[test]
+    fn the_shorthand_reads_and_writes_numbers_as_chrome_does() {
+        for (font, want) in [
+            ("0 serif", Some("0px serif")),
+            ("-0 serif", Some("0px serif")),
+            ("5 serif", None),
+            ("1e2 12px a", Some("100 12px a")),
+            ("500.6 12px a", Some("500 12px a")),
+            ("1000.4 12px a", None),
+            ("1.px a", None),
+            ("100. 12px a", None),
+            ("12px/1. a", None),
+            ("oblique 10.deg 12px a", None),
+            // Six significant digits of a float, a tie rounding up.
+            ("10pt a", Some("13.3333px a")),
+            ("smaller a", Some("8.33333px a")),
+            ("100.0625px a", Some("100.063px a")),
+            ("10.00005px a", Some("10px a")),
+            ("9999.995px a", Some("10000px a")),
+            ("0.00001234567px a", Some("0.0000123457px a")),
+        ] {
+            let got = parse(font).map(|f| f.serialize());
+            assert_eq!(got.as_deref(), want, "{font}");
+        }
+        // The font still draws at the size given.
+        assert!((parse("10pt a").unwrap().size - 40.0 / 3.0).abs() < 1e-12);
     }
 
     #[test]

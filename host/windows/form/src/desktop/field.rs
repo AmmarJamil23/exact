@@ -1,6 +1,8 @@
 mod access;
 mod menu;
 use super::*;
+#[cfg(feature = "markdown")]
+use exact_windows_editor::Format;
 use exact_windows_editor::{
     tsf::{Binding, EditTarget, Line, Motion, Store},
     Document, Refused,
@@ -30,16 +32,26 @@ enum Input {
 
 #[derive(Clone, Copy)]
 enum EditKey {
+    #[cfg(feature = "markdown")]
+    Format(Format),
     Break,
-    Delete { forward: bool },
-    DeleteWord { forward: bool },
-    History { redo: bool },
+    Delete {
+        forward: bool,
+    },
+    DeleteWord {
+        forward: bool,
+    },
+    History {
+        redo: bool,
+    },
 }
 
 impl EditKey {
     // An unavailable history step needs no edit notification or repaint.
     fn apply(self, store: &Store, count: u16) -> Result<bool> {
         match self {
+            #[cfg(feature = "markdown")]
+            Self::Format(style) => return store.format(style),
             Self::Break => store.insert_breaks(count)?,
             Self::Delete { forward } => store.delete_repeated(forward, count)?,
             Self::DeleteWord { forward } => store.delete_words(forward, count)?,
@@ -830,6 +842,17 @@ impl Control {
             self.resume(window, true)?;
         }
         match key {
+            #[cfg(feature = "markdown")]
+            VK_B | VK_I if ctrl && !shift && self.store().markdown()?.is_some() => {
+                if msg.lParam.0 & (1 << 30) == 0 {
+                    let style = if key == VK_B {
+                        Format::Bold
+                    } else {
+                        Format::Italic
+                    };
+                    self.edit_key(window, EditKey::Format(style), 1)?;
+                }
+            }
             VK_C | VK_INSERT if ctrl => self.transfer(window, WM_COPY)?,
             VK_X if ctrl => self.transfer(window, WM_CUT)?,
             VK_V if ctrl => self.transfer(window, WM_PASTE)?,

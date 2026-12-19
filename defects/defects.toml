@@ -664,10 +664,9 @@ expect = "Back restored a instead of x (release)"
 id = "web-control-writer-and-publication-parity-ios-simulator"
 class = "web-control-writer-and-publication-parity"
 platform = "ios-simulator"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a seeded control-writer failure with development and release comparisons on ios-simulator."
+unit = "apple-control-writer-parity-defect"
+seed = "field-skips-bound-change"
+expect = "after queued edits editor and mirror in development=hello/hello release=ab/ab"
 
 [[defect]]
 id = "web-control-writer-and-publication-parity-iphone"

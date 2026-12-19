@@ -14,6 +14,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         Ok((action, args, context))
     }
 
+    /// Only the resolved action can tell us whether to build a keyboard record.
+    #[cfg(not(exact_core_no_std))]
+    pub fn dispatch_terminal_key(
+        &mut self,
+        target: SlotId,
+        chord: &str,
+        record: impl FnOnce() -> Value,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        let missing = ActionError::Event(EventError::UnknownTarget(target));
+        self.sampled(None, missing, |s| {
+            let (action, mut args, context) = s.invocation(target, EventKind::Key, None)?;
+            args.push(Value::str(chord));
+            if args.len() < s.plan.action(action).params.len as usize {
+                args.push(record());
+            }
+            s.invoke(action, &args, context, |_, _| Ok(()))
+        })
+    }
+
     pub fn action(&mut self, id: ActionsId, params: &[Value]) -> Result<(), ActionError> {
         self.invoke(id, params, Context::default(), |_, _| Ok(()))
             .map(drop)
