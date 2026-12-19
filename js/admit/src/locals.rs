@@ -2,8 +2,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
         AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
-        VariableDeclarationKind,
+        ForStatementInit, Statement, UnaryOperator, VariableDeclarationKind,
     },
     AstKind,
 };
@@ -208,15 +207,11 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
     if depth > 16 {
         return false;
     }
-    let known = |id: Option<ReferenceId>| id.is_some_and(|r| numbers.contains(&r));
     let operand = |expr| numeric(expr, numbers, depth + 1);
     match expr.without_parentheses() {
-        Expression::NumericLiteral(_) => true,
-        Expression::Identifier(id) => known(id.reference_id.get()),
-        Expression::UpdateExpression(update) => match &update.argument {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => known(id.reference_id.get()),
-            _ => false,
-        },
+        // Even postfix ++ and -- return the old value after ToNumeric.
+        Expression::NumericLiteral(_) | Expression::UpdateExpression(_) => true,
+        Expression::Identifier(id) => id.reference_id.get().is_some_and(|r| numbers.contains(&r)),
         Expression::UnaryExpression(unary) => match unary.operator {
             UnaryOperator::UnaryPlus => true,
             UnaryOperator::UnaryNegation => operand(&unary.argument),
