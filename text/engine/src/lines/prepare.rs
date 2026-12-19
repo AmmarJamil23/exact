@@ -156,14 +156,37 @@ impl Prepared {
         }
         let default_base = u8::from(settings.direction == Direction::Rtl);
         let cells = flow.cells.len();
+        let style0 = &styles[0];
+        let (open0, close0) = if matches!(
+            style0.unicode_bidi,
+            UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride
+        ) {
+            bidi::controls(UnicodeBidi::BidiOverride, settings.direction)
+        } else {
+            ("", "")
+        };
+        let compact_pure_ltr = !editable && flow.space_or_hyphen_shapes.is_empty();
+        let mut all_non_bn_ascii = compact_pure_ltr
+            && open0.is_empty()
+            && seed.is_none()
+            && style0.unicode_bidi != UnicodeBidi::Plaintext
+            && default_base == 0
+            && flow.is_ascii();
+        if all_non_bn_ascii {
+            for chunk in flow.text.as_bytes().chunks(256) {
+                charge_chunk!(work, chunk.len());
+                if !chunk.iter().all(|&b| bidi::is_non_bn_ascii(b)) {
+                    all_non_bn_ascii = false;
+                    break;
+                }
+            }
+        }
         let mut start = 0;
         let mut parts = Vec::new();
-        if flow.text.is_ascii() {
+        if !all_non_bn_ascii && flow.is_ascii() {
             let mut offset = 0usize;
             for chunk in flow.text.as_bytes().chunks(256) {
-                if work.due_chunk(chunk.len()) {
-                    crate::work::checkpoint().await;
-                }
+                charge_chunk!(work, chunk.len());
                 for (k, &b) in chunk.iter().enumerate() {
                     if b < 0x20 && matches!(b, b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1E) {
                         parts.push(offset + k + 1);
@@ -171,7 +194,7 @@ impl Prepared {
                 }
                 offset += chunk.len();
             }
-        } else {
+        } else if !all_non_bn_ascii {
             for (i, ch) in flow.text.char_indices() {
                 charge!(work);
                 let is_break = if ch.is_ascii() {
@@ -185,20 +208,12 @@ impl Prepared {
                 }
             }
         }
-        if start < flow.text.len() && parts.last() != Some(&flow.text.len()) {
+        if !all_non_bn_ascii && start < flow.text.len() && parts.last() != Some(&flow.text.len()) {
             parts.push(flow.text.len());
         }
-        let style0 = &styles[0];
-        let (open0, close0) = if matches!(
-            style0.unicode_bidi,
-            UnicodeBidi::BidiOverride | UnicodeBidi::IsolateOverride
-        ) {
-            bidi::controls(UnicodeBidi::BidiOverride, settings.direction)
-        } else {
-            ("", "")
-        };
-        let compact_pure_ltr = !editable && flow.space_or_hyphen_shapes.is_empty();
-        let (mut merged, mut bases) = if parts.len() == 1 && open0.is_empty() {
+        let (mut merged, mut bases) = if all_non_bn_ascii {
+            (bidi::resolve("", Some(0)), Vec::new())
+        } else if parts.len() == 1 && open0.is_empty() {
             let part = &flow.text[..parts[0]];
             let base = (style0.unicode_bidi != UnicodeBidi::Plaintext).then_some(default_base);
             let p = if let Some((checkpoint, _)) = seed {

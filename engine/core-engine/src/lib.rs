@@ -1241,7 +1241,7 @@ where
         // any visible state. Mount it before testing whether a scene is due.
         #[cfg(not(exact_core_no_std))]
         if Self::HOST_REVEALS && !self.view.status.in_flight() {
-            self.collect_host_commands(None);
+            self.prepare_host_commands();
         }
         #[cfg(all(exact_native, not(exact_core_no_std)))]
         let dialog_ready = self.has_pending_dialog_commands() && !self.view.status.in_flight();
@@ -1252,10 +1252,17 @@ where
         };
         session.prepare_geometry(&mut self.view.status, || self.window.geometry())?;
         #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-        let offer_end = !self.view.status.in_flight() && self.window.reveals_element();
-        #[cfg(not(all(exact_native, exact_host_appkit, not(exact_core_no_std))))]
+        let offer_end = self.window.reveals_element();
+        #[cfg(all(exact_native, any(not(exact_host_appkit), exact_core_no_std)))]
         let offer_end = false;
-        let placing = cfg!(exact_native) && session.placements_moved(offer_end);
+        // An answer or reveal can retire placement without changing the core.
+        // Leave the withdrawal pending until the next frame can carry it.
+        #[cfg(exact_native)]
+        let placing = self.view.places_lists.is_some()
+            && !self.view.status.in_flight()
+            && session.placements_moved(offer_end);
+        #[cfg(not(exact_native))]
+        let placing = false;
         if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
             #[cfg(test)]
             if self.tests.seed == Seed::BlockedWalk {

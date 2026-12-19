@@ -131,10 +131,16 @@ fn compute(
         let element = &doc.elements[index];
         let name = element.name.as_str();
         let parent = element.parent.map(|id| &styles[id]);
-        if parent
-            .is_some_and(|p| p.svg_child || doc.elements[element.parent.unwrap()].name == "svg")
+        if element
+            .parent
+            .is_some_and(|p| styles[p].svg_child || doc.elements[p].name == "svg")
         {
-            // Inner paint-only SVG children do not participate in CSS box layout.
+            if name == "svg"
+                || !doc.actions.is_empty()
+                || !cascade?.physical(Writing::default()).is_empty()
+            {
+                return Err("SVG content".into());
+            }
             styles.push(Resolved {
                 css: String::new(),
                 reading: String::new(),
@@ -433,7 +439,6 @@ fn compute(
             _ => [Overflow::Visible; 2],
         };
         if let Some(ref rep) = replaced {
-            // UA default overflow for replaced elements: clip for img/canvas, hidden for svg.
             overflow = if name == "svg" {
                 [Overflow::Hidden; 2]
             } else {
@@ -441,7 +446,7 @@ fn compute(
             };
             // Presentational HTML/SVG width & height attributes apply when CSS does not override them.
             for (axis, prop) in [(0, "width"), (1, "height")] {
-                if !replaced::has_authored_size(&rules, prop) {
+                if !rules.contains_key(prop) {
                     if let Some(ref val) = rep.presentational_size[axis] {
                         emit(prop, val);
                     }
@@ -859,7 +864,7 @@ pub fn convert_with_overrides(
     tables::validate_positioned(doc, &styles)?;
     let mut tree = SimpleTree::default();
     let mut computed: Vec<parity::Computed> = Vec::new();
-    let mut leaves: Vec<Option<LeafMetrics>> = vec![None; styles.len()];
+    let mut leaves: Vec<Option<Rc<dyn MeasureLeaf>>> = vec![None; styles.len()];
     for index in 0..styles.len() {
         if styles[index].svg_child {
             computed.push(parity::compute("display:none;", None, &mut tree.calc).unwrap());
@@ -957,11 +962,11 @@ pub fn convert_with_overrides(
             }
         }
         if let Some(ref rep) = styles[index].replaced {
-            let leaf = rep.into_leaf(
+            leaves[index] = Some(rep.measurement(
                 &mut style.style,
+                parent.map(|p| &p.style),
                 styles[index].authored_aspect_ratio.as_deref(),
-            );
-            leaves[index] = Some(leaf);
+            )?);
         }
         computed.push(style);
     }
@@ -1094,7 +1099,7 @@ struct Build<'a, 'doc, 'font> {
     before_boxes: &'a [Option<(parity::Computed, String)>],
     group_sizes_only: bool,
     table_widths_only: bool,
-    leaves: &'a [Option<LeafMetrics>],
+    leaves: &'a [Option<Rc<dyn MeasureLeaf>>],
     font: &'a Font<'font>,
     glyphs: &'a mut BTreeMap<char, GlyphMetric>,
     tree: &'a mut SimpleTree,
@@ -1116,22 +1121,6 @@ impl Build<'_, '_, '_> {
         if let Some((before, _)) = &self.before_boxes[index] {
             let key = self.tree.insert(Some(parent), before.style.clone());
             self.tree.set_text_style(key, before.text.clone());
-        }
-    }
-
-    fn record_hidden_subtree(&mut self, index: usize, parent: NodeKey) {
-        let key = self.tree.insert(
-            Some(parent),
-            BoxStyle {
-                display: Display::None,
-                ..Default::default()
-            },
-        );
-        self.nodes[index] = key;
-        for child in &self.doc.elements[index].children {
-            if let Child::Element(id) = child {
-                self.record_hidden_subtree(*id, key);
-            }
         }
     }
 
@@ -1157,16 +1146,19 @@ impl Build<'_, '_, '_> {
         if !style.hidden && style.display == Display::Table {
             return self.table(index, key);
         }
-        if let Some(leaf) = self.leaves[index] {
+        if let Some(leaf) = &self.leaves[index] {
             let epoch = self.tree.epoch(key);
-            let source: Rc<dyn MeasureLeaf> = Rc::new(leaf);
             self.tree
-                .set_measured_leaf(key, epoch, Some(source))
+                .set_measured_leaf(key, epoch, Some(Rc::clone(leaf)))
                 .expect("fresh replaced leaf");
-            // Replaced leaves cannot have layout children; record DOM children as Display::None for selector indexing.
+            // SVG shapes retain DOM indices for checker visits but the
+            // measured leaf must have no layout children.
             for child in &node.children {
                 if let Child::Element(id) = child {
-                    self.record_hidden_subtree(*id, key);
+                    if !self.styles[*id].svg_child {
+                        return Err("replaced content".into());
+                    }
+                    self.node(*id, None, false)?;
                 }
             }
             return Ok(());

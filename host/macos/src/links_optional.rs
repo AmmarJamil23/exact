@@ -165,7 +165,7 @@ func appListPlacementRow(_ snapshot: Snapshot?, _ id: UInt32) -> ExactSceneScrol
             ));
             if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
                 header.push_str(&format!(
-                    "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
+                    "typedef struct {{ ExactWindowRect pane, presenter, session, display; ExactSafeAreaInsets pane_safe, presenter_safe, session_safe, content, screen; uint32_t has_screen; }} ExactSheetGeometry;\n\
                      int32_t {prefix}update_sheet(void *, ExactContentOwnerId, const ExactOwnerSample *, const ExactSheetGeometry *);\n"
                 ));
                 swift.push_str(&format!("private let reportSheet = {prefix}update_sheet\n"));
@@ -442,21 +442,12 @@ fn emit_scroll_and_recycle_links(selected: &SelectedPlan, header: &mut String, s
     } else if selected.scroll {
         swift.push_str("@inline(__always) func setAppScrollActive(_ session: UnsafeMutableRawPointer, _ active: Bool) {}\n");
     }
-    swift.push_str(if selected.worker_engine {
-        r#"@MainActor func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?) -> CGImage? {
-  guard label.text.utf8.count <= 64, let list = view.enclosingScrollView as? SceneScrollView else { return draw() }
-  let images = list.rowImages ?? MacRowImages(active: list.isLiveScrolling)
-  if list.rowImages == nil { list.rowImages = images }
-  return images.image(
-    label, ink, view.bounds.size, scale, space,
-    inlineDark: label.runs.joined != nil && macViewIsDark(view),
-    admitLarge: list.isLiveScrolling
-      || list.contentView.bounds.intersects(view.convert(view.bounds, to: list.contentView)), draw)
-}
-"#
-    } else {
-        "@inline(__always) func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?) -> CGImage? { draw() }\n"
-    });
+    if selected.scroll || (selected.box_shadow && selected.native_hints) {
+        swift.push_str(include_str!("../swift/BitmapCache.swift"));
+    }
+    if !selected.scroll {
+        swift.push_str("@inline(__always) func appRowImage(_ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace, _ draw: () -> CGImage?, centered: Bool = false) -> CGImage? { draw() }\n");
+    }
     if selected.grouped_rows {
         let metric = exact_schema::metrics::named("-exact-grouped-separator-end").unwrap();
         let exact_schema::MetricValue::Number(end) = metric.macos else {

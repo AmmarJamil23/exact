@@ -80,15 +80,31 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
-pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
+fn only_item_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {
             let node = &doc.elements[i];
             ATTRIBUTES.iter().all(|&(name, metric)| {
-                !node.attrs.contains_key(name)
-                    || matches!(metric, Metric::Offset(axis) if node.parent.is_some_and(|p| accepts(p, axis)))
+                !node.attrs.contains_key(name) || node.parent.is_some_and(|p| allow(p, metric))
             })
         })
+}
+
+pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
+    only_item_metrics(
+        doc,
+        |parent, metric| matches!(metric, Metric::Offset(axis) if accepts(parent, axis)),
+    )
+}
+
+pub fn only_item_widths(doc: &Document<'_>, container: usize) -> bool {
+    only_item_metrics(doc, |parent, metric| {
+        parent == container
+            && matches!(
+                metric,
+                Metric::Client(0) | Metric::OffsetSize(0) | Metric::Bounds(0)
+            )
+    })
 }
 
 pub fn only_float_sizes(doc: &Document<'_>, body: usize, floated: impl Fn(usize) -> bool) -> bool {
@@ -220,12 +236,14 @@ pub fn only_table_widths(doc: &Document<'_>) -> bool {
         })
 }
 
-pub fn only_local_client_sizes(doc: &Document<'_>, body: usize) -> bool {
+pub fn only_replaced_sizes(doc: &Document<'_>, body: usize) -> bool {
     doc.elements.iter().enumerate().all(|(i, node)| {
         ATTRIBUTES.iter().all(|&(name, metric)| {
             !node.attrs.contains_key(name)
                 || (i > body && matches!(metric, Metric::Client(0)))
-                || (i > body && node.parent != Some(body) && matches!(metric, Metric::Client(1)))
+                || (i > body
+                    && node.parent != Some(body)
+                    && matches!(metric, Metric::Client(1) | Metric::Bounds(_)))
         })
     })
 }

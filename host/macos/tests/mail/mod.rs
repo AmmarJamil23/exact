@@ -6,6 +6,7 @@ mod placement;
 mod retained;
 mod store;
 mod video;
+mod zoom;
 
 use super::*;
 use exact_engine_api::Reply;
@@ -495,6 +496,19 @@ component App:
                 include_str!("ViewportEdges.swift"),
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "compares zoomed list clearance with the AppKit window on both delivery paths"]
+fn zoomed_navigation_scroll() {
+    for worker in [false, true] {
+        exercise_list_fixture(
+            worker,
+            "ZoomScroll",
+            include_str!("zoom-scroll.contract"),
+            include_str!("ZoomScroll.swift"),
+        );
     }
 }
 

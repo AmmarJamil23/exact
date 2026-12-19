@@ -49,7 +49,7 @@ impl LayoutJob {
                         continue;
                     }
                     self.state.txn.removed_on_commit.pop();
-                    self.discard_node_caches(key);
+                    self.state.discard_node_caches(key);
                     if let Some((s, _, f)) = self.state.accepted_roots.remove(&key) {
                         self.state.arena.release_space(s);
                         self.state.arena.release(f);
@@ -268,7 +268,7 @@ impl LayoutJob {
                 if let Some((p, ep)) = parent_epoch {
                     self.restore_epoch_if_live(p, ep);
                 }
-                self.discard_node_caches(key);
+                self.state.discard_node_caches(key);
                 self.restore_root(key, None);
                 if let Some(saved) = displaced {
                     let (old, cache, memo) = *saved;

@@ -6,6 +6,8 @@ use crate::no_std_prelude::*;
 #[cfg(test)]
 use crate::sides::decode;
 use crate::sides::{decode_nodes, validate_sides, GoneSet, Pass};
+#[path = "snapshot_fast.rs"]
+mod fast;
 #[path = "pixel_grid.rs"]
 pub mod pixel_grid;
 use crate::*;
@@ -67,7 +69,6 @@ pub(crate) struct ItemStore {
 }
 
 impl ItemStore {
-    #[cfg(any(not(exact_core_no_std), test))]
     #[inline]
     pub(crate) fn len(&self) -> usize {
         self.dense.len()
@@ -284,20 +285,26 @@ impl Snapshot {
             self.header = *h;
             return Ok(());
         }
-        // A side-only change can borrow the validated roots through both passes.
-        let (roots, items) = if !whole
-            && r.nodes.is_empty()
-            && r.removals.is_empty()
+        let no_node_removals = removal_mask & Header::table_bit(Table::Node as u32) == 0;
+        let can_reuse = !whole
+            && no_node_removals
             && h.roots as usize == self.roots.len()
-            && r.children == self.roots
-        {
+            && r.children.starts_with(&self.roots);
+        #[cfg(test)]
+        let can_reuse = can_reuse && seed != ApplySeed::WalkUnchangedParents;
+        let in_place = if can_reuse { self.in_place_indices(r) } else { None };
+        let (roots, items) = if in_place.is_some() {
             (None, Vec::new())
         } else {
             let (roots, items) = decode_nodes(r)?;
             (Some(roots), items)
         };
         let (present_mask, entries, utf8_str) = validate_sides(r)?;
-        let gone = self.removed_nodes(&r.removals)?;
+        let gone = if no_node_removals {
+            GoneSet::from_sorted(Vec::new())
+        } else {
+            self.removed_nodes(&r.removals)?
+        };
         let insertions = self.generations_check(&items, |n| gone.contains(n), whole)?;
         // A whole snapshot is checked and installed against an empty scene; a refusal puts the
         // held one back.
@@ -318,7 +325,11 @@ impl Snapshot {
         if let (Err(_), Some(held)) = (&result, held) {
             *self = held;
         }
-        result
+        result?;
+        if let Some(indices) = in_place {
+            self.update_nodes(&r.nodes, &indices);
+        }
+        Ok(())
     }
 
     /// Check a decoded revision against what is held, then commit it: nothing held changes
@@ -345,16 +356,14 @@ impl Snapshot {
         let walk_all = false;
         let roots = new_roots.as_deref().unwrap_or(&self.roots);
         let active_mask = present_mask | removal_mask;
-        let single_in_place = !walk_all
-            && gone.is_empty()
-            && roots == self.roots
-            && items.len() == 1
-            && self
-                .items
-                .get(&items[0].node.node)
-                .is_some_and(|held| held.children == items[0].children);
+        let whole_tree =
+            if !walk_all && self.items.is_empty() && gone.is_empty() && !items.is_empty() {
+                fast::validate_whole_tree(roots, &items)
+            } else {
+                None
+            };
         let mut upserts = Upserts::default();
-        let parents = if single_in_place {
+        let parents = if whole_tree.is_some() {
             IdMap::default()
         } else {
             #[cfg(not(exact_core_no_std))]
@@ -374,8 +383,10 @@ impl Snapshot {
                 Err(e) => return Err(check(true).err().unwrap_or(e)),
             }
         };
-        let after =
-            |n: u32| upserts.contains_key(&n) || (self.items.contains_key(&n) && !gone.contains(n));
+        let after = |n: u32| match &whole_tree {
+            Some((index, _)) => index.contains_key(&n),
+            None => upserts.contains_key(&n) || (self.items.contains_key(&n) && !gone.contains(n)),
+        };
         #[cfg(any(test, exact_canvas_measure))]
         let mut touched = 0usize;
         #[cfg(test)]
@@ -461,7 +472,12 @@ impl Snapshot {
             self.authored_inert =
                 items.iter().filter(|item| item.node.flags & flag::AUTHOREDINERT != 0).count()
                     as u32;
-            self.items.replace_whole(items);
+            if let Some((index, parent_indices)) = whole_tree {
+                self.install_parents(&items, &parent_indices, h.roots as usize);
+                self.items = ItemStore { dense: items, index };
+            } else {
+                self.items.replace_whole(items);
+            }
         } else {
             if insertions > 16 {
                 self.items.reserve(insertions);

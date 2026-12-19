@@ -1,12 +1,15 @@
 use super::*;
-use exact_core::{
-    scene_delta::{ReaderProjection, StringProperty},
-    scene_names::NodeNumbers,
-    SlotId,
-};
+use exact_core::{scene_delta::StringProperty, SlotId};
 use exact_core_plan::host_facts::NATIVE_SHARE;
 use exact_plan::Value;
+use std::collections::BTreeMap;
 use HostCommand::*;
+
+pub(super) struct CommandTarget {
+    pub(super) node: u32,
+    pub(super) slot: SlotId,
+    unique: bool,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum EditorCommand {
@@ -165,10 +168,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
             options(block, inline, behavior),
         ),
         [name, key, block, inline, behavior, outer, offset] => {
-            let outer = match outer {
-                Value::Option(None) => None,
-                value => Some(value),
-            };
+            let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
             let position = match offset {
                 Value::Number(n) if n.is_finite() && (*n as f32).is_finite() => {
                     RevealPosition::Offset((*n as f32).to_bits())
@@ -176,13 +176,9 @@ fn reveal<const DATA: bool, const SELECT: u32>(
                 Value::Option(None) => options(block, inline, behavior),
                 _ => return None,
             };
+            let block = block.as_str().unwrap_or("start");
             let row = session
-                .reveal_row(
-                    name.as_str()?,
-                    key,
-                    block.as_str().unwrap_or("start"),
-                    outer,
-                )
+                .reveal_row(name.as_str()?, key, block, outer)
                 .ok()??;
             (RevealTarget::Row(row), position)
         }
@@ -240,12 +236,9 @@ where
         for (name, args) in drained {
             let command = match (name.as_str(), args.as_slice()) {
                 ("share", args) if NATIVE_SHARE => {
-                    let node = origin.and_then(|slot| {
-                        self.view
-                            .numbers
-                            .held(slot)
-                            .or_else(|| session.reader().number(slot))
-                    });
+                    let numbers = &self.view.numbers;
+                    let node = origin
+                        .and_then(|id| numbers.held(id).or_else(|| session.reader().number(id)));
                     Share(share(args, node))
                 }
                 ("openURL", [url]) => {
@@ -284,19 +277,39 @@ where
                     SetWindowOpacity(opacity.to_bits())
                 }
                 (name, args) => {
-                    let command = match name {
-                        "scrollIntoView" => {
-                            // Revealing a row can move its window without a scene edit.
-                            self.view.forget_frames();
-                            reveal(session, args)
-                        }
-                        _ => element_command(name, args),
+                    let command = if name == "scrollIntoView" {
+                        // Revealing a row can move its window without a scene edit.
+                        self.view.forget_frames();
+                        reveal(session, args)
+                    } else {
+                        element_command(name, args)
                     };
                     let Some(command) = command else { continue };
                     command
                 }
             };
             self.window.pending_host_commands.push(command);
+        }
+    }
+
+    /// UIKit can apply the current snapshot at rest before taking another.
+    /// AppKit instead needs the pending end to answer it at the clip's offset.
+    pub(super) fn prepare_host_commands(&mut self) {
+        self.collect_host_commands(None);
+        #[cfg(all(exact_native, target_os = "ios"))]
+        if const { exact_core_plan::PLACES && SELECT & exact_core_plan::WINDOWS != 0 } {
+            if self.view.places_lists.is_none() {
+                return;
+            }
+            let mut targets = None;
+            for command in &self.window.pending_host_commands {
+                if let Reveal(RevealTarget::Element(id), _) = command {
+                    let by_id = targets.get_or_insert_with(|| self.command_targets());
+                    if let (Some(session), Some(target)) = (self.session.as_mut(), by_id.get(id)) {
+                        session.reveal_list_ancestors(target.slot);
+                    }
+                }
+            }
         }
     }
 
@@ -328,17 +341,31 @@ where
         }
     }
 
-    pub(super) fn command_targets<'a>(
-        &self,
-        reader: &'a ReaderProjection,
-        numbers: &'a NodeNumbers,
-    ) -> impl Iterator<Item = (String, u32, SlotId)> + 'a {
-        self.mounted_slots(reader).filter_map(move |slot| {
+    // Keep the first mounted match. Only picture sharing needs to know whether it is unique.
+    pub(super) fn command_targets(&self) -> BTreeMap<String, CommandTarget> {
+        let mut targets = BTreeMap::<_, CommandTarget>::new();
+        let Some(session) = &self.session else {
+            return targets;
+        };
+        let reader = session.reader();
+        let numbers = &self.view.numbers;
+        let target = |slot| {
             let row = reader.get(slot)?;
             let id = row.properties.owned(StringProperty::Id).ok()??;
             let node = numbers.held(slot).or_else(|| reader.number(slot))?;
             Some((id, node, slot))
-        })
+        };
+        for (id, node, slot) in self.mounted_slots(&reader).filter_map(target) {
+            targets
+                .entry(id)
+                .and_modify(|entry| entry.unique = false)
+                .or_insert(CommandTarget {
+                    node,
+                    slot,
+                    unique: true,
+                });
+        }
+        targets
     }
 
     /// Resolve pending host commands (`focus("id")` against post-projection `id -> node` map)
@@ -349,36 +376,10 @@ where
         }
         self.collect_host_commands(None);
         let pending = core::mem::take(&mut self.window.pending_host_commands);
-        if pending.is_empty() {
-            return;
-        }
-        let pictures = pending
-            .iter()
-            .any(|c| matches!(c, Share(Some(r)) if !r.pictures.is_empty()));
-        let mut ambiguous = alloc::collections::BTreeSet::new();
-        let needs_ids = pictures
-            || pending.iter().any(|c| {
-                matches!(
-                    c,
-                    Focus(_)
-                        | SelectText(_)
-                        | ReplaceText(..)
-                        | ScrollBy(..)
-                        | Reveal(RevealTarget::Element(_), _)
-                )
-            });
-        let mut by_id = alloc::collections::BTreeMap::new();
-        if let Some(session) = self.session.as_ref().filter(|_| needs_ids) {
-            for (id, node, slot) in self.command_targets(&session.reader(), &self.view.numbers) {
-                if pictures && by_id.contains_key(&id) {
-                    ambiguous.insert(id);
-                } else {
-                    by_id.entry(id).or_insert((node, slot));
-                }
-            }
-        }
-        let node = |id: &str| by_id.get(id).map(|&(node, _)| node);
+        let targets = std::cell::OnceCell::new();
         for cmd in pending {
+            let target = |id: &str| targets.get_or_init(|| self.command_targets()).get(id);
+            let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
                 SelectText(id) => node(&id).map(SelectText),
@@ -387,17 +388,14 @@ where
                 RevealInsets(..) => {
                     unreachable!("insets resolve after projection")
                 }
-                Reveal(target, position) => {
-                    let node = match target {
-                        RevealTarget::Element(id) => by_id.get(&id).copied(),
+                Reveal(destination, position) => {
+                    let node = match destination {
+                        RevealTarget::Element(id) => target(&id).map(|t| (t.node, t.slot)),
                         RevealTarget::Row(slot) => self.session.as_ref().and_then(|s| {
                             let reader = s.reader();
                             reader.get(slot)?;
-                            let node = self
-                                .view
-                                .numbers
-                                .held(slot)
-                                .or_else(|| reader.number(slot))?;
+                            let numbers = &self.view.numbers;
+                            let node = numbers.held(slot).or_else(|| reader.number(slot))?;
                             Some((node, slot))
                         }),
                     };
@@ -411,12 +409,7 @@ where
                     let pictures = r
                         .pictures
                         .iter()
-                        .map(|id| {
-                            if ambiguous.contains(id) {
-                                return None;
-                            }
-                            by_id.get(id).map(|&(node, _)| node)
-                        })
+                        .map(|id| target(id).filter(|t| t.unique).map(|t| t.node))
                         .collect::<Option<Vec<_>>>()?;
                     Some(Box::new(ShareRequest {
                         origin: r.origin,
@@ -441,25 +434,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn page_zoom_bounds_and_menu_steps_preserve_custom_factors() {
-        for (value, expected) in [
-            (f64::MIN_POSITIVE, 0.25),
-            (0.75, 0.75),
-            (1.0, 1.0),
-            (1.25, 1.25),
-            (1. + 9e-10, 1.),
-            (1. - 2e-9, 1. - 2e-9),
-            (1.15 - 1e-12, 1.15),
-            (f64::MAX, 5.0),
-        ] {
-            assert_eq!(f64::from_bits(page_zoom(value)), expected);
-        }
-        for invalid in [0., -1., f64::INFINITY, f64::NAN] {
-            assert!(f64::from_bits(page_zoom(invalid)).is_nan());
-        }
-    }
-}
+mod tests;

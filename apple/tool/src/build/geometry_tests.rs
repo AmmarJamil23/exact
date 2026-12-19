@@ -580,3 +580,44 @@ component App
         assert_eq!(selection::appkit_window_insets(&plan), expected);
     }
 }
+
+#[test]
+fn route_bar_settings_link_without_arranged_panes() {
+    for enabled in [false, true] {
+        let source = r#"
+routes nav
+  home "/"
+component App
+  action goBack
+    nav = back(nav)
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="goBack"
+      for entry in stack(nav) key=entry.id
+        column navigationKey=`${entry.id}` HATCH data-bar-minimization="never" data-safe-area-adjustment="disabled"
+          header
+            text "Moving Edge" role="heading" aria-level=1
+          scroll height=200
+            text "Body"
+"#;
+        let plan = contract::compile(&source.replace(
+            "HATCH",
+            if enabled {
+                r#"hatch="navigation-bar""#
+            } else {
+                ""
+            },
+        ))
+        .unwrap();
+        let mut out = String::new();
+        crate::build::swift_hooks::SwiftHooks {
+            owner: owner_policy(&plan),
+            window_host: true,
+            scroll: true,
+            viewport: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        assert_eq!(out.contains("func syncRouteBarSettings("), enabled);
+        assert!(!out.contains("UIArrangementViewController"));
+    }
+}

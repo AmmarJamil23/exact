@@ -230,27 +230,25 @@ extension SessionView {
     #endif
     let trackReadouts = chromeReadoutsEnabled(self)
     #if NAV_CHROME
+      // Search can restore a page during layout. Its observers need the completed revision.
+      let chromeCache = ChromeBarCache.attached(to: self)
+      chromeCache?.restoredBars = []
+      defer {
+        let bars = chromeCache?.restoredBars
+        chromeCache?.restoredBars = nil
+        for nav in bars ?? [] { refreshChromeTitles(nil, restored: nav) }
+      }
       let nativeScrollRemoved =
         nativeViewType(self) != nil
         && removed.contains {
           views[$0].map { affectsNativeRootScroll(self, $0) }
             ?? (snapshot.node($0)?.kind == SceneKind.nativeview.rawValue)
         }
-      var removedChromeItemRoutes = Set<UInt32>()
-      for r in revision.removals
-      where r.table == SceneTable.chromeitem.rawValue
-        || (trackReadouts && r.table == SceneTable.node.rawValue)
-      {
-        let id = UInt32(truncatingIfNeeded: r.key)
-        if let old: ExactSceneChromeItem = snapshot.row(id, .chromeitem) {
-          removedChromeItemRoutes.insert(old.route)
-          if (old.flags & chromeReadoutFlag) != 0 { gates.insert(id) }
-        }
+      var itemRoutes = chromeItemRoutes(revision.removals, revision.chrome_items) { id in
+        if trackReadouts { gates.insert(id) }
       }
-      for r in revision.chrome_items
-      where trackReadouts && (r.flags & chromeReadoutFlag) != 0 {
-        gates.insert(r.node)
-      }
+    #else
+      let itemRoutes: Set<UInt32> = []
     #endif
     #if SCROLL && VIEWPORT && NAV_CHROME
       // Navigation can retag a controller without moving its view.
@@ -362,7 +360,8 @@ extension SessionView {
       reordered += revision.stacking.map(\.node) + droppedStack
     #endif
     prepareHeaderSearch(
-      self, snapshot, revision, navChanged || !generations.isEmpty, &touched, &gates, &geometry)
+      self, snapshot, revision, navChanged || !generations.isEmpty || !itemRoutes.isEmpty, &touched,
+      &gates, &geometry)
     var ancestors = Set<UInt32>()
     for id in Array(touched) {
       var at = snapshot.parent(id)
@@ -418,12 +417,7 @@ extension SessionView {
       }
     }
     #if NAVIGATION
-      var activeEntries = navChanged ? snapshot.entries : []
-      #if NATIVE_HINTS
-        if activeEntries.contains(where: { $0.presented_stack != 0 }) {
-          activeEntries.removeAll { $0.presented_stack == 0 }
-        }
-      #endif
+      let activeEntries = navChanged ? presentedEntries(snapshot.entries) : []
       let entryGeometry =
         entryRoots + activeEntries.filter { whole || outlets.contains($0.outlet) }.map(\.node)
       geometry += entryGeometry
@@ -699,8 +693,7 @@ extension SessionView {
       let chromeChanged =
         navChanged || !replaced.isEmpty || !revision.chrome.isEmpty || nativeScrollChanged
         || revision.removals.contains { $0.table == SceneTable.chrome.rawValue }
-      var itemRoutes = removedChromeItemRoutes.union(readoutRoutes)
-      for row in revision.chrome_items { itemRoutes.insert(row.route) }
+      itemRoutes.formUnion(readoutRoutes)
       // A wrapper can change groups without changing any button row.
       if !chromeChanged,
         !reordered.isEmpty || !revision.roles.isEmpty
@@ -716,17 +709,13 @@ extension SessionView {
       }
       applyNavigationChrome(
         changed: chromeChanged, coverage: coverage, itemRoutes: itemRoutes, gates: gates,
-        nodesRemoved: !removed.isEmpty)
+        nodesRemoved: !removed.isEmpty, touched: touched, ancestors: ancestors)
+      syncRouteBarSettings(self, revision, navChanged)
       #if SCROLL && VIEWPORT
         for (id, list, position) in barReaders where views[id] === list {
           restoreBarReader(list, position)
         }
       #endif
-      #if BUTTON
-        refreshChromeItemTints(touched)
-      #endif
-      if !chromeChanged { refreshChromeTitles(touched) }
-      refreshChromeBadges(self, touched, ancestors)
       let titleCoverageChanged = chromeChanged || !coverage.isEmpty
     #else
       let titleCoverageChanged = false
@@ -1052,7 +1041,10 @@ extension SessionView {
     guard let snapshot = snapshot, let n = snapshot.node(id) else { return nil }
     var (at, frame, parent) = (snapshot.parent(id), n.frame, Optional<UIView>.none)
     #if ALERTS
-      if let target = dialogues.parent(id) { (parent, frame.origin) = (target, .zero) }
+      if let target = dialogues.parent(id) {
+        parent = target
+        frame.origin = dialogues.dialogOrigin(id, frame)
+      }
     #endif
     #if NAVIGATION
       func entryPlacement(_ node: UInt32) {
@@ -1390,6 +1382,7 @@ private func setSceneTraits<T: UIView>(_: T, _ view: UIView, _ traits: UIAccessi
   view.accessibilityTraits = traits
 }
 private func stripBacking(_: some UIView, _ frame: CGRect) -> CGRect { frame }
+private func syncRouteBarSettings(_: some UIView, _: Revision, _: Bool) {}
 private func syncArrangements(_: some UIView, _: Revision) {}
 private func arrangedParent(_: some UIView, _: UInt32) -> UIView? { nil }
 private func applySystemBars(_: some UIView, _: Revision) {}

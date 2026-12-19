@@ -508,8 +508,9 @@ fn build_at(
         viewport |= crate::selection::viewport(&plan) || fold_env || owner.scroll_geometry;
         let search = reloadable || crate::selection::header_search(&plan);
         own.bar_menus |= reloadable;
-        own.arrangement = owner.arrangement;
+        own.arrangement = owner.arrangement || owner.route_bar;
         nav_chrome |= own.bar_menus
+            || owner.route_bar
             || search
             || crate::selection::navigation_chrome(&plan)
             || hosts.native_tab_bar
@@ -661,9 +662,6 @@ fn build_at(
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
                 sources.push(root().join("apple/swift/TabSidebar.swift"));
             }
-            if owner.samples_bands() {
-                sources.push(root().join("apple/swift/NativeChain.swift"));
-            }
         }
         own.register(
             &plan,
@@ -771,6 +769,20 @@ fn build_at(
             && !scene_admission
             && dialogs.is_none()
             && selected_inputs.is_some();
+        let dialog_sheet = alerts
+            && !canvas
+            && origin.is_none()
+            && !worker_engine
+            && (reloadable || crate::selection::dialog_sheet(&plan));
+        if dialog_sheet {
+            sources.push(root().join("apple/swift/DialogOwner.swift"));
+        }
+        if dialog_sheet || (owner.enabled && navigation) {
+            sources.push(root().join("apple/swift/ControllerSample.swift"));
+            if owner.samples_bands() {
+                sources.push(root().join("apple/swift/NativeChain.swift"));
+            }
+        }
         if worker_engine {
             header += swift_hooks::WORKER_ENGINE_C_HEADER;
             sources.push(root().join("apple/worker/CoreTextMeasure.swift"));
@@ -794,8 +806,7 @@ fn build_at(
         );
         input_catalogue = selected_inputs.is_some();
         let captured = selected_inputs.is_some() && origin.is_none();
-        let placement =
-            list_placement::select(&plan, captured, companion, resident.is_some(), &mut sources)?;
+        let placement = list_placement::select(&plan, captured, resident.is_some(), &mut sources)?;
         if let Some(selected) = selected_inputs.filter(|_| origin.is_none()) {
             if !app_worlds.is_empty() {
                 selected.emit_worlds(&mut header, &mut registry);
@@ -811,13 +822,14 @@ fn build_at(
                     companion,
                     accessible: accessibility,
                     navigation,
+                    dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
                     worker: worker_engine,
                 },
             );
             if placement {
-                list_placement::emit(selected.prefix(), &mut header, &mut registry);
+                list_placement::emit(selected, companion, &mut header, &mut registry);
             }
         }
         if authored_inert && !accessibility {
@@ -833,12 +845,8 @@ fn build_at(
         let mut create = match (resident.is_some(), selected_inputs, text_styles) {
             (true, _, true) => "exact_host_styled_session".to_owned(),
             (true, _, false) => "exact_host_session".to_owned(),
-            (false, Some(selected), _) => {
-                let prefix = if companion {
-                    selected.image_prefix()
-                } else {
-                    selected.prefix()
-                };
+            (false, Some(_), _) => {
+                let prefix = CapturedInputs::publisher(companion);
                 let style = if text_styles { "_styled" } else { "" };
                 let scroll = if scroll || reports { "_inputs" } else { "" };
                 format!("{prefix}create{style}{scroll}")
@@ -925,6 +933,7 @@ fn build_at(
         sharing::emit(
             selected_inputs,
             sharing::Commands {
+                companion,
                 field_drain: field && field_commands,
                 editor_sources: sharing::editor_sources(&plan, reloadable && captured),
                 share,

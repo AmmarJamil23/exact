@@ -242,6 +242,14 @@ pub struct Writer {
 }
 
 impl Writer {
+    /// A writer with `cap` bytes reserved up front.
+    #[inline]
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        Writer {
+            buf: Vec::with_capacity(cap),
+        }
+    }
+
     /// The bytes.
     pub fn into_vec(self) -> Vec<u8> {
         self.buf

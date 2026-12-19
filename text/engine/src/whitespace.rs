@@ -46,7 +46,7 @@ pub(crate) async fn collapsed(
     work: &mut crate::work::Work,
 ) -> Flow {
     // Plain text without collapsible runs or line endings needs no scratch cells.
-    if !work.can_wait_for_shaping {
+    {
         let mut iter = items.iter();
         if let (Some(first), None) = (iter.next(), iter.next()) {
             if first.kind == ItemKind::Text
@@ -55,14 +55,22 @@ pub(crate) async fn collapsed(
                 && first.bytes.start == 0
             {
                 let s = &items.text()[first.bytes.clone()];
+                let collapse = collapses(styles[0].white_space);
                 let mut prev_space = false;
-                let needs_collapse = s.bytes().any(|b| {
-                    let repeated = prev_space && b == b' ';
-                    prev_space = b == b' ';
-                    repeated || matches!(b, b'\r' | b'\n' | b'\t')
-                });
+                let mut needs_collapse = false;
+                for chunk in s.as_bytes().chunks(256) {
+                    charge_chunk!(work, chunk.len());
+                    if chunk.iter().any(|&b| {
+                        let repeated = collapse && prev_space && b == b' ';
+                        prev_space = b == b' ';
+                        repeated || matches!(b, b'\r' | b'\n' | b'\t')
+                    }) {
+                        needs_collapse = true;
+                        break;
+                    }
+                }
                 if !needs_collapse {
-                    return Flow::from_plain_text(s);
+                    return Flow::from_plain_text_steps(s, work).await;
                 }
             }
         }
@@ -268,7 +276,7 @@ pub(crate) async fn collapsed(
             flow.push_raw(c.ch, c.source, c.style, c.kind.clone(), leading);
         }
     }
-    flow.finish_indices();
+    flow.finish_indices(work).await;
     flow
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

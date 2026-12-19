@@ -9,6 +9,7 @@ private final class SheetSource {
     let embedded: Bool
     let parent: CGRect
     let session: CGRect
+    let paneSafe: SIMD4<Float>
     let parentSafe: SIMD4<Float>
     let sessionSafe: SIMD4<Float>
 
@@ -20,7 +21,8 @@ private final class SheetSource {
       var geometry = ExactSheetGeometry(
         pane: window.rect(frames.session), presenter: window.rect(parent),
         session: window.rect(session), display: window.rect(frames.display),
-        presenter_safe: window.edges(parentSafe), session_safe: window.edges(sessionSafe),
+        pane_safe: window.edges(paneSafe), presenter_safe: window.edges(parentSafe),
+        session_safe: window.edges(sessionSafe),
         content: window.edges(window.content), screen: window.edges(window.screen),
         has_screen: window.screen == nil ? 0 : 1)
       if embedded {
@@ -49,7 +51,9 @@ private final class SheetSource {
     let session = container === host ? measured : measure(host, in: document)
     return Sample(
       window: source.sample(pane, safe: safe), embedded: sheet === document, parent: measured.frame,
-      session: session.frame, parentSafe: measured.safe, sessionSafe: session.safe)
+      session: session.frame,
+      paneSafe: SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left)),
+      parentSafe: measured.safe, sessionSafe: session.safe)
   }
 
   func changed(_ pane: AppRoutePane, _ host: SessionView) {

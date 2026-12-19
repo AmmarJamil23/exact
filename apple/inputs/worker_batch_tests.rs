@@ -70,10 +70,12 @@ fn card_worker(origin: f64) -> WorkerCore {
         #[cfg(exact_mac_modules)]
         modules: Default::default(),
         live_scroll_nodes: Default::default(),
+        #[cfg(not(exact_host_appkit))]
+        quiet: Default::default(),
         live_exchanges: Default::default(),
         delivery_pending: false,
         #[cfg(target_os = "macos")]
-        delivery_burst: false,
+        burst: false,
     }
 }
 

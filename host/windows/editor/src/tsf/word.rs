@@ -37,24 +37,15 @@ impl Document {
     }
 
     fn word_text(line: ropey::RopeSlice<'_>) -> Vec<u16> {
-        let mut text = Vec::with_capacity(line.len_utf16_cu());
         // Replace individual UTF-16 units so ICU returns document offsets.
         // Break inside numbers and identifiers, preserving punctuation width.
         // Give thin spaces and related gaps the same stops as zero-width space.
-        let normalize = |unit| match unit {
+        super::utf16(line, |unit| match unit {
             0x002c | 0x002e | 0x005f | 0x00b7 | 0x060c | 0x066b | 0x066c => u16::from(b'!'),
             0xff0c | 0xff0e | 0xff1b | 0xff3f => 0xff01,
             0x1680 | 0x2000..=0x200a | 0x202f | 0x205f => 0x200b,
             _ => unit,
-        };
-        for chunk in line.chunks() {
-            if chunk.is_ascii() {
-                text.extend(chunk.bytes().map(u16::from).map(normalize));
-            } else {
-                text.extend(chunk.encode_utf16().map(normalize));
-            }
-        }
-        text
+        })
     }
 
     // From a line start, take only whole lines on the requested side.
@@ -309,12 +300,14 @@ impl Store {
         Ok((point, (total - remaining) as i32 * count.signum()))
     }
 
-    pub(super) fn word_at(&self, point: usize) -> Result<Range<usize>> {
+    pub(super) fn word_at(&self, hit: super::viewport::Hit) -> Result<Range<usize>> {
         let mut dictionary = None;
-        let stops = self.stops(point, 1, true, &mut dictionary)?;
+        let stops = self.stops(hit.at, 1, true, &mut dictionary)?;
         japanese::release(dictionary, || self.word_state())?;
+        // The empty space at the end of a wrapped row shares an offset
+        // with the first letter of the next row. Keep the two hits distinct.
         let end = stops
-            .partition_point(|&at| at <= point)
+            .partition_point(|&at| at < hit.at || (at == hit.at && !hit.trailing))
             .min(stops.len() - 1);
         Ok(stops[end.saturating_sub(1)]..stops[end])
     }

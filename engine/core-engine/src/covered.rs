@@ -60,6 +60,9 @@ impl Covered {
         #[cfg(exact_native)]
         self.input.take();
         held.truncate(2);
+        if held.capacity() > 64 {
+            held.shrink_to(16);
+        }
         self.held.set(held);
     }
 
@@ -81,9 +84,9 @@ impl Covered {
         held.resize(2, 0);
         held.push(moved.len() as u64);
         held.extend(moved);
-        let mut nodes: Vec<_> = nodes.iter().copied().map(number).collect();
-        nodes.sort_unstable();
-        held.extend(nodes);
+        let start = held.len();
+        held.extend(nodes.iter().copied().map(number));
+        held[start..].sort_unstable();
         self.held.set(held);
     }
 
@@ -441,8 +444,10 @@ where
         };
         // What a row says: its key, where it has an outlet, and whether it is one itself.
         let says = |row: &TextNode| {
-            let key = row.properties.owned(Sp::NavigationKey);
-            let key = key.ok().flatten().and_then(|key| key.parse::<u64>().ok());
+            let key = row
+                .properties
+                .string(Sp::NavigationKey)
+                .and_then(|s| s.with_str(|s| s.parse::<u64>().ok()));
             (key.filter(|_| outlet(row)), back(row).is_some())
         };
         let said = |number: u32| {
@@ -451,17 +456,24 @@ where
         };
         let held = |id: SlotId| self.view.numbers.held(id).map_or((None, false), said);
         let (mut moved, mut made) = (Vec::new(), Vec::new());
-        let created = change.created.iter().filter_map(|id| reader.get(*id));
-        for (row, published) in (created.map(|row| (row, (None, false))))
-            .chain((change.updated.iter()).map(|row| (row.clone(), held(row.id))))
-        {
-            let now = says(&row);
+        let mut check = |row: &TextNode, published: (Option<u64>, bool)| {
+            let now = says(row);
             if now != published {
                 let keyed = now.0.map_or(0, |_| KEYED);
                 let back = if now.1 { BACK } else { 0 };
                 moved.extend([number(row.id), keyed | back, now.0.unwrap_or(0)]);
-                made.extend(now.0);
+                if !change.parents.is_empty() {
+                    made.extend(now.0);
+                }
             }
+        };
+        for &id in &change.created {
+            if let Some(row) = reader.get(id) {
+                check(&row, (None, false));
+            }
+        }
+        for row in &change.updated {
+            check(row, held(row.id));
         }
         for id in change.removed {
             if held(id) != (None, false) {
@@ -470,11 +482,16 @@ where
         }
         // Of two nodes with one key the first in order is the entry's, and an order that
         // changes may exchange them.
-        let mut keys: BTreeSet<u64> = last.keyed.by_key.keys().copied().collect();
-        let repeated = last.keyed.by_key.values().any(|nodes| nodes.len() > 1)
-            || made.into_iter().any(|key| !keys.insert(key));
-        if repeated && !change.parents.is_empty() {
-            return whole();
+        if !change.parents.is_empty() {
+            let mut repeated = last.keyed.by_key.values().any(|nodes| nodes.len() > 1)
+                || made.iter().any(|key| last.keyed.by_key.contains_key(key));
+            if !repeated && made.len() > 1 {
+                made.sort_unstable();
+                repeated = made.windows(2).any(|w| w[0] == w[1]);
+            }
+            if repeated {
+                return whole();
+            }
         }
         moved
     }

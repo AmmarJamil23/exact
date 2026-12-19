@@ -1,5 +1,6 @@
 //! Pure iOS target admission check shared with `exact check ios` (`LLP 1258.003` D4.2/D4.3).
 
+use crate::build::native_views::local;
 use exact_apple_stamp::classify::{touch_action_refusal, TOUCH_ACTION_HINT};
 pub use exact_apple_stamp::popovers::last_prop;
 use exact_apple_stamp::popovers::{self, all_closed_words, node_scope, single_constant_word};
@@ -213,16 +214,17 @@ pub fn admit_ios_plan(
     app_dir: &Path,
     is_origin: bool,
 ) -> Result<(), Vec<IosAdmissionRefusal>> {
-    check_ios_plan(plan, app_dir, is_origin, true)
+    check_ios_plan(plan, app_dir, is_origin, true).map(drop)
 }
 
 /// Run UIKit presentation checks even when shared engine admission already refused the plan.
+/// Return the keys in `apple.permissions` that no selected provider writes to `Info.plist`.
 pub fn check_ios_plan(
     plan: &Plan,
     app_dir: &Path,
     is_origin: bool,
     check_links: bool,
-) -> Result<(), Vec<IosAdmissionRefusal>> {
+) -> Result<Vec<String>, Vec<IosAdmissionRefusal>> {
     let app_error = |key, message, guidance| IosAdmissionRefusal {
         nodes: Vec::new(),
         binding: None,
@@ -360,18 +362,20 @@ pub fn check_ios_plan(
             }),
         });
     }
+    let mut omitted = manifest.json["apple"]["permissions"]
+        .as_object()
+        .map(|entries| entries.keys().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
     if is_origin {
-        return refusals.is_empty().then_some(()).ok_or(refusals);
+        return refusals.is_empty().then_some(omitted).ok_or(refusals);
     }
     if exact_core_link::plan_uses_native_views(plan)
-        || crate::build::native_views::local::has_calls(plan)
+        || local::has_calls(plan)
+        || local::has_views(plan)
     {
-        if let Err(errors) = crate::build::native_views::local::check(
-            plan,
-            app_dir,
-            exact_module_schema::Target::Ios,
-        ) {
-            refusals.extend(errors.into_iter().map(|error| IosAdmissionRefusal {
+        match local::check(plan, app_dir, exact_module_schema::Target::Ios) {
+            Ok(packages) => omitted.retain(|key| !packages.purposes.contains_key(key)),
+            Err(errors) => refusals.extend(errors.into_iter().map(|error| IosAdmissionRefusal {
                 nodes: error.node.into_iter().collect(),
                 binding: None,
                 key: Some("host.ios.native-views.missing-module".into()),
@@ -380,12 +384,12 @@ pub fn check_ios_plan(
                     "add the Swift provider under `modules/<slug>/ios/` or a legacy view under `modules/apple/`"
                         .into(),
                 ),
-            }));
+            })),
         }
     }
 
     if !check_links {
-        return refusals.is_empty().then_some(()).ok_or(refusals);
+        return refusals.is_empty().then_some(omitted).ok_or(refusals);
     }
     let vectors = crate::selection::native(plan, "Svg");
     let images = crate::selection::native(plan, "Image") || vectors;
@@ -449,7 +453,7 @@ pub fn check_ios_plan(
         refusals.push(app_error(key, message, guidance));
     }
 
-    refusals.is_empty().then_some(()).ok_or(refusals)
+    refusals.is_empty().then_some(omitted).ok_or(refusals)
 }
 
 struct SceneAdmission {

@@ -306,8 +306,8 @@ release window and a virtualized list on the worker.
 
 4. **Layer-backed bitmap-free AppKit views + `Revision::replaces` recycling + responsive scrolling safety:**
    - **AppKit-safe layer model (Slice 1):** Every materialized node is a flipped (`isFlipped = true`), layer-backed `NSView` (`wantsLayer = true`, `layerContentsRedrawPolicy = .onSetNeedsDisplay`). Non-custom uniform boxes (`Paint` with uniform background/border/continuous corner radius/opacity) override `wantsUpdateLayer -> true` and configure `layer.backgroundColor`, `layer.borderWidth`, `layer.borderColor`, `layer.cornerRadius`, `layer.cornerCurve = .continuous`, and `layer.maskedCorners` inside `CATransaction.setDisableActions(true)` without implementing `draw(_:)` (avoiding `CGContext` backing bitmaps on ordinary boxes while keeping native `NSView` subviews, z-ordering, hit-testing, and `NSAccessibility` 100% AppKit-compliant!). Per-side borders / uneven radii use `CAShapeLayer` or a dedicated `draw(_:)` subclass.
-   - Labels, images, videos and fields share the box renderer's border geometry. Keep uniform paint on the backing layer. Draw separate edges above the content, including after an image moves between its own view and a backdrop. A painted label can reuse its glyph bitmap across an edge or background change. Adding or removing the paint can change glyph placement and still requires a fresh draw. Clear previous edges and masks on reuse. The list video exercise checks the bottom two device pixels at 2× on a playing and paused clip, a symbol and a label. It checks an unmarked row after scrolling and the first visible clip after remount.
-   - A box or text view with a background transition reads the destination in `updateLayer()` after AppKit coalesces pending display work. Use the backing layer or its separate fill, including the shape layer for per-corner radii. Keep the initial paint immediate and reverse from the displayed color. Reuse clears the previous generation’s timing and fill history.
+   - Labels, images, videos and fields share the box renderer's border geometry. Keep uniform paint on the backing layer. Draw separate edges above the content, including after an image moves between its own view and a backdrop. A painted label can reuse its glyph bitmap across an edge or background change. Adding or removing the paint can change glyph placement and still requires a fresh draw. Clear stale edges and masks before displaying different content. The list video exercise checks the bottom two device pixels at 2× on a playing and paused clip, a symbol and a label. It checks an unmarked row after scrolling and the first visible clip after remount.
+   - A box or text view with a background transition reads the destination in `updateLayer()` after AppKit coalesces pending display work. Use the backing layer or its separate fill, including the shape layer for per-corner radii. Keep the initial paint immediate and reverse from the displayed color. Reuse clears the previous generation’s timing and fill history. A transform row can enable or cancel a background transition without changing the paint. Reconfigure the box or label whenever either the old or new policy includes the background.
    - **Dynamic macOS environment updates:** Handle `viewDidChangeBackingProperties()` (updating `contentsScale` on every view/shape/text layer across Retina/non-Retina displays) and `viewDidChangeEffectiveAppearance()` (re-resolving `CGColor` light/dark pairs and accent colours on Dark Mode switches without an engine turn!).
    - **`RowRecycle` (`Revision::replaces`, `LLP 1251.000`):** On incremental non-whole revisions with `replaces` under a retained list parent (excluding `Kind::Field` rows per `scene/tables/scene.json`), detach, reset (`control`, `image`, `scroll`, `text`, `hover`, `accessibility`), and adopt existing `NSView` subtrees directly so steady-state warmed row replacements create `0` new `NSView`s (`created == 0` for compatible warmed rows on both scroll and full-dataset swap).
      Match each entering child to the first compatible departing sibling
@@ -326,6 +326,9 @@ release window and a virtualized list on the worker.
      the same parent. Pop each candidate in place so a run of siblings
      takes one pass. Only a leaf may move to a different parent. A view
      already claimed through either lookup cannot be claimed again.
+     Reset interaction, accessibility and animation state on every adoption.
+     An attached box can retain matching fill and border layers. A plain
+     label can retain its glyph image while its drawing inputs still match.
      The AppKit wire and reuse test claims one of 32 siblings through
      the other parent and takes the other 31 in order.
    - **First mount.** Assemble new subtrees from the leaves up in sibling
@@ -343,6 +346,7 @@ release window and a virtualized list on the worker.
    - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
+     Detach eligible leaves even when their parent also retires.
      Keep editors, controls, pinned headers and externally hosted dialogs
      out of the pool. Disable both reuse paths while VoiceOver or Switch
      Control is active. Session teardown releases all three stacks.
@@ -1192,9 +1196,17 @@ Select `setPageZoom` through the window command drain (LLP 1021, LLP 1047.001). 
 
 Keep window chrome and separate sheets in window points. Divide the content frame and safe edges by the factor to report one logical viewport (LLP 1123). Use the same bounds transform for hit testing, accessibility, native children and overlays. Give a page popover its own matching transform and keep its content in logical points during native resize. Leave menu bar popovers in window points. Keep the clip origin in document coordinates, subject to backing pixel alignment (LLP 1057.001.000). Multiply the display scale by the factor for text and raster placement without changing the window backing scale. Refresh that scale even when a simultaneous window resize preserves the logical viewport.
 
+For a primary scroll view on a zoomed page, divide the session’s safe edges by the zoom factor before subtracting the distance from each page edge to the list. Then include the list’s own additional insets. At 200% a 32-point title bar covers 16 page points. A list starting 8 page points down needs 8 more. Give that local inset to AppKit for automatic adjustment and to the same credit calculation when document padding pays part of the inset (LLP 1263.000 D5.1). Keep AppKit’s own safe area at actual size and in a separate window.
+
+A split and its inspector use the same page coordinates. Apply each container’s additional insets after intersecting its frame with the inherited band. Extending past a parent cannot add to that band. Read the scroll view’s native safe area on every request so AppKit can invalidate the clip when the parent’s insets change at fixed size.
+
+A zoom command can change the session bounds before the next scene supplies a new column rectangle. Compare the acknowledged rectangle with the mounted split even when the bounds have already settled. In `zoomed_inspector`, a 1440-point window at 125% has 1152 page points. The inspector ends at 1152. A 52-point toolbar and 12 points of local clearance put the first row at 67 window points. Check both delivery paths, a change to local clearance, 50% and reset.
+
 Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The raw hierarchy in LLP 1263.000 D6 reports window points independently of the logical viewport.
 
 The `page_zoom` tests exercise selection, two independent windows, toolbar and auxiliary window sizing, sheet placement, raw insets, pointer conversion, native child geometry, scroll position and reset. At 150% zoom, `status_popover_follows_its_button` checks that the same 240-point popover stays 240 points wide on the menu bar and spans 360 points on the page, including after a resize.
+
+The navigation inset test checks toolbar changes, fixed frames, all four edges, padding credit and a move to another window. `zoomed_navigation_scroll` compares the first row, clip inset and geometry reading with the window’s content layout rectangle on direct and worker sessions.
 
 #### External links
 
@@ -2397,16 +2409,23 @@ and high contrast variants.
 Track whether the view drew a background, border or rounded corners.
 AppKit can coalesce updates, so the next label configuration alone cannot
 tell whether the layer still carries the previous paint. Clear that paint
-on the first plain draw or on reuse, whichever comes first. The scroll
+on the first plain draw or when the label enters the detached pool. The scroll
 exercise counts zero writes to the four box properties when drawing and
 recycling a plain label. It checks both ways of clearing a badge.
+
+For scroll or typography plans, draw a plain label of up to 256 UTF-8
+bytes with one Core Text line when it fits. Keep the frame path for
+line breaks, explicit line heights, decoration, inline runs and uncertain
+natural alignment. Compare the resulting pixels at 1× and 2× in
+`appkit_reuses_unchanged_row_drawing_at_both_scales`.
 
 In §8 worker builds, a scroll view can reuse a short label's immutable
 image. The key includes the text, font, alignment, decoration, spacing,
 line height, clamp, ellipsis, resolved foreground color, exact point size,
-backing scale and bitmap color space. Labels with box paint draw separately
-because padding affects glyph placement. Strings over 64 UTF-8 bytes
-bypass storage. Charge each image its actual row stride times its height,
+backing scale and bitmap color space. A painted label can center its
+glyphs within padding, so it bypasses this list cache. Strings over
+64 UTF-8 bytes also bypass the list cache. Charge each image its actual
+row stride times its height,
 including padding. Each scroll view retains at most 128 images. Images
 up to 64 KiB share a 2 MiB allowance. Recycling the scroll view releases
 the cache.
@@ -2444,7 +2463,16 @@ key hashes in insertion order. Admit a preview when its hash recurs.
 A collision can admit an extra image, but retrieving pixels always
 requires the full key. This lets a list reuse previews across mailbox
 switches without keeping images for each message scrolled past once.
-Cap all cached pixels together at 5 MiB. Larger images bypass storage.
+Cap the list cache at 5 MiB. Larger images bypass storage.
+
+Scroll plans also share immutable label images across the window for
+painted labels, labels outside worker lists and main-thread rendering.
+Include centering in the key. Limit this cache to 192 images and 6 MiB.
+Skip labels over 256 UTF-8 bytes and images over 640 KiB. Require a
+second use for images larger than 32 KiB, the average space per slot.
+This keeps a run of unique labels from displacing several smaller images
+per draw. Both caches give a reused image one extra pass before eviction
+and release idle images after 2.5 seconds.
 
 Draw scroll-view labels without box paint or ellipsis in the window's
 RGB color space when it supports output in the standard range. This

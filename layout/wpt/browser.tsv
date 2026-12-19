@@ -233,6 +233,7 @@ css/css-flexbox/percentage-max-width-cross-axis.html	pass	2	1
 css/css-flexbox/percentage-size.html	pass	8	1
 css/css-flexbox/relayout-align-items.html	pass	2	1
 css/css-flexbox/stretch-after-sibling-size-change.html	pass	1	1
+css/css-flexbox/svg-root-as-flex-item-006.html	pass	1	1
 css/css-flexbox/svg-root-as-flex-item-007.html	pass	2	1
 css/css-flexbox/table-as-item-cross-size.html	pass	1	1
 css/css-flexbox/table-with-percent-intrinsic-width.html	pass	2	1
@@ -501,11 +502,16 @@ css/css-grid/placement/grid-placement-invalid-double-span-001.html	pass	4	1
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html	pass	4	1
 css/css-grid/placement/grid-placement-unknown-named-area-001.html	pass	4	1
 css/css-position/position-absolute-margin-auto-001.html	pass	1	1
+css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html	pass	2	1
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html	pass	4	1
+css/css-sizing/aspect-ratio/box-sizing-squashed.html	pass	16	1
 css/css-sizing/aspect-ratio/fractional-aspect-ratio.html	pass	2	1
 css/css-sizing/aspect-ratio/replaced-element-042.html	pass	4	1
 css/css-sizing/aspect-ratio/replaced-element-044.html	pass	4	1
 css/css-sizing/aspect-ratio/table-element-intrinsic-contribution-001.html	pass	1	1
+css/css-sizing/available-height-for-replaced-content-001.html	pass	1	1
+css/css-sizing/intrinsic-percent-replaced-028.html	pass	8	1
+css/css-sizing/intrinsic-size-fallback-video.html	pass	4	1
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html	pass	3	1
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html	pass	8	1
 css/css-sizing/min-max-width-contribution-box-sizing.html	pass	4	1

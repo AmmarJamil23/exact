@@ -16,6 +16,7 @@ pub struct LinkSelection {
     pub companion: bool,
     pub accessible: bool,
     pub navigation: bool,
+    pub dialog_sheet: bool,
     pub core_in_app: bool,
     pub styled: bool,
     pub worker: bool,
@@ -101,6 +102,7 @@ impl CapturedInputs {
             companion,
             accessible,
             navigation,
+            dialog_sheet,
             core_in_app,
             styled,
             worker,
@@ -123,7 +125,7 @@ impl CapturedInputs {
                 | "run" | "run_shown" | "shown_identity" | "wake"
                     if images =>
                 {
-                    self.image_prefix()
+                    Self::publisher(true)
                 }
                 _ => self.prefix(),
             };
@@ -158,13 +160,13 @@ impl CapturedInputs {
             ("update_controller", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *"),
             ("set_modal_bounds", "void *, uint32_t, float, float"),
         ] {
-            emit(navigation, name, "int32_t", args);
+            emit(navigation || (dialog_sheet && matches!(name, "update_owner" | "update_controller")), name, "int32_t", args);
         }
         for (name, args) in [
             ("update_controller_chain", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *, const ExactNativeBand *, size_t"),
             ("update_controller_regions", "void *, ExactContentOwnerId, const ExactOwnerSample *, float, float, const float *, const ExactLayoutRegions *"),
         ] {
-            emit(navigation && native, name, "int32_t", args);
+            emit((navigation || dialog_sheet) && native, name, "int32_t", args);
         }
         emit(navigation, "target_id", BYTES, SIZE_OUT);
         emit(navigation, "sync_auth_fence", "bool", "void *");
@@ -261,7 +263,7 @@ impl CapturedInputs {
             emit(selected, name, result, args);
         }
         if companion {
-            let prefix = self.image_prefix();
+            let prefix = Self::publisher(true);
             if reports {
                 *header += &format!(
                     "bool {prefix}scrolled(void *, uint64_t, const ExactSceneTarget *, double, double, bool);\n"
@@ -299,11 +301,7 @@ impl DialogEntries {
         let commands = resident || exact_core_plan::dialog_commands_required(plan);
         let guards = resident || exact_core_plan::back_guards_required(plan);
         (commands || guards).then_some(Self {
-            prefix: if companion {
-                "exact_images_clock_shown_"
-            } else {
-                "exact_clock_shown_"
-            },
+            prefix: CapturedInputs::publisher(companion),
             commands,
             guards,
             resident,
@@ -515,13 +513,9 @@ pub(super) fn emit_field_entries(
         add_swift(sources, commands || autofocus, "FieldFocus.swift");
         add_swift(sources, autofocus, "FieldAutofocus.swift");
         if commands {
-            super::sharing::emit_drain(Some(inputs), sources, header, swift);
+            super::sharing::emit_drain(Some(inputs), companion, sources, header, swift);
         }
-        if companion {
-            inputs.image_prefix()
-        } else {
-            inputs.prefix()
-        }
+        CapturedInputs::publisher(companion)
     };
     *header += &format!("bool {prefix}field_edit_queued(void *, uint32_t, uint32_t);\n");
     if image_queue_probe {

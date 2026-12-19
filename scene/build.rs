@@ -655,6 +655,7 @@ fn main() {
         "typography",
         "audio",
         "native",
+        "geometry_observers",
         "host_appkit",
         "scene_admission",
         "scene_colours",
@@ -743,25 +744,9 @@ fn main() {
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
-    if env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some() {
-        let events = table["geometry_events"].take();
-        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
-        for row in table["tables"].as_array_mut().unwrap() {
-            if let Some(fields) = row["geometry_fields"].take().as_array() {
-                row["native_fields"].as_array_mut().unwrap().extend(fields.iter().cloned());
-                row["default_fields"] = Value::Array(fields.clone());
-            }
-        }
-    }
-    table["uikit_styles"]["native"] = Value::Array(
-        table["native_style_groups"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .map(Value::String)
-            .collect(),
-    );
+    select_geometry(&mut table, env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some());
+    table["uikit_styles"]["native"] =
+        table["native_style_groups"].as_object().unwrap().keys().cloned().collect();
     if !images && env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some() {
         audio_headers(&table, &out);
     }
@@ -816,6 +801,19 @@ fn main() {
     generate(&table, "");
     if !images {
         focus_extension_layouts(&table);
+    }
+}
+
+fn select_geometry(table: &mut Value, enabled: bool) {
+    if enabled {
+        let events = table["geometry_events"].take();
+        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
+        for row in table["tables"].as_array_mut().unwrap() {
+            if let Value::Array(fields) = row["geometry_fields"].take() {
+                row["native_fields"].as_array_mut().unwrap().extend_from_slice(&fields);
+                row["default_fields"] = Value::Array(fields);
+            }
+        }
     }
 }
 
@@ -894,10 +892,13 @@ impl Runtime {
 }
 
 #[cfg(test)]
-pub(crate) fn selected_android(source: Value, runtime: &Runtime) -> Value {
+pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
+    select_geometry(&mut source, cfg!(exact_geometry_observers));
     let mut selected = runtime.catalogue(&source);
     omit(&mut selected, &["tables"], "audio");
     runtime.filter(&mut selected);
+    #[cfg(all(target_os = "android", not(exact_sdui)))]
+    omit(&mut selected, &["tables"], "sdui");
     runtime.reader_table(selected)
 }
 

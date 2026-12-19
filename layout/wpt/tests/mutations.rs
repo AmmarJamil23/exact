@@ -748,6 +748,74 @@ impl<'a> SizeStep<'a> {
     }
 }
 
+/// A synchronous harness test can flush layout, resize one element and
+/// check that same element before returning to the harness.
+pub fn resize_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
+    fn last_argument<'a>(source: &'a str, prefix: &str) -> Option<(&'a str, &'a str)> {
+        let args = source.trim_start_matches(js_space).strip_prefix(prefix)?;
+        let (value, rest) = parse_string_lit(args)?;
+        let tail = rest.trim_start_matches(js_space).strip_prefix(')')?;
+        Some((value, tail.trim_matches(js_space)))
+    }
+    if !doc.stable_when_logging() || doc.rules.iter().any(Rule::reads_style) {
+        return None;
+    }
+    let callback = source
+        .strip_prefix("test(")?
+        .trim_start_matches(js_space)
+        .strip_prefix("()")?
+        .trim_start_matches(|c| js_space(c) && !LINE_END.contains(&c))
+        .strip_prefix("=>")?
+        .trim_start_matches(js_space)
+        .strip_prefix('{')?;
+    let (body, name) = callback.split_once('}')?;
+    let (_, end) = last_argument(name, ",")?;
+    if !matches!(end, "" | ";") {
+        return None;
+    }
+    let (read, write) = body.split_once(';')?;
+    if !matches!(
+        read.trim_matches(js_space).strip_prefix("document.body.")?,
+        "offsetTop" | "offsetLeft" | "offsetWidth" | "offsetHeight"
+    ) {
+        return None;
+    }
+    let (id, rest) = last_argument(write, "document.getElementById(")?;
+    let (statement, check) = rest.strip_prefix('.')?.split_once(';')?;
+    let step @ SizeStep::Write {
+        first_child: false, ..
+    } = SizeStep::parse(statement)?
+    else {
+        return None;
+    };
+    let (selector, end) = last_argument(check, "checkLayout(")?;
+    if !matches!(end, "" | ";")
+        || selector.strip_prefix('#')? != id
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let selectors = Selectors::parse(selector).ok()?;
+    let [index] = doc.select_indices(&selectors)[..] else {
+        return None;
+    };
+    Some(ParsedScript {
+        actions: vec![
+            ScriptAction::ForceLayout,
+            step.action(doc, index)?,
+            ScriptAction::Check {
+                selectors,
+                done: true,
+            },
+        ],
+        has_done_call: false,
+        guard: None,
+        grid_resize: None,
+    })
+}
+
 /// A class query has a static result. Size writes cannot change its membership,
 /// so we can expand in document order without executing a script.
 fn size_loop<'a>(

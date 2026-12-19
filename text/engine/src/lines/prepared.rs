@@ -167,6 +167,15 @@ impl PreparedCore {
             && !self.flow.has_place
             && self.itemization.boxes.is_empty()
     }
+
+    /// True iff no flow cell can produce tabs, empty-inline flags, or atomic/place entries.
+    #[inline]
+    pub fn is_plain_line_output(&self) -> bool {
+        self.tabs().is_empty()
+            && !self.flow.has_paint_positions
+            && !self.flow.has_atomics()
+            && self.itemization.boxes.is_empty()
+    }
 }
 
 impl Flow {

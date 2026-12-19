@@ -151,7 +151,7 @@ final class Snapshot {
   }
 
   #if APPEARANCE || os(macOS)
-    var liveTables: UInt64 { sceneLiveTables(exact_snapshot_header(raw)!) }
+    var liveTables: UInt64 { sceneLiveTables(exact_snapshot_header(raw)) }
     func baseTier(_ n: ExactSceneNode, _ tables: UInt64) -> SceneTier {
       n.tier(activeTables: tables) { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) }
     }

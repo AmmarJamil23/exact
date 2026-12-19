@@ -929,7 +929,7 @@ MainActor.assumeIsolated {
   pane.addSubview(scroll)
   scroll.updateExtent(CGSize(width: 900, height: 700))
   let host = SessionView()
-  host.window = window
+  host.testWindow = window
   host.views[7] = scroll
   host.snapshot?.frames[7] = rect
   let clip = scroll.contentView
@@ -1032,7 +1032,7 @@ MainActor.assumeIsolated {
   pane.layoutSubtreeIfNeeded()
   precondition(NSEdgeInsetsEqual(nested.documentCredit, zero))
   let host = SessionView()
-  host.window = sheet
+  host.testWindow = sheet
   host.views[1] = list
   host.views[2] = nested
   let target = NSMakeRect(370, 310, 45, 36)

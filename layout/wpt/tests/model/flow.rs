@@ -246,9 +246,9 @@ fn leading_float_group(
             )
         })
         && children.find(|&i| !plain(i) || !doc.elements[i].children.is_empty()) == Some(label)
-        && children
-            .next()
-            .is_some_and(|i| local_floats(doc, computed, i))
+        && children.next().is_some_and(|i| {
+            local_floats(doc, computed, i) || replaced_flow::height_sized_float(doc, computed, i)
+        })
         && children.next().is_none()
         && crate::compare::only_subtree_geometry(doc, |i, _| i > label, |_| false)
 }

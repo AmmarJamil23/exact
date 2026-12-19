@@ -583,13 +583,17 @@ class ExactActivity : WakeActivity() {
         wireKind: Int,
         payload: String,
     ) {
-        val settled = if (wireKind == HEIGHT_HANDLE) targetCanvas.heightSettlement(node) else null
+        val settled = targetCanvas.releaseSettlement(node, wireKind)
         owner.execute {
             val h = sessionHandle
             if (h != 0L) {
                 val ok = Native.nativeEvent(h, rev, node, gen, wireKind, payload, nowMs())
                 if (wireKind == 17 && !ok) postOwnerResult { targetCanvas.rejectReorderHold() }
-                if (settled != null) drainOwnerAndNotifyUi(settled) else drainOwner()
+                if (settled != null && (ok || wireKind == HEIGHT_HANDLE)) {
+                    drainOwnerAndNotifyUi(settled)
+                } else {
+                    drainOwner()
+                }
             }
         }
     }

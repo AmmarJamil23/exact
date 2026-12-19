@@ -577,10 +577,10 @@ final class SessionView: UIView {
     #endif
     refreshImages()
     #if NAV_CHROME
+      refreshChromeBadges(self, nil, nil)
       if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
         refreshChromeTitles(nil)
       }
-      refreshChromeBadges(self, nil, nil)
     #endif
     refreshButtonMetrics(self)
     refreshRowRasterTraits(self)

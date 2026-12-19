@@ -62,21 +62,23 @@ pub(crate) fn command_refusal(
 
 pub(super) fn emit_drain(
     inputs: Option<CapturedInputs>,
+    companion: bool,
     sources: &mut Vec<PathBuf>,
     header: &mut String,
     swift: &mut String,
 ) {
-    // The image companion shares its first member with the captured session.
+    // Command-only turns share the base session. Receipts belong to the publisher.
     let root = crate::root();
     let base = inputs.map_or("exact_session_", CapturedInputs::prefix);
+    let publisher = inputs.map_or(base, |_| CapturedInputs::publisher(companion));
     sources.push(root.join("apple/swift/FieldCommands.swift"));
     *header += &format!(
                 "uint32_t {base}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
-                 uint32_t {base}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
+                 uint32_t {publisher}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
             );
     *swift += &format!(
         "let takeFieldCommands = {base}take_host_commands\n\
-                 let acknowledgeFieldCommands = {base}acknowledge_host_commands\n"
+                 let acknowledgeFieldCommands = {publisher}acknowledge_host_commands\n"
     );
 }
 
@@ -95,6 +97,7 @@ pub(super) fn editor_sources(plan: &exact_plan::Plan, reloadable: bool) -> Vec<P
 
 #[derive(Default)]
 pub(super) struct Commands {
+    pub companion: bool,
     pub field_drain: bool,
     pub editor_sources: Vec<PathBuf>,
     pub share: bool,
@@ -116,7 +119,7 @@ pub(super) fn emit(
     if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
     {
-        emit_drain(inputs, sources, header, swift);
+        emit_drain(inputs, commands.companion, sources, header, swift);
     }
     if commands.scheme {
         swift.push_str(

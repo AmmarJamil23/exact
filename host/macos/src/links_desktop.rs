@@ -154,7 +154,7 @@ struct MacFades {
         include_str!("../swift/Transform.swift")
     } else {
         r#"
-extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
+extension Revision { var macTransformNodes: EmptyCollection<(UInt32, Bool)> { .init() } }
 @inline(__always) func macScaleCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard view.frame != frame else { return false }
