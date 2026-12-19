@@ -25,3 +25,30 @@ private let axRoles: [SceneRole: MacAXRole] = [
   .tooltip: axGroup("AXUserInterfaceTooltip"), .application: axGroup("AXWebApplication"),
   .code: axGroup("AXCodeStyleGroup"),
 ]
+
+extension Snapshot {
+  func displayNone(_ id: UInt32) -> Bool {
+    let authored: ExactSceneAuthored? = row(id, .authored)
+    return (authored?.state ?? 0) & macDisplayNoneMask != 0
+  }
+}
+
+extension SessionView {
+  func compactSessionTables(floor: Int = 128) {
+    compactMacDict(&views, floor: floor)
+    compactMacSet(&hiddenByScene, floor: floor)
+    compactMacDict(&testIds, floor: floor)
+    compactMacDict(&testIdSlots, floor: floor)
+    compactMacFieldMaterials(&fieldMaterials, floor: floor)
+    compactMacFades(fades, floor: floor)
+  }
+
+  func scheduleMacIdleTrim(delay: TimeInterval = 2.0) {
+    retiredViews.armIdleTrim(delay: delay) { [weak self] in self?.performMacIdleTrim() }
+  }
+}
+
+func macTextAlignment(_ style: ExactSceneTextStyle?) -> NSTextAlignment {
+  guard let raw = style?.alignment, raw != 0 else { return .natural }
+  return textAlignment(raw - 1)
+}

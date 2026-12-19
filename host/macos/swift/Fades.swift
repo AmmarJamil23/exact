@@ -25,6 +25,8 @@
 
   private var states: [UInt32: State] = [:]
 
+  func compact(floor: Int) { compactMacDict(&states, floor: floor) }
+
   func retire(
     _ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool,
     _ recycled: (UInt32) -> Bool
@@ -194,14 +196,11 @@
         Int(ceil(bounds.width * factor)), Int(ceil(bounds.height * factor)))
     else { return }
     let ghost = CALayer()
-    ghost.name = "exact.exit"
-    ghost.position = live.position
-    ghost.anchorPoint = live.anchorPoint
-    ghost.bounds = live.bounds
-    ghost.transform = live.transform
-    ghost.zPosition = live.zPosition
-    ghost.opacity = live.opacity
-    ghost.contentsScale = factor
+    (ghost.name, ghost.position, ghost.anchorPoint) = (
+      "exact.exit", live.position, live.anchorPoint
+    )
+    (ghost.bounds, ghost.transform, ghost.zPosition) = (live.bounds, live.transform, live.zPosition)
+    (ghost.opacity, ghost.contentsScale) = (live.opacity, factor)
     // AppKit can flip an ancestor alone. Match the source's effective
     // coordinates when drawing into the bottom-up bitmap context.
     let flipped = source.contentsAreFlipped()
@@ -222,3 +221,5 @@
     CATransaction.commit()
   }
 }
+
+@MainActor func compactMacFades(_ fades: MacFades, floor: Int) { fades.compact(floor: floor) }

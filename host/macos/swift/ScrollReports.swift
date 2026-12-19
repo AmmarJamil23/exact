@@ -73,8 +73,26 @@ final class MacScrollReports {
     if let obs = observer { CFRunLoopObserverInvalidate(obs) }
     observer = nil
     needsFlushAfterDrain = false
-    pending.removeAll(keepingCapacity: true)
+    pending.removeAll()
   }
+
+  @MainActor func trimForIdle() {
+    if textImages?.active == false { textImages = nil }
+    if deferredDocuments.isEmpty && deferredDocuments.capacity > 16 { deferredDocuments = [:] }
+    if pending.isEmpty && pending.capacity > 16 { pending = [:] }
+    if quiet.isEmpty && quiet.capacity > 16 { quiet = [:] }
+    if due.isEmpty && due.capacity > 16 { due = [:] }
+    if answers.isEmpty && answers.capacity > 16 { answers = [] }
+  }
+}
+
+@MainActor func macScrollActivityActive(_ host: SessionView) -> Bool {
+  guard let r = host.scrollReportsStorage as? MacScrollReports else { return false }
+  return !r.pending.isEmpty || !r.due.isEmpty || r.textImages?.active == true
+}
+
+@MainActor func trimMacScrollReports(_ host: SessionView) {
+  (host.scrollReportsStorage as? MacScrollReports)?.trimForIdle()
 }
 
 @discardableResult

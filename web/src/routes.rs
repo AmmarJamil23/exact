@@ -757,7 +757,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
     } else {
         "function patch("
     };
-    let template = select_template(crate::resource::RUNTIME, "reask", true);
+    let template = crate::resource::runtime(false, false, true);
     let runtime = template
         .split_once(helper)
         .unwrap()

@@ -180,6 +180,41 @@ fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
 }
 
 #[test]
+fn dev_server_decodes_an_asset_path() {
+    let dir = temp_dir("encoded-asset");
+    fs::create_dir(dir.join("assets")).unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"#;
+    fs::write(dir.join("assets/café + tea.svg"), svg).unwrap();
+    fs::write(
+        dir.join("app.contract"),
+        "component Example:\n  view:\n    image \"assets/café + tea.svg?v=1\" alt=\"Drinks\"\n",
+    )
+    .unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let mut server = DevServer::bind(dir.clone(), Some(0)).unwrap();
+    let built = server.rebuild();
+    assert!(built.passed, "{}", built.summary);
+
+    let port = server.port();
+    let (_, _, html) = http_get(port, "/");
+    let start = html.find("/assets/").unwrap();
+    let (src, _) = html[start..].split_once('"').unwrap();
+    let path = exact_location::url::canonical(src);
+    let (status, _, body) = http_get(port, &path);
+    assert_eq!((status, body.as_str()), (200, svg), "{path}");
+    let twice = path.replace("%20", "%2520");
+    assert_eq!(http_get(port, &twice).0, 404, "{twice}");
+
+    // Both paths would serve the existing home page if parent segments were allowed.
+    for invalid in ["/assets/%2e%2e/index.html", "/assets%2f..%2findex.html"] {
+        assert_eq!(http_get(port, invalid).0, 404, "{invalid}");
+    }
+
+    server.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn dev_server_advances_version_on_error_and_recovers_on_fix() {
     let dir = temp_dir("error-recover");
     fs::write(dir.join("app.contract"), SAMPLE_APP).unwrap();

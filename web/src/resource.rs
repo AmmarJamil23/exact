@@ -944,7 +944,9 @@ fn nested(
                 let media = split_width
                     .as_ref()
                     .map_or("&&routeSplitMedia.matches", |_| "");
-                format!("...routeSplitView('s{id}'+k,{key}==={outlet}||splitActive{media},shown=>{children})")
+                format!(
+                    "...routeSplitView('s{id}'+k,{key}==={outlet}||splitActive{media},shown=>{children})"
+                )
             } else {
                 format!("children:{children}")
             }
@@ -1326,6 +1328,13 @@ pub(crate) use range_rows::each_runtime;
 
 pub(crate) use sources::request_mount;
 
+pub(crate) fn runtime(simple_get: bool, dependent: bool, reask: bool) -> String {
+    use crate::routes::select_template;
+    let source = select_template(RUNTIME, "simple-get", simple_get);
+    let source = select_template(&source, "dependent", dependent);
+    select_template(&source, "reask", reask)
+}
+
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Checked<()> {
     if crate::routes::enabled(plan) || census.development && plan.router.is_some() {
         return crate::routes::script(plan, page, census);
@@ -1355,18 +1364,26 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     if !extended && sources::has_record(plan) {
         js.push_str("function record(v,f){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('shape');return f.map(([n,d])=>{if(!Object.hasOwn(v,n))throw Error('shape');return d(v[n])})}");
     }
+    let fetches = plan
+        .resources
+        .iter()
+        .map(|r| {
+            plan.fetch_named(plan.str(r.source))
+                .ok_or("resource needs a declared source")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let simple_get = fetches.iter().all(|f| {
+        plan.str(f.method) == "GET" && plan.str(f.body).is_empty() && !sources::carried(plan, f)
+    });
     js.push_str("const resources=[");
-    for (id, r) in plan.resources.iter().enumerate() {
+    for (id, (r, fetch)) in plan.resources.iter().zip(fetches).enumerate() {
         let initial = sources::resource(plan, r)?;
-        let fetch = plan
-            .fetch_named(plan.str(r.source))
-            .ok_or("resource needs a declared source")?;
         if fetch.params.len != r.args.len {
             return Err("resource source argument count".into());
         }
         let request = if sources::carried(plan, fetch) || !plan.str(fetch.body).is_empty() {
             let args = sources::arguments(plan, r)?;
-            format!("({})([{args}])", sources::request(plan, fetch)?)
+            format!("request:()=>({})([{args}])", sources::request(plan, fetch)?)
         } else {
             let mut url = plan.str(fetch.url).to_string();
             for ((name, _), arg) in plan.fetch_parts(fetch.params).zip(r.args.iter()) {
@@ -1377,11 +1394,13 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
                 let encoded = exact_data_seam::fetch_template::encode(&value);
                 url = url.replace(&format!("{{{name}}}"), &encoded);
             }
-            format!(
-                "({{method:{},url:{},body:'',headers:[]}})",
-                quote(plan.str(fetch.method)),
-                quote(&url)
-            )
+            let url = quote(&url);
+            if simple_get {
+                format!("url:{url}")
+            } else {
+                let method = quote(plan.str(fetch.method));
+                format!("request:()=>({{method:{method},url:{url},body:'',headers:[]}})")
+            }
         };
         let gate = r
             .gate
@@ -1394,7 +1413,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
         } else {
             String::new()
         };
-        js.push_str(&format!("{{{source}value:{initial},pending:false,failed:false,failure:null,gate:{},decode:v=>{},request:()=>{request}}},",crate::mutation::resource_gate(&gate,&initial),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"),extended.then(|| plan.str(r.name)))?));
+        js.push_str(&format!("{{{source}value:{initial},pending:false,failed:false,failure:null,gate:{},decode:v=>{},{request}}},",crate::mutation::resource_gate(&gate,&initial),decode(plan,r.ty,&sources::selected(plan,fetch.pointer,"v"),extended.then(|| plan.str(r.name)))?));
         let key = format!("resource {id}");
         if !census.drops(&key) {
             census.record(key, "script");
@@ -1402,7 +1421,8 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     let guarded = guarded(plan, None) || crate::expr::dataset::guarded_dataset_resources(plan);
     // A resource gate that can feed itself settles inside a turn, as arithmetic does.
-    let turned = guarded || crate::mutation::can_cycle_gates(plan);
+    let dependent = crate::mutation::can_cycle_gates(plan);
+    let turned = guarded || dependent;
     js.push_str(if turned {
         "];const k='';const view=()=>"
     } else {
@@ -1414,8 +1434,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     js.push_str(&view_body);
     js.push_str(if turned { ";" } else { ")} " });
     js.push_str(&view_fns);
-    let template =
-        crate::routes::select_template(RUNTIME, "reask", turned || sources::can_reask(plan));
+    let template = runtime(simple_get, dependent, turned || sources::can_reask(plan));
     let template = request_mount(&template, plan)?;
     let runtime = crate::bindings::data_resource_patch(plan, &template)?;
     let template = crate::head::simple_patch(plan, &runtime, census)?;

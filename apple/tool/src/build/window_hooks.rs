@@ -699,6 +699,9 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if hooks.hrefs && (hooks.drag_links || hooks.spring_links) {
         out.push_str(include_str!("../../../swift/LinkHit.swift"));
     }
+    if hooks.hrefs && (hooks.drag_links || hooks.menu_interactions) {
+        out.push_str(include_str!("../../../swift/LinkPreview.swift"));
+    }
     if hooks.hrefs && hooks.drag_links {
         out.push_str(include_str!("../../../swift/LinkOffer.swift"));
         out.push_str(include_str!("../../../swift/DragLinks.swift"));

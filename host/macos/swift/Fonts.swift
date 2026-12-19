@@ -10,8 +10,7 @@ final class MacCustomFontRegistry {
 
   struct FaceSpec {
     let postScriptName: String
-    let weight: Int
-    let weightMax: Int
+    let weight, weightMax: Int
     let italic: Bool
   }
 
@@ -26,52 +25,38 @@ final class MacCustomFontRegistry {
       let data = try? Data(contentsOf: jsonURL),
       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     {
-      if let rawStacks = obj["stacks"] as? [String: [String]] {
-        for (k, v) in rawStacks {
-          if let idx = UInt32(k) { parsedStacks[idx] = v }
-        }
+      for (k, v) in obj["stacks"] as? [String: [String]] ?? [:] {
+        if let idx = UInt32(k) { parsedStacks[idx] = v }
       }
-      if let rawFaces = obj["faces"] as? [String: [[String: Any]]] {
-        for (fam, list) in rawFaces {
-          var specs: [FaceSpec] = []
-          for item in list {
-            guard let src = item["source"] as? String else { continue }
-            let url = resDir.appendingPathComponent(src)
-            guard
-              let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)
-                as? [CTFontDescriptor], let descriptor = descriptors.first,
-              let postScriptName = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute)
-                as? String, !postScriptName.isEmpty
-            else { continue }
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-            let w = (item["weight"] as? NSNumber)?.intValue ?? 400
-            let wMax = (item["weightMax"] as? NSNumber)?.intValue ?? w
-            let italic = (item["italic"] as? NSNumber)?.boolValue ?? false
-            specs.append(
-              FaceSpec(
-                postScriptName: postScriptName,
-                weight: w, weightMax: wMax, italic: italic)
-            )
-          }
-          if !specs.isEmpty { parsedFaces[fam] = specs }
+      for (fam, list) in obj["faces"] as? [String: [[String: Any]]] ?? [:] {
+        var specs: [FaceSpec] = []
+        for item in list {
+          guard let src = item["source"] as? String else { continue }
+          let url = resDir.appendingPathComponent(src)
+          guard
+            let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)
+              as? [CTFontDescriptor], let descriptor = descriptors.first,
+            let postScriptName = CTFontDescriptorCopyAttribute(descriptor, kCTFontNameAttribute)
+              as? String, !postScriptName.isEmpty
+          else { continue }
+          CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+          let w = (item["weight"] as? NSNumber)?.intValue ?? 400
+          specs.append(
+            FaceSpec(
+              postScriptName: postScriptName, weight: w,
+              weightMax: (item["weightMax"] as? NSNumber)?.intValue ?? w,
+              italic: (item["italic"] as? NSNumber)?.boolValue ?? false))
         }
+        if !specs.isEmpty { parsedFaces[fam] = specs }
       }
     }
-    self.stacks = parsedStacks
-    self.facesByFamily = parsedFaces
+    (self.stacks, self.facesByFamily) = (parsedStacks, parsedFaces)
   }
 
   private func faceScore(_ face: FaceSpec, wantWeight: Int, wantItalic: Bool) -> Int {
-    let slantPenalty = face.italic == wantItalic ? 0 : 1000
-    let dist: Int
-    if wantWeight >= face.weight && wantWeight <= face.weightMax {
-      dist = 0
-    } else if wantWeight < face.weight {
-      dist = face.weight - wantWeight
-    } else {
-      dist = wantWeight - face.weightMax
-    }
-    return slantPenalty + dist
+    let dist =
+      wantWeight < face.weight ? face.weight - wantWeight : max(0, wantWeight - face.weightMax)
+    return (face.italic == wantItalic ? 0 : 1000) + dist
   }
 
   private func installed(
@@ -138,8 +123,11 @@ private final class MacPresentedFonts {
     let size: CGFloat
     let weight, slant, numeric: UInt32
   }
-
   var faces: [Key: NSFont] = [:]
+}
+
+@MainActor func trimMacFontCaches(_ host: SessionView) {
+  (host.fontRegistryStorage as? MacPresentedFonts)?.faces = [:]
 }
 
 func resolveMacCustomFont(

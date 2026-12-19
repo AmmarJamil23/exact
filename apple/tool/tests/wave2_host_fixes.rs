@@ -1175,6 +1175,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let source = root.join("apple/swift/SpringLinks.swift");
     let hit = root.join("apple/swift/LinkHit.swift");
     let offer = root.join("apple/swift/LinkOffer.swift");
+    let preview = root.join("apple/swift/LinkPreview.swift");
     let lift = root.join("apple/swift/DragLinks.swift");
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
@@ -1182,7 +1183,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let path = root.join("apple/swift/LocalDrop.swift");
     let drop = root.join("apple/swift/DropLinks.swift");
     compile_swift(
-        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &[&source, &hit, &offer, &preview, &lift, &path, &drop, &probe],
         &["REPORTS"],
         &bin,
     );
