@@ -44,11 +44,11 @@ pub use fonts::{
 pub use predicates::{
     literal_gesture, plan_uses_accent_color, plan_uses_android_transforms,
     plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
-    plan_uses_element_scroll, plan_uses_field_commands, plan_uses_host_commands, plan_uses_hrefs,
-    plan_uses_images, plan_uses_material, plan_uses_native_tab_bar, plan_uses_native_views,
-    plan_uses_open_window, plan_uses_paragraphs, plan_uses_refresh, plan_uses_scroll_edge,
-    plan_uses_set_scheme, plan_uses_standalone_translate, plan_uses_vectors, plan_uses_video,
-    plan_uses_window_commands, refresh_sites,
+    plan_uses_element_scroll, plan_uses_field_commands, plan_uses_growing_textarea,
+    plan_uses_host_commands, plan_uses_hrefs, plan_uses_images, plan_uses_material,
+    plan_uses_native_tab_bar, plan_uses_native_views, plan_uses_open_window, plan_uses_paragraphs,
+    plan_uses_refresh, plan_uses_scroll_edge, plan_uses_set_scheme, plan_uses_standalone_translate,
+    plan_uses_vectors, plan_uses_video, plan_uses_window_commands, refresh_sites,
 };
 pub use style::paint_values::{
     animation_bindings, plan_uses_animations, plan_uses_box_shadow, plan_uses_foreground_blur,
@@ -182,7 +182,7 @@ pub const DYNAMIC: Links = Links {
     )),
     theme: Some(development::dynamic_theme(exact_core_plan::THEME)),
     columns: Some(&exact_core_plan::TAB_COLUMNS),
-    native: Some(const { &NativeTables::select::<{ u8::MAX }>().with_selection(true, true) }),
+    native: Some(&NativeTables::DYNAMIC),
 };
 
 /// Dynamic links rejecting platform colour roles for literal-colour product admission
@@ -492,6 +492,9 @@ fn emit_for_with_sites(
     let session = exact_core_plan::needs_session(p, used, base_links.opcodes);
     let mut out = native::body_links(p, session, module_development)?;
     let (flex, grid) = exact_core_plan::solvers::<STYLE_CHOICES>(p);
+    let sheet_headers =
+        host == AdmissionHost::UIKit && exact_core_plan::native_tables::needs_sheet_headers(p);
+    let flex = flex || sheet_headers;
     let buttons = p.nodes.iter().any(|n| exact_core_plan::button_box(p, &n));
     let (layout, layout_mask) = if terminal_surface {
         ("Some(exact_core_layout::driver_terminal)", 0)
@@ -686,13 +689,16 @@ fn emit_for_with_sites(
     let selection = has("style.user_select");
     let paragraphs = selection && exact_core_plan::uses_selectable_paragraph(p);
     let groups = selection && exact_core_plan::uses_selection_group(p);
-    let native = if native_mask == 0 && !paragraphs && !groups {
+    let native = if native_mask == 0 && !paragraphs && !groups && !sheet_headers {
         "None".to_owned()
     } else {
         let mut tables =
             format!("exact_core_plan::native_tables::NativeTables::select::<{native_mask}>()");
         if paragraphs || groups {
             write!(tables, ".with_selection({paragraphs}, {groups})").unwrap();
+        }
+        if sheet_headers {
+            tables.push_str(".with_sheet_headers()");
         }
         format!("Some(const {{ &{tables} }})")
     };
@@ -708,7 +714,7 @@ fn emit_for_with_sites(
     let edges: Vec<_> = edges.into_iter().collect();
     let clipboard = native::clipboard_admission_link(p);
     use exact_core_plan as plan;
-    use exact_plan::EventKind::{Scroll, Scrollend};
+    use exact_plan::EventKind::{Scroll, Scrolldragstart, Scrollend};
     let mut property_mask = layout_mask
         | (choices & DISPLAY_CHOICES)
         | providers
@@ -728,7 +734,7 @@ fn emit_for_with_sites(
         plan::SCROLL_ACTIONS,
         p.handlers
             .iter()
-            .any(|h| matches!(h.event, Scroll | Scrollend)),
+            .any(|h| matches!(h.event, Scroll | Scrollend | Scrolldragstart)),
     );
     select(plan::DELIVERED, delivers);
     select(plan::PAINT_ORDER, plan::needs_paint_order(used));

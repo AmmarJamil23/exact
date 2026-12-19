@@ -212,8 +212,7 @@ final class Revision {
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var presented: [UInt32] = []
   var raising: [UInt32] = []
-  struct Transform { let node: UInt32 }
-  var transforms: [Transform] = []
+  var macTransformNodes: [UInt32] = []
   var roles: [ExactSceneAuthored] = []
 }
 
@@ -648,8 +647,7 @@ func makeMacVideoView(_ id: UInt32) -> NSView { NSView() }
 func isWorldSceneKind(_ k: UInt32) -> Bool { false }
 func isMacWorldView(_ v: NSView) -> Bool { false }
 func makeMacWorldView() -> NSView { NSView() }
-func matchesMacFormControlView(_ v: NSView, kind: UInt32) -> Bool { false }
-func makeMacFormControlView(_ id: UInt32, kind: UInt32, host: SessionView) -> NSView { NSView() }
+func macFormControlView(_ kind: UInt32, _ old: NSView?, _ id: UInt32) -> NSView? { nil }
 func hasGlyphLinesRow(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func isMacGlyphTextView(_ v: NSView) -> Bool { false }
 func makeMacGlyphTextView() -> NSView { NSView() }
@@ -1319,7 +1317,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
 
   try! host.apply(
     makeRevision(&revNum, whole: false, roots: [1]) { rev, _ in
-      rev.transforms = [.init(node: 2)]
+      rev.macTransformNodes = [2]
       rev.raising = [2]
     })
   precondition(host.lastApplyPlacementCount == 1 && horizontal.configurations == 1)
