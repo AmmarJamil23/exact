@@ -223,7 +223,7 @@ pub(super) fn emit(
          let admittedButtons: [ButtonFace: [String]] = [{faces}]\n\
          @MainActor func buttonOpening(_ view: SessionView, _ open: Bool) -> Bool {{ false }}\n\
          @MainActor func prepareButtonMetrics(_ view: SessionView, _ raw: UnsafeMutableRawPointer, _ open: Bool) throws {{ try ButtonEnvironment.install(view, raw, open) }}\n\
-         @MainActor func refreshButtonMetrics(_ view: SessionView) {{ ButtonEnvironment.refresh(view) }}\n\
+         @MainActor func refreshButtonMetrics(_ view: SessionView, _: UITraitCollection?) {{ ButtonEnvironment.refresh(view) }}\n\
          @MainActor func measuredButton(_ view: SessionView, _ style: UInt32, _ size: UInt32) -> Bool {{ admittedButtons.keys.contains(ButtonFace(style: style, size: size)) }}\n"
     );
 }

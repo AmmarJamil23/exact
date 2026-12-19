@@ -292,11 +292,7 @@ final class GlassHost {
   ) {
     let removed = entries.removeValue(forKey: id)
     removed?.removePress()
-    if let parent, !keepingDisplay {
-      clearButtonStyle(id, view: parent)
-    } else {
-      styledButtons.remove(id)
-    }
+    clearButtonStyle(id, view: keepingDisplay ? nil : parent)
     guard !keepingDisplay, let entry = removed else { return }
     if !removingNode, let parent = parent ?? entry.effectView.superview {
       reparentChildren(from: entry.effectView.contentView, to: parent)
@@ -309,10 +305,14 @@ final class GlassHost {
 
   func refreshAppearance(on session: SessionView) {
     for id in entries.keys { sync(id, on: session) }
+    refreshButtons(on: session)
+  }
+
+  func refreshButtons(on session: SessionView) {
     for id in styledButtons { sync(id, on: session) }
   }
 
-  func clearButtonStyle(_ id: UInt32, view: UIView) {
+  func clearButtonStyle(_ id: UInt32, view: UIView?) {
     guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
     button.configurationUpdateHandler = nil
     button.configuration = nil
@@ -552,10 +552,13 @@ extension SessionView {
   }
 
   func prepareButtonMaterial(_ id: UInt32) {
-    guard let button = views[id] as? UIButton else { return }
-    let row: ExactSceneMaterial? = snapshot?.row(id, .material)
-    if row == nil || row?.button_style == 0 {
-      GlassHost.attached(to: self)?.clearButtonStyle(id, view: button)
+    guard let button = views[id] as? UIButton, !usesButtonMaterialStyle(self, id) else { return }
+    GlassHost.attached(to: self)?.clearButtonStyle(id, view: button)
+  }
+
+  func refreshButtonFonts(_ previous: UITraitCollection?) {
+    if previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
+      GlassHost.attached(to: self)?.refreshButtons(on: self)
     }
   }
 
