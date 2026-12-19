@@ -7,6 +7,8 @@ use exact_scene::{Entry, Presentation, Rows};
 #[derive(Default)]
 pub(super) struct Entries {
     pub rows: Rows<Entry>,
+    #[cfg(all(exact_native, exact_host_appkit))]
+    pub history: Option<Box<crate::input::wheel::History>>,
     inspector: Option<Inspector>,
     #[cfg(exact_host_appkit)]
     inspector_column: Option<exact_route::ColumnRect>,
@@ -213,6 +215,14 @@ pub(super) fn projection<const DATA: bool, const ROUTES: bool, const SELECT: u32
     let router = routes.router(value).expect("validated router");
     let url = routes.spelled(value, |router| spelled(plan, router))??;
     let mut entries = Entries::default();
+    #[cfg(all(exact_native, exact_host_appkit))]
+    if plan
+        .handlers
+        .iter()
+        .any(|h| h.event == exact_plan::EventKind::Historyswipe)
+    {
+        entries.history = Some(Box::new(crate::input::wheel::History::new(&router)));
+    }
     #[cfg(exact_native)]
     let selected = routes
         .table
@@ -375,6 +385,10 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
             {
                 next.attach(held);
             }
+        }
+        #[cfg(all(exact_native, exact_host_appkit))]
+        if let (Some(now), Some(before)) = (&mut next.history, entries.history.take()) {
+            now.follow(*before);
         }
         (*url, *entries) = (next_url, next);
     }
@@ -596,22 +610,27 @@ where
         if self.tests.seed == Seed::InertBack {
             return Verdict::Accepted;
         }
+        let step = self.back_step();
+        self.navigate(|table, _, _, router| step(table, router), writes)
+    }
+
+    pub(super) fn back_step(
+        &self,
+    ) -> impl FnOnce(&exact_route::Table, exact_route::Router) -> exact_route::Router
+           + use<DATA, EDITS, ROUTES, SELECT> {
         let inspector = self.live_inspector();
         let tab = self.tab_return().map(|(_, name)| String::from(name));
-        self.navigate(
-            |table, _, _, router| {
-                if let Some(i) =
-                    inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
-                {
-                    return exact_route::dismiss_group(table, router, i.detail).0;
-                }
-                if let Some(name) = tab {
-                    return exact_route::select(table, router, &name).0;
-                }
-                exact_route::back(table, router).0
-            },
-            writes,
-        )
+        move |table, router| {
+            if let Some(i) =
+                inspector.filter(|i| exact_route::top(&router).is_some_and(|e| e.id == i.visit))
+            {
+                return exact_route::dismiss_group(table, router, i.detail).0;
+            }
+            if let Some(name) = tab {
+                return exact_route::select(table, router, &name).0;
+            }
+            exact_route::back(table, router).0
+        }
     }
 
     /// Atomically dismiss a modal presentation group rooted at `modal_root_visit`,

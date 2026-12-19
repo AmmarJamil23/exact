@@ -754,6 +754,14 @@ Repeat R36 on iOS 27.2 with a four-second pause after each hinge change. On reop
 
 Record sidebar ownership before the first removal callback (LLP 1263.001 D1). The port and reference both accepted `eur` without another tap. The first result started 40⅓ points below the list top at all three stops. Its left edge moved from 340 to 20 and back to 340. Repeat with a drag that dismisses the keyboard and require it to stay down (LLP 1263.002 D1).
 
+### R100. Can the split change without moving the inspector?
+
+In `zoomed_inspector` on macOS 27.0.1, add 19 points on the left of the split at 125% zoom. Only the detail touches that edge. Read the split through the inspector’s `exactNativeChain`. Expect 19 on the split and 3 on the list. A stale parent reading fails even if the first row stays put.
+
+Add 7 points above the split’s children, 20 above the inspector’s content and 15 to the window’s 52. The session and window report 67 window points. The split reports 60.6 page points and the inspector 80.6. At 50% they report 141 and 161 page points. Check the local variable, automatic clip insets and displayed row, then remove the additions separately (LLP 1252).
+
+The right edge also depends on the frame. A pane ending at 1151.6 in a 1152-point page cleared 0.4 points before the list began. With 5 points on the split and 8 on the pane, AppKit supplied 12.6 on the right. Adding both insets in full overcounts that edge.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

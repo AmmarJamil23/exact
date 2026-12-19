@@ -3301,15 +3301,35 @@ dismissal against the picker window itself.
     ends of adjacent groups. Typing the first star to open emphasis
     can then leave the surrounding sections alone.
   - Otherwise try breaks every 32 lines. Use them only if every group
-    rules out escapes and quotes and the parser pairs every marker for
-    emphasis, strikethrough or inline code within its group. If that
-    fails, split only at explicit markers. A possible fence or table
-    alignment line prevents both splits. A pipe in ordinary prose
+    rules out escapes and quotes and the parser pairs every possible
+    delimiter for emphasis, strikethrough or inline code inside the
+    group. Apply the [inline rules](../markdown/src/inline.rs) to skip
+    three literal characters. An underscore between two Unicode letters
+    or numbers cannot start or end emphasis. Neither can a star with
+    whitespace on both sides. Strikethrough requires two tildes.
+    If the check fails, split only at explicit markers. A possible fence or
+    table alignment line prevents both splits. A pipe in ordinary prose
     alone does not. Use the block parser to check fence indentation
     and backticks in the info string. When either kind of block is
     possible, [classify the lines](../markdown/src/block.rs) before
     scanning inline markup. A table row can contain an apparent
     opening fence. A code sample can contain an entire table.
+  - [Compare styles](../host/windows/editor/tests/markdown.rs) with a
+    full parse as edits turn literal characters into the two ends of
+    a span 65 lines apart and back again. Include a star inside a word,
+    where it can still mark emphasis. In a [1 MiB document](../host/windows/form/tests/desktop/device.rs)
+    of 16,384 lines containing `*Report* for order_id: count * price ~20`,
+    replace the first letter of the middle report. Require 32 lines
+    of context, one new layout and the original pixels on restoration.
+    On Windows 11 x64 at 96 DPI, run four pairs of optimized builds.
+    Reverse the order in the middle two.
+    Time 200 replacements per process after 20 warmups. The median
+    of the four p95 times through GDI flush fell from 17.33 ms to
+    0.68 ms. Building the index took 10.46 ms instead of 2.54 ms.
+    Including the first draw, the median fell from 40.62 ms to
+    34.82 ms. These measurements exclude display refresh.
+    In eight separate pairs on emphasized lines without identifiers,
+    the same edit measured 0.67 ms before and 0.73 ms after at p95.
   - A table header and alignment line stay together. Give each data
     row its own layout group. [Style the cells](../markdown/src/style.rs)
     with the same inline parser used for the whole table. Delimiters

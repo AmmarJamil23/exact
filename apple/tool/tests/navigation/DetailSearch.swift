@@ -80,9 +80,10 @@ final class SessionView: UIView {
   func splitColumnNavs() -> [UINavigationController] { secondary.map { [$0] } ?? [] }
   func splitColumnNav(_ id: UInt32, _ col: UInt32) -> UINavigationController? { secondary }
   func take() {}
+  var reports = [UInt32]()
   func reportContentOwner(
     _ view: UIView, rect: CGRect, node: UInt32, generation: UInt32, session: UnsafeMutableRawPointer
-  ) {}
+  ) { reports.append(node) }
   func layoutEntries() { layoutSearchPanes(self) }
 }
 
@@ -249,6 +250,63 @@ private final class FadingLayer: CALayer {
   }
 }
 
+@MainActor
+private final class EdgeChange {
+  static let key = unsafeBitCast(EdgeChange.self, to: UnsafeRawPointer.self)
+  let send: @MainActor () -> Void
+  init(_ send: @escaping @MainActor () -> Void) { self.send = send }
+}
+
+// Deliver the trait callback without resizing either view or forcing a layout.
+@MainActor func watchOwnerEdge(_ view: UIView, changed: @escaping @MainActor () -> Void) {
+  objc_setAssociatedObject(
+    view, EdgeChange.key, EdgeChange(changed), .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+}
+
+@MainActor func arrangedParent(_ host: SessionView, _ node: UInt32) -> UIView? { host.views[node] }
+
+@MainActor private func checkPaneEdges(_ host: SessionView, _ results: UIView) {
+  let window = UIWindow(frame: host.bounds)
+  host.owner.view = host
+  window.rootViewController = host.owner
+  window.addSubview(host)
+  let pane = arrangedPane(host)
+  host.owner.addChild(pane)
+  host.views[30] = pane.view
+  host.addSubview(pane.view)
+  pane.didMove(toParent: host.owner)
+  host.session = Unmanaged.passUnretained(host).toOpaque()
+  defer {
+    host.session = nil
+    host.views[30] = nil
+    pane.willMove(toParent: nil)
+    pane.view.removeFromSuperview()
+    pane.removeFromParent()
+    window.rootViewController = nil
+    host.removeFromSuperview()
+    host.owner.view = nil
+  }
+  func drain() {
+    var finished = false
+    DispatchQueue.main.async { finished = true }
+    let deadline = Date(timeIntervalSinceNow: 2)
+    while !finished && Date() < deadline {
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    precondition(finished, "pane reports did not drain")
+  }
+  drain()
+  host.reports.removeAll()
+  for view in [results, pane.view!] {
+    let edge = objc_getAssociatedObject(view, EdgeChange.key) as? EdgeChange
+    edge?.send()
+    edge?.send()
+  }
+  precondition(host.reports.isEmpty, "pane reentered layout from a trait callback")
+  drain()
+  precondition(host.reports.sorted() == [20, 30], "missed or repeated pane bar edge")
+}
+
 @main
 enum Probe {
   @MainActor static func main() {
@@ -268,6 +326,7 @@ enum Probe {
     }
     bind()
     precondition(resultParent(host, 20)?.isHidden == false)
+    checkPaneEdges(host, resultParent(host, 20)!)
     let detail = ExactSceneEntry(node: 40, visit: 2, column: 1)
     scene.entries.append(detail)
     bind()

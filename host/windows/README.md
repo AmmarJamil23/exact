@@ -655,6 +655,11 @@ close the block and change the meaning of everything below it. In
 ordinary text, keep blank lines between paragraphs to limit how far
 the editor looks for a missing link bracket or emphasis marker.
 
+Try `*Report* for order_id: count * price ~20` on many consecutive
+lines. Only “Report” should be italic. Change `order_id` to `_id` on
+one line and to `order_` several lines below. The words between the
+underscores become italic. Undo the second edit to remove that span.
+
 In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
 on one line and `the museum*` on the next. The words on both lines
 are italic. Start the second line with `- [ ] ` to make a separate

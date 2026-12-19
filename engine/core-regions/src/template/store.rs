@@ -2,11 +2,14 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
+#[cfg(exact_core_no_std)]
+use alloc::collections::BTreeMap as FastMap;
 use alloc::rc::Rc;
 use exact_core::keyed::tree::{FieldEntry, FieldRun};
 use exact_core_eval::{run, Scope, Step, Trap};
 use exact_plan::{BindingsId, Code, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};
+#[cfg(not(exact_core_no_std))]
+use std::collections::HashMap as FastMap;
 
 use super::components::ComponentScope;
 use super::Lower;
@@ -285,8 +288,8 @@ impl ExecBody {
 pub(super) struct StepArena {
     lower: Lower,
     bodies: Vec<(Code, ExecBody)>,
-    by_span: BTreeMap<(u32, u32), u32>,
-    by_hash: BTreeMap<u64, u32>,
+    by_span: FastMap<(u32, u32), u32>,
+    by_hash: FastMap<u64, u32>,
 }
 
 impl StepArena {
@@ -294,8 +297,8 @@ impl StepArena {
         Self {
             lower,
             bodies: Vec::new(),
-            by_span: BTreeMap::new(),
-            by_hash: BTreeMap::new(),
+            by_span: FastMap::new(),
+            by_hash: FastMap::new(),
         }
     }
 

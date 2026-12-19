@@ -63,6 +63,7 @@ private final class MeasuredPane: UIViewController {
     view = UIView()
     view.clipsToBounds = true
     view.backgroundColor = .systemBackground
+    watchOwnerEdge(view) { [weak self] in self?.report() }
   }
 
   override func viewDidLayoutSubviews() {

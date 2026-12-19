@@ -114,9 +114,7 @@ struct AppReaderPreparation {
   reader.setAccessibilityIdentifier(testId ?? "")
   reader.setAccessibilityLabel(snapshot.name(id))
   guard doc != 0 else { reader.detach(); return true }
-  let source = stringBytes {
-    exact_snapshot_side_text(snapshot.raw, SceneTable.webviewsource.rawValue, UInt64(id), $0)
-  }
+  let source = snapshot.sideText(id, .webviewsource)
 "#);
     if !selected.reader_loads.is_empty() || !selected.reader_messages.is_empty() {
         swift.push_str(r#"  let send: @MainActor (SceneNativeEvent, [UInt32]?, String) -> Bool = { [weak host, weak reader] kind, listeners, value in

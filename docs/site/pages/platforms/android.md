@@ -30,7 +30,7 @@ exact build android --profile app-drop
 adb install -r .exact/build/android/app.apk
 ```
 
-The APK is in `.exact/build/android/` in the app's directory. Pass `--out` to write it elsewhere. A local test key signs it, so it installs on your own phones and emulators but is not for distribution. An emulator needs a 64-bit Arm system image. Open the app from the launcher, or start it with `adb`, replacing `com.example.myapp` with the app's `app.id`:
+The APK is in `.exact/build/android/` in the app's directory. Pass `--out` to write it elsewhere. A local test key signs it, so it installs on your own phones and emulators but is not for distribution. An emulator needs a 64-bit Arm system image. Open the app from the launcher, or start it with `adb`, replacing `com.example.myapp` with the [package name](#app-settings) from your build.
 
 ```sh
 adb shell am start -n com.example.myapp/exact.android.ExactActivity
@@ -40,7 +40,7 @@ The first build compiles the Android host, which takes a few minutes. After an e
 
 ## App settings
 
-- `app.id` is the package name. A hyphen in it becomes an underscore. `app.name` is the label under the icon.
+- Set `host.android.applicationId` to use an existing package name. The default is `app.id` with each hyphen replaced by an underscore. `app.name` is the label under the icon.
 - The app needs Android 10 (API level 29) or later, or Android 13 (API level 33) for an app with a game world. It targets API level 36.
 - Every app can use the network. Other permissions come from the packages the app uses, and `android.permissions` in `app.json` approves them, as [Ask for access](../../../@main/modules/AUTHORING.md#ask-for-access) describes.
 - A local build has no app icon or version name. [Export a mobile package](../../../@main/toolchain/guides/store.md) adds both, from `--icon`, `--version` and `--build-number`.

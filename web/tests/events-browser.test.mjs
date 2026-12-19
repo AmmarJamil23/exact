@@ -145,14 +145,14 @@ test('wheel actions preserve units and cancel only handled zooms', async () => {
         document.querySelector('[data-testid=zoom]').textContent];
     })()`);
     expect(await send({deltaMode:1, shiftKey:true, altKey:true})).toEqual(
-      [false, '32 17 -0.5 1.25 1 true false true false', '0 1']);
+      [false, '32 17 -0.5 1.25 1 true false true false changed false', '0 1']);
     expect(await send({deltaMode:2, ctrlKey:true})).toEqual(
-      [true, '32 17 -0.5 1.25 2 false true false false', '-32 2']);
+      [true, '32 17 -0.5 1.25 2 false true false false changed false', '-32 2']);
     expect(await send({deltaMode:0, metaKey:true})).toEqual(
-      [true, '32 17 -0.5 1.25 0 false false false true', '-96 4']);
+      [true, '32 17 -0.5 1.25 0 false false false true changed false', '-96 4']);
     // A refused turn rolls back its zoom and its request to consume the event.
     expect(await send({deltaY:0, ctrlKey:true})).toEqual(
-      [false, '32 17 -0.5 1.25 0 false false false true', '-96 4']);
+      [false, '32 17 -0.5 1.25 0 false false false true changed false', '-96 4']);
     const scale = await evaluate('visualViewport.scale');
     await evaluate(`window.handledWheel = new Promise(resolve => {
       document.querySelector('[data-testid=track]').addEventListener('wheel',

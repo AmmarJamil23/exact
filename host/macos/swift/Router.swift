@@ -35,6 +35,7 @@ final class AppRouteRoots {
   private(set) var visible = Set<UInt32>()
   private(set) var toolbarRoutes = Set<UInt32>()
   private(set) var showBack = false
+  private(set) var backAllowed = true
   private(set) var backRoute: UInt32?
 
   func contains(_ node: UInt32) -> Bool { nodes.contains(node) }
@@ -101,6 +102,7 @@ final class AppRouteRoots {
       let top: UInt32
       let pushed: Bool
     }
+    backAllowed = !entries.contains(where: entryBackWithheld)
     let tabbed = entries.contains { entryPresentedStack($0) != 0 }
     var columns: [SlotKey: UInt32] = [:]
     var stacks: [UInt32: Stack] = [:]
@@ -148,11 +150,11 @@ final class AppRouteRoots {
 
 extension SessionView {
   func performNavigationBack() -> Bool {
-    guard let session, !routeSheets.transitioning else { return false }
+    guard let session, routeRoots.backAllowed, !routeSheets.transitioning else { return false }
     let button = appToolbarBack(self)
     let generation = button.flatMap { snapshot?.node($0.id)?.generation }
     flushPendingFocusOut()
-    guard self.session == session else { return false }
+    guard self.session == session, routeRoots.backAllowed else { return false }
     if let button {
       guard let generation, let current = appToolbarBack(self), current.id == button.id,
         current.enabled, snapshot?.node(button.id)?.generation == generation

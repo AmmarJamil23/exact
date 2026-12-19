@@ -1016,6 +1016,16 @@ extension SessionView {{
         &navigation[start..end],
         &applier[search..after]
     );
+    // Exercise the mounted child without requiring the arrangement container SDK.
+    let arrangement = include_str!("../../swift/ArrangementHost.swift");
+    let pane = arrangement
+        .find("private final class MeasuredPane:")
+        .unwrap();
+    let end = arrangement[pane..].find("\n}\n").unwrap() + pane + 2;
+    let text = format!(
+        "{text}\n@MainActor\n{}\n@MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{ MeasuredPane(host, 30, 1) }}\n",
+        &arrangement[pane..end]
+    );
     let seed = tmp.path().join("SearchResults.swift");
     fs::write(&seed, &text).unwrap();
     compile_swift(&[&seed, &header, &probe], &[], &bin);
@@ -1047,6 +1057,16 @@ extension SessionView {{
         );
     }
     for (from, to, failure) in [
+        (
+            "view.isHidden = true\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "view.isHidden = true",
+            "missed or repeated pane bar edge",
+        ),
+        (
+            "view.backgroundColor = .systemBackground\n    watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "view.backgroundColor = .systemBackground",
+            "missed or repeated pane bar edge",
+        ),
         (
             "return [pane] + pages.dropFirst(index + 1)",
             "return [pane] + pages",

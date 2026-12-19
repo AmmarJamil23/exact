@@ -138,6 +138,69 @@ fn seeded_typing_in_independent_lines_keeps_the_parse_local() {
 }
 
 #[test]
+fn seeded_literal_punctuation_keeps_identifier_edits_local() {
+    for text in [
+        "order_id",
+        "café_東京",
+        "part_2_id",
+        "3 * 4",
+        "~100",
+        "*Report* for order_id: count * price ~20",
+    ] {
+        let row = format!("{text}\r\n");
+        let mut source = row.repeat(140);
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let byte = 64 * row.len();
+        let at = source[..byte].encode_utf16().count();
+        let mut previous = "";
+        for add in ["", "🦊 ", "_Ready_ ", "~~sold~~ ", ""] {
+            doc.replace(at..at + previous.encode_utf16().count(), add)
+                .unwrap();
+            source.replace_range(byte..byte + previous.len(), add);
+            assert_eq!(
+                doc.markdown().unwrap().context(64),
+                64..96,
+                "{text}: {add:?}"
+            );
+            check_styles(&doc, &source, add);
+            previous = add;
+        }
+    }
+}
+
+#[test]
+fn seeded_literal_markers_can_start_and_end_a_distant_span() {
+    for (literal, open, close) in [
+        ("a_b", " _b", "a_ "),
+        ("a_b", "(_b", "a_)"),
+        ("a_b", " _b", "a_!"),
+        (" * ", " *b", "a* "),
+        (" ~ b", " ~~b", "a~~ "),
+        (" * ", "a*b", "x*y"),
+    ] {
+        let row = format!("Item {literal} here\n");
+        let mut source = row.repeat(140);
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let before = doc.markdown().unwrap();
+        assert_eq!(before.context(64), 64..96, "{literal:?}");
+        for (line, replacement) in [(31, open), (96, close), (31, literal), (96, literal)] {
+            let start = line * row.len() + 5;
+            let change = start..start + literal.len();
+            doc.replace(change.clone(), replacement).unwrap();
+            source.replace_range(change, replacement);
+            check_styles(&doc, &source, replacement);
+            let mut view = doc.markdown().unwrap();
+            assert_eq!(
+                !view.line(64).is_empty(),
+                replacement == close,
+                "{open:?} {close:?}"
+            );
+        }
+        assert_eq!(doc.markdown().unwrap().context(64), before.context(64));
+    }
+}
+
+#[test]
 fn seeded_formatting_can_cross_a_previous_parse_boundary() {
     let line = "word\r\n";
     let initial = line.repeat(160);

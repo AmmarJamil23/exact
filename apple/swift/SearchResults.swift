@@ -42,6 +42,7 @@ private final class ResultPane: UIViewController {
     view.backgroundColor = .systemBackground
     view.clipsToBounds = true
     view.isHidden = true
+    watchOwnerEdge(view) { [weak self] in self?.report() }
   }
 
   override func viewDidLayoutSubviews() {
