@@ -424,6 +424,9 @@ test('a Mac companion can use a build tool that the app archive never reads', ()
     save();
     expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
     expect(receiptChanges(receipt, app)).toEqual([tool]);
+    rmSync(bin + '.d');
+    expect(receiptChanges(receipt, app)).toEqual([bin + '.d']);
+    expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

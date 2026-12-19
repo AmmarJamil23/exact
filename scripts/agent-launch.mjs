@@ -1119,6 +1119,7 @@ export function receiptChanges(receipt, app, { hashed = false, launch, retained 
   const deps = infos.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs).slice(0, 1);
   const helper = !retained && platform === 'macos' && build?.binary?.metadata?.host?.helper;
   if (helper) for (const path of products.keys()) if (basename(path) === helper) deps.push(path + '.d');
+  for (const info of deps) if (!existsSync(info)) return [shown(info)];
   // Skip unrelated app files even when Cargo watched them. A deleted input still counts.
   const skipped = path => { const at = resolve(ROOT, path); return within(app.dir, at) && existsSync(at) && skip(at); };
   // A file the build wrote and then read (a game's generated shells, declarations and baked assets; the GPU dylib it
