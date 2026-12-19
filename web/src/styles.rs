@@ -375,7 +375,7 @@ pub(crate) fn control_paint(
                 }
             } else if super::props::dataset(&b) {
                 for (property, value) in
-                    crate::expr::dataset::surface_colors(plan, b.expr).map_err(|why| (site, why))?
+                    crate::expr::dataset::surface_parts(plan, b.expr).map_err(|why| (site, why))?
                 {
                     super::props::surface_paint(plan, census, site, b, property, value)
                         .map_err(|why| (site, why))?;
@@ -466,13 +466,9 @@ pub(crate) fn node_styles(
                 if id == StyleId::Display
                     && node.style.display == exact_kernel_style::Display::Block
                     && crate::preview::managed(plan, &plan.node(exact_plan::NodesId(site)))
-                    && node
-                        .props
-                        .str(exact_kernel_style::PropId::Dataset)
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
-                        .is_some_and(|data| data["exact-frame-sizing"] == "content-height") =>
+                    && census.content_height_frames.contains(&(site as usize)) =>
             {
-                "display:var(--exact-preview-display,block);".into()
+                crate::preview::BLOCK.into()
             }
             Ok(css) => css,
             Err(reason) => {

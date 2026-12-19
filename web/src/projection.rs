@@ -528,6 +528,10 @@ pub(crate) fn project_plan<'p>(
     page.html.push_str(&page.activation);
     page.control_needs = crate::control::needs(plan, map, context.app);
     page.animation_style = crate::keyframes::stylesheet(plan);
+    // A routed template can mount its first preview after the document loads.
+    if live && !context.census.content_height_frames.is_empty() {
+        props::part_rule(plan, "data-exact-frame-sizing", "content-height").map_err(unsupported)?;
+    }
     page.part_style = plan.facts.part_rules.borrow().iter().cloned().collect();
     if crate::commands::popovers(plan, false) {
         page.part_style

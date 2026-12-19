@@ -245,6 +245,7 @@ test('sandboxed previews size and deliver readiness only from their current docu
     url = "${secondOrigin}/selected"
   view:
     column:
+      button "Switch project" press=next
       column display="grid" height=350:
         iframe src=url sandbox="" frame-sizing="content-height" max-height=240
       iframe src=url title="Block" sandbox="" display="block" max-height=180 frame-sizing="content-height"
@@ -258,7 +259,6 @@ test('sandboxed previews size and deliver readiness only from their current docu
       column height=200:
         iframe src=url title="Capped" sandbox="" max-height="40%" frame-sizing="content-height"
 ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="content-height" width="100%" max-height=240 display="none"').join('\n')}
-      button "Switch project" press=next
 `);
       publish();
       const at = url => frame => frame.parentFrame() === page.mainFrame() && frame.url() === url;
@@ -284,6 +284,28 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
         page.getByRole('button',{name:'Switch project'}).click(),
       ]);
       await height('exact-preview', 150);
+
+      site = resolve(app, 'reader');
+      writeFileSync(resolve(app,'app.contract'), `routes nav:
+  home "/" render=client
+  mail "/mail" render=client
+component App:
+  state url = "${origin}/message"
+  action visit(path: string):
+    nav = push(nav, path)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=visit:
+      button "Read" press=visit("/mail")
+      if top(nav).name == "mail":
+        iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
+        iframe src=url sandbox="" display="block" max-height=235 frame-sizing="content-height"
+`);
+      publish();
+      await page.goto(editor.url.href);
+      expect(await page.locator('iframe').count()).toBe(0);
+      await page.getByRole('button',{name:'Read'}).click();
+      await height('iframe', 480);
+      await height('exact-preview', 235);
     } finally { await page.close(); }
   } finally {
     await browser?.close();

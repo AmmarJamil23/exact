@@ -9,6 +9,12 @@ pub(crate) fn surface_paint(
     text: &str,
 ) -> Result<(), String> {
     use exact_kernel_style::StyleId;
+    if property == contract_lower::dataset::FRAME_SIZING {
+        if text == "content-height" {
+            census.content_height_frames.insert(site);
+        }
+        return Ok(());
+    }
     let parts = contract_lower::part_colors::components(property, text)?;
     let tuples = crate::mode::control_tuples(plan, exact_plan::NodesId(site as u32));
     let color = exact_plan::BindingsRow {
