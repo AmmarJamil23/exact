@@ -35,6 +35,16 @@ pub(crate) fn judged(
     Ok(judged_on(base, crate::check(base, vocab)?, members, vocab))
 }
 
+/// [`judged`] reusing an already-computed base folding.
+pub(crate) fn judged_with(
+    base: &str,
+    folding: Folding,
+    members: &[&[Op]],
+    vocab: &Vocab,
+) -> Judged {
+    judged_on(base, folding, members, vocab)
+}
+
 /// [`judged`] on a base whose folding is known.
 fn judged_on(base: &str, folding: Folding, members: &[&[Op]], vocab: &Vocab) -> Judged {
     let mut at = Judged {

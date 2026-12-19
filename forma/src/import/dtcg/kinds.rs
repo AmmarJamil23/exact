@@ -29,6 +29,20 @@ impl Resolve<'_> {
     /// the definition that has the type, not a copy of it (a long type over
     /// many aliases would otherwise be held once for each).
     pub(super) fn type_of(&self, path: &str) -> Option<String> {
+        {
+            let memo = self.types.borrow();
+            if let Some(&known) = memo.get(path) {
+                return known.and_then(|i| self.defs[i].ty.clone());
+            }
+        }
+        // Fast path: direct typed definition (no alias walk, zero HashSet/Vec/String allocs).
+        if let Some(&i) = self.w.get(path) {
+            let d = &self.defs[i];
+            if d.ty.is_some() {
+                self.types.borrow_mut().insert(path.to_string(), Some(i));
+                return d.ty.clone();
+            }
+        }
         let mut memo = self.types.borrow_mut();
         let (mut walked, mut on) = (Vec::new(), HashSet::new());
         let mut at = path.to_string();

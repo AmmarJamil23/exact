@@ -27,8 +27,13 @@ fn open_clock(plan: &[u8], session: u64) -> CoreEngine {
     }
     impl StyledPlatform for TextMetrics {
         fn measure(&self, r: &Measurement<'_>) -> Metrics {
-            let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-            Platform::measure(self, &text, r.runs[0].style.font_size, f32::INFINITY)
+            let chars: usize = r.runs.iter().map(|run| run.text.chars().count()).sum();
+            let size = r.runs[0].style.font_size;
+            Metrics {
+                width: chars as f32 * size,
+                height: size,
+                baseline: size,
+            }
         }
     }
     let decoded = Plan::decode(plan).expect("decode fixture plan");
