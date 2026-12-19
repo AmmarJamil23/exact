@@ -1,6 +1,6 @@
 {
   const root = document.currentScript.parentElement;
-  let current, timer;
+  let current, timer, touch, pointerX, pointerY;
   const observer = new MutationObserver(() => {
     if (current && !valid(current)) dismiss();
   });
@@ -49,6 +49,9 @@
       Math.round((left - box.left) * x) < port.clientLeft + port.clientWidth;
   }
   function dismiss(event) {
+    // Text inputs can match :focus-visible even when a tap focused them.
+    if (event?.type === 'pointerdown') touch = event.pointerType === 'touch';
+    if (event?.type === 'blur' || event?.type === 'pointercancel') touch = false;
     if (!current) return;
     const {anchor, tip, keyboard} = current;
     const open = tip.matches(':popover-open');
@@ -140,7 +143,6 @@
     if (current?.keyboard === keyboard && current.anchor.contains(event.target) &&
         !current.anchor.contains(event.relatedTarget instanceof Node ? event.relatedTarget : null)) dismiss();
   }
-  let pointerX, pointerY;
   function hover(event) {
     if (event.pointerType === 'touch') return;
     const moved = event.clientX !== pointerX || event.clientY !== pointerY;
@@ -154,12 +156,13 @@
   const pointerRoot = /*background{*/root === document.body ? document.documentElement : /*}else{*//*}background*/root;
   for (const type of ['pointerover', 'pointermove']) pointerRoot.addEventListener(type, hover);
   root.addEventListener('pointerout', event => leave(event, false));
-  root.addEventListener('focusin', event => arm(event, true));
+  root.addEventListener('focusin', event => !touch && arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));
   for (const type of ['pointerdown', 'pointercancel', 'scroll', 'close'])
     root.addEventListener(type, dismiss, true);
   root.addEventListener('keydown', event => {
-    /*keydown{*/if (current) dismiss();/*}else{*/if (event.key !== 'Escape' || !current) return;
+    touch = false;
+    /*keydown{*/dismiss();/*}else{*/if (event.key !== 'Escape' || !current) return;
     if (current.tip.matches(':popover-open')) event.preventDefault();
     dismiss();/*}keydown*/
   }, true);

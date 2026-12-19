@@ -291,6 +291,8 @@ export async function pointerHints(build, visit, engine) {
         button "Inner" width=100 height=40 aria-controls="inner-hint"
       text "Outer hint" id="outer-hint" role="tooltip" popover="manual"
       text "Inner hint" id="inner-hint" role="tooltip" popover="manual"
+      input aria-label="Filter" aria-describedby="field-hint" width=140 height=40
+      text "Search" id="field-hint" role="tooltip" popover="manual"
 `;
   await visitHints(build, visit, 'pointer-hints-' + engine, contract, async (page, tip, center) => {
     const a = page.getByRole('button', {name:'A'}), b = page.getByRole('button', {name:'B'});
@@ -347,6 +349,15 @@ export async function pointerHints(build, visit, engine) {
     await page.clock.runFor(380);
     await center(b, x - box.x);
     await page.mouse.up();
+
+    await page.getByRole('textbox').tap();
+    await page.clock.runFor(380);
+    expect(await page.locator('input:focus').count()).toBe(1);
+    expect(await tip.count()).toBe(0);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await page.clock.runFor(100);
+    expect(await tip.allTextContents()).toEqual(['Search']);
   });
 }
 
