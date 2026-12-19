@@ -30,8 +30,8 @@ pub use exact_plan_kernel_helpers::{
 use exact_core_engine::{Capability as EngineCapability, CoreEngine, DevStyleSnapshot, HostInputs};
 use exact_core_plan::native_tables::NativeTables;
 use exact_engine_api::{
-    CallFailure, CallFailureKind, Calls, Engine, Measurement, Metrics, Reply as EngineReply,
-    StyledPlatform, Ticket, Verdict, Viewport as EngineViewport,
+    CallFailure, CallFailureKind, Calls, Engine, Reply as EngineReply, Ticket, Verdict,
+    Viewport as EngineViewport,
 };
 use exact_kernel_style::style::roles;
 use exact_kernel_style::PropId;
@@ -43,38 +43,16 @@ use std::collections::BTreeMap;
 mod test_kernel;
 #[path = "window.rs"]
 mod window;
-pub use test_kernel::{Frame, Kernel, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId};
-
-pub struct Mono;
-impl StyledPlatform for Mono {
-    fn measure(&self, r: &Measurement<'_>) -> Metrics {
-        use exact_kernel_style::mono_text::{
-            FromStyleRows as _, Monospace, Paragraph, TextRun, TextStyle,
-        };
-        let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
-        let size = r.runs[0].style.font_size;
-        let runs = [TextRun::new(
-            &text,
-            TextStyle {
-                font_size: size,
-                ..TextStyle::from_style(&Default::default())
-            },
-        )];
-        let m = Monospace::default().measure(
-            &runs,
-            &Paragraph::from_style(&Default::default()),
-            r.width,
-        );
-        Metrics::new(m.width, m.height, m.first_baseline.unwrap_or(0.))
-    }
-}
+pub use test_kernel::{
+    first_scene, Frame, Kernel, Mono, NodeRef, Offer, SortedMap, TestKernel, TestNodeRef, ViewId,
+};
 
 pub fn from_plan_viewport(
     plan: Plan,
     session: u64,
     viewport: EngineViewport,
 ) -> Result<CoreEngine, String> {
-    build_engine(plan, session, viewport, None)
+    build_engine(plan, session, viewport, None, false)
 }
 
 fn build_engine(
@@ -82,13 +60,27 @@ fn build_engine(
     session: u64,
     viewport: EngineViewport,
     native: Option<&'static NativeTables>,
+    inspect_styles: bool,
 ) -> Result<CoreEngine, String> {
+    if plan.surface == "terminal" {
+        return CoreEngine::open_terminal(
+            plan,
+            session,
+            Box::new(Mono),
+            viewport,
+            exact_core_link::terminal(),
+        );
+    }
     let column = exact_kernel_style::style::metrics::column();
     let mut links = exact_core_link::dynamic(column);
     if native.is_none() && !plan.keyframes.is_empty() {
         links.styles = Some(test_kernel::snapshot_styles(column));
     }
-    links.native = native.or(links.native);
+    links.native = native.or(if inspect_styles {
+        Some(&NativeTables::STYLE_SNAPSHOT)
+    } else {
+        links.native
+    });
     links.property_mask = (links.property_mask & !exact_core_plan::TABS)
         | exact_core_plan::tabs(&plan)
         | exact_core_plan::IMAGES
@@ -498,7 +490,7 @@ impl<D: DataSource> Runner<D> {
         // accepts it, so a refused candidate leaves the live session intact.
         let roles = roles::Installed::new(roles::Roles::new(bridge::role_overrides(&plan)));
         let _scope = roles::bind(roles.roles());
-        let mut engine = build_engine(plan, 1, vp, native)?;
+        let mut engine = build_engine(plan, 1, vp, native, true)?;
         if viewport.preferences.bits() != 0 {
             Self::apply_preferences(&mut engine, viewport.preferences)?;
         }
@@ -628,8 +620,6 @@ impl<D: DataSource> Runner<D> {
     }
 
     pub fn set_full_evaluation(&mut self, _full: bool) {}
-
-    pub fn top_layer(&self, _ids: &[ViewId]) {}
 
     pub fn host_root_font_size(&self) -> f64 {
         f64::from(self.engine.viewport_sample().font)

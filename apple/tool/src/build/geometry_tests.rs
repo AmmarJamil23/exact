@@ -152,21 +152,29 @@ component App
 
 #[test]
 fn development_scroll_policy_requires_the_viewport_writer() {
-    for (scroll, viewport) in [(true, false), (false, true), (true, true)] {
-        let hooks = crate::build::swift_hooks::SwiftHooks {
-            development: true,
-            native_hints: true,
-            scroll,
-            viewport,
-            ..Default::default()
-        };
-        let mut out = String::new();
-        hooks.emit(&mut out);
-        assert_eq!(
-            out.contains("func scrollPolicyHook("),
-            scroll && viewport,
-            "scroll={scroll}, viewport={viewport}"
-        );
+    for (scroll, viewport) in [(false, false), (true, false), (false, true), (true, true)] {
+        for native_hints in [false, true] {
+            let hooks = crate::build::swift_hooks::SwiftHooks {
+                development: true,
+                native_hints,
+                scroll,
+                viewport,
+                ..Default::default()
+            };
+            let mut out = String::new();
+            hooks.emit(&mut out);
+            for reader in [
+                "func scrollPolicyHook(",
+                "ViewportScrollInsets.Policy",
+                "func appliedScrollMarginWidth(",
+            ] {
+                assert_eq!(
+                    out.contains(reader),
+                    scroll && viewport,
+                    "{reader} with scroll={scroll}, viewport={viewport}, native_hints={native_hints}"
+                );
+            }
+        }
     }
 }
 
@@ -193,6 +201,10 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         let mut out = String::new();
         hooks.emit(&mut out);
         assert_eq!(out.contains("ExactSceneScrollPolicy"), selected);
+        assert_eq!(
+            out.contains("func appliedScrollMarginWidth("),
+            declaration.starts_with("-exact-scroll-content-inset=")
+        );
         assert_eq!(out.contains("exact_session_scroll_terms("), selected);
         assert!(!out.contains("class GeometryScroll:"));
     }
@@ -408,6 +420,64 @@ fn a_development_build_links_the_margin_writers_only_with_the_native_scene_table
                 crate::build::scene_headers(false, false, native_hints, false, false, false);
             assert_eq!(header.contains(row), native_hints, "{row} in Scene.h");
             assert_eq!(out.contains(row), native_hints, "{row} in Links.swift");
+        }
+    }
+}
+
+#[test]
+fn mounted_owner_refresh_includes_each_native_pane() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation/arranged_keyboard.contract"
+    ))
+    .unwrap();
+    let owner = owner_policy(&plan);
+    assert!(owner.arrangement && owner.owner_keyboard);
+    for scroll in [false, true] {
+        let mut out = String::new();
+        crate::build::swift_hooks::SwiftHooks {
+            owner,
+            scroll,
+            viewport: true,
+            window_host: true,
+            ..Default::default()
+        }
+        .emit(&mut out);
+        let body = |name: &str| out.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
+        let keyboard = body("func refreshOwnerKeyboards(");
+        assert!(keyboard.contains("refreshMountedOwners(view)"));
+        let refresh = body("func refreshMountedOwners(");
+        assert!(refresh.contains("reportSearchOwners(view)"));
+        assert_eq!(refresh.contains("Arrangements.installed(view)"), scroll);
+        assert_eq!(
+            refresh.contains("for pane in state.roots.values { pane.report() }"),
+            scroll
+        );
+    }
+}
+
+#[test]
+fn inline_editor_uses_only_selected_scroll_credit() {
+    for attr in [
+        "",
+        r#" padding-top="env(safe-area-inset-top)""#,
+        r#" -exact-scroll-content-inset="0 0 -12px""#,
+    ] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=140{attr}\n      input aria-label=\"Notes\"\n"
+        ))
+        .unwrap();
+        for field in [false, true] {
+            let mut out = String::new();
+            crate::build::swift_hooks::SwiftHooks {
+                owner: owner_policy(&plan),
+                field,
+                scroll: true,
+                viewport: true,
+                ..Default::default()
+            }
+            .emit(&mut out);
+            assert_eq!(out.contains("func reorderCredit("), field);
+            assert_eq!(out.contains("?.reorder.edges"), field && !attr.is_empty());
         }
     }
 }

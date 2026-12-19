@@ -521,7 +521,7 @@ extension SessionView {
         guard scroll.contentSize != size else { return }
         #if VIEWPORT && SCROLL
           if positions[id] == nil, scrollInsets.cover || usesScrollPadding(self) {
-            positions[id] = .init(scroll)
+            positions[id] = .init(scroll, sameChildren: oldChildren[id] == nil)
           }
         #endif
         scroll.contentSize = size
@@ -806,7 +806,8 @@ extension SessionView {
     #endif
     announceModal()
     #if ALERTS
-      dialogues.refresh(replaced: Set(generations), animated: prevAnim && !whole)
+      dialogues.refresh(
+        replaced: Set(generations), reframed: frameSet, animated: prevAnim && !whole)
     #endif
     #if STATUS_ANNOUNCEMENTS
       postStatus(inertNodes)
@@ -856,8 +857,7 @@ extension SessionView {
       #if ALERTS
         adoptedPromptFields.remove(id)
       #endif
-      if let field = views[id] as? UITextField { retireField(id, field) }
-      if let view = views[id] { retireTextArea(self, id, view) }
+      if let input = views[id] as? TextInputView { retireField(id, input) }
     #endif
     #if ACCESSIBILITY
       if let element = accessObjects.removeValue(forKey: id)?.1 {
@@ -968,8 +968,7 @@ extension SessionView {
     #else
       let tier = n.tier
     #endif
-    let shownTier = textSelectionTier(self, id, tier)
-    switch shownTier {
+    switch tier {
     case .nothing:
       remove(id)
     case .layer:
@@ -990,7 +989,7 @@ extension SessionView {
           ? PlatformScroll.self
           : (n.kind == SceneKind.box.rawValue ? PlatformBox.self : PlatformLabel.self)
       if n.kind == SceneKind.canvas.rawValue { type = canvasViewType() ?? type }
-      if n.kind == SceneKind.video.rawValue { type = videoViewType(self) ?? type }
+      if n.kind == SceneKind.video.rawValue { type = videoViewType(self, id) ?? type }
       if n.kind == SceneKind.nativeview.rawValue { type = nativeViewType(self) ?? type }
       if n.kind == SceneKind.text.rawValue { type = tier2TextViewType(id) ?? type }
       type = selectedViewType(self, n) ?? type
@@ -1315,36 +1314,21 @@ private func prepareRowRasterApply<T: UIView>(
 // Opt-in multiline textarea hooks (`LLP 1245.000` S2, `P9`); concrete `Links.swift`
 // overloads outrank these only when the plan contains a `textarea`.
 @inline(__always) private func installEditor<T: UIView>(_: T, _: UIView) {}
-@inline(__always) private func retireTextArea<T: UIView>(_: T, _: UInt32, _: UIView) {}
 @inline(__always)
 func applyTextAreaGate<T: UIView>(_: T, _: UIView, enabled: Bool, node: ExactSceneNode) {}
-@inline(__always)
-private func videoViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always)
+private func videoViewType<T: UIView>(_: T, _: UInt32) -> UIView.Type? { nil }
 private func videoFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func retireVideo<T: UIView>(_: T, _: UIView, keepingDisplay: Bool) {}
-@inline(__always)
 private func isVideoViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always)
 private func nativeViewType<T: UIView>(_: T) -> UIView.Type? { nil }
-@inline(__always)
 private func nativeViewFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func frameNewNativeView<T: UIView>(_: T, _: UIView, _: CGRect) -> Bool { false }
-@inline(__always)
 private func retireNativeView<T: UIView>(_: T, _: UIView) {}
-@inline(__always)
 private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always)
 private func affectsNativeRootScroll<T: UIView>(_: T, _: UIView) -> Bool { false }
-@inline(__always)
 private func materialFace<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func prepareButtonMaterialHook<T: UIView>(_: T, _: UInt32) {}
-@inline(__always)
 private func materialMountTargetHook<T: UIView>(_: T, _ view: UIView) -> UIView { view }
-@inline(__always)
 private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDisplay: Bool) {}
 @inline(__always) private func syncTabBarHostHook<T: UIView>(_: T) {}
 @inline(__always) private func mountTabBarAccessoryHook<T: UIView>(
@@ -1425,9 +1409,6 @@ private func retireMaterial<T: UIView>(_: T, _: UInt32, _: UIView, keepingDispla
   -> UIView.Type
 { type }
 @inline(__always) private func applyForegroundBlur<T: UIView>(_: T, _: UInt32) {}
-@inline(__always) private func textSelectionTier<T: UIView, U>(_: T, _: UInt32, _ tier: U) -> U {
-  tier
-}
 @inline(__always) private func applyTextSelection<T: UIView>(_: T, _: UInt32, _: UIView, _: Bool) {}
 @inline(__always) private func retireTextSelection<T: UIView>(_: T, _: UIView) {}
 @inline(__always) private func refreshTextSelection<T: UIView>(_: T) {}
