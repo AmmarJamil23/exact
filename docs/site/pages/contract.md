@@ -512,87 +512,84 @@ component App:
 
 ## Components, providers and slots
 
-A component that another component uses is a child component. Its parameters (props) follow its name, and each use passes them by name. A parameter can have a default value. A parameter of type `action(T)` lets the child call an action of its parent.
+A child component takes named parameters (props) after its name or in a `props:` block. Here `Step` takes an action from its parent and an amount that defaults to one.
 
 ```contract
-type Contact = {
-  id: string,
-  name: string,
-  starred: bool,
-}
-
 component App:
-  state contacts: Contact[64] = [
-    Contact(id="1", name="Home", starred=false),
-    Contact(id="2", name="Work", starred=true),
-  ]
-  action star(id: string):
-    contacts = contacts.map(c => c.id == id ? c with { starred: !c.starred } : c)
+  state count = 0
+  action add(n: number):
+    count = count + n
   view:
-    column(gap=8, padding=16):
-      for c in contacts key=c.id:
-        ContactRow(contact=c, toggle=star)
+    row:
+      Step(add=add)
+      Step(add=add, amount=5)
+      text(count.toString())
 
-component ContactRow(contact: Contact, toggle: action(string), compact: bool = false):
-  state expanded = false
-  action flip:
-    expanded = !expanded
+component Step(add: action(number), amount: number = 1):
   view:
-    column(gap=4):
-      row(gap=8):
-        text(contact.name)
-        button(contact.starred ? "Unstar" : "Star", press=toggle(contact.id))
-        button(expanded ? "Less" : "More", press=flip)
-      if expanded && !compact:
-        text(`ID ${contact.id}`)
+    button(`Add ${amount}`, press=add(amount))
 ```
 
-- A `props:` block inside the component is the other spelling of the same parameters.
-- A child can have its own `state`, `derive` and `action`. Under a `for`, each row has its own copy, which stays with the row's key when the list changes order and goes away with the row.
+Each use of a child has its own state, derives and actions. In a `for` loop a child's state follows its key when rows move and goes away when that row leaves.
 
 ### provide and inject
 
-`provide` makes a value available to every component in the providing component's view, without a prop at each use. A component reads it with `inject` and its type. The nearest providing component wins.
-
-```contract
-component App:
-  state dense = true
-  provide:
-    dense
-  view:
-    column:
-      Label(text="First")
-      Label(text="Second")
-
-component Label(text: string):
-  inject:
-    dense: bool
-  view:
-    text(text, padding=(dense ? 4 : 12))
-```
-
-A bare name, as `dense` here, provides the value of that name. `name = expr` provides a computed value, and an action can be provided too.
+Use `provide:` to share a value or action with components in a view. A child asks for it by name and type under `inject:`. The nearest provider wins. A bare name provides that value. Write `name = expr` to compute or rename it.
 
 ### Slots
 
-A component that says `slot` takes the elements indented under its use, and shows them where its view says `children`. A layout is written once, and each screen fills it.
+A component with a `slot` places the elements under its use wherever its view says `children`. Those elements read their **caller's** providers. In this example, `Format` arranges the buttons, so it owns the selection and provides the action. Moving `provide:` into `ToggleGroup` leaves the buttons without a provider.
 
 ```contract
 component App:
   view:
-    column(gap=16):
-      Section(title="Today"):
-        text("Two meetings")
-      Section(title="Tomorrow"):
-        text("Nothing planned")
+    column(gap=12, padding=16):
+      Format(label="Title")
+      Format(label="Body")
 
-component Section(title: string):
+component Format(label: string):
+  state current = "Bold"
+  action select(value: string):
+    current = value
+  provide:
+    label
+    current
+    select
+  view:
+    ToggleGroup(title=label):
+      ToggleItem(value="Bold")
+      ToggleItem(value="Italic")
+      text(current, testId=label)
+
+component ToggleGroup(title: string):
   slot
   view:
-    column(gap=8):
-      text(title, font-weight=700)
+    row(role="group", aria-label=title, gap=8):
+      text(title)
       children
+
+component ToggleItem(value: string):
+  inject:
+    label: string
+    current: string
+    select: action(string)
+  view:
+    button(value, aria-pressed=(current == value), press=select(value), testId=`${label}-${value}`)
 ```
+
+Save this [test](testing.md) as `app.test.contract` beside the example. Changing the title leaves the body alone.
+
+```contract-test
+test "Each group keeps its selection":
+  tap "Title-Italic"
+  expect text "Title" == "Italic"
+  expect text "Body" == "Bold"
+  tap "Body-Italic"
+  tap "Title-Bold"
+  expect text "Body" == "Italic"
+```
+
+To reuse the pair, copy the last two components into `ui/toggle.contract` and add `use { ToggleGroup, ToggleItem } from "./ui/toggle.contract"` at the top of `app.contract`. Merge any [design tokens](forma.md#light-and-dark) into `app.forma`. A toggle announces its state with `aria-pressed`. If a copied component also uses `data-state`, add `"state"` to the `data` list in `app.json`.
 
 ## Routes and overlays
 
