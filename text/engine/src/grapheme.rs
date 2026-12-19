@@ -78,36 +78,84 @@ pub fn restart_distance(mut before: impl Iterator<Item = char>) -> usize {
     distance
 }
 
-pub fn boundaries(text: &str) -> Vec<usize> {
-    crate::work::finish(boundary_steps(text, 0, &mut Default::default()))
+/// Compact grapheme-cluster boundaries. Pure ASCII without `\r` has a boundary
+/// at every byte offset `0..=len` without allocating a `Vec<usize>`.
+pub(crate) enum GraphemeBounds {
+    EveryByte(usize),
+    Explicit(Vec<usize>),
 }
+
+impl GraphemeBounds {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::EveryByte(len) => len + 1,
+            Self::Explicit(bounds) => bounds.len(),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn contains(&self, byte: usize) -> bool {
+        match self {
+            Self::EveryByte(len) => byte <= *len,
+            Self::Explicit(bounds) => bounds.binary_search(&byte).is_ok(),
+        }
+    }
+}
+
+pub fn boundaries(text: &str) -> Vec<usize> {
+    match crate::work::finish(boundary_steps_compact(
+        text,
+        0,
+        None,
+        &mut Default::default(),
+    )) {
+        GraphemeBounds::EveryByte(len) => (0..=len).collect(),
+        GraphemeBounds::Explicit(bounds) => bounds,
+    }
+}
+
 /// The boundaries of `text`, which has `scalars` characters or fewer: the list takes its
 /// room once, so a boundary written moves none before it.
-pub(crate) async fn boundary_steps(
+pub(crate) async fn boundary_steps_compact(
     text: &str,
     scalars: usize,
+    known_ascii: Option<bool>,
     work: &mut crate::work::Work,
-) -> Vec<usize> {
+) -> GraphemeBounds {
+    let ascii = match known_ascii {
+        Some(a) => a,
+        None => crate::work::is_ascii(text, work).await,
+    };
     let bytes = text.as_bytes();
-    if crate::work::is_ascii(text, work).await {
-        let mut bounds = Vec::with_capacity(bytes.len() + 1);
+    if ascii {
+        let mut cr_chunk = None;
         for (n, chunk) in bytes.chunks(256).enumerate() {
             charge_chunk!(work, chunk.len());
-            // CRLF is the only ASCII pair without a boundary, even across chunks.
-            let mut next = n * 256;
-            let end = next + chunk.len();
-            let from = next.saturating_sub(1);
-            for (offset, _) in text[from..end].match_indices('\r') {
-                let lf = from + offset + 1;
-                if lf < end && bytes[lf] == b'\n' {
-                    bounds.extend(next..lf);
-                    next = lf + 1;
+            if chunk.contains(&b'\r') {
+                cr_chunk = Some(n);
+                break;
+            }
+        }
+        let Some(first_cr) = cr_chunk else {
+            return GraphemeBounds::EveryByte(bytes.len());
+        };
+        let mut bounds = Vec::with_capacity(bytes.len() + 1);
+        bounds.extend(0..first_cr * 256);
+        for (n, chunk) in bytes.chunks(256).enumerate().skip(first_cr) {
+            if n > first_cr {
+                charge_chunk!(work, chunk.len());
+            }
+            let base = n * 256;
+            for (k, &b) in chunk.iter().enumerate() {
+                let i = base + k;
+                if !(b == b'\n' && i > 0 && bytes[i - 1] == b'\r') {
+                    bounds.push(i);
                 }
             }
-            bounds.extend(next..end);
         }
         bounds.push(bytes.len());
-        return bounds;
+        return GraphemeBounds::Explicit(bounds);
     }
     let mut state = GraphemeState::default();
     let mut bounds = Vec::with_capacity(scalars + 1);
@@ -118,7 +166,7 @@ pub(crate) async fn boundary_steps(
         }
     }
     bounds.push(text.len());
-    bounds
+    GraphemeBounds::Explicit(bounds)
 }
 
 #[cfg(test)]

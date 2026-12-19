@@ -135,20 +135,24 @@ impl Default for ShapeParagraph {
         Self::with_capacity(0)
     }
 }
+#[inline]
+fn hash_paragraph_str(text: &str) -> u64 {
+    if text.is_ascii() {
+        text.bytes()
+            .fold(0u64, |h, b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+    } else {
+        text.chars()
+            .fold(0u64, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch))
+    }
+}
 impl From<&str> for ShapeParagraph {
     fn from(text: &str) -> Self {
-        let mut paragraph = Self::with_capacity(text.len());
-        for ch in text.chars() {
-            paragraph.push(ch);
-        }
-        paragraph
+        Self::from(String::from(text))
     }
 }
 impl From<String> for ShapeParagraph {
     fn from(text: String) -> Self {
-        let hash = text
-            .chars()
-            .fold(0u64, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch));
+        let hash = hash_paragraph_str(&text);
         Self(alloc::rc::Rc::new(ParagraphBytes { text, hash }))
     }
 }

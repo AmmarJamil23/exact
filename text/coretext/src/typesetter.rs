@@ -230,9 +230,11 @@ impl CoreTextTypesetter {
 
     /// The advance of a space in `font`, the unit of a tab stop.
     fn space_advance(&mut self, font: FontId) -> f64 {
-        let string = attributed(&[0x20], self.fonts().font(font), None);
-        let line = CtTypesetter::new(&string, None).line(whole(1), 0.);
-        line.expect("a line").width()
+        self.fonts().space_advance(font, |face| {
+            let string = attributed(&[0x20], face, None);
+            let line = CtTypesetter::new(&string, None).line(whole(1), 0.);
+            line.expect("a line").width()
+        })
     }
 }
 
