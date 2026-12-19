@@ -246,6 +246,10 @@ final class SessionView: SessionViewBase {
   a.expect([])
   a.apply(true)
   a.expect(["size"])
+  a.scene.header.generation += 1
+  a.apply()
+  a.move(0)
+  precondition(!a.observers.hasListeners && !a.observers.scheduled)
   b.expect([])
   b.scene.scroll = false
   b.setFrameSize(CGSize(width: 90, height: 60))

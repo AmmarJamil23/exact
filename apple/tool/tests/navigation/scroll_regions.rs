@@ -1,6 +1,6 @@
 #[cfg(target_os = "macos")]
 #[test]
-fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
+fn document_regions_and_scroll_extents_keep_clipped_ports_stationary() {
     use exact_apple_tool::root;
     use std::{fs, path::Path, process::Command};
 
@@ -112,35 +112,28 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
     let seed_app_margin = margin_method.replacen("view.setNeedsLayout()", "", 1);
     assert_ne!(seed_app_margin, margin_method);
 
-    let seed_ext = extents.replacen(
-        "return raw <= owner.frame.width ? min(raw, max(0, fit)) : nil",
-        "return (snap.row(id, .scrollextent) as ExactSceneScrollExtent?)?.width ?? 0 == 0 && raw <= owner.frame.width ? min(raw, max(0, fit)) : nil",
+    let seed_fractional_clipped = extents.replacen(
+        "guard scroll.maximumZoomScale == 1, let owner = snapshot.node(id), width <= owner.frame.width",
+        "guard scroll.maximumZoomScale == 1, rowWidth == 0, let owner = snapshot.node(id), width <= owner.frame.width",
         1,
     );
-    assert_ne!(seed_ext, extents);
+    assert_ne!(seed_fractional_clipped, extents);
 
-    let seed_vp = viewport_src.replacen(
-        "next.replace(old, on: scroll)\n        let after = scroll.adjustedContentInset\n        if after.left != before.left || after.right != before.right || marginChanged {\n          refitScrollWidth(self, scroll, id, shrinkOnly: false)\n        }",
-        "next.replace(old, on: scroll)",
+    let seed_authored_margin = extents.replacen(
+        "port -= inset.left + inset.right - appliedScrollMarginWidth(self, id)",
+        "port -= inset.left + inset.right",
         1,
     );
-    assert_ne!(seed_vp, viewport_src);
+    assert_ne!(seed_authored_margin, extents);
 
-    let seed_adj = viewport_src.replacen(
-        "refitScrollWidth(host, self, id, shrinkOnly: true)",
-        "_ = (host, id)",
+    let seed_late_plain = viewport_src.replacen(
+        "if after.left != before.left || after.right != before.right || marginChanged {\n          refitScrollWidth(self, scroll, id)\n        }",
+        "",
         1,
     );
-    assert_ne!(seed_adj, viewport_src);
+    assert_ne!(seed_late_plain, viewport_src);
 
-    let seed_pregrow = extents.replacen(
-        "return raw <= owner.frame.width ? min(raw, max(0, fit)) : nil",
-        "return raw <= owner.frame.width ? min(raw, max(0, fit)) : raw",
-        1,
-    );
-    assert_ne!(seed_pregrow, extents);
-
-    let variants: [(&str, &str, &str, &str, &str, &str, bool, &str); 7] = [
+    let variants: [(&str, &str, &str, &str, &str, &str, bool, &str); 6] = [
         (
             "clean",
             &fold_src,
@@ -172,44 +165,34 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
             "viewLayoutMarginsDidChange did not schedule layout",
         ),
         (
-            "seed_clipped_width",
+            "seed_fractional_clipped",
             &fold_src,
             &viewport_src,
-            &seed_ext,
+            &seed_fractional_clipped,
             refit,
             margin_method,
             false,
-            "clipped horizontal extent gained sideways travel",
+            "clipped fractional width exceeded port",
         ),
         (
-            "seed_late_inset",
+            "seed_authored_margin",
             &fold_src,
-            &seed_vp,
+            &viewport_src,
+            &seed_authored_margin,
+            refit,
+            margin_method,
+            false,
+            "authored D5.1 margins lost horizontal travel",
+        ),
+        (
+            "seed_late_plain",
+            &fold_src,
+            &seed_late_plain,
             extents,
             refit,
             margin_method,
             false,
-            "removing horizontal inset did not restore port width",
-        ),
-        (
-            "seed_adjusted_inset",
-            &fold_src,
-            &seed_adj,
-            extents,
-            refit,
-            margin_method,
-            false,
-            "adjustedContentInsetDidChange left sideways travel",
-        ),
-        (
-            "seed_pregrow_overflow",
-            &fold_src,
-            &viewport_src,
-            &seed_pregrow,
-            refit,
-            margin_method,
-            false,
-            "refitScrollWidth undid pre-grown overflowing width",
+            "late plain side inset gained sideways travel",
         ),
     ];
 
@@ -218,7 +201,14 @@ fn document_regions_and_clipped_scroll_width_prevent_sideways_travel() {
         let handles: Vec<_> = variants
             .iter()
             .map(|&(name, fold, vp, ext, rf, mcb, expect_ok, needle)| {
-                scope.spawn(move || (name, expect_ok, needle, run_variant(name, fold, vp, ext, rf, mcb)))
+                scope.spawn(move || {
+                    (
+                        name,
+                        expect_ok,
+                        needle,
+                        run_variant(name, fold, vp, ext, rf, mcb),
+                    )
+                })
             })
             .collect();
         for handle in handles {

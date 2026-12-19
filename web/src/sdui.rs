@@ -827,6 +827,7 @@ const backoffs = [];
 const pushErrs = [];
 const sentHeaders = [];
 let attempt = 0;
+let badFrameSignal = null;
 
 const mockPushFetch = async (_url, init) => {
   attempt++;
@@ -852,6 +853,7 @@ const mockPushFetch = async (_url, init) => {
     };
   }
   if (attempt === 2) {
+    badFrameSignal = init.signal;
     let sent = false;
     return {
       ok: true,
@@ -932,6 +934,7 @@ sub.cancel();
 if (backoffs[0] !== 250 || backoffs[1] !== 500 || backoffs[2] !== 1000 || backoffs[3] !== 250) {
   throw new Error(`unexpected backoff schedule: ${JSON.stringify(backoffs)}`);
 }
+if (!badFrameSignal?.aborted) throw new Error("refused push frame left its connection open");
 if (!pushErrs.includes("StreamTimeout")) throw new Error(`expected StreamTimeout in ${JSON.stringify(pushErrs)}`);
 if (!pushHost._x3state?.hasSkeleton || pushHost._x3state.lastSeq !== 5n || pushHost._x3state.pushEpoch !== 9001n) {
   throw new Error("complete Done-delimited cold checkpoint did not commit");

@@ -54,19 +54,16 @@ class SessionViewBase: NSView {
     }
     let header = change.header
     guard header.revision == scene.header.revision else { return }
+    revision = header.revision
     if session != header.session || generation != header.generation {
       readings.removeAll()
       order.removeAll()
       session = header.session
       generation = header.generation
-    }
-    revision = header.revision
-    pending = []
-    if order.isEmpty && change.sites.isEmpty {
-      layout = false
-      if scheduledDelay != nil { cancelSchedule() }
+    } else if order.isEmpty && change.sites.isEmpty {
       return
     }
+    pending = []
     if !readings.isEmpty {
       for row in change.removals
       where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {

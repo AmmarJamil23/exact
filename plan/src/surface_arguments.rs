@@ -64,11 +64,17 @@ const fn copy<const N: usize>(out: &mut [u8; N], mut at: usize, bytes: &[u8]) ->
 /// names in bind order. A record that does not parse, or two records naming
 /// one surface differently, is refused.
 pub fn declared(bytes: &[u8]) -> Result<BTreeMap<String, Vec<String>>, String> {
-    // Assemble the marker on the stack in two pieces so this function's own
-    // rodata never carries a contiguous record marker when linked into a product.
-    let mut marker = [0u8; MARKER.len()];
-    marker[0] = core::hint::black_box(MARKER[0]);
-    marker[1..].copy_from_slice(&MARKER[1..]);
+    // A leading NUL can come from linker padding. Break the marker in
+    // the middle so the scanner cannot declare a surface in its own binary.
+    const MID: usize = MARKER.len() / 2;
+    const SPLIT: [u8; MARKER.len()] = {
+        let mut bytes = [0; MARKER.len()];
+        copy(&mut bytes, 0, MARKER);
+        bytes[MID] = 0;
+        bytes
+    };
+    let mut marker = core::hint::black_box(SPLIT);
+    marker[MID] = const { MARKER[MID] };
     let shift = marker_shifts(&marker);
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut from = 0;

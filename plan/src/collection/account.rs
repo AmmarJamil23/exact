@@ -261,9 +261,7 @@ impl Plan {
         let mut code_reader = self.code.reader();
         let reply = |m: u32| slots + self.mutation(MutationsId(m)).slot.0 as usize;
         for (i, row) in self.actions.iter().enumerate() {
-            let Some(bytes) = code_reader.get(row.body) else {
-                continue;
-            };
+            let bytes = code_reader.get(row.body).expect("validated code range");
             let mut reader = Reader::new(&bytes);
             let mut visits = 0;
             while !reader.is_empty() {
@@ -296,9 +294,7 @@ impl Plan {
         // it: an item, a binding or a position `depth` frames out is a read of
         // that region's node. Each unit is scanned once.
         let mut edges = |dependent, code, owner: Option<crate::ArmsId>| {
-            let Some(bytes) = code_reader.get(code) else {
-                return;
-            };
+            let bytes = code_reader.get(code).expect("validated code range");
             let mut reader = Reader::new(&bytes);
             let mut visits = 0;
             while !reader.is_empty() {
@@ -462,9 +458,7 @@ impl Plan {
                 if found.is_some() {
                     return;
                 }
-                let Some(bytes) = code_reader.get(code) else {
-                    return;
-                };
+                let bytes = code_reader.get(code).expect("validated code range");
                 let mut reader = Reader::new(&bytes);
                 let mut visits = 0;
                 while !reader.is_empty() {

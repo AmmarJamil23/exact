@@ -151,19 +151,18 @@ enum ParsedKey<'a> {
     Wildcard,
 }
 
-enum ParsedMessage<'a, F> {
+enum ParsedMessage<'a> {
     Simple(&'a str),
     Match {
         selector: &'a str,
         numeric_plural: bool,
-        _marker: core::marker::PhantomData<F>,
     },
 }
 
 fn parse_message<'a>(
     text: &'a str,
     mut on_variant: impl FnMut(ParsedKey<'a>, &'a str),
-) -> Result<ParsedMessage<'a, ()>, String> {
+) -> Result<ParsedMessage<'a>, String> {
     let trimmed = text.trim();
     if !trimmed.starts_with('.') {
         validate_message(text)?;
@@ -277,7 +276,6 @@ fn parse_message<'a>(
     Ok(ParsedMessage::Match {
         selector,
         numeric_plural,
-        _marker: core::marker::PhantomData,
     })
 }
 
@@ -305,7 +303,6 @@ pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
         ParsedMessage::Match {
             selector,
             numeric_plural,
-            ..
         } => Ok(CompiledMessage::Match {
             selector: selector.to_string(),
             numeric_plural,
@@ -314,23 +311,15 @@ pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
     }
 }
 
-fn collect_placeholders<'a>(text: &'a str, out: &mut BTreeSet<&'a str>) -> Result<(), String> {
-    out.clear();
-    match parse_message(text, |_, pattern| {
-        for p in placeholders(pattern) {
-            out.insert(p);
-        }
-    })? {
-        ParsedMessage::Simple(pat) => {
-            for p in placeholders(pat) {
-                out.insert(p);
-            }
-        }
+fn collect_placeholders(text: &str) -> Result<BTreeSet<&str>, String> {
+    let mut names = BTreeSet::new();
+    match parse_message(text, |_, pattern| names.extend(placeholders(pattern)))? {
+        ParsedMessage::Simple(pat) => names.extend(placeholders(pat)),
         ParsedMessage::Match { selector, .. } => {
-            out.insert(selector);
+            names.insert(selector);
         }
     }
-    Ok(())
+    Ok(names)
 }
 
 impl CompiledMessage {
@@ -468,8 +457,7 @@ pub fn audit_locale_catalogs(
         return issues;
     };
 
-    let mut base_placeholders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    let mut scratch: BTreeSet<&str> = BTreeSet::new();
+    let mut base_placeholders = BTreeMap::new();
     for (key, msg) in base {
         if !referenced_keys.contains(key) {
             issues.push(CatalogIssue::UnusedKey {
@@ -477,9 +465,9 @@ pub fn audit_locale_catalogs(
                 key: key.clone(),
             });
         }
-        match collect_placeholders(msg, &mut scratch) {
-            Ok(()) => {
-                base_placeholders.insert(key.as_str(), scratch.iter().copied().collect());
+        match collect_placeholders(msg) {
+            Ok(names) => {
+                base_placeholders.insert(key.as_str(), names);
             }
             Err(error) => issues.push(CatalogIssue::InvalidMessage {
                 locale: base_locale.to_string(),
@@ -508,12 +496,10 @@ pub fn audit_locale_catalogs(
                     key: key.clone(),
                 }),
                 Some(translated) => {
-                    match collect_placeholders(translated, &mut scratch) {
-                        Ok(()) => {
+                    match collect_placeholders(translated) {
+                        Ok(found) => {
                             if let Some(expected) = base_placeholders.get(key.as_str()) {
-                                let matches = expected.len() == scratch.len()
-                                    && expected.iter().copied().eq(scratch.iter().copied());
-                                if !matches {
+                                if &found != expected {
                                     issues.push(CatalogIssue::PlaceholderMismatch {
                                         locale: locale.clone(),
                                         key: key.clone(),
@@ -521,7 +507,7 @@ pub fn audit_locale_catalogs(
                                             .iter()
                                             .map(|s| (*s).to_string())
                                             .collect(),
-                                        found: scratch.iter().map(|s| (*s).to_string()).collect(),
+                                        found: found.into_iter().map(str::to_string).collect(),
                                     });
                                 }
                             }

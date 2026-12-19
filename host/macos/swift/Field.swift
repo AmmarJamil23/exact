@@ -86,17 +86,19 @@ struct MacPlaceholderCache: Equatable {
   static func == (l: Self, r: Self) -> Bool {
     l.alignment == r.alignment && l.lineBreakMode == r.lineBreakMode
       && (l.font === r.font || l.font == r.font) && (l.color === r.color || l.color == r.color)
-      && l.text == r.text
+      && sameMacFieldValue(l.text, r.text)
   }
 }
 
 extension NSTextField {
   func installLineCell(_ cell: NSTextFieldCell) {
     self.cell = cell
-    (isEditable, isSelectable, isBezeled, drawsBackground, usesSingleLineMode) = (
-      true, true, true, true, true
-    )
+    isEditable = true
+    isSelectable = true
+    isBezeled = true
     bezelStyle = .roundedBezel
+    drawsBackground = true
+    usesSingleLineMode = true
   }
 
   func applyPlaceholder(_ text: String, colour: NSColor?, dark: Bool = false) {
@@ -116,7 +118,7 @@ extension NSTextField {
     } else {
       insetCell?.placeholderCache = nil
       if placeholderAttributedString != nil { placeholderAttributedString = nil }
-      if placeholderString != text { placeholderString = text }
+      if !sameMacFieldValue(placeholderString ?? "", text) { placeholderString = text }
       return
     }
     let resolvedFont = font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
@@ -486,10 +488,7 @@ class SceneTextAreaView: NSTextView {
   private func makePlaceholder() -> NSTextField {
     let f = NSTextField(labelWithString: "")
     f.setAccessibilityElement(false)
-    (f.isEditable, f.isSelectable, f.isBordered, f.drawsBackground, f.isHidden) = (
-      false, false, false, false, true
-    )
-    f.textColor = .placeholderTextColor
+    f.isHidden = true
     f.lineBreakMode = .byWordWrapping
     f.maximumNumberOfLines = 0
     return f
@@ -517,7 +516,9 @@ class SceneTextAreaView: NSTextView {
       text: text, color: resolved, font: targetFont, alignment: alignment,
       lineBreakMode: .byWordWrapping)
     if !attached || placeholderCache != key {
-      if placeholderField.stringValue != text { placeholderField.stringValue = text }
+      if !sameMacFieldValue(placeholderField.stringValue, text) {
+        placeholderField.stringValue = text
+      }
       if placeholderField.textColor != resolved { placeholderField.textColor = resolved }
       if placeholderField.alignment != alignment { placeholderField.alignment = alignment }
       if placeholderField.font != targetFont { placeholderField.font = targetFont }

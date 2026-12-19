@@ -476,8 +476,14 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         .unwrap(),
     );
     assert_eq!(rel.len(), 1);
-    assert!(matches!(
-        rel[0].kind,
-        GestureCommitKind::PanRelease { vx, vy } if vx.is_finite() && vy.is_finite()
-    ));
+    // The contact's last 40 ms: (80, 110) to (120, 140).
+    assert!(
+        matches!(
+            rel[0].kind,
+            GestureCommitKind::PanRelease { vx, vy }
+                if (vx - 1000.0).abs() < 1.0 && (vy - 750.0).abs() < 1.0
+        ),
+        "{:?}",
+        rel[0].kind
+    );
 }

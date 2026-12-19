@@ -1013,10 +1013,16 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
         frame: &empty_frame,
         pass: Some(&pass),
         pass_extent: None,
-        pass_reads: BTreeSet::new(),
+        pass_reads: SmallHandleSet::default(),
         pipeline: Some((pipeline, pipe_desc)),
-        groups: BTreeMap::from([(0, tex_group)]),
-        vertices: BTreeSet::new(),
+        groups: {
+            let mut g = [None; 8];
+            g[0] = Some(tex_group);
+            g
+        },
+        groups_extra: BTreeMap::new(),
+        vertex_mask: 0,
+        vertices_extra: BTreeSet::new(),
         indexed: None,
         constant: false,
         run: [None; 2],
@@ -1211,4 +1217,237 @@ fn sampler_anisotropy_validation_enforces_range_and_linear_filters() {
             .expect_err("seeded skip-bounds must fail")
             .contains("anisotropy 0")
     );
+}
+
+#[test]
+fn small_inline_sets_and_bind_group_tables_handle_overflow_past_inline_capacity() {
+    let mut table = ResourceTable::new(1, Capabilities::default());
+    let mut setup = Vec::new();
+    let mut bytes = Vec::new();
+    let vs = ByteRange {
+        offset: bytes.len() as u32,
+        length: 7,
+    };
+    bytes.extend_from_slice(b"vs_main");
+    let fs = ByteRange {
+        offset: bytes.len() as u32,
+        length: 7,
+    };
+    bytes.extend_from_slice(b"fs_main");
+    let wgsl = ByteRange {
+        offset: bytes.len() as u32,
+        length: 12,
+    };
+    bytes.extend_from_slice(b"@vertex fn()");
+
+    let buf = Handle::<Buffer>::new(0, 1);
+    setup.push(Command::CreateBuffer(
+        buf,
+        BufferDesc {
+            size: 4096,
+            usage: BufferUsage::UNIFORM | BufferUsage::VERTEX,
+        },
+    ));
+    let color = Handle::<Texture>::new(0, 1);
+    let color_view = Handle::<TextureView>::new(0, 1);
+    setup.push(Command::CreateTexture(
+        color,
+        TextureDesc {
+            size: Size {
+                width: 16,
+                height: 16,
+            },
+            format: Format::Bgra8Unorm,
+            usage: TextureUsage::RENDER_ATTACHMENT,
+            samples: SampleCount::One,
+            layers: 0,
+        },
+    ));
+    setup.push(Command::CreateTextureView(color_view, color));
+
+    // 10 sampled textures (> 8 inline SmallHandleSet capacity).
+    let mut reads = Vec::new();
+    for i in 1..=10u32 {
+        let tex = Handle::<Texture>::new(i, 1);
+        setup.push(Command::CreateTexture(
+            tex,
+            TextureDesc {
+                size: Size {
+                    width: 8,
+                    height: 8,
+                },
+                format: Format::Rgba8Unorm,
+                usage: TextureUsage::TEXTURE_BINDING,
+                samples: SampleCount::One,
+                layers: 0,
+            },
+        ));
+        setup.push(Command::CreateTextureView(Handle::new(i, 1), tex));
+        reads.push(tex);
+    }
+
+    // Bind group layout with bindings past bit 63 (0, 63, 64, 128) to exercise bitmask overflow.
+    let bgl = Handle::<BindGroupLayout>::new(0, 1);
+    setup.push(Command::CreateBindGroupLayout(
+        bgl,
+        [0, 63, 64, 128]
+            .into_iter()
+            .map(|binding| BindingLayout {
+                binding,
+                visibility: Stages::Vertex,
+                kind: BindingKind::Uniform,
+            })
+            .collect(),
+    ));
+    let bg = Handle::<BindGroup>::new(0, 1);
+    setup.push(Command::CreateBindGroup(
+        bg,
+        bgl,
+        [0, 63, 64, 128]
+            .into_iter()
+            .map(|binding| Binding {
+                binding,
+                resource: BindingResource::Buffer(buf, 0, 256),
+            })
+            .collect(),
+    ));
+
+    // Pipeline layout requiring 10 bind group slots (0..10 > 8 inline array).
+    let pl = Handle::<PipelineLayout>::new(0, 1);
+    setup.push(Command::CreatePipelineLayout(pl, vec![bgl; 10]));
+    let shader = Handle::<ShaderModule>::new(0, 1);
+    setup.push(Command::CreateShaderModule(
+        shader,
+        wgsl,
+        Capabilities::default(),
+    ));
+    let pipe = Handle::<RenderPipeline>::new(0, 1);
+    setup.push(Command::CreateRenderPipeline(
+        pipe,
+        PipelineDesc {
+            layout: pl,
+            shader,
+            vertex_entry: vs,
+            fragment_entry: Some(fs),
+            vertices: vec![],
+            targets: vec![ColorTarget {
+                format: Format::Bgra8Unorm,
+                blend: None,
+                write_mask: 15,
+            }],
+            depth: None,
+            topology: Topology::TriangleList,
+            strip_index: None,
+            samples: SampleCount::One,
+            cull: Cull::None,
+            front: FrontFace::Ccw,
+        },
+    ));
+    let changes = validate(
+        &Frame {
+            commands: setup,
+            bytes,
+        },
+        &table,
+    )
+    .unwrap();
+    table.commit(changes);
+
+    // Duplicate binding 64 (> 63 bitmask) must be refused.
+    let dup_bg = Frame {
+        commands: vec![Command::CreateBindGroup(
+            Handle::new(1, 1),
+            bgl,
+            vec![
+                Binding {
+                    binding: 64,
+                    resource: BindingResource::Buffer(buf, 0, 256),
+                },
+                Binding {
+                    binding: 64,
+                    resource: BindingResource::Buffer(buf, 0, 256),
+                },
+            ],
+        )],
+        bytes: vec![],
+    };
+    assert!(validate(&dup_bg, &table).is_err());
+
+    // Pass with 10 reads + 10 bind groups (slots 0..10): succeeds when slot 9 is bound.
+    let mut cmds = vec![
+        Command::BeginRenderPass(PassDesc {
+            colors: vec![ColorAttachment {
+                view: color_view,
+                resolve: None,
+                load: ColorLoad::Clear([
+                    Scalar::new(0.0),
+                    Scalar::new(0.25),
+                    Scalar::new(0.5),
+                    Scalar::new(1.0),
+                ]),
+                store: Store::Store,
+            }],
+            depth: None,
+            reads: reads.clone(),
+            pass: 0,
+        }),
+        Command::SetPipeline(pipe),
+    ];
+    for slot in 0..10u32 {
+        cmds.push(Command::SetBindGroup(slot, bg));
+    }
+    cmds.push(Command::Draw(
+        Span { start: 0, end: 3 },
+        Span { start: 0, end: 1 },
+    ));
+    cmds.push(Command::EndRenderPass);
+    let ok_frame = Frame {
+        commands: cmds.clone(),
+        bytes: vec![0xAB; 4096],
+    };
+    validate(&ok_frame, &table).unwrap();
+
+    // Wire round-trip (recorded + live) preserves [Scalar; 4] clear array and raw arena bytes.
+    let encoded = encode(&ok_frame);
+    let decoded = decode(&encoded).unwrap();
+    assert_eq!(decoded, ok_frame);
+    let mut live = Vec::new();
+    ok_frame.encode_live(&mut live);
+    assert_eq!(Frame::decode_live(&live).unwrap(), ok_frame);
+    // Truncated arena payload fails cleanly.
+    assert!(decode(&encoded[..encoded.len() - 1]).is_err());
+
+    // Missing bind group slot 9 (in overflow map) must be refused.
+    cmds.retain(|c| !matches!(c, Command::SetBindGroup(9, _)));
+    assert!(
+        validate(
+            &Frame {
+                commands: cmds,
+                bytes: vec![]
+            },
+            &table
+        )
+        .is_err()
+    );
+
+    // Read-write hazard against color attachment appended past 8 inline reads must be refused.
+    reads.push(color);
+    let hazard = Frame {
+        commands: vec![
+            Command::BeginRenderPass(PassDesc {
+                colors: vec![ColorAttachment {
+                    view: color_view,
+                    resolve: None,
+                    load: ColorLoad::Load,
+                    store: Store::Store,
+                }],
+                depth: None,
+                reads,
+                pass: 0,
+            }),
+            Command::EndRenderPass,
+        ],
+        bytes: vec![],
+    };
+    assert!(validate(&hazard, &table).is_err());
 }

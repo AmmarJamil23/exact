@@ -1,4 +1,4 @@
-use super::{Changed, Live, Validation, Validator, arena, require, text};
+use super::{Changed, Live, SmallHandleSet, Validation, Validator, arena, require, text};
 use crate::*;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -73,12 +73,18 @@ impl<'a> Validator<'a> {
             expected.len() == entries.len(),
             "binding count; fix: supply each declared binding",
         )?;
-        let mut seen = BTreeSet::new();
+        let mut seen_mask = 0u64;
+        let mut seen_extra = BTreeSet::new();
         for e in entries {
-            require(
-                seen.insert(e.binding),
-                "duplicate binding; fix: supply each binding once",
-            )?;
+            let fresh = if e.binding < 64 {
+                let bit = 1u64 << e.binding;
+                let was = seen_mask & bit != 0;
+                seen_mask |= bit;
+                !was
+            } else {
+                seen_extra.insert(e.binding)
+            };
+            require(fresh, "duplicate binding; fix: supply each binding once")?;
             let kind = expected
                 .get(&e.binding)
                 .ok_or("unknown binding; fix: match the layout")?;
@@ -245,7 +251,7 @@ impl<'a> Validator<'a> {
             width: (size.width >> mip).max(1),
             height: (size.height >> mip).max(1),
         };
-        let mut writes = BTreeSet::new();
+        let mut writes = SmallHandleSet::default();
         let mut extent = None;
         for (v, depth) in p
             .colors
@@ -316,7 +322,7 @@ impl<'a> Validator<'a> {
                 )?;
             }
         }
-        let mut reads = BTreeSet::new();
+        let mut reads = SmallHandleSet::default();
         for h in &p.reads {
             let d = self.table.texture(h)?;
             require(
@@ -352,8 +358,7 @@ impl<'a> Validator<'a> {
         self.pass_reads = reads;
         self.constant = false;
         self.pipeline = None;
-        self.groups.clear();
-        self.vertices.clear();
+        self.clear_pass_bindings();
         self.indexed = None;
         self.forget(Changed::Pass);
         Ok(())
@@ -430,13 +435,12 @@ impl<'a> Validator<'a> {
         )?;
         match target {
             PresentTarget::Surface { surface, .. } => {
-                require(
-                    self.table.surfaces.contains(surface),
-                    &format!(
+                if !self.table.surfaces.contains(surface) {
+                    return Err(format!(
                         "surface {} is not attached; fix: attach surface {} before presenting",
                         surface.0, surface.0
-                    ),
-                )?;
+                    ));
+                }
                 require(
                     d.usage.contains(TextureUsage::RENDER_ATTACHMENT),
                     "surface usage; fix: declare RENDER_ATTACHMENT",

@@ -77,7 +77,11 @@ impl<T: Wire> Wire for Vec<T> {
         if n > r.0.len() {
             return Err(DecodeError("length exceeds input"));
         }
-        (0..n).map(|_| T::get(r)).collect()
+        let mut out = Vec::with_capacity(n.min(1024));
+        for _ in 0..n {
+            out.push(T::get(r)?);
+        }
+        Ok(out)
     }
     #[cfg(any(test, not(target_arch = "wasm32")))]
     fn examples_for(_browser: bool) -> Vec<Self> {
@@ -120,11 +124,11 @@ impl<T: Wire, const N: usize> Wire for [T; N] {
         }
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        (0..N)
-            .map(|_| T::get(r))
-            .collect::<Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| DecodeError("array"))
+        let mut items: [Option<T>; N] = [const { None }; N];
+        for slot in &mut items {
+            *slot = Some(T::get(r)?);
+        }
+        Ok(std::array::from_fn(|i| items[i].take().unwrap()))
     }
     #[cfg(any(test, not(target_arch = "wasm32")))]
     fn examples_for(_browser: bool) -> Vec<Self> {
@@ -284,6 +288,12 @@ fn encode_into(
     #[cfg(all(test, debug_assertions))] excess: bool,
 ) -> usize {
     out.clear();
+    let cmd_est = if frame.commands.len() <= 1 {
+        frame.commands.len() * 4
+    } else {
+        frame.commands.len().saturating_mul(24)
+    };
+    out.reserve(24 + cmd_est + frame.bytes.len() + size_of::<u64>());
     out.extend_from_slice(FRAME_MAGIC);
     (FRAME_VERSION | if live { LIVE } else { 0 }).put(out);
     frame.commands.put(out);
@@ -323,11 +333,16 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, DecodeError> {
     if r.take(4)? != FRAME_MAGIC || u32::get(&mut r)? != FRAME_VERSION {
         return Err(DecodeError("magic or version"));
     }
-    let frame = Frame::get(&mut r)?;
+    let commands = Vec::<Command>::get(&mut r)?;
+    let n = usize::try_from(u64::get(&mut r)?).map_err(|_| DecodeError("length overflow"))?;
+    let arena = r.take(n)?.to_vec();
     if !r.0.is_empty() {
         return Err(DecodeError("trailing bytes"));
     }
-    Ok(frame)
+    Ok(Frame {
+        commands,
+        bytes: arena,
+    })
 }
 pub(crate) fn checksum(bytes: &[u8]) -> u64 {
     checksum_evaluated(

@@ -88,6 +88,7 @@ pub struct LaunchSet<S = String> {
 
 /// The most rows a set holds: a plan that would derive more derives none.
 pub const LAUNCH_ROWS: usize = 8;
+const TERM_NODES: u32 = 256;
 
 /// The plan as the derivation reads it. Each declared source's name, each header and each
 /// Forma token's name is read here and counted as it is read, so a scan added to the
@@ -95,6 +96,7 @@ pub const LAUNCH_ROWS: usize = 8;
 pub struct Reads<'p> {
     /// The plan.
     pub plan: &'p Plan,
+    code: crate::code_pool::CodeReader<'p>,
     visits: [u32; 8],
     /// The instructions, term nodes and bytes of text the resource being read has spent.
     spent: [u32; 3],
@@ -195,29 +197,23 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
         let (mut rows, mut refused, mut over) = (Vec::<LaunchRow<S>>::new(), vec![], vec![]);
         let mut reads = Reads {
             plan,
+            code: plan.code.reader(),
             visits: [0; 8],
             spent: [0; 3],
         };
         let mut lookup = lookup(&mut reads);
-        let mut code_reader = plan.code.reader();
         let mut asked = Vec::with_capacity(plan.resources.len());
-        let mut has_placeholder = false;
+        let mut placeholder = Vec::new();
         for r in &plan.resources {
             asked.push(r.source);
-            has_placeholder |= r.placeholder.is_some();
+            if let Some(p) = r.placeholder {
+                if placeholder.is_empty() {
+                    placeholder.resize(plan.resources.len(), false);
+                }
+                placeholder[p.0 as usize] = true;
+            }
         }
         asked.sort_unstable();
-        let placeholder = if has_placeholder {
-            let mut flags = vec![false; plan.resources.len()];
-            for r in &plan.resources {
-                if let Some(p) = r.placeholder {
-                    flags[p.0 as usize] = true;
-                }
-            }
-            flags
-        } else {
-            Vec::new()
-        };
         let is_duplicate = |s: StrId| {
             let i = asked.partition_point(|&x| x < s);
             i + 1 < asked.len() && asked[i + 1] == s
@@ -232,12 +228,9 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             // is gated on `true`, a node of its row.
             reads.spent = [0, u32::from(r.gate.len == 0), 0];
             reads.visits[2] = reads.visits[2].saturating_add(reads.spent[1]);
-            let mut gate =
-                (r.gate.iter().next()).map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
-                    decided(
-                        plan.arg(g).expr,
-                        (&mut reads, &mut lookup, &mut code_reader),
-                    )
+            let mut gate = (r.gate.iter().next())
+                .map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
+                    decided(plan.arg(g).expr, (&mut reads, &mut lookup))
                 });
             let why = match fetch {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
@@ -261,91 +254,89 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
                         "a templated header"
                     }
-                    (parts, lookup) => {
-                        match read(r, &mut gate, &parts, (&mut reads, lookup, &mut code_reader)) {
-                            Err(why) => why,
-                            Ok((gate, args)) => {
-                                let is_post = plan.str(f.method) == "POST";
-                                let body_kind = if !is_post {
-                                    LaunchBody::Empty
-                                } else if plan.str(f.body) == "graphql" {
-                                    let doc = plan.str(f.document);
-                                    if !is_readonly_graphql_document(doc) {
-                                        refused.push((
-                                            name.into(),
-                                            "not a read-only GraphQL query",
-                                            Some(gate),
-                                        ));
-                                        continue;
-                                    }
-                                    LaunchBody::Graphql(S::from(doc))
-                                } else {
-                                    // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
-                                    let query_doc = plan
-                                        .fetch_parts(f.params)
-                                        .map(|(n, _)| n)
-                                        .zip(&args)
-                                        .find(|(n, _)| *n == "query")
-                                        .and_then(|(_, term)| match term {
-                                            Launch::Literal(v) => v.as_str(),
-                                            _ => None,
-                                        });
-                                    if !query_doc.is_some_and(is_readonly_graphql_document) {
-                                        refused.push((name.into(), "not a GET", Some(gate)));
-                                        continue;
-                                    }
-                                    LaunchBody::Json
-                                };
-                                // The ninth row discards the set; none is built past it.
-                                if rows.len() == LAUNCH_ROWS || !over.is_empty() {
-                                    over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
-                                    over.push((name.into(), gate));
+                    (parts, lookup) => match read(r, &mut gate, &parts, (&mut reads, lookup)) {
+                        Err(why) => why,
+                        Ok((gate, args)) => {
+                            let is_post = plan.str(f.method) == "POST";
+                            let body_kind = if !is_post {
+                                LaunchBody::Empty
+                            } else if plan.str(f.body) == "graphql" {
+                                let doc = plan.str(f.document);
+                                if !is_readonly_graphql_document(doc) {
+                                    refused.push((
+                                        name.into(),
+                                        "not a read-only GraphQL query",
+                                        Some(gate),
+                                    ));
                                     continue;
                                 }
-                                let text = |id| S::from(plan.str(id));
-                                let accept =
-                                    parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
-                                let content_type = parts
-                                    .iter()
-                                    .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
-                                let default_accept =
-                                    (!accept).then_some(("Accept", "application/json"));
-                                let default_ct = (is_post && !content_type)
-                                    .then_some(("Content-Type", "application/json"));
-                                let mut headers = Vec::with_capacity(
-                                    parts.len()
-                                        + usize::from(default_accept.is_some())
-                                        + usize::from(default_ct.is_some()),
-                                );
-                                headers.extend(
-                                    parts
-                                        .into_iter()
-                                        .chain(default_accept)
-                                        .chain(default_ct)
-                                        .map(|(n, v)| (n.into(), v.into())),
-                                );
-                                let mut bound_args = Vec::with_capacity(args.len());
-                                bound_args.extend(
-                                    plan.fetch_parts(f.params)
-                                        .map(|(n, _)| S::from(n))
-                                        .zip(args),
-                                );
-                                reads.visits[6] += 1;
-                                rows.push(LaunchRow {
-                                    resource: name.into(),
-                                    source: text(r.source),
-                                    method: text(f.method),
-                                    url: text(f.url),
-                                    origin: text(f.origin),
-                                    headers,
-                                    body: body_kind,
-                                    gate,
-                                    args: bound_args,
-                                });
+                                LaunchBody::Graphql(S::from(doc))
+                            } else {
+                                // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
+                                let query_doc = plan
+                                    .fetch_parts(f.params)
+                                    .map(|(n, _)| n)
+                                    .zip(&args)
+                                    .find(|(n, _)| *n == "query")
+                                    .and_then(|(_, term)| match term {
+                                        Launch::Literal(v) => v.as_str(),
+                                        _ => None,
+                                    });
+                                if !query_doc.is_some_and(is_readonly_graphql_document) {
+                                    refused.push((name.into(), "not a GET", Some(gate)));
+                                    continue;
+                                }
+                                LaunchBody::Json
+                            };
+                            // The ninth row discards the set; none is built past it.
+                            if rows.len() == LAUNCH_ROWS || !over.is_empty() {
+                                over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
+                                over.push((name.into(), gate));
                                 continue;
                             }
+                            let text = |id| S::from(plan.str(id));
+                            let accept =
+                                parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
+                            let content_type = parts
+                                .iter()
+                                .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+                            let default_accept =
+                                (!accept).then_some(("Accept", "application/json"));
+                            let default_ct = (is_post && !content_type)
+                                .then_some(("Content-Type", "application/json"));
+                            let mut headers = Vec::with_capacity(
+                                parts.len()
+                                    + usize::from(default_accept.is_some())
+                                    + usize::from(default_ct.is_some()),
+                            );
+                            headers.extend(
+                                parts
+                                    .into_iter()
+                                    .chain(default_accept)
+                                    .chain(default_ct)
+                                    .map(|(n, v)| (n.into(), v.into())),
+                            );
+                            let mut bound_args = Vec::with_capacity(args.len());
+                            bound_args.extend(
+                                plan.fetch_parts(f.params)
+                                    .map(|(n, _)| S::from(n))
+                                    .zip(args),
+                            );
+                            reads.visits[6] += 1;
+                            rows.push(LaunchRow {
+                                resource: name.into(),
+                                source: text(r.source),
+                                method: text(f.method),
+                                url: text(f.url),
+                                origin: text(f.origin),
+                                headers,
+                                body: body_kind,
+                                gate,
+                                args: bound_args,
+                            });
+                            continue;
                         }
-                    }
+                    },
                 },
             };
             refused.push((name.into(), why, gate.ok()));
@@ -372,20 +363,16 @@ fn read<'p, L: Lookup<'p>>(
     r: &crate::ResourcesRow,
     gate: &mut Result<Launch, &'static str>,
     headers: &[(&str, &str)],
-    (reads, lookup, code_reader): (
-        &mut Reads<'p>,
-        &mut L,
-        &mut crate::code_pool::CodeReader<'p>,
-    ),
+    (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
     let never = *gate.as_ref().map_err(|why| *why)? == Launch::Literal(Value::Bool(false));
     let text = (headers.iter()).fold(0, |n: usize, (k, v)| n.saturating_add(k.len() + v.len()));
     reads.spend([0, 0, u32::try_from(text).unwrap_or(u32::MAX)])?;
     let mut args = Vec::new();
     for a in r.args.iter() {
-        let val = decided(reads.plan.arg(a).expr, (reads, &mut *lookup, code_reader))?;
+        let val = decided(reads.plan.arg(a).expr, (reads, &mut *lookup))?;
         if args.is_empty() {
-            args.reserve_exact(r.args.len as usize);
+            args.reserve_exact(r.args.len.min(TERM_NODES) as usize);
         }
         args.push(val);
     }
@@ -410,11 +397,7 @@ fn read<'p, L: Lookup<'p>>(
 /// What the launch URL decides of `code`.
 fn decided<'p, L: Lookup<'p>>(
     code: crate::Code,
-    at: (
-        &mut Reads<'p>,
-        &mut L,
-        &mut crate::code_pool::CodeReader<'p>,
-    ),
+    at: (&mut Reads<'p>, &mut L),
 ) -> Result<Launch, &'static str> {
     match body(code, 0, vec![], vec![], at)? {
         Abs::Term(t) => Ok(t),
@@ -430,14 +413,10 @@ fn body<'p, L: Lookup<'p>>(
     mut pc: usize,
     mut stack: Vec<Abs>,
     mut locals: Vec<(Abs, bool)>,
-    (reads, lookup, code_reader): (
-        &mut Reads<'p>,
-        &mut L,
-        &mut crate::code_pool::CodeReader<'p>,
-    ),
+    (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<Abs, &'static str> {
     let plan = reads.plan;
-    let bytes = code_reader.get(code).ok_or("computed")?;
+    let bytes = reads.code.get(code).expect("validated code range");
     loop {
         reads.spend([1, 0, 0])?;
         let mut r = Reader::new(&bytes[pc..]);
@@ -495,7 +474,7 @@ fn body<'p, L: Lookup<'p>>(
                 0,
                 vec![],
                 vec![],
-                (reads, lookup, code_reader),
+                (reads, lookup),
             )?,
             (O::LoadParam | O::LoadItem | O::LoadBound | O::LoadIndex | O::LoadDerive, _) => {
                 return Err("reads below the root")
@@ -573,20 +552,8 @@ fn body<'p, L: Lookup<'p>>(
                 c => {
                     let [made, text] = nodes(stack.iter().chain(locals.iter().map(|l| &l.0)));
                     reads.spend([0, made, text])?;
-                    let yes = body(
-                        code,
-                        pc,
-                        stack.clone(),
-                        locals.clone(),
-                        (reads, lookup, code_reader),
-                    )?;
-                    let no = body(
-                        code,
-                        n as usize,
-                        stack,
-                        locals,
-                        (reads, lookup, code_reader),
-                    )?;
+                    let yes = body(code, pc, stack.clone(), locals.clone(), (reads, lookup))?;
+                    let no = body(code, n as usize, stack, locals, (reads, lookup))?;
                     return match (yes, no) {
                         (Abs::Term(a), Abs::Term(b)) => {
                             reads.spend([0, 1, 0])?;
@@ -629,7 +596,7 @@ impl Reads<'_> {
         }
         match self.spent {
             [i, ..] if i > 1024 => Err("computed"),
-            [_, n, _] if n > 256 => Err("too large a term"),
+            [_, n, _] if n > TERM_NODES => Err("too large a term"),
             [.., b] if b > 4096 => Err(LONG),
             _ => Ok(()),
         }

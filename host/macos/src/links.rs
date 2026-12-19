@@ -13,12 +13,13 @@ macro_rules! swift_link {
         let fallback = include_str!(concat!("../swift/", $stub, ".swift"));
         swift_link!($out, $enabled, $name => fallback)
     }};
-    ($out:expr, $enabled:expr, $name:literal => $stub:expr) => {
-        $out.push_str(if $enabled {
-            include_str!(concat!("../swift/", $name, ".swift"))
+    ($out:expr, $enabled:expr, $name:literal $(, $support:expr)* => $stub:expr) => {
+        if $enabled {
+            $($out.push_str($support);)*
+            $out.push_str(include_str!(concat!("../swift/", $name, ".swift")));
         } else {
-            $stub
-        })
+            $out.push_str($stub);
+        }
     };
 }
 pub(crate) use swift_link;

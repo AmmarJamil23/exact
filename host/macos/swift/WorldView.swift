@@ -163,7 +163,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
     let bundleId = (Bundle.main.bundleIdentifier ?? "exact.world").map {
       $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_") ? $0 : "_"
     }
-    var saveDirPath: String? =
+    var saveDirPath =
       (try? FileManager.default.url(
         for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true))
       .map {
@@ -171,12 +171,13 @@ final class MacWorldView: NSView, WorldGamepadHost {
           .appendingPathComponent(String(bundleId), isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.path
-      }
+      } ?? ""
     var nameCopy = surfaceName
-    let mounted = nameCopy.withUTF8 { name -> OpaquePointer? in
-      let call: (UnsafePointer<UInt8>?, Int) -> OpaquePointer? = { dirPtr, dirLen in
+    let mounted = nameCopy.withUTF8 { name in
+      saveDirPath.withUTF8 { dir in
         exact_world_mount(
-          name.baseAddress, name.count, dirPtr, dirLen, layerPtr, wPx, hPx, Float(scale), wakeCtx,
+          name.baseAddress, name.count, dir.isEmpty ? nil : dir.baseAddress, dir.count,
+          layerPtr, wPx, hPx, Float(scale), wakeCtx,
           {
             if let p = UnsafeMutableRawPointer(bitPattern: $0) {
               Unmanaged<MacWorldWake>.fromOpaque(p).takeUnretainedValue().source.add(data: 1)
@@ -188,8 +189,6 @@ final class MacWorldView: NSView, WorldGamepadHost {
             }
           })
       }
-      return saveDirPath != nil
-        ? saveDirPath!.withUTF8 { call($0.baseAddress, $0.count) } : call(nil, 0)
     }
     guard let mounted else {
       // Release retained wake object if mount returned null before taking ownership.

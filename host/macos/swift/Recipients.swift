@@ -25,6 +25,7 @@ import AppKit
 private final class SceneRecipientCell: NSTokenFieldCell, MacInsetCell {
   var edges = NSEdgeInsets()
   var pendingAlignment: NSTextAlignment?
+  var placeholderCache: MacPlaceholderCache?
 
   override func endEditing(_ textObj: NSText) {
     super.endEditing(textObj)
@@ -123,6 +124,7 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
     authored = ""
     published = ""
     objectValue = [String]()
+    (cell as? SceneRecipientCell)?.placeholderCache = nil
     placeholderString = nil
     appearance = nil
     setAccessibilityLabel(nil)

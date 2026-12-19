@@ -87,6 +87,15 @@ mod seeded_tests {
     }
 
     #[test]
+    fn field_str_unicode_escape_refuses_a_sign() {
+        assert_eq!(
+            encoding::field_str(r#"{"a":"\u0041"}"#, "a").as_deref(),
+            Some("A")
+        );
+        assert_eq!(encoding::field_str(r#"{"a":"\u+041"}"#, "a"), None);
+    }
+
+    #[test]
     fn seeded_unbase64_auth_duplicate_keys_and_grants_admitting_fail_closed() {
         // Strict RFC 4648 base64: reject 1-char, over-padded, mid-padding, and non-zero pad bits.
         assert_eq!(encoding::unbase64(""), Some(Vec::new()));

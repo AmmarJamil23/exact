@@ -215,10 +215,12 @@ fn validate_with<V: Validation>(
         frame,
         pass: None,
         pass_extent: None,
-        pass_reads: BTreeSet::new(),
+        pass_reads: SmallHandleSet::default(),
         pipeline: None,
-        groups: BTreeMap::new(),
-        vertices: BTreeSet::new(),
+        groups: [None; 8],
+        groups_extra: BTreeMap::new(),
+        vertex_mask: 0,
+        vertices_extra: BTreeSet::new(),
         indexed: None,
         constant: false,
         run: [None; 2],
@@ -269,15 +271,57 @@ fn validate_with<V: Validation>(
     }
     Ok(v.table.changes)
 }
+pub(crate) struct SmallHandleSet<T: Copy + Ord> {
+    inline: [Option<T>; 8],
+    len: usize,
+    extra: BTreeSet<T>,
+}
+
+impl<T: Copy + Ord> Default for SmallHandleSet<T> {
+    fn default() -> Self {
+        Self {
+            inline: [None; 8],
+            len: 0,
+            extra: BTreeSet::new(),
+        }
+    }
+}
+
+impl<T: Copy + Ord> SmallHandleSet<T> {
+    pub(crate) fn insert(&mut self, value: T) -> bool {
+        if self.inline[..self.len].contains(&Some(value)) {
+            return false;
+        }
+        if self.len < 8 {
+            self.inline[self.len] = Some(value);
+            self.len += 1;
+            true
+        } else {
+            self.extra.insert(value)
+        }
+    }
+
+    pub(crate) fn contains(&self, value: &T) -> bool {
+        self.inline[..self.len].contains(&Some(*value)) || self.extra.contains(value)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+        self.extra.clear();
+    }
+}
+
 pub(crate) struct Validator<'a> {
     pub(crate) table: TableView<'a>,
     pub(crate) frame: &'a Frame,
     pass: Option<&'a PassDesc>,
     pub(crate) pass_extent: Option<Size>,
-    pass_reads: BTreeSet<Handle<Texture>>,
+    pub(crate) pass_reads: SmallHandleSet<Handle<Texture>>,
     pipeline: Option<(Handle<RenderPipeline>, Arc<PipelineDesc>)>,
-    groups: BTreeMap<u32, Handle<BindGroup>>,
-    vertices: BTreeSet<u32>,
+    groups: [Option<Handle<BindGroup>>; 8],
+    groups_extra: BTreeMap<u32, Handle<BindGroup>>,
+    vertex_mask: u64,
+    vertices_extra: BTreeSet<u32>,
     indexed: Option<IndexFormat>,
     /// Whether this pass has set its blend constant; a pass begins with none.
     constant: bool,
@@ -333,7 +377,8 @@ impl<'a> ValidationView<'a, '_> {
         }
     }
     pub fn group(&self, slot: u32) -> Result<&'a [Binding], String> {
-        match self.0.table.get(Kind::BindGroup, &self.0.groups[&slot])? {
+        let group = self.0.bound_group(slot).expect("validated bind group");
+        match self.0.table.get(Kind::BindGroup, group)? {
             Live::Group(_, entries) => Ok(entries),
             _ => unreachable!(),
         }
@@ -364,6 +409,21 @@ impl<'a> ValidationView<'a, '_> {
 }
 
 impl<'a> Validator<'a> {
+    #[inline]
+    pub(crate) fn bound_group(&self, slot: u32) -> Option<&Handle<BindGroup>> {
+        self.groups
+            .get(slot as usize)
+            .map_or_else(|| self.groups_extra.get(&slot), Option::as_ref)
+    }
+
+    #[inline]
+    pub(crate) fn clear_pass_bindings(&mut self) {
+        self.groups = [None; 8];
+        self.groups_extra.clear();
+        self.vertex_mask = 0;
+        self.vertices_extra.clear();
+    }
+
     fn command<V: Validation>(&mut self, c: &'a Command) -> Result<(), String> {
         use Command::*;
         let in_pass = matches!(
@@ -489,11 +549,15 @@ impl<'a> Validator<'a> {
                 }
             }
             SetBindGroup(slot, h) => {
-                if V::RUNS && self.groups.get(slot) == Some(h) {
+                if V::RUNS && self.bound_group(*slot) == Some(h) {
                     self.table.keep(1);
                 } else {
                     self.table.get(Kind::BindGroup, h)?;
-                    self.groups.insert(*slot, *h);
+                    if let Some(entry) = self.groups.get_mut(*slot as usize) {
+                        *entry = Some(*h);
+                    } else {
+                        self.groups_extra.insert(*slot, *h);
+                    }
                     self.forget(Changed::Group);
                 }
             }
@@ -503,7 +567,11 @@ impl<'a> Validator<'a> {
                     *s > 0 && o % 4 == 0,
                     "vertex buffer range; fix: supply aligned nonempty range",
                 )?;
-                self.vertices.insert(*slot);
+                if *slot < 64 {
+                    self.vertex_mask |= 1u64 << *slot;
+                } else {
+                    self.vertices_extra.insert(*slot);
+                }
             }
             SetIndexBuffer(h, f, o, s) => {
                 self.table.buffer(h, BufferUsage::INDEX, *o, *s)?;
@@ -675,8 +743,13 @@ impl<'a> Validator<'a> {
             "strip index on nonindexed draw; fix: omit strip_index or use DrawIndexed",
         )?;
         for slot in 0..d.vertices.len() {
+            let bound = if slot < 64 {
+                (self.vertex_mask & (1u64 << slot)) != 0
+            } else {
+                self.vertices_extra.contains(&(slot as u32))
+            };
             require(
-                self.vertices.contains(&(slot as u32)),
+                bound,
                 "draw with missing vertex buffer; fix: bind every vertex layout",
             )?;
         }
@@ -686,8 +759,7 @@ impl<'a> Validator<'a> {
         let pass = self.pass.ok_or("draw outside pass; fix: begin pass")?;
         for (slot, expected) in layouts.iter().enumerate() {
             let group = self
-                .groups
-                .get(&(slot as u32))
+                .bound_group(slot as u32)
                 .ok_or("missing bind group; fix: bind every pipeline group")?;
             let Live::Group(layout, entries) = self.table.get(Kind::BindGroup, group)? else {
                 unreachable!()

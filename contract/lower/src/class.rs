@@ -142,17 +142,29 @@ pub fn rows<'s>(
     rows_mapped(attrs, style, unwritten, None, None)
 }
 
-// An explicit overflow policy can make a scroll view a horizontal strip.
-// Leave its cross axis to the author, including when a class chooses it.
-fn default_axes(attrs: &[Attr]) -> bool {
-    !attrs
-        .iter()
-        .flat_map(tags::rows)
-        .any(|row| matches!(row, StyleId::OverflowX | StyleId::OverflowY))
+// Keep automatic side clearance when no overflow policy is authored, when only y
+// is authored and stays vertical, or when authored overflow resolves to a clipped
+// x axis and a scrolling y axis (including through a class overridden on the node).
+fn default_axes(attrs: &[Attr], class: &[Attr]) -> bool {
+    let mut touches_x = false;
+    let mut touches_y = false;
+    for row in class.iter().chain(attrs).flat_map(tags::rows) {
+        touches_x |= row == StyleId::OverflowX;
+        touches_y |= row == StyleId::OverflowY;
+    }
+    if !touches_x && !touches_y {
+        return true;
+    }
+    let resolved = crate::overflow::Overflow::of(class.iter().chain(attrs), "scroll");
+    if !touches_x {
+        resolved.scrolls_y() == Some(true)
+    } else {
+        resolved.clipped_vertical()
+    }
 }
 
 pub(crate) fn scroll_sheet(attrs: &[Attr], class: &[Attr], span: Span) -> Vec<Attr> {
-    if !default_axes(attrs) || !default_axes(class) {
+    if !default_axes(attrs, class) {
         return Vec::new();
     }
     crate::grouped::split(&crate::grouped::side_rows(attrs, class, span)).0
@@ -213,7 +225,7 @@ pub(crate) fn rows_mapped<'s>(
             // and longhand rows. An omitted side then takes its local inset.
             let sides = match covering {
                 Some((cx, tag)) if match tag {
-                    "scroll" => default_axes(attrs) && default_axes(sa) && default_axes(sb),
+                    "scroll" => default_axes(attrs, sa) && default_axes(attrs, sb),
                     "list" => crate::grouped::grouped_choice(attrs, sa, sb)?,
                     _ => false,
                 } => Some((
@@ -502,4 +514,61 @@ pub(crate) fn dedup_bindings<O>(
         origins.truncate(unique);
     }
     competing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attr(name: &str, value: Expr) -> Attr {
+        Attr {
+            name: name.into(),
+            value,
+            span: Span::default(),
+            written: true,
+        }
+    }
+
+    fn lit(value: &str) -> Expr {
+        Expr::Str(value.into(), Span::default())
+    }
+
+    #[test]
+    fn default_axes_follows_computed_vertical_overflow() {
+        let cond = Expr::Ident("wide".into(), Span::default());
+        let both_clipped = Expr::Ternary(
+            Box::new(cond.clone()),
+            Box::new(lit("hidden")),
+            Box::new(lit("clip")),
+            Span::default(),
+        );
+        let mixed = Expr::Ternary(
+            Box::new(cond),
+            Box::new(lit("hidden")),
+            Box::new(lit("auto")),
+            Span::default(),
+        );
+        assert!(default_axes(&[], &[]));
+        assert!(default_axes(&[attr("overflow-x", lit("hidden"))], &[]));
+        assert!(default_axes(&[attr("overflow-y", lit("auto"))], &[]));
+        assert!(default_axes(&[attr("overflow-x", both_clipped)], &[]));
+        assert!(default_axes(
+            &[
+                attr("overflow-x", lit("scroll")),
+                attr("overflow", lit("hidden auto")),
+            ],
+            &[]
+        ));
+        assert!(default_axes(
+            &[attr("overflow-x", lit("hidden"))],
+            &[attr("overflow", lit("auto"))],
+        ));
+        assert!(!default_axes(&[attr("overflow-y", lit("hidden"))], &[]));
+        assert!(!default_axes(&[attr("overflow", lit("hidden"))], &[]));
+        assert!(!default_axes(&[attr("overflow-x", mixed)], &[]));
+        assert!(!default_axes(
+            &[attr("overflow-x", lit("auto"))],
+            &[attr("overflow", lit("hidden auto"))],
+        ));
+    }
 }

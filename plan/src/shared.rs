@@ -161,29 +161,10 @@ impl InlineStr {
     /// Branchless FxHash over the canonical zero-padded inline storage.
     #[inline]
     pub(crate) fn hash(&self) -> u64 {
-        const K: u64 = 0x517c_c1b7_2722_0a95;
-        let lo = u64::from_le_bytes([
-            self.bytes[0],
-            self.bytes[1],
-            self.bytes[2],
-            self.bytes[3],
-            self.bytes[4],
-            self.bytes[5],
-            self.bytes[6],
-            self.bytes[7],
-        ]);
-        let hi = u64::from_le_bytes([
-            self.bytes[6],
-            self.bytes[7],
-            self.bytes[8],
-            self.bytes[9],
-            self.bytes[10],
-            self.bytes[11],
-            self.bytes[12],
-            self.bytes[13],
-        ]);
-        let h = (u64::from(self.len).rotate_left(5) ^ lo).wrapping_mul(K);
-        (h.rotate_left(5) ^ hi).wrapping_mul(K)
+        use crate::value::mix;
+        let lo = u64::from_le_bytes(self.bytes[..8].try_into().unwrap());
+        let hi = u64::from_le_bytes(self.bytes[Self::CAP - 8..].try_into().unwrap());
+        mix(mix(u64::from(self.len), lo), hi)
     }
 
     /// The text.
@@ -268,7 +249,9 @@ impl Default for Items {
             std::thread_local! {
                 static EMPTY: Items = Items::from(Vec::new());
             }
-            EMPTY.with(Items::clone)
+            EMPTY
+                .try_with(Items::clone)
+                .unwrap_or_else(|_| Items::from(Vec::new()))
         }
         #[cfg(exact_core_no_std)]
         {
@@ -395,8 +378,7 @@ mod tests {
         #[cfg(not(exact_core_no_std))]
         assert!(Items::ptr_eq(&a, &b));
 
-        // Verify inline bytes and hash agree with equal texts and distinguish
-        // trailing NUL bytes and length differences across the 14-byte boundary.
+        // Trailing NULs occupy the same bytes as inline padding.
         let samples = [
             "",
             "\0",
