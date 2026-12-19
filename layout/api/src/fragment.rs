@@ -619,23 +619,21 @@ impl FragmentArena {
         id
     }
     pub fn get(&self, id: FragmentId) -> Rc<Fragment> {
-        Rc::new(
-            self.store
-                .borrow()
-                .fragments
-                .get(&id)
-                .expect("unknown fragment")
-                .0
-                .clone(),
-        )
+        Rc::new(self.borrow(id).clone())
+    }
+    /// Borrows a fragment by reference without cloning.
+    /// Drop the returned guard before mutating the arena.
+    #[inline]
+    pub fn borrow(&self, id: FragmentId) -> core::cell::Ref<'_, Fragment> {
+        core::cell::Ref::map(self.store.borrow(), |s| {
+            &s.fragments.get(&id).expect("unknown fragment").0
+        })
     }
     /// Reads a fragment by reference without cloning.
     /// The closure must not mutate the arena.
     #[inline]
     pub fn with<R>(&self, id: FragmentId, f: impl FnOnce(&Fragment) -> R) -> R {
-        let store = self.store.borrow();
-        let frag = &store.fragments.get(&id).expect("unknown fragment").0;
-        f(frag)
+        f(&self.borrow(id))
     }
     /// If `parent` has a non-provisional child fragment at `index` for `node`,
     /// returns `(child_id, epoch)`.

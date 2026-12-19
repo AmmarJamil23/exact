@@ -1,4 +1,6 @@
 use crate::{DateTimeOptions, FormatPart, StyleLength};
+use chrono::{Datelike, Offset, TimeZone as ChronoTzTrait, Timelike};
+use chrono_tz::Tz;
 use icu_calendar::{Calendar, Date};
 use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
 use icu_datetime::fieldsets::enums::CompositeFieldSet;
@@ -11,6 +13,7 @@ use icu_datetime::provider::semantic_skeletons::marker_attrs;
 use icu_datetime::DateTimeFormatter;
 use icu_locale_core::{subtags::Subtag, Locale};
 use icu_provider::prelude::*;
+use icu_time::zone::UtcOffset;
 use std::any::TypeId;
 use std::fmt;
 use writeable::adapters::CoreWriteAsPartsWrite;
@@ -306,6 +309,60 @@ impl<M: DataMarker, P: DataProvider<M>> DataProvider<M> for DateProvider<P> {
 #[derive(Default)]
 pub(crate) struct DateParts(pub(crate) Vec<FormatPart>);
 
+/// Fast proleptic Gregorian decomposition for UTC timestamps within chrono's safe range,
+/// falling back to `chrono` for non-UTC zones or extreme out-of-range timestamps.
+#[inline]
+pub(crate) fn resolve_datetime_fields(
+    tz: Tz,
+    epoch_ms: i64,
+) -> Result<(i32, u8, u8, u8, u8, u8, UtcOffset), String> {
+    let secs = epoch_ms.div_euclid(1000);
+    if tz == Tz::UTC {
+        let days = secs.div_euclid(86_400);
+        if (-95_000_000..=95_000_000).contains(&days) {
+            let sod = secs.rem_euclid(86_400) as u32;
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = (z - era * 146_097) as u64;
+            let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+            let y = (yoe as i64) + era * 400;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+            let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+            let year = (y + i64::from(month <= 2)) as i32;
+            let hour = (sod / 3_600) as u8;
+            let rem = sod % 3_600;
+            let minute = (rem / 60) as u8;
+            let second = (rem % 60) as u8;
+            return Ok((year, month, day, hour, minute, second, UtcOffset::zero()));
+        }
+    }
+    let nanos = (epoch_ms.rem_euclid(1000) as u32) * 1_000_000;
+    let utc_dt = chrono::DateTime::from_timestamp(secs, nanos)
+        .ok_or_else(|| format!("timestamp out of range: {epoch_ms}"))?;
+    let local = tz.from_utc_datetime(&utc_dt.naive_utc());
+    let offset_secs = local.offset().fix().local_minus_utc();
+    let utc_off = UtcOffset::try_from_seconds(offset_secs)
+        .map_err(|e| format!("invalid UTC offset {offset_secs}: {e}"))?;
+    Ok((
+        local.year(),
+        local.month() as u8,
+        local.day() as u8,
+        local.hour() as u8,
+        local.minute() as u8,
+        local.second() as u8,
+        utc_off,
+    ))
+}
+
+impl DateParts {
+    #[inline]
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        Self(Vec::with_capacity(cap))
+    }
+}
+
 impl fmt::Write for DateParts {
     fn write_str(&mut self, text: &str) -> fmt::Result {
         if text.is_empty() {
@@ -325,18 +382,18 @@ impl fmt::Write for DateParts {
 
 impl PartsWrite for DateParts {
     // Nested number annotations belong to the enclosing calendar field.
-    type SubPartsWrite = CoreWriteAsPartsWrite<String>;
+    type SubPartsWrite = CoreWriteAsPartsWrite<crate::blob::StackLocale>;
 
     fn with_part(
         &mut self,
         part: Part,
         mut write: impl FnMut(&mut Self::SubPartsWrite) -> fmt::Result,
     ) -> fmt::Result {
-        let mut text = CoreWriteAsPartsWrite(String::new());
+        let mut text = CoreWriteAsPartsWrite(crate::blob::StackLocale::empty());
         write(&mut text)?;
         self.0.push(FormatPart {
             part_type: part.value,
-            value: text.0,
+            value: text.0.into_string(),
         });
         Ok(())
     }
