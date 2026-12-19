@@ -5,10 +5,13 @@ Set `KOTLIN_HOME` to the compiler distribution and put the SDK build tools and
 platform tools on `PATH`.
 
 The JVM check exercises fractional offsets near the end of a page. The device
-check uses the hybrid host's no-image selection. Its activity renders a small
-shop scene in a separate process. The test reads Android's tree, presses through
-a label's parent and scrolls through the containing panel. It needs no native
-library or network.
+check uses the hybrid host's no-image selection with the production link role.
+Its activity renders a small shop in a separate process. The test reads Android's
+tree, activates a button and a link through their labels' virtual parents, and
+checks that a disabled link refuses a second click. It also scrolls the panel
+on both axes. Use an Android 36 image with French system strings. Only the canvas
+uses French, so the test can check the link description `lien` without changing
+the device language. It needs no native library or network.
 
 ```sh
 set -eu
@@ -19,7 +22,11 @@ host=android/hybrid/app/src/main/java/exact/android
 probe=android/hybrid/tests/assistive
 set --
 for file in "$host"/*.kt; do
-    [ "$file" = "$host/Tier2Shaper.kt" ] || set -- "$@" "$file"
+    case "$file" in
+        "$host/Tier2Shaper.kt") continue ;;
+        "$host/LinkRoleStub.kt") file="$host/links/LinkRole.kt" ;;
+    esac
+    set -- "$@" "$file"
 done
 kotlinc -jvm-target 17 -classpath "$sdk" -d "$out/test.jar" "$@" \
     "$probe/CanvasProbe.kt" android/hybrid/tests/jvm/AccessibilityScrollTest.kt

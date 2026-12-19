@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
@@ -14,8 +15,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+private const val ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription"
 
 // Run in a separate process so the test reads the tree through Android's accessibility service.
 class ProbeActivity : Activity() {
@@ -30,13 +34,14 @@ class ProbeActivity : Activity() {
             scene.nodes[id] = this
         }
         scene.roots = intArrayOf(1)
-        node(1, 0, 2, 5, 6).apply {
+        node(1, 0, 2, 7, 6).apply {
             testId = "products"
             flags = FLAG_SCROLLS
             contentWidth = 360f
             contentHeight = 180f
         }
         node(2, 1, 3).apply {
+            role = ROLE_BUTTON
             flags = FLAG_PRESSABLE
             width = 120f
         }
@@ -49,18 +54,40 @@ class ProbeActivity : Activity() {
             width = 96f
             height = 32f
         }
+        fun SceneNode.rename(name: String) {
+            text = name
+            cachedLayout = null
+            singleLineState = 0
+            scene.markEnclosingRowDirty(id)
+        }
         val add = label(4, 3, "Add")
-        label(5, 1, "Details").x = 240f
+        val link = node(7, 1, 5).apply {
+            role = ROLE_LINK
+            flags = FLAG_PRESSABLE
+            x = 240f
+            width = 120f
+        }
+        val details = label(5, 7, "Details")
         label(6, 1, "Shipping").y = 120f
         val images = ImageStore(this, assets, HttpTransport({ error("no requests") }, false), { it }, {})
+        // Exercise the system's translated link label without changing the device language.
+        val french = createConfigurationContext(Configuration(resources.configuration).apply {
+            setLocale(Locale.FRENCH)
+        })
         lateinit var canvas: ExactCanvasView
         canvas = ExactCanvasView(
-            this, scene, TextMeasurer(resources.displayMetrics.density), images,
+            french, scene, TextMeasurer(resources.displayMetrics.density), images,
             vectors = ExactVectorRenderer(assets),
             themeState = ExactThemeState(),
             onPress = { _, id, _ ->
-                check(id == 2)
-                add.text = "Added"
+                when (id) {
+                    2 -> add.rename("Added")
+                    link.id -> {
+                        details.rename("Opened")
+                        link.flags = FLAG_PRESSABLE or FLAG_DISABLED
+                    }
+                    else -> error("Unexpected press on $id")
+                }
                 scene.revision++
                 canvas.onSceneUpdated()
             },
@@ -84,7 +111,9 @@ class CanvasProbe : Instrumentation() {
                 Intent(targetContext, ProbeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
             val button = checkNotNull(label("Add").parent) { "Missing virtual button parent" }
-            check(button.isClickable && button.text.toString() == "Add")
+            check(button.className == "android.widget.Button" && button.text.toString() == "Add")
+            check(button.isClickable && AccessibilityAction.ACTION_CLICK in button.actionList)
+            check(!button.extras.containsKey(ROLE_DESCRIPTION))
             val products = checkNotNull(button.parent)
             check(products.isScrollable && products.parent != null)
             check(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
@@ -93,7 +122,18 @@ class CanvasProbe : Instrumentation() {
             check(AccessibilityAction.ACTION_SCROLL_DOWN in start.actionList)
             check(AccessibilityAction.ACTION_SCROLL_LEFT !in start.actionList)
             check(start.performAction(AccessibilityAction.ACTION_SCROLL_RIGHT.id))
-            val end = checkNotNull(label("Details").parent)
+            val link = checkNotNull(label("Details").parent) { "Missing virtual link parent" }
+            check(link.className == "android.widget.TextView" && link.text.toString() == "Details")
+            val description = link.extras.getCharSequence(ROLE_DESCRIPTION)?.toString()
+            check(description == "lien") { "Expected French link role, got $description" }
+            check(link.isClickable && AccessibilityAction.ACTION_CLICK in link.actionList)
+            check(link.parent == products)
+            check(link.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val disabled = checkNotNull(label("Opened").parent)
+            check(!disabled.isEnabled && !disabled.isClickable)
+            check(AccessibilityAction.ACTION_CLICK !in disabled.actionList)
+            check(!link.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            val end = checkNotNull(disabled.parent)
             check(!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) // Scrolled out of view.
             check(AccessibilityAction.ACTION_SCROLL_LEFT in end.actionList)
             check(AccessibilityAction.ACTION_SCROLL_RIGHT !in end.actionList)
@@ -124,7 +164,10 @@ class CanvasProbe : Instrumentation() {
     }
 
     private fun find(node: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? {
-        if (node.className == "android.widget.TextView" && node.text?.toString() == text) return node
+        // A link and its text child both expose the same text as a TextView.
+        if (node.childCount == 0 && node.className == "android.widget.TextView" && node.text?.toString() == text) {
+            return node
+        }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             find(child, text)?.let { return it }
