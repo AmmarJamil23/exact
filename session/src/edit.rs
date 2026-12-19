@@ -1338,8 +1338,8 @@ pub fn restored_token_value(design: &str, name: &str) -> Option<String> {
 pub fn compile_refusal(error: contract::CompileError, app: &Path, host: Option<&str>) -> Refusal {
     let message = &error.message;
     let input = match error.id.as_str() {
-        "contract-use-unreadable" | "contract-unreadable" => {
-            // An import has its range at the `use`; the read diagnostic names the target.
+        "contract-use-unreadable" | "contract-unreadable" | "data-unreadable" => {
+            // The primary range points to the declaration that names the unreadable file.
             let (prefix, reason) = message.rsplit_once(": ").unwrap_or(("", message));
             let target = error
                 .related
@@ -1351,6 +1351,8 @@ pub fn compile_refusal(error: contract::CompileError, app: &Path, host: Option<&
             let path = Path::new(path);
             if let Some(target) = target {
                 Some((target, reason))
+            } else if error.id == "data-unreadable" {
+                None
             } else if path.is_absolute() {
                 Some((path, reason))
             } else {
@@ -1363,16 +1365,19 @@ pub fn compile_refusal(error: contract::CompileError, app: &Path, host: Option<&
                 .map_or("cannot read the design", |(_, why)| why);
             (path, reason)
         }),
-        "lower-font-unreadable" => message.split_once('`').and_then(|(_, quoted)| {
-            let (path, reason) = quoted.split_once('`')?;
-            Some((
-                Path::new(path),
-                reason
-                    .trim_start()
-                    .strip_prefix("is unreadable: ")
-                    .unwrap_or("cannot read the font"),
-            ))
-        }),
+        "strings-unreadable" => error.file.as_deref().map(|path| (path, message.as_str())),
+        "lower-font-unreadable" | "lower-sound-unreadable" => {
+            message.split_once('`').and_then(|(_, quoted)| {
+                let (path, reason) = quoted.split_once('`')?;
+                Some((
+                    Path::new(path),
+                    reason
+                        .trim_start()
+                        .strip_prefix("is unreadable: ")
+                        .unwrap_or("cannot read the asset"),
+                ))
+            })
+        }
         _ => None,
     };
     if let Some((path, reason)) = input {
