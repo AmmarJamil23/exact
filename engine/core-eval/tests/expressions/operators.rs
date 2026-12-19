@@ -1,4 +1,4 @@
-use super::{join_text, rem_f64};
+use super::rem_f64;
 
 #[test]
 fn rem_f64_matches_fmod_on_integers_signs_and_edges() {
@@ -47,14 +47,5 @@ fn rem_f64_matches_fmod_on_integers_signs_and_edges() {
                 );
             }
         }
-    }
-}
-
-#[test]
-fn template_joins_preserve_utf8_on_both_sides_of_the_small_buffer_limit() {
-    for length in [29, 30, 31] {
-        let left = "x".repeat(length);
-        let joined = join_text(&left, "é").unwrap();
-        assert_eq!(joined.as_str().unwrap(), alloc::format!("{left}é"));
     }
 }

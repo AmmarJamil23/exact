@@ -481,7 +481,7 @@ impl Template {
                 self.joined = true;
                 let right = self.stack.pop()?;
                 let left = self.stack.pop()?;
-                exact_core_eval::op::join_text(left.as_str()?, right.as_str()?)?
+                exact_core_eval::strings::join_text(left.as_str()?, right.as_str()?)?
             }
             _ => return None,
         };

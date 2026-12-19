@@ -2,7 +2,6 @@ use super::*;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use exact_plan::strings::MAX_STRING;
 
 pub fn unit(f: &mut Frame<'_>, _: &Step) -> Result<(), Trap> {
     f.stack.push(Value::Unit);
@@ -67,28 +66,8 @@ pub fn concat(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         return Err(s.mismatch(Opcode::Concat));
     };
     f.stack
-        .push(join_text(a, b).ok_or(Trap::StringTooLong { pc: s.pc })?);
+        .push(strings::join_text(a, b).ok_or(Trap::StringTooLong { pc: s.pc })?);
     Ok(())
-}
-/// Concatenate the two text operands within the evaluator's string bound.
-pub fn join_text(a: &str, b: &str) -> Option<Value> {
-    let total = a.len().saturating_add(b.len());
-    if total > MAX_STRING {
-        return None;
-    }
-    if total <= 32 {
-        let mut buf = [0u8; 32];
-        buf[..a.len()].copy_from_slice(a.as_bytes());
-        buf[a.len()..total].copy_from_slice(b.as_bytes());
-        // SAFETY: `a` and `b` are valid UTF-8 strings.
-        let joined = core::str::from_utf8(&buf[..total]).unwrap();
-        Some(Value::str(joined))
-    } else {
-        let mut s = alloc::string::String::with_capacity(total);
-        s.push_str(a);
-        s.push_str(b);
-        Some(Value::str(&s))
-    }
 }
 fn arithmetic(
     f: &mut Frame<'_>,
