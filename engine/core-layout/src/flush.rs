@@ -133,9 +133,15 @@ impl CoreLayoutDriver {
         self.flush_dirty_buttons();
         self.summarize_measured_text(slices).await?;
         self.asked.set(0);
-        let mut one_root = None;
+        const STACK_ROOTS: usize = 4;
         let count = self.roots.len();
-        let mut many_roots = Vec::with_capacity(if count > 1 { count } else { 0 });
+        let mut stack_roots = [(
+            NodeKey::default(),
+            ConstraintSpace::default(),
+            Solver::Block,
+        ); STACK_ROOTS];
+        let mut stack_len = 0usize;
+        let mut many_roots = Vec::with_capacity(if count > STACK_ROOTS { count } else { 0 });
         for &slot in &self.roots {
             slices.charge().await;
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
@@ -154,18 +160,24 @@ impl CoreLayoutDriver {
                 env: self.inline_env_revision(),
                 ..Default::default()
             };
-            if count > 1 {
+            if count > STACK_ROOTS {
                 many_roots.push((viewport, cs, Solver::Block));
             } else {
-                one_root = Some((viewport, cs, Solver::Block));
+                stack_roots[stack_len] = (viewport, cs, Solver::Block);
+                stack_len += 1;
             }
         }
-        let root_specs = one_root
-            .as_ref()
-            .map_or(many_roots.as_slice(), core::slice::from_ref);
+        let root_specs = if count > STACK_ROOTS {
+            many_roots.as_slice()
+        } else {
+            &stack_roots[..stack_len]
+        };
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
         let mut saved = dirty_emit.len()..dirty_emit.len();
-        let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());
+        let mut dirty_seen = FlushMarks::new(
+            core::mem::take(&mut self.dirty_seen),
+            self.job.arena().clone(),
+        );
         let mut stats = DriverStats::default();
         const MAX_PASSES: usize = 8;
         let mut remaining = MAX_PASSES;
@@ -184,7 +196,7 @@ impl CoreLayoutDriver {
                 }
                 let slot = dirty_emit[index];
                 let key = slot_key(slot);
-                dirty_seen.0.insert(key);
+                dirty_seen.insert(key);
                 let first = self.nodes.find(&key).and_then(|meta| {
                     let leaf = self.job.tree().measured_leaf(meta.key?)?;
                     let first = leaf.first_line();
@@ -227,7 +239,7 @@ impl CoreLayoutDriver {
                 }
                 self.clear_inline_lines(slot);
                 self.set_abs(slot, false);
-                if dirty_seen.0.insert(slot_key(slot)) {
+                if dirty_seen.insert(slot_key(slot)) {
                     dirty_emit.push(slot);
                 }
             }
@@ -240,7 +252,7 @@ impl CoreLayoutDriver {
                     let (slot, moved) = self.apply_geometry_op(op, receipt_root, is_layout_root);
                     any_moved |= moved;
                     if let Some(slot) = slot {
-                        if dirty_seen.0.insert(slot_key(slot)) {
+                        if dirty_seen.insert(slot_key(slot)) {
                             dirty_emit.push(slot);
                         }
                     }
@@ -256,7 +268,7 @@ impl CoreLayoutDriver {
                     if i % 32 == 0 {
                         slices.charge().await;
                     }
-                    if dirty_seen.0.insert(slot_key(slot)) {
+                    if dirty_seen.insert(slot_key(slot)) {
                         dirty_emit.push(slot);
                     }
                 }
@@ -330,6 +342,7 @@ impl CoreLayoutDriver {
                 emit(delta)?;
             }
         }
+        self.dirty_seen = dirty_seen.into_marks();
         dirty_emit.clear();
         if dirty_emit.capacity() > 256 {
             dirty_emit.shrink_to(64);

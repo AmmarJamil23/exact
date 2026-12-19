@@ -58,7 +58,18 @@ impl CoreLayoutDriver {
         let Some(key) = meta.key else {
             return Ok(None);
         };
-        if meta.kind != LayoutKind::Container || meta.style.insets == style.insets {
+        if meta.kind != LayoutKind::Container
+            || meta.style.insets == style.insets
+            || meta.style.width != style.width
+            || meta.style.height != style.height
+            || meta.style.position != style.position
+            || meta.style.display != style.display
+            || meta.style.padding != style.padding
+            || meta.style.margin != style.margin
+            || meta.style.limits != style.limits
+            || meta.style.border != style.border
+            || meta.style.font_size != style.font_size
+        {
             return Ok(None);
         }
         let old = meta.style.insets;
@@ -76,7 +87,11 @@ impl CoreLayoutDriver {
         for (i, from) in old.into_iter().enumerate() {
             let to = style.insets[i];
             if from != to {
-                solved.inset[i] = self.box_length(to, true, LengthValue::Auto)?;
+                if let StyleValue::Length(n) = to {
+                    solved.inset[i] = LengthValue::Px(n as f32 / 64.);
+                } else {
+                    solved.inset[i] = self.box_length(to, true, LengthValue::Auto)?;
+                }
             }
         }
         Ok(Some((Rc::new(next), Rc::new(solved))))
@@ -108,6 +123,9 @@ impl CoreLayoutDriver {
         limits: &mut [Option<i32>; 4],
     ) -> Result<[LengthValue; 4], CoreFault> {
         let initial = LengthValue::Px(0.);
+        if values == [StyleValue::Length(0); 4] {
+            return Ok([initial; 4]);
+        }
         let mut padding = [initial; 4];
         for (edge, value) in values.into_iter().enumerate() {
             if let StyleValue::Math(id) = value {
@@ -214,37 +232,65 @@ impl CoreLayoutDriver {
             }
         }
         let mut limits = [None; 4];
-        let mut out = BoxStyle {
-            display,
-            position,
-            inset: [
+        let inset = if style.insets == [StyleValue::Auto; 4] {
+            [LengthValue::Auto; 4]
+        } else {
+            [
                 self.box_length(style.insets[0], true, LengthValue::Auto)?,
                 self.box_length(style.insets[1], true, LengthValue::Auto)?,
                 self.box_length(style.insets[2], true, LengthValue::Auto)?,
                 self.box_length(style.insets[3], true, LengthValue::Auto)?,
-            ],
-            size,
-            min_size: [
+            ]
+        };
+        let min_size = if style.limits[0] == [StyleValue::Auto; 2] {
+            [LengthValue::Auto; 2]
+        } else {
+            [
                 self.box_length(style.limits[0][0], false, LengthValue::Auto)?,
                 self.box_length(style.limits[0][1], false, LengthValue::Auto)?,
-            ],
-            max_size: [
+            ]
+        };
+        let max_size = if style.limits[1] == [StyleValue::Auto; 2] {
+            [LengthValue::Auto; 2]
+        } else {
+            [
                 self.box_length(style.limits[1][0], false, LengthValue::Auto)?,
                 self.box_length(style.limits[1][1], false, LengthValue::Auto)?,
-            ],
+            ]
+        };
+        let margin = if style.margin == [StyleValue::Length(0); 4] {
+            [LengthValue::Px(0.); 4]
+        } else {
+            [
+                // A headerless first section starts at the controller’s list origin.
+                self.grouped_length(style.margin[0], |_| 0)?,
+                self.grouped_length(style.margin[1], |m| m[1])?,
+                self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
+                self.grouped_length(style.margin[3], |m| m[0])?,
+            ]
+        };
+        let gap = if style.gap == [StyleValue::Length(0); 2] {
+            [LengthValue::Px(0.); 2]
+        } else {
+            [
+                self.box_length(style.gap[1], false, LengthValue::Px(0.))?,
+                self.box_length(style.gap[0], false, LengthValue::Px(0.))?,
+            ]
+        };
+        let mut out = BoxStyle {
+            display,
+            position,
+            inset,
+            size,
+            min_size,
+            max_size,
             box_sizing: if style.border_box {
                 BoxSizing::BorderBox
             } else {
                 BoxSizing::ContentBox
             },
             padding: self.padding_lengths(style.padding, &mut limits)?,
-            margin: [
-                // A headerless first section starts at the controller’s list origin.
-                self.grouped_length(style.margin[0], |_| 0)?,
-                self.grouped_length(style.margin[1], |m| m[1])?,
-                self.box_length(style.margin[2], true, LengthValue::Px(0.))?,
-                self.grouped_length(style.margin[3], |m| m[0])?,
-            ],
+            margin,
             border,
             overflow: [pick(&OVERFLOW, ov[0])?, pick(&OVERFLOW, ov[1])?],
             flex_direction: match style.flex_direction {
@@ -258,10 +304,7 @@ impl CoreLayoutDriver {
             flex_shrink: style.shrink(),
             flex_basis,
             flex_item_keywords,
-            gap: [
-                self.box_length(style.gap[1], false, LengthValue::Px(0.))?,
-                self.box_length(style.gap[0], false, LengthValue::Px(0.))?,
-            ],
+            gap,
             align_items: match style.align {
                 Align::Start => AlignItems::Start,
                 Align::Center => AlignItems::Center,

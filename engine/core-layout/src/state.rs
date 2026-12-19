@@ -34,6 +34,7 @@ impl CoreLayoutDriver {
             undo,
             meta_saved,
             text_saved,
+            dirty_seen: _,
             styled,
             styled_before,
             default_viewport: _,
@@ -157,13 +158,64 @@ impl CoreLayoutDriver {
     }
 }
 
-pub(crate) struct FlushMarks(
-    pub(crate) exact_layout::NodeMarks,
-    pub(crate) exact_layout::FragmentArena,
-);
+const INLINE_FLUSH_MARKS: usize = 16;
+
+pub(crate) struct FlushMarks {
+    inline: [exact_layout::NodeKey; INLINE_FLUSH_MARKS],
+    inline_len: u8,
+    overflow: exact_layout::NodeMarks,
+    arena: exact_layout::FragmentArena,
+}
+
+impl FlushMarks {
+    #[inline]
+    pub(crate) fn new(
+        overflow: exact_layout::NodeMarks,
+        arena: exact_layout::FragmentArena,
+    ) -> Self {
+        Self {
+            inline: [exact_layout::NodeKey::default(); INLINE_FLUSH_MARKS],
+            inline_len: 0,
+            overflow,
+            arena,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn insert(&mut self, key: exact_layout::NodeKey) -> bool {
+        let len = self.inline_len as usize;
+        if len <= INLINE_FLUSH_MARKS {
+            if self.inline[..len].contains(&key) {
+                return false;
+            }
+            if len < INLINE_FLUSH_MARKS {
+                self.inline[len] = key;
+                self.inline_len = (len + 1) as u8;
+                return true;
+            }
+            for &prev in &self.inline {
+                self.overflow.insert(prev);
+            }
+            self.inline_len = (INLINE_FLUSH_MARKS + 1) as u8;
+        }
+        self.overflow.insert(key)
+    }
+
+    #[inline]
+    pub(crate) fn into_marks(mut self) -> exact_layout::NodeMarks {
+        if self.inline_len as usize > INLINE_FLUSH_MARKS {
+            self.overflow.reclaim(&self.arena);
+            self.inline_len = 0;
+        }
+        core::mem::take(&mut self.overflow)
+    }
+}
+
 impl Drop for FlushMarks {
     fn drop(&mut self) {
-        self.0.reclaim(&self.1);
+        if self.inline_len as usize > INLINE_FLUSH_MARKS {
+            self.overflow.reclaim(&self.arena);
+        }
     }
 }
 
@@ -173,7 +225,9 @@ pub(crate) struct Receipts(
 );
 impl Drop for Receipts {
     fn drop(&mut self) {
-        self.1.retire_values(core::mem::take(&mut self.0));
+        if !self.0.is_empty() {
+            self.1.retire_values(core::mem::take(&mut self.0));
+        }
     }
 }
 

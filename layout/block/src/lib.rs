@@ -667,7 +667,7 @@ impl MeasuredBlockFrame {
             fragment: id,
             offset,
         };
-        self.children.extend([(ctx.arena, placed)]);
+        self.children.push(ctx.arena, placed);
         if owner_vertical {
             // Vertical block containers finalize physical child coordinates, OOF forwarding,
             // overflow, and scroll geometry once the container's physical size is resolved.

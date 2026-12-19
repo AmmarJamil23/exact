@@ -155,9 +155,13 @@ impl CoreLayoutDriver {
             }
         }
         self.clear_text_runs(id);
-        let intrinsic = self.intrinsic.remove(&id);
-        let reservation = self.reservations.remove(&id);
-        let covered = self.covered.remove(&id);
+        let intrinsic = (!self.intrinsic.is_empty())
+            .then(|| self.intrinsic.remove(&id))
+            .flatten();
+        let reservation = (!self.reservations.is_empty())
+            .then(|| self.reservations.remove(&id))
+            .flatten();
+        let covered = !self.covered.is_empty() && self.covered.remove(&id);
         let captions = old.captions.clone();
         if self.txn_active {
             if intrinsic.is_some() {

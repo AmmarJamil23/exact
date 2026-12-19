@@ -11,6 +11,9 @@ pub fn sides(
     basis: Option<U>,
     calc: &CalcTable,
 ) -> Result<LayoutSides, UnitDiagnostic> {
+    if values.iter().all(|v| v.is_zero_px()) {
+        return Ok(LayoutSides::default());
+    }
     resolve_signed_edges(&values, basis, calc).map(physical_sides)
 }
 #[inline]
@@ -19,6 +22,9 @@ pub(crate) fn block_margins(
     basis: Option<U>,
     calc: &CalcTable,
 ) -> Result<LayoutSides, UnitDiagnostic> {
+    if style.margin.iter().all(|v| v.is_zero_px()) {
+        return Ok(LayoutSides::default());
+    }
     resolve_margins(style, basis, calc).map(physical_sides)
 }
 #[inline]
@@ -247,7 +253,9 @@ impl Metrics {
             ..Self::default()
         };
         for a in 0..2 {
-            if !sp.ignore_own_bounds[a] {
+            if !sp.ignore_own_bounds[a]
+                && (s.min_size[a] != LengthValue::Auto || s.max_size[a] != LengthValue::Auto)
+            {
                 [metrics.min[a], metrics.max[a]] = sp.border_limits(s, a, edges[a], calc)?;
             }
             if let Some((fixed, definite)) = sp.fixed[a] {

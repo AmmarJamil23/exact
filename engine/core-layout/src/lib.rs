@@ -149,6 +149,7 @@ pub struct CoreLayoutDriver {
     text_edit: Option<TextEdit>,
     meta_saved: NodeMarks,
     text_saved: NodeMarks,
+    dirty_seen: NodeMarks,
     /// The styles of the boxes most recently styled, most recent last.
     styled: Vec<(LayoutKind, Rc<ComputedStyle>, Rc<BoxStyle>)>,
     /// Those styles as the turn found them, once it first changed them: a style the
@@ -242,6 +243,7 @@ impl CoreLayoutDriver {
         }
         self.meta_saved.reclaim(arena);
         self.text_saved.reclaim(arena);
+        self.dirty_seen.reclaim(arena);
         if let Some(edit) = self.text_edit.take() {
             edit.retire(arena);
         }
@@ -273,6 +275,13 @@ impl CoreLayoutDriver {
         }
         if self.roots.capacity() > 64 && self.roots.len() * 4 <= self.roots.capacity() {
             self.roots.shrink_to(self.roots.len().max(16));
+        }
+        if let Some(buttons) = &self.buttons {
+            let mut map = buttons.borrow_mut();
+            if map.capacity() > 64 && map.len() * 4 <= map.capacity() {
+                let target = map.len().max(32);
+                map.shrink_to(target);
+            }
         }
         self.observations_before = None;
         self.styled_before = None;
@@ -309,6 +318,16 @@ impl CoreLayoutDriver {
         self.text_saved.reclaim(self.job.arena());
         // A leaf the turn replaced is put back: nothing is to be published again.
         self.releafed.clear();
+        if self.releafed.capacity() > 256 {
+            self.releafed.shrink_to(64);
+        }
+        if let Some(buttons) = &self.buttons {
+            let mut map = buttons.borrow_mut();
+            if map.capacity() > 64 && map.len() * 4 <= map.capacity() {
+                let target = map.len().max(32);
+                map.shrink_to(target);
+            }
+        }
         macro_rules! restore {
             ($($field:ident <- $before:ident),* $(,)?) => {
                 $(if let Some(prev) = self.$before.take() { self.$field = prev; })*
@@ -453,6 +472,7 @@ impl CoreLayoutDriver {
             text_edit: None,
             meta_saved: NodeMarks::default(),
             text_saved: NodeMarks::default(),
+            dirty_seen: NodeMarks::default(),
             styled: Vec::new(),
             styled_before: None,
             default_viewport: None,
@@ -759,6 +779,11 @@ impl CoreLayoutDriver {
                 && **computed == *style
         };
         if let Some(at) = self.styled.iter().rposition(same) {
+            let kept_start = self.styled.len().saturating_sub(KEPT_STYLES);
+            if at >= kept_start {
+                let (_, computed, solved) = &self.styled[at];
+                return Ok((computed.clone(), solved.clone()));
+            }
             if at + 1 < self.styled.len() {
                 if self.txn_active && self.styled_before.is_none() {
                     self.styled_before = Some(self.styled.clone());
@@ -1089,7 +1114,9 @@ impl LayoutDriver for CoreLayoutDriver {
         }
         if redisplayed && self.buttons.is_some() {
             // A button box is sized by a rule its parent's display selects.
-            for child in self.job.tree().children(key).to_vec() {
+            let child_count = self.job.tree().children(key).len();
+            for idx in 0..child_count {
+                let child = self.job.tree().children(key)[idx];
                 let slot = self.key_to_slot.find(&child);
                 let button = slot.and_then(|slot| self.nodes.find(&slot_key(*slot)));
                 if button.is_some_and(|meta| meta.kind == LayoutKind::ButtonBox) {

@@ -259,9 +259,9 @@ pub unsafe fn take_worker_modules(
 ) -> bool {
     #[cfg(feature = "ibex-carrier")]
     if let Some(worker) = raw.cast::<Worker>().as_mut() {
-        let mut batch: Vec<_> = worker.drain_nested().collect();
-        if !batch.is_empty() {
-            push(&mut |inbox| inbox.requests.append(&mut batch));
+        let mut iter = worker.drain_nested().peekable();
+        if iter.peek().is_some() {
+            push(&mut |inbox| inbox.requests.extend(iter));
             return true;
         }
     }
