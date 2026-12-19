@@ -237,6 +237,18 @@ static inline void exact_app_destroy(void *app) {}
 }
 
 #[test]
+fn equal_sheet_heights_keep_their_declared_order_and_initial_identifier() {
+    let words = ["invalid", "100%", "medium", "50%", "large"].map(String::from);
+    let (heights, initial) = ordered_route_detents(3, &words).unwrap();
+    assert_eq!(initial.as_deref(), Some(r#".init("exact.route.3.pct.1")"#));
+    assert_eq!(heights.len(), 4);
+    assert_eq!(heights[0], ".medium()");
+    assert!(heights[1].contains("exact.route.3.pct.3"));
+    assert!(heights[2].contains("exact.route.3.pct.1"));
+    assert_eq!(heights[3], ".large()");
+}
+
+#[test]
 fn declared_route_detents_emit_links_swift_table_and_omit_when_unused() {
     let src = r#"
 routes nav

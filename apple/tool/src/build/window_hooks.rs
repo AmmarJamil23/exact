@@ -45,115 +45,77 @@ struct SwiftDetent {
     identifier: String,
     kind: DetentKind,
     value: f64,
-    declared: usize,
 }
 
 fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> {
-    if word == "medium" {
-        return Some(SwiftDetent {
-            expr: ".medium()".into(),
-            identifier: ".medium".into(),
-            kind: DetentKind::Fraction,
-            value: 50.0,
-            declared: idx,
-        });
-    }
-    if word == "large" {
-        return Some(SwiftDetent {
-            expr: ".large()".into(),
-            identifier: ".large".into(),
-            kind: DetentKind::Large,
-            value: 100.0,
-            declared: idx,
-        });
-    }
-    if word == "fit-content" {
-        let id = format!("exact.route.{route}.fit.{idx}");
-        return Some(SwiftDetent {
-            expr: format!("fittedRouteDetent(self, visit, .init(\"{id}\"))"),
-            identifier: format!(".init(\"{id}\")"),
-            kind: DetentKind::FitContent,
-            value: 0.0,
-            declared: idx,
-        });
-    }
-    if let Some(pct) = word.strip_suffix('%') {
-        if let Ok(v) = pct.parse::<f64>() {
-            if v.is_finite() && v > 0.0 && v <= 100.0 {
-                let id = format!("exact.route.{route}.pct.{idx}");
-                let frac = v / 100.0;
-                return Some(SwiftDetent {
-                    expr: format!(
-                        ".custom(identifier: .init(\"{id}\")) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({frac:e})) }}"
-                    ),
-                    identifier: format!(".init(\"{id}\")"),
-                    kind: if v >= 100.0 {
-                        DetentKind::Large
-                    } else {
-                        DetentKind::Fraction
-                    },
-                    value: v,
-                    declared: idx,
-                });
-            }
+    use DetentKind::*;
+    let identifier = |unit| format!(r#".init("exact.route.{route}.{unit}.{idx}")"#);
+    let height = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+    let spec = |kind, value, identifier, expr| {
+        Some(SwiftDetent {
+            kind,
+            value,
+            identifier,
+            expr,
+        })
+    };
+    match (word, word.strip_suffix('%')) {
+        ("medium", _) => spec(Fraction, 50.0, ".medium".into(), ".medium()".into()),
+        ("large", _) => spec(Large, 100.0, ".large".into(), ".large()".into()),
+        ("fit-content", _) => {
+            let id = identifier("fit");
+            let expr = format!("fittedRouteDetent(self, visit, {id})");
+            spec(FitContent, 0.0, id, expr)
+        }
+        (_, Some(value)) => {
+            let pct = height(value).filter(|v| *v <= 100.0)?;
+            let kind = if pct == 100.0 { Large } else { Fraction };
+            let id = identifier("pct");
+            let fraction = pct / 100.0;
+            let expr = format!(".custom(identifier: {id}) {{ ctx in max(1, ctx.maximumDetentValue * CGFloat({fraction:e})) }}");
+            spec(kind, pct, id, expr)
+        }
+        _ => {
+            let points = height(word)?;
+            let id = identifier("pt");
+            let expr = format!(".custom(identifier: {id}) {{ ctx in min(max(1, CGFloat({points:e})), ctx.maximumDetentValue) }}");
+            spec(Points, points, id, expr)
         }
     }
-    if let Ok(h) = word.parse::<f64>() {
-        if h.is_finite() && h > 0.0 {
-            let id = format!("exact.route.{route}.pt.{idx}");
-            return Some(SwiftDetent {
-                expr: format!(
-                    ".custom(identifier: .init(\"{id}\")) {{ ctx in min(max(1, CGFloat({h:e})), ctx.maximumDetentValue) }}"
-                ),
-                identifier: format!(".init(\"{id}\")"),
-                kind: DetentKind::Points,
-                value: h,
-                declared: idx,
-            });
-        }
-    }
-    None
 }
 
-/// Sort comparable detents into UIKit's ascending height order, giving `medium` a nominal 50%
-/// sort key and always placing `large` (and `100%`) last without reordering cross-kind detents
-/// across one another. Reports the first declared detent's identifier when sorting moves it out
-/// of index 0 (`LLP 1212`, `P18`). Actual system detent heights and availability remain UIKit's.
+/// Stable sorting keeps equal and incomparable heights in declaration order.
+/// UIKit always takes the largest detents last (LLP 1212 D3).
+fn sort_detents(specs: &mut [SwiftDetent]) {
+    let mut kinds = specs
+        .iter()
+        .map(|s| s.kind)
+        .filter(|k| *k != DetentKind::Large);
+    let comparable = kinds
+        .next()
+        .is_none_or(|first| kinds.all(|kind| kind == first));
+    let large = |s: &SwiftDetent| s.kind == DetentKind::Large;
+    if comparable {
+        specs.sort_by(|a, b| {
+            large(a)
+                .cmp(&large(b))
+                .then_with(|| a.value.total_cmp(&b.value))
+        });
+    } else {
+        specs.sort_by_key(large);
+    }
+}
+
+/// Keep the first declared height as the initial selection when sorting moves it.
 fn ordered_route_detents(route: u32, words: &[String]) -> Option<(Vec<String>, Option<String>)> {
     let mut specs: Vec<SwiftDetent> = words
         .iter()
         .enumerate()
         .filter_map(|(i, w)| swift_detent_spec(w, route, i))
         .collect();
-    if specs.is_empty() {
-        return None;
-    }
-    let first_declared = specs[0].declared;
-    let first_id = specs[0].identifier.clone();
-    let non_large_kind = specs
-        .iter()
-        .find(|s| s.kind != DetentKind::Large)
-        .map(|s| s.kind);
-    let comparable = non_large_kind.map_or(true, |kind| {
-        specs
-            .iter()
-            .all(|s| s.kind == DetentKind::Large || s.kind == kind)
-    });
-    if comparable {
-        specs.sort_by(|a, b| {
-            (a.kind == DetentKind::Large)
-                .cmp(&(b.kind == DetentKind::Large))
-                .then_with(|| a.value.total_cmp(&b.value))
-                .then_with(|| a.declared.cmp(&b.declared))
-        });
-    } else {
-        specs.sort_by(|a, b| {
-            (a.kind == DetentKind::Large)
-                .cmp(&(b.kind == DetentKind::Large))
-                .then_with(|| a.declared.cmp(&b.declared))
-        });
-    }
-    let initial = (specs[0].declared != first_declared).then_some(first_id);
+    let first_id = specs.first()?.identifier.clone();
+    sort_detents(&mut specs);
+    let initial = (specs[0].identifier != first_id).then_some(first_id);
     let exprs = specs.into_iter().map(|s| s.expr).collect();
     Some((exprs, initial))
 }
@@ -168,13 +130,13 @@ pub(super) fn emit_initial_detent_hook(
     if !window_host {
         return;
     }
-    let cases: Vec<String> = route_detents
+    let cases: String = route_detents
         .iter()
         .filter_map(|(route, words)| {
             let (_, Some(initial)) = ordered_route_detents(*route, words)? else {
                 return None;
             };
-            Some(format!("  case {route}: return {initial}"))
+            Some(format!("  case {route}: return {initial}\n"))
         })
         .collect();
     if cases.is_empty() {
@@ -183,9 +145,7 @@ pub(super) fn emit_initial_detent_hook(
     out.push_str(
         "@MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32) -> UISheetPresentationController.Detent.Identifier? {\n  switch route {\n",
     );
-    for line in cases {
-        let _ = writeln!(out, "{line}");
-    }
+    out.push_str(&cases);
     out.push_str("  default: return nil\n  }\n}\n");
 }
 
@@ -276,20 +236,18 @@ pub(super) fn emit_session_hooks(
     route_detents: &[(u32, Vec<String>)],
 ) {
     if window_host {
-        let cases: Vec<String> = route_detents
+        let cases: String = route_detents
             .iter()
             .filter_map(|(route, words)| {
                 let (exprs, _) = ordered_route_detents(*route, words)?;
-                Some(format!("    case {route}: return [{}]", exprs.join(", ")))
+                Some(format!("    case {route}: return [{}]\n", exprs.join(", ")))
             })
             .collect();
         if cases.is_empty() {
             out.push_str("  @inline(__always) func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]? { nil }\n");
         } else {
             out.push_str("  func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]? {\n    switch route {\n");
-            for line in cases {
-                let _ = writeln!(out, "{line}");
-            }
+            out.push_str(&cases);
             out.push_str("    default: return nil\n    }\n  }\n");
         }
         out.push_str("  private func ensureWindowHost() -> WindowHost { if let h = windowHost as? WindowHost { return h }; let h = WindowHost(); windowHost = h; return h }\n");
