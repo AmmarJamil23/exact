@@ -401,31 +401,30 @@ engineTest.webkit('DOM mutations avoid WebKit :has() invalidation stalls while p
       }
       void document.body.offsetHeight;
 
-      const median = (fn) => {
-        const samples = [];
-        for (let i = 0; i < 3; i++) {
-          const t0 = performance.now();
-          fn();
-          samples.push(performance.now() - t0);
-        }
-        return samples.sort((a, b) => a - b)[1];
+      const median = fn => Array.from({ length: 3 }, () => {
+        const start = performance.now();
+        fn();
+        return performance.now() - start;
+      }).sort((a, b) => a - b)[1];
+      const reattach = (parent, count) => {
+        const kids = [...parent.children].slice(0, count);
+        return median(() => { for (const k of kids) k.remove(); for (const k of kids) parent.appendChild(k); });
       };
 
-      const mainKids = [...main.children];
-      const articleMs = median(() => { for (const k of mainKids) k.remove(); for (const k of mainKids) main.appendChild(k); });
+      const articleMs = reattach(main);
       const nav = document.getElementById('plain-nav'), route = document.getElementById('plain-route');
       const routeMs = median(() => { route.remove(); nav.prepend(route); });
-      const listKids = [...list.children].slice(0, 60);
-      const listMs = median(() => { for (const k of listKids) k.remove(); for (const k of listKids) list.appendChild(k); });
-      const modalKids = [...mbody.children];
-      const modalMs = median(() => { for (const k of modalKids) k.remove(); for (const k of modalKids) mbody.appendChild(k); });
-
-      return { aboveBar, plainRoute, articleMs, routeMs, listMs, modalMs };
+      const listMs = reattach(list, 60);
+      const modalMs = reattach(mbody);
+      document.getElementById('above-bar').append(main);
+      void main.offsetHeight;
+      return { aboveBar, plainRoute, articleMs, tabMs: reattach(main), routeMs, listMs, modalMs };
     });
 
     expect(narrow.aboveBar).toBe('0px');
     expect(narrow.plainRoute).toBe('20px');
     // WebKit :has() invalidation regressions blow these mutations past hundreds or thousands of milliseconds.
+    expect(narrow.tabMs).toBeLessThan(150);
     expect(narrow.articleMs).toBeLessThan(150);
     expect(narrow.routeMs).toBeLessThan(150);
     expect(narrow.listMs).toBeLessThan(100);
