@@ -290,3 +290,34 @@ export const grants = "net.fetch https://api.example.test";"#;
     let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
 }
+
+#[test]
+fn hidden_box_repair_points_to_the_text_leaf() {
+    let check = |container: &str, label: &str| {
+        let app = format!(
+            r#"component App:
+  view:
+    column:
+      column position="absolute" width=10 height=1{container}:
+        text "Gap"{label}
+      text "Today"
+"#
+        );
+        run("exact check ios", &[("app.contract", app.as_bytes())]).0
+    };
+    let hidden = r#" visibility="hidden""#;
+    let out = check(hidden, "");
+    let key = "value.style.visibility";
+    assert_eq!(finding_sites(&out, key), [("app.contract", 4)]);
+    let hint = finding(&out, key)
+        .unwrap()
+        .expected
+        .as_deref()
+        .expect("visibility repair");
+    assert!(
+        hint.contains(hidden.trim()) && hint.contains("`text`") && hint.contains("border"),
+        "{hint}"
+    );
+    let fixed = check("", hidden);
+    assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
+}

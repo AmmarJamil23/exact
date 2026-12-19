@@ -65,6 +65,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
         ("prop.navigationDetent", "set `navigationDetent` on a dialog sheet or declare `detents` on the modal route"),
         ("prop.navigationGrabber", "set `navigationGrabber` on a dialog sheet"),
         ("prop.refreshing-target", "attach `refreshing=` only on `<scroll>` or `<list>` nodes"),
+        ("value.style.visibility", r#"To reserve space for a label, put `visibility="hidden"` on an independent, noninteractive `text` leaf. The parent’s background and border stay visible."#),
     ] {
         if raw.contains(key) {
             return (Some(key.into()), Some(hint.into()));
