@@ -1093,7 +1093,7 @@ fn seeded_nested_scroll_arbitration_and_touch_action() {
 /// Property `1215.000/held-clock-release-velocity` (D4, E15).
 #[test]
 fn seeded_timed_multipoint_flick_velocity_and_pinch() {
-    // 1. Timed flick preserves non-zero release velocity under held clock.
+    // 1. With one move, Down is the only sample before the release time.
     let mut arena = GestureArena::new();
     let pan = arena
         .register(
@@ -1109,22 +1109,29 @@ fn seeded_timed_multipoint_flick_velocity_and_pinch() {
             ScrollPolicy::BlockScroll,
         )
         .unwrap();
-    let script =
-        GestureScript::new().drag(1, &[1], [100.0, 100.0], [260.0, 100.0], 0.0, 0.08, 5, true);
-    let events = script.run_arena(&mut arena).unwrap();
-    let ended = events
-        .iter()
-        .find(|e| e.gesture_id == pan && e.kind == GestureEventKind::Ended)
-        .expect("flick Ended event");
-    match ended.payload {
-        GesturePayload::Pan { velocity, .. } => {
-            assert!(
-                velocity[0] > 1000.0,
-                "expected high positive release velocity on fast flick, got {:?}",
-                velocity
-            );
-        }
-        other => panic!("expected Pan payload, got {other:?}"),
+    for (start, steps) in [(0.0, 5), (0.2, 1)] {
+        let script = GestureScript::new().drag(
+            1,
+            &[1],
+            [100.0, 100.0],
+            [260.0, 100.0],
+            start,
+            start + 0.08,
+            steps,
+            true,
+        );
+        let events = script.run_arena(&mut arena).unwrap();
+        let ended = events
+            .iter()
+            .find(|e| e.gesture_id == pan && e.kind == GestureEventKind::Ended)
+            .expect("flick Ended event");
+        let GesturePayload::Pan { velocity, .. } = ended.payload else {
+            panic!("expected Pan payload, got {:?}", ended.payload);
+        };
+        assert!(
+            (velocity[0] - 2000.0).abs() < 1.0 && velocity[1] == 0.0,
+            "expected [2000, 0] px/s for 160 px in 0.08 s (steps={steps}), got {velocity:?}"
+        );
     }
 
     // 2. Multi-pointer join/leave zero-jump re-anchoring.

@@ -238,8 +238,10 @@ logical viewport when the frame or bounds size changes. A target with
 `display: none` is outside even when it has no view of its own and its parent is visible.
 An accessibility exclusion leaves visual intersection unchanged. A clip move visits
 only its registered targets, even inside a quiet scroll interval. Reuse and detach
-invalidate the old mount. Each session owns its readings and pending delivery. Origin
-and captured inputs check the displayed revision and generation against the live site.
+invalidate the old mount. Each session owns its readings and pending delivery. On a
+session or generation change, clear scroll registrations and pending callbacks even
+when the new scene has no listeners. Origin and captured inputs check the displayed
+revision and generation against the live site.
 Report earlier worker input errors separately. Resample after worker backpressure
 even if another input failed. Report a failed callback once for that reading and
 continue with later listeners. Coalesce pending resizes. After sixteen readings, resume
@@ -287,6 +289,7 @@ release window and a virtualized list on the worker.
    - **Launch keys.** When a window becomes key or a focusable subtree changes, let the session view take keys if the window is still its own first responder. Preserve any live responder, including a field that received autofocus. A plain field earlier in document order must not capture list keys. A worker window can take keyboard focus before it has a scene. Hold its keystrokes through the first scene and deliver them to the resulting responder (LLP 1258.001 D2.1).
    - **Field blur ordering:** Record the field and generation when AppKit ends editing. Enqueue its blur before the next focus, key, shortcut, press or text input, or on the next main loop turn if idle. Drop the pending blur when the field retires. A window losing key status preserves logical focus. No input waits for an engine round trip (P2, LLP 1253.000 D3).
    - **Field borders.** For a field with `appearance="none"`, use the same widths, colors and corner radii as a box. A uniform border stays on the backing layer. Keep separate edges in place while their paint, scale and bounds are unchanged. Remove them and any corner mask when restoring the native bezel. The field exercises sample a half-point underline on a password field at 2× before and after resize, a one-point underline on a text area and the distinct bottom color and corner mask of a recipient field across editing and reuse.
+   - **Placeholders.** Reuse a styled placeholder while the text bytes, font, color, alignment and line break mode match. Clear the cached style when a recipient field leaves a draft. A text area still updates visibility and placement when the style stays the same.
    - **Field fonts.** The field exercises check the subject font before and after focus and the fonts of message, password and address fields. In light and dark appearances, the right-aligned subject’s placeholder must draw the same pixels as text with the same font and translucent color (LLP 1253.000 D3).
    - **Field materials.** Mount the native effect immediately behind the field in the same parent. A child would cover the cell or move with the text. Use the placed field’s frame, transform, stacking order and appearance. Leave hits, selection and scrolling with AppKit. In both field window tests, check the 12-point radius, remove and restore the material, and change the filter’s appearance while editing. Closing the filter must detach its effect. Link this path only for apps using both fields and materials (LLP 1053.000).
    - **Growing editors.** A controlled textarea can use the accepted value to size its frame in the edit revision (LLP 1245.001). Its native document keeps the caret visible at the height limit. A width change reflows the same value without another input event.

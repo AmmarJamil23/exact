@@ -54,17 +54,21 @@ class SessionViewBase: NSView {
     }
     let header = change.header
     guard header.revision == scene.header.revision else { return }
+    revision = header.revision
     if session != header.session || generation != header.generation {
       readings.removeAll()
       order.removeAll()
       session = header.session
       generation = header.generation
+    } else if order.isEmpty && change.sites.isEmpty {
+      return
     }
-    revision = header.revision
     pending = []
-    for row in change.removals
-    where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
-      readings[UInt32(truncatingIfNeeded: row.key)] = nil
+    if !readings.isEmpty {
+      for row in change.removals
+      where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
+        readings[UInt32(truncatingIfNeeded: row.key)] = nil
+      }
     }
     order.removeAll { id in
       guard let node = scene.node(id), let site: ExactSceneSite = scene.row(id, .site),

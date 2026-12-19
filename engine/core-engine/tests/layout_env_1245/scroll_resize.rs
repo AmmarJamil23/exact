@@ -1142,3 +1142,96 @@ component App
         expected
     );
 }
+
+#[test]
+fn clipped_horizontal_scroll_terms_omit_side_overlap_unless_always() {
+    let plan = compile(
+        r#"
+routes nav
+  home "/"
+component App
+  state mode = "automatic"
+  action setAlways
+    mode = "always"
+  action setUnset
+    mode = "unset"
+  view
+    main viewport-fit="cover" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        column navigationKey=`${e.id}` position="absolute" inset=0 testId="owner"
+          button "Always" press=setAlways testId="always"
+          button "Unset" press=setUnset testId="unset"
+          scroll testId="hidden" position="absolute" inset=0 overflow-x="hidden"
+            column height=1200
+          scroll testId="clip" position="absolute" inset=0 overflow-x="clip"
+            column height=1200
+          scroll testId="dynamic" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment=mode
+            column height=1200
+          scroll testId="never" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment="never"
+            column height=1200
+          scroll testId="axes" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment="scrollable-axes"
+            column height=1200
+          scroll testId="strip" position="absolute" inset=0 overflow-x="auto"
+            column width=900 height=1200
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(466., 678.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let report = OwnerSample {
+        width: 466.,
+        height: 678.,
+        cover: 1,
+        safe_area: SafeAreaInsets {
+            top: 98.,
+            right: 84.,
+            bottom: 34.,
+            left: 20.,
+        },
+    };
+    assert!(matches!(
+        engine.update_owner(owner, Some(report)),
+        Verdict::Accepted | Verdict::Idle
+    ));
+    sync_snapshot(&mut engine, &mut scene);
+
+    let overlap = |engine: &mut CoreEngine, scene: &Snapshot, name| {
+        let id = node_id(engine, name);
+        engine
+            .scroll_terms(scene.header.revision, id)
+            .unwrap()
+            .overlap
+    };
+    let vertical_only = SafeAreaInsets {
+        top: 98.,
+        right: 0.,
+        bottom: 34.,
+        left: 0.,
+    };
+    for name in ["hidden", "clip", "dynamic", "never", "axes"] {
+        assert_eq!(overlap(&mut engine, &scene, name), vertical_only, "{name}");
+    }
+    assert_eq!(overlap(&mut engine, &scene, "strip"), report.safe_area);
+
+    // Switching -exact-scroll-inset-adjustment to "always" restores side overlap;
+    // "unset" returns to omitting clipped horizontal overlap.
+    let always_btn = node_id(&mut engine, "always");
+    assert_eq!(
+        engine.post(exact_engine_api::Event::Press { node: always_btn }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(overlap(&mut engine, &scene, "dynamic"), report.safe_area);
+
+    let unset_btn = node_id(&mut engine, "unset");
+    assert_eq!(
+        engine.post(exact_engine_api::Event::Press { node: unset_btn }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(overlap(&mut engine, &scene, "dynamic"), vertical_only);
+}

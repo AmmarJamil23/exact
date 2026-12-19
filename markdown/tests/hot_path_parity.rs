@@ -2,7 +2,8 @@
 //! scan caching, in-place hidden merging, wire serialization, and atom matching.
 
 use exact_markdown::{
-    style, style_with, wire, Atoms, ParagraphKind, Range, BOLD, CODE, ITALIC, LINK, MARKER, STRIKE,
+    pieces, style, style_with, wire, Atoms, ParagraphKind, Range, BOLD, CODE, ITALIC, LINK, MARKER,
+    STRIKE,
 };
 
 #[test]
@@ -79,6 +80,26 @@ fn reused_scratch_buffers_do_not_leak_across_mixed_blocks() {
             w[0].end < w[1].start,
             "overlapping or unmerged hidden: {w:?}"
         );
+    }
+}
+
+#[test]
+fn every_form_of_blank_line_puts_a_gap_between_list_items() {
+    for (source, gaps) in [
+        ("- a\n- b", 0),
+        ("- a\r\n- b", 0),
+        ("> - a\n> - b", 0),
+        ("- a\n  more\n- b", 0),
+        ("- a\n\n- b", 1),
+        ("- a\r\n\r\n- b", 1),
+        ("- a\n \t\n- b", 1),
+        ("> - a\n>\n> - b", 1),
+    ] {
+        let found = pieces(source)
+            .iter()
+            .filter(|p| p.text == "\n" && p.scale < 1.0)
+            .count();
+        assert_eq!(found, gaps, "{source:?}");
     }
 }
 

@@ -7,13 +7,7 @@
 use crate::{
     bytes::Reader, FetchesRow, Opcode as O, Operand, Plan, Stdlib, StrId, ThemeRow, Value,
 };
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-    vec,
-    vec::Vec,
-};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 
 /// What a launch URL decides: a literal, the top route entry's name, one of its path or
 /// query parameters, or a test over those.
@@ -94,6 +88,7 @@ pub struct LaunchSet<S = String> {
 
 /// The most rows a set holds: a plan that would derive more derives none.
 pub const LAUNCH_ROWS: usize = 8;
+const TERM_NODES: u32 = 256;
 
 /// The plan as the derivation reads it. Each declared source's name, each header and each
 /// Forma token's name is read here and counted as it is read, so a scan added to the
@@ -101,6 +96,7 @@ pub const LAUNCH_ROWS: usize = 8;
 pub struct Reads<'p> {
     /// The plan.
     pub plan: &'p Plan,
+    code: crate::code_pool::CodeReader<'p>,
     visits: [u32; 8],
     /// The instructions, term nodes and bytes of text the resource being read has spent.
     spent: [u32; 3],
@@ -138,29 +134,42 @@ pub trait Lookup<'p> {
 }
 
 /// Each declared source by name and each Forma token's name, each read once.
-pub struct Index<'p>(BTreeMap<&'p str, &'p FetchesRow>, BTreeSet<StrId>);
+pub struct Index<'p>(Vec<(&'p str, &'p FetchesRow)>, Vec<StrId>);
 
 impl<'p> Index<'p> {
     /// The index of the plan `reads` reads.
     #[inline]
     pub fn new(reads: &mut Reads<'p>) -> Self {
-        let (plan, mut sources) = (reads.plan, BTreeMap::new());
+        let plan = reads.plan;
+        let mut sources = Vec::with_capacity(plan.fetches.len());
         for f in &plan.fetches {
-            sources.entry(reads.source(f)).or_insert(f);
+            sources.push((reads.source(f), f));
         }
-        Self(sources, plan.theme.iter().map(|t| reads.token(t)).collect())
+        // Stable sort preserves the first declared fetch for any duplicate name.
+        sources.sort_by_key(|&(name, _)| name);
+        sources.dedup_by(|a, b| a.0 == b.0);
+        let mut tokens = Vec::with_capacity(plan.theme.len());
+        for t in &plan.theme {
+            tokens.push(reads.token(t));
+        }
+        tokens.sort_unstable();
+        tokens.dedup();
+        Self(sources, tokens)
     }
 }
 
 impl<'p> Lookup<'p> for Index<'p> {
     #[inline]
     fn source(&mut self, _: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow> {
-        self.0.get(name).copied()
+        self.0
+            .binary_search_by_key(&name, |&(k, _)| k)
+            .ok()
+            .map(|i| self.0[i].1)
     }
 
     #[inline]
     fn token(&mut self, _: &mut Reads<'p>, s: StrId) -> bool {
-        self.1.contains(&s)
+        self.1.binary_search(&s).is_ok()
     }
 }
 
@@ -188,18 +197,29 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
         let (mut rows, mut refused, mut over) = (Vec::<LaunchRow<S>>::new(), vec![], vec![]);
         let mut reads = Reads {
             plan,
+            code: plan.code.reader(),
             visits: [0; 8],
             spent: [0; 3],
         };
         let mut lookup = lookup(&mut reads);
-        let (mut asks, mut placeholder) = (BTreeMap::new(), vec![false; plan.resources.len()]);
+        let mut asked = Vec::with_capacity(plan.resources.len());
+        let mut placeholder = Vec::new();
         for r in &plan.resources {
-            *asks.entry(r.source).or_insert(0) += 1;
+            asked.push(r.source);
             if let Some(p) = r.placeholder {
+                if placeholder.is_empty() {
+                    placeholder.resize(plan.resources.len(), false);
+                }
                 placeholder[p.0 as usize] = true;
             }
         }
-        for (r, placeholder) in plan.resources.iter().zip(placeholder) {
+        asked.sort_unstable();
+        let is_duplicate = |s: StrId| {
+            let i = asked.partition_point(|&x| x < s);
+            i + 1 < asked.len() && asked[i + 1] == s
+        };
+        for (idx, r) in plan.resources.iter().enumerate() {
+            let placeholder = placeholder.get(idx).copied().unwrap_or(false);
             reads.visits[0] += 1;
             let name = plan.str(r.name);
             let fetch = lookup.source(&mut reads, plan.str(r.source));
@@ -226,7 +246,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                 {
                     "not a GET"
                 }
-                _ if asks[&r.source] > 1 => "another resource asks its source",
+                _ if is_duplicate(r.source) => "another resource asks its source",
                 Some(f) => match (reads.headers(f), &mut lookup) {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains("{secret:")) => {
                         "names a secret"
@@ -238,8 +258,6 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                         Err(why) => why,
                         Ok((gate, args)) => {
                             let is_post = plan.str(f.method) == "POST";
-                            let names: Vec<&str> =
-                                plan.fetch_parts(f.params).map(|(n, _)| n).collect();
                             let body_kind = if !is_post {
                                 LaunchBody::Empty
                             } else if plan.str(f.body) == "graphql" {
@@ -255,10 +273,11 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                                 LaunchBody::Graphql(S::from(doc))
                             } else {
                                 // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
-                                let query_doc = names
-                                    .iter()
+                                let query_doc = plan
+                                    .fetch_parts(f.params)
+                                    .map(|(n, _)| n)
                                     .zip(&args)
-                                    .find(|(n, _)| **n == "query")
+                                    .find(|(n, _)| *n == "query")
                                     .and_then(|(_, term)| match term {
                                         Launch::Literal(v) => v.as_str(),
                                         _ => None,
@@ -285,6 +304,24 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                                 (!accept).then_some(("Accept", "application/json"));
                             let default_ct = (is_post && !content_type)
                                 .then_some(("Content-Type", "application/json"));
+                            let mut headers = Vec::with_capacity(
+                                parts.len()
+                                    + usize::from(default_accept.is_some())
+                                    + usize::from(default_ct.is_some()),
+                            );
+                            headers.extend(
+                                parts
+                                    .into_iter()
+                                    .chain(default_accept)
+                                    .chain(default_ct)
+                                    .map(|(n, v)| (n.into(), v.into())),
+                            );
+                            let mut bound_args = Vec::with_capacity(args.len());
+                            bound_args.extend(
+                                plan.fetch_parts(f.params)
+                                    .map(|(n, _)| S::from(n))
+                                    .zip(args),
+                            );
                             reads.visits[6] += 1;
                             rows.push(LaunchRow {
                                 resource: name.into(),
@@ -292,15 +329,10 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                                 method: text(f.method),
                                 url: text(f.url),
                                 origin: text(f.origin),
-                                headers: parts
-                                    .into_iter()
-                                    .chain(default_accept)
-                                    .chain(default_ct)
-                                    .map(|(n, v)| (n.into(), v.into()))
-                                    .collect(),
+                                headers,
                                 body: body_kind,
                                 gate,
-                                args: names.into_iter().map(S::from).zip(args).collect(),
+                                args: bound_args,
                             });
                             continue;
                         }
@@ -336,9 +368,14 @@ fn read<'p, L: Lookup<'p>>(
     let never = *gate.as_ref().map_err(|why| *why)? == Launch::Literal(Value::Bool(false));
     let text = (headers.iter()).fold(0, |n: usize, (k, v)| n.saturating_add(k.len() + v.len()));
     reads.spend([0, 0, u32::try_from(text).unwrap_or(u32::MAX)])?;
-    let args = (r.args.iter())
-        .map(|a| decided(reads.plan.arg(a).expr, (reads, &mut *lookup)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut args = Vec::new();
+    for a in r.args.iter() {
+        let val = decided(reads.plan.arg(a).expr, (reads, &mut *lookup))?;
+        if args.is_empty() {
+            args.reserve_exact(r.args.len.min(TERM_NODES) as usize);
+        }
+        args.push(val);
+    }
     // An argument names a value, or chooses between two of one kind.
     fn named(a: &Launch) -> Result<(), &'static str> {
         match a {
@@ -378,7 +415,8 @@ fn body<'p, L: Lookup<'p>>(
     mut locals: Vec<(Abs, bool)>,
     (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<Abs, &'static str> {
-    let (plan, bytes) = (reads.plan, reads.plan.code_at(code));
+    let plan = reads.plan;
+    let bytes = reads.code.get(code).expect("validated code range");
     loop {
         reads.spend([1, 0, 0])?;
         let mut r = Reader::new(&bytes[pc..]);
@@ -558,7 +596,7 @@ impl Reads<'_> {
         }
         match self.spent {
             [i, ..] if i > 1024 => Err("computed"),
-            [_, n, _] if n > 256 => Err("too large a term"),
+            [_, n, _] if n > TERM_NODES => Err("too large a term"),
             [.., b] if b > 4096 => Err(LONG),
             _ => Ok(()),
         }

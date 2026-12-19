@@ -587,6 +587,7 @@ pub unsafe extern "C" fn exact_snapshot_side_text(
                 .get(&node)
                 .map(|(_, s)| s.as_str()),
             Table::Href => read::<exact_scene::Href>(scene, node),
+            Table::ParagraphLinks => read::<exact_scene::ParagraphLinks>(scene, node),
             Table::Gesture => read::<exact_scene::Gesture>(scene, node),
             Table::Reorder => read::<exact_scene::Reorder>(scene, node),
             Table::Chrome => read::<exact_scene::Chrome>(scene, node),

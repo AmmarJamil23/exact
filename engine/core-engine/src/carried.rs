@@ -1,5 +1,10 @@
 //! What each node carries, for a comparison with the current engine's properties.
 use super::*;
+use exact_core::scene_delta::{
+    columns::{Set, Value},
+    Properties, Text,
+};
+use exact_core_plan::vocab::PropId;
 
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
@@ -37,7 +42,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     /// its value written as the kernel's property value of that kind is.
     #[doc(hidden)]
     pub fn carried(&self, node: u32) -> Vec<(u16, String)> {
-        use exact_core::scene_delta::columns::Value;
         let Some(set) = self.properties(node).and_then(|props| props.carried()) else {
             return vec![];
         };
@@ -51,6 +55,19 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             .map(|(column, value)| (*column, shown(value)))
             .collect()
     }
+}
+
+pub(super) fn column_text(set: &dyn Set, key: PropId) -> Option<&Text> {
+    match set.get(key as u16)? {
+        Value::Str(text) => Some(text),
+        _ => None,
+    }
+}
+
+pub(super) fn owned_text(props: &Properties, key: PropId) -> Option<String> {
+    column_text(props.carried()?.as_ref(), key)?
+        .try_string()
+        .ok()
 }
 
 /// One representation in an authored drag assertion (LLP 1263.003 D1).
@@ -103,13 +120,11 @@ impl CoreEngine {
 }
 
 /// The native button's stacking policy is read only in a product with carried columns.
-pub(super) fn button_policy(properties: &exact_core::scene_delta::Properties) -> bool {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
+pub(super) fn button_policy(properties: &Properties) -> bool {
     let Some(set) = properties.carried() else {
         return false;
     };
-    let Some(Value::Str(style)) = set.get(PropId::ButtonStyle as u16) else {
+    let Some(style) = column_text(set.as_ref(), PropId::ButtonStyle) else {
         return false;
     };
     let disabled = matches!(set.get(PropId::Disabled as u16), Some(Value::Bool(true)));
@@ -118,10 +133,7 @@ pub(super) fn button_policy(properties: &exact_core::scene_delta::Properties) ->
 
 /// An HTML rule is a native separator in an AppKit menu (LLP 1253.001 D1).
 #[cfg(exact_native)]
-pub(super) fn separator_role(
-    kind: exact_scene::Kind,
-    properties: &exact_core::scene_delta::Properties,
-) -> Option<u32> {
+pub(super) fn separator_role(kind: exact_scene::Kind, properties: &Properties) -> Option<u32> {
     use exact_core::scene_delta::StringProperty;
     (cfg!(exact_host_appkit)
         && kind == exact_scene::Kind::Box
@@ -136,11 +148,10 @@ pub(super) fn separator_role(
 pub(super) fn publish_media(
     sides: &mut exact_scene::Sides,
     node: u32,
-    properties: &exact_core::scene_delta::Properties,
+    properties: &Properties,
     fit: u32,
 ) -> Result<(), exact_core::CoreFault> {
-    use exact_core::scene_delta::{columns::Value, StringProperty};
-    use exact_core_plan::vocab::PropId;
+    use exact_core::scene_delta::StringProperty;
     let Some(set) = properties.carried() else {
         return Ok(());
     };
@@ -174,9 +185,7 @@ pub(super) fn publish_media(
 }
 
 #[cfg(any(test, exact_native))]
-fn video_flags(set: &dyn exact_core::scene_delta::columns::Set, src: &str) -> u32 {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
+fn video_flags(set: &dyn Set, src: &str) -> u32 {
     let has_scheme = src.split_once(':').is_some_and(|(scheme, _)| {
         !scheme.is_empty()
             && scheme
@@ -236,44 +245,36 @@ pub(super) fn controller_child(scene: &exact_scene::Snapshot, node: u32) -> bool
 #[cfg(exact_native)]
 pub(super) fn native_view_payload(
     kind: exact_scene::Kind,
-    properties: &exact_core::scene_delta::Properties,
+    properties: &Properties,
 ) -> Option<String> {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
     if kind != exact_scene::Kind::NativeView {
         if !ARRANGEMENTS || kind != exact_scene::Kind::Box {
             return None;
         }
         let set = properties.carried()?;
-        let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
-            return None;
-        };
-        let Some(Value::Str(data)) = set.get(PropId::Dataset as u16) else {
-            return None;
-        };
+        let hatch = column_text(set.as_ref(), PropId::Hatch)?;
+        let data = column_text(set.as_ref(), PropId::Dataset)?;
         if *hatch == "navigation-bar" {
             return data.with_str(|dataset| Some(format!("navigation-bar\0{dataset}")));
         }
-        if *hatch == "arranged-panes" {
-            return data.with_str(|dataset| {
-                exact_core_plan::presentation::pane_layout(dataset)?;
-                Some(format!("arranged-panes\0{dataset}"))
-            });
+        if *hatch != "arranged-panes" {
+            return None;
         }
-        return None;
+        return data.with_str(|dataset| {
+            exact_core_plan::presentation::pane_layout(dataset)?;
+            Some(format!("arranged-panes\0{dataset}"))
+        });
     }
     let set = properties.carried()?;
-    let tag = match set.get(PropId::NativeViewModuleName as u16) {
-        Some(Value::Str(s)) => s.try_string().ok()?,
-        _ => return None,
-    };
+    let tag = column_text(set.as_ref(), PropId::NativeViewModuleName)?
+        .try_string()
+        .ok()?;
     if tag.is_empty() {
         return None;
     }
-    let props = match set.get(PropId::NativeViewProps as u16) {
-        Some(Value::Str(s)) => s.try_string().ok().unwrap_or_else(|| "{}".into()),
-        _ => "{}".into(),
-    };
+    let props = column_text(set.as_ref(), PropId::NativeViewProps)
+        .and_then(|s| s.try_string().ok())
+        .unwrap_or_else(|| "{}".into());
     let mut payload = String::with_capacity(tag.len() + 1 + props.len());
     payload.push_str(&tag);
     payload.push('\0');
@@ -286,19 +287,15 @@ pub(super) fn native_view_payload(
 #[cfg(all(exact_native, exact_hatches))]
 pub(super) fn hatch_payload(
     kind: exact_scene::Kind,
-    properties: &exact_core::scene_delta::Properties,
+    properties: &Properties,
     plan: &exact_plan::Plan,
     uikit: bool,
 ) -> Option<String> {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
     if !uikit || kind == exact_scene::Kind::NativeView {
         return None;
     }
     let set = properties.carried()?;
-    let Some(Value::Str(hatch)) = set.get(PropId::Hatch as u16) else {
-        return None;
-    };
+    let hatch = column_text(set.as_ref(), PropId::Hatch)?;
     if *hatch == "arranged-panes" {
         return None;
     }
@@ -384,31 +381,19 @@ pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan:
 pub(super) fn material_row(
     node: u32,
     kind: exact_scene::Kind,
-    properties: &exact_core::scene_delta::Properties,
+    properties: &Properties,
     computed_style: Option<&exact_core::style_ir::ComputedStyle>,
     glass_tint: Option<[u32; 2]>,
 ) -> Option<exact_scene::Material> {
-    use exact_core::scene_delta::columns::Value;
     use exact_core::style_ir::{Display, FlexDirection, StyleValue};
-    use exact_core_plan::vocab::PropId;
     let set = properties.carried();
-    let material = set
-        .as_ref()
-        .and_then(|s| s.get(PropId::BackgroundMaterial as u16))
-        .and_then(|v| match v {
-            Value::Str(w) => w.with_str(|name| {
-                if name.is_empty() || name == "none" {
-                    None
-                } else {
-                    exact_schema::MATERIALS
-                        .iter()
-                        .position(|&m| m == name)
-                        .map(|i| (i + 1) as u32)
-                }
-            }),
-            _ => None,
-        })
-        .unwrap_or(0);
+    let style_index = |key, names: &[&str]| {
+        set.as_ref()
+            .and_then(|s| column_text(s.as_ref(), key))
+            .and_then(|text| text.with_str(|name| names.iter().position(|&s| s == name)))
+            .map_or(0, |index| (index + 1) as u32)
+    };
+    let material = style_index(PropId::BackgroundMaterial, exact_schema::MATERIALS);
     let resolve_auto_gap = || -> f32 {
         let Some(style) = computed_style else {
             return 0.0;
@@ -458,18 +443,7 @@ pub(super) fn material_row(
         _ => (0u32, 0.0f32),
     };
     let button_style = if kind == exact_scene::Kind::Button {
-        set.as_ref()
-            .and_then(|s| s.get(PropId::ButtonStyle as u16))
-            .and_then(|v| match v {
-                Value::Str(w) => w.with_str(|name| {
-                    exact_schema::BUTTON_STYLES
-                        .iter()
-                        .position(|&s| s == name)
-                        .map(|i| (i + 1) as u32)
-                }),
-                _ => None,
-            })
-            .unwrap_or(0)
+        style_index(PropId::ButtonStyle, exact_schema::BUTTON_STYLES)
     } else {
         0
     };
@@ -563,11 +537,7 @@ pub(super) fn box_shadow_row(
 
 /// Sanitize a range value using the HTML `input type="range"` algorithm (`kernel/style/src/control.rs`).
 #[cfg(any(exact_native, feature = "form-controls"))]
-pub(super) fn range_bounds_from_props(
-    properties: &exact_core::scene_delta::Properties,
-) -> (f64, f64, Option<f64>) {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
+pub(super) fn range_bounds_from_props(properties: &Properties) -> (f64, f64, Option<f64>) {
     let read_str = |id: PropId| -> Option<String> {
         let set = properties.carried()?;
         match set.get(id as u16)? {
@@ -622,7 +592,7 @@ pub(super) fn sanitize_range_value(min: f64, max: f64, step: Option<f64>, value:
 pub(super) fn form_control_row(
     node: u32,
     kind: exact_scene::Kind,
-    properties: &exact_core::scene_delta::Properties,
+    properties: &Properties,
     authored_state: &mut (u32, u32),
 ) -> Option<exact_scene::FormControl> {
     match kind {
@@ -644,7 +614,7 @@ pub(super) fn form_control_row(
         }
         #[cfg(any(not(exact_core_product), exact_file_input))]
         exact_scene::Kind::File => {
-            let multiple = properties.flag(exact_schema::PropId::Multiple as u16) == Some(true);
+            let multiple = properties.flag(PropId::Multiple as u16) == Some(true);
             Some(exact_scene::FormControl::new(
                 node,
                 u32::from(multiple) << 5,
@@ -656,13 +626,9 @@ pub(super) fn form_control_row(
         }
         #[cfg(any(not(exact_core_product), exact_date_input))]
         exact_scene::Kind::Date | exact_scene::Kind::Time => {
-            use exact_core::scene_delta::columns::Value;
-            use exact_core_plan::vocab::PropId;
             let set = properties.carried()?;
             let bound = |id: PropId| {
-                let Value::Str(text) = set.get(id as u16)? else {
-                    return None;
-                };
+                let text = column_text(set.as_ref(), id)?;
                 if kind == exact_scene::Kind::Time {
                     return text.with_str(exact_core_plan::clock_minutes).map(f32::from);
                 }
@@ -714,16 +680,8 @@ pub(super) fn form_control_row(
 
 /// Carried `PropId::AccessibilityKeyShortcuts` string (`Table::Shortcut`, `LLP 1258.001` D2).
 #[cfg(exact_native)]
-pub(super) fn shortcut_prop(properties: &exact_core::scene_delta::Properties) -> Option<String> {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
-    match properties
-        .carried()?
-        .get(PropId::AccessibilityKeyShortcuts as u16)
-    {
-        Some(Value::Str(s)) => s.try_string().ok().filter(|v| !v.trim().is_empty()),
-        _ => None,
-    }
+pub(super) fn shortcut_prop(properties: &Properties) -> Option<String> {
+    owned_text(properties, PropId::AccessibilityKeyShortcuts).filter(|v| !v.trim().is_empty())
 }
 
 #[cfg(exact_native)]
@@ -742,7 +700,7 @@ impl<const SELECT: u32> crate::publication::Sites<SELECT> {
         node: u32,
         kind: exact_scene::Kind,
         declaration: u32,
-        properties: &exact_core::scene_delta::Properties,
+        properties: &Properties,
     ) {
         if !self.refresh || kind != exact_scene::Kind::Scroll {
             return;
@@ -757,14 +715,11 @@ impl<const SELECT: u32> crate::publication::Sites<SELECT> {
         let carried = properties.carried();
         let refreshing_prop = carried
             .as_ref()
-            .and_then(|set| set.get(exact_core_plan::vocab::PropId::Refreshing as u16));
+            .and_then(|set| set.get(PropId::Refreshing as u16));
         if !has_handler && refreshing_prop.is_none() {
             return;
         }
-        let refreshing = matches!(
-            refreshing_prop,
-            Some(exact_core::scene_delta::columns::Value::Bool(true))
-        );
+        let refreshing = matches!(refreshing_prop, Some(Value::Bool(true)));
         let flags = u32::from(refreshing) | (u32::from(has_handler) << 1);
         crate::publication::side(sides, exact_scene::Refresh::new(node, flags));
     }
@@ -1112,13 +1067,7 @@ pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
 }
 
 #[cfg(all(exact_native, exact_host_appkit))]
-pub(super) fn keyboard_hints(
-    carried: &dyn exact_core::scene_delta::columns::Set,
-    node: u32,
-    sides: &mut exact_scene::Sides,
-) {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
+pub(super) fn keyboard_hints(carried: &dyn Set, node: u32, sides: &mut exact_scene::Sides) {
     let (rank, explicit) = match carried.get(PropId::TabIndex as u16) {
         Some(Value::Int(rank)) => (*rank, 1),
         _ => (0, 0),
@@ -1201,26 +1150,59 @@ pub(super) fn markdown_text(text: &str) -> String {
         .collect()
 }
 
-pub(super) fn markdown<const SELECT: u32>(
-    properties: &exact_core::scene_delta::Properties,
-) -> bool {
-    use exact_core::scene_delta::columns::Value;
-    if SELECT & exact_core_plan::CARRIED == 0 {
-        return false;
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+pub(super) fn publish_markdown_links(
+    sides: &mut exact_scene::Sides,
+    node: u32,
+    properties: &Properties,
+    pieces: &[exact_markdown::Piece],
+) {
+    use std::fmt::Write;
+    if !properties.carried().is_some_and(|set| {
+        column_text(set.as_ref(), PropId::Dataset)
+            .is_some_and(|dataset| dataset.with_str(exact_core_plan::presentation::markdown_links))
+    }) {
+        return;
     }
-    properties
-        .carried()
-        .and_then(|set| match set.get(exact_schema::PropId::Markup as u16)? {
-            Value::Str(s) => s.try_string().ok(),
-            _ => None,
+    let mut links = String::new();
+    let mut start = 0;
+    for piece in pieces {
+        let length = piece.text.encode_utf16().count();
+        let href = &piece.href;
+        if length > 0 && web_link(href) {
+            writeln!(links, "{start}:{length}:{href}").unwrap();
+        }
+        start += length;
+    }
+    if !links.is_empty() {
+        crate::publication::insert(sides, exact_scene::ParagraphLinks::new(node), links);
+    }
+}
+
+#[cfg(all(exact_native, not(exact_core_no_std)))]
+fn web_link(href: &str) -> bool {
+    let Some((scheme, rest)) = href.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+        && !authority.is_empty()
+        && !authority.contains('@')
+        && !href
+            .chars()
+            .any(|c| c == '\\' || c.is_control() || c.is_whitespace())
+}
+
+pub(super) fn markdown<const SELECT: u32>(properties: &Properties) -> bool {
+    SELECT & exact_core_plan::CARRIED != 0
+        && properties.carried().is_some_and(|set| {
+            column_text(set.as_ref(), PropId::Markup)
+                .is_some_and(|s| s.with_str(|m| m.eq_ignore_ascii_case("markdown")))
         })
-        .is_some_and(|m| m.eq_ignore_ascii_case("markdown"))
 }
 
 /// Carried `PropId::Target` string on a link node (`LLP 1212.002` D3).
-pub(super) fn target_prop(properties: &exact_core::scene_delta::Properties) -> Option<String> {
-    use exact_core::scene_delta::columns::Value;
-    use exact_core_plan::vocab::PropId;
+pub(super) fn target_prop(properties: &Properties) -> Option<String> {
     match properties.carried()?.get(PropId::Target as u16) {
         Some(Value::Str(s)) => s.try_string().ok(),
         #[cfg(all(exact_native, exact_host_appkit))]
@@ -1256,14 +1238,12 @@ pub(super) fn dialog_command_of<const DATA: bool, const SELECT: u32>(
     id: exact_core::SlotId,
 ) -> Option<(String, String)> {
     let set = session.reader().get(id)?.properties.carried()?;
-    let cmd = match set.get(exact_core_plan::vocab::PropId::Command as u16) {
-        Some(exact_core::scene_delta::columns::Value::Str(s)) => s.try_string().ok()?,
-        _ => return None,
-    };
-    let target = match set.get(exact_core_plan::vocab::PropId::Commandfor as u16) {
-        Some(exact_core::scene_delta::columns::Value::Str(s)) => s.try_string().ok()?,
-        _ => return None,
-    };
+    let cmd = column_text(set.as_ref(), PropId::Command)?
+        .try_string()
+        .ok()?;
+    let target = column_text(set.as_ref(), PropId::Commandfor)?
+        .try_string()
+        .ok()?;
     (!cmd.is_empty() && !target.is_empty()).then_some((cmd, target))
 }
 
@@ -1367,12 +1347,10 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
 pub(crate) fn image_edges(
     row: &exact_core::scene_delta::TextNode,
 ) -> Result<u32, exact_core::CoreFault> {
-    use exact_core::scene_delta::columns::Value;
     let Some(set) = row.properties.carried() else {
         return Ok(0);
     };
-    let Some(Value::Str(text)) = set.get(exact_core_plan::vocab::PropId::SafeAreaExtend as u16)
-    else {
+    let Some(text) = column_text(set.as_ref(), PropId::SafeAreaExtend) else {
         return Ok(0);
     };
     let direction = if row
@@ -1390,35 +1368,25 @@ pub(crate) fn image_edges(
 
 /// Returns `true` when carried `PropId::Loading` is `"lazy"` (case-insensitive).
 #[cfg_attr(not(any(exact_canvas_images, feature = "ssr")), allow(dead_code))]
-pub(crate) fn image_is_lazy(props: &exact_core::scene_delta::Properties) -> bool {
+pub(crate) fn image_is_lazy(props: &Properties) -> bool {
     props.carried().is_some_and(|set| {
-        matches!(
-            set.get(exact_core_plan::vocab::PropId::Loading as u16),
-            Some(exact_core::scene_delta::columns::Value::Str(text))
-                if text.try_string().is_ok_and(|s| s.eq_ignore_ascii_case("lazy"))
-        )
+        column_text(set.as_ref(), PropId::Loading)
+            .is_some_and(|s| s.with_str(|v| v.eq_ignore_ascii_case("lazy")))
     })
 }
 
 /// Computes the scaled `fraction * 1e6` state word for `Kind::Progress` nodes.
 pub(crate) fn progress_valued_state(
-    props: &exact_core::scene_delta::Properties,
+    props: &Properties,
 ) -> Result<Option<u32>, exact_core::CoreFault> {
     let Some(value) = props.owned(exact_core::scene_delta::StringProperty::Value)? else {
         return Ok(None);
     };
-    let value = value.trim().parse::<f32>().ok().filter(|v| v.is_finite());
-    let max = props
-        .carried()
-        .and_then(
-            |set| match set.get(exact_core_plan::vocab::PropId::Max as u16) {
-                Some(exact_core::scene_delta::columns::Value::Str(text)) => text
-                    .try_string()
-                    .ok()
-                    .and_then(|t| t.trim().parse::<f32>().ok().filter(|v| v.is_finite())),
-                _ => None,
-            },
-        )
+    let number = |s: &str| s.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+    let value = number(&value);
+    let max = owned_text(props, PropId::Max)
+        .as_deref()
+        .and_then(number)
         .filter(|m| *m > 0.)
         .unwrap_or(1.);
     let fraction = value.unwrap_or(0.).clamp(0., max) / max;
@@ -1457,13 +1425,10 @@ pub(super) fn display_fields(
     )?;
     #[cfg(all(exact_native, any(not(exact_core_product), exact_file_input)))]
     if kind == Kind::File {
-        if let Some(exact_core::scene_delta::columns::Value::Str(accept)) = row
-            .properties
-            .carried()
-            .as_ref()
-            .and_then(|set| set.get(exact_core_plan::vocab::PropId::Accept as u16))
-        {
-            fields.text = Some(accept.try_string()?);
+        if let Some(set) = row.properties.carried() {
+            if let Some(accept) = column_text(set.as_ref(), PropId::Accept) {
+                fields.text = Some(accept.try_string()?);
+            }
         }
     }
     if kind == Kind::Text

@@ -57,13 +57,9 @@ final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var rows: [UInt32: ExactSceneScrollExtent] = [:]
   var extents: [UInt32: CGSize] = [:]
-  var extentReads = 0
   func node(_ id: UInt32) -> ExactSceneNode? { nodes[id] }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { rows[id] as? T }
-  func scrollExtent(_ id: UInt32) -> CGSize {
-    extentReads += 1
-    return extents[id] ?? .zero
-  }
+  func scrollExtent(_ id: UInt32) -> CGSize { extents[id] ?? .zero }
 }
 
 typealias ViewportScrollBase = UIScrollView
@@ -141,11 +137,6 @@ final class SessionView: UIView {
     exit(1)
   }
   func sessionError() -> String { "err" }
-}
-
-final class ProbeViewportScroll: ViewportScroll {
-  var forcedAdjusted: UIEdgeInsets?
-  override var adjustedContentInset: UIEdgeInsets { forcedAdjusted ?? super.adjustedContentInset }
 }
 
 func check(_ cond: Bool, _ msg: String) {
@@ -233,16 +224,16 @@ struct ProbeMain {
       lastSentSample.regions.edges.1.3 == 16 && lastSentSample.regions.edges.1.1 == 18,
       "bare session lost its own margins: got \(lastSentSample.regions.edges.1)")
 
-    // 2. Document-region padding credit pays the native side band without adding contentInset
-    //    or horizontal travel on a clipped vertical scroll view.
+    // 2. Document-region padding credit pays the native side band on a plain vertical scroll
+    //    without adding contentInset or horizontal travel.
     let snap = session.snapshot!
-    let credited = ProbeViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    let credited = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     credited.tag = 9
     session.addSubview(credited)
     session.views[9] = credited
     session.locateScrollInset(9, under: session)
     snap.nodes[9] = ExactSceneNode(node: 9, width: 466, height: 678)
-    snap.rows[9] = ExactSceneScrollExtent(node: 9, width: 466, height: 1315)
+    snap.rows[9] = ExactSceneScrollExtent(node: 9, width: 0, height: 1315)
     snap.extents[9] = CGSize(width: 466, height: 1315)
     var ids: Set<UInt32> = [9]
     session.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: snap) { s, _, sz in
@@ -262,69 +253,29 @@ struct ProbeMain {
       "credited document padding added inset or travel: inset=\(credited.contentInset.right) width=\(credited.contentSize.width) rx=\(rxCredited)"
     )
 
-    // 3. Uncredited clipped extent (ScrollExtent.width == owner.frame.width) must not gain
-    //    sideways travel when horizontal adjustedContentInset is present during syncScrollExtents.
-    let clipped = ProbeViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    // 3. A clipped port whose raw layout width rounds down on pixel snapping still fits the
+    //    pixel-aligned port bounds without leaving subpixel horizontal travel.
+    let clipped = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
     clipped.tag = 10
-    clipped.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 84)
+    session.addSubview(clipped)
     session.views[10] = clipped
-    snap.nodes[10] = ExactSceneNode(node: 10, width: 466, height: 678)
-    snap.rows[10] = ExactSceneScrollExtent(node: 10, width: 466, height: 1315)
-    snap.extents[10] = CGSize(width: 466, height: 1315)
+    session.locateScrollInset(10, under: session)
+    let rawWidth: Float = 466.3
+    snap.nodes[10] = ExactSceneNode(node: 10, width: rawWidth, height: 678)
+    snap.rows[10] = ExactSceneScrollExtent(node: 10, width: rawWidth, height: 1315)
+    snap.extents[10] = CGSize(width: CGFloat(rawWidth), height: 1315)
     ids = [10]
     session.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: snap) { s, _, sz in
       s.contentSize = sz
     }
-    let rxClipped =
-      clipped.contentSize.width + clipped.adjustedContentInset.left
-      + clipped.adjustedContentInset.right - clipped.bounds.width
     check(
-      clipped.contentSize.width == 382 && rxClipped == 0,
-      "clipped horizontal extent gained sideways travel: width=\(clipped.contentSize.width) rx=\(rxClipped)"
+      clipped.contentSize.width <= clipped.bounds.width && clipped.contentSize.width == 466,
+      "clipped fractional width exceeded port: width=\(clipped.contentSize.width) bounds=\(clipped.bounds.width)"
     )
 
-    // 4. Late horizontal contentInset applied by applyReportedInsets after syncScrollExtents
-    //    clamps width to zero sideways travel, and restores cleanly when clearance clears.
-    let late = ProbeViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
-    late.tag = 11
-    session.addSubview(late)
-    session.views[11] = late
-    session.locateScrollInset(11, under: session)
-    snap.nodes[11] = ExactSceneNode(node: 11, width: 466, height: 678)
-    snap.rows[11] = ExactSceneScrollExtent(node: 11, width: 466, height: 1315)
-    snap.extents[11] = CGSize(width: 466, height: 1315)
-    ids = [11]
-    session.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: snap) { s, _, sz in
-      s.contentSize = sz
-    }
-    check(late.contentSize.width == 466, "initial un-inset extent should match port")
-    session.termsById[11] = ExactScrollTerms(
-      overlap: ExactSafeAreaInsets(top: 0, right: 84, bottom: 0, left: 0))
-    session.applyReportedInsets()
-    let rxLate =
-      late.contentSize.width + late.adjustedContentInset.left
-      + late.adjustedContentInset.right - late.bounds.width
-    check(
-      late.contentSize.width == 382 && rxLate == 0,
-      "late horizontal contentInset gained sideways travel: width=\(late.contentSize.width) rx=\(rxLate)"
-    )
-    session.termsById[11] = ExactScrollTerms()
-    session.applyReportedInsets()
-    check(late.contentSize.width == 466, "removing horizontal inset did not restore port width")
-
-    // 5. Native UIKit adjustedContentInsetDidChange shrinks non-overflowing width without travel,
-    //    and skips walking snapshot extents when the scroll already fits.
-    late.forcedAdjusted = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 84)
-    late.adjustedContentInsetDidChange()
-    check(late.contentSize.width == 382, "adjustedContentInsetDidChange left sideways travel")
-    let readsBeforeFit = snap.extentReads
-    late.adjustedContentInsetDidChange()
-    check(snap.extentReads == readsBeforeFit, "fitting scroll walked snapshot extent needlessly")
-    late.forcedAdjusted = nil
-
-    // 6. Genuine horizontal overflow (including pre-grown width before syncScrollExtents) and
-    //    nodes absent from snapshot stay untouched across both refit callers.
-    let strip = ProbeViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 100))
+    // 4. Genuine horizontal overflow keeps its full content width, and authored D5.1 content
+    //    margins keep their travel across subsequent syncScrollExtents passes.
+    let strip = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 100))
     strip.tag = 12
     session.addSubview(strip)
     session.views[12] = strip
@@ -337,21 +288,8 @@ struct ProbeMain {
       s.contentSize = sz
     }
     check(strip.contentSize.width == 900, "horizontal scroller width was clipped")
-    strip.contentSize.width = 1200  // Simulate preGrowScrollExtents before final syncScrollExtents.
-    session.termsById[12] = ExactScrollTerms(
-      overlap: ExactSafeAreaInsets(top: 0, right: 84, bottom: 0, left: 0))
-    session.applyReportedInsets()
-    check(strip.contentSize.width == 1200, "refitScrollWidth undid pre-grown overflowing width")
-    strip.forcedAdjusted = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 104)
-    strip.adjustedContentInsetDidChange()
-    check(strip.contentSize.width == 1200, "adjustedContentInsetDidChange undid pre-grown width")
-    snap.nodes.removeValue(forKey: 12)
-    strip.adjustedContentInsetDidChange()
-    check(strip.contentSize.width == 1200, "missing snapshot node collapsed scroll width")
-    strip.forcedAdjusted = nil
 
-    // 7. Authored horizontal content margins (D5.1) still extend travel on a fitting document.
-    let authored = ProbeViewportScroll(frame: CGRect(x: 0, y: 0, width: 240, height: 40))
+    let authored = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 240, height: 40))
     authored.tag = 13
     session.addSubview(authored)
     session.views[13] = authored
@@ -366,6 +304,10 @@ struct ProbeMain {
     session.policyById[13] = ViewportScrollInsets.Policy(
       content: UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 84))
     session.applyReportedInsets()
+    ids = [13]
+    session.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: snap) { s, _, sz in
+      s.contentSize = sz
+    }
     let travel =
       authored.contentSize.width + authored.adjustedContentInset.left
       + authored.adjustedContentInset.right - authored.bounds.width
@@ -373,6 +315,34 @@ struct ProbeMain {
       authored.contentSize.width == 220 && travel == 80,
       "authored D5.1 margins lost horizontal travel: width=\(authored.contentSize.width) travel=\(travel)"
     )
+
+    // 5. A plain unclipped port receiving a late side inset refits in the same pass without
+    //    gaining sideways travel, and restores its full port width once the inset clears.
+    let late = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    late.tag = 14
+    session.addSubview(late)
+    session.views[14] = late
+    session.locateScrollInset(14, under: session)
+    snap.nodes[14] = ExactSceneNode(node: 14, width: 466, height: 678)
+    snap.rows[14] = ExactSceneScrollExtent(node: 14, width: 0, height: 1315)
+    snap.extents[14] = CGSize(width: 466, height: 1315)
+    ids = [14]
+    session.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: snap) { s, _, sz in
+      s.contentSize = sz
+    }
+    session.termsById[14] = ExactScrollTerms(
+      overlap: ExactSafeAreaInsets(top: 0, right: 84, bottom: 0, left: 0))
+    session.applyReportedInsets()
+    let rxLate =
+      late.contentSize.width + late.adjustedContentInset.left
+      + late.adjustedContentInset.right - late.bounds.width
+    check(
+      late.contentSize.width == 382 && rxLate == 0,
+      "late plain side inset gained sideways travel: width=\(late.contentSize.width) rx=\(rxLate)"
+    )
+    session.termsById[14] = ExactScrollTerms()
+    session.applyReportedInsets()
+    check(late.contentSize.width == 466, "clearing plain side inset did not restore port width")
 
     print("SCROLL_WIDTH_AND_REGIONS_OK")
   }

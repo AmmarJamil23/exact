@@ -118,7 +118,13 @@ struct MacInlineRuns: Hashable {
   @inline(__always) func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
 }
 "#);
-    swift_link!(swift, selected.text_selection && selected.native_hints, "SelectableParagraph" => r#"
+    swift_link!(swift, selected.text_selection && selected.native_hints, "SelectableParagraph",
+        include_str!("../../../apple/selection/ParagraphStorage.swift"),
+        if selected.paragraph_links {
+            include_str!("../../../apple/selection/ParagraphLinks.swift")
+        } else {
+            include_str!("../../../apple/selection/NoParagraphLinks.swift")
+        } => r#"
 @MainActor enum MacParagraph {
   @inline(__always) static func display(_ reader:NSTextView, _ text:NSAttributedString) {}
   @inline(__always) static func reader(_ view: SceneTextView) -> NSTextView? { nil }
@@ -137,32 +143,20 @@ struct NativeGradient {
 }
 "#
     });
-    if selected.share {
-        swift.push_str(include_str!("../../../apple/swift/ShareRequest.swift"));
-        swift.push_str(include_str!("../swift/Share.swift"));
-    } else {
-        swift.push_str(
-            r#"
+    swift_link!(swift, selected.share, "Share",
+        include_str!("../../../apple/swift/ShareRequest.swift") => r#"
 struct MacShare {
   @inline(__always) func apply(_: SessionView, _: UInt32, _: UInt32) {}
 }
-"#,
-        );
-    }
-    if selected.fades {
-        swift.push_str(exact_scene::MOTION_SWIFT);
-        swift.push_str(include_str!("../../../apple/motion/KeyframeTracks.swift"));
-        swift.push_str(include_str!("../swift/Fades.swift"));
-    } else {
-        swift.push_str(
-            r#"
+"#);
+    swift_link!(swift, selected.fades, "Fades",
+        exact_scene::MOTION_SWIFT,
+        include_str!("../../../apple/motion/KeyframeTracks.swift") => r#"
 struct MacFades {
   @inline(__always) func retire(_ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool, _ recycled: (UInt32) -> Bool) {}
   @inline(__always) func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {}
 }
-"#,
-        );
-    }
+"#);
     swift_link!(swift, selected.transform, "Transform" => r#"
 extension Revision { var macTransformNodes: EmptyCollection<(UInt32, Bool)> { .init() } }
 @inline(__always) func macScaleCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
@@ -192,14 +186,8 @@ struct MacLayoutViewport {
 }
 "#
     });
-    if selected.transitions {
-        swift.push_str(include_str!(
-            "../../../apple/transform/TransitionTiming.swift"
-        ));
-        swift.push_str(include_str!("../swift/Transitions.swift"));
-    } else {
-        swift.push_str(
-            r#"
+    swift_link!(swift, selected.transitions, "Transitions",
+        include_str!("../../../apple/transform/TransitionTiming.swift") => r#"
 struct MacBackground {
   @inline(__always) mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode) {}
   @inline(__always) mutating func reset() {}
@@ -214,9 +202,7 @@ struct MacTransitions {
   @inline(__always) static func reset(_ view: NSView) {}
   @inline(__always) static func settleScale(_ view: NSView) {}
 }
-"#,
-        );
-    }
+"#);
     emit_shortcut_and_context_menu_links(selected, swift);
     emit_multi_window_and_host_command_links(selected, header, swift);
 }

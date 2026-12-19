@@ -298,7 +298,31 @@ where
             env.safe_area,
             true,
         )?;
-        let (overlap, reach, gap, local) = session.port_observation(slot, Some(document))?;
+        let (mut overlap, reach, gap, local) = session.port_observation(slot, Some(document))?;
+        // Omit side overlap for a port that clips x. UIKit adjusts only scrollable axes,
+        // so a side inset here is sideways travel. Under `always` UIKit adjusts every
+        // edge, and the writer needs the band to leave that adjustment in place.
+        let clipped_x = session
+            .core()
+            .computed_style(slot)
+            .is_some_and(|s| matches!(s.overflow[0], 1 | 4));
+        if clipped_x {
+            use exact_core::scene_delta::columns::Value;
+            let always = session
+                .reader()
+                .get(slot)
+                .and_then(|row| row.properties.carried())
+                .is_some_and(|set| {
+                    matches!(
+                        set.get(exact_schema::PropId::ScrollInsetAdjustment as u16),
+                        Some(Value::Str(text)) if text.with_str(|s| s.trim() == "always")
+                    )
+                });
+            if !always {
+                overlap[1] = 0;
+                overlap[3] = 0;
+            }
+        }
         let mut keyboard = SafeAreaInsets::default();
         let height = local.map_or(env.keyboard_height - env.keyboard_gap, |depth| {
             depth as f32 / 64.

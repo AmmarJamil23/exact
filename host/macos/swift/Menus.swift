@@ -9,9 +9,13 @@ struct MacKeyChord: Hashable {
 
   // AppKit matches the resulting printable character. Only the authored
   // spelling needs translation. An event already carries the layout's glyph.
-  private static let shifted = Dictionary(
-    uniqueKeysWithValues: zip(
-      "`1234567890-=[]\\;',./".map(String.init), "~!@#$%^&*()_+{}|:\"<>?".map(String.init)))
+  private static let shiftedTable: [String?] = {
+    var table = [String?](repeating: nil, count: 128)
+    for (a, b) in zip("`1234567890-=[]\\;',./".utf8, "~!@#$%^&*()_+{}|:\"<>?") {
+      table[Int(a)] = String(b)
+    }
+    return table
+  }()
 
   private init(key: String, modifiers: NSEvent.ModifierFlags) {
     if modifiers.contains(.shift), let character = key.first,
@@ -29,7 +33,8 @@ struct MacKeyChord: Hashable {
   var belongsToEditor: Bool {
     if modifiers.intersection([.command, .control]).isEmpty { return true }
     if modifiers == [.command, .option] && key == "V" { return true }
-    return modifiers == .command && ["a", "c", "v", "x", "z", "Z"].contains(key)
+    return modifiers == .command
+      && (key == "a" || key == "c" || key == "v" || key == "x" || key == "z" || key == "Z")
   }
 
   var formatsMarkdown: Bool {
@@ -72,8 +77,10 @@ struct MacKeyChord: Hashable {
       default: return nil
       }
     }
-    let glyph = modifiers.contains(.shift) ? shifted[key] ?? key : key
-    return MacKeyChord(key: glyph, modifiers: modifiers)
+    let shifted =
+      modifiers.contains(.shift) && key.utf8.count == 1
+      ? key.utf8.first.flatMap { $0 < 128 ? Self.shiftedTable[Int($0)] : nil } : nil
+    return MacKeyChord(key: shifted ?? key, modifiers: modifiers)
   }
 
   private static func logicalKey(_ name: Substring) -> String? {
@@ -471,9 +478,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   }
 
   func menuDidClose(_ menu: NSMenu) {
-    if activeContextMenu === menu {
-      activeContextMenu = nil
-    }
+    if activeContextMenu === menu { activeContextMenu = nil }
   }
 
   /// Each owner contributes at most once to each chord, even if both side tables
@@ -482,9 +487,16 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   func publishCommands() {
     let ordered = commands.values
     var next: [MacKeyChord: [UInt32]] = [:]
+    next.reserveCapacity(ordered.count)
     for command in ordered {
-      for chord in Set(command.chords) {
-        next[chord, default: []].append(command.nodeId)
+      let chords = command.chords
+      if chords.count == 1 {
+        next[chords[0], default: []].append(command.nodeId)
+      } else if chords.count == 2 {
+        next[chords[0], default: []].append(command.nodeId)
+        if chords[1] != chords[0] { next[chords[1], default: []].append(command.nodeId) }
+      } else if !chords.isEmpty {
+        for chord in Set(chords) { next[chord, default: []].append(command.nodeId) }
       }
     }
     if next != shortcutIndex {
@@ -499,6 +511,7 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
     // When all owners are disabled, leave the first one visible but disabled.
     let activeSettings = next[.settings]?.first
     var items: [MacProjectedMenuItem] = []
+    items.reserveCapacity(ordered.count)
     var settings: MacProjectedMenuItem?
     for command in ordered {
       guard let item = command.item, item.menuTitle != nil else { continue }

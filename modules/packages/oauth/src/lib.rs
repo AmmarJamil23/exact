@@ -438,8 +438,8 @@ impl OAuthClient {
         Ok((code, pending))
     }
 
-    /// Accepts a sign-in's token set, validating any ID token against explicit `now_unix_secs`
-    /// and advancing the rotation epoch for rotating refresh tokens.
+    /// A new sign-in replaces all credentials after validating any ID token
+    /// against `now_unix_secs` and advances the rotation epoch.
     pub fn store_tokens(
         &mut self,
         tokens: TokenSet,
@@ -450,20 +450,25 @@ impl OAuthClient {
         Ok(self.replace_tokens(tokens))
     }
 
-    /// Accepts a refresh's token set. An ID token in it passes the sign-in checks, repeats the
-    /// `sub` of the login's original ID token and includes its audiences (OpenID Connect Core
-    /// 1.0 §12.2). A refused set leaves the stored tokens as they were.
+    /// Keeps the current refresh token and ID token when omitted. A new ID token must
+    /// match the original subject and include its audiences (OpenID Connect Core 1.0
+    /// §12.2). A refused refresh leaves the stored tokens unchanged.
     pub fn store_refreshed_tokens(
         &mut self,
-        tokens: TokenSet,
+        mut tokens: TokenSet,
         now_unix_secs: i64,
     ) -> Result<&TokenSet, OAuthError> {
         let claims = self.id_token_claims(&tokens, None, now_unix_secs)?;
+        let previous = self.tokens.as_mut().ok_or(OAuthError::NoRefreshToken)?;
         match (&self.original_id_claims, claims) {
             (Some(original), Some(refreshed)) => check_refreshed_id_token(original, &refreshed)?,
             (None, first) => self.original_id_claims = first,
             (Some(_), None) => {}
         }
+        // A retained ID token can still serve as a logout hint after expiry
+        // (OpenID Connect RP-Initiated Logout 1.0 §2).
+        tokens.refresh_token = tokens.refresh_token.or(previous.refresh_token.take());
+        tokens.id_token = tokens.id_token.or(previous.id_token.take());
         Ok(self.replace_tokens(tokens))
     }
 

@@ -230,6 +230,68 @@ fn pkce_rfc7636_vector_oauth_flow_refresh_and_ts_codegen() {
 }
 
 #[test]
+fn seeded_refresh_preserves_omitted_tokens_within_one_login() {
+    let mut client = OAuthClient::new(sample_config());
+    let id = |exp: i64| {
+        Some(make_jwt(&json!({
+            "iss": "https://idp.example",
+            "aud": "client-123",
+            "sub": "user-1",
+            "exp": exp,
+        })))
+    };
+    let response = |access: &str, refresh: Option<&str>, id_token| TokenSet {
+        access_token: access.into(),
+        refresh_token: refresh.map(str::to_owned),
+        id_token,
+        expires_at_secs: 3600,
+        rotation_epoch: 0,
+    };
+    client
+        .store_tokens(response("a", Some("r1"), id(100)), None, 0)
+        .unwrap();
+    let rotated = client
+        .store_refreshed_tokens(response("b", Some("r2"), None), 90)
+        .unwrap();
+    assert_eq!(rotated.id_token, id(100));
+    let renewed = client
+        .store_refreshed_tokens(response("c", None, id(200)), 150)
+        .unwrap()
+        .clone();
+    assert_eq!(renewed.id_token, id(200));
+    assert_eq!(renewed.refresh_token.as_deref(), Some("r2"));
+
+    let expired = response("refused", Some("r3"), id(100));
+    assert!(matches!(
+        client.store_refreshed_tokens(expired, 300),
+        Err(OAuthError::TokenExpired { .. })
+    ));
+    assert_eq!(client.tokens(), Some(&renewed));
+
+    let stored = client
+        .store_refreshed_tokens(response("d", None, None), 300)
+        .unwrap();
+    assert_eq!(stored.access_token, "d");
+    assert_eq!(stored.rotation_epoch, 4);
+    assert_eq!(stored.refresh_token, renewed.refresh_token);
+    assert_eq!(stored.id_token, renewed.id_token);
+
+    let next_login = client
+        .store_tokens(response("e", None, None), None, 300)
+        .unwrap();
+    assert_eq!(next_login.refresh_token, None);
+    assert_eq!(next_login.id_token, None);
+
+    client.complete_revocation(true).unwrap();
+    let late = response("late", Some("r4"), id(500));
+    assert_eq!(
+        client.store_refreshed_tokens(late, 300),
+        Err(OAuthError::NoRefreshToken)
+    );
+    assert!(client.tokens().is_none());
+}
+
+#[test]
 fn seeded_refuses_rfc9207_mismatch_expired_token_without_date_and_premature_logout() {
     let mut origins = BTreeSet::new();
     origins.insert(Origin::new("https", "idp.example", 443));
@@ -581,7 +643,7 @@ fn oauth_csprng_pkce_epoch_fencing_revocation_origin_and_queue_cancel_no_deadloc
         host.refresh_coalesced(&mut door, &mut coords, 1, None),
         Err(DoorError::Busy { .. })
     ));
-    let fresh1 = host
+    let mut fresh1 = host
         .edge_mut()
         .exchange_refresh(
             flight1.token_endpoint(),
@@ -589,12 +651,12 @@ fn oauth_csprng_pkce_epoch_fencing_revocation_origin_and_queue_cancel_no_deadloc
             1_700_000_000,
         )
         .unwrap();
+    fresh1.refresh_token = None;
     host.finish_refresh(&mut door, &mut coords, flight1, Ok(fresh1))
         .unwrap();
-    // Call 3 must NOT deadlock on a ghost queued waiter from call 2.
-    assert!(host
-        .refresh_coalesced(&mut door, &mut coords, 1, None)
-        .is_ok());
+    // Call 3 must acquire the lease and reuse the refresh token (RFC 6749 §6).
+    host.refresh_coalesced(&mut door, &mut coords, 1, None)
+        .unwrap();
 
     // 3. In-flight refresh completing after sign_out() CANNOT resurrect credentials (auth_epoch fence).
     let stale_flight = host
@@ -943,6 +1005,9 @@ fn seeded_sign_out_end_session_validates_origin_carries_hint_and_state_after_rev
     let mut door = open_door(91);
     let mut coords = HostCoordinatorRegistry::default();
     host.sign_in(&mut door, &mut coords, 1, &cfg.issuer)
+        .unwrap();
+    host.set_clock(1_700_004_000);
+    host.refresh_coalesced(&mut door, &mut coords, 1, None)
         .unwrap();
     let outcome = host
         .sign_out_with(SignOutOptions {
@@ -1364,6 +1429,7 @@ fn seeded_refresh_refuses_an_id_token_for_another_subject() {
 #[test]
 fn seeded_refresh_refuses_an_id_token_without_an_original_audience() {
     let mut session = SignedIn::new(203, Some(alice()));
+    session.refresh(None).unwrap();
     session.assert_refuses([
         alice_with("aud", json!("notes-app")),
         alice_with("aud", json!(["notes-app"])),
