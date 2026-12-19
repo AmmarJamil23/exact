@@ -577,7 +577,7 @@ fn llp1223_complete_option_b_and_slashdash() {
     // plus seeded W1 refusals for retired legacy forms (`LLP 1248`).
     let src = r##"type Item = {
   id: string,
-  /- secret: string,
+  /- secret: string = "ignored",
 }
 
 enum Mode =
@@ -631,6 +631,8 @@ component Detail:
 "##;
     let file = parse(src).expect("complete Slate v1 + universal slashdash must parse");
     // Disabled `/-` nodes/members/decls MUST NOT leak holes or components!
+    assert_eq!(file.shapes[0].fields.len(), 1);
+    assert!(file.field_default("Item", "secret").is_none());
     assert_eq!(file.components.len(), 2);
     assert!(
         file.vnext().map_or(true, |v| v.holes.is_empty()),

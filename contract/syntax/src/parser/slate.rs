@@ -70,7 +70,6 @@ impl Parser<'_> {
     pub(super) fn slate_type_decl(&mut self) -> R<ShapeDecl> {
         let span = self.expect_word("type")?;
         let name = self.named_ident(span)?;
-        let shape_name = name.clone();
         self.expect_punct("=")?;
         let bm = self.mark();
         self.expect_punct("{")?;
@@ -88,40 +87,11 @@ impl Parser<'_> {
             if self.at_slashdash() {
                 let sm = self.mark();
                 self.next();
-                let _ = self.discarding(|p| {
-                    let _ = p.field_name()?;
-                    p.expect_punct(":")?;
-                    let _ = p.type_expr()?;
-                    let _ = p.parse_optional_refinement(
-                        crate::ast::vnext::RefinementTarget::ShapeField {
-                            shape: shape_name.clone(),
-                            field: String::new(),
-                        },
-                    )?;
-                    Ok(())
-                })?;
+                self.discarding(|p| p.slate_field(&name))?;
                 self.finish(sm, crate::cst::SyntaxKind::SlashdashItem);
                 continue;
             }
-            let (fname, fspan) = self.field_name()?;
-            self.expect_punct(":")?;
-            let ty = self.type_expr()?;
-            self.parse_optional_refinement(crate::ast::vnext::RefinementTarget::ShapeField {
-                shape: shape_name.clone(),
-                field: fname.clone(),
-            })?;
-            if self.eat_punct("=") {
-                let def = self.field_default(&ty)?;
-                self.names
-                    .vnext_mut()
-                    .field_defaults
-                    .insert((shape_name.clone(), fname.clone()), def);
-            }
-            fields.push(Field {
-                name: fname,
-                ty,
-                span: fspan,
-            });
+            fields.push(self.slate_field(&name)?);
             if !self.eat_punct(",")
                 && !self.eat_punct(";")
                 && !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Punct("}"))
@@ -129,7 +99,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected",
                     format!(
-                        "expected `,`, newline, or `}}` after field in `type {shape_name}`, found {}",
+                        "expected `,`, newline, or `}}` after field in `type {name}`, found {}",
                         describe(self.peek_kind())
                     ),
                 );
@@ -147,6 +117,24 @@ impl Parser<'_> {
             }
         }
         Ok(ShapeDecl { name, fields, span })
+    }
+
+    fn slate_field(&mut self, shape: &str) -> R<Field> {
+        let (name, span) = self.field_name()?;
+        self.expect_punct(":")?;
+        let ty = self.type_expr()?;
+        self.parse_optional_refinement(crate::ast::vnext::RefinementTarget::ShapeField {
+            shape: shape.into(),
+            field: name.clone(),
+        })?;
+        if self.eat_punct("=") {
+            let value = self.field_default(&ty)?;
+            self.names
+                .vnext_mut()
+                .field_defaults
+                .insert((shape.into(), name.clone()), value);
+        }
+        Ok(Field { name, ty, span })
     }
 
     /// Whether `enum Name = ...` ahead is a Slate payload/unit enum (`Variant | ...`)
