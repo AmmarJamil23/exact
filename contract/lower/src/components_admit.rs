@@ -294,6 +294,7 @@ fn expanded_style_refusals<'a>(
     let (_theme, _) = crate::theme::lint_scope_folded(&mut cx, file, folding());
     let root = &expanded.root;
     let scope = types.component_scope(root, &types.components[0]);
+    let mut numbers = BTreeMap::<Span, Vec<u64>>::new();
     for node in Node::walk(&root.view) {
         #[cfg(test)]
         {
@@ -308,6 +309,21 @@ fn expanded_style_refusals<'a>(
             };
             if refused.contains(name) {
                 continue;
+            }
+            // Repeated calls often pass a small palette of sizes. Keep lookup
+            // bounded even when every call supplies a different measurement.
+            if let Expr::Number(n, _) = a.value {
+                let seen = numbers.entry(a.span).or_default();
+                if seen.contains(&n.to_bits()) {
+                    continue;
+                }
+                if seen.len() < 4 {
+                    seen.push(n.to_bits());
+                }
+            }
+            #[cfg(test)]
+            {
+                work.style_checks += 1;
             }
             let fails = if shorthand {
                 crate::values::scheme_colour(a, rows).is_err()
@@ -328,6 +344,7 @@ fn expanded_style_refusals<'a>(
 #[cfg(test)]
 #[derive(Default, Debug, PartialEq, Eq)]
 pub(crate) struct AdmissionWork {
+    pub(crate) style_checks: usize,
     pub(crate) walks: usize,
     pub(crate) nodes: usize,
     /// Folds of the design admission made.

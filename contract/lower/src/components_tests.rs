@@ -126,8 +126,12 @@ fn admission_folds_the_design_only_for_a_shared_component() {
     let (kept_once, work) = kept(&designed(&once, Some(CHOOSING_DESIGN)));
     assert!(kept_once.is_empty());
     assert_eq!(work.foldings, 0);
-    let shared = once.replace("      Other()\n", "      Badge(weight=700)\n");
+    let shared = once.replace(
+        "      Other()\n",
+        &"      Badge(weight=700)\n      Badge(weight=400)\n".repeat(16),
+    );
     let (_, work) = kept(&designed(&shared, Some(CHOOSING_DESIGN)));
+    assert_eq!(work.style_checks, 2);
     assert_eq!(work.foldings, 1);
 }
 
