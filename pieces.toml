@@ -1434,6 +1434,7 @@ grow = [
   [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
   [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
+  [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
 ]
 
 [[piece]]
@@ -1518,6 +1519,7 @@ grow = [
   [3, "Publish the selected route’s navigation settings through its existing native data row (LLP 1245.000 S4)."],
   [20, "Resolve inline insets before physical clipping and scroll credit (LLP 1263.000 D2)."],
   [24, "Resolve controller navigation widths in the reading direction before layout (LLP 1263.000 D2)."],
+  [278, "Accumulate AppKit wheel deltas per listener and commit a history swipe with its navigation after checking the visit and Back policy (LLP 1250.001 D2 and LLP 1252)."],
   [9, "Keep measured content in controller coordinates across static ancestors and recheck its origin on attachment and withdrawal (LLP 1245.000 S3)."],
   [76, "Read ordered text commands and drain them independently of collection dialogs (LLP 1231.000 D22)."],
   [19, "Check the shown mount and pointer eligibility before a collection hover action writes (LLP 1231.000 D10)."],
@@ -2234,6 +2236,7 @@ grow = [
   [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
   [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
+  [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
 ]
 
 [[piece]]
@@ -4109,6 +4112,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [14, "Distinguish AppKit clip rounding from a reader moving while the inspector is clamped at page zoom (LLP 1252 D3)."],
   [-32, "Let AppKit inherit safe areas from the zoomed session and remove the per-scroll projection and duplicate pane reading (LLP 1252 D3)."],
   [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],
   [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],
@@ -4121,6 +4125,7 @@ grow = [
   [-6, "Resolve zoomed AppKit clearance in each parent’s coordinates without searching for an ancestor with extra insets (LLP 1252 D3)."],
   [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],
   [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
+  [121, "Route AppKit wheel input before native scrolling and track history swipes through release or cancellation (LLP 1252)."],
   [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],
   [1, "Keep the focused AppKit view with a moving inspector while identifying shared field editors separately (LLP 1263.001 D1)."],
   [3, "Translate the AppKit document on both axes for uniform safe area changes (LLP 1253.000 D1)."],

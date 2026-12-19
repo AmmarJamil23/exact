@@ -1,10 +1,17 @@
 //! Static publications in the same mount order as the session.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId};
+use alloc::vec::Vec;
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
+
+/// Parents that can gain children outside the direct node table.
+pub(super) fn mount_parents(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
+    p.regions
+        .iter()
+        .filter_map(|r| r.parent)
+        .chain(p.component_uses.iter().filter_map(|u| u.parent))
+        .chain(p.component_slots.iter().filter_map(|s| s.parent))
+}
 
 pub(super) fn svg_part(n: &exact_plan::NodesRow) -> bool {
     NodeType::from_wire(n.node_type).is_some_and(|ty| ty == NodeType::SvgGroup || ty.is_svg_shape())
@@ -832,13 +839,7 @@ pub(super) fn horizontal_ports<const LISTS: bool>(p: &Plan, children: &[usize]) 
         }
     }
     // A region or component can add children to either the row or one of its items.
-    for parent in p
-        .regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
-    {
+    for parent in mount_parents(p) {
         heights[parent.0 as usize] = None;
         if let Some(port) = p.node(parent).parent {
             heights[port.0 as usize] = None;

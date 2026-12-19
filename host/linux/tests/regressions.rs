@@ -282,6 +282,41 @@ fn frame_pill_radius_vertical_divider_and_picture_bounds() {
 }
 
 #[test]
+fn label_wraps_inside_its_border_when_only_the_padding_changes() {
+    let mut host = support::boot(
+        r##"component App:
+  state inset = true
+  action toggle:
+    inset = !inset
+  view:
+    column:
+      text "Ready for pickup" width=134 height=52 box-sizing="border-box"
+        border-left="4px solid #123456" padding-top=6 padding-left=(inset ? 24 : 0) padding-right=8
+      column width=134 height=52 box-sizing="border-box" border-left="4px solid #123456" padding-top=6 padding-left=24 padding-right=8:
+        text "Ready for pickup"
+      column width=134 height=52 box-sizing="border-box" border-left="4px solid #123456" padding-top=6 padding-right=8:
+        text "Ready for pickup"
+      button "Toggle" testId="toggle" press=toggle
+"##,
+        (134, 210),
+    );
+    let toggle = host.find("toggle").unwrap();
+    // Only the first label changes. Compare it with both fixed references.
+    for (step, expected) in [52, 104, 52].into_iter().enumerate() {
+        if step != 0 {
+            host.press(toggle).unwrap();
+            host.frame().unwrap();
+        }
+        let frame = &host.presented().unwrap().frame;
+        for top in [52, 104] {
+            let same =
+                (0..52).all(|y| (0..134).all(|x| frame.pixel(x, y) == frame.pixel(x, y + top)));
+            assert_eq!(same, top == expected, "step {step}, reference at y={top}");
+        }
+    }
+}
+
+#[test]
 fn seeded_text_alignment_places_ink_in_the_requested_third() {
     for (align, third) in [("left", 0), ("center", 1), ("right", 2)] {
         let source = format!(

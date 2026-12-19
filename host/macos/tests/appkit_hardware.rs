@@ -1411,6 +1411,15 @@ fn build_window_fixture(
             .arg(host.join("VideoView.swift"))
             .args(["-framework", "AVFoundation"]);
     }
+    if name == "ProcessIdentity" {
+        compile
+            .arg(work.join("AppModules.swift"))
+            .arg(ws.join("apple/native-views/NativeProviders.swift"))
+            .arg(ws.join("apple/native-views/NativeCalls.swift"))
+            .arg("-L")
+            .arg(&work)
+            .args(["-lLocalDiagnostics", "-lExactAppModules", "-lExactModules"]);
+    }
     if selected.archive_plan.clipboard_writer {
         mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
     }

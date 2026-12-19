@@ -987,10 +987,7 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             let mut meta = session.meta.0.lock().unwrap();
             let frame = meta.appkit.visible.as_ref().unwrap();
             assert!(frame.shown.is_some());
-            assert!(
-                frame.quiet().is_empty(),
-                "static text has no scroll interval"
-            );
+            assert!(frame.quiet.is_empty(), "static text has no scroll interval");
             // A newer, empty frame must not leak into the current projection.
             meta.appkit.pending = Some(Arc::new(mac::Frame::default()));
         }
@@ -1222,6 +1219,10 @@ fn button_metrics_reach_the_worker_before_its_first_open() {
     }
     assert_eq!(probe.released.load(Ordering::SeqCst), 1);
 }
+
+#[cfg(all(exact_native, exact_host_appkit))]
+#[path = "worker_motion_tests.rs"]
+mod motion;
 
 static WORKER_CLOCK_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "C" fn test_worker_uptime() -> f64 {

@@ -118,12 +118,12 @@ where
             return;
         }
         // A hostless session can run actions without ever taking a revision.
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(exact_engine_development)]
         let walked;
         let tables = match &view.last {
             Some(_) if view.frame_epoch == Some(epoch) => return,
             Some(last) => &last.tables,
-            #[cfg(all(feature = "development", not(exact_core_product)))]
+            #[cfg(exact_engine_development)]
             None if _inspect.dev.is_some() => {
                 let Ok(current) = Self::walked(session, view, _inspect.dev.as_deref()) else {
                     return;
@@ -602,7 +602,7 @@ where
         let encoded = self.plan().encode();
         let table = sites::DevelopmentSites::read(bytes, &encoded)?;
         self.inspect.sites = Some(table);
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(exact_engine_development)]
         self.install_dev_table(bytes, &encoded)?;
         Ok(())
     }

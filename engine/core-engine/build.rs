@@ -3,13 +3,21 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_selection_events)");
     println!("cargo:rustc-check-cfg=cfg(exact_geometry_observers)");
+    println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_mac_markdown)");
     println!("cargo:rustc-check-cfg=cfg(exact_sdui)");
     println!("cargo:rustc-check-cfg=cfg(exact_back_fence_active)");
+    println!("cargo:rustc-check-cfg=cfg(exact_engine_development)");
     let enabled = |name: &str| env::var_os(format!("CARGO_CFG_EXACT_{name}")).is_some();
     let no_std = enabled("CORE_NO_STD");
+    let product = enabled("CORE_PRODUCT");
+    let development = env::var_os("CARGO_FEATURE_DEVELOPMENT").is_some();
+    let general = !no_std && !product;
+    if general && development {
+        println!("cargo:rustc-cfg=exact_engine_development");
+    }
     // The general native engine accepts every plan. Release archives select their handlers.
-    if !no_std && !enabled("CORE_PRODUCT") && enabled("NATIVE") {
+    if general && enabled("NATIVE") {
         println!("cargo:rustc-cfg=exact_selection_events");
     }
     if !no_std && (enabled("BACK_FENCE") || enabled("DIALOGS")) {

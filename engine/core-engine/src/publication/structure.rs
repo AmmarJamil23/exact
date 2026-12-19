@@ -4,9 +4,6 @@
 //! walking it. The projection's items stay in preorder: each changed parent's run of
 //! changed children is one splice of the items, and the rows after it move by its length.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::scene_delta::PendingChange;
 use exact_core::scene_names::StagedNumbers;
@@ -37,6 +34,7 @@ struct Run {
     ix: usize,
     depth: usize,
     ids: Vec<SlotId>,
+    staged_children: Option<Vec<u32>>,
     /// Its splices: each gap between two children that stay, with its parts.
     splices: Vec<(usize, usize, Vec<Slot>)>,
 }
@@ -631,14 +629,27 @@ impl<const SELECT: u32> Sites<SELECT> {
         // Each changed parent's run, found with provisional numbers: a number staged for a
         // created node never equals a held one, and the held ones are the numbers' values.
         let mut provisional = StagedNumbers::default();
+        #[cfg(test)]
+        let reuse_staged = change.parents.len() == 1 && !self.defects.misnumbered;
+        #[cfg(not(test))]
+        let reuse_staged = change.parents.len() == 1;
+        #[cfg(test)]
+        let allow_window_shift = !self.defects.one_splice;
+        #[cfg(not(test))]
+        let allow_window_shift = true;
         let mut runs: Vec<Run> = Vec::with_capacity(change.parents.len());
         for &x in &change.parents {
             let ix = at(x)?;
             let order = reader.child_order(x);
             let ids: Vec<SlotId> = (0..order.len()).filter_map(|i| order.get(i)).collect();
+            let target = if reuse_staged {
+                &mut staged
+            } else {
+                &mut provisional
+            };
             let new = ids
                 .iter()
-                .map(|&c| numbers.stage(&reader, &mut provisional, c))
+                .map(|&c| numbers.stage(&reader, target, c))
                 .collect::<Result<Vec<u32>, _>>()
                 .map_err(fault)?;
             let old = &held[ix].children;
@@ -652,7 +663,45 @@ impl<const SELECT: u32> Sites<SELECT> {
             let came = &ids[k..ids.len() - m];
             let came_numbers = &new[k..new.len() - m];
             let mut splices = Vec::new();
-            if !(gone.is_empty() && came.is_empty()) {
+            let mut shifted_window = false;
+            if allow_window_shift && !gone.is_empty() && !came.is_empty() {
+                let is_gone = |&&g: &&u32| id_of(g).is_ok_and(|id| is_removed(&id));
+                let g_lead = gone.iter().take_while(is_gone).count();
+                let c_tail = came.iter().rev().take_while(|c| is_created(c)).count();
+                let c_end = came.len() - c_tail;
+                let c_lead = came.iter().take_while(|c| is_created(c)).count();
+                let g_tail = gone.iter().rev().take_while(is_gone).count();
+                let g_end = gone.len() - g_tail;
+                if g_lead > 0 && c_tail > 0 && c_end > 0 && gone[g_lead..] == came_numbers[..c_end]
+                {
+                    let e = end(came_numbers[c_end - 1])?;
+                    splices.push((at(id_of(gone[0])?)?, end(gone[g_lead - 1])?, Vec::new()));
+                    splices.push((
+                        e,
+                        e,
+                        came[c_end..].iter().map(|&c| Slot::Created(c)).collect(),
+                    ));
+                    shifted_window = true;
+                } else if c_lead > 0
+                    && g_tail > 0
+                    && g_end > 0
+                    && gone[..g_end] == came_numbers[c_lead..]
+                {
+                    let pos = if k > 0 { end(old[k - 1])? } else { ix + 1 };
+                    splices.push((
+                        pos,
+                        pos,
+                        came[..c_lead].iter().map(|&c| Slot::Created(c)).collect(),
+                    ));
+                    splices.push((
+                        at(id_of(gone[g_end])?)?,
+                        end(gone[gone.len() - 1])?,
+                        Vec::new(),
+                    ));
+                    shifted_window = true;
+                }
+            }
+            if !shifted_window && !(gone.is_empty() && came.is_empty()) {
                 let (places, cuts) = if came.iter().all(is_created) {
                     for &g in gone {
                         if !is_removed(&id_of(g)?) {
@@ -730,6 +779,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     0
                 },
                 ids,
+                staged_children: reuse_staged.then_some(new),
                 splices,
             });
         }
@@ -794,15 +844,20 @@ impl<const SELECT: u32> Sites<SELECT> {
             }
         }
         let mut parents: Vec<(SlotId, Vec<u32>)> = Vec::with_capacity(runs.len());
+        let mut scratch_pending = Vec::new();
+        let mut scratch_ids = Vec::new();
         for (_, r, part) in events {
             let run = &mut runs[r];
             let Some((si, j)) = part else {
-                let new = run
-                    .ids
-                    .iter()
-                    .map(|&c| numbers.stage(&reader, &mut staged, c))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(fault)?;
+                let new = match run.staged_children.take() {
+                    Some(new) => new,
+                    None => run
+                        .ids
+                        .iter()
+                        .map(|&c| numbers.stage(&reader, &mut staged, c))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(fault)?,
+                };
                 parents.push((run.x, new));
                 continue;
             };
@@ -811,7 +866,17 @@ impl<const SELECT: u32> Sites<SELECT> {
                 unreachable!("an event names a created child")
             };
             let n = numbers.stage(&reader, &mut staged, c).map_err(fault)?;
-            match self.created(core, numbers, &mut staged, &created, c, n, &mut built)? {
+            match self.created(
+                core,
+                numbers,
+                &mut staged,
+                &created,
+                c,
+                n,
+                &mut scratch_pending,
+                &mut scratch_ids,
+                &mut built,
+            )? {
                 Some(f) => parts[j] = Slot::Fresh(f),
                 None => return Ok(None),
             }
@@ -949,12 +1014,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         created: &[SlotId],
         id: SlotId,
         n: u32,
+        pending: &mut Vec<(SlotId, u32)>,
+        ids: &mut Vec<SlotId>,
         built: &mut Built,
     ) -> Result<Option<core::ops::Range<usize>>, String> {
         let reader = core.reader();
         let start = built.fresh.len();
-        let mut pending = alloc::vec![(id, n)];
-        let mut ids = Vec::new();
+        pending.clear();
+        pending.push((id, n));
         while let Some((id, node)) = pending.pop() {
             if created.binary_search(&id).is_err() {
                 return Ok(None);

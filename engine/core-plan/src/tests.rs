@@ -29,7 +29,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
-    decoder: Decoder::with_failures(u32::MAX, true),
+    decoder: Decoder::with_timer_delays(u32::MAX, true, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -296,6 +296,21 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     println!("{reason}");
 }
 
+const APPKIT_WHEEL_KEYS: &str =
+    "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
+
+#[test]
+fn appkit_wheel_events_require_native_rows_in_products() {
+    let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(AdmissionHost::AppKit);
+    for key in APPKIT_WHEEL_KEYS.split_whitespace() {
+        assert_eq!(
+            lookup(key).is_some(),
+            cfg!(any(not(exact_core_product), exact_native)),
+            "{key}"
+        );
+    }
+}
+
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     use exact_core::style_ir::StylePropId;
@@ -480,6 +495,8 @@ component App:
     change(tick)
   task frameBeat mount:
     every(frame, tick)
+  task retry key=count:
+    after(count + 1, tick)
   view:
     column contextmenu=tick:
       text `${count}/${reading.timestamp}`
@@ -509,7 +526,17 @@ component App:
     let poll_plan = Plan::decode(&poll_builder.finish().unwrap().encode()).unwrap();
     let clock = &poll_plan.resources[0];
     assert_eq!((clock.args.len, clock.context), (1, 1));
+    let literals = Links {
+        decoder: Decoder::new(TIMERS, false),
+        ..DYNAMIC
+    };
+    assert_eq!(
+        literals.admitted_tables_mask() & exact_plan::table_id::TIMER_MASK,
+        0
+    );
+    assert!(literals.admit(&poll_plan).is_err());
     let poll_adm = DYNAMIC.admit(&poll_plan).unwrap();
+    assert_eq!(poll_adm.used.get("table.timer_delays"), Some(&1));
     assert_eq!(poll_adm.used.get("resources.context"), Some(&1));
     assert!(poll_adm.missing.is_empty(), "{:?}", poll_adm.missing);
     keys.extend(
@@ -601,6 +628,7 @@ component App:
     );
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
+    keys.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
@@ -700,6 +728,9 @@ component App:
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
+            if cfg!(any(not(exact_core_product), exact_native)) {
+                expected.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
+            }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
         if host == AdmissionHost::Portable {

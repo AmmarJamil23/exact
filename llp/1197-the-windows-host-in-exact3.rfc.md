@@ -1564,14 +1564,26 @@ either side of the requested paragraph. Include the requested
 line, then subtract its text. The remaining bytes, including line
 endings, bound the size of any neighbor. Stop work on a paragraph
 larger than that bound. For an unbounded request use the whole
-document. Keep the usual checks on completed replies.
+document to compute the bound.
+
+For a range of at most 64 lines, check that the pending text could
+fit on one other line. Count bytes including the line ending. A
+candidate line must have the same length as the text or one or two
+more bytes for LF or CRLF. Stop if no line qualifies. A possible fit
+keeps work in progress. Reuse still requires matching text, styles
+and layout settings. For larger ranges keep the aggregate check alone
+to bound work on the input thread.
 
 [Hold the original request](../host/windows/editor/tests/shaping/worker.rs)
 for `東京abcdef` in a five-row field. Keep it beside a new paragraph
 after CRLF and when it moves seven lines past the requested paragraph.
 Cancel it on a split after 東京 and when eight lines away with only
 blank lines between them. Reject the late reply even on return to
-the original text.
+the original text. Repeat with the original after the new paragraph,
+ending in LF, CRLF or no break. Keep the work in each case. Cancel
+it when only four shorter neighbors remain, even though their total
+size exceeds the original.
+In an unbounded request, check both sides of the 64-line limit.
 
 In the [Letter form](../host/windows/form/tests/desktop/reflow.rs),
 submit a paste for layout and press Enter before painting the reply.
@@ -1592,6 +1604,23 @@ at its end after submission took 80.58 ms, down from 81.31 ms.
 All 168 pairs including controls and warmups matched on text, caret
 rectangles and field pixel hashes after Enter and Undo. These times
 exclude desktop presentation.
+
+Repeat the four delayed splits after three paragraphs of 30,000
+ASCII letters each. These paragraphs can keep obsolete work alive
+if only their combined length is checked. Across 80 paired splits,
+the median time from Enter through GDI flush fell from 147.52 to
+92.84 ms. The 95th percentile fell from 193.87 to 129.93 ms.
+Undo took 88.99 and 90.33 ms at the median. The median sum
+of Enter and Undo fell from 238.74 to 185.80 ms.
+
+Use five controls with the first mixed sample. Split before submission,
+add a break at the end, press Ctrl+Left and Enter after appending
+`parcel`, omit the earlier paragraphs or replace them with a copy
+of the original. Across these controls, 47 of 100 splits finished
+sooner. With the copy, median time went from 154.20 to 159.09 ms.
+All 252 pairs including warmups matched on text, selection, caret
+rectangles and field pixel hashes after Enter and Undo. These times
+exclude display refresh.
 
 A jump can change the destination without editing any text. When
 a key returns the active end of the selection to a paragraph in the
@@ -1864,10 +1893,11 @@ Replace the document before the measurement returns. Its late arrival
 must leave the replacement and its caret intact.
 
 Apply this rule in wrapped and single-line fields. Check the shared
-grapheme boundaries on both sides. Require one strong letter or
-one digit. Limit the grapheme to 64 UTF-16 units. For Latin, Greek,
-Cyrillic, Han and kana letters of class L, Right enters from the leading
-edge. For Hebrew and Arabic letters of class R or AL,
+grapheme boundaries on both sides. Require a letter, digit or
+consonant group as described below. Limit the grapheme to 64
+UTF-16 units. For Latin, Greek, Cyrillic, Han and kana letters of
+class L, Right enters from the leading edge. For Hebrew and
+Arabic letters of class R or AL,
 Left enters from that edge. [UAX #9 W3](https://www.unicode.org/reports/tr9/#W3)
 turns AL into R. Under [I1](https://www.unicode.org/reports/tr9/#I1)
 and [I2](https://www.unicode.org/reports/tr9/#I2), L ends at an even
@@ -1886,6 +1916,22 @@ join even a syllable that already has a final consonant under
 Wait for layout on decomposed syllables, added jamo, marks and
 directional overrides. Keep the rules for collapsing a selection
 and crossing from a neighboring row unchanged.
+
+For Devanagari and Bengali, Right crosses a whole grapheme from
+its leading edge. Left returns from the trailing edge. A vowel sign
+can appear to the left of its base, as in `कि` and `বি`. Keep it
+with the base in both directions.
+
+[Start with a consonant](../host/windows/editor/src/tsf/edge.rs)
+in U+0900 through U+09FF. Allow one more consonant joined by a
+virama under [UAX #29 GB9c](https://www.unicode.org/reports/tr29/#GB9c).
+Allow one vowel sign (U+093E–094C or U+09BE–09CC), then one mark
+from U+0901–0903 or U+0981–0983. Both are optional. Require the
+same script throughout. Each character has class L or inherits L
+under [UAX #9 W1](https://www.unicode.org/reports/tr9/#W1).
+Wait for layout on longer conjuncts, join controls, a final virama
+or additional marks. These rules apply only when stepping across
+one grapheme. They cannot order the ends of a selection.
 
 For a single ASCII, Arabic-Indic, extended Arabic-Indic or fullwidth
 digit, move Right from the leading edge and Left from the trailing
@@ -1933,6 +1979,51 @@ The median fell from 177.5 to 89.4 ms over 60 pairs. All 60 edits
 reached the form before a layout reply. Every caret matched. The
 interval excludes physical input and display refresh. The final
 layout still exceeds the 16 ms echo target.
+
+[Compare both steps](../host/windows/tests/multiline/bidi.rs) in
+`किताब`, `हिंदी`, `क्षिति`, `বিকেল`, `বাংলা` and `ক্তি`. Include
+an adjacent right-to-left run and a word inside an isolate.
+Check movement into a paragraph from both ends, including before
+and after a CRLF.
+
+In the [mounted form](../host/windows/form/tests/desktop/reflow.rs),
+select the first grapheme of `किताब` or `বিকেল` with Ctrl+Left,
+Right and Shift+Left. Type X, undo and repeat on painted text.
+Require the same replacement range, selected text and caret.
+
+On Windows 11 x64, compare 13,524 sequences with DirectWrite.
+For each consonant, combine every allowed vowel sign and final
+mark, including their absence. Also test every consonant pair
+in the same script with a virama, with and without the short i
+sign. Put each sequence between a Hebrew letter and `न` in groups
+of up to 128 after 256 copies of `Latin עברית كتب `. Test widths
+of 6, 31, 201 and 406 pixels at 96, 120, 144 and 192 DPI and
+an unwrapped line at 320 pixels and 96 DPI. All 270,480 Right
+and Left steps with and without Shift matched the painted range,
+active end and caret side.
+
+For timing, paste 4,096 copies of the same mixed text followed
+by `किताब`, `বিকেল` or `हिंदी`. Replace the first grapheme as above.
+For `বাংলা`, use Shift+Left alone to select the last one. Undo
+each replacement. Run four optimized pairs with the new build
+first in the middle two, then repeat with the order reversed.
+Exclude the first two of seven cycles per launch.
+
+All 160 replacements reached the form before the first paint after
+paste, up from none. Median time from paste to delivery fell from
+90.97 to 0.80 ms. Through GDI flush it fell from 189.82 to 93.37 ms.
+Undo then had to lay out the original text. Its median through
+flush rose from 5.71 to 95.50 ms. The caret rectangles and field
+pixels after replacement and the selected text and pixels after
+Undo agreed in every pair. The timings exclude physical input
+and display refresh. Drawing still exceeds the 16 ms target.
+
+The median sum of edit and Undo times through flush went from
+195.50 to 189.62 ms. The same sum for a Latin letter went from
+206.82 to 195.22 ms. For a Hangul syllable joined to a trailing
+jamo it went from 200.68 to 190.28 ms. The Latin edit always went
+through early. The joined syllable always waited. Both controls
+varied more than the change in the combined time.
 
 [Compare the two arrow steps](../host/windows/tests/multiline/bidi.rs)
 with and without Shift in `서울` and `한국`. Test a syllable after a
@@ -2001,7 +2092,8 @@ From the edge itself, also admit a space, a single precomposed Hangul
 syllable, a regional indicator or flag pair, a neutral pictograph
 sequence with joiners, skin tones or emoji presentation selectors, or
 a Latin, Greek, Cyrillic, Han or kana letter with optional nonspacing
-marks. Limit this check to 64 UTF-16 units.
+marks. Admit the same Devanagari and Bengali graphemes described
+above. Limit this check to 64 UTF-16 units.
 In the absence of explicit direction changes, a neutral at a
 level-zero paragraph edge resolves to L under [N1 and N2](https://www.unicode.org/reports/tr9/#N2).
 A [nonspacing mark](https://www.unicode.org/reports/tr9/#W1) follows
@@ -2332,7 +2424,7 @@ target](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_re
 among ordinary fields of a form. Create it on the first draw that needs
 it. Bind the field's own bitmap, draw text and selection with the same
 layout and finish the GDI copy before publishing geometry. Keep password
-fields, placeholders and decorated layouts on software. If initialization
+fields and placeholders on software. If initialization
 or drawing fails, discard the [target and its brush](https://learn.microsoft.com/en-us/windows/win32/direct2d/render-targets-overview)
 and repaint the whole field in software before publishing geometry.
 A field holds only a weak reference to the target that painted its
@@ -2382,8 +2474,9 @@ visible ranges, screen rectangles, hits and every channel at 96, 120, 144
 and 192 DPI. Allow up to 12 levels per channel for rasterization, 16
 within the color emoji's rectangle and a total below one level per
 32 pixels. Alternate the two painters on the same field for four pairs
-of 100 timed replacements. Exclude 20 warmups per batch. Measure from
-the first UTF-16 unit through local copy and caret placement.
+of 100 timed replacements, including edits inside emphasis. Exclude
+20 warmups per batch. Measure from the first UTF-16 unit through local
+copy and caret placement.
 
 [Hold the engine](../host/windows/tests/field.rs) until system input appears on
 the desktop. Check Contract echoes in order. Time from the first UTF-16 unit
@@ -2767,26 +2860,37 @@ dismissal against the picker window itself.
     where DirectWrite has laid out a paragraph and hard breaks elsewhere.
     Promote format to word and page to document. A [failed move](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-move)
     leaves both endpoints intact. Report the field’s read-only setting.
-    Report hidden as false. Report italic as false in plain text fields.
-    Return the unsupported value for other attributes.
-  - For Markdown, answer [IsItalic](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-getattributevalue)
-    from the [same spans](../host/windows/editor/src/markdown.rs) as
-    DirectWrite. Return the reserved mixed value when only part of the
-    range is italic. A caret takes the style immediately to its right.
-    Hard breaks and the end of the document are upright.
+    Report hidden as false. For plain fields, report upright text,
+    weight 400 and no strikethrough. Return the reserved unsupported
+    value for attributes the field does not expose.
+  - Read the [text attributes](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-textattribute-ids)
+    `IsItalic`, `FontWeight` and `StrikethroughStyle` from the
+    [Markdown spans](../host/windows/editor/src/markdown.rs) DirectWrite
+    paints. Return a Boolean for italics, an integer weight of 400 or
+    700 and a [line style](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/ne-uiautomationcore-textdecorationlinestyle)
+    of none or single. A caret takes the style immediately to its right.
+    Hard breaks and the end of the document use the plain defaults.
+
+    [Read](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-getattributevalue)
+    each attribute independently. Return the reserved mixed value only
+    when that attribute varies within the range. A bold heading stays
+    bold across inline spans and changes of color.
     [Search](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-findattribute)
     from either end for the first continuous match, clipped to the
-    requested range. Changes of color or weight alone leave italics
-    continuous. Read the current document, including offscreen text,
-    without moving the selection or requesting layout.
+    requested range. An unavailable weight or line style has no match.
+    Include offscreen text without moving the selection or requesting
+    layout. Skip the remaining lines of a parsed group with no spans.
+    A heading always reveals a [marker](../markdown/src/style.rs),
+    even when its text contains no inline formatting. Check a caret
+    separately because a plain position can itself be the match.
 
-    [Keep a range](../host/windows/form/tests/desktop/actions.rs) on
-    `future` in `*future*`. Add a third backtick to open a code fence
-    above it. The same range must become upright. Check Undo and Redo
-    against both the attribute and the painted row. From a
+    [Keep a range](../host/windows/form/tests/desktop/actions.rs) on each
+    word in `*future* ~~past~~ **now**`. Open a code fence above the line.
+    All three ranges must report plain text. Check Undo and Redo against
+    both the attributes and the painted row. From a
     [separate client](../host/windows/form/tests/desktop/runner.rs),
-    find the first and last italic words with 128 plain lines between
-    them. Require a mixed value for the whole draft.
+    find the first and last match for each style across 128 plain lines.
+    Require a mixed value for each attribute on the whole draft.
   - For [FindText](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-findtext),
     start at the requested end of the range. Use
     [FindStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-findstringordinal)
@@ -3004,6 +3108,14 @@ dismissal against the picker window itself.
     word drags, release capture if an edit or another selection takes
     over. [Check queued ticks](../host/windows/form/tests/desktop/services.rs)
     after the button lifts in both single-line and multiline fields.
+  - Read Shift from the [button press](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttondown)
+    even if the keyboard state changes while the field takes focus.
+    Shift-click moves the active end and keeps the original anchor.
+    In ordinary text, Shift-double-click extends to the far edge of
+    the word. Once the pointer drags, include the whole word at the
+    anchor. [Reverse across the anchor](../host/windows/form/tests/desktop/actions.rs)
+    in both an input and a textarea, including a release after Shift
+    lifts.
   - Double-clicking ordinary text selects a word. Keep capture while the
     second button press lasts. Extend by whole words and include the
     starting word when reversing direction. The private field keeps its
@@ -3112,7 +3224,7 @@ dismissal against the picker window itself.
   pass the whole local source range to the [shared parser](../markdown/src/lib.rs).
   Text services, clipboard operations, Undo and UI Automation use the
   same UTF-16 positions. Draw markers, headings, emphasis, strikethrough,
-  code and links with DirectWrite on the software target. Links stay inert.
+  code and links with DirectWrite. Links stay inert.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
   - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
@@ -3124,6 +3236,17 @@ dismissal against the picker window itself.
     styles before measuring. Only the window draws or changes colors.
     Attaching the brushes after measurement made DirectWrite measure
     the same paragraph again on the window thread.
+  - On hardware, pass decorated rows through the [DirectWrite
+    renderer](../host/windows/editor/src/tsf/line/visible.rs) even on a
+    full repaint. Each brush belongs to its target. Copy the current
+    effect color to the device brush for one glyph run or strikethrough,
+    then restore the default ink. If the renderer fails, discard the
+    device and repaint the whole field in software. Keep the measured
+    layout across display changes.
+  - Both painters round the strikethrough edges and thickness to
+    physical pixels, with at least one pixel of thickness. Fractional
+    rectangles can differ at the ends. Check for a continuous stroke
+    in the authored, selection and contrast colors at each scale.
   - Match both text and every decoration before accepting a layout.
     An edit above the paragraph can turn emphasis into code without
     changing a single letter in it. [Open a fence](../host/windows/form/tests/desktop/device.rs)
@@ -3214,16 +3337,56 @@ dismissal against the picker window itself.
     under 64 lines even if two successive markers are at opposite
     ends of adjacent groups. Typing the first star to open emphasis
     can then leave the surrounding sections alone.
-  - Otherwise try breaks every 32 lines. Use them only if every group
-    rules out escapes and quotes and the parser pairs every marker for
-    emphasis, strikethrough or inline code within its group. If that
-    fails, split only at explicit markers. A possible fence or table
-    alignment line prevents both splits. A pipe in ordinary prose
+  - Otherwise try breaks every 32 lines. Reject a break if a line
+    in any group starts with a quote marker after whitespace. A quote
+    can change which paragraph the next line continues. Backslash
+    escapes and links in angle brackets stop at a line break. Allow
+    them, Windows paths and comparisons inside prose. Still require
+    the parser to pair every possible bracket or delimiter for
+    emphasis, strikethrough or inline code within its group.
+    Apply the [inline rules](../markdown/src/inline.rs) to skip three
+    literal characters. An underscore between two Unicode letters
+    or numbers cannot start or end emphasis. Neither can a star with
+    whitespace on both sides. Strikethrough requires two tildes.
+    If the check fails, split only at explicit markers. A possible fence or
+    table alignment line prevents both splits. A pipe in ordinary prose
     alone does not. Use the block parser to check fence indentation
     and backticks in the info string. When either kind of block is
     possible, [classify the lines](../markdown/src/block.rs) before
     scanning inline markup. A table row can contain an apparent
     opening fence. A code sample can contain an entire table.
+  - [Compare styles](../host/windows/editor/tests/markdown.rs) with a
+    full parse as edits turn literal characters into the two ends of
+    a span 65 lines apart and back again. Include a star inside a word,
+    where it can still mark emphasis. In a [1 MiB document](../host/windows/form/tests/desktop/device.rs)
+    of 16,384 lines containing `*Report* for order_id: count * price ~20`,
+    replace the first letter of the middle report. Require 32 lines
+    of context, one new layout and the original pixels on restoration.
+    On Windows 11 x64 at 96 DPI, run four pairs of optimized builds.
+    Reverse the order in the middle two.
+    Time 200 replacements per process after 20 warmups. The median
+    of the four p95 times through GDI flush fell from 17.33 ms to
+    0.68 ms. Building the index took 10.46 ms instead of 2.54 ms.
+    Including the first draw, the median fell from 40.62 ms to
+    34.82 ms. These measurements exclude display refresh.
+    In eight separate pairs on emphasized lines without identifiers,
+    the same edit measured 0.67 ms before and 0.73 ms after at p95.
+  - Repeat the [edit and redraw check](../host/windows/form/tests/desktop/device.rs)
+    with `*Report* at C:\reports\order_id if 0 < count && price > 2`
+    on every line. Require the same 32-line context and a single
+    new layout. Compare the pixels before the first edit, after it
+    and after restoring the original letter.
+    On Windows 11 x64, run two pairs in each build order.
+    Replace the first letter of Report in the middle of 1 MiB.
+    Take 200 timings after 20 warmups per run. The median p95 through
+    GDI flush went from 20.52 to 0.71 ms as the context fell from
+    16,385 lines to 32. The median cost of building the index rose
+    from 2.19 to 9.92 ms. The first draw including that work took
+    24.68 ms before and 16.70 ms after at the median. On the control
+    without paths or comparisons, run first in each process, the
+    median p95 went from 0.68 to 0.64 ms. Its median first draw
+    went from 31.01 to 36.27 ms and varied in both directions.
+    These figures exclude display refresh.
   - A table header and alignment line stay together. Give each data
     row its own layout group. [Style the cells](../markdown/src/style.rs)
     with the same inline parser used for the whole table. Delimiters

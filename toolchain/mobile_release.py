@@ -95,6 +95,21 @@ def manifest_identity(config, platform):
     check(config.get("id", identifier) == identifier, "app identifiers disagree")
     if platform == "android":
         identifier = identifier.replace("-", "_")
+    host = config.get("host", {})
+    check(isinstance(host, dict), "expected host settings in app.json")
+    for target, key, pattern in (
+        ("ios", "bundleId", r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
+        ("android", "applicationId", r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+"),
+    ):
+        settings = host.get(target, {})
+        check(isinstance(settings, dict), f"expected host.{target} settings in app.json")
+        check("id" not in settings, f"use host.{target}.{key} instead of host.{target}.id")
+        if key in settings:
+            value = settings[key]
+            check(isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII),
+                  f"invalid host.{target}.{key}")
+            if platform == target:
+                identifier = value
     return identifier, label
 
 

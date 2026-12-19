@@ -889,8 +889,8 @@ test('publications without focus helpers match the base publisher digests', asyn
     ['apps/hello', helloPublication.hello],
     // This dialog has no mutations. Its release page omits the write queue.
     ['apps/web-fixture/dialog-command', {
-      release: 'bd4482712ca304b5805614f76e9f98796e2acbbaa06ed6be685ec39fd8db28c6',
-      development: 'fd3c274e65f9fc4022e7fac9110515cc22bda4bd3cc4789ccc1adf84129b47e4',
+      release: '316b20a34f9e4a227e2aac80b9bebdfbc79d9011c835cdf228ae116917c78a02',
+      development: '5d1cf987227377895e0b76596e2c245ab5830b78c86bf585d34c6d731dc6bccc',
     }],
   ];
   for (const [fixture, expected] of fixtures) {

@@ -156,6 +156,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         kind = KIND_FIELD
         parentId = 1
         text = "Editor"
+        fieldHints = FieldHints(0, 0, scrollMarginBottom = 20f)
         y = if (sheet) 4f else 240f
         width = 280f
         height = 48f
@@ -283,9 +284,9 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     scene.revision++
     fields.sync(false)
     layout()
-    check(edit.parent === content && edit.isFocused && abs(edit.bottom - px(200)) <= 1) {
-        "The footer covered the focused field at offset ${port.scrollY}"
+    check(edit.parent === content && edit.isFocused && abs(edit.bottom - px(180)) <= 1) {
+        "Expected 20 dp below the editor at offset ${port.scrollY}"
     }
     drag(32)
-    check(abs(port.scrollY - 56f) < 1f) { "Focus overrode a later drag" }
+    check(abs(port.scrollY - 76f) < 1f) { "Focus overrode a later drag" }
 }

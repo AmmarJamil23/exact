@@ -143,6 +143,12 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
+    /// A parallel block can carry the root block offer to an orthogonal
+    /// descendant without making intermediate percentage heights definite.
+    pub fn needs_orthogonal_fallback(&self, deps: &SubtreeDeps) -> bool {
+        deps.viewport != 0 || (self.writing.mode.is_vertical() && deps.reads_basis(0, false))
+    }
+
     pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,
@@ -267,7 +273,10 @@ impl ConstraintSpace {
         {
             key.available[0] = Available::MaxContent;
         }
-        if deps.available_block == 0 && self.block_measurement_target().is_none() {
+        if deps.available_block == 0
+            && !self.needs_orthogonal_fallback(deps)
+            && self.block_measurement_target().is_none()
+        {
             key.available[1] = Available::MaxContent;
         }
         if key.exclusions.is_none() && key.clearance_floor.is_none() && deps.clearance == 0 {

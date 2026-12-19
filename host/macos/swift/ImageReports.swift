@@ -10,7 +10,7 @@ func configureMacButtonSymbol(
   let cell = view.cell
   // A symbol can change or disappear independently of the title and bezel.
   let hadImage = cell.image != nil
-  if id != nil || hadImage { view.invalidateCell() }
+  if id != nil || hadImage { view.invalidateDisplay() }
   guard let id, let node = snapshot.node(id) else {
     cell.image = nil
     cell.imagePosition = .noImage

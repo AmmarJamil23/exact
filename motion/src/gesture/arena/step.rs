@@ -520,11 +520,13 @@ impl GestureArena {
                                             if let SpecState::Pan {
                                                 accumulated,
                                                 anchor_centroid,
+                                                tracker,
                                                 ..
                                             } = &mut rec.spec_state
                                             {
                                                 *accumulated = [0.0, 0.0];
                                                 *anchor_centroid = centroid;
+                                                tracker.shift(Value::new(-tr_x, -tr_y));
                                             }
                                         }
                                         newly_qualified.push(id);

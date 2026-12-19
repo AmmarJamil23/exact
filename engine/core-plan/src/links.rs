@@ -1,8 +1,6 @@
 //! Link configuration types, source book selectors, and region/route/clip link presets.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{regions, sites, state, support, theme, StyleUnit};
+use alloc::{string::String, vec::Vec};
 use exact_plan::Plan;
 
 pub use exact_plan::input::{IntoPlan, PlanInput, PlanRef};

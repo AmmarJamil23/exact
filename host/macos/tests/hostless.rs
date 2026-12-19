@@ -883,10 +883,9 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 3. Native `<button>` face detection ignores zero-sized child text nodes.
     assert!(applier.contains("cn.width > 0.5 && cn.height > 0.5"));
 
-    // 4. `MacMaterialView` stays behind scene children and passes hits through; `z-index` sorts siblings.
-    assert!(applier
-        .contains("let existingBackdrop = parent.subviews.filter { isAppBackdropSubview($0) }"));
-    assert!(applier.contains("let za = a.element.1.layer?.zPosition ?? 0"));
+    // The AppKit window checks the order after a sibling loses its paint rank.
+    assert!(applier.contains("current.filter { isAppBackdropSubview($0) }"));
+    assert!(applier.contains("($0.1.layer?.zPosition ?? 0) < ($1.1.layer?.zPosition ?? 0)"));
     assert!(materials.contains("override func hitTest(_ point: NSPoint) -> NSView?"));
 
     // 5. Rounded multi-color border wedges clip to `own[side]` with `masksToBounds = true`.
@@ -1176,8 +1175,8 @@ fn macos_wave5_dogfood_regressions_hold() {
     // 6. Tier-1 multi-run fallback text, block-link default LinkText ink, video box paint +
     //    AVAssetImageGenerator snapshot stills, and clipped rounded background modal sheets.
     assert!(applier.contains("let rawText = snapshot.text(id)"));
-    assert!(applier.contains("let isInsideLink: Bool = {"));
-    assert!(applier.contains("let defaultLinkLight: UInt32 = 0x0066_CCFF"));
+    assert!(applier.contains("snapshot.textInk(id, link: linkText != nil)"));
+    assert!(applier.contains("role(UInt32(at)) == .link { return (0x0066_CCFF, 0x409C_FFFF)"));
     assert!(video.contains("private func applyBoxChrome()"));
     assert!(video.contains("AVAssetImageGenerator(asset: asset)"));
     assert!(dialogs.contains("let shadowHost = NSView(frame: cardFrame)"));

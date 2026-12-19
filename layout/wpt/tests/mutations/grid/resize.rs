@@ -73,7 +73,7 @@ impl<'a> Input<'a> {
         Some(Helper {
             arguments: Arguments::Array,
             writes,
-            selector: Some(Selectors::grid_check(query)?),
+            selector: Some(Selectors::stable_check(query)?),
         })
     }
 
@@ -261,7 +261,7 @@ pub(in crate::mutations) fn track_edits(body: &str, doc: &Document<'_>) -> Optio
         return None;
     }
     let query = format!(".{class}");
-    let selectors = Selectors::grid_check(&query)?;
+    let selectors = Selectors::stable_check(&query)?;
     let indices = doc.select_indices(&selectors);
     let [grid] = indices.as_slice() else {
         return None;

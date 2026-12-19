@@ -1,9 +1,7 @@
 //! `Opcode::NativeProps` serialization matching `exact_runner::stdlib::native_props`,
 //! implemented without `std` or `serde_json` so `exact-core-eval` remains `#![no_std]`.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use crate::record::quote;
+use alloc::{string::String, vec::Vec};
 use exact_plan::Value;
 
 const MAX_SCHEMA_DEPTH: usize = 64;
@@ -229,14 +227,6 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
-    fn hex4(&mut self) -> Option<u16> {
-        let slice = self.bytes.get(self.pos..self.pos + 4)?;
-        let s = core::str::from_utf8(slice).ok()?;
-        let val = u16::from_str_radix(s, 16).ok()?;
-        self.pos += 4;
-        Some(val)
-    }
-
     fn string(&mut self) -> Option<String> {
         if !self.eat(b'"') {
             return None;
@@ -262,22 +252,9 @@ impl<'a> Parser<'a> {
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
                         b'u' => {
-                            let hi = self.hex4()?;
-                            if (0xD800..=0xDBFF).contains(&hi) {
-                                if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
-                                    return None;
-                                }
-                                self.pos += 2;
-                                let lo = self.hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&lo) {
-                                    return None;
-                                }
-                                let cp = 0x10000
-                                    + (((u32::from(hi) - 0xD800) << 10) | (u32::from(lo) - 0xDC00));
-                                out.push(char::from_u32(cp)?);
-                            } else {
-                                out.push(char::from_u32(u32::from(hi))?);
-                            }
+                            let mut chars = self.bytes[self.pos..].iter().copied().map(char::from);
+                            out.push(exact_plan::value::json_unicode_escape(&mut chars)?);
+                            self.pos = self.bytes.len() - chars.len();
                         }
                         _ => return None,
                     }
@@ -339,5 +316,19 @@ impl<'a> Parser<'a> {
                 return None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::string_property;
+
+    #[test]
+    fn string_property_unicode_escape_refuses_a_sign() {
+        assert_eq!(
+            string_property(r#"{"a":"\u0041\uD83D\uDE80!"}"#, "a").as_deref(),
+            Some("A\u{1f680}!")
+        );
+        assert_eq!(string_property(r#"{"a":"\u+041"}"#, "a"), None);
     }
 }

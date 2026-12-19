@@ -277,6 +277,39 @@ fn a_bulk_revision_releases_scratch_and_a_sparse_edit_reuses_its_page() {
 }
 
 #[test]
+fn replacing_a_refused_revision_keeps_both_removal_batches_in_quarantine() {
+    let mut session = crate::CoreSession::new(1);
+    let [first, second, third] = session
+        .turn(|t| {
+            Ok([
+                t.create_text("a")?,
+                t.create_text("b")?,
+                t.create_text("c")?,
+            ])
+        })
+        .unwrap();
+    let initial = session.freeze_reader(None).unwrap();
+    session.acknowledge(initial).unwrap();
+    session.turn(|t| t.remove(first)).unwrap();
+    let refused = session.freeze_reader(None).unwrap();
+    session
+        .turn(|t| {
+            t.remove(third)?;
+            t.remove(second)
+        })
+        .unwrap();
+    let replacement = session.republish_whole(refused).unwrap();
+    assert_eq!(session.acknowledge(refused), Err(CoreFault::StaleBase));
+    assert_eq!(session.turn(|t| t.create_text("pending")).unwrap().slot, 3);
+    session.acknowledge(replacement).unwrap();
+    for old in [first, second, third] {
+        let new = session.turn(|t| t.create_text("reused")).unwrap();
+        assert_eq!(new.slot, old.slot);
+        assert_eq!(new.generation, old.generation + 1);
+    }
+}
+
+#[test]
 fn cursor_encoding_coalesced_splices_and_property_dedup_match_semantics() {
     use crate::layout_seam::{Constraints, LayoutKind};
     use crate::scene_delta::{NodeEdit, PendingItem, StringProperty};

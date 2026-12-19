@@ -220,6 +220,7 @@ pub struct TerminalCompanion {
     pub revision: u64,
     pub open_modals: Vec<String>,
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
+    pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
 
@@ -523,6 +524,7 @@ where
                 || paint.as_ref().and_then(|p| p.glass_tint) != prev.glass_tint
                 || paint.as_ref().and_then(|p| tint(row, p)) != prev.tint
                 || paint.as_ref().and_then(|p| p.colour_scope()) != previous.scopes.get(&node_num).copied()
+                || reader.reader_extended(row.id).and_then(|e| e.content_insets()) != previous.insets.get(&node_num).copied()
                 || carried_bool(row, PropId::Destructive) != prev.destructive
             {
                 return true;
@@ -1038,16 +1040,16 @@ where
         &self,
         revision: u64,
     ) -> TerminalCompanion {
+        let mut companion = TerminalCompanion {
+            revision,
+            open_modals: self.open_modals(),
+            ..Default::default()
+        };
         let Some(session) = self.session.as_ref() else {
-            return TerminalCompanion {
-                revision,
-                ..Default::default()
-            };
+            return companion;
         };
         let reader = session.style_reader();
         let raw_reader = session.reader();
-        let mut nodes = BTreeMap::new();
-        let mut scopes = BTreeMap::new();
         let mut sheets = Vec::new();
         let plain = TerminalNodeMeta::plain();
         let mut append = |item: &exact_scene::Item, row: &TextNode| {
@@ -1116,7 +1118,7 @@ where
             let paint =
                 site_info.and_then(|(_, site)| reader.paint(site.declaration, row, box_size));
             if let Some(scope) = paint.as_ref().and_then(|p| p.colour_scope()) {
-                scopes.insert(node_num, scope);
+                companion.scopes.insert(node_num, scope);
             }
             meta.navigation = navigation(row);
             if meta.has_gesture {
@@ -1140,8 +1142,12 @@ where
             if let Some(opacity) = paint.and_then(|p| p.opacity) {
                 meta.opacity = opacity;
             }
-            if let Some(scroll) = reader.reader_extended(slot_id).and_then(|ext| ext.scroll()) {
-                meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
+            if let Some(ext) = reader.reader_extended(slot_id) {
+                if let Some(scroll) = ext.scroll() {
+                    meta.content_bottom = Some(scroll.overflow_bottom as f32 / 64.0);
+                } else if let Some(edges) = ext.content_insets() {
+                    companion.insets.insert(node_num, edges);
+                }
             }
             use exact_scene::{flag, Kind};
             let active = flag::EDITABLE | flag::FOCUSABLE | flag::PRESSABLE | flag::SCROLLS;
@@ -1153,7 +1159,7 @@ where
                 return None;
             }
             let handle = meta.height_drag.then_some(slot_id);
-            nodes.insert(node_num, meta);
+            companion.nodes.insert(node_num, meta);
             handle
         };
         for item in self.view.last.iter().flat_map(|p| p.tables.items.iter()) {
@@ -1168,16 +1174,11 @@ where
             }
         }
         for owner in sheets {
-            if let Some(meta) = nodes.get_mut(&owner) {
+            if let Some(meta) = companion.nodes.get_mut(&owner) {
                 meta.height_owner = true;
             }
         }
-        TerminalCompanion {
-            revision,
-            open_modals: self.open_modals(),
-            nodes,
-            scopes,
-        }
+        companion
     }
 }
 

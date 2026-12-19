@@ -11,9 +11,6 @@
 //! coverage through ordinary row edits. Their scroll and target checks share a snapshot
 //! only for the same reader epoch and router state.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeSet;
 use exact_core::scene_delta::{PendingItem, StringProperty as Sp, TextNode};
 use exact_core::SlotId;

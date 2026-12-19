@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::{BTreeSet, VecDeque};
 use alloc::rc::Rc;
 use exact_plan::{MutationMode, SlotsId};

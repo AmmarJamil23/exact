@@ -4,6 +4,7 @@
 //! against each slot's declared scalar/option/list type (falling back to the slot initializer on
 //! malformed or type-mismatched storage), and writes only after a turn commits (`P13`).
 use crate::{census::Census, plan::Plan};
+use exact_kernel_style::PropId;
 use exact_plan::{TypeKind, TypesId};
 
 #[path = "web_settings.rs"]
@@ -12,17 +13,32 @@ pub(crate) use settings::Settings;
 
 /// Root persisted slot `(reached_index, plan_slot_id)` pairs eligible for browser `localStorage`.
 pub(crate) fn eligible_slots(plan: &Plan, census: &Census, reached: &[u32]) -> Vec<(usize, u32)> {
-    if census.embed.is_some() || census.fragment.is_some() || plan.facts.cold_region.is_some() {
+    if !standalone(plan, census) {
         return Vec::new();
     }
     reached
         .iter()
         .enumerate()
-        .filter_map(|(i, &id)| {
-            let slot = &plan.slots[id as usize];
-            (slot.persist && slot.owner.is_none()).then_some((i, id))
-        })
+        .filter_map(|(i, &id)| persisted_root(plan, id).then_some((i, id)))
         .collect()
+}
+
+fn standalone(plan: &Plan, census: &Census) -> bool {
+    census.embed.is_none() && census.fragment.is_none() && plan.facts.cold_region.is_none()
+}
+
+fn persisted_root(plan: &Plan, id: u32) -> bool {
+    let slot = &plan.slots[id as usize];
+    slot.persist && slot.owner.is_none()
+}
+
+pub(crate) fn persisted_field(plan: &Plan, census: &Census, site: usize) -> bool {
+    standalone(plan, census)
+        && crate::projection::props::binding(plan, site, PropId::Value).is_some_and(|binding| {
+            crate::derive::dependencies(plan, binding.expr)
+                .into_iter()
+                .any(|id| persisted_root(plan, id))
+        })
 }
 
 /// Whether `plan` declares any root `state ... persist` slot.

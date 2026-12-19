@@ -172,11 +172,8 @@ impl Control {
             Store::open(hwnd, document, face.multiline, scope)
         };
         let access = (!face.secure).then(|| access::Access::new(hwnd, face, store.clone()));
-        // Decorations use the software target that owns their brushes.
         let line = if face.secure {
             Line::new()?
-        } else if face.markdown {
-            Line::interactive(hwnd)?
         } else {
             #[cfg(feature = "gpu-fields")]
             let line = device.line(hwnd)?;
@@ -540,11 +537,9 @@ impl Control {
         InvalidateRect(Some(self.hwnd), None, false).ok()
     }
 
-    unsafe fn point(&self, at: LPARAM, msg: u32) -> Result<()> {
+    unsafe fn point(&self, at: LPARAM, msg: u32, extend: bool) -> Result<()> {
         let store = self.store();
-        let drag = self.gesture.take();
-        let extend = drag.is_some() || GetKeyState(VK_SHIFT.0.into()) < 0;
-        let mut word = match drag {
+        let mut word = match self.gesture.take() {
             Some(d) if store.edit_target().as_ref() != Some(&d.target) => return ReleaseCapture(),
             // A second hit at the same edge would scroll one extra step.
             Some(d) if msg == WM_LBUTTONUP && d.at == at => return Ok(()),
@@ -568,8 +563,7 @@ impl Control {
                 return ReleaseCapture();
             };
             if matches!(motion, Motion::WordAt(_)) {
-                let range = store.selection();
-                word = Some([range.start, range.end]);
+                word = Some(store.word_drag_origin(extend)?);
             }
             self.gesture.set(Some(Drag { at, word, target }));
         }
@@ -597,7 +591,7 @@ impl Control {
         };
         if msg == WM_LBUTTONUP || (0..edge).contains(&(along as i16 as i32)) {
             self.stop_scroll()?;
-            return self.point(point, msg);
+            return self.point(point, msg, true);
         }
         // Mouse report rates vary. Advance on a timer while outside.
         if msg == WM_MOUSEMOVE {
@@ -612,7 +606,7 @@ impl Control {
             }
         }
         let before = self.store().selection();
-        self.point(point, msg)?;
+        self.point(point, msg, true)?;
         if before == self.store().selection() {
             self.stop_scroll()?;
         }
@@ -1040,7 +1034,8 @@ impl Control {
                     if msg == WM_LBUTTONDOWN || self.private.is_none() {
                         SetCapture(self.hwnd);
                     }
-                    self.point(l, msg)?;
+                    const MK_SHIFT: usize = 0x0004;
+                    self.point(l, msg, w.0 & MK_SHIFT != 0)?;
                 }
             }
             WM_MOVE | WM_SIZE => self.invalidate(msg)?,

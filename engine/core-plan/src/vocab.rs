@@ -1,16 +1,4 @@
-//! Kernel schema vocabulary and alloc prelude for `no_std` core builds.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
+//! Kernel schema vocabulary and numeric helpers.
 
 pub use exact_schema::{
     material,

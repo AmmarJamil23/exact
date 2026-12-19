@@ -822,8 +822,12 @@ impl Declaration {
 
         let fields_start = plan.type_(self.shape).fields.start;
         let key_index = u16::try_from(self.key.0 - fields_start).map_err(|_| region())?;
-        let mut key = crate::asm::Asm::new();
-        if let Some(second) = self
+        const EMPTY_LIST_SUBJECT: [u8; 6] = [Opcode::List as u8, 0, 0, 0, 0, Opcode::Return as u8];
+        if plan.code_at(repeat.subject) != EMPTY_LIST_SUBJECT {
+            return Err(region());
+        }
+        let repeat_key = plan.code_at(repeat.key);
+        let key_matches = if let Some(second) = self
             .served
             .as_ref()
             .and_then(|part| part.second_key)
@@ -836,6 +840,7 @@ impl Declaration {
                     .position(|s| s == ":")
                     .ok_or_else(region)? as u32,
             );
+            let mut key = crate::asm::Asm::new();
             let parts = [(self.key, key_index), (second, second_index)];
             composite_key::<()>(&mut key, colon, |asm, part| {
                 let (id, index) = parts[part];
@@ -843,14 +848,21 @@ impl Declaration {
                 Ok(plan.type_(plan.field(id).ty).kind == TypeKind::String)
             })
             .map_err(|()| region())?;
+            repeat_key == key.finish()
         } else {
-            key.load_item(0).field(key_index);
-        }
-        let mut subject = crate::asm::Asm::new();
-        subject.list(0);
-        if plan.code_at(repeat.subject) != subject.finish()
-            || plan.code_at(repeat.key) != key.finish()
-        {
+            let [lo, hi] = key_index.to_le_bytes();
+            let expected = [
+                Opcode::LoadItem as u8,
+                0,
+                0,
+                Opcode::Field as u8,
+                lo,
+                hi,
+                Opcode::Return as u8,
+            ];
+            repeat_key == expected
+        };
+        if !key_matches {
             return Err(region());
         }
 

@@ -469,5 +469,6 @@ impl Parser<'_> {
             i += 1;
         }
         self.pos = i;
+        self.refresh_last_content();
     }
 }

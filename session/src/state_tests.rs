@@ -230,6 +230,13 @@ fn captured_presentation(seed: bool) {
         }))
         .unwrap();
     state.handle(Op::TakeRevision).unwrap();
+    let (count, mut digest) = state.digests[state.journal.len()];
+    for (turn, record) in &state.between {
+        if let Some(call) = record.call() {
+            digest = crate::digest(digest, format!("{:?}", (turn, call)).as_bytes());
+        }
+    }
+    assert_eq!(state.checkpoint(), api::checkpoint(count, digest));
     state.handle(Op::Reopen(checkpoint.clone())).unwrap();
     assert_eq!(state.checkpoint(), checkpoint);
     let Answer::Revision(Ok(Some(r))) = state.handle(Op::TakeRevision).unwrap() else {

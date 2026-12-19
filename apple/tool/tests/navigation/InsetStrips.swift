@@ -539,6 +539,8 @@ extension FoldHostProbeMain {
 }
 
 private final class MovingList: UIScrollView {
+  var simulateDrag = false
+  override var isDragging: Bool { simulateDrag || super.isDragging }
   var policyWrites = 0
   var originChanges = 0
   override var contentInsetAdjustmentBehavior: UIScrollView.ContentInsetAdjustmentBehavior {
@@ -562,7 +564,7 @@ extension SessionView {
 extension FoldHostProbeMain {
   // The old reader is at the end. Only the list can request following
   // appended rows. Clearance alone still keeps the last row in view.
-  private static func appendedRows() {
+  static func appendedRows() {
     for growth: CGFloat in [0, 80] {
       for (top, bottom): (CGFloat, CGFloat) in [(0, 32), (16, 16), (32, 0)] {
         let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
@@ -589,7 +591,7 @@ extension FoldHostProbeMain {
     }
   }
 
-  private static func appendedCards() {
+  static func appendedCards() {
     for growth: CGFloat in [0, 80] {
       for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
         let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
@@ -1252,7 +1254,7 @@ extension FoldHostProbeMain {
 }
 
 extension FoldHostProbeMain {
-  private static func exchangedInsets(_ parent: UIView) {
+  static func exchangedInsets(_ parent: UIView) {
     let host = SessionView(frame: parent.bounds)
     host.snapshot?.header.revision = 9
     let list = MovingList(frame: parent.bounds)
@@ -1350,10 +1352,7 @@ extension FoldHostProbeMain {
     }
   }
 
-  static func exerciseInsetPolicies(_ parent: UIView) {
-    appendedRows()
-    appendedCards()
-    exchangedInsets(parent)
+  static func nativeInsets(_ parent: UIView) {
     let port = ProbeScroll(frame: parent.bounds, collectionViewLayout: UICollectionViewFlowLayout())
     let rows = ProbeRows()
     port.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")

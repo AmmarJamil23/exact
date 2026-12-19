@@ -168,32 +168,67 @@ impl Visit for Feed<'_> {
     }
 }
 
+fn checked_text<'a, R: Side>(
+    row: &R,
+    utf8: &'a [u8],
+    validated: Option<&'a str>,
+) -> Refused<&'a str> {
+    row.validate()?;
+    if !R::HAS_TEXT {
+        return Ok("");
+    }
+    let (offset, count) = row.text();
+    let text = text_slice(utf8, validated, offset, count)?;
+    row.validate_text(text)?;
+    Ok(text)
+}
+
 /// A revision's side rows by key, with their strings.
-struct Decode<'a>(&'a Revision, Sides, Refusal);
+struct Decode<'a> {
+    revision: &'a Revision,
+    utf8_str: Option<&'a str>,
+    sides: Sides,
+    result: Refusal,
+}
 
 impl Visit for Decode<'_> {
     fn side<R: Side>(&mut self) {
-        let rows = R::rows(self.0);
+        let rows = R::rows(self.revision);
         if rows.is_empty() {
             return;
         }
-        let target = R::of_mut(&mut self.1);
-        for row in rows {
-            if let Err(e) = row.validate() {
-                self.2 = Err(e);
-                continue;
+        let utf8 = &self.revision.utf8;
+        let check = |row: &R| checked_text(row, utf8, self.utf8_str);
+        let target = R::of_mut(&mut self.sides);
+        #[cfg(any(test, exact_chunked_rows))]
+        {
+            let mut previous = None;
+            if rows.iter().all(|row| {
+                let key = row.key();
+                previous.replace(key).is_none_or(|p| p < key) && check(row).is_ok()
+            }) {
+                target.extend_sorted_text(rows.iter().map(|&row| {
+                    let mut clean = row;
+                    let (offset, count) = row.text();
+                    clean.set_text((0, 0));
+                    let text = if count == 0 {
+                        ""
+                    } else {
+                        text_slice(utf8, self.utf8_str, offset, count).expect("validated text")
+                    };
+                    (clean.key(), clean, text)
+                }));
+                return;
             }
-            let (offset, count) = row.text();
-            let text = text_slice(&self.0.utf8, None, offset, count).and_then(|t| {
-                row.validate_text(t)
-                    .map(|()| if t.is_empty() { String::new() } else { t.to_owned() })
-            });
-            let mut r = *row;
-            r.set_text((0, 0));
-            match text.map(|t| target.insert(r.key(), (r, t))) {
+        }
+        // Replay invalid or unordered rows in wire order. The last refusal wins.
+        for row in rows {
+            let mut clean = *row;
+            clean.set_text((0, 0));
+            match check(row).map(|text| target.insert(clean.key(), (clean, text.to_owned()))) {
                 Ok(None) => {}
-                Ok(Some(_)) => self.2 = Err(duplicate(R::TABLE, r.key())),
-                Err(e) => self.2 = Err(e),
+                Ok(Some(_)) => self.result = Err(duplicate(R::TABLE, clean.key())),
+                Err(e) => self.result = Err(e),
             }
         }
     }
@@ -217,28 +252,14 @@ impl Visit for ValidateSides<'_> {
         self.present_mask |= Header::table_bit(R::TABLE as u32);
         let utf8 = &self.revision.utf8;
         let utf8_str = self.utf8_str;
-        let check_text = R::HAS_TEXT;
+
         let mut prev_key: Option<u64> = None;
         let mut sorted = true;
         let saved_err = self.result.clone();
         for row in rows {
-            if let Err(e) = row.validate() {
+            if let Err(e) = checked_text(row, utf8, utf8_str) {
                 self.result = Err(e);
                 continue;
-            }
-            if check_text {
-                let (offset, count) = row.text();
-                let text = match text_slice(utf8, utf8_str, offset, count) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        self.result = Err(e);
-                        continue;
-                    }
-                };
-                if let Err(e) = row.validate_text(text) {
-                    self.result = Err(e);
-                    continue;
-                }
             }
             let key = row.key();
             if let Some(prev) = prev_key {
@@ -259,23 +280,9 @@ impl Visit for ValidateSides<'_> {
             self.result = saved_err;
             let mut seen = alloc::collections::BTreeSet::new();
             for row in rows {
-                if let Err(e) = row.validate() {
+                if let Err(e) = checked_text(row, utf8, utf8_str) {
                     self.result = Err(e);
                     continue;
-                }
-                if check_text {
-                    let (offset, count) = row.text();
-                    let text = match text_slice(utf8, utf8_str, offset, count) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            self.result = Err(e);
-                            continue;
-                        }
-                    };
-                    if let Err(e) = row.validate_text(text) {
-                        self.result = Err(e);
-                        continue;
-                    }
                 }
                 if !seen.insert(row.key()) {
                     self.result = Err(duplicate(R::TABLE, row.key()));
@@ -307,9 +314,10 @@ pub(crate) fn decode_nodes(r: &Revision) -> Refused<(Vec<u32>, Vec<Item>)> {
 
 pub(crate) fn decode(r: &Revision) -> Refused<Decoded> {
     let (roots, items) = decode_nodes(r)?;
-    let mut decode = Decode(r, Sides::default(), Ok(()));
+    let utf8_str = core::str::from_utf8(&r.utf8).ok();
+    let mut decode = Decode { revision: r, utf8_str, sides: Sides::default(), result: Ok(()) };
     each_side(&mut decode);
-    decode.2.map(|()| (roots, items, decode.1))
+    decode.result.map(|()| (roots, items, decode.sides))
 }
 
 pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<&str>)> {
@@ -318,6 +326,15 @@ pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<
     each_side(&mut check);
     check.result?;
     let mut entries = Rows::new();
+    #[cfg(any(test, exact_chunked_rows))]
+    if !r.entries.is_empty() && r.entries.windows(2).all(|w| w[0].key() < w[1].key()) {
+        entries.extend_sorted_text(r.entries.iter().map(|row| {
+            let mut clean = *row;
+            clean.set_text((0, 0));
+            (clean.key(), clean, "")
+        }));
+        return Ok((check.present_mask, entries, utf8_str));
+    }
     for row in &r.entries {
         let mut clean = *row;
         clean.set_text((0, 0));

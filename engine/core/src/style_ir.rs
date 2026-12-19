@@ -667,6 +667,11 @@ impl StyleSite {
         };
         self.update(state, input, value)
     }
+    pub(crate) fn reads_state(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|ir| !ir.subscriptions.is_empty())
+    }
     pub(crate) fn ptr_key(&self) -> usize {
         self.0.as_ref().map_or(0, |ir| Rc::as_ptr(ir) as usize)
     }
@@ -1137,11 +1142,20 @@ impl ComputedStyle {
     }
     #[inline]
     pub(crate) fn has_custom_tokens(&self) -> bool {
-        !self.custom_tokens().is_empty()
+        self.tokens.first().is_some_and(|(id, _)| *id < 0x8000)
     }
 
     fn custom_tokens(&self) -> &[(u16, Option<StyleValue>)] {
         &self.tokens[..self.tokens.partition_point(|(id, _)| *id < 0x8000)]
+    }
+
+    /// Scroll margins take signed lengths without a percentage basis.
+    pub fn scroll_margins(&self) -> [i32; 4] {
+        StylePropId::SCROLL_MARGIN.map(|prop| {
+            self.extension(prop)
+                .and_then(|value| value.length(0).ok().flatten())
+                .unwrap_or(0)
+        })
     }
 
     /// Track stop changes even when the alignment and frame stay fixed.
@@ -1171,7 +1185,11 @@ impl ComputedStyle {
     }
 
     pub fn extension(&self, property: StylePropId) -> Option<StyleValue> {
-        self.token(property.0 | 0x8000)
+        let key = property.0 | 0x8000;
+        if self.tokens.last()?.0 < key {
+            return None;
+        }
+        self.token(key)
     }
 
     fn set_extension(&mut self, property: StylePropId, value: StyleValue) -> Result<(), CoreFault> {

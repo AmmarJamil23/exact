@@ -181,6 +181,16 @@ fn collect_inner(
         return Vec::new();
     }
 
+    #[cfg(test)]
+    let skip_role = seed == PairSeed::SkipRoleFilter;
+    #[cfg(not(test))]
+    let skip_role = false;
+    // Non-list turns (overlays, sidebars, edits) emit no listitem role rows: exit before
+    // allocating hash tables or scanning held items.
+    if !skip_role && !rev.roles.iter().any(|r| r.role == LISTITEM_ROLE) {
+        return Vec::new();
+    }
+
     // Index `rev.nodes` with duplicate-record refusal, matching `RowRecycle.swift:71`.
     let mut rev_nodes: FastMap<u32, &Node> = fast_map_with_capacity(rev.nodes.len());
     for n in &rev.nodes {
@@ -191,22 +201,19 @@ fn collect_inner(
 
     let node_table = Table::Node as u32;
     let mut removed: FastSet<u32> = fast_set_with_capacity(rev.removals.len());
+    // Any node that is both removed and upserted is a generation-only replacement whose
+    // parent's child-ID list might be unchanged (so the parent may not appear in `rev.nodes`).
+    let mut replaced_in_place: FastSet<u32> = fast_set_with_capacity(0);
     for r in &rev.removals {
         if r.table == node_table {
-            removed.insert(r.key as u32);
+            let id = r.key as u32;
+            if removed.insert(id) && rev_nodes.contains_key(&id) {
+                replaced_in_place.insert(id);
+            }
         }
     }
     if removed.is_empty() {
         return Vec::new();
-    }
-
-    // Any node that is both removed and upserted is a generation-only replacement whose
-    // parent's child-ID list might be unchanged (so the parent may not appear in `rev.nodes`).
-    let mut replaced_in_place: FastSet<u32> = fast_set_with_capacity(0);
-    for &id in &removed {
-        if rev_nodes.contains_key(&id) {
-            replaced_in_place.insert(id);
-        }
     }
 
     // Filter to unique live list parents that were not themselves removed.
@@ -266,22 +273,22 @@ fn collect_inner(
         }
     };
 
-    let mut rev_listitems: FastSet<u32> = fast_set_with_capacity(rev.roles.len().min(64));
-    for r in &rev.roles {
-        if r.role == LISTITEM_ROLE {
-            rev_listitems.insert(r.node);
-        } else if !rev_listitems.is_empty() {
-            rev_listitems.remove(&r.node);
+    let rev_listitems: FastSet<u32> = if skip_role {
+        fast_set_with_capacity(0)
+    } else {
+        let mut set = fast_set_with_capacity(rev.roles.len().min(64));
+        for r in &rev.roles {
+            if r.role == LISTITEM_ROLE {
+                set.insert(r.node);
+            } else if !set.is_empty() {
+                set.remove(&r.node);
+            }
         }
-    }
-
-    #[cfg(test)]
-    let skip_role = seed == PairSeed::SkipRoleFilter;
-    #[cfg(not(test))]
-    let skip_role = false;
-    if !skip_role && rev_listitems.is_empty() {
-        return Vec::new();
-    }
+        if set.is_empty() {
+            return Vec::new();
+        }
+        set
+    };
     let track_used = candidate_parents.len() > 1;
     let mut replaces = Vec::new();
     let mut used_from: FastSet<u32> = fast_set_with_capacity(0);

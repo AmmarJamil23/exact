@@ -27,11 +27,16 @@ fn style_property_resolves_every_schema_style_and_distinguishes_props_and_typos(
             );
         }
     }
-    let typo = style_property("text_colr").unwrap_err();
-    assert!(
-        typo.contains("near names:") && typo.contains("text_color"),
-        "{typo}"
-    );
+    assert!(style_property("TeSt-_Id")
+        .unwrap_err()
+        .contains("is a property, not a style"));
+    for (typo, expected) in [
+        ("text_colr", "text_color, tint_color, text_anchor"),
+        ("siz", "fit, cx, cy"),
+    ] {
+        let err = style_property(typo).unwrap_err();
+        assert_eq!(err.split_once("near names: ").unwrap().1, expected);
+    }
 }
 
 #[test]

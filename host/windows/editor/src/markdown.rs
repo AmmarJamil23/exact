@@ -164,15 +164,26 @@ impl Index {
 fn independent(source: &str) -> bool {
     let mut markers = 0;
     let mut brackets = 0;
-    for byte in source.bytes() {
+    // Between letters or digits an underscore cannot open or close
+    // emphasis. A star between spaces has neither flank. A single
+    // tilde cannot pair with a strikethrough delimiter.
+    for (i, byte) in source.bytes().enumerate() {
+        // Slice only at the ASCII markers below, on UTF-8 boundaries.
+        let before = || source[..i].chars().next_back().unwrap_or(' ');
+        let after = || source[i + 1..].chars().next().unwrap_or(' ');
         match byte {
+            b'_' if before().is_alphanumeric() && after().is_alphanumeric() => (),
+            b'*' if before().is_whitespace() && after().is_whitespace() => (),
+            b'~' if before() != '~' && after() != '~' => (),
             b'[' | b']' => brackets += 1,
-            b'\\' | b'<' | b'>' => return false,
             b'`' | b'*' | b'_' | b'~' => markers += 1,
             _ => {}
         }
     }
-    if md::has_fence_marker(source) || md::has_table_rule(source) {
+    // Escapes and angle links stop at a line break. A quote prefix
+    // can change which paragraph the next line continues.
+    let quoted = source.contains('>') && source.lines().any(|s| s.trim_start().starts_with('>'));
+    if quoted || md::has_fence_marker(source) || md::has_table_rule(source) {
         return false;
     }
     if markers == 0 && brackets == 0 && !source.contains("://") {
@@ -180,12 +191,8 @@ fn independent(source: &str) -> bool {
     }
     let parsed = style(source);
     // A URL on a line by itself can become an embed only after a split.
-    if brackets != 2 * parsed.links.len()
-        || parsed
-            .paragraphs
-            .iter()
-            .any(|p| p.kind == md::ParagraphKind::Embed)
-    {
+    let embed = |p: &md::Paragraph| p.kind == md::ParagraphKind::Embed;
+    if brackets != 2 * parsed.links.len() || parsed.paragraphs.iter().any(embed) {
         return false;
     }
     // Code delimiters include padding spaces. Counting those spaces as
@@ -193,15 +200,11 @@ fn independent(source: &str) -> bool {
     let units: Vec<_> = source.encode_utf16().collect();
     let paired = parsed
         .delimiters
-        .iter()
+        .into_iter()
         .flat_map(|(open, close)| [open, close])
-        .map(|range| {
-            units[range.start as usize..range.end as usize]
-                .iter()
-                .filter(|&&unit| unit != u16::from(b' '))
-                .count()
-        })
-        .sum::<usize>();
+        .flat_map(|r| &units[r.start as usize..r.end as usize])
+        .filter(|&&unit| unit != u16::from(b' '))
+        .count();
     markers == paired
 }
 
@@ -307,61 +310,64 @@ pub struct Markdown {
 impl Markdown {
     /// Search the same UTF-16 runs that DirectWrite receives. A caret
     /// uses the style to its right. Hard breaks have no ink.
-    pub fn find_italic(
+    pub fn find_style(
         &mut self,
         mut at: Range<usize>,
-        italic: bool,
+        present: bool,
         backward: bool,
+        style: fn(&Decoration) -> bool,
     ) -> Option<Range<usize>> {
         fn step<I: DoubleEndedIterator>(iter: &mut I, backward: bool) -> Option<I::Item> {
-            if backward {
-                iter.next_back()
-            } else {
-                iter.next()
-            }
+            let next = if backward { I::next_back } else { I::next };
+            next(iter)
         }
 
         let row = |p| self.text.char_to_line(self.text.utf16_cu_to_char(p));
+        let caret = at.is_empty();
         let mut rows = row(at.start)..=row(at.clone().last().unwrap_or(at.start));
         while let Some(n) = step(&mut rows, backward) {
-            if self.lines.contains(&n) && self.styled.spans.is_empty() {
+            // All markup is visible, so even a heading has a marker
+            // span. A parsed group without spans has no style runs.
+            if !caret && self.lines.contains(&n) && self.styled.spans.is_empty() {
                 continue;
             }
-            let base = self.text.char_to_utf16_cu(self.text.line_to_char(n));
             let mut marks = self.line(n);
-            marks.retain(|d| d.italic);
-            if at.is_empty() {
+            marks.retain(style);
+            let base = self.text.char_to_utf16_cu(self.text.line_to_char(n));
+            if caret {
                 let found = marks.iter().any(|d| d.range.contains(&(at.start - base)));
-                return (found == italic).then_some(at);
+                return (found == present).then_some(at);
             }
-            // A change of color or weight need not end the italic run.
-            let mut runs = marks.chunk_by(|a, b| a.range.end == b.range.start);
+            // A heading's weight covers its inline spans. A color change
+            // can also split one continuous style into adjacent ranges.
+            marks.dedup_by(|next, prev| {
+                if next.range.start > prev.range.end {
+                    return false;
+                }
+                prev.range.end = prev.range.end.max(next.range.end);
+                true
+            });
+            let mut runs = marks.into_iter();
             while let Some(run) = step(&mut runs, backward) {
-                let start = at.start.max(base + run[0].range.start);
-                let end = at.end.min(base + run.last().unwrap().range.end);
+                let start = at.start.max(base + run.range.start);
+                let end = at.end.min(base + run.range.end);
                 if start >= end {
                     continue;
                 }
-                if italic {
+                if present {
                     return Some(start..end);
                 }
-                if backward {
-                    if end < at.end {
-                        return Some(end..at.end);
-                    }
-                    at.end = start;
+                let gap = if backward {
+                    end..std::mem::replace(&mut at.end, start)
                 } else {
-                    if at.start < start {
-                        return Some(at.start..start);
-                    }
-                    at.start = end;
-                }
-                if at.is_empty() {
-                    return None;
+                    std::mem::replace(&mut at.start, end)..start
+                };
+                if !gap.is_empty() {
+                    return Some(gap);
                 }
             }
         }
-        (!italic).then_some(at)
+        (!present && !at.is_empty()).then_some(at)
     }
 
     pub fn context(&self, line: usize) -> Range<usize> {

@@ -5,7 +5,7 @@ use crate::no_std_prelude::*;
 use crate::{
     shaper::{FeatureSetId, FontId, Lang},
     types::*,
-    AspectRatio, AuthoredPercentage, LayoutRefusal, SizeKeyword,
+    AspectRatio, AuthoredPercentage, LayoutRefusal, SizeKeyword, Solver,
 };
 use exact_layout_unit::*;
 
@@ -54,8 +54,7 @@ keywords! {
 impl Display {
     /// Route a child after its parent has checked eligibility for the layout path.
     #[inline]
-    pub fn child_solver(self) -> crate::Solver {
-        use crate::Solver;
+    pub fn child_solver(self) -> Solver {
         match self {
             Self::Flex | Self::InlineFlex => Solver::Flex,
             d if d.is_grid_like() => Solver::Grid,
@@ -76,6 +75,10 @@ impl Display {
             self,
             Self::Grid | Self::InlineGrid | Self::GridLanes | Self::InlineGridLanes
         )
+    }
+
+    pub fn is_flex_or_grid(self) -> bool {
+        matches!(self.child_solver(), Solver::Flex | Solver::Grid)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -665,7 +668,10 @@ impl BoxStyle {
                 && (!self.grid.rows.is_empty() || self.grid_container.auto_repeat[1].is_some());
             read(usize::from(!row_lanes), l);
         }
-        deps.available_block += u32::from(deps.percentage[1] + deps.calc[1] > 0);
+        // An inline percentage or stretch in vertical writing can read the
+        // initial containing block even when no block percentage is present.
+        deps.viewport += u32::from(self.writing.mode.is_vertical() && deps.reads_basis(0, false));
+        deps.available_block += u32::from(deps.reads_basis(1, false));
         deps.clearance += u32::from(self.clear != ClearSide::None);
         deps
     }
@@ -1004,6 +1010,9 @@ pub struct SimpleTree {
     /// A node is held apart from the table, whose spare room is then a pointer wide.
     slots: Vec<(u32, Option<Box<TreeNode>>)>,
     free: Vec<u32>,
+    /// A regrown slot starts beyond every key removed from the trimmed tail.
+    min_generation: u32,
+    trim_cursor: u32,
     pub(crate) removed: Option<Vec<NodeKey>>,
     turn: Epoch,
     natural_gen: u64,

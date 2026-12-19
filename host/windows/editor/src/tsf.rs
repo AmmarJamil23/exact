@@ -169,10 +169,7 @@ fn range(start: i32, end: i32) -> Result<Range<usize>> {
 }
 
 fn require(valid: bool) -> Result<()> {
-    if !valid {
-        return Err(E_INVALIDARG.into());
-    }
-    Ok(())
+    valid.then_some(()).ok_or_else(|| E_INVALIDARG.into())
 }
 
 fn text_change(old: &Range<usize>, end: usize) -> TS_TEXTCHANGE {
@@ -411,12 +408,8 @@ impl Store {
 
     pub fn selected_at(&self, point: POINT) -> Result<bool> {
         let range = self.selection();
-        self.with_layout(|layout| {
-            Ok(!range.is_empty()
-                && layout
-                    .hit(point, 0)
-                    .is_ok_and(|hit| range.contains(&hit.at)))
-        })
+        let selected = |hit: viewport::Hit| range.contains(&hit.at);
+        self.with_layout(|l| Ok(!range.is_empty() && l.hit(point, 0).is_ok_and(selected)))
     }
 
     pub fn selection_bounds(&self) -> Result<RECT> {
@@ -594,11 +587,19 @@ impl Store {
     }
 
     fn anchor_and_caret(&self, selection: &Range<usize>) -> (usize, usize) {
-        if self.style.get().ase == TS_AE_START {
-            (selection.end, selection.start)
-        } else {
-            (selection.start, selection.end)
+        match self.style.get().ase {
+            TS_AE_START => (selection.end, selection.start),
+            _ => (selection.start, selection.end),
         }
+    }
+
+    /// A Shift-double-click keeps the exact anchor until the drag starts.
+    pub fn word_drag_origin(&self, extend: bool) -> Result<[usize; 2]> {
+        let mut word = self.selection();
+        if extend {
+            word = self.word_at(self.anchor_and_caret(&word).0, false)?;
+        }
+        Ok([word.start, word.end])
     }
 
     pub fn navigate(&self, motion: Motion, extend: bool) -> Result<()> {
@@ -644,12 +645,13 @@ impl Store {
             WordLeft | WordRight => self.word_steps(point, matches!(motion, WordRight), steps)?,
             WordAt(p) | ExtendWord(p, _) => {
                 let hit = self.with_layout(|l| l.hit(p, GXFPF_NEAREST))?;
-                let word = self.word_at(hit)?;
-                let [start, end] = match motion {
-                    ExtendWord(_, origin) => origin,
-                    _ => [word.start, word.end],
+                let word = self.word_at(hit.at, hit.trailing)?;
+                let (start, end, backward) = match motion {
+                    ExtendWord(_, [a, b]) => (a, b, word.start < a),
+                    _ if extend => (anchor, anchor, hit.at <= anchor),
+                    _ => (word.start, word.end, false),
                 };
-                if word.start < start {
+                if backward {
                     anchor = end;
                     word.start
                 } else {

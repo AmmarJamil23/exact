@@ -747,6 +747,114 @@ pub(super) fn compile_and_link(
     link_and_finalize(ctx, &package_build, piece, &names, args, action)
 }
 
+/// Compile the macOS host object and retain its DWARF for dsymutil.
+pub fn compile_macos_release(
+    packages: &native_views::local::Packages,
+    has_launch_parts: bool,
+    unsigned: bool,
+    work: &Path,
+    mut args: Vec<String>,
+) -> Result<Vec<String>> {
+    let app_swift = has_app_swift(packages, has_launch_parts);
+    let obj_dir = work.join("obj");
+    if obj_dir.exists() {
+        fs::remove_dir_all(&obj_dir).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(&obj_dir).map_err(|e| e.to_string())?;
+    let object = obj_dir.join("host_swift.o");
+    args.extend(macos_release_swift_flags(app_swift));
+    args.extend(["-o".into(), object.display().to_string()]);
+    run_swift(&args, work)?;
+
+    let mut inputs = packages.provider_archives(work);
+    if app_swift {
+        inputs.push(object.clone());
+    }
+    let mut link = macos_release_link_flags(unsigned, &inputs)?;
+    link.push(object.display().to_string());
+    Ok(link)
+}
+
+fn has_app_swift(packages: &native_views::local::Packages, launch: bool) -> bool {
+    launch || !packages.legacy.is_empty()
+}
+
+fn macos_release_swift_flags(app_swift: bool) -> Vec<String> {
+    let mut compile = Vec::new();
+    for flag in [
+        "-internalize-at-link",
+        "-conditional-runtime-records",
+        "-mergeable-traps",
+    ] {
+        compile.extend(strings(&["-Xfrontend", flag]));
+    }
+    // App code sharing the host object can inspect stored fields with Mirror.
+    if !app_swift {
+        compile.extend(strings(&["-Xfrontend", "-disable-reflection-metadata"]));
+    }
+    compile
+}
+
+fn macos_release_link_flags(unsigned: bool, inputs: &[PathBuf]) -> Result<Vec<String>> {
+    let mut link = strings(&["-no-stdlib-rpath"]);
+    for flag in [
+        "-dead_strip_dylibs",
+        "-objc_stubs_small",
+        "-no_function_starts",
+    ] {
+        link.extend(strings(&["-Xlinker", flag]));
+    }
+    // An unsigned arm64 build still needs the linker's ad hoc signature to launch.
+    if !unsigned {
+        link.extend(strings(&["-Xlinker", "-no_adhoc_codesign"]));
+    }
+
+    let mut exports = macos_swift_exports(inputs)?;
+    if exports.is_empty() {
+        link.extend(strings(&["-Xlinker", "-no_exported_symbols"]));
+    } else {
+        exports.insert("_main".into());
+        for symbol in exports {
+            link.extend(strings(&[
+                "-Xlinker",
+                "-exported_symbol",
+                "-Xlinker",
+                &symbol,
+            ]));
+        }
+    }
+    Ok(link)
+}
+
+// Let Swift resolve conditional compilation and visibility. Only public C
+// functions can be app hooks. The two AppKit callbacks belong to the host.
+fn macos_swift_exports(inputs: &[PathBuf]) -> Result<std::collections::BTreeSet<String>> {
+    if inputs.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut args = strings(&["-gUm"]);
+    args.extend(inputs.iter().map(|p| p.display().to_string()));
+    let symbols = run("/usr/bin/nm", &args)?;
+    Ok(symbols
+        .lines()
+        .filter_map(|line| {
+            let (_, definition) = line.split_once("(__TEXT,__text) external ")?;
+            // nm can print attributes such as [no dead strip] before the name.
+            let symbol = definition.split_whitespace().next_back()?;
+            let name = symbol.strip_prefix('_')?;
+            if matches!(
+                name,
+                "main" | "exact_mac_bundled_plan" | "exact_mac_probe_failure"
+            ) {
+                return None;
+            }
+            let valid = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
+            valid.then(|| symbol.to_owned())
+        })
+        .collect())
+}
+
 fn dsym_path(executable: &Path) -> PathBuf {
     let mut path = executable.as_os_str().to_os_string();
     path.push(".dSYM");
@@ -1078,12 +1186,7 @@ fn link_and_finalize(
     )?;
     names.apply(&mut opts);
     opts.minimum_os = ctx.minimum_os.to_owned();
-    opts.usage_descriptions
-        .extend(ctx.own.packages.purposes.clone());
-    opts.authentication_schemes = ctx.own.packages.callbacks.iter().cloned().collect();
-    for scheme in ctx.own.packages.url_schemes() {
-        opts.add_url_scheme(&scheme);
-    }
+    ctx.own.packages.apply_plist(&mut opts);
     // The store archive compiles its own --icon before copying the linked files.
     let archive_icon =
         !simulator && std::env::var("EXACT_DEVICE_ICON_OWNER").as_deref() == Ok("xcode");

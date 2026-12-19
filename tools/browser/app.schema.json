@@ -1610,10 +1610,10 @@
       ],
       "properties": {
         "id": {
-          "description": "The reverse-DNS identity: the bundle identifier on Apple, the update stream's app id, and app.ts's `appId`. `exact new` writes com.example.<name>-<six hex digits>, unique to the app; change it before distributing.",
+          "description": "The reverse-DNS identity in the compiled plan, the update stream and app.ts's `appId`. It supplies the default web settings namespace and native identifiers. Set an identifier you own before distributing.",
           "type": "string",
           "pattern": "^[a-zA-Z][a-zA-Z0-9-]*(\\.[a-zA-Z][a-zA-Z0-9-]*)+$",
-          "x-hint": "every dot-separated part starts with a letter, since the Linux app id and the default Android package require that (Apple alone allows a leading digit). Put a letter before a part that starts with a digit, as in com.example.x2048, and set host.android.id when Android needs a different package.",
+          "x-hint": "Start each part with a letter, as in com.example.x2048. Set host.android.applicationId or host.ios.bundleId when a store needs a different identifier.",
           "x-ios-impact": "stamp-plist"
         },
         "name": {
@@ -1695,6 +1695,18 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "bundleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$",
+              "description": "The iOS bundle identifier for building and signing. Defaults to app.id.",
+              "x-ios-impact": "stamp-plist"
+            },
+            "id": {
+              "deprecated": true,
+              "not": {},
+              "x-hint": "Use host.ios.bundleId for the iOS bundle identifier.",
+              "x-ios-impact": "native-binary"
+            },
             "buildNumber": {
               "type": "string",
               "pattern": "^[0-9]+(\\.[0-9]+){0,2}$",
@@ -1884,7 +1896,19 @@
         },
         "android": {
           "type": "object",
-          "description": "The android host's settings.",
+          "description": "The Android host's settings.",
+          "properties": {
+            "applicationId": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$",
+              "description": "The Android package name for APKs and Play. Defaults to app.id with hyphens replaced by underscores."
+            },
+            "id": {
+              "deprecated": true,
+              "not": {},
+              "x-hint": "Use host.android.applicationId for the Android package name."
+            }
+          },
           "x-ios-impact": "metadata-only"
         },
         "linux": {

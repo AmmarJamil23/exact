@@ -142,17 +142,29 @@ pub fn rows<'s>(
     rows_mapped(attrs, style, unwritten, None, None)
 }
 
-// An explicit overflow policy can make a scroll view a horizontal strip.
-// Leave its cross axis to the author, including when a class chooses it.
-fn default_axes(attrs: &[Attr]) -> bool {
-    !attrs
-        .iter()
-        .flat_map(tags::rows)
-        .any(|row| matches!(row, StyleId::OverflowX | StyleId::OverflowY))
+// Keep automatic side clearance when no overflow policy is authored, when only y
+// is authored and stays vertical, or when authored overflow resolves to a clipped
+// x axis and a scrolling y axis (including through a class overridden on the node).
+fn default_axes(attrs: &[Attr], class: &[Attr]) -> bool {
+    let mut touches_x = false;
+    let mut touches_y = false;
+    for row in class.iter().chain(attrs).flat_map(tags::rows) {
+        touches_x |= row == StyleId::OverflowX;
+        touches_y |= row == StyleId::OverflowY;
+    }
+    if !touches_x && !touches_y {
+        return true;
+    }
+    let resolved = crate::overflow::Overflow::of(class.iter().chain(attrs), "scroll");
+    if !touches_x {
+        resolved.scrolls_y() == Some(true)
+    } else {
+        resolved.clipped_vertical()
+    }
 }
 
 pub(crate) fn scroll_sheet(attrs: &[Attr], class: &[Attr], span: Span) -> Vec<Attr> {
-    if !default_axes(attrs) || !default_axes(class) {
+    if !default_axes(attrs, class) {
         return Vec::new();
     }
     crate::grouped::split(&crate::grouped::side_rows(attrs, class, span)).0
@@ -213,7 +225,7 @@ pub(crate) fn rows_mapped<'s>(
             // and longhand rows. An omitted side then takes its local inset.
             let sides = match covering {
                 Some((cx, tag)) if match tag {
-                    "scroll" => default_axes(attrs) && default_axes(sa) && default_axes(sb),
+                    "scroll" => default_axes(attrs, sa) && default_axes(attrs, sb),
                     "list" => crate::grouped::grouped_choice(attrs, sa, sb)?,
                     _ => false,
                 } => Some((
@@ -412,8 +424,6 @@ impl Lowerer<'_> {
                 children,
                 ..
             } => {
-                let class = self.class_rows(attrs).ok().flatten().map(|(_, rows)| rows);
-                let rows = attrs.iter().chain(class.iter().flatten());
                 let positioned = |a: &Attr| {
                     a.name == "position"
                         && !matches!(&a.value, Expr::Str(v, _) if v == "static" || v == "relative" || v == "sticky")
@@ -424,7 +434,17 @@ impl Lowerer<'_> {
                         "-exact-exit-animation" | "-exact-layout-transition"
                     )
                 };
-                rows.clone().any(|a| positioned(a) || moves(a))
+                let relevant = |a: &Attr| positioned(a) || moves(a);
+                let class_holds = || match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
+                    None => false,
+                    Some(Expr::Ident(name, _)) => self.styles.get(name).is_some_and(|rows| {
+                        rows.iter().any(|row| relevant(row) && !attrs.iter().any(|a| a.name == row.name))
+                    }),
+                    Some(_) => self.class_rows(attrs).ok().flatten()
+                        .is_some_and(|(_, rows)| rows.iter().any(relevant)),
+                };
+                attrs.iter().any(relevant)
+                    || class_holds()
                     || crate::tags::tag(tag).is_none()
                     || tag == "canvas"
                     || self.may_hold_absolute(children)
@@ -447,5 +467,108 @@ impl Lowerer<'_> {
                 .into_iter()
                 .any(|list| self.may_hold_absolute(list)),
         })
+    }
+}
+
+/// Deduplicate per-element bindings keeping the last write per `(kind, id)` in
+/// first-seen order. Avoids allocating a `BTreeMap` on small elements (<= 24 rows).
+pub(crate) fn dedup_bindings<O>(
+    bindings: &mut Vec<exact_plan::BindingsRow>,
+    origins: &mut Option<Vec<O>>,
+    track_competing: bool,
+) -> std::collections::BTreeSet<u16> {
+    let mut competing = std::collections::BTreeSet::new();
+    if bindings.len() <= 1 {
+        return competing;
+    }
+    let mut unique = 0;
+    let mut seen = std::collections::BTreeMap::new();
+    for index in 0..bindings.len() {
+        let (kind, id) = (bindings[index].kind, bindings[index].id);
+        let previous = if bindings.len() <= 24 {
+            bindings[..unique]
+                .iter()
+                .position(|b| b.kind == kind && b.id == id)
+        } else {
+            let position = *seen.entry((kind as u8, id)).or_insert(unique);
+            (position < unique).then_some(position)
+        };
+        let target = if let Some(i) = previous {
+            if track_competing && kind == exact_plan::BindingKind::Style {
+                competing.insert(id);
+            }
+            i
+        } else {
+            unique += 1;
+            unique - 1
+        };
+        if target != index {
+            bindings.swap(target, index);
+            if let Some(origins) = origins.as_mut() {
+                origins.swap(target, index);
+            }
+        }
+    }
+    bindings.truncate(unique);
+    if let Some(origins) = origins.as_mut() {
+        origins.truncate(unique);
+    }
+    competing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attr(name: &str, value: Expr) -> Attr {
+        Attr {
+            name: name.into(),
+            value,
+            span: Span::default(),
+            written: true,
+        }
+    }
+
+    fn lit(value: &str) -> Expr {
+        Expr::Str(value.into(), Span::default())
+    }
+
+    #[test]
+    fn default_axes_follows_computed_vertical_overflow() {
+        let cond = Expr::Ident("wide".into(), Span::default());
+        let both_clipped = Expr::Ternary(
+            Box::new(cond.clone()),
+            Box::new(lit("hidden")),
+            Box::new(lit("clip")),
+            Span::default(),
+        );
+        let mixed = Expr::Ternary(
+            Box::new(cond),
+            Box::new(lit("hidden")),
+            Box::new(lit("auto")),
+            Span::default(),
+        );
+        assert!(default_axes(&[], &[]));
+        assert!(default_axes(&[attr("overflow-x", lit("hidden"))], &[]));
+        assert!(default_axes(&[attr("overflow-y", lit("auto"))], &[]));
+        assert!(default_axes(&[attr("overflow-x", both_clipped)], &[]));
+        assert!(default_axes(
+            &[
+                attr("overflow-x", lit("scroll")),
+                attr("overflow", lit("hidden auto")),
+            ],
+            &[]
+        ));
+        assert!(default_axes(
+            &[attr("overflow-x", lit("hidden"))],
+            &[attr("overflow", lit("auto"))],
+        ));
+        assert!(!default_axes(&[attr("overflow-y", lit("hidden"))], &[]));
+        assert!(!default_axes(&[attr("overflow", lit("hidden"))], &[]));
+        assert!(!default_axes(&[attr("overflow-x", mixed)], &[]));
+        assert!(!default_axes(
+            &[attr("overflow-x", lit("auto"))],
+            &[attr("overflow", lit("hidden auto"))],
+        ));
     }
 }

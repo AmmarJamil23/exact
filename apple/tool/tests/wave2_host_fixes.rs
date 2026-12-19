@@ -1016,9 +1016,37 @@ extension SessionView {{
         &navigation[start..end],
         &applier[search..after]
     );
+    // Exercise the mounted child without requiring the arrangement container SDK.
+    let arrangement = include_str!("../../swift/ArrangementHost.swift");
+    let pane = arrangement.find("func reportArrangedOwners(").unwrap();
+    let end = arrangement[pane..].find("@available(iOS 27.1, *)").unwrap() + pane;
+    let sidebar = include_str!("../../swift/TabSidebar.swift");
+    let report = sidebar.find("@MainActor func reportTabOwners(").unwrap();
+    let text = format!(
+        r#"{text}
+{}
+@MainActor
+{}
+@MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{
+  ContentPane(host, 30, 1, mounted: arrangedParent)
+}}
+@MainActor private struct Arrangements {{
+  let roots: [UInt32: ContentPane]
+  static func installed(_ host: SessionView) -> Arrangements? {{
+    guard let pane = host.views[30]?.next as? ContentPane else {{ return nil }}
+    return Arrangements(roots: [30: pane])
+  }}
+}}
+{}
+"#,
+        include_str!("../../swift/ContentPane.swift"),
+        &arrangement[pane..end],
+        &sidebar[report..]
+    );
     let seed = tmp.path().join("SearchResults.swift");
     fs::write(&seed, &text).unwrap();
-    compile_swift(&[&seed, &header, &probe], &[], &bin);
+    let margins = root.join("apple/swift/ControllerMargins.swift");
+    compile_swift(&[&seed, &header, &margins, &probe], &[], &bin);
     let Some(sim) = acquire_simulator() else {
         eprintln!("no simulator runtime; verified compilation only");
         return;
@@ -1038,7 +1066,7 @@ extension SessionView {{
         assert_eq!(defaults.matches(from).count(), 1);
         fs::write(&changed, defaults.replace(from, "true")).unwrap();
         let mutant = tmp.path().join("forced_defaults");
-        compile_swift(&[&seed, &changed, &probe], &[], &mutant);
+        compile_swift(&[&seed, &changed, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1047,6 +1075,36 @@ extension SessionView {{
         );
     }
     for (from, to, failure) in [
+        (
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
+            "missed or repeated pane bar edge",
+        ),
+        (
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
+            "missed or repeated pane bar edge",
+        ),
+        (
+            "_ = applyControllerMinimum(host, root, pane)",
+            "",
+            "search ignored its root minimum",
+        ),
+        (
+            "where applyControllerMinimum(host, root, pane)",
+            "where false",
+            "unset left results opted out",
+        ),
+        (
+            "reportSearchOwners(host, in: tabs)",
+            "",
+            "sidebar skipped a mounted pane",
+        ),
+        (
+            "reportSearchOwners(host, in: tabs)",
+            "reportSearchOwners(host)",
+            "another tab controller refreshed the panes",
+        ),
         (
             "return [pane] + pages.dropFirst(index + 1)",
             "return [pane] + pages",
@@ -1101,7 +1159,7 @@ extension SessionView {{
         assert_eq!(text.matches(from).count(), 1, "{from}");
         fs::write(&seed, text.replace(from, to)).unwrap();
         let mutant = tmp.path().join("mutant");
-        compile_swift(&[&seed, &header, &probe], &[], &mutant);
+        compile_swift(&[&seed, &header, &margins, &probe], &[], &mutant);
         let result = run_on_sim(&sim, &mutant);
         let error = String::from_utf8_lossy(&result.stderr);
         assert!(
@@ -1117,6 +1175,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let source = root.join("apple/swift/SpringLinks.swift");
     let hit = root.join("apple/swift/LinkHit.swift");
     let offer = root.join("apple/swift/LinkOffer.swift");
+    let preview = root.join("apple/swift/LinkPreview.swift");
     let lift = root.join("apple/swift/DragLinks.swift");
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
@@ -1124,7 +1183,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let path = root.join("apple/swift/LocalDrop.swift");
     let drop = root.join("apple/swift/DropLinks.swift");
     compile_swift(
-        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &[&source, &hit, &offer, &preview, &lift, &path, &drop, &probe],
         &["REPORTS"],
         &bin,
     );

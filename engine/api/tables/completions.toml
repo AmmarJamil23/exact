@@ -574,7 +574,7 @@ configuration = ["exact_native", "exact_typography+exact_native", "exact_native+
 id = "e-native-mounted"
 family = "E"
 kind = "input"
-protocol = ["exact_scene::NativeEvent::Focus", "exact_scene::NativeEvent::Blur", "exact_scene::NativeEvent::Contextmenu", "exact_scene::NativeEvent::ControlInput", "exact_scene::NativeEvent::ControlChange", "exact_scene::NativeEvent::Load", "exact_scene::NativeEvent::ImageError", "exact_scene::NativeEvent::Message", "exact_scene::NativeEvent::Submit", "exact_scene::NativeEvent::PointerDown", "exact_scene::NativeEvent::PointerMove", "exact_scene::NativeEvent::PointerUp", "exact_scene::NativeEvent::DragStart", "exact_scene::NativeEvent::DragEnd", "exact_scene::NativeEvent::LocalDrop", "exact_scene::NativeEvent::LocalDropPreviewed", "exact_scene::NativeEvent::LocalEnter", "exact_scene::NativeEvent::LocalOver", "exact_scene::NativeEvent::LocalLeave", "exact_scene::NativeEvent::SelectionChange", "exact_scene::NativeEvent::RangeReplacement", "exact_scene::NativeEvent::IntrinsicSize"]
+protocol = ["exact_scene::NativeEvent::Focus", "exact_scene::NativeEvent::Blur", "exact_scene::NativeEvent::Contextmenu", "exact_scene::NativeEvent::ControlInput", "exact_scene::NativeEvent::ControlChange", "exact_scene::NativeEvent::SelectionChange", "exact_scene::NativeEvent::RangeReplacement", "exact_scene::NativeEvent::Load", "exact_scene::NativeEvent::ImageError", "exact_scene::NativeEvent::Message", "exact_scene::NativeEvent::Submit", "exact_scene::NativeEvent::PointerDown", "exact_scene::NativeEvent::PointerMove", "exact_scene::NativeEvent::PointerUp", "exact_scene::NativeEvent::Wheel", "exact_scene::NativeEvent::DragStart", "exact_scene::NativeEvent::DragEnd", "exact_scene::NativeEvent::LocalDrop", "exact_scene::NativeEvent::LocalDropPreviewed", "exact_scene::NativeEvent::LocalEnter", "exact_scene::NativeEvent::LocalOver", "exact_scene::NativeEvent::LocalLeave", "exact_scene::NativeEvent::IntrinsicSize"]
 via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
@@ -589,12 +589,12 @@ configuration = ["exact_native", "exact_typography+exact_native", "exact_native+
 id = "e-native-gesture-commit"
 family = "E"
 kind = "input"
-protocol = ["exact_scene::NativeEvent::SwipeRight", "exact_scene::NativeEvent::SwipeLeft", "exact_scene::NativeEvent::DetentRelease", "exact_scene::NativeEvent::HeightRelease", "exact_scene::NativeEvent::TransformRelease", "exact_scene::NativeEvent::TransformGeometry", "exact_scene::NativeEvent::DoubleTap", "exact_scene::NativeEvent::LongPress", "exact_scene::NativeEvent::Pan", "exact_scene::NativeEvent::PanCancel", "exact_scene::NativeEvent::PanRelease", "exact_scene::NativeEvent::ReorderDrop", "exact_scene::NativeEvent::Refresh", "exact_scene::NativeEvent::ScrollDragStart"]
+protocol = ["exact_scene::NativeEvent::SwipeRight", "exact_scene::NativeEvent::SwipeLeft", "exact_scene::NativeEvent::HistorySwipe", "exact_scene::NativeEvent::DetentRelease", "exact_scene::NativeEvent::HeightRelease", "exact_scene::NativeEvent::TransformRelease", "exact_scene::NativeEvent::TransformGeometry", "exact_scene::NativeEvent::DoubleTap", "exact_scene::NativeEvent::LongPress", "exact_scene::NativeEvent::Pan", "exact_scene::NativeEvent::PanCancel", "exact_scene::NativeEvent::PanRelease", "exact_scene::NativeEvent::ReorderDrop", "exact_scene::NativeEvent::Refresh", "exact_scene::NativeEvent::ScrollDragStart"]
 via = ["exact_engine_api::Event::Native", "exact_engine_api::ShownInputs::post_shown"]
 compares = { session = true, generation = true, owner = true }
 in_turn = "queued"
 status = "carried"
 interim = "selected gesture commit receiver"
 evidence = "engine/core-engine/src/submit.rs: queue_shown, admit_shown_input; engine/core-engine/src/input.rs"
-scope = "Posting enforces empty refresh and scroll drag start payloads with no request, 0-byte swipe payloads and 256-byte numeric tuple bounds. Delivery checks session, construction, displayed revision, live node generation, authored gesture commit handler, and finite domain payloads before dispatching into the runner. Disabled, inert, covered, and stale targets drop without running."
+scope = "Refresh and scroll drag start carry no payload or request number. Left and right swipes carry no payload. Numeric gesture records are limited to 256 bytes. Delivery checks the session, construction, displayed revision, live node generation, handler and payload. A history swipe must also match the displayed visit. Disabled, inert, covered and stale targets drop without running."
 finding = []

@@ -60,6 +60,7 @@ pub(crate) fn scroll_container(
         // The parent has resolved the port's own height. No row may read that basis.
         && ctx.tree.deps(ctx.node).percentage[1] == u32::from(s.size[1].is_percentage())
         && ctx.tree.deps(ctx.node).calc[1] == 0
+        && ctx.tree.deps(ctx.node).viewport == 0
 }
 
 #[inline]
@@ -444,8 +445,15 @@ impl Resuming for Resume {
         }
 
         let avail_w = (inner_w - m.left - m.right).max(Z);
+        let block = if cs.display == Display::Block
+            && space.needs_orthogonal_fallback(ctx.tree.deps(key))
+        {
+            space.available[1]
+        } else {
+            Available::MaxContent
+        };
         let child_space = ConstraintSpace {
-            available: [Available::Definite(avail_w), Available::MaxContent],
+            available: [Available::Definite(avail_w), block],
             percent_basis: [Some(inner_w), None],
             new_formatting_context: bfc,
             margin_strut: if bfc { MarginStrut::default() } else { strut },

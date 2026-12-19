@@ -64,6 +64,10 @@ fn burst_trim_releases_row_capacity_and_keeps_subscriptions() {
         s.action(ActionsId(0), &[items]).unwrap();
         let rows = installed_rows(&s).0;
         assert_eq!(rows.kept.len(), len);
+        for (index, row) in rows.kept.iter().enumerate() {
+            assert_eq!(rows.position(&row.identity), index);
+            assert_eq!(row.item.as_number(), Some(index as f64));
+        }
         assert!(
             rows.kept.capacity() <= 2 * len,
             "capacity {}",

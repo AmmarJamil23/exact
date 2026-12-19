@@ -693,17 +693,9 @@ pub(crate) fn codes_with_timer_actions(plan: &Plan) -> Vec<Code> {
 fn codes_for(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {
     let mut codes = node_codes(plan, cold, stack_views);
     if cold {
-        codes.extend(
-            plan.timers
-                .iter()
-                .flat_map(|timer| timer_codes(plan, timer)),
-        );
+        codes.extend(plan.all_timer_codes());
     }
     codes
-}
-
-fn timer_codes(plan: &Plan, timer: &exact_plan::TimersRow) -> [Code; 3] {
-    [timer.gate, timer.key, plan.action(timer.action).body]
 }
 
 fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {

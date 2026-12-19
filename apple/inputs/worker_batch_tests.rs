@@ -65,6 +65,7 @@ fn card_worker(origin: f64) -> WorkerCore {
         #[cfg(all(exact_host_appkit, exact_native))]
         requests: Default::default(),
         recovery: mac::Recovery::Ready,
+        last_frame: None,
         deadline_changed: false,
         #[cfg(exact_mac_modules)]
         modules: Default::default(),

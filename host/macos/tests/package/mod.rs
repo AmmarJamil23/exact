@@ -627,3 +627,36 @@ fn fresh_and_reused_hosts_render_the_same_plan() {
     fs::remove_dir(record).unwrap();
     assert_eq!(render("reused"), fresh);
 }
+
+#[test]
+#[ignore = "builds the module guide example and launches two AppKit processes"]
+fn process_identity_survives_refresh_windows_and_runtime_replacement() {
+    let name = "ProcessIdentity";
+    let home = build_window_fixture(
+        &workspace_root().join("apps/process-identity"),
+        &workspace_root().join("target/macos-process-identity"),
+        name,
+        include_str!("ProcessIdentity.swift"),
+        WindowMode::Offscreen,
+    );
+    let launch = || {
+        run_window(&home, name, ["--exact-background"]);
+        let report = fs::read(home.path().join("identity.json")).unwrap();
+        serde_json::from_slice::<[String; 4]>(&report).unwrap()
+    };
+    let stable = |values: &[String; 4]| {
+        !values[0].is_empty() && values.iter().all(|value| value == &values[0])
+    };
+    let valid = |a: &[String; 4], b: &[String; 4]| stable(a) && stable(b) && a[0] != b[0];
+    let mut first = launch();
+    let next = launch();
+    assert!(
+        valid(&first, &next),
+        "initial, refresh, second window, replacement: {first:?}, relaunched: {next:?}"
+    );
+
+    // Reject a value persisted across launches and one scoped to the second window.
+    assert!(!valid(&first, &first));
+    first[2] = next[2].clone();
+    assert!(!valid(&first, &next));
+}

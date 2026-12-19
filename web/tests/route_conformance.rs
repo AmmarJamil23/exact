@@ -643,17 +643,11 @@ component NotFound
     // Extract actual emitted JS snippets from the real built sites!
     let rich_codec_and_win =
         extract_between(&rich_js, "const {routeRows,", "function routeFocus()");
-    let rich_win_block = {
-        let start = rich_js
-            .find("const routeWinPolicies=")
-            .expect("routeWinPolicies");
-        let rest = &rich_js[start..];
-        let end = rest
-            .find("try{routeWinBc?.postMessage({type:'focus',key:name});}catch{}}")
-            .expect("end of routeOpenWindow")
-            + "try{routeWinBc?.postMessage({type:'focus',key:name});}catch{}}".len();
-        &rest[..end]
-    };
+    let rich_win_block = extract_between(
+        &rich_js,
+        "const routeWinPolicies=",
+        "function patch(parent,rows)",
+    );
     let rich_guards_block = {
         let start = rich_js.find("const routeGuards=").expect("routeGuards");
         let rest = &rich_js[start..];
@@ -769,6 +763,7 @@ function makeRichEnv(extra = {}) {
     },
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
     r: { textContent: '', dataset: {}, isConnected: false, querySelector: () => null },
+    browserCommands: null,
     routeCapture() {},
     routeRetire() {},
     turn(fn) { fn(); },

@@ -455,12 +455,22 @@ fn applies(i: usize, rows: &[StyleId]) -> bool {
 /// The first old spelling in `value` where `rows` would read one, as a
 /// whole token (ignoring case), and what it became (LLP 1081 D2).
 pub fn renamed_token(value: &str, rows: &[StyleId]) -> Option<(&'static str, &'static str)> {
-    // A `url(…)` holds a reference, an author's own name (D5); its contents
-    // are not read, nor a `#name` anywhere.
-    let mut lower = value.to_ascii_lowercase();
+    let bytes = value.as_bytes();
+    if bytes.len() < 6 {
+        return None;
+    }
+    if !bytes.contains(&b'-') && !bytes.contains(&b'(') {
+        return None;
+    }
+    // A URL holds an author's reference. Its contents are never style tokens.
+    let mut lower = if bytes.iter().any(u8::is_ascii_uppercase) {
+        std::borrow::Cow::Owned(value.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(value)
+    };
     while let Some(at) = lower.find("url(") {
         let end = lower[at..].find(')').map_or(lower.len(), |e| at + e + 1);
-        lower.replace_range(at..end, " ");
+        lower.to_mut().replace_range(at..end, " ");
     }
     let word = |c: Option<char>| {
         c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '#'))

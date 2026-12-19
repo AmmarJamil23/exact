@@ -338,6 +338,11 @@ class ScreenController: LaunchScreen {
     }
   }
   #if VIEWPORT
+    // Document regions read this controller's layout margins.
+    override func viewLayoutMarginsDidChange() {
+      super.viewLayoutMarginsDidChange()
+      view.setNeedsLayout()
+    }
     override func viewWillTransition(
       to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator
     ) {
@@ -598,27 +603,21 @@ class ScreenController: LaunchScreen {
         if let host { sceneContentDidLayoutHook(host, self) }
       }
     #endif
+    private func exposedElements(_ read: (SessionView) -> [Any]) -> [Any]? {
+      #if ALERTS
+        if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true { return [] }
+      #endif
+      return host.map(read)
+    }
     override var accessibilityElements: [Any]? {
-      get {
-        #if ALERTS
-          if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true {
-            return []
-          }
-        #endif
-        return host?.accessibleContent(UInt32(tag))
-      }
+      get { exposedElements { $0.accessibleContent(UInt32(tag)) } }
       set { super.accessibilityElements = newValue }
     }
     #if TEST_IDENTIFIERS
       @available(iOS 17.0, *)
       override var automationElements: [Any]? {
         get {
-          #if ALERTS
-            if host?.dialogues.coversAccessibility(of: next as? UIViewController) == true {
-              return []
-            }
-          #endif
-          return host.map {
+          exposedElements {
             containerAutomationList(self, $0.accessibleContent(UInt32(tag), forAutomation: true))
           }
         }

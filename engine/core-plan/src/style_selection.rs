@@ -1,8 +1,6 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId, StyleId};
 use crate::{support, AdmissionHost};
+use alloc::{format, string::String, vec, vec::Vec};
 use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesRow, Plan};
 
@@ -97,7 +95,7 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
 ) {
     let block_token = crate::theme::any_token(p, "block").is_some();
     let none_token = crate::theme::any_token(p, "none").is_some();
-    let mut panels = alloc::collections::BTreeMap::new();
+    let mut panels = Vec::new();
     for (index, node) in p.nodes.iter().enumerate() {
         if let Some((id, none)) = node
             .bindings
@@ -113,27 +111,20 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
                 })
                 && local_display::<OPTIONAL>(p, &p.binding(id), column)
                 && flow_box(p, &node);
-            panels.insert(exact_plan::NodesId(index as u32), (id, safe));
+            panels.push((exact_plan::NodesId(index as u32), id, safe));
         }
     }
-    for node in p.nodes.iter() {
-        if let Some((_, safe)) = node.parent.and_then(|id| panels.get_mut(&id)) {
-            *safe &= flow_box(p, &node);
+    if panels.is_empty() {
+        return;
+    }
+    let direct = p.nodes.iter().filter_map(|n| Some((n.parent?, Some(n))));
+    let dynamic = crate::sites::mount_parents(p).map(|parent| (parent, None));
+    for (parent, child) in direct.chain(dynamic) {
+        if let Ok(at) = panels.binary_search_by_key(&parent, |&(id, ..)| id) {
+            panels[at].2 &= child.is_some_and(|n| flow_box(p, &n));
         }
     }
-    // A region, component or outlet can insert children without a direct node edge.
-    for parent in p
-        .regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
-    {
-        if let Some((_, safe)) = panels.get_mut(&parent) {
-            *safe = false;
-        }
-    }
-    for &(id, safe) in panels.values() {
+    for &(_, id, safe) in &panels {
         if !safe {
             refuse(id);
         }

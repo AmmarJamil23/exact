@@ -104,6 +104,45 @@ fn seeded_syllable_steps_require_one_precomposed_character() {
     }
 }
 
+#[test]
+fn seeded_indic_steps_stay_on_one_side_of_the_caret() {
+    for text in [
+        "क",
+        "कि",
+        "रि",
+        "का",
+        "हिं",
+        "क्षि",
+        "ব",
+        "বি",
+        "বা",
+        "শু",
+        "ক্ত",
+        "কো",
+        "লা",
+    ] {
+        assert_eq!(edge::step_rtl(text.chars()), Some(false), "{text}");
+        assert!(edge::outer_grapheme(text.chars()), "{text}");
+        assert!(!edge::base_letter(text.chars().next().unwrap()));
+    }
+    for text in [
+        "\u{93f}",
+        "\u{9bf}",
+        "क्",
+        "क्\u{200d}ष",
+        "ক্\u{200c}",
+        "ক\u{301}",
+        "क\u{9be}",
+        "क्ক",
+        "स्त्र",
+        "কিি",
+        "हिंं",
+    ] {
+        assert_eq!(edge::step_rtl(text.chars()), None, "{text:?}");
+        assert!(!edge::outer_grapheme(text.chars()), "{text:?}");
+    }
+}
+
 fn field() -> Document {
     Document::new(
         Field {

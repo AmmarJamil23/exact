@@ -73,68 +73,59 @@ fn both_sdk_catalogues_declare_fifty_archives() {
 
 #[cfg(any(unix, test))]
 fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
-    let mut recipes = vectors::archive_recipes(simulator);
+    let mut recipes = Vec::new();
     let target = catalogue::target(simulator);
-    let mut args = rust_archive_args(target, "rust", "exact-apple-session");
-    let mut typography_args = args.clone();
-    let directory = typography_args
-        .iter_mut()
-        .find(|arg| arg.as_str() == "target/skelios/rust")
-        .unwrap();
-    *directory = "target/skelios/rust-typography".into();
-    typography_args.extend(strings(&[
-        "--config",
-        "build.rustflags=['--cfg','exact_typography']",
-    ]));
-    let mut native_args = typography_args.clone();
-    *native_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-typography")
-        .unwrap() = "target/skelios/rust-native".into();
-    *native_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native']".into();
-    let mut admission_args = native_args.clone();
-    *admission_args
-        .iter_mut()
-        .find(|a| a.as_str() == "target/skelios/rust-native")
-        .unwrap() = "target/skelios/rust-admission".into();
-    *admission_args.last_mut().unwrap() =
-        "build.rustflags=['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission']".into();
-    for mut args in [native_args, admission_args] {
-        for package in [
-            "transport",
+    let mut add = |catalogue: &str, packages: &[&str]| {
+        let mut flags = Vec::new();
+        catalogue_flags(&mut flags, catalogue, false);
+        if catalogue.ends_with("-images") {
+            flags.extend(["--cfg", "exact_vector_images"]);
+        }
+        for package in packages {
+            let mut args = rust_archive_args(target, catalogue, &format!("exact-apple-{package}"));
+            push_rustflags(&mut args, &flags);
+            push_rustflags(&mut args, &["--cfg", "exact_literal_timers"]);
+            recipes.push(args);
+        }
+    };
+    let vectors = ["vectors", "image-reports", "images-shown"];
+    for suffix in ["", "-typography", "-native", "-admission"] {
+        let catalogue = format!("rust-vectors{suffix}");
+        add(&catalogue, &vectors);
+        add(&format!("{catalogue}-images"), &vectors);
+    }
+    let native = [
+        "transport",
+        "session",
+        "images",
+        "inputs",
+        "image-reports",
+        "shown",
+        "images-shown",
+    ];
+    add("rust-native", &native);
+    add("rust-admission", &native);
+    add(
+        "rust-typography",
+        &[
             "session",
             "images",
-            "inputs",
             "image-reports",
             "shown",
             "images-shown",
-        ] {
-            args[3] = format!("exact-apple-{package}");
-            recipes.push(args.clone());
-        }
-    }
-    for package in [
-        "session",
-        "images",
-        "image-reports",
-        "shown",
-        "images-shown",
-    ] {
-        typography_args[3] = format!("exact-apple-{package}");
-        recipes.push(typography_args.clone());
-    }
-    for package in [
-        "images",
-        "inputs",
-        "transport",
-        "session",
-        "image-reports",
-        "shown",
-        "images-shown",
-    ] {
-        args[3] = format!("exact-apple-{package}");
-        recipes.push(args.clone());
-    }
+        ],
+    );
+    add(
+        "rust",
+        &[
+            "images",
+            "inputs",
+            "transport",
+            "session",
+            "image-reports",
+            "shown",
+            "images-shown",
+        ],
+    );
     recipes
 }

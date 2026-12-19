@@ -3,8 +3,8 @@ use std::fmt::Write;
 pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
-pub use control_hooks::standalone_search_hooks;
 pub(super) use control_hooks::{link_markdown, markdown_source};
+pub use control_hooks::{standalone_search_hooks, TEXT_INPUT_HINTS};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
@@ -13,6 +13,15 @@ pub use row_raster::{emit_row_raster_list_links, WORKER_ENGINE_C_HEADER};
 pub(super) mod window_hooks;
 pub(super) use window_hooks::{attach_development_sources, attach_navigation_hosts, owner_policy};
 
+pub const TEXT_INPUT_ALIGNMENT: &str = "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n";
+pub const TEXT_INPUT_DIRECTION: &str = r"  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {
+    switch writingDirection(id) {
+    case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft
+    case .leftToRight: input.semanticContentAttribute = .forceLeftToRight
+    default: input.semanticContentAttribute = .unspecified
+    }
+  }
+";
 #[doc(hidden)]
 pub const TRANSFORM_FRAME_VIEW_HOOK: &str = "  @inline(__always) func frameView(_ v: UIView, _ f: CGRect) { if CATransform3DIsIdentity(v.layer.transform) { if v.frame != f { v.frame = f } } else { (v.bounds.size, v.center) = (f.size, CGPoint(x: f.midX, y: f.midY)) } }\n";
 
@@ -154,28 +163,18 @@ pub fn scene_catalogue(
     typography: bool,
     images: bool,
 ) -> String {
-    let base = if vectors && scene_admission {
-        "rust-vectors-admission"
-    } else if vectors && native_hints {
-        "rust-vectors-native"
-    } else if vectors && typography {
-        "rust-vectors-typography"
-    } else if vectors {
-        "rust-vectors"
-    } else if scene_admission {
-        "rust-admission"
+    let base = if vectors { "rust-vectors" } else { "rust" };
+    let style = if scene_admission {
+        "-admission"
     } else if native_hints {
-        "rust-native"
+        "-native"
     } else if typography {
-        "rust-typography"
+        "-typography"
     } else {
-        "rust"
+        ""
     };
-    if vectors && images {
-        format!("{base}-images")
-    } else {
-        base.into()
-    }
+    let images = if vectors && images { "-images" } else { "" };
+    format!("{base}{style}{images}")
 }
 
 /// The delivery hooks of an app with `delivery.json` (LLP 1172.014): the session view's, and
@@ -323,17 +322,20 @@ pub(super) struct SwiftHooks {
     pub tier2_stress_lab: bool,
 }
 
-/// The Swift function a host calls to create its session. A session keeps its turn
-/// records when `keepTurnRecords` says so; a resident's constructor does that itself.
-pub(super) fn create_app_session(create: &str, measure: &str, resident: bool) -> String {
-    let (links, keep) = if resident {
+// A resident session keeps its turn records inside the constructor.
+fn session_links(resident: bool) -> (&'static str, &'static str) {
+    if resident {
         ("appLinks()", "")
     } else {
         (
             "appLinks(openAtCreation)",
             "if let made { keepTurnRecords(made) }; ",
         )
-    };
+    }
+}
+
+pub(super) fn create_app_session(create: &str, measure: &str, resident: bool) -> String {
+    let (links, keep) = session_links(resident);
     format!(
         "func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float, _ openAtCreation: Bool = true) -> UnsafeMutableRawPointer? {{ let made = {create}(b,n,id,w,h,font,{measure},{links}); {keep}return made }}\n"
     )
@@ -393,16 +395,37 @@ pub(super) fn launch_hooks(
 }
 
 impl SwiftHooks {
+    fn acceptance_suites(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            (self.tabs_acceptance, "tabs", "TabChecks"),
+            (self.navigation_acceptance, "navigation", "NavigationChecks"),
+            (self.appearance_acceptance, "appearance", "AppearanceChecks"),
+            (self.alerts_acceptance, "alerts", "AlertChecks"),
+            (self.fields_acceptance, "fields", "FieldChecks"),
+            (self.image_acceptance, "image", "ImageProductChecks"),
+            (self.list_acceptance, "list", "ListChecks"),
+            (
+                self.image_accessibility_acceptance,
+                "image-accessibility",
+                "MixedChecks",
+            ),
+            (
+                self.accessibility_acceptance,
+                "accessibility",
+                "AccessibilityChecks",
+            ),
+            (
+                self.window_split_acceptance,
+                "window-split",
+                "WindowSplitChecks",
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, suite, class)| enabled.then_some((suite, class)))
+    }
+
     pub(super) fn has_acceptance(&self) -> bool {
-        self.tabs_acceptance
-            || self.navigation_acceptance
-            || self.appearance_acceptance
-            || self.alerts_acceptance
-            || self.fields_acceptance
-            || self.image_acceptance
-            || self.list_acceptance
-            || self.image_accessibility_acceptance
-            || self.accessibility_acceptance
+        self.acceptance_suites().next().is_some()
             || self.vector_acceptance
             || self.scene_admission_acceptance
             || self.canvas_acceptance
@@ -411,7 +434,6 @@ impl SwiftHooks {
             || self.dialog_access_fixture
             || self.nav_pop_acceptance
             || self.native_callback_acceptance
-            || self.window_split_acceptance
     }
 
     pub(super) fn emit(&self, out: &mut String) {
@@ -475,12 +497,8 @@ impl SwiftHooks {
         }
         if self.sdui {
             out.push_str("typealias ExactSduiHostRef = ExactSduiSessionBridge\n");
-            out.push_str("@inline(__always) func makeExactSduiBridge(_ sessionId: UInt64, _ envelopeDigest: UInt64, _ viewportHeight: CGFloat) -> ExactSduiSessionBridge {\n");
-            out.push_str("  ExactSduiSessionBridge(sessionId: sessionId, envelopeDigest: envelopeDigest, viewportHeight: viewportHeight)\n");
-            out.push_str("}\n");
         } else {
             out.push_str("typealias ExactSduiHostRef = Void\n");
-            out.push_str("@inline(__always) func makeExactSduiBridge(_ sessionId: UInt64, _ envelopeDigest: UInt64, _ viewportHeight: CGFloat) -> ExactSduiHostRef {}\n");
         }
         out.push_str("extension SessionView {\n");
         let _ = writeln!(
@@ -532,15 +550,6 @@ impl SwiftHooks {
             out.push_str("  }\n");
             out.push_str("  func glyphTextFace(_ id: UInt32) { syncGlyphTextFace(id) }\n");
             out.push_str("  func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) { touched.formUnion(revision.glyph_lines.map(\\.node)) }\n");
-            if self.tier2_stress_lab {
-                out.push_str("  func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) { runTier2BenchIfRequested(raw) }\n");
-                out.push_str(
-                    "  func bringTier2OverlayToFront() { bringTier2StressLabToFront() }\n",
-                );
-            } else {
-                out.push_str("  @inline(__always) func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}\n");
-                out.push_str("  @inline(__always) func bringTier2OverlayToFront() {}\n");
-            }
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
             match (self.inline_controls, menu_interactions) {
@@ -560,6 +569,11 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func glyphTextFace(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) {}\n");
             out.push_str("  @inline(__always) func resetRecycledGlyphText(_ view: UIView) {}\n");
+        }
+        if self.tier2_text && self.tier2_stress_lab {
+            out.push_str("  func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) { runTier2BenchIfRequested(raw) }\n");
+            out.push_str("  func bringTier2OverlayToFront() { bringTier2StressLabToFront() }\n");
+        } else {
             out.push_str("  @inline(__always) func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}\n");
             out.push_str("  @inline(__always) func bringTier2OverlayToFront() {}\n");
         }
@@ -663,16 +677,7 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func presentAccess(_ view: UIView, _ id: UInt32, inert: @autoclosure () -> Bool? = nil) {}\n");
             out.push_str("  @inline(__always) func announceModal() {}\n");
         }
-        window_hooks::emit_session_hooks(
-            out,
-            self.window_host,
-            self.in_app_abi,
-            self.in_app_styled,
-            self.resident,
-            self.route_split,
-            &self.route_splits,
-            &self.route_detents,
-        );
+        window_hooks::emit_session_hooks(out, self);
         let shape_flags = if self.hover {
             "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline"
         } else {
@@ -734,23 +739,13 @@ impl SwiftHooks {
                 }
             }
             if self.native_hints {
-                out.push_str(control_hooks::TEXT_INPUT_HINTS);
+                out.push_str(TEXT_INPUT_HINTS);
             }
             if self.text_styles {
-                out.push_str(
-                    "  func textInputAlignmentFor(_ id: UInt32) -> NSTextAlignment? { textStyle(id).map { $0.alignment == 0 ? .natural : textAlignment($0.alignment - 1) } ?? .natural }\n",
-                );
+                out.push_str(TEXT_INPUT_ALIGNMENT);
             }
             if self.typography {
-                out.push_str(
-                    "  func applyTextInputDirection(_ id: UInt32, _ input: TextInputView) {\n\
-                     \x20   switch writingDirection(id) {\n\
-                     \x20   case .rightToLeft: input.semanticContentAttribute = .forceRightToLeft\n\
-                     \x20   case .leftToRight: input.semanticContentAttribute = .forceLeftToRight\n\
-                     \x20   default: input.semanticContentAttribute = .unspecified\n\
-                     \x20   }\n\
-                     \x20 }\n",
-                );
+                out.push_str(TEXT_INPUT_DIRECTION);
             }
         }
         let sdui = self.sdui;
@@ -768,47 +763,14 @@ impl SwiftHooks {
     }
 
     fn emit_acceptance_hooks(&self, out: &mut String) {
-        let suites = [
-            (self.tabs_acceptance, "--tabs-suite", "TabChecks"),
-            (
-                self.navigation_acceptance,
-                "--navigation-suite",
-                "NavigationChecks",
-            ),
-            (
-                self.appearance_acceptance,
-                "--appearance-suite",
-                "AppearanceChecks",
-            ),
-            (self.alerts_acceptance, "--alerts-suite", "AlertChecks"),
-            (self.fields_acceptance, "--fields-suite", "FieldChecks"),
-            (self.image_acceptance, "--image-suite", "ImageProductChecks"),
-            (self.list_acceptance, "--list-suite", "ListChecks"),
-            (
-                self.image_accessibility_acceptance,
-                "--image-accessibility-suite",
-                "MixedChecks",
-            ),
-            (
-                self.accessibility_acceptance,
-                "--accessibility-suite",
-                "AccessibilityChecks",
-            ),
-            (
-                self.window_split_acceptance,
-                "--window-split-suite",
-                "WindowSplitChecks",
-            ),
-        ];
-        if suites.iter().any(|(enabled, _, _)| *enabled) {
+        let mut suites = self.acceptance_suites().peekable();
+        if suites.peek().is_some() {
             out.push_str("  func attachAcceptanceSuites() {\n");
-            for (enabled, flag, class) in suites {
-                if enabled {
-                    let _ = writeln!(
-                        out,
-                        "    if acceptanceSuite({class}.self) == nil && CommandLine.arguments.contains(\"{flag}\") {{ acceptanceSuites.append({class}(self)) }}"
-                    );
-                }
+            for (suite, class) in suites {
+                let _ = writeln!(
+                    out,
+                    "    if acceptanceSuite({class}.self) == nil && CommandLine.arguments.contains(\"--{suite}-suite\") {{ acceptanceSuites.append({class}(self)) }}"
+                );
             }
             out.push_str("  }\n");
         } else {

@@ -96,6 +96,17 @@ extension MotionEasingSpec {
   }
 }
 
+extension MotionAnimSpec {
+  var fillsBefore: Bool { fillMode == 2 || fillMode == 3 }
+  var fillsAfter: Bool { fillMode == 1 || fillMode == 3 }
+  var initialProgress: Double { direction == 0 || direction == 2 ? 0 : 1 }
+
+  var activeDuration: Double {
+    if durationMs == 0 { return 0 }
+    return infinite ? .infinity : Double(durationMs) / 1000 * Double(iterations)
+  }
+}
+
 struct ResolvedTrack<T> {
   let times: [NSNumber]
   let values: [T]
@@ -117,43 +128,33 @@ extension AppleKeyframeTracks {
       && a.stops == b.stops
   }
 
-  /// Exact Web Animations / Rust `exact_motion` directed progress in `[0, 1]` at `Phase::After`
-  /// for any finite non-negative `iterations` (or `infinite` with `duration == 0`), computed
-  /// purely in floating point (zero `Int` cast).
-  static func finalDirectedProgress(direction: UInt8, iterations: Float, infinite: Bool) -> Double {
-    let simple: Double
-    let odd: Bool
-    if infinite {
-      simple = 1.0
-      odd = false
-    } else {
-      guard iterations.isFinite && iterations >= 0 else { return 0.0 }
-      let overall = Double(iterations)
-      if overall == 0.0 {
-        simple = 0.0
-        odd = false
-      } else {
-        let floored = floor(overall)
-        let frac = overall - floored
-        if frac == 0.0 {
-          simple = 1.0
-          // Exact integer `overall >= 1`: last iteration index is `overall - 1`, which is odd iff
-          // `overall` is even (including finite Float >= 16_777_216 which is always an exact even int).
-          odd = overall.truncatingRemainder(dividingBy: 2.0) == 0.0
-        } else {
-          simple = frac
-          odd = floored.truncatingRemainder(dividingBy: 2.0) != 0.0
-        }
-      }
-    }
-    let forwards: Bool
+  private static func directed(_ progress: Double, direction: UInt8, odd: Bool) -> Double {
     switch direction {
-    case 1: forwards = false
-    case 2: forwards = !odd
-    case 3: forwards = odd
-    default: forwards = true
+    case 1: return 1 - progress
+    case 2: return odd ? 1 - progress : progress
+    case 3: return odd ? progress : 1 - progress
+    default: return progress
     }
-    return forwards ? simple : (1.0 - simple)
+  }
+
+  static func finalDirectedProgress(_ spec: MotionAnimSpec) -> Double {
+    finalDirectedProgress(
+      direction: spec.direction, iterations: spec.iterations, infinite: spec.infinite)
+  }
+
+  static func finalDirectedProgress(direction: UInt8, iterations: Float, infinite: Bool) -> Double {
+    if infinite { return directed(1, direction: direction, odd: false) }
+    guard iterations.isFinite && iterations >= 0 else { return 0 }
+    let count = Double(iterations)
+    let whole = floor(count)
+    let fraction = count - whole
+    let odd = whole.truncatingRemainder(dividingBy: 2) != 0
+    // At a positive whole count the last iteration ends at 1. Flip parity
+    // instead of subtracting 1, which loses precision for large counts.
+    if fraction == 0 && count > 0 {
+      return directed(1, direction: direction, odd: !odd)
+    }
+    return directed(fraction, direction: direction, odd: odd)
   }
 
   /// Exact Web Animations / Rust `exact_motion` directed progress at local time `t` (seconds),
@@ -164,34 +165,23 @@ extension AppleKeyframeTracks {
     else { return nil }
     let dur = Double(spec.durationMs) / 1000.0
     let delay = Double(spec.delayMs) / 1000.0
-    let isZeroIter = !spec.infinite && spec.iterations == 0.0
-    let ad: Double =
-      (dur == 0.0 || isZeroIter) ? 0.0 : (spec.infinite ? .infinity : dur * Double(spec.iterations))
-    let end = max(delay + ad, 0.0)
-    let before = max(min(delay, end), 0.0)
-    let after = max(min(delay + ad, end), 0.0)
-    let phase: Int
-    if t < before {
-      phase = 0
-    } else if t >= after {
-      phase = 2
-    } else {
-      phase = 1
-    }
+    let activeDuration = spec.activeDuration
+    let end = max(delay + activeDuration, 0)
+    let before = t < max(delay, 0)
+    let after = t >= end
     let active: Double
-    switch phase {
-    case 0:
-      guard spec.fillMode == 2 || spec.fillMode == 3 else { return nil }
-      active = max(t - delay, 0.0)
-    case 1:
+    if before {
+      guard spec.fillsBefore else { return nil }
+      active = max(t - delay, 0)
+    } else if after {
+      guard spec.fillsAfter else { return nil }
+      active = max(min(t - delay, activeDuration), 0)
+    } else {
       active = t - delay
-    default:
-      guard spec.fillMode == 1 || spec.fillMode == 3 else { return nil }
-      active = max(min(t - delay, ad), 0.0)
     }
     let overall: Double
     if dur == 0.0 {
-      overall = (phase == 0) ? 0.0 : (spec.infinite ? .infinity : Double(spec.iterations))
+      overall = before ? 0.0 : (spec.infinite ? .infinity : Double(spec.iterations))
     } else {
       overall = active / dur
     }
@@ -201,25 +191,20 @@ extension AppleKeyframeTracks {
     } else {
       simple = overall - floor(overall)
     }
-    if simple == 0.0 && phase != 0 && active == ad && !isZeroIter {
+    if simple == 0.0 && !before && active == activeDuration
+      && (spec.infinite || spec.iterations != 0)
+    {
       simple = 1.0
     }
     let odd: Bool
-    if (phase == 2 && spec.infinite) || !overall.isFinite {
+    if (after && spec.infinite) || !overall.isFinite {
       odd = false
     } else if simple == 1.0 {
       odd = floor(overall).truncatingRemainder(dividingBy: 2.0) == 0.0
     } else {
       odd = floor(overall).truncatingRemainder(dividingBy: 2.0) != 0.0
     }
-    let forwards: Bool
-    switch spec.direction {
-    case 1: forwards = false
-    case 2: forwards = !odd
-    case 3: forwards = odd
-    default: forwards = true
-    }
-    return forwards ? simple : (1.0 - simple)
+    return directed(simple, direction: spec.direction, odd: odd)
   }
 
   func sampleTrack<T>(
@@ -304,28 +289,12 @@ extension AppleKeyframeTracks {
     let repeatCount: Float =
       spec.infinite
       ? .infinity : (autoreverses ? spec.iterations * 0.5 : spec.iterations)
+    let keep = isExit || spec.fillsAfter
     let caFill: CAMediaTimingFillMode
-    let removeOnComplete: Bool
-    let needsCompletionCommit: Bool
-    if isExit {
-      caFill = (spec.fillMode == 2 || spec.fillMode == 3) ? .both : .forwards
-      removeOnComplete = false
-      needsCompletionCommit = false
+    if spec.fillsBefore {
+      caFill = keep ? .both : .backwards
     } else {
-      switch spec.fillMode {
-      case 1:
-        (caFill, removeOnComplete) = (.forwards, false)
-        needsCompletionCommit = !spec.infinite
-      case 2:
-        (caFill, removeOnComplete) = (.backwards, !spec.infinite)
-        needsCompletionCommit = false
-      case 3:
-        (caFill, removeOnComplete) = (.both, false)
-        needsCompletionCommit = !spec.infinite
-      default:
-        (caFill, removeOnComplete) = (.removed, !spec.infinite)
-        needsCompletionCommit = false
-      }
+      caFill = keep ? .forwards : .removed
     }
 
     let anim = CAKeyframeAnimation(keyPath: keyPath)
@@ -336,7 +305,7 @@ extension AppleKeyframeTracks {
     anim.autoreverses = autoreverses
     anim.repeatCount = repeatCount
     anim.fillMode = caFill
-    anim.isRemovedOnCompletion = removeOnComplete
+    anim.isRemovedOnCompletion = !keep && !spec.infinite
     if effectiveDelay != 0 {
       let startOffset: Double
       if spec.infinite && effectiveDelay < 0 {
@@ -347,6 +316,6 @@ extension AppleKeyframeTracks {
       }
       anim.beginTime = (now ?? target.convertTime(CACurrentMediaTime(), from: nil)) + startOffset
     }
-    return (anim, needsCompletionCommit)
+    return (anim, !isExit && spec.fillsAfter && !spec.infinite)
   }
 }

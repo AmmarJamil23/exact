@@ -97,6 +97,12 @@ pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> b
     )
 }
 
+pub fn only_item_client_sizes(doc: &Document<'_>, accepts: impl Fn(usize) -> bool) -> bool {
+    only_item_metrics(doc, |parent, metric| {
+        matches!(metric, Metric::Client(_)) && accepts(parent)
+    })
+}
+
 pub fn only_item_widths(doc: &Document<'_>, container: usize) -> bool {
     only_item_metrics(doc, |parent, metric| {
         parent == container
@@ -196,6 +202,21 @@ pub fn only_item_edges(doc: &Document<'_>, grid: usize) -> bool {
                     && matches!(metric, Metric::Margin(_) | Metric::Padding(_)))
         })
     })
+}
+
+pub fn only_box_sizes(doc: &Document<'_>, allow: impl Fn(usize, usize) -> bool) -> bool {
+    doc.actions.is_empty()
+        && doc.elements.iter().enumerate().all(|(i, node)| {
+            ATTRIBUTES.iter().all(|&(name, metric)| {
+                !node.attrs.contains_key(name)
+                    || match metric {
+                        Metric::OffsetSize(a) | Metric::Bounds(a) | Metric::Client(a) => {
+                            allow(i, a)
+                        }
+                        _ => false,
+                    }
+            })
+        })
 }
 
 pub fn checked_size_axis(

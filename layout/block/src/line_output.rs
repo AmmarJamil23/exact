@@ -29,25 +29,27 @@ const PARTS: usize = 256;
 /// what is left, 256 parts a charge. Shifted lines are hashed again there.
 #[derive(Default)]
 pub(super) struct Pending {
-    chunks: Vec<Vec<LineRecord>>,
+    full: Vec<Vec<LineRecord>>,
+    last: Vec<LineRecord>,
     hash: LinesHash,
     /// Publication of more than one chunk: the list being filled, and the lines
     /// still to move into it, 256 a charge.
     gather: Option<(Vec<LineRecord>, Gathered)>,
     lookup: Option<LineIntern>,
 }
-type Gathered = core::iter::Flatten<alloc::vec::IntoIter<Vec<LineRecord>>>;
+type Chunks = alloc::vec::IntoIter<Vec<LineRecord>>;
+type Gathered = core::iter::Flatten<core::iter::Chain<Chunks, core::iter::Once<Vec<LineRecord>>>>;
 impl Pending {
     fn len(&self) -> usize {
-        let last = self.chunks.last().map_or(0, Vec::len);
-        self.chunks.len().saturating_sub(1) * LINES_PER_CHUNK + last
+        self.full.len() * LINES_PER_CHUNK + self.last.len()
     }
     /// Hashes the first `lines` lines where they are not yet, `left` parts at most;
     /// whether all of them are.
     fn hashed(&mut self, lines: usize, left: &mut usize) -> bool {
         while self.hash.lines() < lines {
             let line = self.hash.lines();
-            let record = &self.chunks[line / LINES_PER_CHUNK][line % LINES_PER_CHUNK];
+            let chunk = self.full.get(line / LINES_PER_CHUNK).unwrap_or(&self.last);
+            let record = &chunk[line % LINES_PER_CHUNK];
             if !self.hash.add_part(record, left) {
                 return false;
             }
@@ -63,7 +65,7 @@ impl Pending {
         if !self.hashed(self.len().saturating_sub(1), &mut left) {
             return;
         }
-        if let Some(last) = self.chunks.last().and_then(|chunk| chunk.last()) {
+        if let Some(last) = self.last.last() {
             self.hash.add_glyphs(last, &mut left);
         }
     }
@@ -71,20 +73,17 @@ impl Pending {
 impl PendingLines for Pending {
     fn push(&mut self, record: LineRecord) {
         self.written();
-        match self.chunks.last_mut() {
-            Some(chunk) if chunk.len() < LINES_PER_CHUNK => chunk.push(record),
-            None => self.chunks.push(vec![record]),
-            Some(_) => {
-                let mut chunk = Vec::with_capacity(LINES_PER_CHUNK);
-                chunk.push(record);
-                self.chunks.push(chunk);
-            }
+        if self.last.is_empty() {
+            self.last.reserve_exact(1);
+        } else if self.last.len() == LINES_PER_CHUNK {
+            let next = Vec::with_capacity(LINES_PER_CHUNK);
+            self.full.push(core::mem::replace(&mut self.last, next));
         }
+        self.last.push(record);
     }
     fn last_mut(&mut self) -> &mut LineRecord {
         self.written();
-        let chunk = self.chunks.last_mut().expect("a line is being written");
-        chunk.last_mut().expect("a chunk holds a line")
+        self.last.last_mut().expect("a line is being written")
     }
     fn publish(&mut self, arena: &FragmentArena, budget: &mut Budget) -> Option<LinesId> {
         if self.lookup.is_none() {
@@ -99,12 +98,15 @@ impl PendingLines for Pending {
                     }
                 }
             }
-            let records = if self.chunks.len() <= 1 && self.gather.is_none() {
-                self.chunks.pop().unwrap_or_default()
+            let records = if self.full.is_empty() && self.gather.is_none() {
+                core::mem::take(&mut self.last)
             } else {
                 let lines = self.len();
                 let (list, rest) = self.gather.get_or_insert_with(|| {
-                    let rest = core::mem::take(&mut self.chunks).into_iter().flatten();
+                    let rest = core::mem::take(&mut self.full)
+                        .into_iter()
+                        .chain(core::iter::once(core::mem::take(&mut self.last)))
+                        .flatten();
                     (Vec::with_capacity(lines), rest)
                 });
                 if list.len() < list.capacity() {
@@ -123,7 +125,8 @@ impl PendingLines for Pending {
         arena.poll_lines(self.lookup.as_mut().unwrap(), budget)
     }
     fn retire(&mut self, arena: &FragmentArena) {
-        arena.retire_values(core::mem::take(&mut self.chunks).into_iter().flatten());
+        arena.retire_values(core::mem::take(&mut self.last));
+        arena.retire_values(core::mem::take(&mut self.full).into_iter().flatten());
         if let Some((list, rest)) = self.gather.take() {
             arena.retire_values(list);
             arena.retire_values(rest);
@@ -133,13 +136,17 @@ impl PendingLines for Pending {
         }
     }
     fn shift_one(&mut self, index: &mut usize, coordinate: &mut usize, dy: U) -> bool {
+        if *index >= self.len() {
+            return false;
+        }
         if !self.hash.is_empty() {
             self.hash = LinesHash::default();
         }
-        let chunk = self.chunks.get_mut(*index / LINES_PER_CHUNK);
-        let Some(line) = chunk.and_then(|chunk| chunk.get_mut(*index % LINES_PER_CHUNK)) else {
-            return false;
-        };
+        let chunk = self
+            .full
+            .get_mut(*index / LINES_PER_CHUNK)
+            .unwrap_or(&mut self.last);
+        let line = &mut chunk[*index % LINES_PER_CHUNK];
         let i = *coordinate;
         let y = if i == 0 {
             &mut line.origin.y

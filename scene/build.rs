@@ -1329,6 +1329,9 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let native = list(&table["tables"]).iter().any(|r| r["feature"] == "native");
     let rows = || list(&table["records"]).iter().chain(list(&table["tables"]));
     let layouts = codegen_layout::records(rows(), native);
+    if env!("CARGO_PKG_NAME") == "exact-scene" {
+        codegen_layout::image_projection(&mut rust, table, &layouts);
+    }
     let mut layout_code = String::new();
     for (r, layout) in rows().zip(layouts) {
         let extra = r["native_fields"].as_array().filter(|_| native);

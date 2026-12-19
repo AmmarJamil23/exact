@@ -70,18 +70,10 @@ pub fn separate(s: &BoxStyle) -> bool {
         // CSS Box Alignment 3 §5.1: a block container with content
         // alignment establishes an independent formatting context.
         || s.align_content != AlignContent::Normal
+        || s.display.is_flex_or_grid()
         || matches!(
             s.display,
-            Display::FlowRoot
-                | Display::Flex
-                | Display::InlineFlex
-                | Display::Grid
-                | Display::InlineGrid
-                | Display::GridLanes
-                | Display::InlineGridLanes
-                | Display::InlineBlock
-                | Display::Table
-                | Display::TableCell
+            Display::FlowRoot | Display::InlineBlock | Display::Table | Display::TableCell
         )
         || s.is_scroll_container()
         || s.establishes_columns()
@@ -357,19 +349,15 @@ impl Metrics {
         calc: &CalcTable,
         intrinsic: MinMaxSizes,
     ) -> Result<(U, bool), UnitDiagnostic> {
-        let has_kw = style.uses_intrinsic_keyword(0);
-        if !has_kw {
+        if !style.uses_intrinsic_keyword(0) {
             let w = if space.available[0] == Available::MinContent {
                 intrinsic.min_content
             } else {
                 intrinsic.max_content
             };
-            let used = if space.stretch_fit[0].is_some() || self.grows[0] {
-                self.clamp(0, w)
-            } else {
-                w
-            };
-            return Ok((used, self.definite[0]));
+            // Empty blocks supply their edges directly, without an intrinsic
+            // measurement that would have applied the inline limits.
+            return Ok((self.clamp(0, w), self.definite[0]));
         }
         self.fit_inline(style, space, calc, intrinsic)
     }

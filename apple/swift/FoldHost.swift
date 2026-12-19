@@ -1,10 +1,6 @@
 import ObjectiveC
 import UIKit
 
-private final class FoldHostAssocKey {
-  static let token = FoldHostAssocKey()
-}
-
 /// Opt-in session-owned foldable posture and layout-region sampler (`LLP 1245.000` S1; `P9`, `P12`).
 ///
 /// Linked only into plans that read `exactViewport` fold/segments, `env(viewport-segment-*)`,
@@ -71,26 +67,24 @@ final class FoldHost {
     }
   }
 
-  private static func assocKey() -> UnsafeRawPointer {
-    UnsafeRawPointer(Unmanaged.passUnretained(FoldHostAssocKey.token).toOpaque())
-  }
+  private static let key = unsafeBitCast(FoldHost.self, to: UnsafeRawPointer.self)
 
   static func attached(to view: SessionView) -> FoldHost? {
-    objc_getAssociatedObject(view, assocKey()) as? FoldHost
+    objc_getAssociatedObject(view, key) as? FoldHost
   }
 
   @discardableResult
   static func ensure(on view: SessionView) -> FoldHost {
     if let existing = attached(to: view) { return existing }
     let host = FoldHost(view: view)
-    objc_setAssociatedObject(view, assocKey(), host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, host, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return host
   }
 
   static func detach(from view: SessionView) {
     guard let host = attached(to: view) else { return }
     host.teardown()
-    objc_setAssociatedObject(view, assocKey(), nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+    objc_setAssociatedObject(view, key, nil, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   }
 
   private init(view: SessionView) {
@@ -125,27 +119,35 @@ final class FoldHost {
     return fold
   }
 
-  static func sampleRegions(of view: UIView) -> ExactLayoutRegions {
+  static func sampleRegions(of view: UIView, in target: UIView? = nil) -> ExactLayoutRegions {
     var out = ExactLayoutRegions()
-    if #available(iOS 26.0, *) {
-      func edges(_ y: UIEdgeInsets, _ x: UIEdgeInsets) -> (Float, Float, Float, Float) {
-        (Float(y.top), Float(x.right), Float(y.bottom), Float(x.left))
-      }
-      let saH = view.edgeInsets(for: .safeArea(cornerAdaptation: .horizontal))
-      let saV = view.edgeInsets(for: .safeArea(cornerAdaptation: .vertical))
-      let margins = view.edgeInsets(for: .margins())
-      let marginsH = view.edgeInsets(for: .margins(cornerAdaptation: .horizontal))
-      let marginsV = view.edgeInsets(for: .margins(cornerAdaptation: .vertical))
-      let readable = view.edgeInsets(for: .readableContent())
-      let readableH = view.edgeInsets(for: .readableContent(cornerAdaptation: .horizontal))
-      let readableV = view.edgeInsets(for: .readableContent(cornerAdaptation: .vertical))
-      out.present = true
-      out.edges.0 = edges(saV, saH)
-      out.edges.1 = edges(margins, margins)
-      out.edges.2 = edges(marginsV, marginsH)
-      out.edges.3 = edges(readable, readable)
-      out.edges.4 = edges(readableV, readableH)
+    guard #available(iOS 26.0, *) else { return out }
+    var d = UIEdgeInsets.zero
+    if let t = target, t !== view {
+      let (b, f) = (t.bounds, view.convert(view.bounds, to: t))
+      d = UIEdgeInsets(
+        top: f.minY - b.minY, left: f.minX - b.minX,
+        bottom: b.maxY - f.maxY, right: b.maxX - f.maxX)
     }
+    func e(_ v: CGFloat) -> Float { Float(max(0, v)) }
+    func read(
+      _ s: UIView, _ o: UIEdgeInsets, _ y: UIView.LayoutRegion, _ x: UIView.LayoutRegion? = nil
+    ) -> (Float, Float, Float, Float) {
+      let a = s.edgeInsets(for: y)
+      let b = x.map(s.edgeInsets(for:)) ?? a
+      return (e(a.top + o.top), e(b.right + o.right), e(a.bottom + o.bottom), e(b.left + o.left))
+    }
+    func adapt(
+      _ r: (UIView.LayoutRegion.AdaptivityAxis?) -> UIView.LayoutRegion, on s: UIView? = nil
+    ) -> (Float, Float, Float, Float) {
+      read(s ?? view, s == nil ? d : .zero, r(.vertical), r(.horizontal))
+    }
+    out.present = true
+    out.edges = (
+      adapt(UIView.LayoutRegion.safeArea, on: target ?? view),
+      read(view, d, .margins()), adapt(UIView.LayoutRegion.margins),
+      read(view, d, .readableContent()), adapt(UIView.LayoutRegion.readableContent)
+    )
     return out
   }
 
@@ -185,41 +187,35 @@ final class FoldHost {
         ySplit = (relY, relY + f.height)
       }
     }
-    var xSpans: [(CGFloat, CGFloat)] = [(0, w)]
-    var ySpans: [(CGFloat, CGFloat)] = [(0, h)]
     var fold = continuousFold()
-    if let xs = xSplit, xs.start > 0, xs.end < w {
-      xSpans = [(0, xs.start), (xs.end, w - xs.end)]
-      fold.hinge_x = Float(xs.start)
-      fold.hinge_w = Float(max(0, xs.end - xs.start))
-    }
-    if let ys = ySplit, ys.start > 0, ys.end < h {
-      ySpans = [(0, ys.start), (ys.end, h - ys.end)]
-      fold.hinge_y = Float(ys.start)
-      fold.hinge_h = Float(max(0, ys.end - ys.start))
-    }
-    let total = xSpans.count * ySpans.count
-    fold.cols = UInt8(xSpans.count)
-    fold.rows = UInt8(ySpans.count)
-    fold.separating = total > 1
     fold.posture = folded ? 1 : 0
-    if total > 1 {
-      fold.segment_count = UInt8(total)
-      var idx = 0
-      for (ry, rh) in ySpans {
-        for (rx, rw) in xSpans {
-          let seg = ExactSegmentRect(
-            x: Float(rx), y: Float(ry), width: Float(rw), height: Float(rh))
-          switch idx {
-          case 0: fold.segments.0 = seg
-          case 1: fold.segments.1 = seg
-          case 2: fold.segments.2 = seg
-          case 3: fold.segments.3 = seg
-          default: break
-          }
-          idx += 1
-        }
+    guard xSplit != nil || ySplit != nil else { return fold }
+    fold.separating = true
+    if let xSplit {
+      fold.cols = 2
+      fold.hinge_x = Float(xSplit.start)
+      fold.hinge_w = Float(xSplit.end - xSplit.start)
+    }
+    if let ySplit {
+      fold.rows = 2
+      fold.hinge_y = Float(ySplit.start)
+      fold.hinge_h = Float(ySplit.end - ySplit.start)
+    }
+    fold.segment_count = fold.cols * fold.rows
+    func segment(_ x: CGFloat, _ y: CGFloat) -> ExactSegmentRect {
+      let width = x == 0 ? xSplit?.start ?? w : w - x
+      let height = y == 0 ? ySplit?.start ?? h : h - y
+      return ExactSegmentRect(x: Float(x), y: Float(y), width: Float(width), height: Float(height))
+    }
+    fold.segments.0 = segment(0, 0)
+    if let xSplit {
+      fold.segments.1 = segment(xSplit.end, 0)
+      if let ySplit {
+        fold.segments.2 = segment(0, ySplit.end)
+        fold.segments.3 = segment(xSplit.end, ySplit.end)
       }
+    } else if let ySplit {
+      fold.segments.1 = segment(0, ySplit.end)
     }
     return fold
   }
@@ -282,7 +278,8 @@ final class FoldHost {
     insets: ExactSafeAreaInsets,
     changed: Bool
   ) -> Int32? {
-    let regions = Self.sampleRegions(of: view)
+    let up = sequence(first: view as UIView, next: \.superview)
+    let regions = Self.sampleRegions(of: up.first { $0.next is UIViewController } ?? view, in: view)
     let fold = sampleFold(of: view)
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
@@ -359,13 +356,10 @@ final class FoldHost {
   }
 
   private static func isVisibleInWindow(_ view: UIView) -> Bool {
-    guard view.window != nil else { return false }
-    var cur: UIView? = view
-    while let v = cur {
-      if v.isHidden || v.alpha <= 0 { return false }
-      cur = v.superview
-    }
-    return true
+    view.window != nil
+      && !sequence(first: view, next: \.superview).contains {
+        $0.isHidden || $0.alpha <= 0
+      }
   }
 
   private func eligibleDuration(_ view: SessionView, enabled: Bool) -> TimeInterval? {

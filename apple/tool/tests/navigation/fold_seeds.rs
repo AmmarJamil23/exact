@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
@@ -11,8 +12,68 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 43] {
+) -> [(PathBuf, &'static str, bool); 53] {
     [
+        (
+            "result_title",
+            "shift.y = position.leading.y - after.top",
+            "shift.y = position.leading.y - before.top",
+            "the expanded result title covered the reader",
+        ),
+        (
+            "window_adjustment",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "scroll.contentInsetAdjustmentBehavior == .automatic",
+            "window padding moved an adjusted reader",
+        ),
+        (
+            "window_manual",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "true",
+            "window padding undid a manual scroll",
+        ),
+        (
+            "window_motion",
+            "scroll.contentInsetAdjustmentBehavior != .never, scroll.canRestoreReader",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "window padding replayed live motion",
+        ),
+        (
+            "window_horizontal",
+            "horizontal: axes & 1 != 0 ? current : prior",
+            "horizontal: prior",
+            "window padding lost scrollLeft",
+        ),
+        (
+            "window_vertical",
+            "vertical: axes & 2 != 0 ? current : prior",
+            "vertical: current",
+            "window padding lost scrollLeft",
+        ),
+        (
+            "window_edge",
+            "top = y.top",
+            "top = false",
+            "window padding lost the first row",
+        ),
+        (
+            "search_new_bottom",
+            "scrollInsets.floatingSearch[id] = nil\n        _ = takeSearchOrigin(self, id, scroll)",
+            "scrollInsets.floatingSearch[id] = nil",
+            "header overrode a new bottom request",
+        ),
+        (
+            "find_new_bottom",
+            "scrollInsets.floatingSearch[id] = nil",
+            "",
+            "find overrode a new bottom request",
+        ),
+        (
+            "search_horizontal",
+            "if axes & 2 != 0 {",
+            "if axes & 1 != 0 { _ = takeSearchOrigin(self, id, scroll) }\n      if axes & 2 != 0 {",
+            "header lost its reader on a horizontal request",
+        ),
         (
             "unchanged_outlet",
             "settleWindowPlacement(self, from: previous)",
@@ -295,8 +356,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_horiz",
-            "if let ys = ySplit, ys.start > 0, ys.end < h {",
-            "if false, let ys = ySplit, ys.start > 0, ys.end < h {",
+            "ySplit = (relY, relY + f.height)",
+            "ySplit = nil",
             "tabletop",
             false,
         ),
@@ -344,8 +405,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_visible_ancestor",
-            "cur = v.superview",
-            "cur = nil",
+            r"sequence(first: view, next: \.superview)",
+            "[view]",
             "hidden ancestor wrapper ran a fold spring",
             true,
         ),
@@ -528,6 +589,8 @@ pub fn compile_applier_probe(
             "-import-objc-header".to_owned(),
             tmp.join("ProbeBridge.h").to_str().unwrap().to_owned(),
         ];
+        let clock = probe_path.with_file_name("FoldClock.swift");
+        args.push(clock.to_str().unwrap().to_owned());
         for file in files {
             args.push(file.to_str().unwrap().to_owned());
         }

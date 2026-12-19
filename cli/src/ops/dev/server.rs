@@ -688,8 +688,8 @@ fn resolve_request(dir: &Path, routes: &[RouteRow], raw_target: &str) -> Resolve
             return response;
         }
     }
-    let path = raw_path.trim_start_matches('/');
-    let rel = if path.is_empty() { "index.html" } else { path };
+    let path = exact_location::decode_url(raw_path.trim_start_matches('/'), false);
+    let rel = if path.is_empty() { "index.html" } else { &path };
     file(rel, 200)
         .or_else(|| file(&format!("{}/index.html", rel.trim_end_matches('/')), 200))
         .or_else(|| file("404.html", 404))

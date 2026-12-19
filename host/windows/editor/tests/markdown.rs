@@ -1,6 +1,6 @@
 #![cfg(feature = "markdown")]
 
-use exact_windows_editor::{Document, Field};
+use exact_windows_editor::{Decoration, Document, Field};
 
 const FIELD: Field = Field {
     session: 7,
@@ -138,6 +138,78 @@ fn seeded_typing_in_independent_lines_keeps_the_parse_local() {
 }
 
 #[test]
+fn seeded_literal_punctuation_keeps_identifier_edits_local() {
+    for text in [
+        r"C:\Reports\May\sales.csv",
+        r"\\archive\études\東京",
+        r"C:\drafts\",
+        "count < limit",
+        "total >= 10",
+        "<https://example.org/a> and <mail@example.org>",
+        r"*Report* at C:\reports\order_id if 0 < count && price > 2",
+        "order_id",
+        "café_東京",
+        "part_2_id",
+        "3 * 4",
+        "~100",
+        "*Report* for order_id: count * price ~20",
+    ] {
+        let row = format!("{text}\r\n");
+        let mut source = row.repeat(140);
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let byte = 64 * row.len();
+        let at = source[..byte].encode_utf16().count();
+        let mut previous = "";
+        for add in ["", "🦊 ", "_Ready_ ", "~~sold~~ ", ""] {
+            doc.replace(at..at + previous.encode_utf16().count(), add)
+                .unwrap();
+            source.replace_range(byte..byte + previous.len(), add);
+            assert_eq!(
+                doc.markdown().unwrap().context(64),
+                64..96,
+                "{text}: {add:?}"
+            );
+            check_styles(&doc, &source, add);
+            previous = add;
+        }
+    }
+}
+
+#[test]
+fn seeded_literal_markers_can_start_and_end_a_distant_span() {
+    for (literal, open, close) in [
+        (r"C:\", " *b", "a* "),
+        (" > ", " *b", "a* "),
+        ("a_b", " _b", "a_ "),
+        ("a_b", "(_b", "a_)"),
+        ("a_b", " _b", "a_!"),
+        (" * ", " *b", "a* "),
+        (" ~ b", " ~~b", "a~~ "),
+        (" * ", "a*b", "x*y"),
+    ] {
+        let row = format!("Item {literal} here\n");
+        let mut source = row.repeat(140);
+        let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+        let before = doc.markdown().unwrap();
+        assert_eq!(before.context(64), 64..96, "{literal:?}");
+        for (line, replacement) in [(31, open), (96, close), (31, literal), (96, literal)] {
+            let start = line * row.len() + 5;
+            let change = start..start + literal.len();
+            doc.replace(change.clone(), replacement).unwrap();
+            source.replace_range(change, replacement);
+            check_styles(&doc, &source, replacement);
+            let mut view = doc.markdown().unwrap();
+            assert_eq!(
+                !view.line(64).is_empty(),
+                replacement == close,
+                "{open:?} {close:?}"
+            );
+        }
+        assert_eq!(doc.markdown().unwrap().context(64), before.context(64));
+    }
+}
+
+#[test]
 fn seeded_formatting_can_cross_a_previous_parse_boundary() {
     let line = "word\r\n";
     let initial = line.repeat(160);
@@ -190,6 +262,13 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("` unfinished", false),
         ("```rust\n", true),
         ("~~~rust\r\n**raw**\r\n  ~~~\r\n", true),
+        (r"C:\today\ready ", true),
+        (r"<mailto:x@example.org> ", true),
+        ("count > 2 ", true),
+        (r"ok \! ", true),
+        (r"\*open ", false),
+        (r"\\*open ", false),
+        ("  > first\nplain\n> next\n", false),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),
@@ -687,6 +766,10 @@ fn seeded_literal_pipes_allow_local_edits_until_a_table_forms() {
     }
 }
 
+fn italic(d: &Decoration) -> bool {
+    d.italic
+}
+
 #[test]
 fn seeded_find_italic_uses_the_live_utf16_styles_in_either_direction() {
     let text = "🦊 *one*\r\n\r\n~~~\n*fake*\n~~~\n\n*two*!";
@@ -694,33 +777,41 @@ fn seeded_find_italic_uses_the_live_utf16_styles_in_either_direction() {
     let len = doc.units();
     let two = len - 5..len - 2;
     let mut view = doc.markdown().unwrap();
-    assert_eq!(view.find_italic(0..len, true, false), Some(4..7));
-    assert_eq!(view.find_italic(0..len, true, true), Some(two.clone()));
+    assert_eq!(view.find_style(0..len, true, false, italic), Some(4..7));
+    assert_eq!(
+        view.find_style(0..len, true, true, italic),
+        Some(two.clone())
+    );
     for backward in [false, true] {
-        assert_eq!(view.find_italic(5..6, true, backward), Some(5..6));
-        assert_eq!(view.find_italic(4..7, false, backward), None);
-        assert_eq!(view.find_italic(4..4, true, backward), Some(4..4));
-        assert_eq!(view.find_italic(7..7, false, backward), Some(7..7));
+        assert_eq!(view.find_style(5..6, true, backward, italic), Some(5..6));
+        assert_eq!(view.find_style(4..7, false, backward, italic), None);
+        assert_eq!(view.find_style(4..4, true, backward, italic), Some(4..4));
+        assert_eq!(view.find_style(7..7, false, backward, italic), Some(7..7));
         assert_eq!(
-            view.find_italic(6..two.start + 1, false, backward),
+            view.find_style(6..two.start + 1, false, backward, italic),
             Some(7..two.start)
         );
-        assert_eq!(view.find_italic(7..two.start, true, backward), None);
+        assert_eq!(view.find_style(7..two.start, true, backward, italic), None);
     }
     let nested = Document::new(FIELD, 1, "*a **bold** b*")
         .unwrap()
         .with_markdown();
     let mut combined = nested.markdown().unwrap();
     for backward in [false, true] {
-        assert_eq!(combined.find_italic(0..14, true, backward), Some(1..13));
-        assert_eq!(combined.find_italic(2..12, false, backward), None);
+        assert_eq!(
+            combined.find_style(0..14, true, backward, italic),
+            Some(1..13)
+        );
+        assert_eq!(combined.find_style(2..12, false, backward, italic), None);
     }
     doc.replace(3..4, " ").unwrap();
     assert_eq!(
-        doc.markdown().unwrap().find_italic(0..len, true, false),
+        doc.markdown()
+            .unwrap()
+            .find_style(0..len, true, false, italic),
         Some(two)
     );
-    assert_eq!(view.find_italic(0..len, true, false), Some(4..7));
+    assert_eq!(view.find_style(0..len, true, false, italic), Some(4..7));
 }
 
 #[test]
@@ -731,8 +822,64 @@ fn seeded_italic_search_leaves_plain_groups_at_both_ends() {
     let mut view = doc.markdown().unwrap();
     let start = plain.len() + 2;
     for backward in [false, true] {
-        let found = view.find_italic(0..doc.units(), true, backward);
+        let found = view.find_style(0..doc.units(), true, backward, italic);
         assert_eq!(found, Some(start..start + 6));
-        assert_eq!(view.find_italic(0..start, true, backward), None);
+        assert_eq!(view.find_style(0..start, true, backward, italic), None);
+    }
+}
+
+#[test]
+fn seeded_weight_and_strike_search_keep_whole_runs() {
+    let source = "# North **gate** closed\r\n## South\n\n🦊 ~~past~~ **bold** ~~done~~";
+    let doc = Document::new(FIELD, 1, source).unwrap().with_markdown();
+    let span = |label: &str| {
+        let start = source[..source.find(label).unwrap()].encode_utf16().count();
+        start..start + label.encode_utf16().count()
+    };
+    let mut view = doc.markdown().unwrap();
+    let mut check = |style: fn(&Decoration) -> bool, labels: &[&str]| {
+        let mut find = |at, set, back| view.find_style(at, set, back, style);
+        let mut before = 0;
+        for &label in labels {
+            let range = span(label);
+            assert_eq!(find(before..doc.units(), true, false), Some(range.clone()));
+            assert_eq!(find(0..range.end, true, true), Some(range.clone()));
+            for back in [false, true] {
+                assert_eq!(find(range.clone(), false, back), None);
+                assert_eq!(
+                    find(before..range.start, false, back),
+                    Some(before..range.start)
+                );
+                for (p, set) in [(range.start, true), (range.end, false)] {
+                    assert_eq!(find(p..p, set, back), Some(p..p));
+                    assert_eq!(find(p..p, !set, back), None);
+                }
+            }
+            before = range.end;
+        }
+        assert_eq!(find(before..doc.units(), true, false), None);
+    };
+    check(|d| d.bold, &["North **gate** closed", "South", "bold"]);
+    check(|d| d.strike, &["past", "done"]);
+}
+
+#[test]
+fn seeded_cached_groups_keep_plain_carets_and_heading_weight() {
+    let source = "plain\nwords\n\n## North\n## South";
+    let doc = Document::new(FIELD, 1, source).unwrap().with_markdown();
+    let mut view = doc.markdown().unwrap();
+    let bold = |d: &Decoration| d.bold;
+    for backward in [false, true] {
+        assert!(view.line(0).is_empty());
+        assert_eq!(view.find_style(7..7, false, backward, bold), Some(7..7));
+        assert_eq!(view.find_style(7..7, true, backward, bold), None);
+        let start = source.find("North").unwrap();
+        let last = source.find("South").unwrap();
+        view.line(3);
+        let word = if backward { last } else { start };
+        assert_eq!(
+            view.find_style(0..doc.units(), true, backward, bold),
+            Some(word..word + 5)
+        );
     }
 }

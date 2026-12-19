@@ -25,14 +25,10 @@ pub use button_scope::check_button_contents;
 // CSS Box Alignment 3 §9.1: flex and grid containers contribute their first
 // baseline to the surrounding flow when one is available.
 fn alignment_baseline(display: Display, baselines: Baselines) -> Option<LayoutUnit> {
-    match display {
-        Display::Flex
-        | Display::InlineFlex
-        | Display::Grid
-        | Display::InlineGrid
-        | Display::GridLanes
-        | Display::InlineGridLanes => baselines.first.or(baselines.last),
-        _ => baselines.last,
+    if display.is_flex_or_grid() {
+        baselines.first.or(baselines.last)
+    } else {
+        baselines.last
     }
 }
 
@@ -548,20 +544,34 @@ impl MeasuredBlockFrame {
     }
     #[inline(never)]
     fn child_space(&self, ctx: &StepContext<'_>, n: NodeKey) -> ConstraintSpace {
-        let writing = ctx.tree.style(n).writing;
+        let child = ctx.tree.style(n);
+        let writing = child.writing;
         let parent = ctx.tree.style(ctx.node);
         let orthogonal = logical::is_orthogonal(parent.writing, writing);
-        let basis = self.child_percent_basis();
-        let mut fallback = self.space.available;
-        if !orthogonal {
-            fallback[1] = Available::MaxContent;
+        let mut basis = self.child_percent_basis();
+        let mut available = [
+            basis[0].map_or(self.space.available[0], Available::Definite),
+            basis[1].map_or(Available::MaxContent, Available::Definite),
+        ];
+        if orthogonal {
+            // CSS Writing Modes §7.3.1. Only calculations needing a definite
+            // inline basis use the fallback. Auto sizing still fits content.
+            if let (None, Available::Definite(limit)) = (basis[1], self.space.available[1]) {
+                let cap = self.metrics.clamp(1, U::MAX) - self.metrics.edges[1];
+                basis[1] = Some(limit.min(cap));
+            }
+            basis.swap(0, 1);
+            available.swap(0, 1);
+        } else if solver(child) == Solver::Block
+            && self.space.needs_orthogonal_fallback(ctx.tree.deps(n))
+        {
+            // Parallel blocks pass the root offer through independently of
+            // the local percentage basis, even through fixed-height ancestors.
+            available[1] = self.space.available[1];
         }
-        // Swap the sizes together. Percentage edges still read the parent's
-        // inline basis in an orthogonal flow (CSS Writing Modes 3 §7.3.1).
-        let axes = if orthogonal { [1, 0] } else { [0, 1] };
         let mut space = ConstraintSpace {
-            available: axes.map(|a| basis[a].map_or(fallback[a], Available::Definite)),
-            percent_basis: axes.map(|a| basis[a]),
+            available,
+            percent_basis: basis,
             orthogonal_flow: orthogonal,
             new_formatting_context: orthogonal,
             writing,
@@ -595,15 +605,12 @@ impl MeasuredBlockFrame {
         })
     }
     fn ask_intrinsic(&self, ctx: &StepContext<'_>, node: NodeKey) -> FrameStep {
-        let parent_writing = ctx.tree.style(ctx.node).writing;
-        let child_style = ctx.tree.style(node);
         let space = self.child_space(ctx, node);
-        if logical::is_orthogonal(parent_writing, child_style.writing) {
-            // CSS Writing Modes 3 §7.3.1: an orthogonal child's inline contribution to its parent
-            // is its OWN block size when laid out in its own writing mode!
+        if space.orthogonal_flow {
+            // An orthogonal child contributes its measured block size (CSS Writing Modes §7.3).
             return FrameStep::Ask(Question {
                 node,
-                solver: solver(child_style),
+                solver: solver(ctx.tree.style(node)),
                 kind: QuestionKind::Measure(space),
             });
         }

@@ -1,9 +1,9 @@
 //! A painted side is the width and colours the core's published row resolved, unless the
 //! side has a selected colour pair; the background, corners and the roles a scene row
 //! cannot carry as colours are the selected paint's.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::string::String;
+#[cfg(feature = "development")]
+use alloc::{borrow::ToOwned, vec::Vec};
 use exact_core::style_ir::{BorderPaint, ComputedStyle};
 use exact_core_plan::paint::PaintInputs;
 use exact_scene::KernelBorderStyle;
@@ -379,7 +379,7 @@ pub(super) fn image_tint(
         row.tint = ColourRole::of(role.into()).ok_or("unknown raster tint role")?;
     }
     #[cfg(any(target_os = "ios", exact_no_scene_colours))]
-    return Err(format!("raster tint requires colour role {role}"));
+    return Err(alloc::format!("raster tint requires colour role {role}"));
     #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
     Ok([0; 2])
 }

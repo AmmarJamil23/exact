@@ -415,7 +415,35 @@ fn size_property(name: &str) -> bool {
     matches!(dimension, "width" | "height" | "inline-size" | "block-size")
 }
 
+const SIZE_KEYWORDS: &str = "min-content max-content fit-content stretch";
+
+// CSS Sizing 4 §7.1 substitutes the used size of the basis for `size`.
+// Keep the keyword so the solver still sees it during intrinsic sizing.
+fn identity_basis(value: &str) -> Option<&str> {
+    let (basis, calculation) = value
+        .strip_prefix("calc-size(")?
+        .strip_suffix(')')?
+        .split_once(',')?;
+    let basis = basis.trim_matches(space);
+    (calculation.trim_matches(space) == "size" && (basis == "auto" || one_of(basis, SIZE_KEYWORDS)))
+        .then_some(basis)
+}
+
+// A unitless zero can be a factor. A calculation can also produce a number.
+fn basis_only(word: &str) -> bool {
+    number(word).is_none() && !word.contains('(') && validate("flex-basis", word).is_ok()
+}
+
 pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
+    if matches!(name, "flex" | "-webkit-flex") {
+        // Flexbox §7.1 groups the factors. A basis between them invalidates
+        // all three longhands before the cascade compares priorities.
+        if let [grow, basis, shrink] = words(&value.to_ascii_lowercase()).as_slice() {
+            if number(grow).is_some() && basis_only(basis) && number(shrink).is_some() {
+                return Ok(Vec::new());
+            }
+        }
+    }
     if grid_placement(name) {
         // A bare span invalidates the entire declaration before the cascade.
         // An unresolved substitution on another edge still needs validation.
@@ -428,15 +456,17 @@ pub fn expand_static(name: &str, value: &str) -> Result<Declarations, String> {
         }
     }
     if size_property(name) {
+        let value = value.to_ascii_lowercase();
         // Property names such as max-width are not sizing keywords.
         // Drop invalid declarations before comparing priorities.
-        if size_property(&value.to_ascii_lowercase())
-            || value.eq_ignore_ascii_case("-moz-available")
-        {
+        if size_property(&value) || value == "-moz-available" {
             return Ok(Vec::new());
         }
-        if value.eq_ignore_ascii_case("-webkit-fill-available") {
+        if value == "-webkit-fill-available" {
             return expand(name, "stretch");
+        }
+        if let Some(basis) = identity_basis(&value) {
+            return expand(name, basis);
         }
     }
     expand(name, value)
@@ -560,6 +590,8 @@ pub fn expand(name: &str, value: &str) -> Result<Declarations, String> {
                 ["initial"] => ("0", "1", "auto"),
                 [g] if number(g).is_some() => (*g, "1", "0%"),
                 [b] => ("1", "1", *b),
+                [b, g] if basis_only(b) => (*g, "1", *b),
+                [b, g, s] if basis_only(b) => (*g, *s, *b),
                 [g, s] if number(s).is_some() => (*g, *s, "0%"),
                 [g, b] => (*g, "1", *b),
                 [g, s, b] => (*g, *s, *b),
@@ -763,17 +795,11 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "direction" => one_of(value, "ltr rtl"),
         "float" => one_of(value, "none left right inline-start inline-end"),
         "clear" => one_of(value, "none left right both inline-start inline-end"),
-        "width" | "height" | "min-width" | "min-height" => {
-            length(value, true, false)
-                || one_of(value, "min-content max-content fit-content stretch")
-        }
-        "flex-basis" => {
-            length(value, true, false) || one_of(value, "min-content max-content fit-content")
+        "width" | "height" | "min-width" | "min-height" | "flex-basis" => {
+            length(value, true, false) || one_of(value, SIZE_KEYWORDS)
         }
         "max-width" | "max-height" => {
-            value == "none"
-                || length(value, false, false)
-                || one_of(value, "min-content max-content fit-content stretch")
+            value == "none" || length(value, false, false) || one_of(value, SIZE_KEYWORDS)
         }
         "top" | "right" | "bottom" | "left" => length(value, true, true),
         "aspect-ratio" => {

@@ -27,15 +27,21 @@ pub fn xml_escape(input: &str) -> String {
     out
 }
 
+fn valid_labels(id: &str) -> bool {
+    id.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    })
+}
+
+pub fn bundle_id_override(manifest: &contract::Manifest) -> Option<&str> {
+    manifest.json["host"]["ios"]["bundleId"].as_str()
+}
+
 pub fn validate_bundle_id(id: &str) -> Result<(), StampError> {
-    let labels: Vec<&str> = id.split('.').collect();
-    let ok = labels.len() >= 2
-        && labels.iter().all(|l| {
-            !l.is_empty()
-                && l.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        });
-    if ok {
+    if id.contains('.') && valid_labels(id) {
         Ok(())
     } else {
         Err(StampError::new(
@@ -514,26 +520,26 @@ impl PlistOptions {
         self
     }
 
-    /// Derive `UIBackgroundModes` and deduplicated physical `BGTaskSchedulerPermittedIdentifiers`
-    /// slots from `background_tasks`.
+    pub fn add_background_modes(&mut self, modes: impl IntoIterator<Item = String>) {
+        self.background_modes.extend(modes);
+        self.background_modes.sort_unstable();
+        self.background_modes.dedup();
+    }
+
     pub fn with_background_tasks(
         mut self,
         manifest: &contract::Manifest,
     ) -> Result<Self, StampError> {
         let tasks = background_tasks_from_manifest(&self.bundle_id, manifest)?;
         let slots = ios_background_slots(&tasks);
-        let mut modes = BTreeSet::new();
-        for slot in &slots {
-            modes.insert(
-                if slot.processing {
-                    "processing"
-                } else {
-                    "fetch"
-                }
-                .to_owned(),
-            );
-        }
-        self.background_modes = modes.into_iter().collect();
+        self.add_background_modes(slots.iter().map(|slot| {
+            if slot.processing {
+                "processing"
+            } else {
+                "fetch"
+            }
+            .to_owned()
+        }));
         self.background_task_identifiers = slots.into_iter().map(|s| s.identifier).collect();
         Ok(self)
     }
@@ -951,7 +957,11 @@ pub(crate) fn options_from_manifest(
     executable_name: &str,
     sdk: Option<SdkMetadata>,
 ) -> Result<(PlistOptions, EntitlementsOptions), StampError> {
-    let bundle_id = overrides.bundle_id.unwrap_or(&manifest.id).to_string();
+    let bundle_id = overrides
+        .bundle_id
+        .or_else(|| bundle_id_override(manifest))
+        .unwrap_or(&manifest.id)
+        .to_owned();
     validate_bundle_id(&bundle_id)?;
     let short_version = overrides
         .version
@@ -1180,14 +1190,7 @@ pub fn ios_background_slots(tasks: &[BackgroundTaskSpec]) -> Vec<IosBackgroundSl
 }
 
 fn valid_task_id(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 128
-        && raw.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        })
+    raw.len() <= 128 && valid_labels(raw)
 }
 
 fn valid_handler_name(raw: &str) -> bool {

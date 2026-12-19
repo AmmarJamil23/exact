@@ -740,10 +740,7 @@ impl Layout {
         if inward(&doc, at, start, true).is_none() || !store.direction_known(&doc, at, false) {
             return Err(TS_E_NOLAYOUT.into());
         }
-        Ok(Hit {
-            at,
-            trailing: !start,
-        })
+        Ok(Hit::step(at, !start))
     }
 
     // At a direction boundary two logical offsets can share one x.
@@ -833,14 +830,8 @@ impl Layout {
                 self.across_break(store, row, true)?
             }
             Err(e) => return Err(e),
-            Ok(next) if next_y < next.y => Hit {
-                at: next.start,
-                trailing: false,
-            },
-            Ok(next) if next_y >= next.y + next.height => Hit {
-                at: next.end(),
-                trailing: false,
-            },
+            Ok(next) if next_y < next.y => Hit::step(next.start, false),
+            Ok(next) if next_y >= next.y + next.height => Hit::step(next.end(), false),
             Ok(next) => next.hit(target, next_y, GXFPF_NEAREST | GXFPF_ROUND_NEAREST)?,
         };
         store.column.set(Some(target));
@@ -1244,10 +1235,7 @@ impl Store {
     ) -> Result<Hit> {
         let layout = self.key_layout();
         if let Some(range) = collapse {
-            let boundary = Hit {
-                at: if right { range.end } else { range.start },
-                trailing: false,
-            };
+            let boundary = Hit::step(if right { range.end } else { range.start }, false);
             if self.preparing() && !self.is_composing() {
                 let doc = self.document.borrow();
                 let text = &doc.text;
@@ -1268,10 +1256,7 @@ impl Store {
                             || super::edge::base_letter(last))
                         && self.direction_known(&doc, at, false)
                     {
-                        return Ok(Hit {
-                            trailing: right,
-                            ..boundary
-                        });
+                        return Ok(Hit::step(boundary.at, right));
                     }
                 }
             }
@@ -1289,10 +1274,7 @@ impl Store {
                                 .line_steps(p.number, range.start, true, 1)?
                                 .is_some_and(|(stop, _)| stop < range.end));
                     let end = right == forward;
-                    return Ok(Hit {
-                        at: if end { range.end } else { range.start },
-                        trailing: end,
-                    });
+                    return Ok(Hit::step(if end { range.end } else { range.start }, end));
                 }
             } else if self.moved.get() || self.preparing() {
                 return Err(TS_E_NOLAYOUT.into());
@@ -1312,10 +1294,7 @@ impl Store {
         }
         let doc = self.document.borrow();
         let at = doc.adjacent(at, right).map_err(super::position)?;
-        Ok(Hit {
-            at,
-            trailing: false,
-        })
+        Ok(Hit::step(at, false))
     }
 
     /// A navigation hint only. Paint still checks the size, font and target.

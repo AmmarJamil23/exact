@@ -1,7 +1,5 @@
-use super::{NodeMeta, SlotId};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use super::{NodeMeta, OwnedTextRun, Rc, SlotId};
+use alloc::{boxed::Box, vec::Vec};
 use exact_layout::{FragmentArena, LinesId, NodeKey, Solver};
 
 pub(super) enum DriverUndo {
@@ -33,11 +31,15 @@ pub(super) enum DriverUndo {
         slot: SlotId,
         at: usize,
     },
-    AbsAdded(SlotId),
-    AbsRemoved(SlotId),
+    Absolute(SlotId, bool),
     MathReader(SlotId, bool),
     InlineLines(SlotId, Option<LinesId>),
     RunChildren(SlotId, Option<Vec<NodeKey>>),
+    Intrinsic(SlotId, Option<(f32, f32)>),
+    Reservation(SlotId, Option<Rc<str>>),
+    TextRuns(SlotId, Option<Rc<[OwnedTextRun]>>),
+    Covered(SlotId, bool),
+    DirtyButton(SlotId, bool),
     ButtonChanged {
         key: NodeKey,
         old: Option<(bool, Solver)>,
