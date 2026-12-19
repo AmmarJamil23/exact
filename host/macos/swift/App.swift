@@ -38,14 +38,12 @@ extension ExactWindow {
   convenience init(title: String, contentRect: NSRect, style: StyleMask, named: Bool) {
     self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
     self.title = title
+    backgroundColor = .windowBackgroundColor
     if named { contentMinSize = Self.minimumContentSize }
     if let macLaunchAppearance { appearance = macLaunchAppearance }
-    backgroundColor = .windowBackgroundColor
     // Automatic restoration can stall scrolling on the window server.
-    isRestorable = false
     // ARC owns the window and the session builds its key-view loop on demand.
-    isReleasedWhenClosed = false
-    autorecalculatesKeyViewLoop = false
+    (isRestorable, isReleasedWhenClosed, autorecalculatesKeyViewLoop) = (false, false, false)
     center()
   }
 }
@@ -73,7 +71,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       if ExactWindow.headless {
         // Offscreen sessions use timers and the main queue. AppKit's event
         // loop can wait on the login session's text services before either.
-        delegate.startIfNeeded()
+        autoreleasepool { delegate.startIfNeeded() }
         RunLoop.main.run()
       } else {
         app.run()
@@ -137,15 +135,13 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     if let explicitAppearance = win.appearance {
       view.appearance = explicitAppearance
     }
-    win.contentView = view
-    win.sessionView = view
-    win.initialFirstResponder = view
-    self.window = win
-    self.sessionView = view
+    (win.contentView, win.sessionView, win.initialFirstResponder) = (view, view, view)
+    (self.window, self.sessionView) = (win, view)
     registerAppWindow(self, win, sessionId: 1)
     installMacWorkspace(win, view)
 
     view.bootIfNeeded()
+    if !macosHasMultiWindow { planData = Data() }
     if ExactWindow.headless || macAccessory || keptWindow.active {
       // Ordering even a background window can clamp its size to the screen.
       win.layoutIfNeeded()
@@ -168,11 +164,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let review = reviewMacQuit()
     guard review == .terminateNow else { return review }
-    if let win = window {
-      for sheet in win.sheets {
-        win.endSheet(sheet)
-      }
-    }
+    for sheet in window?.sheets ?? [] { window?.endSheet(sheet) }
     return .terminateNow
   }
 
@@ -182,9 +174,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     sessionView?.teardownForTermination()
     closeAuxiliarySessions(self)
     // A closing window can leave the registry before its queued teardown runs.
-    while let (_, view) = retiringSessions.popFirst() {
-      view.teardownForTermination()
-    }
+    while let (_, view) = retiringSessions.popFirst() { view.teardownForTermination() }
     closeMacUpdates(self)
     if let app = appHandle {
       destroyMacExactApp(app)
@@ -198,49 +188,42 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   private func installSigtermHandler() {
     signal(SIGTERM, SIG_IGN)
     let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-    src.setEventHandler {
-      NSApp.terminate(nil)
-    }
+    src.setEventHandler { NSApp.terminate(nil) }
     src.resume()
     sigtermSource = src
   }
 
   @MainActor private func installStandardMenuBar() {
     let mainMenu = NSMenu()
-
-    let appItem = NSMenuItem()
-    mainMenu.addItem(appItem)
-    let appMenu = NSMenu()
-    let name = ProcessInfo.processInfo.processName
-    appMenu.addItem(
-      withTitle: "Quit \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-    appItem.submenu = appMenu
-
-    let editItem = NSMenuItem()
-    mainMenu.addItem(editItem)
+    func add(_ menu: NSMenu, _ entries: [(String, Selector, String)]) {
+      for (t, a, k) in entries { menu.addItem(withTitle: t, action: a, keyEquivalent: k) }
+      let item = NSMenuItem()
+      item.submenu = menu
+      mainMenu.addItem(item)
+    }
+    add(
+      NSMenu(),
+      [("Quit \(ProcessInfo.processInfo.processName)", #selector(NSApplication.terminate(_:)), "q")]
+    )
     let editMenu = NSMenu(title: "Edit")
-    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-    editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+    for (t, a, k) in [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z")] {
+      editMenu.addItem(withTitle: t, action: a, keyEquivalent: k)
+    }
     editMenu.addItem(.separator())
-    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    for (t, a, k) in [
+      ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+      ("Paste", #selector(NSText.paste(_:)), "v"),
+    ] { editMenu.addItem(withTitle: t, action: a, keyEquivalent: k) }
     addMacPlainPaste(to: editMenu)
-    editMenu.addItem(
-      withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-    editItem.submenu = editMenu
-
-    let windowItem = NSMenuItem()
-    mainMenu.addItem(windowItem)
+    add(editMenu, [("Select All", #selector(NSText.selectAll(_:)), "a")])
     let windowMenu = NSMenu(title: "Window")
-    windowMenu.addItem(
-      withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-    windowMenu.addItem(
-      withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-    windowItem.submenu = windowMenu
-
-    NSApp.mainMenu = mainMenu
-    NSApp.windowsMenu = windowMenu
+    add(
+      windowMenu,
+      [
+        ("Close", #selector(NSWindow.performClose(_:)), "w"),
+        ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+      ])
+    (NSApp.mainMenu, NSApp.windowsMenu) = (mainMenu, windowMenu)
   }
 }
 
@@ -249,11 +232,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   guard !ExactWindow.headless else { return }
   if window.isMiniaturized { window.deminiaturize(nil) }
   window.makeKeyAndOrderFront(nil)
-  if #available(macOS 14, *) {
-    NSApp.activate()
-  } else {
-    NSApp.activate(ignoringOtherApps: true)
-  }
+  if #available(macOS 14, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
 }
 
 @inline(__always) private func macLaunchLocation<T: NSObject>(_ app: T, _ raw: String) -> String {

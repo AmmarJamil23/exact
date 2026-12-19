@@ -12,20 +12,20 @@ fn as_strong(c: C) -> C {
         c
     }
 }
-pub(super) async fn resolve(
-    seq: &[usize],
-    types: &[C],
+pub(super) async fn resolve_in_place(
+    t: &mut [C],
+    seq: Option<&[usize]>,
     original: &[C],
     chars: &[char],
     level: u8,
     (eos, initial): (C, C),
     work: &mut crate::work::Work,
-) -> Vec<C> {
-    let mut t = crate::work::collect(work, seq.iter().map(|&i| types[i])).await;
+) {
+    let idx_at = |i| seq.map_or(i, |s| s[i]);
     // W1–W3 use the original strong class until the European digits resolve.
     let mut prev = initial;
     let mut strong = initial;
-    for c in &mut t {
+    for c in t.iter_mut() {
         charge!(work);
         if *c == NSM {
             *c = if isolate(prev) || prev == PDI {
@@ -69,7 +69,7 @@ pub(super) async fn resolve(
         }
     }
     strong = if initial == AL { R } else { initial };
-    for c in &mut t {
+    for c in t.iter_mut() {
         charge!(work);
         match *c {
             ET | CS | ES => *c = ON,
@@ -80,30 +80,37 @@ pub(super) async fn resolve(
     }
     let embed = direction(level);
     // N0 visits matched pairs by opening position, including nested pairs.
-    let mut stack = vec![];
-    let mut pairs = alloc::collections::BTreeMap::new();
-    for (i, &idx) in seq.iter().enumerate() {
+    let mut stack = [(0usize, '\0'); 63];
+    let mut stack_len = 0usize;
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..t.len() {
         charge!(work);
         if t[i] != ON {
             continue;
         }
-        if let Some((partner, kind)) = bidi_bracket(chars[idx]) {
+        let ch = chars[idx_at(i)];
+        if let Some((partner, kind)) = bidi_bracket(ch) {
             match kind {
                 BidiBracketType::Open => {
-                    if stack.len() == 63 {
+                    if stack_len == 63 {
                         pairs.clear();
                         break;
                     }
-                    stack.push((i, canonical(partner)))
+                    stack[stack_len] = (i, canonical(partner));
+                    stack_len += 1;
                 }
                 BidiBracketType::Close => {
-                    if let Some(j) = stack.iter().rposition(|&(_, c)| c == canonical(chars[idx])) {
-                        pairs.insert(stack[j].0, i);
-                        stack.truncate(j)
+                    let target = canonical(ch);
+                    if let Some(j) = stack[..stack_len].iter().rposition(|&(_, c)| c == target) {
+                        pairs.push((stack[j].0, i));
+                        stack_len = j;
                     }
                 }
             }
         }
+    }
+    if pairs.len() > 1 {
+        pairs.sort_unstable_by_key(|&(open, _)| open);
     }
     let mut cursor = 0;
     let mut preceding = as_strong(if initial == AL { R } else { initial });
@@ -137,7 +144,7 @@ pub(super) async fn resolve(
             for pos in [open, close] {
                 t[pos] = c;
                 let mut j = pos + 1;
-                while j < t.len() && original[seq[j]] == NSM {
+                while j < t.len() && original[idx_at(j)] == NSM {
                     charge!(work);
                     t[j] = c;
                     j += 1
@@ -167,5 +174,4 @@ pub(super) async fn resolve(
         let after = as_strong(t.get(i).copied().unwrap_or(eos));
         t[start..i].fill(if before == after { before } else { embed });
     }
-    t
 }
