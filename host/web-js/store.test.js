@@ -716,7 +716,7 @@ test("a kept key's name holds its new handle only once the pair is kept, and the
   expect(await store.key('token')).toBe(second);
 });
 
-test('a memory-only kept key stays live in this page, never persists to localStorage, and clears any older persisted entry', async () => {
+test('a peer update respects pending writes, sign-out and memory-only keys', async () => {
   const { keyStore, exclusiveSecret } = await import('../web/storage-environment.js');
   const granted = { version: 1, entries: [[1, 'secret.keep token', ['secret-keep', 'token'], null]], error: null, seal: 'b22a759eedfe6bc2' };
   const disk = new Map([['exact.secret.token', 'stale-persisted']]);
@@ -735,6 +735,23 @@ test('a memory-only kept key stays live in this page, never persists to localSto
   try {
     Store.load();
     expect(Store.get('token')).toBe('stale-persisted');
+    const peer = (newValue, key = 'exact.secret.token') =>
+      dispatchEvent(Object.assign(new Event('storage'), { storageArea: localStorage, key, newValue }));
+    disk.set('exact.secret.token', 'rotated');
+    peer('rotated');
+    peer(null, null); // A delayed clear cannot erase the rotation.
+    expect(Store.get('token')).toBe('rotated');
+    Store.set('token', 'mine');
+    disk.delete('exact.secret.token');
+    peer(null);
+    expect(Store.get('token')).toBe('mine');
+    await Store.persist();
+    disk.delete('exact.secret.token');
+    peer(null);
+    peer('rotated'); // A late refresh cannot undo sign-out.
+    expect(Store.get('token')).toBeUndefined();
+    disk.set('exact.secret.token', 'old');
+    peer('old');
     // No indexedDB -> memory-only keyStore (same non-persisted path as WebKit DataCloneError).
     const service = keyStore('test-mem', null, () => {});
     const facade = createSecretFacade(
@@ -743,6 +760,7 @@ test('a memory-only kept key stays live in this page, never persists to localSto
     );
     await facade.keepKey('token', pair);
     await Store.persist();
+    peer('old');
     expect(facade.has('token')).toBe(true);
     expect(Store.get('token')).toMatch(/^exact\.key:mem:/);
     expect(await facade.key('token')).toEqual(pair);
@@ -783,19 +801,6 @@ test('denied secret writes throw ordinary errors', () => {
   const denied = (() => { try { store.set('missing', 'x'); } catch (error) { return error; } })();
   expect(denied).toBeInstanceOf(Error);
   expect(denied.refuse).toBeUndefined();
-});
-
-// LLP 1030.004 D2: another tab's write or removal of a key is taken, unless this tab owes its own write of it.
-test("another tab's store write is taken unless this tab's own is owed", () => {
-  Store.map = new Map([["token", "old"], ["gone", "x"]]); Store.writes = []; Store.pending.clear();
-  Store.peer("token", "theirs");
-  expect(Store.get("token")).toBe("theirs");
-  Store.peer("gone", null);
-  expect(Store.get("gone")).toBeUndefined();
-  Store.set("token", "mine");
-  Store.peer("token", "later");
-  expect(Store.get("token")).toBe("mine");
-  Store.writes = [];
 });
 
 // A request with effects arms its answer's lease before it goes (LLP 1146 D5), as a native host's park does; a GET

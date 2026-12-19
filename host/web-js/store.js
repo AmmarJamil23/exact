@@ -59,11 +59,15 @@ Object.assign(Store, {
         }
       }
     } catch {}
-    // Another tab of the app wrote or removed a key, or cleared the store (LLP 1030.004 D2).
+    // A queued event can predate this tab's sign-out or token rotation (LLP 1030.004 D2).
     globalThis.addEventListener?.('storage', e => {
       if (e.storageArea !== globalThis.localStorage) return;
-      if (e.key == null) for (const k of [...this.map.keys()]) this.peer(k, null);
-      else if (e.key.startsWith(p)) this.peer(e.key.slice(p.length), e.newValue);
+      const update = k => {
+        try { if (localStorage.getItem(p + k) !== e.newValue) return; } catch { return; }
+        this.peer(k, e.newValue);
+      };
+      if (e.key == null) for (const k of [...this.map.keys()]) update(k);
+      else if (e.key.startsWith(p)) update(e.key.slice(p.length));
     });
   },
 });
