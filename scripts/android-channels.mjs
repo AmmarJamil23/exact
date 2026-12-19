@@ -77,8 +77,10 @@ function readGoogleServices(dir, id, path) {
 export const googleServices = (dir, id, path) => readGoogleServices(dir, id, path).values;
 
 // Packaging and its receipt must agree on the providers and the incoming-call Kotlin sources.
-export const androidBindings = (dir, extensions, compat) => withCallsPush(
-  androidImplementations(dir, extensions), compat?.reach?.rows?.some(r => r.grant === 'device.calls-push'));
+export function androidBindings(dir, extensions, compat) {
+  const unbound = new Map(), providers = extensions ? androidImplementations(dir, extensions, unbound) : [];
+  return { unbound, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
+}
 
 /** Writes the notification resources under `res` (emptied first) and returns what the build says: `null` when the
  * app grants no notifications (`channels` absent), else `{ icon }`, whether the manifest gave a small icon. `channels`
@@ -146,9 +148,10 @@ const ANDROID_READER_INPUTS = [
 
 /** Binary-input paths for an Android APK build receipt: reader Kotlin/Gradle, app Kotlin/locks, bound package Kotlin, and Firebase config. */
 export function androidHostInputs(root, app, { compat, extensions, env = process.env } = {}) {
-  const bound = extensions ? androidBindings(app.dir, extensions, compat) : [];
+  const { bound, unbound } = androidBindings(app.dir, extensions, compat);
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
   const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
+  required.push(...unbound.values());
   for (const impl of bound) required.push(...impl.dirs, impl.mavenSource);
   if (bound.some(b => b.extension === 'push' || b.callsPush)) {
     const configs = targetConfigs(app.manifest, 'android', (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production');
@@ -156,7 +159,7 @@ export function androidHostInputs(root, app, { compat, extensions, env = process
     const id = (app.manifest.host?.android?.id ?? app.manifest.app?.id ?? app.id).replaceAll('-', '_');
     optional.push(...readGoogleServices(app.dir, id, path).files);
   }
-  return { required, optional };
+  return { required, optional, unbound };
 }
 
 /** Atomically write Android `.build.json` and packaging receipts after Gradle succeeds. */

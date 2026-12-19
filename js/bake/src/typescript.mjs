@@ -1194,11 +1194,14 @@ export function implementationFor(app, iface, target) {
 }
 
 /** Only a provider the host can load receives configuration. */
-export function hostImplementation(app, iface, target) {
+export function hostImplementation(app, iface, target, unbound) {
   const impl = implementationFor(app, iface, target), json = impl?.json;
   if (target === 'web') return json?.sources?.javascript?.[0] ? impl : null;
   const android = target === 'android', sources = android ? json?.sources?.kotlin : json?.sources?.swift;
-  return json?.platform === (android ? 'android' : 'apple') && sources?.length && json.class ? impl : null;
+  if (json?.platform === (android ? 'android' : 'apple') && sources?.length && json.class) return impl;
+  // Adding sources to a selected, empty provider changes the next build.
+  if (impl) unbound?.set(iface.name, resolve(impl.dir, 'exact.json'));
+  return null;
 }
 
 /** The app's Rust data sources' text (`data/src`), where a generated binding's call writes its literal options. */
@@ -1304,9 +1307,9 @@ function packageViewTags(iface, impl) {
 }
 
 /** Bound Kotlin providers and their Maven dependencies for the APK's locked graph (LLP 1133.008 D8 item 5). */
-export function androidImplementations(app, extensions) {
+export function androidImplementations(app, extensions, unbound) {
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
-    const impl = hostImplementation(app, i, 'android');
+    const impl = hostImplementation(app, i, 'android', unbound);
     if (!impl) return [];
     return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:impl.json.sources.kotlin.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
   });

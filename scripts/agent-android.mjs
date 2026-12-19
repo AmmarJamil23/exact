@@ -1140,7 +1140,7 @@ function assembleApk(app, env, profile, writeLocks, bundle, abis, dirs, androidP
   const extensions = JSON.parse(readFileSync(resolve(out, 'artifacts.json'), 'utf8')).extensions;
   const compat = JSON.parse(readFileSync(resolve(out, 'compat.json'), 'utf8')), development = compat.embedded?.trust !== 'production';
   const appFunctions = appFunctionsArgs(resolve(dirs.app, 'appfunctions'), compat, app.manifest.intents?.entities);
-  const bound = androidBindings(app.dir, extensions, compat);
+  const { bound } = androidBindings(app.dir, extensions, compat);
   const maven = mavenCoordinates(app, bound), repos = mavenRepositories(app, bound, maven);
   if (!writeLocks && !mavenLocksPresent(app, maven)) return null;
   let config; const release = ANDROID_RELEASE_PROFILES.includes(profile) || !development;

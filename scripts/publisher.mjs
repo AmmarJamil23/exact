@@ -8,6 +8,7 @@
 //   module pair, checked by the caller against the stream's cohort (`classifyArtifacts`);
 // - the signed publish (`publishStream`): under the stream's lock, `seq` reserved durably in the local mark and the head
 //   signed before blobs are written and read back, then an immutable release record and conditional head put (LLP 1026 D11).
+import { androidBindings } from './android-channels.mjs';
 import { addedSwiftPackageInputs, swiftPackageInputChanged } from './package-libraries.mjs';
 import { webLockInputChanged } from './web-lock.mjs';
 import { spawnSync } from 'node:child_process';
@@ -295,7 +296,8 @@ export function binaryInputChanges(bytes, app, compat, appleIcons, evidence = bi
   const launchImage = platform === 'ios' ? launchImageInventory(app) : null;
   const nativeResources = apple ? nativeResourceInventory(app, null, platform) : [];
   const metadata = { ...(appleAssetCatalogs.length ? { appleAssetCatalogs } : {}), ...(launchImage ? { launchImage } : {}), ...(nativeResources.length ? { nativeResources } : {}), ...(apple && evidence.metadata.appleExtensions !== undefined ? { appleExtensions: evidence.metadata.appleExtensions } : {}),
-    ...nativeManifestMetadata(app.manifest, platform, compat.target, env, compat.embedded?.trust !== 'production'), delivery: compat.delivery, store: compat.inputs.store, keys: compat.inputs.keys };
+    ...nativeManifestMetadata(app.manifest, platform, compat.target, env, compat.embedded?.trust !== 'production',
+      platform === 'android' && extensions ? androidBindings(app.dir, extensions).unbound : undefined), delivery: compat.delivery, store: compat.inputs.store, keys: compat.inputs.keys };
   const keys = new Set([...Object.keys(metadata), ...Object.keys(evidence.metadata)]);
   const changed = [...keys].filter(key => canonicalJson(metadata[key] ?? null) !== canonicalJson(evidence.metadata[key] ?? null));
   const roots = { app: app.dir, exact: ROOT, workspace: app.workspace ?? app.dir };
