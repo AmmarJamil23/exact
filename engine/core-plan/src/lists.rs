@@ -21,8 +21,21 @@ use exact_plan::{ArmsId, BindingKind, BindingsRow, EventKind, NodesId, Plan, Reg
 mod margin;
 use margin::Margin;
 
+#[derive(Clone, Copy)]
+pub enum WindowTarget {
+    Prepare(Option<f64>),
+    /// The end, measured before publication without consuming an edge report.
+    PrepareEnd,
+    Anchor,
+    End,
+    NativeClip,
+    /// A jump to the native limit holds the clip until release, then follows the measured end.
+    NativeEnd {
+        completed: bool,
+    },
+}
+
 /// Keyed collection geometry. Only a selected window links it.
-#[allow(dead_code)]
 pub(crate) mod index {
     include!("lists/index/geometry.rs");
 }
@@ -49,9 +62,7 @@ fn sets_virtualized(p: &Plan, b: &BindingsRow, value: bool) -> bool {
 
 /// Every windowed list can move its visible key when rows are edited or measured
 /// (LLP 1172.002.001 D1).
-pub fn places(p: &Plan) -> bool {
-    uses_window(p)
-}
+pub use uses_window as places;
 
 /// Whether a windowed list opens at its end.
 pub fn starts_at_end(p: &Plan) -> bool {
@@ -66,10 +77,15 @@ fn option(b: &BindingsRow, id: PropId) -> bool {
     b.kind == BindingKind::Prop && b.id == id as u16
 }
 
-/// Whether `host` applies a list's placement requests, and so opens a list at its end
-/// (LLP 1172.002.001). Admission follows the consumer: other hosts refuse `scroll-start="end"`.
+/// Only a host with a placement consumer can open a list at its end (LLP 1172.002.001).
+/// UIKit and AppKit also check that the selected product links the consumer.
 pub(crate) fn places_end(host: AdmissionHost) -> bool {
-    host == AdmissionHost::UIKit
+    match host {
+        AdmissionHost::UIKit | AdmissionHost::AppKit => true,
+        #[cfg(any(not(exact_core_product), exact_android_placement))]
+        AdmissionHost::AndroidHybrid => true,
+        _ => false,
+    }
 }
 
 #[inline(always)]
@@ -1207,7 +1223,7 @@ fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
         ),
         (
             "list.window-policy",
-            "Use `scroll-start=\"start\"`, or `\"end\"` on iOS, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately.",
+            "Use `scroll-start=\"start\"`, or `\"end\"` on iOS or in standalone macOS and Android apps, and omit `scroll-restoration`, `keep-mounted` and `estimated-item-width`. `scrollFollowEnd` controls later updates separately.",
         ),
         (
             "list.edge-without-window",

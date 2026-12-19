@@ -21,6 +21,17 @@ private final class ResizingStrip: ViewportScroll {
   override var isDecelerating: Bool { motion == .decelerating || super.isDecelerating }
 }
 
+extension Snapshot {
+  @MainActor fileprivate func publish(
+    _ host: SessionView, node: UInt32 = 11, left: Float, top: Float
+  ) {
+    let row = ExactSceneScrollPosition(node: node, axes: 3, left: left, top: top)
+    let writes = ScrollPositionWrites(Revision(scroll_positions: [row]), self)
+    position = row
+    writes.apply(to: host)
+  }
+}
+
 extension FoldHostProbeMain {
   static func nestedStrip(_ parent: UIScrollView, controller: UIViewController) {
     let host = SessionView(frame: parent.bounds)
@@ -149,6 +160,7 @@ extension FoldHostProbeMain {
       strip.horizontalMoves == [90 - left],
       "the reported right edge disturbed the leading origin: \(strip.horizontalMoves)")
     paidStrip(parent, controller: controller, left: left, right: band)
+    compactStrip()
   }
 
   static func paidStrip(
@@ -161,15 +173,20 @@ extension FoldHostProbeMain {
       frame: CGRect(x: left, y: parent.bounds.minY + 100, width: width, height: 48))
     parent.addSubview(group)
     defer { group.removeFromSuperview() }
-    let strip = ResizingStrip(frame: group.bounds)
-    group.addSubview(strip)
-    strip.tag = 11
-    strip.contentSize = CGSize(width: width + 40, height: 48)
+    func mount(_ id: UInt32, size: CGSize) -> ResizingStrip {
+      let scroll = ResizingStrip(frame: group.bounds)
+      scroll.tag = Int(id)
+      scroll.contentSize = size
+      group.addSubview(scroll)
+      host.views[id] = scroll
+      host.locateScrollInset(id, under: group)
+      return scroll
+    }
     let previousTag = parent.tag
     parent.tag = 12
     defer { parent.tag = previousTag }
-    host.views = [11: strip, 12: parent]
-    host.locateScrollInset(11, under: group)
+    host.views[12] = parent
+    var strip = mount(11, size: CGSize(width: width + 40, height: 48))
     host.locateScrollInset(12, under: parent.superview!)
     host.sideCredit = ExactSafeAreaInsets(top: 0, right: Float(right), bottom: 0, left: Float(left))
     func apply(_ cover: Bool = false) {
@@ -192,6 +209,21 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 21 - left
     apply()
     check(strip.contentOffset.x == 21 - left, "a repeated pass moved the reader")
+    // A rotation can make the same cards taller and wider before the pane moves.
+    for (start, kept, expected) in [(40.0, true, 110.0), (40.0, false, 40.0), (21.0, true, 21.0)] {
+      strip.contentOffset.x = start - left
+      let prior = ViewportScrollInsets.Position(strip, sameChildren: kept)
+      strip.contentSize = CGSize(width: width + 110, height: 72)
+      group.frame.size.height = 72
+      strip.frame = strip.stripFrame(group.bounds)
+      host.applyReportedInsets([11: prior])
+      let x = strip.contentOffset.x + strip.adjustedContentInset.left
+      check(x == expected, "taller gallery misplaced reader at \(x)")
+      group.frame.size.height = 48
+      strip.frame = strip.stripFrame(group.bounds)
+      strip.contentSize = CGSize(width: width + 40, height: 48)
+      apply()
+    }
     // At 3x, a one-pixel inset falls between two layout units.
     let previous = controller.additionalSafeAreaInsets
     let pixel = 1 / parent.traitCollection.displayScale
@@ -411,6 +443,43 @@ extension FoldHostProbeMain {
         apply()
         check(strip.originWrites == settled, "idle gallery wrote its offset at \(travel)")
       }
+    }
+    // When the sidebar gives the gallery an exact fit, both requests leave
+    // the native offset unchanged. Only the horizontal one replaces the card.
+    let requests = Snapshot()
+    requests.publish(host, left: 21, top: 0)
+    resizeSidebar(0, expected: 0)
+    requests.publish(host, left: 21, top: 14)
+    resizeSidebar(40, expected: 21)
+    resizeSidebar(0, expected: 0)
+    let settled = strip.originWrites
+    requests.publish(host, left: 0, top: 14)
+    check(strip.originWrites == settled, "a gallery reset rewrote the fitted offset")
+    resizeSidebar(40, expected: 0)
+    // The same width change on an ordinary vertical list belongs to UIKit.
+    let list = mount(13, size: CGSize(width: group.bounds.width, height: 800))
+    apply()
+    var narrow = group.bounds
+    narrow.size.width -= 40
+    list.frame = stripBacking(list, narrow)
+    let native = list.contentOffset
+    let listWrites = list.originWrites
+    apply()
+    check(
+      list.contentOffset == native && list.originWrites == listWrites,
+      "gallery moved a vertical list")
+    host.retireScrollInset(13, list, keepingDisplay: false)
+    host.views[13] = nil
+    list.removeFromSuperview()
+    // A new gallery can mount while the sidebar is closed.
+    for requested in [false, true] {
+      resizeSidebar(0, expected: 0)
+      host.retireScrollInset(11, strip, keepingDisplay: false)
+      strip.removeFromSuperview()
+      strip = mount(11, size: group.bounds.size)
+      apply()
+      if requested { Snapshot().publish(host, left: 0, top: 0) }
+      resizeSidebar(40, expected: 0)
     }
     for moved in [CGFloat(4), 0] {
       strip.contentOffset.x = 21 - left
@@ -681,9 +750,25 @@ extension FoldHostProbeMain {
     }
     list.contentOffset.y = 69
     resize(280, 564, 550)
-    check(list.contentOffset.y == 0, "a short inspector scrolled beyond its contents")
     resize(374, 565, 673)
     check(list.contentOffset.y == 69, "a fitting inspector lost the reader")
+    let requests = Snapshot()
+    requests.publish(host, left: 0, top: 69)
+    resize(280, 564, 550)
+    check(list.contentOffset.y == 0, "a short inspector scrolled beyond its contents")
+    host.views[12] = UIScrollView()
+    Snapshot().publish(host, node: 12, left: 0, top: 0)
+    host.views[12] = nil
+    requests.publish(host, left: 14, top: 69)
+    resize(374, 565, 673)
+    check(list.contentOffset.y == 69, "an unrelated request lost the inspector row")
+    resize(280, 564, 550)
+    requests.publish(host, left: 14, top: 0)
+    resize(374, 565, 673)
+    check(
+      list.contentOffset.y == 0,
+      "restored the inspector over an explicit reset at \(list.contentOffset.y)")
+    list.contentOffset.y = 69
     resize(300, 564, 550)
     resize(280, 564, 597)
     check(list.contentOffset.y == 33, "the narrower inspector lost its recovered travel")

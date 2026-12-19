@@ -21,6 +21,7 @@ nothing.
 | `copyText` | Yes | Yes | Yes | Yes | Yes |
 | `haptic` | No | Yes | Accepted | Accepted | Accepted |
 | `wakelock` attribute | No | Yes | Yes | Yes | No |
+| `orientationlock` attribute | No | Yes | No | No | No |
 | `video` element | Yes | Yes | Yes | Yes | No |
 | `audio` element | Yes | No | No | No | No |
 | Live activities | No | Accepted | Accepted | Accepted | Yes |
@@ -74,9 +75,37 @@ update is ready, `staged` turns `true` and `deliveryActivate()` switches
 to it. Standalone Linux apps and `"nextLaunch"` builds refuse both
 commands.
 
-On iOS, Android and macOS, `exact check` accepts the example below and
-refuses `deliveryCheck()`. The version and build number stay empty,
-`staged` stays `false` and `deliveryActivate()` has no effect.
+On iOS, add a signed [`delivery.json`](../toolchain/guides/app.md) beside
+`app.contract` to use `deliveryCheck()`. The app checks automatically
+after its first frame. Check Now uses the same origin and joins any check
+in progress. A verified update runs on the next launch.
+
+```contract
+type Update = { checkStatus: string, staged: bool, seq: number }
+
+component App:
+  resource release = exactDelivery() as shape Update
+  action check:
+    deliveryCheck()
+  view:
+    column:
+      button "Check Now" press=check
+      text release.checkStatus
+      if release.staged:
+        text "Update ready on next launch"
+```
+
+`checkStatus` starts at `"idle"`, becomes `"checking"`, then reports
+`"current"` for no change, `"selected"` for a verified update selected
+for next launch, or `"failed"` for a network or verification failure.
+A missing metadata file (HTTP 404) counts as no change. A failed check
+leaves any earlier selection in place. `staged` tells you whether a
+different release is selected. `seq` identifies the running release,
+with zero for the embedded app.
+
+Android and macOS refuse `deliveryCheck()`. On those hosts and on iOS,
+the version and build number stay empty and `deliveryActivate()` has
+no effect. The following example uses Linux live updates.
 
 ```contract
 type Delivery = {
@@ -179,6 +208,43 @@ On iOS and macOS, `exact check` refuses `wakelock` if the app declares an
 origin collection or has a nonempty `worlds` object in `app.json`. On iOS,
 it also refuses `wakelock` if the app has both a `canvas` element and a
 `data/Cargo.toml` file.
+
+## Lock the screen orientation
+
+In a standalone iOS app, set `orientationlock` on an element to request
+an orientation while the element is displayed on a visible route. iOS
+can decline to rotate.
+
+```contract
+component App:
+  view:
+    column orientationlock="portrait":
+      text "Scan the code"
+```
+
+`"portrait"` and `"landscape"` each allow both rotations. Add `-primary`
+or `-secondary` to pick one. `"natural"` requests upright portrait.
+`"current"` keeps the orientation the screen has when the request begins.
+If iOS hasn't reported one yet, Exact waits for the first reading.
+`"any"` adds no restriction. Hiding the element, removing it or setting
+`"none"` withdraws the request.
+
+Requests can only narrow the orientations the app and device allow.
+On iPhone, `orientation` in `app.json` limits that set. On iPad, the app
+allows all four orientations by default. If no allowed orientation
+satisfies every visible request, the app ignores the requests until
+the conflict clears.
+
+If `app.json` sets `orientation` to `"landscape"`, `exact check` rejects
+the portrait example above with `orientationlock-outside-manifest`.
+
+Put the request on the screen content. If you write `orientationlock`
+inside a `dialog` or popover in the same component, `exact check` reports
+`orientationlock-in-top-layer`. If a child component makes the request
+there, Exact ignores it.
+
+`exact check ios` also refuses `orientationlock` in the same apps where
+it refuses [`wakelock`](#keep-the-screen-on).
 
 ## Play video and audio
 

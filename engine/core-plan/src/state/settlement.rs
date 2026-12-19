@@ -64,6 +64,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             before_settlement,
             None,
             false,
+            [],
             #[cfg(feature = "app-modules")]
             None,
         )
@@ -75,6 +76,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         before_settlement: impl FnOnce(&mut Turn<'_>, &State) -> Result<(), CoreFault>,
         reply: Option<(exact_core_data::Capability, exact_core_data::Answer)>,
         landed: bool,
+        overlays: impl IntoIterator<Item = (usize, Value)>,
         #[cfg(feature = "app-modules")] sample: Option<(usize, Value)>,
     ) -> Result<Vec<SlotsId>, ActionError> {
         if SELECT & crate::STATEFUL == 0 {
@@ -86,7 +88,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
             state.columns::<SELECT>(),
-            paint_rows,
+            self.styles.as_deref(),
             state.region.as_ref().and_then(|r| r.descriptions),
         );
         let mut refusal = None;
@@ -171,7 +173,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 state
                     .data
                     .as_ref()
-                    .map(|data| data.mutations(&self.plan, sends, &writes, head, mutation_reply))
+                    .map(|data| {
+                        data.mutations(&self.plan, sends, &mut writes, head, mutation_reply)
+                    })
                     .transpose()?
                     .flatten()
             } else {
@@ -342,6 +346,20 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     exact_core_eval::equivalent,
                 )
             };
+            // An optimistic value changes readers without settling the outstanding load.
+            for (index, value) in overlays {
+                let row = self
+                    .plan
+                    .resources
+                    .get(index)
+                    .ok_or(CoreFault::InvalidPlan)?;
+                if !value.conforms(&self.plan, row.ty) {
+                    return Err(CoreFault::TypeMismatch);
+                }
+                let slot = cell(&self.plan, index, ResourcePart::Value);
+                let next = state.resource_write(index, value);
+                stage(&mut candidate, turn, &mut affected, slot, next)?;
+            }
             for (id, value) in final_writes {
                 if self.plan.slot(id).owner.is_none() {
                     stage(&mut candidate, turn, &mut affected, id.0 as usize, value)?;
@@ -547,13 +565,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Some((k, rows)) => (k.fns.reads_any)(rows.as_ref(), &changed),
                     None => region.reads.reads_any(&changed),
                 };
-                if !reads_changed
-                    && !locals.is_empty()
-                    && region.live.unread(&locals)
-                    && windows.is_none_or(|w| !w.reads_changed(&changed))
-                {
+                let inputs_changed =
+                    reads_changed || windows.is_some_and(|w| w.reads_changed(&changed));
+                if !inputs_changed && !locals.is_empty() && region.live.unread(&locals) {
                     region_reads = Some(RegionChange::Unread(locals));
-                } else if reads_changed || !locals.is_empty() || windows.is_some() {
+                } else if inputs_changed || !locals.is_empty() {
                     let mut image = Image::<DATA>::new(state, &candidate.changes);
                     image.questions = Some(&questions);
                     // A family aggregate and each page projection read the
@@ -726,15 +742,28 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             // Every write, reader, ticket, cancellation and writer count is staged here.
             before_settlement(turn, state)?;
             if state.validate_dialog_commands {
-                for (name, args) in &commands {
-                    if name == "showModal" || (name == "close" && !args.is_empty()) {
-                        let valid = args.first().and_then(Value::as_str).is_some_and(|id| {
-                            turn.has_dialog_target(id, crate::vocab::PropId::Popover as u16)
-                        });
-                        if !valid {
-                            return Err(CoreFault::InvalidPlan);
+                use exact_core::DialogTarget::{Anchor, Modal, Popover};
+                let prop = crate::vocab::PropId::Popover as u16;
+                let ok = |v: &Value, k| {
+                    v.as_str()
+                        .is_some_and(|id| turn.has_dialog_target(id, prop, k))
+                };
+                if !commands
+                    .iter()
+                    .all(|(name, args)| match (name.as_str(), args.as_slice()) {
+                        ("close", []) => true,
+                        ("showModal" | "close", [id, ..]) => ok(id, Modal),
+                        ("showPopover", [id, Value::Option(None)]) | ("hidePopover", [id]) => {
+                            ok(id, Popover)
                         }
-                    }
+                        ("showPopover", [id, src]) => {
+                            id != src && ok(id, Popover) && ok(src, Anchor)
+                        }
+                        ("showModal" | "showPopover" | "hidePopover", _) => false,
+                        _ => true,
+                    })
+                {
+                    return Err(CoreFault::InvalidPlan);
                 }
             }
             if let Some(link) = state.router {

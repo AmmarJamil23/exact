@@ -33,6 +33,10 @@ fn s(v: &Value) -> &str {
     v.as_str().or(v["name"].as_str()).unwrap()
 }
 
+fn table_bit(index: usize) -> u64 {
+    1u64 << index.min(63)
+}
+
 /// `f(item)` for each item, each followed by a newline.
 fn lines<T>(items: impl IntoIterator<Item = T>, f: impl Fn(T) -> String) -> String {
     items.into_iter().map(|i| f(i) + "\n").collect()
@@ -110,7 +114,14 @@ fn rust_type(ty: &str, count: usize) -> String {
 }
 
 /// A record in Rust and C (which Swift imports), with a constructor of its plain fields.
-fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra: &[Value]) {
+fn record(
+    rust: &mut String,
+    c: &mut String,
+    name: &str,
+    fields: &[Value],
+    extra: &[Value],
+    defaults: &[Value],
+) {
     let all: Vec<_> = fields.iter().chain(extra).flat_map(stored).collect();
     let plain: Vec<_> =
         fields.iter().filter(|f| !matches!(s(&f[1]), "str" | "list")).flat_map(stored).collect();
@@ -119,7 +130,11 @@ fn record(rust: &mut String, c: &mut String, name: &str, fields: &[Value], extra
     let names = plain.iter().map(|(f, ..)| format!("{f}, ")).collect::<String>();
     let rest = if plain.len() < all.len() { "..Self::default()" } else { "" };
     let derive = "Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize";
-    let pub_fields = lines(&all, |(f, ty, n)| format!("pub {f}: {},", rust_type(ty, *n)));
+    let pub_fields = lines(&all, |(f, ty, n)| {
+        let attr =
+            if defaults.iter().any(|field| field[0] == *f) { "#[serde(default)]\n" } else { "" };
+        format!("{attr}pub {f}: {},", rust_type(ty, *n))
+    });
     w!(
         rust,
         "#[derive({derive})]\n\
@@ -246,55 +261,117 @@ fn kinds(table: &Value, rust: &mut String, swift: &mut String) {
     let floor = low(&table["hosts"][0]["focusable"]);
     w!(
         swift,
-        "extension SceneKind {{\n    func tier(_ flags: UInt32) -> SceneTier {{\n        let t: SceneTier\n        \
+        "extension SceneKind {{\n    @inline(__always)\n    func tier(_ flags: UInt32) -> SceneTier {{\n        let t: SceneTier\n        \
          switch self {{\n{uikit}        }}\n        \
          return flags & SceneFlag.focusable != 0 && t.rawValue < SceneTier.{floor}.rawValue ? .{floor} : t\n    }}\n}}\n"
     );
 }
 
-/// A row in a table that declares `raises` lifts its node to at least that tier on each host;
-/// a revision that upserts or removes such a row names the node, whose tier it can change.
+fn raises_tier(table: &Value) -> bool {
+    table["raises"].as_object().is_some_and(|raises| raises.keys().any(|host| host != "android"))
+}
+
+/// A row raises its node unless all fields in `raises_unless` match. Even a
+/// non-raising upsert can replace a raising row, so every change names its node.
 fn raises(table: &Value, rust: &mut String, swift: &mut String) {
-    let (mut held, mut named, mut uikit, mut scope_rows, mut scope_rem) =
-        <[String; 5]>::default().into();
+    let (mut held, mut named, mut uikit) = <[String; 3]>::default().into();
+    let (mut conditions, mut mask_cases, mut mask_overflow) = <[String; 3]>::default().into();
+    let mut raising_mask = 0u64;
+    let mut has_non_view = false;
     let hosts = list(&table["hosts"]);
-    for t in list(&table["tables"]).iter().filter(|t| {
-        t["raises"].as_object().is_some_and(|raises| raises.keys().any(|host| host != "android"))
-    }) {
+    let all_tables = list(&table["tables"]);
+    let named_bit =
+        |target: &str| all_tables.iter().position(|row| s(row) == target).map_or(0u64, table_bit);
+    let (authored_bit, title_bit, menu_bit, pointer_bit) = (
+        named_bit("Authored"),
+        named_bit("AdvisoryTitle"),
+        named_bit("ContextMenu"),
+        named_bit("PointerTarget"),
+    );
+    for (idx, t) in all_tables.iter().enumerate().filter(|(_, t)| raises_tier(t)) {
         let (name, rows, r) = (s(t), s(&t["rows"]), &t["raises"]);
         let (low, up) = (name.to_lowercase(), s(&r["uikit"]).to_lowercase());
+        raising_mask |= table_bit(idx);
         let tier = lines(hosts, |h| {
             let resolved = resolve_host_tier(r, h, &format!("table `{name}` raises"));
             format!("Host::{} => Tier::{resolved},", camel(s(h)))
         });
-        if name == "PaintOrder" {
-            // Only an isolating or non-level-0 PaintOrder row (|rank| > 1, e.g. explicit z-index,
-            // or isolated == 1) raises a transparent box to a view boundary; level-0 rank == 1
-            // positioned wrappers (such as routed columns) stay viewless so navigation containment
-            // and view budgets remain unchanged.
-            w!(held, "if self.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| row.rank != 1 || row.isolated != 0) {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
+        let conditional = t.get("raises_unless").is_some();
+        let raises = if let Some(exception) = t.get("raises_unless") {
+            let predicate = exception
+                .as_object()
+                .expect("raises_unless must name fields")
+                .iter()
+                .map(|(field, value)| {
+                    assert!(
+                        list(&t["fields"])
+                            .iter()
+                            .any(|f| f[0] == *field && matches!(s(&f[1]), "u32" | "i64")),
+                        "{name}.{field} must be an integer field"
+                    );
+                    let value = value.as_i64().expect("raises_unless expects integers");
+                    format!("row.{field} != {value}")
+                })
+                .collect::<Vec<_>>()
+                .join(" || ");
+            assert!(!predicate.is_empty(), "empty raises_unless on {name}");
+            w!(conditions, "        case .{low}:\n            let row = raw.assumingMemoryBound(to: ExactScene{name}.self).pointee\n            return {predicate}\n");
+            format!("self.{rows}.get(&u64::from(node)).is_some_and(|(row, _)| {predicate})")
         } else {
-            w!(held, "if self.{rows}.contains_key(&u64::from(node)) {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
-        }
+            w!(conditions, "        case .{low}: return true\n");
+            format!("self.{rows}.contains_key(&u64::from(node))")
+        };
+        let row_check = if conditional {
+            format!("SceneTable.{low}.raisesTier(row(.{low}))")
+        } else {
+            format!("row(.{low}) != nil")
+        };
+        let (action_stmt, direct_line) = if up == "view" {
+            ("return .view".to_string(), format!("if {row_check} {{ return .view }}"))
+        } else {
+            has_non_view = true;
+            (
+                format!("t = .{up}"),
+                format!("if t.rawValue < SceneTier.{up}.rawValue && {row_check} {{ t = .{up} }}"),
+            )
+        };
+        w!(held, "if {raises} {{ let r = match host {{ {tier} }}; if r as u32 > t as u32 {{ t = r; }} }}\n");
         w!(named, "n.extend(self.{rows}.iter().map(|r| r.node));\nn.extend(self.removals.iter().filter(|x| x.table == Table::{name} as u32).map(|x| x.key as u32));\n");
-        w!(uikit, "if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ t = .{up} }}\n");
-        w!(scope_rows, "        for r in {rows} {{ out.append(r.node) }}\n");
-        if !scope_rem.is_empty() {
-            scope_rem.push_str(", ");
+        w!(
+            uikit,
+            "        if t.rawValue < SceneTier.{up}.rawValue && has(.{low}) {{ {action_stmt} }}\n"
+        );
+        if idx < 63 {
+            w!(mask_cases, "            case {idx}: {direct_line}\n");
+        } else {
+            w!(mask_overflow, "                {direct_line}\n");
         }
-        w!(scope_rem, "SceneTable.{low}.rawValue");
     }
-    let rem_loop = if scope_rem.is_empty() {
-        String::new()
+    if !mask_overflow.is_empty() {
+        w!(mask_cases, "            case 63:\n{mask_overflow}");
+    }
+    let tier_bind = if has_non_view { "var t = tier" } else { "let t = tier" };
+    let active_tier_body = if raising_mask == 0 {
+        "        return tier\n".to_string()
     } else {
         format!(
-            "        for r in removals {{\n            switch r.table {{\n            case {scope_rem}: out.append(UInt32(truncatingIfNeeded: r.key))\n            default: break\n            }}\n        }}\n"
+            "        {tier_bind}\n        if t == .view {{ return .view }}\n        \
+             let active = activeTables & 0x{raising_mask:x}\n        if active == 0 {{ return t }}\n        \
+             if activeTables == ~0 {{ return tier {{ $0.raisesTier(row($0)) }} }}\n        \
+             var rem = active\n        while rem != 0 {{\n            let bit = rem.trailingZeroBitCount\n            \
+             rem &= rem - 1\n            switch bit {{\n{mask_cases}            default: break\n            }}\n        }}\n        \
+             return t\n"
         )
     };
     w!(rust, "impl Sides {{\n/// The node's tier on `host`: `own`, raised by the node's rows.\npub fn tier(&self, node: u32, host: Host, own: Tier) -> Tier {{\nlet mut t = own;\n{held}t\n}}\n}}\n\
         impl Revision {{\n/// The nodes whose rows this revision upserts or removes in a table that raises a tier.\npub fn raising(&self) -> Vec<u32> {{\nlet mut n = vec![];\n{named}n\n}}\n}}\n");
-    w!(swift, "extension ExactSceneNode {{\n    /// The node's UIKit tier, given whether it holds a row in a table: its kind's, raised by its rows.\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        var t = tier\n{uikit}        return t\n    }}\n}}\n\
-        extension SceneRevision {{\n    /// The nodes whose tier this revision can change without their records.\n    var raising: [UInt32] {{\n        var out: [UInt32] = []\n{scope_rows}{rem_loop}        return out\n    }}\n}}\n");
+    w!(swift, "extension SceneTable {{\n    static let authoredBit: UInt64 = 0x{authored_bit:x}\n    \
+        static let advisoryTitleBit: UInt64 = 0x{title_bit:x}\n    \
+        static let contextMenuBit: UInt64 = 0x{menu_bit:x}\n    \
+        static let pointerTargetBit: UInt64 = 0x{pointer_bit:x}\n    \
+        @inline(__always)\n    func raisesTier(_ raw: UnsafeRawPointer?) -> Bool {{\n        guard let raw else {{ return false }}\n        switch self {{\n{conditions}        default: return false\n        }}\n    }}\n}}\n\
+        extension ExactSceneNode {{\n    /// The node's UIKit tier, raised by its active rows.\n    @inline(__always)\n    func tier(_ has: (SceneTable) -> Bool) -> SceneTier {{\n        {tier_bind}\n        if t == .view {{ return .view }}\n{uikit}        return t\n    }}\n    \
+        /// The node's UIKit tier, probing only tables present in `activeTables`.\n    @inline(__always)\n    func tier(activeTables: UInt64, row: (SceneTable) -> UnsafeRawPointer?) -> SceneTier {{\n{active_tier_body}    }}\n}}\n");
 }
 
 /// The side tables' generic access.
@@ -374,9 +451,9 @@ fn revision_arrays(table: &Value) -> Vec<RevisionArray<'_>> {
     let arenas = list(&table["arenas"]).iter().map(|a| {
         (s(a), s(&a["rust"]), s(&a["swift"]).into(), s(&a["doc"]).into(), a["sparse"] == true)
     });
-    // Each array keeps its number in every catalogue and in each reader generated from one:
-    // the tables, the arenas, then a sparse table only some catalogues carry (its number held
-    // in the others), then a sparse arena, added last.
+    // The audio version bit distinguishes catalogues with one extra table before
+    // the arenas. Within each family, reserve the sparse table's number even when
+    // absent so the sparse arena that follows keeps its number.
     let (extensions, by_table): (Vec<_>, Vec<_>) = by_table.partition(|a| a.4);
     let (sparse, arenas): (Vec<_>, Vec<_>) = arenas.partition(|a| a.4);
     let held = table["reserved_arrays"].as_u64().unwrap_or(0) as usize;
@@ -449,18 +526,10 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
          /// Visit every side table.\npub fn each_side<V: Visit>(v: &mut V) {{\n{each}}}\n{}",
         lines(&sides, |t| side(t))
     );
-    let presented = sides
-        .iter()
-        .filter(|t| t["presented"] == true)
-        .map(|t| format!("        for r in {} {{ out.append(r.node) }}\n", s(&t["rows"])))
-        .collect::<String>();
-    w!(
-        swift,
-        "extension SceneRevision {{\n    var presented: [UInt32] {{\n        var out: [UInt32] = []\n{presented}        return out\n    }}\n}}\n"
-    );
+    codegen_swift::node_ids(table, swift);
     let typed = lines(&arrays, |a| {
         format!(
-            "var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
+            "@inline(__always) var {}: UnsafeBufferPointer<{}> {{ rows(.{}) }}",
             a.field,
             a.swift,
             a.field.replace('_', "")
@@ -468,8 +537,9 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
     });
     w!(
         swift,
-        "protocol SceneRevision {{\n    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer?\n}}\n\
-         extension SceneRevision {{\n    private func rows<T>(_ array: SceneArray) -> UnsafeBufferPointer<T> {{\n        var n = 0\n        \
+        "protocol SceneRevision {{\n    var tableMask: UInt64 {{ get }}\n    func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer?\n}}\n\
+         extension SceneRevision {{\n    @inline(__always) var tableMask: UInt64 {{ ~0 }}\n    \
+         @inline(__always) private func rows<T>(_ array: SceneArray) -> UnsafeBufferPointer<T> {{\n        var n = 0\n        \
          return UnsafeBufferPointer(start: rows(array, &n)?.assumingMemoryBound(to: T.self), count: n)\n    }}\n{typed}}}\n"
     );
 }
@@ -494,6 +564,11 @@ fn colour_roles(table: &Value, kernel: &Value, rust: &mut String) {
         Some(format!(\"{{reader}} does not present platform colour role `{{prefix}}{{name}}` for {{property}} (node {{}}); select a reader for that role\", self.node))\n}}\n}}\n");
 }
 
+fn swift_traits(v: &Value) -> String {
+    let names = v.as_array().into_iter().flatten().map(|t| format!(".{}", s(t)));
+    format!("[{}]", names.collect::<Vec<_>>().join(", "))
+}
+
 /// The accessibility state an `Authored` row carries, and the UIKit presentation of the roles
 /// and states the accessibility source presents, compiled only into an app that uses one.
 fn access(table: &Value, rust: &mut String) -> String {
@@ -507,19 +582,15 @@ fn access(table: &Value, rust: &mut String) -> String {
         format!("    static let {}: UInt32 = 1 << {i}", s(st))
     });
     w!(swift, "enum SceneState {{\n{bits}}}\n");
-    let traits = |v: &Value| {
-        let t = v.as_array().map_or(vec![], |t| t.iter().map(|t| format!(".{}", s(t))).collect());
-        format!("[{}]", t.join(", "))
-    };
     let roles = list(&table["roles"]);
     let mapped = roles.iter().filter(|r| r["uikit"]["feature"] == "accessibility");
     let access = lines(mapped, |r| {
         let u = &r["uikit"];
         let flag = |k: &str| u[k].as_bool().unwrap_or(false);
-        let base_traits = traits(&u["traits"]);
+        let base_traits = swift_traits(&u["traits"]);
         let (prep, traits_expr) = match u["ios17_traits"].as_array().filter(|t| !t.is_empty()) {
             Some(_) => {
-                let extra = traits(&u["ios17_traits"]);
+                let extra = swift_traits(&u["ios17_traits"]);
                 (
                     format!(
                         "\n            var t: UIAccessibilityTraits = {base_traits}\n            if #available(iOS 17.0, *) {{ t.formUnion({extra}) }}\n           "
@@ -547,6 +618,11 @@ fn access(table: &Value, rust: &mut String) -> String {
     let control =
         roles.iter().filter(|r| r["control"] == true).map(|r| format!(".{}", swift_case(s(r))));
     let control = control.collect::<Vec<_>>().join(", ");
+    let control_body = if control.is_empty() {
+        "false".to_string()
+    } else {
+        format!("switch self {{ case {control}: return true; default: return false }}")
+    };
     let selected = states
         .iter()
         .filter(|st| st["uikit"] == "selected")
@@ -557,7 +633,7 @@ fn access(table: &Value, rust: &mut String) -> String {
         "/// A role's UIKit presentation: an element with traits, or a container that is no element.\n\
          struct SceneAccess {{ let element: Bool; let traits: UIAccessibilityTraits; let container: UIAccessibilityContainerType; let named: Bool; let modal: Bool; let percent: Bool }}\n\
          extension SceneRole {{\n    /// The accessibility source's presentation, or nil for a role the core applier presents.\n    var access: SceneAccess? {{\n        switch self {{\n{access}        default: return nil\n        }}\n    }}\n    \
-         /// A role a person operates: its content names it and is not read apart.\n    var control: Bool {{ [{control}].contains(self) }}\n}}\n\
+         /// A role a person operates: its content names it and is not read apart.\n    var control: Bool {{ {control_body} }}\n}}\n\
          /// The traits a node's state adds to its role's.\nfunc stateTraits(_ state: UInt32) -> UIAccessibilityTraits {{ state & ({selected}) != 0 ? .selected : [] }}\n"
     );
     swift
@@ -568,6 +644,7 @@ mod codegen_kotlin;
 mod codegen_layout;
 mod codegen_motion;
 mod codegen_shadow;
+mod codegen_swift;
 mod native_build;
 mod vector_build;
 fn main() {
@@ -576,7 +653,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_canvas_measure)");
     for cfg in [
         "typography",
+        "audio",
         "native",
+        "geometry_observers",
         "host_appkit",
         "scene_admission",
         "scene_colours",
@@ -612,6 +691,7 @@ fn main() {
         "codegen_layout.rs",
         "codegen_motion.rs",
         "codegen_shadow.rs",
+        "codegen_swift.rs",
         "native_build.rs",
         "vector_build.rs",
         "src/revision.rs",
@@ -664,15 +744,15 @@ fn main() {
     fs::write(out.join("MotionWire.swift"), motion_swift).unwrap();
     fs::copy("src/revision.rs", out.join("body-images.rs")).unwrap();
     let mut table = read_table("tables/scene.json");
-    table["uikit_styles"]["native"] = Value::Array(
-        table["native_style_groups"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .map(Value::String)
-            .collect(),
-    );
+    select_geometry(&mut table, env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some());
+    table["uikit_styles"]["native"] =
+        table["native_style_groups"].as_object().unwrap().keys().cloned().collect();
+    if !images && env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some() {
+        audio_headers(&table, &out);
+    }
+    if env::var_os("CARGO_CFG_EXACT_AUDIO").is_none() {
+        omit(&mut table, &["tables"], "audio");
+    }
     let mut vectors_base = table.clone();
     omit(&mut vectors_base, &["tables"], "tier2_text");
     for (flavor, suffix) in [
@@ -687,7 +767,7 @@ fn main() {
         generate_tier2_headers(&table);
     }
     let runtime = Runtime::from_cargo();
-    table = runtime.vectors(&table);
+    table = runtime.catalogue(&table);
     if !runtime.tier2_text {
         omit(&mut table, &["tables"], "tier2_text");
     }
@@ -724,6 +804,19 @@ fn main() {
     }
 }
 
+fn select_geometry(table: &mut Value, enabled: bool) {
+    if enabled {
+        let events = table["geometry_events"].take();
+        table["native_events"].as_array_mut().unwrap().extend(list(&events).iter().cloned());
+        for row in table["tables"].as_array_mut().unwrap() {
+            if let Value::Array(fields) = row["geometry_fields"].take() {
+                row["native_fields"].as_array_mut().unwrap().extend_from_slice(&fields);
+                row["default_fields"] = Value::Array(fields);
+            }
+        }
+    }
+}
+
 pub(crate) fn read_table(path: &str) -> Value {
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
@@ -750,7 +843,16 @@ impl Runtime {
         }
     }
 
-    fn vectors(&self, table: &Value) -> Value {
+    fn catalogue(&self, table: &Value) -> Value {
+        // Android's tier mask records presence alone, including for Android-only rows.
+        for row in list(&table["tables"]).iter().filter(|row| row.get("raises_unless").is_some()) {
+            assert_eq!(
+                row["raises"]["android"],
+                "Nothing",
+                "{} must not raise the Android tier",
+                s(row)
+            );
+        }
         let flavor = if self.admission {
             3
         } else if self.native {
@@ -790,9 +892,13 @@ impl Runtime {
 }
 
 #[cfg(test)]
-pub(crate) fn selected_android(source: Value, runtime: &Runtime) -> Value {
-    let mut selected = runtime.vectors(&source);
+pub(crate) fn selected_android(mut source: Value, runtime: &Runtime) -> Value {
+    select_geometry(&mut source, cfg!(exact_geometry_observers));
+    let mut selected = runtime.catalogue(&source);
+    omit(&mut selected, &["tables"], "audio");
     runtime.filter(&mut selected);
+    #[cfg(all(target_os = "android", not(exact_sdui)))]
+    omit(&mut selected, &["tables"], "sdui");
     runtime.reader_table(selected)
 }
 
@@ -841,7 +947,7 @@ fn focus_extension_layouts(table: &Value) {
     let layouts = codegen_layout::records(list(&focus["records"]), false);
     for (row, layout) in list(&focus["records"]).iter().zip(layouts) {
         let (name, fields) = (s(row), list(&row["fields"]));
-        record(&mut rust, &mut c, name, fields, &[]);
+        record(&mut rust, &mut c, name, fields, &[], &[]);
         layout.rust(&mut rust);
     }
     codegen_layout::rust_catalogue(
@@ -853,6 +959,36 @@ fn focus_extension_layouts(table: &Value) {
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("scene-focus-layouts.rs"), rust).unwrap();
+}
+
+// Audio has a side row only in per-app UIKit archives. Generate the matching
+// header selector alongside its catalogues so the two cannot disagree.
+fn audio_headers(source: &Value, out: &std::path::Path) {
+    let mut arms = String::new();
+    for vectors in [false, true] {
+        for admission in [false, true] {
+            for tier2 in [false, true] {
+                for images in [false, true] {
+                    let runtime = Runtime {
+                        admission,
+                        native: true,
+                        typography: true,
+                        images,
+                        vectors,
+                        tier2_text: tier2,
+                    };
+                    let mut selected = runtime.catalogue(source);
+                    runtime.filter(&mut selected);
+                    let table = runtime.reader_table(selected);
+                    let key = format!("{admission},{vectors},{images},{tier2}");
+                    let suffix = format!("-audio-{}", key.replace(',', "-"));
+                    generate(&table, &suffix);
+                    w!(arms, "({key}) => scene_header_pair!({suffix:?}),\n");
+                }
+            }
+        }
+    }
+    fs::write(out.join("audio_headers.rs"), format!("match selection {{ {arms} }}")).unwrap();
 }
 
 fn generate_tier2_headers(source: &Value) {
@@ -886,7 +1022,7 @@ fn generate_vector_headers(source: &Value, flavor: u64, suffix: &str) {
     if env!("CARGO_PKG_NAME") == "exact-scene"
         && env::var_os("CARGO_FEATURE_NATIVE_HEADERS").is_some()
     {
-        // Match the core publisher's image-free table after promoting the SVG role.
+        // Match the core publisher's image-free table.
         omit_images(&mut table);
         generate(&table, suffix.strip_prefix("-images").unwrap());
     }
@@ -899,7 +1035,7 @@ fn generate_pair(mut table: Value, suffix: &str) {
 }
 
 fn omit_images(table: &mut Value) {
-    omit(table, &["roles", "kinds", "tables", "records", "observations"], "images");
+    omit(table, &["kinds", "tables", "records", "observations"], "images");
 }
 
 fn omit(table: &mut Value, keys: &[&str], feature: &str) {
@@ -949,7 +1085,10 @@ fn generate(table: &Value, suffix: &str) {
     }
 }
 fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
-    let version = &table["version"];
+    let mut version = table["version"].as_u64().unwrap();
+    if list(&table["tables"]).iter().any(|row| row["feature"] == "audio") {
+        version |= table["audio_version_bit"].as_u64().unwrap();
+    }
     let mut rust = format!("pub const SCHEMA: u32 = {version};\n");
     let mut c = String::from("#pragma once\n#include <stdint.h>\n");
     let mut swift = format!(
@@ -1084,10 +1223,12 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     });
     let aliases = aliases.collect::<String>();
     let hosts = list(&table["hosts"]);
+    let implicit = |r: &Value| list(&table["kinds"]).iter().any(|k| k["role"] == r["name"]);
     let presented = roles.iter().flat_map(|r| hosts.iter().map(move |h| (r, h)));
     let presented = lines(presented, |(r, h)| {
         let on = match s(&h["roles"]) {
             "every" => true,
+            column if r[column] == "implicit" => implicit(r),
             column => {
                 let present_own = !r[column].is_null();
                 let present_base = host_inherits(h).is_some_and(|base| !r[base].is_null());
@@ -1122,6 +1263,10 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     );
     // A role UIKit does not present has no trait: the host refuses it before it is read.
     let trait_of = |r: &Value| {
+        // An implicit role must work even when no authored role selects the presenter.
+        if r["uikit"]["implicit"] == true && implicit(r) {
+            return swift_traits(&r["uikit"]["traits"]);
+        }
         let Some(base) = r["uikit"].as_str().filter(|t| !t.is_empty()) else {
             return "[]".into();
         };
@@ -1145,7 +1290,23 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let mut layout_code = String::new();
     for (r, layout) in rows().zip(layouts) {
         let extra = r["native_fields"].as_array().filter(|_| native);
-        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra.map_or(&[], Vec::as_slice));
+        let extra = extra.map_or(&[][..], Vec::as_slice);
+        let geometry = r["geometry_fields"].as_array().filter(|_| native);
+        if let Some(fields) = geometry {
+            w!(c, "#ifdef EXACT_GEOMETRY_OBSERVERS\n");
+            let expanded = [extra, fields.as_slice()].concat();
+            record(&mut String::new(), &mut c, s(r), list(&r["fields"]), &expanded, &[]);
+            for event in list(&table["geometry_events"]) {
+                let name = s(&event[0]).to_uppercase();
+                w!(c, "#define EXACT_GEOMETRY_{name} {}U\n", event[1]);
+            }
+            w!(c, "#else\n");
+        }
+        let defaults = r["default_fields"].as_array().map_or(&[][..], Vec::as_slice);
+        record(&mut rust, &mut c, s(r), list(&r["fields"]), extra, defaults);
+        if geometry.is_some() {
+            w!(c, "#endif\n");
+        }
         layout.rust(&mut layout_code);
         if let Some(flags) = r["order_flags"].as_object() {
             let name = s(r);
@@ -1181,13 +1342,77 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let access = access(table, &mut rust);
     revision(table, &mut rust, &mut swift);
     raises(table, &mut rust, &mut swift);
+    let hidden = list(&table["states"]).iter().position(|st| s(st) == "hidden").unwrap();
+    w!(swift, "private let sceneHidden: UInt32 = 1 << {hidden}\n");
     swift.push_str(
-        r#"func sceneString(_ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32) -> String {
-    String(decoding: UnsafeBufferPointer(rebasing: arena[Int(offset)..<Int(offset + count)]), as: UTF8.self)
+        r#"@inline(__always)
+func sceneTableMask(_ tables: UInt64) -> UInt64 {
+    tables == 0 ? ~0 : tables
+}
+@inline(__always)
+func sceneLiveTables(_ header: UnsafePointer<ExactSceneHeader>) -> UInt64 {
+    // A delta names only changed tables. Older rows can still raise a node's tier.
+    header.pointee.whole != 0 ? sceneTableMask(header.pointee.tables) : ~0
+}
+@inline(__always)
+func sceneApplyHiddenRoots<R: SceneRevision>(
+    _ revision: R, _ header: UnsafePointer<ExactSceneHeader>, into hiddenRoots: inout Set<UInt32>
+) -> [UInt32] {
+    let whole = header.pointee.whole != 0
+    let mask = sceneTableMask(header.pointee.tables)
+    var changed: [UInt32] = []
+    if whole {
+        hiddenRoots = []
+    } else if !hiddenRoots.isEmpty, mask & (SceneTable.authoredBit | (1 << SceneTable.node.rawValue)) != 0 {
+        for r in revision.removals
+        where r.table == SceneTable.authored.rawValue || r.table == SceneTable.node.rawValue {
+            let id = UInt32(truncatingIfNeeded: r.key)
+            if hiddenRoots.remove(id) != nil { changed.append(id) }
+        }
+    }
+    if mask & SceneTable.authoredBit != 0 {
+        for r in revision.roles {
+            if r.state & sceneHidden != 0 {
+                if hiddenRoots.insert(r.node).inserted && !whole { changed.append(r.node) }
+            } else if hiddenRoots.remove(r.node) != nil {
+                changed.append(r.node)
+            }
+        }
+    }
+    guard !changed.isEmpty else { return changed }
+    if hiddenRoots.isEmpty {
+        hiddenRoots = []
+    } else if hiddenRoots.capacity > 32 && hiddenRoots.count * 4 <= hiddenRoots.capacity {
+        var compact = Set<UInt32>(minimumCapacity: hiddenRoots.count)
+        for id in hiddenRoots { compact.insert(id) }
+        hiddenRoots = compact
+    }
+    return changed
+}
+@inline(__always)
+func sceneNodes(
+    _ all: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt32>?,
+    _ node: (UInt32) -> UnsafePointer<ExactSceneNode>?
+) -> [ExactSceneNode] {
+    var count = 0
+    guard let ptr = all(&count), count > 0 else { return [] }
+    var out: [ExactSceneNode] = []
+    out.reserveCapacity(count)
+    for i in 0..<count {
+        if let n = node(ptr[i]) { out.append(n.pointee) }
+    }
+    return out
+}
+@inline(__always)
+func sceneString(_ arena: UnsafeBufferPointer<UInt8>, _ offset: UInt32, _ count: UInt32) -> String {
+    guard count > 0 else { return "" }
+    let start = Int(offset)
+    let bytes = UnsafeBufferPointer(rebasing: arena[start..<(start + Int(count))])
+    return String(decoding: bytes, as: UTF8.self)
 }
 extension ExactSceneNode {
-    var tier: SceneTier { SceneKind(rawValue: kind)!.tier(flags) }
-    var frame: CGRect { CGRect(x: Double(x), y: Double(y), width: Double(width), height: Double(height)) }
+    @inline(__always) var tier: SceneTier { SceneKind(rawValue: kind)!.tier(flags) }
+    @inline(__always) var frame: CGRect { CGRect(x: Double(x), y: Double(y), width: Double(width), height: Double(height)) }
 }
 "#,
     );

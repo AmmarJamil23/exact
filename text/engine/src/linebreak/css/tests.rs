@@ -9,7 +9,7 @@ fn flow_of(cells: usize, cell: impl Fn(usize) -> (char, ItemKind)) -> Flow {
         let (ch, kind) = cell(index);
         flow.push_raw(ch, index..index + 1, 0, kind, false);
     }
-    flow.finish_indices();
+    crate::work::finish(flow.finish_indices(&mut Default::default()));
     flow
 }
 

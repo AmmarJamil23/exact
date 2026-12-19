@@ -135,6 +135,7 @@ fn a_refused_order_reservation_preserves_the_turn() {
 fn order_edits_survive_each_allocation_refusal() {
     for (n, removal) in [
         (0, false),
+        (1, false),
         (4, false),
         (6, false),
         (32, false),
@@ -161,7 +162,7 @@ fn order_edits_survive_each_allocation_refusal() {
             let (result, reached) = refuse(0, at, || edit(&mut tree));
             if !reached {
                 assert_eq!(result, Ok(()));
-                assert!(at != 0, "each family exercised a refusal");
+                assert_eq!(at == 0, n == 0, "only a singleton needs no reservation");
                 break;
             }
             assert_eq!(
@@ -177,6 +178,101 @@ fn order_edits_survive_each_allocation_refusal() {
             }
             edit(&mut tree).unwrap();
         }
+    }
+}
+
+#[test]
+fn replacing_all_children_builds_only_the_retained_spans() {
+    use exact_core::splices::*;
+    #[cfg(target_pointer_width = "64")]
+    assert!(std::mem::size_of::<PendingSplices>() <= 96);
+    let parent = SlotId::initial(90);
+    let mut order = ChildOrder::default();
+    let ids = [4, 7, 1].map(|slot| SlotId {
+        slot,
+        generation: 3,
+    });
+    for (n, limit) in [(1, 0), (2, 0), (3, 2), (2, 0), (1, 0), (0, 0)] {
+        let base = SceneBase {
+            acknowledged: 2,
+            frozen: Some(3),
+            head: 4,
+        };
+        REQUEST.set(Some((0, usize::MAX)));
+        let pending = PendingSplices::new(base, parent, order.clone());
+        let (_, left) = REQUEST.replace(None).unwrap();
+        assert_eq!(left, usize::MAX);
+        let insert = ids[..n].to_vec();
+        let edits = [SpliceEdit::Replace {
+            index: 0,
+            remove: order.len(),
+            insert: insert.clone(),
+        }];
+        let turn = |anchors| TurnSplices {
+            base,
+            parent,
+            anchors,
+            edits: &edits,
+            head: 5,
+        };
+        let anchors = [(0, SlotId::initial(4))];
+        assert!(matches!(
+            coalesce_splices(&pending, turn(&anchors)),
+            Err(CoreFault::StaleBase)
+        ));
+        REQUEST.set(Some((0, usize::MAX)));
+        let next = coalesce_splices(&pending, turn(&[]));
+        let (_, left) = REQUEST.replace(None).unwrap();
+        let next = next.unwrap();
+        assert!(
+            usize::MAX - left <= limit,
+            "length {n} allocated {}",
+            usize::MAX - left
+        );
+        assert_eq!(next.encoded_len(), 21 + 8 * n);
+        assert_eq!(
+            next.records(),
+            [D2Splice {
+                parent,
+                index: 0,
+                remove_count: order.len(),
+                inserted_slice: insert
+            }]
+        );
+        assert_eq!(next.order().len(), n as u32);
+        order = next.order().clone();
+    }
+}
+
+#[test]
+fn a_single_row_keeps_its_handle_and_width_without_allocating() {
+    let mut tree = CountedOrderTree::default();
+    let id = SlotId::initial(7);
+    for width in [0, 1, u32::MAX] {
+        let (result, requested) = refuse(0, 0, || {
+            let inserted = tree.insert_at(0, id, width)?;
+            let held = tree.clone();
+            let moved = tree.move_to_post_removal(id, 0)?;
+            let removed = tree.remove(id)?;
+            Ok::<_, CoreFault>((inserted, held, moved, removed))
+        });
+        assert!(!requested);
+        let (inserted, held, moved, removed) = result.unwrap();
+        assert_eq!(inserted, 0);
+        assert_eq!(moved, (0, 0, width));
+        assert_eq!(removed, (0, width));
+        assert!(tree.is_empty());
+        assert_eq!(held.iter().next(), Some(id));
+        assert_eq!(held.rendered_len(), width);
+    }
+    let marker = SlotId::initial(8);
+    for at in [0, 1] {
+        tree.insert_at(0, id, u32::MAX).unwrap();
+        tree.insert_at(at, marker, 0).unwrap();
+        tree.remove(marker).unwrap();
+        let (removed, requested) = refuse(0, 0, || tree.remove(id));
+        assert!(!requested);
+        assert_eq!(removed, Ok((0, u32::MAX)));
     }
 }
 
@@ -889,4 +985,260 @@ fn new_child_collections_share_insertion_storage() {
     for id in parents.iter() {
         assert_eq!(s.collection(id).unwrap().order().len(), 7);
     }
+}
+
+#[test]
+fn a_new_keyed_style_run_reserves_its_declarations_once() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        layout_seam::LayoutKind,
+        scene_delta::Field,
+        style_ir::{StyleOperand, StylePropId as P, StyleValue},
+        CoreSession,
+    };
+    let mut session = CoreSession::new(17);
+    session.set_layout_driver(Some(Box::new(Fixed::new())));
+    let id = session
+        .turn(|t| t.layout_node("", None, LayoutKind::Container, SPACE, Default::default()))
+        .unwrap();
+    common::settle(&mut session);
+    let requests = Cell::new(0);
+    let mut run = |refuse_first: bool| {
+        let fields = [P::WIDTH, P::MIN_HEIGHT, P::MAX_HEIGHT, P::HEIGHT, P::WIDTH]
+            .into_iter()
+            .zip(1..)
+            .map(|(p, n)| (Field::Style(p, true), Some(n)))
+            .collect();
+        session.turn(|t| {
+            t.set_style_value(id, P::WIDTH, None)?;
+            tree::publish_fields(
+                t,
+                id,
+                fields,
+                &Instances::default(),
+                &mut Instances::default(),
+                i32::eq,
+                |field, turn, id, value| {
+                    let Field::Style(p, _) = field else {
+                        unreachable!()
+                    };
+                    let length = value.map(|n| StyleOperand::Value(StyleValue::Length(*n)));
+                    // Only charge the setter, excluding journal snapshots and the cascade.
+                    let limit = if refuse_first { 0 } else { usize::MAX };
+                    REQUEST.set(Some((0, limit)));
+                    let result = turn.set_style_value(id, p, length);
+                    if let Some((_, left)) = REQUEST.replace(None) {
+                        requests.set(requests.get() + (limit - left));
+                    }
+                    result
+                },
+            )
+        })
+    };
+    assert_eq!(
+        run(true),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::AllocationRefused
+        )))
+    );
+    run(false).unwrap();
+    let style = session.computed_style(id).unwrap();
+    assert_eq!(style.width, StyleValue::Length(5));
+    assert_eq!(style.height, StyleValue::Length(4));
+    assert_eq!(requests.get(), 1);
+}
+
+#[test]
+fn a_run_of_unchanged_choices_needs_no_copy() {
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session
+        .turn(|t| {
+            let id = t.create_text("row")?;
+            t.set_style_choice(id, 4, 7)?;
+            t.set_style_choice_pair(id, 1, [2, 3])?;
+            Ok(id)
+        })
+        .unwrap();
+    common::settle(&mut session);
+    let mut requests = |pair| {
+        REQUEST.set(Some((0, usize::MAX)));
+        let result = session.turn(|t| {
+            t.set_style_choice(id, 4, 7)?;
+            if pair {
+                t.set_style_choice_pair(id, 1, [2, 3])?;
+            }
+            Ok(())
+        });
+        let (_, left) = REQUEST.replace(None).unwrap();
+        result.unwrap();
+        assert!(session.take_revision().is_none());
+        usize::MAX - left
+    };
+    requests(true);
+    assert_eq!(requests(true), requests(false));
+}
+
+#[test]
+fn each_field_run_needs_only_its_directory_entry() {
+    use exact_core::{
+        keyed::{instances::Instances, tree},
+        scene_delta::Field,
+    };
+    let mut session = exact_core::CoreSession::new(1);
+    let id = session.turn(|turn| turn.create_text("row")).unwrap();
+    let mut next = Instances::default();
+    for value in [1, 2] {
+        let before = next.clone();
+        let fields = vec![(Field::Role, Some(value))];
+        let original = fields.as_ptr();
+        session
+            .turn(|turn| {
+                REQUEST.set(Some((0, usize::MAX)));
+                let result = tree::publish_fields(
+                    turn,
+                    id,
+                    fields,
+                    &before,
+                    &mut next,
+                    i32::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                assert_eq!(usize::MAX - left, 1);
+                result
+            })
+            .unwrap();
+        assert_eq!(next.fields(id).as_ptr(), original);
+        assert_eq!(next.fields(id)[0].1, Some(value));
+        if value == 2 {
+            assert_eq!(before.fields(id)[0].1, Some(1));
+        }
+    }
+}
+
+#[test]
+fn a_fresh_child_only_copies_its_label_into_the_scene() {
+    use exact_core::{
+        keyed::{instances::Instances, text::Row, tree, Scalar},
+        layout_seam::LayoutKind,
+        CoreSession,
+    };
+
+    for name in [None, Some(""), Some("a/b:β")] {
+        let mut s = CoreSession::new(17);
+        s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+        let label = "長".repeat(337);
+        let node = tree::Node {
+            row: Row {
+                key: "key".into(),
+                text: Some(label.clone()),
+                test_id: name.map(str::to_owned),
+            },
+            declaration: 42,
+            kind: LayoutKind::Text,
+            fields: vec![],
+            children: vec![],
+        };
+        let parent = s
+            .turn(|turn| {
+                let id = turn.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Default::default(),
+                    Default::default(),
+                )?;
+                REQUEST.set(Some((label.len(), usize::MAX)));
+                let result = tree::reconcile(
+                    turn,
+                    id,
+                    vec![node],
+                    &Instances::default(),
+                    &mut Instances::default(),
+                    String::as_str,
+                    String::eq,
+                    |_, _, _, _| Ok(()),
+                );
+                let (_, left) = REQUEST.replace(None).unwrap();
+                result?;
+                assert_eq!(usize::MAX - left, 1);
+                Ok(id)
+            })
+            .unwrap();
+        let rows = s.collection(parent).unwrap();
+        let child = rows.iter().next().unwrap();
+        let row = rows.row(child).unwrap();
+        assert_eq!(rows.base().version, 1);
+        assert_eq!(row.text_role(), Some((true, name)));
+        assert_eq!(
+            row.fields(),
+            &[
+                Scalar::Utf8("key".into()),
+                Scalar::Utf8(label),
+                Scalar::Bool(name.is_some()),
+                Scalar::Utf8(name.unwrap_or_default().into()),
+                Scalar::Bool(true),
+                Scalar::U32(42),
+                Scalar::U32(LayoutKind::Text as u32)
+            ]
+        );
+    }
+}
+
+#[test]
+fn encoding_interleaved_children_allocates_only_the_output() {
+    use exact_core::layout_seam::LayoutKind::{Container, Text};
+    let mut s = exact_core::CoreSession::new(23);
+    s.set_layout_driver(Some(Box::new(Fixed::new())));
+    let root = s
+        .turn(|t| {
+            let root = t.layout_node("", None, Container, SPACE, Default::default())?;
+            for _ in 0..48 {
+                let parent = t.layout_node("", Some(root), Container, SPACE, Default::default())?;
+                t.layout_node("a", Some(parent), Text, SPACE, Default::default())?;
+                t.layout_node("b", Some(parent), Text, SPACE, Default::default())?;
+            }
+            Ok(root)
+        })
+        .unwrap();
+    let revision = s.take_revision().unwrap();
+    let delta = &revision.delta;
+    REQUEST.set(Some((0, usize::MAX)));
+    let encoded = delta.encode();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    let encoded = encoded.unwrap();
+    let splices: Vec<_> = delta.child_splices().collect();
+    assert_eq!(splices.len(), 49);
+    assert_eq!(splices[0].parent, root);
+    assert_eq!(splices[0].inserted_slice.len(), 48);
+    let mut tail = Vec::new();
+    for splice in splices {
+        tail.push(9);
+        for n in [
+            splice.parent.slot,
+            splice.parent.generation,
+            splice.index,
+            splice.remove_count,
+            splice.inserted_slice.len() as u32,
+        ] {
+            tail.extend(n.to_le_bytes());
+        }
+        for id in splice.inserted_slice {
+            tail.extend(id.slot.to_le_bytes());
+            tail.extend(id.generation.to_le_bytes());
+        }
+    }
+    assert!(encoded.ends_with(&tail));
+    assert_eq!(usize::MAX - left, 1);
+}
+
+#[test]
+fn creations_skip_the_update_buffer() {
+    let mut session = exact_core::CoreSession::new(11);
+    session.turn(|t| t.create_text("mounted")).unwrap();
+    REQUEST.set(Some((0, usize::MAX)));
+    let updates = session.pending_updates();
+    let (_, left) = REQUEST.replace(None).unwrap();
+    assert!(updates.is_none());
+    assert_eq!(usize::MAX - left, 0);
 }

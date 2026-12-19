@@ -108,6 +108,7 @@ private final class ResultPane: UIViewController {
       }
       priorBar = nil
       blank = nil
+      host?.refreshChromeTitles(nil, restored: nav)
       return
     }
     guard parent != nil else { return }
@@ -348,7 +349,7 @@ func layoutSearchPanes(_ host: SessionView) {
 }
 
 @MainActor
-func reportSearchKeyboards(_ host: SessionView) {
+func reportSearchOwners(_ host: SessionView) {
   guard let state = SearchPanes.installed(host) else { return }
   for pane in state.roots.values { pane.report() }
 }

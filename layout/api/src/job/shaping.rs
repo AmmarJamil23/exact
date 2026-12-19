@@ -426,3 +426,45 @@ impl<T: LayoutTree> LayoutJob<T> {
         Poll::NeedsShaping(batch)
     }
 }
+
+impl JobState {
+    // Prepared paragraphs are evicted with their nodes. The shaping cache
+    // shares results across nodes and can also hold outstanding tickets.
+    pub(super) fn trim_idle_shaping(&mut self) {
+        if self.shaping.as_ref().is_some_and(|s| {
+            let tables = s.tables();
+            tables.pending.is_empty() && tables.checking.is_empty()
+        }) {
+            self.shaping.take().unwrap().close(&self.arena);
+        }
+    }
+}
+
+#[test]
+fn a_burst_releases_idle_shaping_but_keeps_pending_tickets() {
+    let mut state = JobState::default();
+    let mut tables = ShapeTables::default();
+    tables.pending.insert(1, PendingShapes::default());
+    state.shaping = Some(Box::new(tables));
+    let mut work = Box::<Work>::default();
+    work.dirty_prev.reserve(160);
+    work.stack.reserve(64);
+    work.cold_obs.records.reserve(160);
+    work.cold_obs.bookmarks.reserve(160);
+    state.caches_peak = 160;
+    state.recycle_work(work);
+    let work = state.spare_work.as_ref().unwrap();
+    assert!(work.dirty_prev.capacity() <= 32);
+    assert!(work.stack.capacity() <= 16);
+    assert!(work.cold_obs.records.capacity() <= 64);
+    assert!(work.cold_obs.bookmarks.capacity() <= 32);
+    let store = state.shaping.as_mut().unwrap();
+    assert!(store.tables_mut().pending.remove(&1).is_some());
+    state.caches_peak = 160;
+    state.txn.active = true;
+    state.recycle_work(Box::default());
+    assert!(state.shaping.is_some());
+    state.txn.active = false;
+    state.recycle_work(Box::default());
+    assert!(state.shaping.is_none());
+}
