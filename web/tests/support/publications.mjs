@@ -308,13 +308,15 @@ component App:
         const first = await page.getByTestId('a').boundingBox();
         expect(await page.locator('[aria-posinset]').count()).toBe(0);
         await page.mouse.down();
-        await page.mouse.move(first.x+4, first.y+2, {steps:12});
+        // A grouped handle can fill the row. A diagonal start cedes the drag to swipe.
+        const x = first.x + first.width/2;
+        await page.mouse.move(x, first.y+2, {steps:12});
         await page.mouse.up();
         await page.getByText('c/a',{exact:true}).waitFor();
         const last = await page.getByTestId('c').boundingBox();
         await page.getByTestId('a').hover();
         await page.mouse.down();
-        await page.mouse.move(last.x+4,last.y+last.height-1,{steps:12});
+        await page.mouse.move(x,last.y+last.height-1,{steps:12});
         await page.mouse.up();
         await page.getByText('a/end',{exact:true}).waitFor();
       }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);

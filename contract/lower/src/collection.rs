@@ -227,9 +227,11 @@ fn reorder_section<'a>(attrs: &[Attr], sections: &'a [Node]) -> Option<&'a [Node
             let [Node::Each { body, .. }] = children.as_slice() else {
                 continue;
             };
+            // A native scene holds only one reorder record per node. The
+            // handle must be a descendant so it cannot replace its row.
             if tag == "column"
-                && matches!(body.as_slice(), [Node::Element { .. }])
-                && has_handle(body)
+                && matches!(body.as_slice(), [Node::Element { children, .. }]
+                if has_handle(children))
             {
                 return Some(children);
             }
@@ -451,7 +453,7 @@ impl Lowerer<'_> {
         if let Some(reorder) = reorder.filter(|_| !virtualized && section.is_none()) {
             let message = if grouped {
                 "In one section, put all rows in one `for` keyed by a string. \
-                 Give the list a literal `id` and its row one matching `reorderFor` handle. \
+                 Give the list a literal `id` and put one matching `reorderFor` handle inside the row. \
                  Otherwise remove `reorderdrop` and `reorderFor` or move the loop to a flat `list virtualized=true`."
                     .into()
             } else {

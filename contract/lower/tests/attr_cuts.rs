@@ -423,7 +423,8 @@ fn grouped_reorder_needs_one_section_with_string_keys_and_a_grip() {
     list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop
       section
         for item in rows key=item
-          row reorderFor="items"
+          row
+            box reorderFor="items"
             text item
 "#;
     compile(source, false).unwrap();
@@ -437,6 +438,7 @@ fn grouped_reorder_needs_one_section_with_string_keys_and_a_grip() {
     }
     for invalid in [
         source.replace("key=item", "key=1"),
+        source.replace("row\n            box reorderFor", "row reorderFor"),
         source.replace("reorderFor=\"items\"", "reorderFor=\"other\""),
         source.replace("reorderFor=\"items\"", ""),
         source.replace(
@@ -448,12 +450,12 @@ fn grouped_reorder_needs_one_section_with_string_keys_and_a_grip() {
             "        row\n          text \"fixed\"\n        for item",
         ),
         source.replace(
-            "row reorderFor=\"items\"",
-            "row\n            if item == \"a\"\n              box reorderFor=\"items\"",
+            "box reorderFor",
+            "if item == \"a\"\n              box reorderFor",
         ),
         source.replace(
-            "row reorderFor=\"items\"",
-            "row\n            for name in rows key=name\n              box reorderFor=\"items\"",
+            "box reorderFor",
+            "for name in rows key=name\n              box reorderFor",
         ),
         source.replace(
             "reorderdrop=drop",
