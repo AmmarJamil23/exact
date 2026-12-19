@@ -937,7 +937,7 @@ struct SendMeasure(Measure);
 unsafe impl Send for SendMeasure {}
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_inputs(
     bytes: *const u8,
@@ -968,7 +968,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
 }
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_inputs(
     bytes: *const u8,

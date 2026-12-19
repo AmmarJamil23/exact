@@ -440,6 +440,79 @@ pub(crate) enum Write {
     Property(SlotId, crate::scene_delta::PropertyWrite),
     Remove(SlotId),
 }
+impl crate::CoreSession {
+    /// Adjacent properties share one preimage. A checkpoint or a write to
+    /// another generation ends the run before it can touch the next node.
+    pub(crate) fn prepare_writes(
+        &mut self,
+        range: core::ops::Range<usize>,
+        epoch: u64,
+        dedup: bool,
+    ) -> Result<(), CoreFault> {
+        let mut recent: [Option<crate::scene_delta::Properties>; 8] = Default::default();
+        let mut recent_next = 0usize;
+        for run in self.scratch.writes[range]
+            .chunk_by(|a, b| matches!((a,b), (Write::Property(x,_),Write::Property(y,_)) if x == y))
+        {
+            let write = &run[0];
+            let id = match write {
+                Write::Create(id, _)
+                | Write::Set(id, _)
+                | Write::Property(id, _)
+                | Write::Remove(id) => *id,
+            };
+            #[cfg(debug_assertions)]
+            {
+                self.counters.arena_row_visits += 1;
+            }
+            if !self.arena.contains(id) {
+                return Err(CoreFault::StaleSlot);
+            }
+            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
+                self.scratch.touched.try_reserve(1)?;
+                self.scratch.touched.push(id);
+            }
+            match write {
+                Write::Create(_, text) => {
+                    self.nodes.insert(id, (text.clone(), Default::default()))?
+                }
+                Write::Set(_, text) => {
+                    let (slot_text, _) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
+                    *slot_text = text.clone();
+                }
+                Write::Property(..) => {
+                    let (_, fields) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
+                    let changes = run.iter().map(|w| {
+                        let Write::Property(_, field) = w else {
+                            unreachable!()
+                        };
+                        field
+                    });
+                    self.properties.update_run_in_place(fields, changes)?;
+                    if dedup && fields.is_sole() {
+                        if let Some(cached) = recent.iter().flatten().find(|c| *c == fields) {
+                            *fields = cached.clone();
+                        } else {
+                            recent[recent_next] = Some(fields.clone());
+                            recent_next = (recent_next + 1) & 7;
+                        }
+                    }
+                }
+                Write::Remove(_) => {
+                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
+                    if self.scene.visible(id) {
+                        self.arena
+                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
+                    } else {
+                        self.arena.recycle(id, &mut self.scratch.journal)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TurnScratch {
     pub document: Option<SlotId>,

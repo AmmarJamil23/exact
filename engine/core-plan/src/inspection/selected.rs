@@ -115,6 +115,10 @@ pub(super) fn needs_node_check<const SELECT: u32>(
         S::LayoutTransition,
     ];
     let sid = S::from_bit(u32::from(b.id));
+    #[cfg(any(not(exact_core_product), exact_vectors))]
+    if sid == Some(S::Transform) {
+        return rule.is_some();
+    }
     sid.is_some_and(|s| ALWAYS.contains(&s))
         || (sid == Some(S::FlexDirection) && sites::reverses_scroll(p, b))
         || (SELECT & BOUND_STYLE != 0
@@ -125,6 +129,31 @@ pub(super) fn needs_node_check<const SELECT: u32>(
             ))
         || (const { SELECT & support::PLAIN_TEXT_NONE != 0 }
             && rule.is_some()
-            && support::unread_style::<{ support::PLAIN_TEXT_NONE }>(b.id))
+            && style_selection::opt_out_row(b.id))
         || (SELECT & HIDDEN_TEXT != 0 && visibility::declaration(b))
+}
+
+pub(super) fn valid_clip_rule(
+    p: &Plan,
+    n: &exact_plan::NodesRow,
+    b: &exact_plan::BindingsRow,
+) -> bool {
+    (n.node_type == vocab::NodeType::Svg as u8 || sites::svg_part(n))
+        && literal_value(p, b).is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")))
+}
+
+#[cfg(not(any(exact_native, exact_core_no_std)))]
+pub(super) fn check_sheet_rows(p: &Plan, apple: bool, a: &mut Admission) {
+    if !a.used.contains_key("prop.navigationDetent")
+        && !a.used.contains_key("prop.navigationGrabber")
+    {
+        return;
+    }
+    for node in p.nodes.iter() {
+        for b in node.bindings.iter().map(|id| p.binding(id)) {
+            if b.kind == BindingKind::Prop {
+                native_tables::check_sheet(p, &node, &b, apple, a);
+            }
+        }
+    }
 }

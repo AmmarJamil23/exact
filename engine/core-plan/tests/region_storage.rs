@@ -2,39 +2,14 @@
 use exact_core_link::{boot, dynamic};
 use exact_core_plan::{PlanRef, StyleColumn};
 use exact_plan::{ActionsId, Plan};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 
-struct Counting;
-thread_local! {
-    static LIVE: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
-}
-fn count(blocks: isize, bytes: isize) {
-    let _ = LIVE.try_with(|live| {
-        let (n, size) = live.get();
-        live.set((n + blocks, size + bytes));
-    });
-}
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            count(1, layout.size() as isize);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count(-1, -(layout.size() as isize));
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
+#[path = "storage/allocations.rs"]
+mod allocations;
 
 fn held<T>(name: &str, build: impl FnOnce() -> T) -> (T, isize, isize) {
-    let (n, size) = LIVE.with(Cell::get);
+    let (n, size) = allocations::live();
     let result = build();
-    let (now, bytes) = LIVE.with(Cell::get);
+    let (now, bytes) = allocations::live();
     println!("{name} holds {} blocks and {} bytes", now - n, bytes - size);
     (result, now - n, bytes - size)
 }
@@ -42,7 +17,19 @@ fn held<T>(name: &str, build: impl FnOnce() -> T) -> (T, isize, isize) {
 const ROWS: u32 = 2000;
 
 fn plan() -> Plan {
-    let mut source = String::from("component App:\n  state show = false\n  state on = false\n  action reveal:\n    show = !show\n  action toggle:\n    on = !on\n  view:\n    column:\n      if show:\n");
+    let mut source = String::from(
+        "component App:
+  state show = false
+  state on = false
+  action reveal:
+    show = !show
+  action toggle:
+    on = !on
+  view:
+    column:
+      if show:
+",
+    );
     for i in 0..ROWS {
         source.push_str(&format!(
             "        text \"row{i}\" background-color=(on ? \"#112233\" : \"#445566\") height=16\n"
@@ -58,16 +45,16 @@ fn cold_rows() {
     let p = PlanRef::new(plan());
     let links = dynamic(StyleColumn::Web);
     let regions = links.regions.unwrap();
-    let (forest, n, bytes) = held("forest", || {
+    let (forest, forest_blocks, forest_bytes) = held("forest", || {
         (regions.lower)(&p, links.body.lower, links.styles, links.columns, None).unwrap()
     });
     drop(forest);
     let style = links.styles.unwrap();
-    let (paint, pn, pb) = held("paint", || {
+    let (paint, paint_blocks, paint_bytes) = held("paint", || {
         (style.paint.unwrap().prepare)(&p, style.parse, style.metric, links.style_column).unwrap()
     });
     drop(paint);
-    let (mut session, _, _) = held("boot", || {
+    let (mut session, blocks, boot_bytes) = held("boot", || {
         boot(&p, 1, Default::default(), StyleColumn::Web).unwrap()
     });
     assert_eq!(session.reader().node_at(1).unwrap().text, "closed");
@@ -96,8 +83,18 @@ fn cold_rows() {
             assert_eq!(reader.node_at(1).unwrap().text, "closed");
         }
     }
-    assert!(n < 30 && bytes < 200_000, "{n} {bytes}");
-    assert!(pn < 500 && pb < 160_000, "{pn} {pb}");
+    assert!(
+        forest_blocks < 30 && forest_bytes < 200_000,
+        "forest held {forest_blocks} blocks and {forest_bytes} bytes"
+    );
+    assert!(
+        paint_blocks < 500 && paint_bytes < 160_000,
+        "paint held {paint_blocks} blocks and {paint_bytes} bytes"
+    );
+    assert!(
+        blocks < 500 && boot_bytes < 300_000,
+        "boot held {blocks} blocks and {boot_bytes} bytes"
+    );
 }
 
 #[test]
@@ -168,9 +165,20 @@ fn hidden_derives_are_checked_at_boot_and_run_in_their_arm() {
     };
     p.code.to_mut().push(0xff);
     p.derives[0].body = invalid;
-    assert!(start(&p).is_err());
+    let error = start(&p).err().unwrap();
+    assert!(
+        error.contains("derives") && error.contains("UnknownOpcode"),
+        "{error}"
+    );
     p.derives[0].body = body;
     p.bindings.to_mut()[binding.0 as usize].expr = invalid;
-    assert!(start(&p).is_err());
-    assert!(n < 500 && bytes < 300_000, "{n} {bytes}");
+    let error = start(&p).err().unwrap();
+    assert!(
+        error.contains("bindings") && error.contains("UnknownOpcode"),
+        "{error}"
+    );
+    assert!(
+        n < 500 && bytes < 300_000,
+        "boot held {n} blocks and {bytes} bytes"
+    );
 }

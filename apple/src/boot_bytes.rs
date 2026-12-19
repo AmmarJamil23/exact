@@ -3,9 +3,9 @@
 //! returns their pages even when the allocator keeps freed slabs.
 use alloc::vec::Vec;
 
-pub struct BootBytes(pub(crate) Storage);
+pub struct BootBytes(Storage);
 
-pub(crate) enum Storage {
+enum Storage {
     Bundled(&'static [u8]),
     Heap(Vec<u8>),
     #[cfg(target_os = "macos")]
@@ -28,6 +28,9 @@ impl Drop for Storage {
 
 impl From<&[u8]> for BootBytes {
     fn from(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self(Storage::Heap(Vec::new()));
+        }
         if let Some(bundle) = crate::bundled_plan(bytes) {
             return Self(Storage::Bundled(bundle));
         }
@@ -67,4 +70,15 @@ impl core::ops::Deref for BootBytes {
             Storage::Mapped(ptr, len) => unsafe { core::slice::from_raw_parts(*ptr, *len) },
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_large_transient_plans_use_a_private_mapping() {
+    let input = vec![42; 1024 * 1024];
+    let small = BootBytes::from(&input[..input.len() - 1]);
+    assert!(matches!(small.0, Storage::Heap(_)));
+    let large = BootBytes::from(input.as_slice());
+    assert!(matches!(large.0, Storage::Mapped(..)));
+    assert_eq!(&*large, input);
 }

@@ -38,6 +38,7 @@ impl CoreLayoutDriver {
             text_saved,
             styled,
             styled_before,
+            default_viewport: _,
             intrinsic,
             intrinsic_before,
             reservations,

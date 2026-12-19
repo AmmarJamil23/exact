@@ -28,7 +28,8 @@ applier_lines = 19000
 # One step covers sorted sheet detents and bar refresh settling exclusions.
 # One step covers foldable posture spring coordination, paint layer handoffs and target reconciliation (LLP 1245.000).
 # One step covers independent date and time controls and shared picker presentation (LLP 1172.001).
-swift_lines = 27000
+# One step covers grouped card coloring in the attached UIKit inspector (LLP 1263.001).
+swift_lines = 27500
 
 [device.hello]
 owed = 3781968

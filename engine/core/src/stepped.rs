@@ -187,49 +187,11 @@ impl CoreSession {
             yield_checkpoint().await;
         }
         let writes_end = self.scratch.writes.len();
-        for i in mark.writes..writes_end {
-            if i != mark.writes && (i - mark.writes) % WRITE_CHUNK == 0 {
+        for start in (mark.writes..writes_end).step_by(WRITE_CHUNK) {
+            if start != mark.writes {
                 yield_checkpoint().await;
             }
-            let id = match &self.scratch.writes[i] {
-                Write::Create(id, _)
-                | Write::Set(id, _)
-                | Write::Property(id, _)
-                | Write::Remove(id) => *id,
-            };
-            #[cfg(debug_assertions)]
-            {
-                self.counters.arena_row_visits += 1;
-            }
-            if !self.arena.contains(id) {
-                return Err(CoreFault::StaleSlot);
-            }
-            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
-                self.scratch.touched.try_reserve(1)?;
-                self.scratch.touched.push(id);
-            }
-            match &self.scratch.writes[i] {
-                Write::Create(_, text) => {
-                    self.nodes.insert(id, (text.clone(), Default::default()))?
-                }
-                Write::Set(_, text) => {
-                    let (slot_text, _) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
-                    *slot_text = text.clone();
-                }
-                Write::Property(_, write) => {
-                    let (_, fields) = self.nodes.get_mut(id).ok_or(CoreFault::StaleSlot)?;
-                    self.properties.update_in_place(fields, write)?;
-                }
-                Write::Remove(_) => {
-                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
-                    if self.scene.visible(id) {
-                        self.arena
-                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
-                    } else {
-                        self.arena.recycle(id, &mut self.scratch.journal)?;
-                    }
-                }
-            }
+            self.prepare_writes(start..(start + WRITE_CHUNK).min(writes_end), epoch, false)?;
         }
         if writes_end > mark.writes {
             yield_checkpoint().await;
