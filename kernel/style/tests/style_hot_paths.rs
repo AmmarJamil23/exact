@@ -248,3 +248,301 @@ fn bench_kernel_style_hot_paths() {
         "{p_allocs} allocations without relative rows"
     );
 }
+
+#[test]
+fn style_tree_index_inheritance_select_and_zero_alloc_hot_paths() {
+    // Mix dense IDs and sparse IDs (> 65536) in one tree.
+    let sparse_id = 100_005u32;
+    let mut tree = build_deep_tree(31, true);
+    let mut sparse_style = StyleProps::default();
+    sparse_style
+        .set_dynamic(StyleId::PaddingTop, &StyleValue::Text("1em".into()))
+        .unwrap();
+    tree.apply(&[
+        StyleOp::CreateView {
+            id: sparse_id,
+            node_type: NodeType::Text,
+        },
+        StyleOp::SetStyle {
+            id: sparse_id,
+            patch: Box::new(sparse_style),
+        },
+        StyleOp::SetProp {
+            id: sparse_id,
+            prop: PropId::TestId,
+            value: PropValue::from("sparse-leaf"),
+        },
+        StyleOp::SetChildren {
+            id: 3,
+            children: vec![6, 7, sparse_id],
+        },
+    ])
+    .unwrap();
+    assert_eq!(tree.find_first_by_test_id("sparse-leaf"), Some(sparse_id));
+    let sparse_node = tree.node(sparse_id).unwrap();
+    assert_eq!(sparse_node.parent, Some(3));
+    assert!(!sparse_node.is_root);
+    // Node 3 has 1.25rem = 20px, so 1em on sparse_id is 20px.
+    assert_eq!(
+        sparse_node.style.padding_top,
+        exact_kernel_style::style::Dimension::Points(20.0)
+    );
+
+    // Single-walk computed_style matches per-row computed() on every inherited row.
+    let query = StyleMask::of(StyleId::FontSize)
+        .union(StyleMask::of(StyleId::TextColor))
+        .union(StyleMask::of(StyleId::ColorScheme))
+        .union(StyleMask::of(StyleId::LineHeight))
+        .union(StyleMask::of(StyleId::FontWeight))
+        .union(StyleMask::of(StyleId::TextAlign));
+    let computed = sparse_node.computed_style(query);
+    for id in query.iter() {
+        assert_eq!(computed.get(id), sparse_node.computed(id), "{id:?}");
+    }
+
+    // Non-relative incremental updates skip full relative walks (0 allocations).
+    let mut bg = StyleProps::default();
+    bg.set_dynamic(
+        StyleId::BackgroundColor,
+        &StyleValue::Text("#112233".into()),
+    )
+    .unwrap();
+    let ops = [
+        StyleOp::SetProp {
+            id: 4,
+            prop: PropId::Disabled,
+            value: PropValue::Bool(true),
+        },
+        StyleOp::SetStyle {
+            id: 4,
+            patch: Box::new(bg),
+        },
+    ];
+    // Seed the prop once so steady-state non-relative updates allocate nothing and skip relative walks.
+    tree.apply(&ops).unwrap();
+    let (_, allocs, _, _) = measure(|| {
+        tree.apply(&ops).unwrap();
+    });
+    assert_eq!(allocs, 0, "non-relative apply must not walk or allocate");
+
+    // Relative resolve on a moderate tree allocates nothing once document_style is initialized.
+    tree.set_root_font_size(20.0).unwrap();
+    assert_eq!(
+        tree.node(sparse_id).unwrap().style.padding_top,
+        exact_kernel_style::style::Dimension::Points(25.0)
+    );
+    let (_, rel_allocs, _, _) = measure(|| {
+        tree.set_root_font_size(24.0).unwrap();
+    });
+    assert_eq!(rel_allocs, 0, "resolve_relative must use inline stack");
+    assert_eq!(
+        tree.node(sparse_id).unwrap().style.padding_top,
+        exact_kernel_style::style::Dimension::Points(30.0)
+    );
+
+    // select_chosen parity across explicit value, collapsed-label fallback, disabled, and miss.
+    let mut sel = StyleTree::new();
+    sel.apply(&[
+        StyleOp::CreateView {
+            id: 1,
+            node_type: NodeType::Control,
+        },
+        StyleOp::SetProp {
+            id: 1,
+            prop: PropId::Type,
+            value: PropValue::from("select"),
+        },
+        StyleOp::CreateView {
+            id: 2,
+            node_type: NodeType::Text,
+        },
+        StyleOp::SetProp {
+            id: 2,
+            prop: PropId::SemanticTag,
+            value: PropValue::from("option"),
+        },
+        StyleOp::SetProp {
+            id: 2,
+            prop: PropId::Disabled,
+            value: PropValue::Bool(true),
+        },
+        StyleOp::SetProp {
+            id: 2,
+            prop: PropId::Text,
+            value: PropValue::from("  First   Option "),
+        },
+        StyleOp::CreateView {
+            id: 3,
+            node_type: NodeType::Text,
+        },
+        StyleOp::SetProp {
+            id: 3,
+            prop: PropId::SemanticTag,
+            value: PropValue::from("option"),
+        },
+        StyleOp::SetProp {
+            id: 3,
+            prop: PropId::Text,
+            value: PropValue::from("  Second\t\nOption  "),
+        },
+        StyleOp::SetChildren {
+            id: 1,
+            children: vec![2, 3],
+        },
+        StyleOp::AttachRoot { id: 1 },
+    ])
+    .unwrap();
+    assert_eq!(sel.select_chosen(1).unwrap().view, 3);
+    sel.apply(&[StyleOp::SetProp {
+        id: 1,
+        prop: PropId::Value,
+        value: PropValue::from("First Option"),
+    }])
+    .unwrap();
+    let chosen = sel.select_chosen(1).unwrap();
+    assert_eq!(chosen.view, 2);
+    assert_eq!(chosen.label, "First Option");
+    sel.apply(&[StyleOp::SetProp {
+        id: 1,
+        prop: PropId::Value,
+        value: PropValue::from("missing"),
+    }])
+    .unwrap();
+    assert_eq!(sel.select_chosen(1), None);
+}
+
+#[test]
+fn calc_wide_mono_env_and_parsers_preserve_semantics_and_avoid_allocations() {
+    use exact_kernel_style::mono_text::{
+        AxisOffer, FromStyleRows, Monospace, Paragraph, TextRun, TextStyle,
+    };
+    use exact_kernel_style::style::env::{
+        self, browser_css, root_font_readers, uses_env, Edge, Env,
+    };
+    use exact_kernel_style::style::space::RotateAxis;
+    use exact_kernel_style::style::symbols::SymbolPalette;
+    use exact_kernel_style::style::theme::{self, Kind};
+    use exact_kernel_style::style::wide::{self, Colors, Holder, WideMark};
+    use exact_kernel_style::style::{Comparison, Dimension};
+    use exact_kernel_style::svg::TransformOrigin;
+    use exact_kernel_style::timeline::{self, AnimationRange, AnimationTimeline};
+
+    // Calc css serialization into a pre-sized buffer takes 0 allocations.
+    let c = Comparison::from_css("clamp(10px, 50% - 8px + 2vw, 300px)").unwrap();
+    let mut buf = String::with_capacity(64);
+    let (_, css_allocs, _, _) = measure(|| {
+        c.css(&mut buf);
+    });
+    assert_eq!(css_allocs, 0);
+    assert_eq!(buf, "clamp(10px, 50% - 8px + 2vw, 300px)");
+
+    // Browser CSS without region tokens takes 0 extra allocations.
+    buf.clear();
+    let (_, bcss_allocs, _, _) = measure(|| {
+        browser_css(c.clone(), &mut buf);
+    });
+    assert_eq!(bcss_allocs, 0);
+    assert_eq!(buf, "clamp(10px, 50% - 8px + 2vw, 300px)");
+
+    // env::parse takes 0 allocations for safe-area insets.
+    let (parsed_env, env_allocs, _, _) = measure(|| env::parse("env(safe-area-inset-bottom)"));
+    assert_eq!(env_allocs, 0);
+    assert_eq!(parsed_env, Ok(Some(Dimension::Env(Edge::Bottom, 0.0))));
+
+    // Wide color parsing & schema-generated StyleProps::colors across ordinary, cold, rare buckets.
+    let _holder = Holder::new();
+    let w1 = wide::parse_wide("oklch(0.65 0.18 240)").unwrap();
+    let w2 = wide::parse_wide("light-dark(oklch(0.7 0.15 120), #112233)").unwrap();
+    let w3 = wide::parse_wide("color(display-p3 1 0.2 0.1)").unwrap();
+    assert!(Holder::needed());
+    let mut style = StyleProps::default();
+    style.background_color = Some(w1);
+    style.border_color_top = Some(w2);
+    style.rare.outline_color = Some(w3);
+    // Intentionally leave mask unset to prove bucket marking does not rely on mask bits.
+    let mut mark = WideMark::default();
+    style.colors(&mut mark);
+    let mut expected = WideMark::default();
+    expected.color(w1);
+    expected.color(w2);
+    expected.color(w3);
+    assert_eq!(mark, expected);
+
+    // Mono text measurement: 0 allocations on wrapped normal text and exact whitespace parity.
+    let mono = Monospace::default();
+    let para = Paragraph::from_style(&StyleProps::default());
+    let run_style = TextStyle::from_style(&StyleProps::default());
+    let runs = [TextRun {
+        text: std::borrow::Cow::Borrowed("alpha beta gamma delta epsilon zeta"),
+        style: run_style,
+        inline: None,
+        edges: Default::default(),
+    }];
+    let (m, mono_allocs, _, _) = measure(|| mono.measure(&runs, &para, AxisOffer::Definite(80.0)));
+    assert_eq!(mono_allocs, 0);
+    assert!(m.width > 0.0 && m.height > 0.0 && m.first_baseline.is_some());
+
+    // Line clamp & collapsing whitespace & overflow-wrap: anywhere.
+    let mut clamped_style = StyleProps::default();
+    clamped_style.line_clamp = 2;
+    clamped_style.overflow_wrap = exact_kernel_style::generated::OverflowWrap::Anywhere;
+    let clamped_para = Paragraph::from_style(&clamped_style);
+    let ws_runs = [TextRun {
+        text: std::borrow::Cow::Borrowed("   one\t\ttwo\nthree   superlongwordwithoutspaces  "),
+        style: run_style,
+        inline: None,
+        edges: Default::default(),
+    }];
+    let cm = mono.measure(&ws_runs, &clamped_para, AxisOffer::Definite(60.0));
+    assert_eq!(cm.height, run_style.font_size * mono.line_height_em * 2.0);
+
+    // uses_env / root_font_readers / theme / parsers parity.
+    let mut plain = StyleProps::default();
+    plain
+        .set_dynamic(
+            StyleId::BackgroundColor,
+            &StyleValue::Text("#112233".into()),
+        )
+        .unwrap();
+    assert!(!uses_env(&plain));
+    assert!(root_font_readers(&plain).is_empty());
+    plain
+        .set_dynamic(StyleId::Width, &StyleValue::Text("min(10px, 2rem)".into()))
+        .unwrap();
+    assert!(uses_env(&plain));
+    assert!(root_font_readers(&plain).has(StyleId::Width));
+
+    let table = theme::kinded([
+        ("brand", "#0066ff", false, Kind::Color, false),
+        ("sp", "8px", false, Kind::Length, false),
+    ]);
+    let _scope = theme::bind(&table);
+    let calc_miss = StyleValue::Text("calc(50% - 12px)".into());
+    let (miss_val, miss_allocs, _, _) = measure(|| theme::measured(StyleId::Width, &calc_miss));
+    assert_eq!(miss_val, None);
+    assert_eq!(miss_allocs, 0);
+    assert_eq!(
+        theme::measured(StyleId::Width, &StyleValue::Text("calc(sp + 4px)".into())),
+        Some(StyleValue::Text("calc((8px) + 4px)".into()))
+    );
+    assert_eq!(
+        theme::typeface::family_key_of("\"Inter\", -apple-system, Serif"),
+        "\"inter\",system-ui,serif"
+    );
+
+    timeline::link();
+    assert_eq!(
+        AnimationRange::parse("entry 10% exit 90%").unwrap().css(),
+        "entry 10% exit 90%"
+    );
+    assert_eq!(
+        AnimationTimeline::parse("scroll(root inline)")
+            .unwrap()
+            .css(),
+        "scroll(root inline)"
+    );
+    assert_eq!(RotateAxis::parse("0 1 0").unwrap().css(), "y");
+    assert_eq!(TransformOrigin::parse("top left").unwrap().css(), "0% 0%");
+    assert_eq!(SymbolPalette::parse("#ff0000 #00ff00").unwrap().0.len(), 2);
+    assert_eq!(StyleProps::default().hit_slop(&Env::default()), [0.0; 4]);
+}

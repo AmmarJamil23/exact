@@ -810,7 +810,17 @@ pub(super) fn term(inner: &str) -> Result<Dimension, EnvRefusal> {
         .trim();
     let mut words = body.split_whitespace();
     let name = words.next().ok_or(EnvRefusal::UnknownVariable)?;
-    named(name, &words.collect::<Vec<_>>())
+    let mut indices = [""; 3];
+    let mut count = 0usize;
+    for w in words {
+        if count < indices.len() {
+            indices[count] = w;
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    named(name, &indices[..count])
 }
 
 /// A variable by its name, as CSS decodes it, and its indices' text.
@@ -864,12 +874,12 @@ pub fn parse(text: &str) -> Result<Option<Dimension>, EnvRefusal> {
 /// region resolves to on a host that reports none. Names are matched as CSS
 /// identifiers, escapes decoded, and the rest of the text is kept as written.
 pub fn browser_css(c: super::Comparison, out: &mut String) {
-    let mut text = String::new();
-    c.css(&mut text);
-    if !text.contains("-exact-") && !text.contains('\\') {
-        out.push_str(&text);
+    let start = out.len();
+    c.css(out);
+    if !out[start..].contains("-exact-") && !out[start..].contains('\\') {
         return;
     }
+    let text = out.split_off(start);
     let mut input = cssparser::ParserInput::new(&text);
     rename_regions(&mut cssparser::Parser::new(&mut input), out);
 }
@@ -905,9 +915,27 @@ fn rename_regions(p: &mut cssparser::Parser<'_, '_>, out: &mut String) {
     }
 }
 
+static DIMENSION_MASK: std::sync::LazyLock<crate::StyleMask> = std::sync::LazyLock::new(|| {
+    let mut mask = crate::StyleMask::EMPTY;
+    for id in crate::StyleId::ALL {
+        if id.codec() == crate::StyleCodec::Dimension {
+            mask.set(id);
+        }
+    }
+    mask
+});
+
+static ROOT_FONT_READER_MASK: std::sync::LazyLock<crate::StyleMask> =
+    std::sync::LazyLock::new(|| {
+        let mut mask = *DIMENSION_MASK;
+        mask.set(crate::StyleId::GridTemplateColumns);
+        mask.set(crate::StyleId::GridTemplateRows);
+        mask
+    });
+
 /// Whether a style reads a viewport or environment length.
 pub fn uses_env(style: &crate::StyleProps) -> bool {
-    style.mask.iter().any(|id| {
+    style.mask.intersect(*DIMENSION_MASK).iter().any(|id| {
         matches!(
             style.get(id),
             crate::RowValue::Dimension(
@@ -926,14 +954,14 @@ pub fn uses_env(style: &crate::StyleProps) -> bool {
 #[doc(hidden)]
 pub fn root_font_readers(style: &crate::StyleProps) -> crate::StyleMask {
     let mut rows = crate::StyleMask::EMPTY;
-    for id in style.mask.iter() {
-        let reads = match style.get(id) {
-            crate::RowValue::Dimension(Dimension::Compare(c)) => c.reads_rem(),
-            _ => match id {
-                crate::StyleId::GridTemplateColumns => style.rare.grid_template_columns.reads_rem(),
-                crate::StyleId::GridTemplateRows => style.rare.grid_template_rows.reads_rem(),
-                _ => false,
-            },
+    for id in style.mask.intersect(*ROOT_FONT_READER_MASK).iter() {
+        let reads = match id {
+            crate::StyleId::GridTemplateColumns => style.rare.grid_template_columns.reads_rem(),
+            crate::StyleId::GridTemplateRows => style.rare.grid_template_rows.reads_rem(),
+            _ => matches!(
+                style.get(id),
+                crate::RowValue::Dimension(Dimension::Compare(c)) if c.reads_rem()
+            ),
         };
         if reads {
             rows.set(id);

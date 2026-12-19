@@ -4,7 +4,7 @@
 //! stale read then says so (debug builds assert).
 
 use super::WideMark;
-use crate::generated::{StyleCodec, StyleId, StyleMask, StyleProps};
+use crate::generated::{StyleCodec, StyleId, StyleMask};
 use crate::gradient::{BackgroundImage, Gradient};
 use crate::style::symbols::SymbolPalette;
 use crate::style::{BoxShadows, TextShadow};
@@ -111,43 +111,32 @@ impl Colors for RowValue<'_> {
     }
 }
 
-/// The rows whose values can hold a colour.
-static COLOURED: LazyLock<Vec<StyleId>> = LazyLock::new(|| {
-    StyleId::ALL
-        .into_iter()
-        .filter(|id| {
-            matches!(
-                id.codec(),
-                StyleCodec::ColorValue
-                    | StyleCodec::KeywordColor
-                    | StyleCodec::Paint
-                    | StyleCodec::Filter
-                    | StyleCodec::BackgroundImage
-                    | StyleCodec::BoxShadow
-                    | StyleCodec::TextShadow
-                    | StyleCodec::MaskImage
-                    | StyleCodec::SymbolPalette
-            )
-        })
-        .collect()
+/// The rows whose values can hold a colour, cached as a mask.
+static COLOURED_MASK: LazyLock<StyleMask> = LazyLock::new(|| {
+    let mut mask = StyleMask::EMPTY;
+    for id in StyleId::ALL {
+        if matches!(
+            id.codec(),
+            StyleCodec::ColorValue
+                | StyleCodec::KeywordColor
+                | StyleCodec::Paint
+                | StyleCodec::Filter
+                | StyleCodec::BackgroundImage
+                | StyleCodec::BoxShadow
+                | StyleCodec::TextShadow
+                | StyleCodec::MaskImage
+                | StyleCodec::SymbolPalette
+        ) {
+            mask.set(id);
+        }
+    }
+    mask
 });
 
 /// The rows whose values can hold a colour, as a mask: what a copy that
 /// lays out and never paints (the Linux host's lookahead) clears.
 pub fn coloured() -> StyleMask {
-    let mut mask = StyleMask::EMPTY;
-    for &id in COLOURED.iter() {
-        mask.set(id);
-    }
-    mask
-}
-
-impl Colors for StyleProps {
-    fn colors(&self, m: &mut WideMark) {
-        for &id in COLOURED.iter() {
-            self.get(id).colors(m);
-        }
-    }
+    *COLOURED_MASK
 }
 
 /// Replace each wide colour held with its 8-bit colour, or 8-bit
