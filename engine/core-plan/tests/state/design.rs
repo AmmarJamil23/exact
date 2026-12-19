@@ -208,28 +208,32 @@ fn design_edits_resolve_each_handler_free_rows_own_line_height() {
 
 #[test]
 fn an_invalid_fixed_height_default_is_refused_before_a_row_mounts() {
-    let source = r#"fn heightFor(s: string) -> string = `1.${s}`
+    for (body, argument) in [("s", "1.5"), ("`1.${s}`", "5")] {
+        let plan = |unit: &str| {
+            compile(&format!(
+                r#"fn heightFor(s: string) -> string = {body}
 component App:
-  state height = heightFor("5") persist
+  state height = heightFor("{argument}{unit}") persist
   action change:
     height = "20px"
   view:
     column:
       if true:
         text "First" line-height=height
-"#;
-    let plan = compile(source);
-    let missing = exact_core_link::admit(&plan).unwrap().missing;
-    assert!(
-        missing.contains_key("regions.style-binding.computed"),
-        "{missing:?}"
-    );
-    let plan = compile(&source.replace("1.${s}", "1.${s}rem"));
-    let mut session =
-        exact_core_link::boot(&plan, 1, Default::default(), StyleColumn::Web).unwrap();
-    assert_eq!(first_row_height(&session), 24.);
-    session.action(ActionsId(0), &[]).unwrap();
-    assert_eq!(first_row_height(&session), 20.);
+"#
+            ))
+        };
+        let missing = exact_core_link::admit(&plan("")).unwrap().missing;
+        assert!(
+            missing.contains_key("regions.style-binding.computed"),
+            "{body}: {missing:?}"
+        );
+        let mut session =
+            exact_core_link::boot(&plan("rem"), 1, Default::default(), StyleColumn::Web).unwrap();
+        assert_eq!(first_row_height(&session), 24.);
+        session.action(ActionsId(0), &[]).unwrap();
+        assert_eq!(first_row_height(&session), 20.);
+    }
 }
 
 #[test]

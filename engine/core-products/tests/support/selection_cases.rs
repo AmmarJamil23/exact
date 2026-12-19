@@ -44,6 +44,31 @@ pub const UIKIT: &[(&str, &str, &str, &str)] = &[
     ),
 ];
 
+// Keep each metric in its own plan. Another binding could otherwise supply
+// a missing declaration to both the direct and mounted sites.
+macro_rules! metric_pair {
+    ($name:literal, $setup:literal, $expr:literal $(,)?) => {
+        (
+            $name,
+            concat!(
+                $setup,
+                r#"  view:
+    column font-size=20:
+      button "Go" testId="go" press=change
+      text "A" testId="direct" line-height="#,
+                $expr,
+                r#"
+      if true:
+        text "B" testId="mounted" line-height="#,
+                $expr,
+                "\n"
+            ),
+            "md",
+            "sm",
+        )
+    };
+}
+
 pub const CASES: &[(&str, &str, &str, &str)] = &[
     (
         "row-length",
@@ -406,7 +431,7 @@ component Meter:
         r#"height = "1.5""#,
         r#"height = "24px""#,
     ),
-    (
+    metric_pair!(
         "local-helper-leading",
         r#"fn named(s: string, unused: string) -> string = `space.${s}`
 component App:
@@ -416,49 +441,92 @@ component App:
     let saved = height
     note = saved
     height = named("md", "lg")
-  view:
-    column font-size=20:
-      button "Go" testId="go" press=change
-      text "A" testId="direct" line-height=height
-      if true:
-        text "B" testId="mounted" line-height=height
 "#,
-        r#"named("md", "lg")"#,
-        r#"named("sm", "lg")"#,
+        "height",
     ),
-    (
+    metric_pair!(
         "branch-helper-leading",
         r#"fn named(s: string, on: bool) -> string = on ? `space.${s}` : "20px"
 component App:
   state height = "26px"
   action change:
     height = named("md", height == "26px")
-  view:
-    column font-size=20:
-      button "Go" testId="go" press=change
-      text "A" testId="direct" line-height=height
-      if true:
-        text "B" testId="mounted" line-height=height
 "#,
-        r#"named("md", height == "26px")"#,
-        r#"named("sm", height == "26px")"#,
+        "height",
     ),
-    (
+    metric_pair!(
         "open-helper-leading",
         r#"fn named(s: string) -> string = `space.${s}`
 component App:
   state height = "26px"
   action change:
     height = named("md")
-  view:
-    column font-size=20:
-      button "Go" testId="go" press=change
-      text "A" testId="direct" line-height=height
-      if true:
-        text "B" testId="mounted" line-height=height
 "#,
-        r#"named("md")"#,
-        r#"named("sm")"#,
+        "height",
+    ),
+    metric_pair!(
+        "saved-helper-leading",
+        r#"fn named(s: string, on: bool) -> string = on ? `space.${s}` : "20px"
+component App:
+  state height = "26px"
+  action change:
+    let next = named("md", height == "26px")
+    height = next
+"#,
+        "height",
+    ),
+    metric_pair!(
+        "saved-branch-leading",
+        r#"component App:
+  state height = "26px"
+  action change:
+    let next = height == "26px" ? "space.md" : "20px"
+    height = next
+"#,
+        "height",
+    ),
+    metric_pair!(
+        "reused-leading",
+        r#"fn same(on: bool, value: string) -> string = on ? value : value
+component App:
+  state height = "26px"
+  action change:
+    let on = height != "26px"
+    let first = same(on, same(on, same(on, "20px")))
+    let second = same(on, same(on, first))
+    height = on ? second : "space.md"
+"#,
+        "height",
+    ),
+    metric_pair!(
+        "choice-helper-leading",
+        r#"fn named(s: string) -> string = `space.${s}`
+component App:
+  state tall = false
+  action change:
+    tall = !tall
+"#,
+        r#"(tall ? named("md") : "20px")"#,
+    ),
+    metric_pair!(
+        "live-choice-leading",
+        r#"component App:
+  state height = "20px" persist
+  state tall = false
+  action change:
+    tall = !tall
+"#,
+        r#"(tall ? "space.md" : height)"#,
+    ),
+    metric_pair!(
+        "live-other-leading",
+        r#"component App:
+  state height = "20px" persist
+  state tall = true
+  action change:
+    tall = !tall
+"#,
+        r#"(tall ? height : "space.md")"#,
     ),
     (
         "number-helper-leading",
@@ -473,21 +541,14 @@ component App:
         "1.5",
         "2.5",
     ),
-    (
+    metric_pair!(
         "metric-choice-leading",
         r#"component App:
   state tall = true
   action change:
     tall = !tall
-  view:
-    column font-size=20:
-      button "Go" testId="go" press=change
-      text "A" testId="direct" line-height=(tall ? "space.md" : "20px")
-      if true:
-        text "B" testId="mounted" line-height=(tall ? "space.md" : "20px")
 "#,
-        "space.md",
-        "space.sm",
+        r#"(tall ? "space.md" : "20px")"#,
     ),
     (
         "direct-helper-leading",

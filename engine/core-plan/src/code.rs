@@ -483,6 +483,15 @@ mod domain {
         Some(row.body)
     }
 
+    pub(crate) fn add_alternative(values: &mut Vec<Value>, value: Value) {
+        if !values.iter().any(|held| match (held, &value) {
+            (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+            _ => held == &value,
+        }) {
+            values.push(value);
+        }
+    }
+
     fn branch<const SELECT: u32>(
         p: &Plan,
         row: &BindingsRow,
@@ -532,12 +541,7 @@ mod domain {
             _ => None,
         };
         if let Some(value) = value {
-            if !values.iter().any(|held| match (held, &value) {
-                (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
-                _ => held == &value,
-            }) {
-                values.push(value);
-            }
+            add_alternative(values, value);
             return Some(());
         }
         // The first jump to this join ends the true arm. Short-circuit guards
@@ -675,17 +679,6 @@ mod domain {
         strict_slots: bool,
         mut add: impl FnMut(Value) -> Option<()>,
     ) -> Option<()> {
-        known_values::<SELECT, false>(p, b, allow_identical_arms, strict_slots, |v, _| add(v))
-    }
-
-    pub(crate) fn known_values<const SELECT: u32, const TEMPLATES: bool>(
-        p: &Plan,
-        b: &BindingsRow,
-        allow_identical_arms: bool,
-        strict_slots: bool,
-        mut emit: impl FnMut(Value, bool) -> Option<()>,
-    ) -> Option<()> {
-        let mut add = |v| emit(v, true);
         let expr = value_expr(p, b)?;
         let Some(slot) = direct(&p.code_at(expr), Opcode::LoadSlot).map(SlotsId) else {
             let (steps, ret) = decode(&p.code_at(expr))?;
@@ -706,26 +699,18 @@ mod domain {
             return values.into_iter().try_for_each(add);
         };
         let row = p.slot(slot);
-        // Even an open height may read its local initializer or a literal write.
         let height = b.kind == exact_plan::BindingKind::Style
             && b.id == crate::vocab::StyleId::LineHeight as u16;
-        let mut closed =
-            row.owner.is_none() && !((height || strict_slots) && host_supplied(p, slot));
-        if Some(slot) == p.router || (!closed && (!height || strict_slots)) {
+        if Some(slot) == p.router
+            || row.owner.is_some()
+            || ((height || strict_slots) && host_supplied(p, slot))
+        {
             return None;
         }
         let init = p.code_at(row.init);
         match Scan::scalar(&init) {
             Some(super::Value::Number(n)) => add(Value::Number(n))?,
             Some(super::Value::Str(s)) => add(Value::str(p.str(s)))?,
-            _ if height => {
-                closed = false;
-                if TEMPLATES {
-                    if let Some(value) = crate::computed::fixed_code(p, &init) {
-                        add(value)?;
-                    }
-                }
-            }
             _ => return None,
         }
         'writers: for action in p
@@ -736,7 +721,6 @@ mod domain {
             let code = p.code_at(action.body);
             let mut r = exact_plan::bytes::Reader::new(&code);
             let mut last = None;
-            let mut template = crate::computed::Template::default();
             while !r.is_empty() {
                 let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
                 if matches!(
@@ -749,33 +733,14 @@ mod domain {
                         && display(b)
                     {
                         for value in display_toggle(p, slot, &code)? {
-                            emit(value, false)?;
+                            add(value)?;
                         }
                         continue 'writers;
                     }
-                    if !height {
-                        return None;
-                    }
-                    closed = false;
+                    return None;
                 }
-                let stores = match op {
-                    Opcode::StoreSlot => Some(args[0]),
-                    Opcode::Jump if TEMPLATES || last.is_some() => joined_store(&code, args[0]),
-                    _ => None,
-                };
-                if TEMPLATES && template.step(p, op, args[0]).is_none() {
-                    let value = template.finish();
-                    if stores == Some(u64::from(slot.0)) && last.is_none() {
-                        last = value;
-                        closed = false;
-                    }
-                }
-                if stores == Some(u64::from(slot.0)) {
-                    match last.take() {
-                        Some(value) => emit(value, false)?,
-                        None if height => closed = false,
-                        None => return None,
-                    }
+                if op == Opcode::StoreSlot && args[0] == u64::from(slot.0) {
+                    add(last.take()?)?;
                 }
                 // An inlined helper drops its parameters but leaves the result on the stack.
                 if !height || op != Opcode::DropLocal {
@@ -783,24 +748,7 @@ mod domain {
                 }
             }
         }
-        closed.then_some(())
-    }
-
-    // A literal in a non-final arm can reach its store through nested joins.
-    // Stop at the first other instruction so a predicate or a computed operand
-    // cannot supply an alternative for the destination.
-    fn joined_store(code: &[u8], mut target: u64) -> Option<u64> {
-        for _ in 0..super::MAX_CHOICE_DEPTH {
-            let mut r = exact_plan::bytes::Reader::new(code.get(target as usize..)?);
-            let (op, args) = exact_core_eval::instruction(&mut r).ok()?;
-            match op {
-                Opcode::Jump if args[0] > target => target = args[0],
-                Opcode::DropLocal => target += r.position() as u64,
-                Opcode::StoreSlot => return Some(args[0]),
-                _ => return None,
-            }
-        }
-        None
+        Some(())
     }
 
     /// Select the conditional store proof only where a display slot needs it.
@@ -856,10 +804,10 @@ mod domain {
     }
 }
 
-pub use domain::{display_toggles, literal_numbers, optional_displays};
 pub(crate) use domain::{
-    external_slot, known_values, local_display_guard, value_expr, values as binding_values,
+    add_alternative, external_slot, local_display_guard, value_expr, values as binding_values,
 };
+pub use domain::{display_toggles, literal_numbers, optional_displays};
 
 /// A slot can belong to an enclosing instance. Late slots and the route
 /// hold do not supply an ordinary state value when a guard first runs.

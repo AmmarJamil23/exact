@@ -1007,9 +1007,9 @@ fn persisted_line_height_keeps_its_initial_calculation_and_writer() {
     refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
 }
 
-macro_rules! helper_height {
-    ($name:literal) => {{
-        columns!($name, base, &["direct", "mounted"], &[26., base]);
+macro_rules! metric_height {
+    ($name:literal, $base:ident, $expected:expr) => {{
+        columns!($name, $base, &["direct", "mounted"], $expected);
         const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/", $name, ".with.rs"));
         const OTHER: Links = include!(concat!(env!("OUT_DIR"), "/", $name, ".without.rs"));
         const STALE: Links = Links {
@@ -1032,17 +1032,17 @@ macro_rules! helper_height {
 
 #[test]
 fn height_uses_helper_locals_after_an_earlier_store() {
-    helper_height!("local-helper-leading");
+    metric_height!("local-helper-leading", base, &[26., base]);
 }
 
 #[test]
 fn height_uses_the_selected_template_in_a_helper() {
-    helper_height!("branch-helper-leading");
+    metric_height!("branch-helper-leading", base, &[26., base, 20.]);
 }
 
 #[test]
 fn direct_open_height_uses_the_fixed_helpers_metric() {
-    helper_height!("open-helper-leading");
+    metric_height!("open-helper-leading", base, &[26., base]);
 }
 
 #[test]
@@ -1068,30 +1068,7 @@ fn fixed_height_accepts_a_numeric_result_after_string_concatenation() {
 
 #[test]
 fn guarded_line_height_uses_the_host_metric_column() {
-    columns!(
-        "metric-choice-leading",
-        base,
-        &["direct", "mounted"],
-        &[base, 20., base]
-    );
-    const LINKS: Links = include!(concat!(env!("OUT_DIR"), "/metric-choice-leading.with.rs"));
-    const OLD: Links = include!(concat!(
-        env!("OUT_DIR"),
-        "/metric-choice-leading.without.rs"
-    ));
-    const STALE: Links = Links {
-        styles: Some(&exact_core_plan::StyleUnit {
-            metric: OLD.styles.unwrap().metric,
-            ..*LINKS.styles.unwrap()
-        }),
-        ..LINKS
-    };
-    let plan = Plan::decode(include_bytes!(concat!(
-        env!("OUT_DIR"),
-        "/metric-choice-leading.plan"
-    )))
-    .unwrap();
-    refuses_incomplete::<{ LINKS.selection() }>(&plan, STALE);
+    metric_height!("metric-choice-leading", base, &[base, 20., base]);
 }
 
 #[test]
@@ -1121,4 +1098,25 @@ fn an_open_writer_does_not_hide_a_later_line_height_calculation() {
 fn an_invalid_direct_choice_only_clears_the_selected_height() {
     columns!("invalid-choice-leading", _base, &["direct"], &[20., 24.]);
     columns!("invalid-sibling-leading", _base, &["direct"], &[20., 24.]);
+}
+
+#[test]
+fn saved_heights_keep_both_helper_and_literal_choices() {
+    metric_height!("saved-helper-leading", base, &[26., base, 20.]);
+    metric_height!("saved-branch-leading", base, &[26., base, 20.]);
+    metric_height!("reused-leading", base, &[26., base, 20.]);
+}
+
+#[test]
+fn height_choices_keep_the_metric_on_either_side_of_a_live_value() {
+    metric_height!("choice-helper-leading", base, &[20., base, 20.]);
+    metric_height!("live-choice-leading", base, &[20., base, 20.]);
+    metric_height!("live-other-leading", base, &[20., base, 20.]);
+    columns!(
+        "live-other-leading",
+        base,
+        &["direct", "mounted"],
+        &[25.5, base, 25.5],
+        true
+    );
 }

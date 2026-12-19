@@ -103,14 +103,34 @@ impl LineHeights {
     // are checked when the action publishes and may roll back independently.
     fn collect<T>(p: &Plan, b: &BindingsRow, map: impl Fn(Value, bool) -> T) -> (Vec<T>, bool) {
         let mut values = Vec::new();
-        let mut add = |v, initial| {
-            values.push(map(v, initial));
+        let closed = guarded_values::<{ crate::GUARD_CALLS }>(p, b, |v| {
+            values.push(map(v, true));
             Some(())
-        };
-        let closed =
-            crate::code::known_values::<{ crate::GUARD_CALLS }, true>(p, b, false, false, &mut add)
-                .or_else(|| add(crate::fixed_template(p, b)?, true))
-                .is_some();
+        })
+        .or_else(|| {
+            values.clear();
+            let code = p.code_at(crate::code::value_expr(p, b)?);
+            let mut initial = |v| values.push(map(v, true));
+            let Some(slot) =
+                crate::direct(&code, exact_plan::Opcode::LoadSlot).map(exact_plan::SlotsId)
+            else {
+                return Template::heights(p, &code, None, &mut initial);
+            };
+            if Some(slot) != p.router {
+                Template::heights(p, &p.code_at(p.slot(slot).init), None, &mut initial);
+                for action in p
+                    .actions
+                    .iter()
+                    .filter(|r| r.writes.iter().any(|i| p.write(i).slot == slot))
+                {
+                    Template::heights(p, &p.code_at(action.body), Some(slot.0), &mut |v| {
+                        values.push(map(v, false))
+                    });
+                }
+            }
+            None
+        })
+        .is_some();
         (values, closed)
     }
     pub fn needs_theme(p: &Plan) -> bool {
@@ -450,49 +470,98 @@ pub fn themed_line_height(p: &Plan, _: &BindingsRow, value: &Value) -> Option<De
 // action's local indices, including unknown arguments. Unsupported instructions
 // invalidate the operand stack, so only a self-contained suffix can contribute.
 #[derive(Default)]
-pub(crate) struct Template {
-    locals: Vec<Option<Value>>,
-    stack: Vec<Value>,
+struct Template {
+    locals: Vec<Vec<Value>>,
+    stack: Vec<Vec<Value>>,
     joined: bool,
 }
 impl Template {
-    pub(crate) fn step(&mut self, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
+    // Each instruction produces at most one new value. Merge distinct arm
+    // results before binding a local so repeated reads cannot multiply paths.
+    fn heights(
+        p: &Plan,
+        code: &[u8],
+        slot: Option<u32>,
+        emit: &mut dyn FnMut(Value),
+    ) -> Option<()> {
+        use exact_plan::Opcode::{Jump, Return, StoreSlot};
+        let mut reader = exact_plan::bytes::Reader::new(code);
+        let mut joins = BTreeMap::<usize, Vec<Value>>::new();
+        let mut template = Self::default();
+        let mut fixed = true;
+        while !reader.is_empty() {
+            if let Some(mut choices) = joins.remove(&reader.position()) {
+                for value in template.stack.pop().unwrap_or_default() {
+                    crate::code::add_alternative(&mut choices, value);
+                }
+                template.stack.push(choices);
+            }
+            let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
+            if template.step(p, op, arg).is_some() {
+                continue;
+            }
+            let values = template.stack.pop().unwrap_or_default();
+            template.stack.clear();
+            match op {
+                Jump => {
+                    let target = joins.entry(arg as usize).or_default();
+                    for value in values {
+                        crate::code::add_alternative(target, value);
+                    }
+                }
+                StoreSlot if Some(arg as u32) == slot => values.into_iter().for_each(&mut *emit),
+                Return if slot.is_none() && reader.is_empty() => {
+                    fixed &= values.len() == 1;
+                    values.into_iter().for_each(emit);
+                    return fixed.then_some(());
+                }
+                _ => {}
+            }
+            fixed = false;
+        }
+        None
+    }
+
+    fn single(&mut self) -> Option<Value> {
+        let mut choices = self.stack.pop()?;
+        let value = choices.pop()?;
+        choices.is_empty().then_some(value)
+    }
+
+    fn step(&mut self, p: &Plan, op: exact_plan::Opcode, arg: u64) -> Option<()> {
         use exact_plan::{
             Opcode::{BindLocal, Call, Concat, DropLocal, LoadLocal, Neg, Number, Str},
             Stdlib,
         };
         let value = match op {
             BindLocal => {
-                self.locals.push(self.stack.pop());
+                self.locals.push(self.stack.pop().unwrap_or_default());
                 return Some(());
             }
             DropLocal => {
                 self.locals.pop()?;
                 return Some(());
             }
-            LoadLocal => self.locals.get(arg as usize)?.clone()?,
+            LoadLocal => {
+                self.stack.push(self.locals.get(arg as usize)?.clone());
+                return Some(());
+            }
             Str => Value::str(p.strings.get(arg as usize)?),
             Number => Value::Number(f64::from_bits(arg)),
-            Neg => Value::Number(-self.stack.pop()?.as_number()?),
+            Neg => Value::Number(-self.single()?.as_number()?),
             Call if arg == Stdlib::ToString as u64 => {
-                exact_core_eval::calls::text_of(&self.stack.pop()?)?
+                exact_core_eval::calls::text_of(&self.single()?)?
             }
             Concat => {
                 self.joined = true;
-                let right = self.stack.pop()?;
-                let left = self.stack.pop()?;
+                let right = self.single()?;
+                let left = self.single()?;
                 exact_core_eval::strings::join_text(left.as_str()?, right.as_str()?)?
             }
             _ => return None,
         };
-        self.stack.push(value);
+        self.stack.push(alloc::vec![value]);
         Some(())
-    }
-
-    pub(crate) fn finish(&mut self) -> Option<Value> {
-        let value = self.stack.pop();
-        self.stack.clear();
-        value
     }
 }
 
@@ -502,7 +571,7 @@ pub(crate) fn fixed_code(p: &Plan, code: &[u8]) -> Option<Value> {
     while !reader.is_empty() {
         let (op, [arg, ..]) = exact_core_eval::instruction(&mut reader).ok()?;
         if op == exact_plan::Opcode::Return && reader.is_empty() && template.joined {
-            return template.finish();
+            return template.single();
         }
         template.step(p, op, arg)?;
     }
