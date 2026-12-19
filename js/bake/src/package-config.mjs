@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { moduleInterfaces, webImplementations } from './typescript.mjs';
+import { hostImplementation, moduleInterfaces, webImplementations } from './typescript.mjs';
 import { sourceInputChanges } from './__exact_env.mjs';
 
 const TYPES = new Set(['string', 'number', 'boolean', 'env']);
@@ -55,13 +55,8 @@ function targetConfigs(manifest, target, development) {
   return entries;
 }
 
-/** Each used interface's configuration for `target`: `{name, extension, declared, values}`, `declared` its keys'
- * normalized declarations and `values` what `app.json` gives them, with each `env` key's variable read (an unset or
- * empty one is absent). Throws, naming the key and never its value: a value whose type is not its declaration's
- * (`bake-config-type`), a key the interface does not declare for `target` (`bake-config-unknown`), and a required key
- * that is absent (its declared `missing` code, else `bake-config-missing`; `"required": "release"` only when `release`).
- * `warn` hears a release-required key absent from a development build, and a `packages` entry naming no installed
- * package. `env` is the build's environment. */
+/** Resolve the configuration the target's providers read. An unset or empty variable counts as absent.
+ * Missing release keys warn in development. Diagnostics name the key and never its value. */
 export function packageConfigs(app, target, { extensions, release = false, env = process.env, development = env.EXACT_UPDATE_TRUST !== 'production', warn = () => {} }) {
   let manifest = {};
   try { manifest = JSON.parse(readFileSync(resolve(app, 'app.json'), 'utf8')); } catch { /* a plain Contract directory */ }
@@ -71,6 +66,7 @@ export function packageConfigs(app, target, { extensions, release = false, env =
     if (!installed.some((i) => i.name === name)) warn(`app.json ${base ? '"packages"' : 'development.packages'} names ${name}, which is not installed`);
   }
   for (const i of installed.filter((i) => extensions[i.name.split('/').at(-1)] === i.name)) {
+    if (i.declaration.config?.[target] && !hostImplementation(app, i, target)) continue;
     const declared = Object.fromEntries(Object.entries(i.declaration?.config?.[target] ?? {}).map(([key, d]) => [key, declaration(i.name, target, key, d)]));
     const { base, overrides, given = {} } = entries.get(i.name) ?? {}, values = Object.create(null);
     const at = (key, scoped) => {
@@ -141,9 +137,13 @@ const digest = (text) => createHash('sha256').update(text).digest('hex');
  * where a variable belongs. */
 export function nativePackageConfig(manifest, target, env = process.env, development = env.EXACT_UPDATE_TRUST !== 'production') {
   const out = {};
+  for (const [name, choices] of Object.entries(manifest.implementations ?? {})) {
+    // Receipt comparisons treat a bare null as an absent field.
+    if (choices?.[target] !== undefined) out[`implementations.${name}`] = { provider: choices[target] };
+  }
   if (!NATIVE.has(target)) return out;
   for (const [name, { given }] of targetConfigs(manifest, target, development)) {
-    if (!given) continue;
+    if (!given || manifest.implementations?.[name]?.[target] === null) continue;
     out[`packages.${name}`] = Object.fromEntries(Object.entries(given).map(([key, value]) => [key, typeof value?.env === 'string'
       ? { env: value.env, ...(env[value.env] ? { sha256: digest(env[value.env]) } : {}) } : { sha256: digest(JSON.stringify(value)) }]));
   }

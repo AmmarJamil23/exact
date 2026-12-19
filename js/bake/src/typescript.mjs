@@ -1171,6 +1171,7 @@ export function implementationFor(app, iface, target) {
     return i;
   };
   const manifest=read(join(app,'app.json')), named=manifest?.implementations?.[iface.name]?.[target];
+  if (named === null) return null;
   if (named) {
     const i=located(named);
     if (!covers(i)) throw new Error(`bake-implementation-missing: app.json names ${named} for ${iface.name} on ${target}, and ${i ? `it does not implement it for ${target}` : 'it is not installed'}`);
@@ -1190,6 +1191,14 @@ export function implementationFor(app, iface, target) {
   if (deps.length) return checked(deps[0]);
   const carried=iface.implementations.find(i=>(i.json.targets ?? []).includes(target));
   return carried ? checked({name:iface.name,...carried}) : null;
+}
+
+/** Only a provider the host can load receives configuration. */
+export function hostImplementation(app, iface, target) {
+  const impl = implementationFor(app, iface, target), json = impl?.json;
+  if (target === 'web') return json?.sources?.javascript?.[0] ? impl : null;
+  const android = target === 'android', sources = android ? json?.sources?.kotlin : json?.sources?.swift;
+  return json?.platform === (android ? 'android' : 'apple') && sources?.length && json.class ? impl : null;
 }
 
 /** The app's Rust data sources' text (`data/src`), where a generated binding's call writes its literal options. */
@@ -1239,19 +1248,13 @@ export function usedPackages(app) {
   return { names, text: texts.join('\n') };
 }
 
-/** The Swift implementations the app's interfaces carry for `target` (`ios`,
- * `macos`, `tvos`), of the `extensions` in the compiled plan (LLP 1133.001
- * D4): each extension, its own Swift module's name,
- * its class, its source files, what it adds to Info.plist (`plist`,
- * `plistKeys`), the host events it takes (`hostEvents`, LLP 1133.001.000
- * D2), and the system frameworks it needs from an OS version
- * (`frameworks`, LLP 1133.016 D15). */
+/** Swift providers for the compiled plan (LLP 1133.001 D4), including their
+ * host events (LLP 1133.001.000 D2) and system frameworks (LLP 1133.016 D15). */
 export function appleImplementations(app, target, extensions, contractSources = []) {
   const { text } = usedPackages(app), named = `${text}\n${appText(app)}\n${contractSources.map(path => readFileSync(path, 'utf8')).join('\n')}`;
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
-    const impl=implementationFor(app,i,target);
-    const files=impl?.json.platform==='apple' && impl.json.sources?.swift;
-    if (!impl || !files?.length || !impl.json.class) return [];
+    const impl = hostImplementation(app, i, target);
+    if (!impl) return [];
     const extension=i.name.split('/').at(-1);
     // An Info.plist dictionary keyed by each literal strings key the app passes at `name.option` (LLP 1133.002 D10).
     // A literal value is `plistKeys`', which host/apple checks against its allow-list.
@@ -1286,7 +1289,7 @@ export function appleImplementations(app, target, extensions, contractSources = 
       swiftPackages: impl.json.swiftPackages, swiftPackagesSource: resolve(impl.dir, 'exact.json'), swiftPackageRoot: impl.root, swiftPackageInterface: i.name, swiftPackageTarget: target,
       privacyManifest: resolve(impl.dir, 'PrivacyInfo.xcprivacy'), extension,
       module: 'ExactPkg_' + extension.replace(/\W/g, '_'), className: impl.json.class,
-      sources: files.map(f => resolve(impl.dir, f)), objc, objcModule, plist, plistKeys: impl.json.plistKeys ?? null,
+      sources: impl.json.sources.swift.map(f => resolve(impl.dir, f)), objc, objcModule, plist, plistKeys: impl.json.plistKeys ?? null,
       hostEvents: impl.json.hostEvents ?? null, views, trackProps, authenticator,
       start: i.declaration?.start === 'load', credentialMembers, frameworks: impl.json.frameworks ?? {},
       activity: impl.json.apple?.activity ?? null,
@@ -1300,14 +1303,12 @@ function packageViewTags(iface, impl) {
   return [...new Set([...tags(iface.declaration.views), ...tags(impl?.json.views)])].sort();
 }
 
-/** The Kotlin implementations bound for Android (LLP 1133.001 D4) of the compiled plan's `extensions`: each extension,
- * its class, its source directories, which join the APK's Kotlin, and the Maven coordinates it names, which join the
- * one locked Gradle graph (LLP 1133.008 D8 item 5). */
+/** Bound Kotlin providers and their Maven dependencies for the APK's locked graph (LLP 1133.008 D8 item 5). */
 export function androidImplementations(app, extensions) {
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
-    const impl=implementationFor(app,i,'android'), dirs=impl?.json.platform==='android' && impl.json.sources?.kotlin;
-    if (!impl || !dirs?.length || !impl.json.class) return [];
-    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:dirs.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
+    const impl = hostImplementation(app, i, 'android');
+    if (!impl) return [];
+    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:impl.json.sources.kotlin.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
   });
 }
 
@@ -1316,8 +1317,8 @@ export function androidImplementations(app, extensions) {
 export function webImplementations(app, extensions) {
   const out=new Map();
   for (const iface of moduleInterfaces(app).filter(i => extensions[i.name.split('/').at(-1)] === i.name)) {
-    const web=implementationFor(app,iface,'web'), file=web?.json.sources?.javascript?.[0];
-    if (file) out.set(iface.name.split('/').at(-1),resolve(web.dir,file));
+    const web = hostImplementation(app, iface, 'web');
+    if (web) out.set(iface.name.split('/').at(-1), resolve(web.dir, web.json.sources.javascript[0]));
   }
   return out;
 }

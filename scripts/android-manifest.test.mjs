@@ -4,12 +4,13 @@ import assert from 'node:assert/strict';
 import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { fragmentPermissions, manifestFragment } from './android-manifest.mjs';
+import { configMetaData, fragmentPermissions, manifestFragment } from './android-manifest.mjs';
 import { androidImplementations, appleImplementations, webImplementations } from '../js/bake/src/typescript.mjs';
 import { composedModule } from '../host/apple/compose.mjs';
-import { packageConfig } from '../js/bake/src/package-config.mjs';
+import { nativePackageConfig, packageConfig, packageConfigs } from '../js/bake/src/package-config.mjs';
 import { need } from './coverage.mjs';
 import { EXE } from './paths.mjs';
+import { readManifest } from './app.mjs';
 
 const built = (...tools) => {
   const debug = resolve(import.meta.dir, '..', process.env.CARGO_TARGET_DIR || 'target', 'debug');
@@ -33,6 +34,38 @@ test('package implementation filters use the supplied identities and ignore unus
     writeFileSync(resolve(app, 'app.contract'), '// exact-map\ncomponent App\n  view\n    text "plain"\n');
     assert.deepEqual([...packageConfig(app, 'web', { extensions: {} })], []);
     assert.throws(() => packageConfig(app, 'web', { extensions: { maps: '@exact/maps' } }), /maps-tiles-missing/);
+  } finally { rmSync(app, { recursive: true, force: true }); }
+});
+
+test('an app can leave maps off Android without shipping its SDK or key', () => {
+  const app = mkdtempSync(resolve(tmpdir(), 'exact-maps-binding-'));
+  try {
+    const extensions = { maps: '@exact/maps' }, release = { extensions, release: true };
+    mkdirSync(resolve(app, 'node_modules/@exact'), { recursive: true });
+    symlinkSync(resolve(import.meta.dir, '../packages/maps'), resolve(app, 'node_modules/@exact/maps'), 'dir');
+    const android = () => packageConfigs(app, 'android', release);
+    assert.match(androidImplementations(app, extensions)[0].maven[0], /play-services-maps/);
+    assert.throws(android, /maps-key-missing/);
+    const manifest = { name: 'Map', app: { id: 'com.example.map', name: 'Map' }, implementations: { '@exact/maps': { android: null } } };
+    writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
+    assert.equal(readManifest(app, 'map').implementations['@exact/maps'].android, null);
+    assert.deepEqual(androidImplementations(app, extensions), []);
+    assert.deepEqual(android(), []);
+    assert.ok(webImplementations(app, extensions).has('maps'));
+    assert.throws(() => packageConfig(app, 'web', release), /maps-tiles-missing/);
+    manifest.packages = { '@exact/maps': { android: { apiKey: { env: 'MAP_KEY' } } } };
+    writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
+    const env = { MAP_KEY: 'fixture' };
+    assert.deepEqual(configMetaData(packageConfigs(app, 'android', { ...release, env })), []);
+    assert.deepEqual(nativePackageConfig(manifest, 'android', env), { 'implementations.@exact/maps': { provider: null } });
+    assert.deepEqual(nativePackageConfig({ implementations: { '@exact/maps': null } }, 'android'), {});
+    const empty = resolve(app, 'node_modules/empty');
+    mkdirSync(empty);
+    writeFileSync(resolve(empty, 'package.json'), JSON.stringify({ exports: './exact.json' }));
+    writeFileSync(resolve(empty, 'exact.json'), JSON.stringify({ kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' }));
+    manifest.implementations['@exact/maps'].android = 'empty';
+    writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
+    assert.deepEqual(android(), []);
   } finally { rmSync(app, { recursive: true, force: true }); }
 });
 
@@ -717,7 +750,6 @@ test('HTTPS auth callbacks containing $\' compose literally beside a private act
 
 test('Android backup rules use tools:replace and compose host.android.backupExclude without dropping exact-presence/ (LLP 1133.010 D6)', async () => {
   const { androidHostMetadata, backupExcludeArgs, backupExcludeProblems, backupRulesXml, fragmentBackupExcludes } = await import('./android-manifest.mjs');
-  const { readManifest } = await import('./app.mjs');
   const { withVendorReach } = await import('./install-page.mjs');
 
   const baseManifest = readFileSync(resolve(import.meta.dir, '../host/android/app/src/main/AndroidManifest.xml'), 'utf8');
@@ -825,7 +857,6 @@ test('Android backup rules use tools:replace and compose host.android.backupExcl
 
 test('host.android.removeProviders removes third-party AAR providers and refuses protected ones (LLP 1133.030 D9)', async () => {
   const { androidHostMetadata, removeProviderProblems } = await import('./android-manifest.mjs');
-  const { readManifest } = await import('./app.mjs');
   const { withVendorReach } = await import('./install-page.mjs');
 
   const sentry = ['io.sentry.android.core.SentryPerformanceProvider', 'io.sentry.android.core.SentryInitProvider'];
