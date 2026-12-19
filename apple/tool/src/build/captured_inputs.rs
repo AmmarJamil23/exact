@@ -223,7 +223,7 @@ impl CapturedInputs {
             (native, "resize_with_sample", "int32_t", "void *, const ExactViewportSample *"),
             (native, "keyboard_settled", "int32_t", "void *, float"),
             (native, "update_view_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactLayoutRegions *, const ExactSafeAreaInsets *"),
-            (native, "update_scroll_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactSafeAreaInsets *"),
+            (native, "update_scroll_geometry", "int32_t", "void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *"),
             (native, "resize_placed", "int32_t", "void *, const ExactViewportSample *, float"),
             (native, "resize_placed_chain", "int32_t", "void *, const ExactViewportSample *, float, const ExactNativeBand *, size_t"),
         ] {
@@ -236,7 +236,7 @@ impl CapturedInputs {
             "void *, ExactColumnRect *, size_t",
         );
         emit(native, "next_view_geometry", "uint8_t", OWNER_OUT);
-        emit(native, "next_scroll_geometry", "bool", OWNER_OUT);
+        emit(native, "next_scroll_geometry", "uint8_t", OWNER_OUT);
         for (name, output) in [
             ("scroll_terms", "ExactScrollTerms"),
             ("scroll_padding", "ExactSafeAreaInsets"),
