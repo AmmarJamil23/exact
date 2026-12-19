@@ -432,18 +432,17 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
             let Some(sid) = StyleId::from_bit(u32::from(b.id)) else {
                 continue;
             };
-            let set_style =
-                |side: usize, can_draw: &mut [bool; 4], always_inset: &mut [bool; 4]| {
-                    can_draw[side] = !all_closed(p, &b, &border_style_value_silent);
-                    // `eligibility::tree_gaps` (`!role_paint`) recognizes `inset` only from static
-                    // literal border-style bindings (`BoxStyle::inspect`).
-                    always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
-                        .is_some_and(|v| border_style_value_inset(&b, &v));
-                };
-            let set_color = |side: usize,
-                             always_lit: &mut [bool; 4],
-                             lit_or_cur: &mut [bool; 4],
-                             role_free: &mut [bool; 4]| {
+            let mut set_style = |side: usize| {
+                style_can_draw[side] = !all_closed(p, &b, &border_style_value_silent);
+                // `eligibility::tree_gaps` (`!role_paint`) recognizes `inset` only from static
+                // literal border-style bindings (`BoxStyle::inspect`).
+                style_always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
+                    .is_some_and(|v| border_style_value_inset(&b, &v));
+            };
+            let mut set_width = |side: usize| {
+                width_can_draw[side] = !border_width_literal_zero(&b);
+            };
+            let mut set_color = |side: usize| {
                 let all = |allow_identical, check: &dyn Fn(&BindingsRow, &Value) -> bool| {
                     exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
                         p,
@@ -453,10 +452,11 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                     )
                     .is_some()
                 };
-                always_lit[side] = all(false, &border_color_value_literal);
-                lit_or_cur[side] =
-                    always_lit[side] || all(true, &border_color_value_literal_or_current);
-                role_free[side] = lit_or_cur[side] || all(true, &border_color_value_role_free);
+                color_always_literal[side] = all(false, &border_color_value_literal);
+                color_literal_or_current[side] =
+                    color_always_literal[side] || all(true, &border_color_value_literal_or_current);
+                color_role_free[side] =
+                    color_literal_or_current[side] || all(true, &border_color_value_role_free);
             };
             match sid {
                 StyleId::TextColor => {
@@ -467,54 +467,18 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                             each_expanded(p, &b, &v, |ev| text_color_value_literal(&b, ev))
                         });
                 }
-                StyleId::BorderStyleTop => {
-                    set_style(0, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleRight => {
-                    set_style(1, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleBottom => {
-                    set_style(2, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderStyleLeft => {
-                    set_style(3, &mut style_can_draw, &mut style_always_inset)
-                }
-                StyleId::BorderWidthTop => {
-                    width_can_draw[0] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderWidthRight => {
-                    width_can_draw[1] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderWidthBottom => {
-                    width_can_draw[2] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderWidthLeft => {
-                    width_can_draw[3] = !border_width_literal_zero(&b);
-                }
-                StyleId::BorderColorTop => set_color(
-                    0,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorRight => set_color(
-                    1,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorBottom => set_color(
-                    2,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
-                StyleId::BorderColorLeft => set_color(
-                    3,
-                    &mut color_always_literal,
-                    &mut color_literal_or_current,
-                    &mut color_role_free,
-                ),
+                StyleId::BorderStyleTop => set_style(0),
+                StyleId::BorderStyleRight => set_style(1),
+                StyleId::BorderStyleBottom => set_style(2),
+                StyleId::BorderStyleLeft => set_style(3),
+                StyleId::BorderWidthTop => set_width(0),
+                StyleId::BorderWidthRight => set_width(1),
+                StyleId::BorderWidthBottom => set_width(2),
+                StyleId::BorderWidthLeft => set_width(3),
+                StyleId::BorderColorTop => set_color(0),
+                StyleId::BorderColorRight => set_color(1),
+                StyleId::BorderColorBottom => set_color(2),
+                StyleId::BorderColorLeft => set_color(3),
                 _ => {}
             }
         }
