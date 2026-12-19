@@ -598,7 +598,10 @@ final class SessionView: NSView {
   func flushPendingFocusOut() {}
   func performAccessiblePress(_ id: UInt32, mouse: NSEvent? = nil) -> Bool { false }
   func sequentialKeyView(_ id: UInt32, kind: UInt32) -> NSView? { views[id] }
-  func deliverMacNodeFocus(_ id: UInt32, focused: Bool) {}
+  var focusEvents: [UInt32] = []
+  func deliverMacNodeFocus(_ id: UInt32, focused: Bool) {
+    if focused { focusEvents.append(id) }
+  }
   func restoreRootResponder() {}
   func presentRefusal(_ msg: String) { preconditionFailure(msg) }
   func refreshPointerTarget() {}
@@ -719,9 +722,16 @@ func makeMacGlyphTextView() -> NSView { NSView() }
 func resetRecycledMacGlyphText(_ v: NSView, _ s: Snapshot?, _ id: UInt32) {}
 func snapshotFieldHints(_ s: Snapshot, _ id: UInt32) -> Int? { nil }
 func matchesMacFieldView(_ v: NSView, multiline: Bool, hints: Int?) -> Bool { false }
-func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: Int?, host: SessionView) -> (
+private final class ReluctantField: NSTextField {
+  var attempts = 0
+  override func becomeFirstResponder() -> Bool {
+    attempts += 1
+    return attempts > 1 && super.becomeFirstResponder()
+  }
+}
+@MainActor func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: Int?, host: SessionView) -> (
   NSView, Bool
-) { (NSView(), false) }
+) { (ReluctantField(), false) }
 @MainActor func isMacScrollView(_ v: NSView) -> Bool { v is SceneScrollView }
 @MainActor func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView {
   let s = SceneScrollView(nodeId: id, frame: .zero)
@@ -1272,6 +1282,23 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(host.keyListeners.order == [1, 21, 11], "fork swap must reorder key listeners")
   precondition(win.firstResponder === focused, "branch swap lost focus")
   verifyPlacementParity("final")
+
+  // Pane 20 now precedes pane 10. The field accepts requests but refuses its first one.
+  try! host.apply(
+    makeRevision(&revNum, whole: false, roots: [1]) { _, add in
+      let flags = SceneFlag.pressable | SceneFlag.autofocus
+      add(15, .box, 0, 4, 4, 232, 592, [12, 11, 16])
+      add(16, .pressable, flags, 8, 88, 120, 28, [])
+      add(20, .box, 0, 240, 0, 560, 600, [22, 23, 21, 30, 40])
+      add(22, .field, SceneFlag.autofocus, 140, 8, 120, 28, [])
+      add(23, .pressable, flags, 272, 8, 120, 28, [])
+    })
+  let field = host.views[22] as! ReluctantField
+  precondition(field.attempts == 1, "autofocus must try the first field in scene order")
+  precondition(win.firstResponder === host.views[23], "a refusal must advance to the next control")
+  precondition(host.focusEvents == [11, 23], "only successful requests may report focus")
+  host.applyMacAutofocus(snap.subtree([20]), in: snap, notifyEngine: false)
+  precondition(field.currentEditor() === win.firstResponder && host.focusEvents == [11, 23])
 
   // Direct rows keep their frames in the document while its bounds move.
   func moveRows(_ top: Float, whole: Bool = false, height: Float = 44, left: Float = 0) {
