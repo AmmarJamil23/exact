@@ -745,11 +745,16 @@ pub(super) fn stamp_with_session<'a>(
         );
     }
     let plan_started = Instant::now();
+    let editing = previous.is_some() && compile_session.is_some();
     let (plan, map) = origin::compile_in(
         compile_session,
         source,
         origin::Target::Resident,
-        |errors| {
+        |mut errors| {
+            // The edit host needs the input path to give a relative name and a repair.
+            if editing && errors.len() == 1 && errors[0].id.ends_with("-unreadable") {
+                return Failure::Compile(Box::new(errors.remove(0)));
+            }
             Failure::Admission(
                 errors
                     .into_iter()

@@ -804,6 +804,12 @@ fn seeded_failed_reset_leaves_the_live_app_and_journal() {
     fs::remove_dir_all(root).unwrap();
 }
 
+pub(super) fn fixture_manifest(app: &Path, name: &str, slug: &str) {
+    let id = format!("org.exact.{slug}");
+    let manifest = serde_json::json!({"name": name, "app": {"id": id, "name": name}});
+    fs::write(app.join("app.json"), manifest.to_string()).unwrap();
+}
+
 fn check_listener_seed(
     name: &str,
     source: &str,
@@ -820,11 +826,7 @@ fn check_listener_seed(
             .map(|row| format!("      text \"Retained {row}\"\n"))
             .collect::<String>();
         fs::write(app.join("app.contract"), format!("{source}{retained}")).unwrap();
-        fs::write(
-            app.join("app.json"),
-            serde_json::json!({"name":"Input", "app":{"id":name,"name":"Input"}}).to_string(),
-        )
-        .unwrap();
+        fixture_manifest(&app, "Input", name);
         let mut host = Ios::launch(name, &app, &root).unwrap();
         for variant in ["count-style-replay", seed] {
             host.stop().unwrap();
@@ -872,7 +874,7 @@ fn seeded_frame_refusal_is_not_an_open_success() {
         |host| match host.send(Record::Open("/invalid".into())).result {
             Err(d)
                 if d.message
-                    .contains("navigationScroll `content` names 2 nodes") =>
+                    .contains("navigationScroll `content` names multiple nodes in its route") =>
             {
                 Ok(())
             }
@@ -894,11 +896,7 @@ fn literal_turn_presents_after_a_platform_colour_refusal() {
     let scratch = caltrain::Scratch::new();
     let source = scratch.0.join("app");
     fs::create_dir_all(&source).unwrap();
-    fs::write(
-        source.join("app.json"),
-        r#"{"name":"Colour recovery","app":{"name":"Colour recovery","id":"colour-recovery"}}"#,
-    )
-    .unwrap();
+    fixture_manifest(&source, "Colour recovery", "colour-recovery");
     fs::write(
         source.join("app.contract"),
         r##"component App
@@ -909,7 +907,10 @@ fn literal_turn_presents_after_a_platform_colour_refusal() {
   task timer mount
     every(1000, tick)
   view
-    text step == 0 ? "First literal" : step == 1 ? "Role turn" : "Later literal" color=ink
+    column
+      text step == 0 ? "First literal" : step == 1 ? "Role turn" : "Later literal" color=ink
+      if step == 1
+        text "Wide gamut" color="color(display-p3 1 0 0)"
 "##,
     )
     .unwrap();
@@ -933,9 +934,9 @@ fn literal_turn_presents_after_a_platform_colour_refusal() {
             }
         );
         let nodes = host.presentation.as_array().unwrap();
-        assert_eq!(nodes.len(), 1, "{nodes:?}");
-        assert_eq!(nodes[0][2], serde_json::json!([texts[0]]));
-        assert_eq!(nodes[0][3], colour);
+        assert_eq!(nodes.len(), 2, "{nodes:?}");
+        assert_eq!(nodes[1][2], serde_json::json!([texts[0]]));
+        assert_eq!(nodes[1][3], colour);
     };
     let tick = |host: &mut Ios| {
         let answer = host.send(Record::Clock {
@@ -948,9 +949,10 @@ fn literal_turn_presents_after_a_platform_colour_refusal() {
     };
     observe(&mut host, 1, &["First literal"], "#ff0000ff");
     tick(&mut host);
+    // UIKit resolves the fill pair. This scene cannot carry Display P3 text.
     let refusal = concat!(
-        "the scene cannot carry this colour space or platform role; ",
-        "add its colour record before painting it"
+        r#"node 3 has an unsupported colour for color ("color(display-p3 1 0 0)"); "#,
+        "add its colour record to the scene"
     );
     observe(&mut host, 1, &["First literal", refusal], "#ff0000ff");
     tick(&mut host);
@@ -968,11 +970,7 @@ fn a_refused_open_keeps_the_accepted_url() {
         include_str!("../tests/support/refused_frame.contract"),
     )
     .unwrap();
-    fs::write(
-        source.join("app.json"),
-        r#"{"name":"Fixture","app":{"name":"Fixture","id":"open-state"}}"#,
-    )
-    .unwrap();
+    fixture_manifest(&source, "Fixture", "open-state");
     let mut host = Ios::launch("open-state", &source, &root).unwrap();
     let state = |host: &mut Ios| {
         let answer = host.send(Record::Url);
@@ -1001,7 +999,7 @@ fn a_refused_open_keeps_the_accepted_url() {
             assert_eq!(d.id, "session.refused");
             assert!(
                 d.message
-                    .contains("navigationScroll `content` names 2 nodes"),
+                    .contains("navigationScroll `content` names multiple nodes in its route"),
                 "{d:?}"
             );
         }
@@ -1108,11 +1106,7 @@ fn open_answers_for_its_own_frame() {
         include_str!("../tests/support/open-attribution.contract"),
     )
     .unwrap();
-    fs::write(
-        app.join("app.json"),
-        r#"{"name":"Fixture","app":{"name":"Fixture","id":"open-frame"}}"#,
-    )
-    .unwrap();
+    fixture_manifest(&app, "Fixture", "open-frame");
     let mut host = Ios::launch("open-frame", &app, &root).unwrap();
     let mut differences = Vec::new();
     for variant in [
@@ -1240,11 +1234,7 @@ fn dialog_input_uses_the_presented_control_and_its_delivery() {
             source += &format!("      text \"Row {row}\"\n");
         }
         fs::write(app.join("app.contract"), source).unwrap();
-        fs::write(
-            app.join("app.json"),
-            r#"{"name":"Fixture","app":{"name":"Fixture","id":"dialog-input"}}"#,
-        )
-        .unwrap();
+        fixture_manifest(&app, "Fixture", "dialog-input");
         let mut host = Ios::launch("dialog-input", &app, &root).unwrap();
         for (seed, target) in [
             ("", "close-sheet"),
@@ -1351,11 +1341,7 @@ fn targeted_native_input_rejects_a_lost_hit() {
             source += &format!("      text \"Row {i}\"\n");
         }
         fs::write(app.join("app.contract"), source).unwrap();
-        fs::write(
-            app.join("app.json"),
-            r#"{"name":"Fixture","app":{"name":"Fixture","id":"input-hit"}}"#,
-        )
-        .unwrap();
+        fixture_manifest(&app, "Fixture", "input-hit");
         let mut host = Ios::launch("input-hit", &app, &root).unwrap();
         for variant in [
             "",

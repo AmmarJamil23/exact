@@ -449,7 +449,7 @@ component App
     assert!(
         refusal
             .message
-            .contains("navigationScroll `content` names 2 nodes"),
+            .contains("navigationScroll `content` names multiple nodes in its route"),
         "{refusal:?}"
     );
     let current = host.send(Record::Url);

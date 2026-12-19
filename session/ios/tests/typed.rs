@@ -200,7 +200,7 @@ fn fixture(slot: usize, case: Case, rows: usize) -> (App, String) {
     fs::write(root.0.join("app/app.contract"), &source).unwrap();
     fs::write(
         root.0.join("app/app.json"),
-        r#"{"name":"Typed edits","app":{"id":"typed-edits","name":"Typed edits"}}"#,
+        r#"{"name":"Typed edits","app":{"id":"org.exact.typed-edits","name":"Typed edits"}}"#,
     )
     .unwrap();
     (root, source)
