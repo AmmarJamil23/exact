@@ -9,20 +9,46 @@ private struct MacMarkdownStyle: Sendable {
   let paragraphs: [[Int]]
   let spans: [(NSRange, Int, String)]
   let hidden: [[Int]]
+  let dividers: [NSRange]
 
   init?(_ source: String, _ selection: NSRange?) {
     guard let result = runMarkdown(source, selection),
       let paragraphs = result["p"] as? [[Int]], let spans = result["s"] as? [[Any]],
-      let hidden = result["h"] as? [[Int]]
+      let hidden = result["h"] as? [[Int]], let replacements = result["r"] as? [[Any]]
     else { return nil }
     self.paragraphs = paragraphs
     self.hidden = hidden
-    self.spans = spans.compactMap { row in
+    func run(_ row: [Any]) -> (NSRange, Int, String)? {
       guard row.count == 4, let start = row[0] as? Int, let end = row[1] as? Int,
-        let flags = row[2] as? Int, let href = row[3] as? String
+        start < end, let flags = row[2] as? Int, let href = row[3] as? String
       else { return nil }
-      return (NSRange(location: start, length: end - start), flags, href)
+      return (NSRange(start..<end), flags, href)
     }
+    self.spans = spans.compactMap(run)
+    dividers = replacements.lazy.compactMap(run).filter { $0.1 == 3 }.map { $0.0 }
+  }
+}
+
+final class MacMarkdownDivider: NSTextLayoutFragment {
+  static let marker = NSAttributedString.Key("ExactMarkdownDivider")
+
+  // TextKit sizes the fragment to the dashes. Reserve ink across the column.
+  private var line: CGRect {
+    guard let container = textLayoutManager?.textContainer else { return .zero }
+    let frame = layoutFragmentFrame
+    let padding = container.lineFragmentPadding
+    return CGRect(
+      x: padding - frame.minX, y: floor(frame.height / 2),
+      width: max(0, container.size.width - 2 * padding), height: 1)
+  }
+
+  override var renderingSurfaceBounds: CGRect { super.renderingSurfaceBounds.union(line) }
+
+  override func draw(at point: CGPoint, in context: CGContext) {
+    context.saveGState()
+    context.setFillColor(NSColor.separatorColor.cgColor)
+    context.fill(line.offsetBy(dx: point.x, dy: point.y))
+    context.restoreGState()
   }
 }
 
@@ -36,11 +62,11 @@ func macMarkdownCommand(_ key: String) -> String? {
 }
 
 func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
-  guard let area = editor as? SceneTextAreaView else { return false }
-  return area.isEditable && area.formatting != nil
+  editor?.isEditable == true && (editor as? SceneTextAreaView)?.formatting != nil
 }
 
-@MainActor final class MacMarkdownEditor: NSObject, SceneAreaFormatting {
+@MainActor final class MacMarkdownEditor: NSObject, SceneAreaFormatting, NSTextLayoutManagerDelegate
+{
   private weak var area: SceneTextAreaView?
   private var font: NSFont
   private var color: NSColor
@@ -85,6 +111,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     }
     if current != nil {
       (area as? MacMarkdownArea)?.expandImages()
+      area.textLayoutManager?.delegate = nil
       area.delegate = nil
       area.formatting = nil
       let base: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
@@ -101,8 +128,21 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       area.formatting = editor
       (area as? MacMarkdownArea)?.collapseImages()
       area.delegate = editor
+      area.textLayoutManager?.delegate = editor
       editor.refresh()
     }
+  }
+
+  nonisolated func textLayoutManager(
+    _ manager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
+    in element: NSTextElement
+  ) -> NSTextLayoutFragment {
+    if let text = (element as? NSTextParagraph)?.attributedString, text.length > 0,
+      text.attribute(MacMarkdownDivider.marker, at: 0, effectiveRange: nil) != nil
+    {
+      return MacMarkdownDivider(textElement: element, range: element.elementRange)
+    }
+    return NSTextLayoutFragment(textElement: element, range: element.elementRange)
   }
 
   private func selection(_ area: SceneTextAreaView) -> NSRange? {
@@ -184,7 +224,12 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
     let whole = NSRange(location: 0, length: storage.length)
     storage.removeAttribute(.link, range: whole)
     storage.removeAttribute(.strikethroughStyle, range: whole)
+    storage.removeAttribute(MacMarkdownDivider.marker, range: whole)
     storage.addAttributes(base, range: whole)
+    for divider in style.dividers {
+      let paragraph = (storage.string as NSString).paragraphRange(for: divider)
+      storage.addAttribute(MacMarkdownDivider.marker, value: true, range: paragraph)
+    }
     for p in style.paragraphs where p.count == 6 && p[1] > p[0] {
       let range = NSRange(location: p[0], length: p[1] - p[0])
       if p[5] > 0 { storage.addAttribute(.foregroundColor, value: secondary, range: range) }
@@ -202,7 +247,7 @@ func macEditsMarkdown(_ editor: NSTextView?) -> Bool {
       default: break
       }
     }
-    for (range, bits, href) in style.spans where range.length > 0 {
+    for (range, bits, href) in style.spans {
       if bits & 7 != 0 {
         let start =
           bits & 4 != 0
