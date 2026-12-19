@@ -56,7 +56,7 @@ function ensureSymlink(linkPath, target) {
 }
 
 // Preserve mtimes for Cargo. Turn workspace members into standalone games for the same locked build.
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, pageFiles } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, previous, pageFiles } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
@@ -87,8 +87,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
 
   const hash = createHash('sha256');
   const record = (path, data, mode, target = hash) => target.update(JSON.stringify([path, mode, data.length])).update(data);
-  let filesChanged = 0;
-  let filesDeleted = 0;
+  const changes = { filesChanged: 0, filesDeleted: 0 };
 
   // Remove the old spelling before writing on a case-insensitive volume.
   for (const [prev, kind] of collectTree(dstDir, 'existing')) {
@@ -97,7 +96,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
       if (!fs.readdirSync(path).length) fs.rmdirSync(path);
     } else if (kind === 'link' || (!files.has(prev) && (game.own || prev !== 'Cargo.lock'))) {
       fs.rmSync(path, { force: true });
-      filesDeleted += 1;
+      changes.filesDeleted += 1;
     }
   }
 
@@ -105,7 +104,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     const execute = delivery && !rel.endsWith('/') ? fs.lstatSync(join(srcDir, rel)).mode & 0o111 : undefined;
     record(rel, bytes, execute);
     if (rel.endsWith('/')) fs.mkdirSync(join(dstDir, rel), { recursive: true });
-    else if (writeIfChanged(join(dstDir, rel), bytes, execute)) filesChanged += 1;
+    else if (writeIfChanged(join(dstDir, rel), bytes, execute)) changes.filesChanged += 1;
   }
 
   if (!game.own) {
@@ -122,7 +121,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     // The member itself is the one engine package deliberately copied outside the checkout.
     sourced(frozen, packages.filter(p => p.manifest !== frozen.file));
     record('Cargo.lock', lock);
-    if (!before?.equals(lock)) filesChanged++;
+    if (!before?.equals(lock)) changes.filesChanged++;
   }
 
   let page, pageDigest;
@@ -139,6 +138,8 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   }
   const digest = hash.digest('hex');
   if (expected && digest !== expected) throw new Error('game inputs changed during the build; write generated files under OUT_DIR or target');
+  // An older Cargo profile may have skipped the last edit. Never date its inputs before that edit.
+  if (previous?.digest === digest) for (const rel of files.keys()) fs.lutimesSync(join(dstDir, rel), 1, Number(previous.since) / 1000);
   return {
     snapshotDir: dstDir,
     engineRoot,
@@ -147,8 +148,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
     page,
     pageDigest,
     fileCount: game.own ? files.size : files.size + 1,
-    filesChanged,
-    filesDeleted,
+    ...changes,
     snapshotMs: Math.round((performance.now() - t0) * 100) / 100,
   };
 }

@@ -49,8 +49,8 @@ export function macResult({ exitCode, stderr, stdout }, image) {
 }
 
 /** Freeze one source for both builds. Only the copy opts out of the host's fallback screen. */
-export async function macSnapshot(game, dir, testedDigest) {
-  captureSnapshot(game, dir, { delivery: true, expected: testedDigest });
+export async function macSnapshot(game, dir, testedDigest, previous) {
+  captureSnapshot(game, dir, { delivery: true, expected: testedDigest, previous });
   const source = readGame(dir);
   const native = source.manifest.target?.['cfg(not(target_arch = "wasm32"))']?.dependencies?.['exact-game-native']
     ?? source.manifest.dependencies?.['exact-game-native'];
@@ -110,23 +110,26 @@ async function macInputs(work) {
     const bytes = stat.isDirectory() ? '' : stat.isSymbolicLink() ? readlinkSync(file, 'buffer') : readFileSync(file);
     hash.update(JSON.stringify([file, target, stat.mode, bytes.length])).update(bytes);
   }
-  return { files, key: hash.digest('hex') + '-' };
+  return { files, key: hash.digest('hex') + '.' };
 }
 
 export async function freezeMac(game, work) {
-  const engine = join(work, 'pin');
+  const engine = join(work, 'pin'), retired = join(work, 'retired');
   await run(['git', 'clone', '--quiet', '--no-checkout', realpathSync(game.engine), engine]);
   await run(['git', '-C', engine, 'checkout', '--quiet', '--detach', game.line]);
   const { files, key } = await macInputs(work);
   const cache = join(dirname(work), readdirSync(dirname(work)).find(name => name.startsWith(key)) ?? key + crypto.randomUUID());
   const cwd = join(work, basename(cache).slice(-24), 'source');
-  if (lstatSync(cache, { throwIfNoEntry: false })?.isDirectory() &&
-      !(await Bun.$`find . ! -type d ! -type f ! '(' -type l -path ./source/engine ')'`.cwd(cache).text())) {
-    cpSync(cache, dirname(cwd), { recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE, filter: (_, to) => dirname(to) !== cwd || to === join(cwd, 'target') });
+  if (lstatSync(cache, { throwIfNoEntry: false })) renameSync(cache, retired);
+  if (lstatSync(retired, { throwIfNoEntry: false })?.isDirectory() &&
+      !(await Bun.$`find . ! -type d ! -type f ! '(' -type l -path ./source/engine ')'`.cwd(retired).text())) {
+    cpSync(retired, dirname(cwd), { recursive: true, preserveTimestamps: true, mode: constants.COPYFILE_FICLONE, filter: (_, to) => dirname(to) !== cwd || to === join(cwd, 'target') });
     for (const file of files) lutimesSync(file, 1, 1);
   }
-  if (lstatSync(cache, { throwIfNoEntry: false })) renameSync(cache, join(work, 'retired'));
-  return { ...captureSnapshot({ ...game, engine }, cwd, { delivery: true }), cache, cwd };
+  const previous = await Bun.file(join(dirname(cwd), 'inputs.json')).json().catch(() => null);
+  const snapshot = captureSnapshot({ ...game, engine }, cwd, { delivery: true, previous });
+  if (previous?.digest !== snapshot.digest) writeFileSync(join(dirname(cwd), 'inputs.json'), JSON.stringify({ digest: snapshot.digest, since: Date.now() }));
+  return { ...snapshot, previous, cwd, cache };
 }
 
 export function checkMacPin(pin, ...games) {
@@ -147,7 +150,7 @@ export async function shipMac(game, seams = {}) {
     throw new Refusal(`another Mac build holds ${work}`, 'retry after it finishes. After a crash, wait for Cargo and all build scripts to exit before moving the directory aside');
   }
   try {
-    const { digest, engineRoot: pin, cache, cwd } = await freezeMac(game, work);
+    const { digest, engineRoot: pin, cache, cwd, previous } = await freezeMac(game, work);
     const checked = readGame(cwd);
     checkMacPin(pin, checked);
     await test(checked, [], seams);
@@ -160,7 +163,7 @@ export async function shipMac(game, seams = {}) {
     mkdirSync(join(contents, 'MacOS'), { recursive: true });
     mkdirSync(join(contents, 'Resources'));
     checkMacPin(pin, checked);
-    const source = await macSnapshot(checked, join(work, 'source'), digest);
+    const source = await macSnapshot(checked, join(work, 'source'), digest, previous);
     const pins = macLock(checked, source.dir, env);
     const check = expected => {
       checkMacPin(pin, checked, source);

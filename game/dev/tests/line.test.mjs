@@ -4,8 +4,8 @@
 import { afterAll, describe, setDefaultTimeout, test } from 'bun:test';
 import assert from 'node:assert/strict';
 import { stat, utimes } from 'node:fs/promises';
-import { appendFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { BODIES, main as command, NAMES, stripPublishedBanner } from '../tool.mjs';
 import { assertLock, cargoEnv, engineState, holds, INPUTS, OUTPUTS, readGame, Refusal } from '../line.mjs';
 import { gained, scaffold as copy } from '../new.mjs';
@@ -510,7 +510,82 @@ describe('the launcher and the engine command', () => {
     await assert.rejects(freeze(undefined), /outside the private checkout/);
   });
 
-  test('a deep distribution file fits in the Mac snapshot on both deliveries', async () => {
+  test('only identical verified game inputs preserve freshness for both Mac builds', async () => {
+    const { freezeMac, macSnapshot, publishMac } = await import('../ship.mjs');
+    const { game, at } = fresh();
+    const work = join(at, 'building'), out = join(work, 'product');
+    const file = join(game, 'dist', 'input');
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, 'one');
+    let published;
+    const build = async (warm, publish = true) => {
+      mkdirSync(work);
+      const { cache, cwd, digest, previous } = await freezeMac(readGame(game), work);
+      const player = await macSnapshot(readGame(cwd), join(work, 'player'), digest, previous);
+      assert.equal(previous?.digest === digest, warm);
+      const receipt = basename(cache);
+      assert.doesNotMatch(receipt, /^[a-f0-9]{64}-/, 'a launcher without game receipts must not be able to claim this cache');
+      assert(Buffer.byteLength(receipt) <= 101, 'leave the same room for a deep game directory');
+      const { since } = JSON.parse(read(dirname(cwd), 'inputs.json'));
+      if (warm) assert.equal(since, published);
+      if (publish) published = since;
+      for (const root of [cwd, player.dir]) {
+        assert.equal(read(root, 'dist/input'), read(file));
+        for (const name of ['src/main.rs', 'dist/input']) {
+          const date = lstatSync(join(root, name)).mtimeMs;
+          assert(date > 1000);
+          if (warm) assert(Math.abs(date - since) < 1, join(root, name));
+        }
+      }
+      if (publish) {
+        mkdirSync(out);
+        await publishMac(readGame(game), out, dirname(cwd), cache, digest);
+      }
+      rmSync(work, { recursive: true });
+      return cache;
+    };
+    const cache = await build(false);
+    writeFileSync(join(cache, 'source/dist/input'), 'ignored');
+    await build(true);
+    writeFileSync(file, 'two');
+    utimesSync(file, 1, 1);
+    await build(false);
+    chmodSync(file, 0o755);
+    await build(false);
+    mkdirSync(join(game, 'empty'));
+    await build(false);
+    await build(true, false);
+    await build(false);
+  });
+
+  test('a Mac game edit invalidates even a Cargo profile skipped during the edit', async () => {
+    const { freezeMac, publishMac } = await import('../ship.mjs');
+    const { at, game } = fresh();
+    const work = join(at, 'building'), out = join(work, 'product');
+    const probe = join(game, 'probe');
+    mkdirSync(probe);
+    writeFileSync(join(probe, 'Cargo.toml'), '[workspace]\n[package]\nname="probe"\nversion="1.0.0"\n[[bin]]\nname="probe"\npath="probe.rs"\n');
+    writeFileSync(join(probe, 'Cargo.lock'), 'version = 4\n[[package]]\nname = "probe"\nversion = "1.0.0"\n');
+    const source = join(probe, 'probe.rs');
+    const build = async (version, ...profile) => {
+      writeFileSync(source, `fn main() { println!("${version}"); }`);
+      utimesSync(source, 1, 1);
+      mkdirSync(work);
+      const { cache, cwd, digest } = await freezeMac(readGame(game), work);
+      const env = { ...process.env, CARGO_HOME: unconfigured, CARGO_TARGET_DIR: join(cwd, 'target') };
+      const result = Bun.spawnSync(['cargo', 'run', '--frozen', '--quiet', ...profile], { cwd: join(cwd, 'probe'), env });
+      assert.equal(result.exitCode, 0, result.stderr.toString());
+      assert.equal(result.stdout.toString().trim(), version);
+      mkdirSync(out);
+      await publishMac(readGame(game), out, dirname(cwd), cache, digest);
+      rmSync(work, { recursive: true });
+    };
+    await build('before');
+    await build('after', '--release');
+    await build('after');
+  });
+
+  test('deep game inputs and compiler outputs fit on both Mac deliveries', async () => {
     const { freezeMac, publishMac } = await import('../ship.mjs');
     const { game, at } = fresh();
     const work = join(at, 'building');
@@ -524,6 +599,13 @@ describe('the launcher and the engine command', () => {
       const { cache, cwd, digest } = await freezeMac(readGame(game), work);
       assert(Buffer.byteLength(join(cwd, file)) < 1024);
       assert.equal(read(cwd, file), 'placed');
+      const generated = join(dirname(cwd), 'player', file);
+      if (run === 0) {
+        mkdirSync(dirname(generated), { recursive: true });
+        writeFileSync(generated, 'compiled');
+      } else {
+        assert.equal(read(generated), 'compiled');
+      }
       const out = join(work, 'product');
       mkdirSync(out);
       await publishMac(readGame(game), out, dirname(cwd), cache, digest);
@@ -547,7 +629,9 @@ describe('the launcher and the engine command', () => {
       const generated = join(build, 'player/generated');
       if (existsSync(generated)) writeFileSync(generated, 'rebuilt');
       assert.equal(read(checked, 'marker'), 'in the game');
-      assert(lstatSync(join(checked, 'marker')).mtimeMs > 1000);
+      const marker = lstatSync(join(checked, 'marker'));
+      assert.notEqual(marker.ino, lstatSync(join(game, 'marker')).ino);
+      assert(marker.mtimeMs > 1000);
       assert.equal(read(other, 'keep'), 'untouched');
       assert(!existsSync(join(other, 'engine')));
       writeFileSync(join(build, 'old'), 'discard');
