@@ -32,7 +32,6 @@ pub struct CoreImageScene {
     inner_flight: Option<Acknowledgement>,
     inner_shown: Option<(u64, u64)>,
     applied_sizes: BTreeMap<u32, (f32, f32)>,
-    bridge_meta: BridgeMeta,
 }
 
 impl CoreImageScene {
@@ -42,7 +41,6 @@ impl CoreImageScene {
             inner_flight: None,
             inner_shown: None,
             applied_sizes: BTreeMap::new(),
-            bridge_meta: BridgeMeta::new(),
         })
     }
 
@@ -88,7 +86,7 @@ impl CoreImageScene {
             return Ok(None);
         };
         let (images, vectors) = engine.image_and_vector_rows()?;
-        convert_tables(&self.bridge_meta, core_tables, &images, &vectors, true).map(Some)
+        Ok(Some(convert_tables(core_tables, images, &vectors, true)))
     }
 
     pub fn take_with_access(
@@ -134,13 +132,7 @@ impl CoreImageScene {
         else {
             return Ok(None);
         };
-        let tables = convert_tables(
-            &self.bridge_meta,
-            core_tables,
-            &images,
-            &vectors,
-            accessible,
-        )?;
+        let tables = convert_tables(core_tables, images, &vectors, accessible);
         #[allow(unused_mut)]
         let mut rev = match self.producer.inner.walked(tables)? {
             Some(rev) => rev,
@@ -417,211 +409,36 @@ impl exact_apple_session::LifecyclePublisher<CoreEngine> for CoreImageScene {
     }
 }
 
-struct BridgeMeta {
-    kind_lut: [u32; 128],
-    table_map: [Option<(u32, &'static exact_core_scene::RecordLayout)>; 128],
-    compatible: bool,
-}
-
-fn layouts_equal(a: &exact_core_scene::RecordLayout, b: &scene::RecordLayout) -> bool {
-    a.stride == b.stride
-        && a.align == b.align
-        && a.padding == b.padding
-        && a.fields.len() == b.fields.len()
-        && a.fields
-            .iter()
-            .zip(b.fields)
-            .all(|(x, y)| x.name == y.name && x.offset == y.offset && x.width == y.width)
-}
-
-impl BridgeMeta {
-    fn new() -> Self {
-        let kind_lut = std::array::from_fn(|i| {
-            exact_core_scene::Kind::of(i as u32)
-                .and_then(|c| scene::Kind::named(c.name()))
-                .map_or(i as u32, |s| s as u32)
-        });
-        let mut compatible = exact_core_scene::RECORD_LAYOUTS.iter().all(|src| {
-            scene::RECORD_LAYOUTS
-                .iter()
-                .find(|d| d.name == src.name)
-                .is_none_or(|dst| layouts_equal(src, dst))
-        });
-        let mut table_map = [None; 128];
-        if compatible {
-            struct Collect<'a>(
-                &'a mut [Option<(u32, &'static exact_core_scene::RecordLayout)>; 128],
-                &'a mut bool,
-            );
-            impl exact_core_scene::Visit for Collect<'_> {
-                fn side<R: exact_core_scene::Side>(&mut self) {
-                    let (idx, name) = (R::TABLE as usize, R::TABLE.name());
-                    let Some(dst) = scene::Table::named(name) else {
-                        return;
-                    };
-                    match exact_core_scene::RECORD_LAYOUTS
-                        .iter()
-                        .find(|l| l.name == name)
-                    {
-                        Some(l) if idx < self.0.len() => self.0[idx] = Some((dst as u32, l)),
-                        _ => *self.1 = false,
-                    }
-                }
-            }
-            exact_core_scene::each_side(&mut Collect(&mut table_map, &mut compatible));
-        }
-        Self {
-            kind_lut,
-            table_map,
-            compatible,
-        }
-    }
-}
-
-#[cold]
-fn convert_sides_json(core_sides: &exact_core_scene::Sides) -> Result<scene::Sides, String> {
-    let mut base = serde_json::to_value(scene::Sides::default()).map_err(|e| e.to_string())?;
-    let src = serde_json::to_value(core_sides).map_err(|e| e.to_string())?;
-    if let (Some(dst_map), Some(src_map)) = (base.as_object_mut(), src.as_object()) {
-        for (k, v) in src_map {
-            if dst_map.contains_key(k) {
-                dst_map.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    serde_json::from_value(base).map_err(|e| e.to_string())
-}
-
-fn convert_sides(
-    meta: &BridgeMeta,
-    mut core_sides: exact_core_scene::Sides,
-) -> Result<scene::Sides, String> {
-    if !meta.compatible {
-        return convert_sides_json(&core_sides);
-    }
-    let mut dst_sides = scene::Sides::default();
-    struct Transfer<'a>(
-        &'a BridgeMeta,
-        &'a mut exact_core_scene::Sides,
-        &'a mut scene::Sides,
-    );
-    impl exact_core_scene::Visit for Transfer<'_> {
-        fn side<R: exact_core_scene::Side>(&mut self) {
-            let src_rows = R::of_mut(self.1);
-            if src_rows.is_empty() {
-                return;
-            }
-            let Some((dst_table, layout)) = self.0.table_map[R::TABLE as usize] else {
-                return;
-            };
-            struct CopyInto<'a, R: exact_core_scene::Side>(
-                u32,
-                &'static exact_core_scene::RecordLayout,
-                &'a mut exact_core_scene::Rows<R>,
-                &'a mut scene::Sides,
-            );
-            impl<R: exact_core_scene::Side> scene::Visit for CopyInto<'_, R> {
-                fn side<S: scene::Side>(&mut self) {
-                    if S::TABLE as u32 != self.0 {
-                        return;
-                    }
-                    let dst_rows = S::of_mut(self.3);
-                    let (no_pad, stride, fields) = (
-                        self.1.padding.is_empty(),
-                        std::mem::size_of::<R>(),
-                        self.1.fields,
-                    );
-                    for (&key, (src_row, text)) in self.2.iter_mut() {
-                        let mut dst_row = S::default();
-                        let (sp, dp) = (
-                            (src_row as *const R).cast::<u8>(),
-                            (&mut dst_row as *mut S).cast::<u8>(),
-                        );
-                        // SAFETY: `BridgeMeta::new()` verified identical `#[repr(C)]` stride,
-                        // alignment, padding, and field layouts for all shared records.
-                        unsafe {
-                            if no_pad {
-                                std::ptr::copy_nonoverlapping(sp, dp, stride);
-                            } else {
-                                for f in fields {
-                                    std::ptr::copy_nonoverlapping(
-                                        sp.add(f.offset),
-                                        dp.add(f.offset),
-                                        f.width,
-                                    );
-                                }
-                            }
-                        }
-                        dst_rows.insert(key, (dst_row, std::mem::take(text)));
-                    }
-                }
-            }
-            scene::each_side(&mut CopyInto(dst_table, layout, src_rows, self.2));
-        }
-    }
-    exact_core_scene::each_side(&mut Transfer(meta, &mut core_sides, &mut dst_sides));
-    Ok(dst_sides)
-}
-
 fn convert_tables(
-    meta: &BridgeMeta,
     core: exact_core_scene::Tables,
-    images: &[exact_apple_session::ImageNodeRow],
+    images: Vec<exact_apple_session::ImageNodeRow>,
     vectors: &[exact_apple_session::VectorNodeRow],
     accessible: bool,
-) -> Result<scene::Tables, String> {
-    let mut sides = convert_sides(meta, core.sides)?;
+) -> scene::Tables {
+    let mut tables = exact_core_scene::project_image_tables!(core, scene);
+    let sides = &mut tables.sides;
     if !accessible {
         for (authored, _) in sides.roles.values_mut() {
-            (authored.state, authored.value) = (0, 0);
+            authored.state = 0;
+            authored.value = 0;
         }
     }
-    let mut image_flags: Vec<(u32, bool)> = images.iter().map(|r| (r.node, r.lazy)).collect();
-    image_flags.sort_unstable_by_key(|&(n, _)| n);
-    let mut items = Vec::with_capacity(core.items.len());
-    for item in core.items {
-        let s = item.node;
-        let mut node = scene::Node {
-            node: s.node,
-            generation: s.generation,
-            kind: s.kind,
-            flags: s.flags,
-            x: s.x,
-            y: s.y,
-            width: s.width,
-            height: s.height,
-            children_offset: s.children_offset,
-            children_count: s.children_count,
-        };
-        if let Ok(idx) = image_flags.binary_search_by_key(&node.node, |&(n, _)| n) {
+    let mut image_flags: Vec<_> = images.iter().map(|r| (r.node, r.lazy)).collect();
+    image_flags.sort_unstable_by_key(|&(node, _)| node);
+    for item in &mut tables.items {
+        let node = &mut item.node;
+        if let Ok(idx) = image_flags.binary_search_by_key(&node.node, |&(id, _)| id) {
             node.kind = scene::Kind::Image as u32;
             node.flags |= scene::Kind::Image.flags();
             if image_flags[idx].1 {
                 node.flags |= scene::flag::IMAGELAZY;
             }
-        } else {
-            node.kind = meta
-                .kind_lut
-                .get(node.kind as usize)
-                .copied()
-                .unwrap_or_else(|| {
-                    exact_core_scene::Kind::of(node.kind)
-                        .and_then(|k| scene::Kind::named(k.name()))
-                        .map_or(node.kind, |k| k as u32)
-                });
         }
-        items.push(scene::Item {
-            node,
-            children: item.children,
-        });
     }
     for row in images {
         sides.images.insert(
             u64::from(row.node),
-            (
-                scene::ImageSource::new(row.node, row.kind),
-                row.source.clone(),
-            ),
+            (scene::ImageSource::new(row.node, row.kind), row.source),
         );
         if let Some(style) = scene::ImageStyle::for_image(
             row.node,
@@ -674,12 +491,12 @@ fn convert_tables(
     }
     #[cfg(not(exact_vectors))]
     let _ = vectors;
-    Ok(scene::Tables {
-        roots: core.roots,
-        items,
-        sides,
-    })
+    tables
 }
+
+#[cfg(test)]
+#[path = "scene_bridge_tests.rs"]
+mod tests;
 
 #[cfg(all(test, feature = "reports"))]
 mod row_pairs_tests {

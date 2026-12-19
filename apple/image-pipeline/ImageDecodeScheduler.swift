@@ -173,14 +173,14 @@ func nextImageFetch<Entry>(
 final class ImageDecodeScheduler: @unchecked Sendable {
   private struct Job {
     let id: UUID
-    var isCancelled: (() -> Bool)?
-    var run: (() -> Void)?
+    let isCancelled: () -> Bool
+    let run: () -> Void
   }
 
   private let lock = NSLock()
   private let queue = DispatchQueue(
     label: "exact.image.decode", qos: .userInitiated, attributes: .concurrent)
-  private var buckets: [[Job]] = Array(repeating: [], count: ImagePriority.visible.rawValue + 1)
+  private var buckets: [[Job?]] = Array(repeating: [], count: ImagePriority.visible.rawValue + 1)
   private var locations: [UUID: (bucket: Int, index: Int)] = [:]
   private var active = 0
   private(set) var maxConcurrent: Int
@@ -207,40 +207,42 @@ final class ImageDecodeScheduler: @unchecked Sendable {
     let id = UUID()
     let b = priority.rawValue
     lock.lock()
-    let idx = buckets[b].count
-    buckets[b].append(Job(id: id, isCancelled: isCancelled, run: work))
-    locations[id] = (b, idx)
+    append(Job(id: id, isCancelled: isCancelled, run: work), to: b)
     lock.unlock()
     drain()
     return id
   }
 
+  private func append(_ job: Job, to bucket: Int) {
+    locations[job.id] = (bucket, buckets[bucket].count)
+    buckets[bucket].append(job)
+  }
+
+  // Both helpers run under lock. Rebuild a sparse bucket in order so a busy
+  // worker can hold two jobs through any number of priority changes.
+  private func remove(_ id: UUID) -> Job? {
+    guard let (b, index) = locations.removeValue(forKey: id) else { return nil }
+    let job = buckets[b][index]
+    buckets[b][index] = nil
+    while let last = buckets[b].last, last == nil { buckets[b].removeLast() }
+    if buckets[b].count > 2 * locations.count + 32 {
+      let pending = buckets[b]
+      buckets[b] = []
+      for case let job? in pending { append(job, to: b) }
+    }
+    return job
+  }
+
   func cancel(_ id: UUID) {
     lock.lock()
-    if let loc = locations.removeValue(forKey: id) {
-      buckets[loc.bucket][loc.index].isCancelled = nil
-      buckets[loc.bucket][loc.index].run = nil
-      while let last = buckets[loc.bucket].last, last.run == nil {
-        buckets[loc.bucket].removeLast()
-      }
-    }
+    let cancelled = remove(id)
     lock.unlock()
+    withExtendedLifetime(cancelled) {}
   }
 
   func updatePriority(_ id: UUID, to priority: ImagePriority) {
-    let target = priority.rawValue
     lock.lock()
-    if let loc = locations[id] {
-      let job = buckets[loc.bucket][loc.index]
-      buckets[loc.bucket][loc.index].isCancelled = nil
-      buckets[loc.bucket][loc.index].run = nil
-      while let last = buckets[loc.bucket].last, last.run == nil {
-        buckets[loc.bucket].removeLast()
-      }
-      let newIdx = buckets[target].count
-      buckets[target].append(job)
-      locations[id] = (target, newIdx)
-    }
+    if let job = remove(id) { append(job, to: priority.rawValue) }
     lock.unlock()
   }
 
@@ -251,13 +253,13 @@ final class ImageDecodeScheduler: @unchecked Sendable {
         lock.unlock()
         return
       }
-      var nextJob: (isCancelled: () -> Bool, run: () -> Void)?
+      var nextJob: Job?
       for b in buckets.indices.reversed() {
-        while let candidate = buckets[b].popLast() {
-          guard let run = candidate.run, let isCancelled = candidate.isCancelled else { continue }
+        while let slot = buckets[b].popLast() {
+          guard let candidate = slot else { continue }
           locations.removeValue(forKey: candidate.id)
-          if !isCancelled() {
-            nextJob = (isCancelled, run)
+          if !candidate.isCancelled() {
+            nextJob = candidate
             break
           }
         }

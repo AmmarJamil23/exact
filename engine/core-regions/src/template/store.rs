@@ -1,10 +1,8 @@
 //! Lazy, deduplicated lowering storage for [`super::Forest`].
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-#[cfg(exact_core_no_std)]
 use alloc::collections::BTreeMap as FastMap;
 use alloc::rc::Rc;
+use alloc::{string::String, vec::Vec};
 use exact_core::keyed::tree::{FieldEntry, FieldRun};
 use exact_core_eval::{run, Scope, Step, Trap};
 use exact_plan::{BindingsId, Code, NodesId, Opcode, Plan, RegionKind, SlotsId, Value};

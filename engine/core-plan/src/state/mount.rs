@@ -1,8 +1,5 @@
 //! A stateful mount builds the graph and installs its first settled transaction.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bool>(

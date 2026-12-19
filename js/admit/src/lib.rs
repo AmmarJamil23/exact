@@ -77,7 +77,6 @@ impl AdmissionReport {
 pub struct Bundle<'a> {
     src: &'a str,
     locals: OnceCell<locals::Locals>,
-    ts_annotations: OnceCell<std::collections::HashMap<usize, usize>>,
 }
 
 impl<'a> Bundle<'a> {
@@ -85,21 +84,12 @@ impl<'a> Bundle<'a> {
         Self {
             src,
             locals: OnceCell::new(),
-            ts_annotations: OnceCell::new(),
         }
     }
 
     fn locals(&self) -> &locals::Locals {
         self.locals
             .get_or_init(|| locals::analyze(self.src, locals::Scope::Module))
-    }
-
-    fn ts_annotations(&self) -> &std::collections::HashMap<usize, usize> {
-        if let Some(locals) = self.locals.get() {
-            return &locals.annotations;
-        }
-        self.ts_annotations
-            .get_or_init(|| locals::ts_type_annotations(self.src))
     }
 
     /// Return the bundle manifest flag and the first use that needs a native formatter.
@@ -180,8 +170,11 @@ fn inspect(
         }
     };
 
-    if src.len() == bundle.src.len() && tokens.iter().any(|t| t.kind == TokKind::Other(':')) {
-        let annotations = bundle.ts_annotations();
+    if src.len() == bundle.src.len()
+        && tokens.iter().any(|t| t.kind == TokKind::Other(':'))
+        && (bundle.locals.get().is_some() || !locals::parses_as_js(src))
+    {
+        let annotations = &bundle.locals().annotations;
         if !annotations.is_empty() {
             let mut end = 0;
             tokens.retain(|tok| {
@@ -1203,4 +1196,27 @@ pub fn app_grant_export(
         }));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+#[test]
+fn plain_properties_borrow_source_without_resolving_locals() {
+    let src = "const obj = {first: '東京', second: `two`};";
+    let bundle = Bundle::new(src);
+    let report = inspect(
+        &bundle,
+        0..src.len(),
+        ModuleOrigin::AppAuthored,
+        Default::default(),
+    );
+    assert!(report.passed());
+    assert!(bundle.locals.get().is_none());
+    let mut words = Vec::new();
+    for token in tokenize(src).unwrap() {
+        if let TokKind::Ident(word) | TokKind::Str(word) = token.kind {
+            assert!(matches!(word, Cow::Borrowed(_)));
+            words.push(word);
+        }
+    }
+    assert_eq!(words, ["const", "obj", "first", "東京", "second", "two"]);
 }

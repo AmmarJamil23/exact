@@ -31,7 +31,7 @@ pub fn check_session(entry: &Path, session: &mut contract::CompileSession) -> Ve
         Err(errors) => {
             return errors
                 .into_iter()
-                .map(|e| compile_refusal(e, entry, &root))
+                .map(|e| crate::diagnostic::compiler_refusal(e, entry, &root, Some(session)))
                 .collect()
         }
     };
@@ -90,36 +90,6 @@ pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<D
         return Err(refusal(STATIC, message, fix).into());
     }
     Ok(())
-}
-
-pub(crate) fn compile_refusal(e: contract::CompileError, entry: &Path, app: &Path) -> Diagnostic {
-    if e.id == "target-account-unsupported" {
-        for fix in [contract::WEB_FIX, contract::WEB_PATHS] {
-            if let Some(message) = e.message.strip_suffix(&format!(". {fix}")) {
-                return refusal(STATIC, message, fix);
-            }
-        }
-        return refusal(STATIC, &e.message, contract::WEB_FIX);
-    }
-    if e.id != "app-auth-required" {
-        return crate::diagnostic::compiler_refusal(e, entry, app);
-    }
-    let mut d = account_refusal(e.auth_required_construct().unwrap_or(&e.message), None);
-    let file = e.file.as_deref().unwrap_or(entry);
-    if let Ok(text) = std::fs::read_to_string(file) {
-        let start = text
-            .split_inclusive('\n')
-            .take(e.span.line.saturating_sub(1) as usize)
-            .map(str::len)
-            .sum::<usize>();
-        d.range = Some(exact_diag::Range::in_text(
-            file.strip_prefix(app).unwrap_or(file).to_string_lossy(),
-            &text,
-            start + e.span.col.saturating_sub(1) as usize,
-            start + e.span.end_col.saturating_sub(1) as usize,
-        ));
-    }
-    d
 }
 
 pub(crate) fn authored_data(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {

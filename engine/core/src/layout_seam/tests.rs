@@ -528,8 +528,8 @@ fn repeated_rows_compute_only_distinct_adjacent_styles() {
         let cold = render(n, true);
         assert_eq!(cold, n);
         let runs = render(n, false);
-        // The first row, the height change and its reversal, and the last-child state.
-        assert_eq!(runs, 4, "{n} nodes required {runs} cascades");
+        // The first row, the height change and its reversal. No rule reads last-child.
+        assert_eq!(runs, 3, "{n} nodes required {runs} cascades");
     }
 }
 
@@ -1119,6 +1119,12 @@ fn mount_memo_tracks_insets_and_invalidates_on_env_change_and_rollback() {
 
 #[test]
 fn prepared_mounts_compute_only_changed_declarations() {
+    for prepend in [false, true] {
+        check_prepared_mounts(prepend);
+    }
+}
+
+fn check_prepared_mounts(prepend: bool) {
     use crate::{
         keyed::{instances::Instances, text::Row, tree},
         scene_delta::Field,
@@ -1154,7 +1160,7 @@ fn prepared_mounts_compute_only_changed_declarations() {
     };
     let edits = (0..24)
         .map(|at| tree::Placed::Insert {
-            at,
+            at: if prepend { 0 } else { at },
             node: node(
                 format!("row{at}"),
                 1,

@@ -6,9 +6,7 @@
 //! (`exact-stdlib`, `exact-num`, `exact-route`, `exact-motion`) or one of the sources
 //! both engines compile (`lists`, `strings`, `format`).
 use super::{bounds, format, lists, strings, Frame, Handler, Step, Trap};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 #[cfg(not(exact_core_no_std))]
 use exact_motion::math;
 use exact_plan::{strings::MAX_STRING, Opcode, Stdlib, Value};

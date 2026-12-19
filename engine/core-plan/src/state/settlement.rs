@@ -1,8 +1,5 @@
 //! Prepare the graph, work and mounted scene in the same core turn.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use exact_core_data::cell;
 use exact_core_eval::ResourcePart;
 

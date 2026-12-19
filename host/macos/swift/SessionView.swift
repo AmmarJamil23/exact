@@ -771,7 +771,7 @@ final class SessionView: SessionViewBase {
       if let text = v as? SceneTextView, text.layer != nil {
         text.updateLayer(allowDefer: false)
       } else if v.wantsUpdateLayer && v.layer != nil
-        && (v is SceneBoxView || v is MacButtonFace || isMacVectorView(v) || isMacGlyphTextView(v))
+        && (v is SceneDrawingView || v is SceneBoxView)
       {
         v.updateLayer()
       }

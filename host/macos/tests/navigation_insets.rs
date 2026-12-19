@@ -106,6 +106,7 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
 #[test]
 fn appkit_idle_layer_memory_and_pixel_parity() {
     run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/Borders.swift"),
         include_str!("../swift/Controls.swift"),
@@ -958,7 +959,7 @@ final class ReferenceDrawShadowView: NSView {{
   let attr = NSAttributedString(string: label.text, attributes: attrs)
   let (lines, origins) = view.textLines(label, attr)
   let pw = max(1, Int(ceil(view.bounds.width * scale))), ph = max(1, Int(ceil(view.bounds.height * scale)))
-  let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: macOutputColorSpace(view.window),
+  let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: macWindowRGBSpace(view.window),
     bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
   ctx.scaleBy(x: scale, y: scale); ctx.textMatrix = .identity
   for i in 0..<origins.count {{

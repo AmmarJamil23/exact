@@ -1,7 +1,5 @@
 //! Read theme entries for admission and mounting. A product without a theme omits the link.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 use exact_core::{scene_delta::Field, style_ir::StylePropId};
 use exact_plan::{Plan, Value};
 

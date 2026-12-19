@@ -29,24 +29,45 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(usize)]
-enum CapFamily {
-    NetFetch = 0,
-    NetWebSocket = 1,
-    FsRead = 2,
-    FsWrite = 3,
-    EnvRead = 4,
-    SqliteOpen = 5,
-    SecretKeep = 6,
-    StorageKv = 7,
-    NativeModule = 8,
+macro_rules! budget_families {
+    ($($variant:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        enum CapFamily {
+            $($variant),+
+        }
+
+        impl CapFamily {
+            const COUNT: usize = [$($name),+].len();
+
+            fn from_name(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+    };
+}
+
+budget_families! {
+    NetFetch => "net.fetch",
+    NetWebSocket => "net.websocket",
+    FsRead => "fs.read",
+    FsWrite => "fs.write",
+    EnvRead => "env.read",
+    SqliteOpen => "sqlite.open",
+    SecretKeep => "secret.keep",
+    StorageKv => "storage.kv",
+    NativeModule => "native.module",
 }
 
 impl CapFamily {
-    const COUNT: usize = 9;
-
-    #[inline]
     fn from_op(op: &Operation) -> Self {
         match op {
             Operation::Fetch { .. } | Operation::FetchMethod { .. } => Self::NetFetch,
@@ -58,37 +79,6 @@ impl CapFamily {
             Operation::SecretKeep { .. } => Self::SecretKeep,
             Operation::StorageKv { .. } => Self::StorageKv,
             Operation::NativeModule { .. } => Self::NativeModule,
-        }
-    }
-
-    #[inline]
-    fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "net.fetch" => Some(Self::NetFetch),
-            "net.websocket" => Some(Self::NetWebSocket),
-            "fs.read" => Some(Self::FsRead),
-            "fs.write" => Some(Self::FsWrite),
-            "env.read" => Some(Self::EnvRead),
-            "sqlite.open" => Some(Self::SqliteOpen),
-            "secret.keep" => Some(Self::SecretKeep),
-            "storage.kv" => Some(Self::StorageKv),
-            "native.module" => Some(Self::NativeModule),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::NetFetch => "net.fetch",
-            Self::NetWebSocket => "net.websocket",
-            Self::FsRead => "fs.read",
-            Self::FsWrite => "fs.write",
-            Self::EnvRead => "env.read",
-            Self::SqliteOpen => "sqlite.open",
-            Self::SecretKeep => "secret.keep",
-            Self::StorageKv => "storage.kv",
-            Self::NativeModule => "native.module",
         }
     }
 }
@@ -227,6 +217,40 @@ struct LiveSessionState {
     revoked: bool,
     app_accounts: [BudgetUsage; CapFamily::COUNT],
     pkg_accounts: BTreeMap<Arc<str>, [BudgetUsage; CapFamily::COUNT]>,
+}
+
+impl LiveSessionState {
+    // Check both budgets before changing either account. The lease shares
+    // the package key so later calls and drops need no new strings.
+    fn debit(
+        &mut self,
+        principal: &str,
+        family: CapFamily,
+        debit: BudgetDebit,
+        app_limit: Option<&CarrierBudgetSpec>,
+        package_limit: Option<&CarrierBudgetSpec>,
+    ) -> Result<Option<Arc<str>>, DenialReason> {
+        let index = family as usize;
+        let app = &mut self.app_accounts[index];
+        if app_limit.is_some_and(|limit| !app.can_admit(limit, debit)) {
+            return Err(DenialReason::BudgetExhausted);
+        }
+        if principal == APP_PRINCIPAL {
+            app.apply(debit);
+            return Ok(None);
+        }
+        let package = self.pkg_accounts.get_key_value(principal);
+        if let Some(limit) = package_limit {
+            let usage = package.map_or_else(BudgetUsage::default, |(_, accounts)| accounts[index]);
+            if !usage.can_admit(limit, debit) {
+                return Err(DenialReason::BudgetExhausted);
+            }
+        }
+        let key = package.map_or_else(|| Arc::from(principal), |(key, _)| key.clone());
+        app.apply(debit);
+        self.pkg_accounts.entry(key.clone()).or_default()[index].apply(debit);
+        Ok(Some(key))
+    }
 }
 
 /// RAII concurrency lease tagged with `session_epoch` (`Ibex design record 0013.000` §3.4).
@@ -431,9 +455,7 @@ impl CapSecSession {
         expected: Option<u64>,
     ) -> Result<BudgetLease, DenialRecord> {
         let fam = CapFamily::from_op(op);
-        let f = fam as usize;
         let family = fam.as_str();
-        let is_app = principal == APP_PRINCIPAL;
         let app_grants = &self.policy.policy().app;
         let pkg_grants = self.policy.grants_for_principal(principal);
         let app_budget = self.policy.app_budget(family);
@@ -457,49 +479,16 @@ impl CapSecSession {
                     classify_grant_denial(op, app_grants, pkg_grants, &state.session_grant);
                 Err(build_denial(state.turn_id, principal, family, op, reason))
             } else {
-                // Two-phase check-then-commit so a failed parent budget never mutates child counters.
-                let app_ok =
-                    app_budget.is_none_or(|spec| state.app_accounts[f].can_admit(spec, debit));
-                let pkg_ok = pkg_budget.is_none_or(|spec| {
-                    state
-                        .pkg_accounts
-                        .get(principal)
-                        .map_or_else(BudgetUsage::default, |a| a[f])
-                        .can_admit(spec, debit)
-                });
-                if !app_ok || !pkg_ok {
-                    Err(build_denial(
-                        state.turn_id,
-                        principal,
-                        family,
-                        op,
-                        DenialReason::BudgetExhausted,
-                    ))
-                } else {
-                    state.app_accounts[f].apply(debit);
-                    let pkg_principal = if is_app {
-                        None
-                    } else if let Some((k, accounts)) = state.pkg_accounts.get_key_value(principal)
-                    {
-                        let key = k.clone();
-                        let _ = accounts;
-                        state.pkg_accounts.get_mut(principal).unwrap()[f].apply(debit);
-                        Some(key)
-                    } else {
-                        let key: Arc<str> = Arc::from(principal);
-                        let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
-                        accounts[f].apply(debit);
-                        state.pkg_accounts.insert(key.clone(), accounts);
-                        Some(key)
-                    };
-                    Ok(BudgetLease {
+                state
+                    .debit(principal, fam, debit, app_budget, pkg_budget)
+                    .map(|pkg_principal| BudgetLease {
                         live: self.live.clone(),
                         session_epoch: state.session_epoch,
                         pkg_principal,
                         family: fam,
                         holding_concurrency: debit.hold_concurrency,
                     })
-                }
+                    .map_err(|reason| build_denial(state.turn_id, principal, family, op, reason))
             }
         };
 
@@ -519,7 +508,6 @@ impl CapSecSession {
     ) -> Result<(), DenialRecord> {
         let principal = lease.principal();
         let fam = lease.family;
-        let f = fam as usize;
         let family = fam.as_str();
         let debit = BudgetDebit {
             response_bytes: bytes,
@@ -529,50 +517,22 @@ impl CapSecSession {
         let pkg_budget = self.policy.package_budget(principal, family);
         let res = {
             let mut state = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            if state.revoked || state.session_epoch != lease.session_epoch {
-                Err(DenialRecord {
-                    turn_id: state.turn_id,
-                    principal: principal.to_string(),
-                    cap: family.to_string(),
-                    operation_summary: family.to_string(),
-                    reason: DenialReason::Revoked,
-                    untrusted: true,
-                    suggested_minimal_grant: None,
-                })
+            let result = if state.revoked || state.session_epoch != lease.session_epoch {
+                Err(DenialReason::Revoked)
             } else {
-                let app_ok =
-                    app_budget.is_none_or(|spec| state.app_accounts[f].can_admit(spec, debit));
-                let pkg_ok = pkg_budget.is_none_or(|spec| {
-                    state
-                        .pkg_accounts
-                        .get(principal)
-                        .map_or_else(BudgetUsage::default, |a| a[f])
-                        .can_admit(spec, debit)
-                });
-                if !app_ok || !pkg_ok {
-                    Err(DenialRecord {
-                        turn_id: state.turn_id,
-                        principal: principal.to_string(),
-                        cap: family.to_string(),
-                        operation_summary: family.to_string(),
-                        reason: DenialReason::BudgetExhausted,
-                        untrusted: true,
-                        suggested_minimal_grant: None,
-                    })
-                } else {
-                    state.app_accounts[f].apply(debit);
-                    if let Some(pkg) = lease.pkg_principal.as_ref() {
-                        if let Some(accounts) = state.pkg_accounts.get_mut(pkg.as_ref()) {
-                            accounts[f].apply(debit);
-                        } else {
-                            let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
-                            accounts[f].apply(debit);
-                            state.pkg_accounts.insert(pkg.clone(), accounts);
-                        }
-                    }
-                    Ok(())
-                }
-            }
+                state
+                    .debit(principal, fam, debit, app_budget, pkg_budget)
+                    .map(|_| ())
+            };
+            result.map_err(|reason| DenialRecord {
+                turn_id: state.turn_id,
+                principal: principal.to_owned(),
+                cap: family.to_owned(),
+                operation_summary: family.to_owned(),
+                reason,
+                untrusted: true,
+                suggested_minimal_grant: None,
+            })
         };
         if let Err(ref record) = res {
             self.emit_denial(record);

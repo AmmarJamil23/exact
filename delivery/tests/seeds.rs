@@ -461,6 +461,40 @@ const SEEDS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+fn apply(root: &Path, patch: &Path, flags: &[&str]) -> Result<(), String> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .env("LC_ALL", "C")
+        .args(["apply", "--verbose"])
+        .args(flags)
+        .arg(patch)
+        .output()
+        .unwrap();
+    let log = transcript(&output);
+    if !output.status.success() || log.contains("(offset ") {
+        return Err(format!(
+            "{} must apply at its recorded lines\n{log}",
+            patch.display()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn delivery_patches_match_source() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut failures = Vec::new();
+    for entry in fs::read_dir(root.join("delivery/tests/seeds")).unwrap() {
+        let patch = entry.unwrap().path();
+        if patch.extension().is_some_and(|ext| ext == "patch") {
+            if let Err(error) = apply(root, &patch, &["--check"]) {
+                failures.push(error);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 #[ignore = "compiles each source mutation"]
 fn seeded_delivery_behavior() {
@@ -479,11 +513,11 @@ fn seeded_delivery_behavior() {
         fs::copy(source.join(path), root.join(path)).unwrap();
     }
     let manifest = fs::read_to_string(source.join("Cargo.toml")).unwrap();
-    let package = manifest.split_once("[workspace.package]\n").unwrap().1;
-    let package = package.split("\n[").next().unwrap();
+    let shared = manifest.split_once("[workspace.package]\n").unwrap().1;
+    let shared = shared.split("\n[profile.").next().unwrap();
     fs::write(
         root.join("Cargo.toml"),
-        format!("[workspace]\nresolver = \"2\"\nmembers = [\"delivery\", \"trust\"]\n[workspace.package]\n{package}\n"),
+        format!("[workspace]\nresolver = \"2\"\nmembers = [\"delivery\", \"trust\"]\n[workspace.package]\n{shared}\n"),
     ).unwrap();
 
     let build_root = source.join("target/delivery-seeds");
@@ -532,38 +566,9 @@ fn seeded_delivery_behavior() {
             continue;
         }
         let patch = root.join(format!("delivery/tests/seeds/{name}.patch"));
-        let apply = |reverse: bool| {
-            Command::new("git")
-                .current_dir(root)
-                .env("LC_ALL", "C")
-                .args(["apply", "--verbose"])
-                .args(reverse.then_some("--reverse"))
-                .arg(&patch)
-                .output()
-                .unwrap()
-        };
-        let applied = apply(false);
-        if !applied.status.success() {
-            failures.push(format!(
-                "{name}: cannot apply mutation\n{}",
-                transcript(&applied)
-            ));
-            continue;
-        }
-        let applied = transcript(&applied);
-        let mutated = (!applied.contains("(offset ")).then(|| test(Some(case)));
-        let restored = apply(true);
-        assert!(
-            restored.status.success() && !transcript(&restored).contains("(offset "),
-            "{name}: cannot restore source\n{}",
-            transcript(&restored)
-        );
-        let Some(mutated) = mutated else {
-            failures.push(format!(
-                "{name}: mutation applied with an offset\n{applied}"
-            ));
-            continue;
-        };
+        apply(root, &patch, &[]).unwrap();
+        let mutated = test(Some(case));
+        apply(root, &patch, &["--reverse"]).unwrap();
         let reading = transcript(&mutated);
         if mutated.status.success()
             || !reading.contains("0 passed; 1 failed")
@@ -572,7 +577,7 @@ fn seeded_delivery_behavior() {
         {
             failures.push(format!("{name}: expected refusal {reason:?}\n{reading}"));
         } else {
-            println!("{name}: refused with {reason}");
+            println!("{name} -> {case} failed with {reason}");
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

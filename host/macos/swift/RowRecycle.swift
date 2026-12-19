@@ -138,7 +138,7 @@ extension SessionView {
     case let text as SceneTextView: text.resetForRecycle(live: true)
     case _ where isMacGlyphTextView(view): resetRecycledMacGlyphText(view, snapshot, newId)
     case _ where isMacImageView(view): resetRecycledMacImage(view, newId: newId, in: snapshot)
-    case _ where isMacVectorView(view): resetRecycledMacVector(view, newId: newId)
+    case _ where isMacVectorView(view): resetRecycledMacVector(view)
     case _ where isMacVideoView(view): resetRecycledMacVideo(view, newId: newId)
     case let scroll as SceneScrollView:
       scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)

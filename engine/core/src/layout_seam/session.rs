@@ -318,7 +318,7 @@ impl LayoutSeam {
         let other = self.rows.get(peer)?;
         if kind != other.kind
             || site.ptr_key() != other.site.ptr_key()
-            || *state != other.state
+            || (*state != other.state && site.reads_state())
             || *inline != other.inline
         {
             return None;

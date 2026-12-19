@@ -613,12 +613,21 @@ fn image_results_link_only_the_events_the_image_reads() {
 fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let vectors = include_str!("../swift/Vectors.swift");
     assert!(vectors.contains("guard key != drawing else { return }"));
+    let outline = vectors
+        .split_once("func setOutline(")
+        .unwrap()
+        .1
+        .split("func setPath(")
+        .next()
+        .unwrap();
+    assert!(outline.contains("bindings[node, default: BoundShape()].path = path"));
+    assert!(outline.contains("(shapeLayers[node] as? CAShapeLayer)?.path = path"));
     let path = vectors.split_once("func setPath(").unwrap().1;
     assert!(path
         .split("func setRadius(")
         .next()
         .unwrap()
-        .contains("layer.path = CGMutablePath()"));
+        .contains("setOutline(node, CGMutablePath())"));
     let cfg = MacosAppConfig::defaults_for("Icons");
     let dir = tempfile::tempdir().unwrap();
 

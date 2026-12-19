@@ -128,7 +128,8 @@ impl Lexer {
 
     fn from_raw(src: &str, raw: &[RawToken], origin: Span) -> (Vec<Token>, Vec<LexError>) {
         let mut out = Vec::with_capacity(raw.len() / 2 + 8);
-        let mut indents: Vec<usize> = vec![0];
+        let mut indents: Vec<usize> = Vec::with_capacity(8);
+        indents.push(0);
         let mut delims: Vec<Delim> = Vec::new();
         let mut continued = false;
         let mut errors = Vec::new();
@@ -179,9 +180,14 @@ impl Lexer {
             };
         }
 
+        let total_lines = if line_start_idx >= raw.len() {
+            physical_lines
+        } else {
+            src.lines().count() as u32
+        };
         let end = Span {
             source_id: origin.source_id,
-            ..Span::point(origin.line + src.lines().count() as u32, 1)
+            ..Span::point(origin.line + total_lines, 1)
         };
         while indents.len() > 1 {
             indents.pop();
@@ -725,25 +731,47 @@ enum Nest {
 
 fn template_end(text: &str, mut pos: usize, outer: Nest) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut stack = vec![outer];
+    let mut inline = [outer; 8];
+    let mut inline_len = 1usize;
+    let mut overflow: Vec<Nest> = Vec::new();
     while pos < bytes.len() {
-        let top = stack.last_mut()?;
+        let top = if let Some(last) = overflow.last_mut() {
+            last
+        } else if inline_len > 0 {
+            &mut inline[inline_len - 1]
+        } else {
+            return None;
+        };
         match (*top, bytes[pos]) {
             (_, b'\\') => pos = skip_escaped(text, pos),
             (Nest::Template, b'`') | (Nest::Expr(0), b'}') => {
-                stack.pop();
-                if stack.is_empty() {
-                    return Some(pos);
+                if !overflow.is_empty() {
+                    overflow.pop();
+                } else {
+                    inline_len -= 1;
+                    if inline_len == 0 {
+                        return Some(pos);
+                    }
                 }
                 pos += 1;
             }
             (Nest::Template, b'$') if bytes.get(pos + 1) == Some(&b'{') => {
-                stack.push(Nest::Expr(0));
+                if overflow.is_empty() && inline_len < inline.len() {
+                    inline[inline_len] = Nest::Expr(0);
+                    inline_len += 1;
+                } else {
+                    overflow.push(Nest::Expr(0));
+                }
                 pos += 2;
             }
             (Nest::Expr(_), b'"') => pos = quoted_end(text, pos, b'"')?,
             (Nest::Expr(_), b'`') => {
-                stack.push(Nest::Template);
+                if overflow.is_empty() && inline_len < inline.len() {
+                    inline[inline_len] = Nest::Template;
+                    inline_len += 1;
+                } else {
+                    overflow.push(Nest::Template);
+                }
                 pos += 1;
             }
             (Nest::Expr(depth), b'{') => {
@@ -754,7 +782,13 @@ fn template_end(text: &str, mut pos: usize, outer: Nest) -> Option<usize> {
                 *top = Nest::Expr(depth - 1);
                 pos += 1;
             }
-            _ => pos += char_len(text, pos),
+            _ => {
+                pos += if bytes[pos] < 0x80 {
+                    1
+                } else {
+                    char_len(text, pos)
+                }
+            }
         }
     }
     None

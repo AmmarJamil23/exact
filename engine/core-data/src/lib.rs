@@ -4,27 +4,13 @@
 
 extern crate alloc;
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
 pub(crate) use alloc::collections::BTreeMap as FastMap;
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::door::CapabilityRecord;
 use exact_core::{CoreFault, Turn};
 use exact_core_eval::{QuestionSite, ResourcePart, Scope, Step, Trap};
 use exact_plan::{FetchesRow, Items, Plan, TypeKind, TypesId, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 #[cfg(not(exact_core_no_std))]
 pub(crate) use std::collections::HashMap as FastMap;
 

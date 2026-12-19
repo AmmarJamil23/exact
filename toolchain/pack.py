@@ -356,6 +356,7 @@ def stage_module_guide(core, tracked):
     }
     examples = (
         "apps/process-identity/", "apps/shop/modules/", "apps/stocktake/",
+        "apple/tool/tests/fixtures/track-probe/",
         "android/hybrid/tests/fixtures/scanner/",
         "android/hybrid/tests/fixtures/camera-scanner/",
         "android/hybrid/tests/fixtures/native-calls-demo/",

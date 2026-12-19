@@ -906,3 +906,51 @@ fn seeded_ios_module_kit_checks_inventory_and_target_without_replacing_the_host(
         refuse("missing Swift module even when omitted from index");
     }
 }
+
+#[test]
+fn android_host_still_catches_elf_disguised_as_metadata_and_managed_rust_skips_rlibs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let android = tmp.path().join("android");
+    fs::create_dir_all(&android).unwrap();
+    fs::write(
+        android.join("libexact.so"),
+        build_elf64(3, 183, 16_384, true, &["libc.so"], None, None),
+    )
+    .unwrap();
+    fs::write(android.join("manifest.json"), b"{\"ok\":true}").unwrap();
+    payload::verify_directory(
+        Component::AndroidHost,
+        &android,
+        "aarch64-linux-android",
+        true,
+    )
+    .unwrap();
+    fs::write(
+        android.join("disguised.json"),
+        build_elf64(3, 183, 4096, true, &["libc.so"], None, None),
+    )
+    .unwrap();
+    let err = payload::verify_directory(
+        Component::AndroidHost,
+        &android,
+        "aarch64-linux-android",
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "toolchain.payload-invalid");
+
+    let rust = tmp.path().join("rust");
+    let lib = rust.join("rust/lib/rustlib/aarch64-apple-darwin/lib");
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("libcore.rlib"), [0u8; 64]).unwrap();
+    payload::verify_directory(Component::ManagedRust, &rust, "aarch64-apple-darwin", false)
+        .unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(lib.join("libcore.rlib"), lib.join("link.rlib")).unwrap();
+        let err =
+            payload::verify_directory(Component::ManagedRust, &rust, "aarch64-apple-darwin", false)
+                .unwrap_err();
+        assert_eq!(err.code, "toolchain.payload-invalid");
+    }
+}

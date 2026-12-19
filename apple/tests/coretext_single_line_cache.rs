@@ -69,9 +69,11 @@ final class SessionView: NSView {}
 let genericPreview = String(repeating: "a", count: 257)
 let genericTitle = "日本語の見出し"
 var macLabelCalls = 0
+var normalized = 0
 func workerTextAdvance(_: WorkerCoreTextMeasurer, _ width: CGFloat) -> CGFloat { width }
 func workerLabelText(_: WorkerCoreTextMeasurer, _ text: String, _ whitespace: UInt32) -> String? {
-  text == genericPreview || text == genericTitle ? nil : normalizeMacWhitespace(text, whitespace: whitespace)
+  normalized += 1
+  return text == genericPreview || text == genericTitle ? nil : normalizeMacWhitespace(text, whitespace: whitespace)
 }
 func workerSingleLabel(
   _: WorkerCoreTextMeasurer, _ text: String, _ label: CFAttributedString, _ font: CTFont,
@@ -215,6 +217,20 @@ let m4 = runOne(
   lh: nil, ws: 0, clamp: 0, offer: max(1, m1.width - 10))
 assert(macLabelCalls == 2, "narrower offer below intrinsic advance must miss and re-wrap")
 assert(m4.height > m1.height)
+
+// A hit compares the normalized bytes before constructing another host string.
+for label in ["A clean label longer than inline storage", String(repeating: " \t月\r\nB ", count: 96)] {
+  for ws in UInt32(0)...4 {
+    func read(_ text: String) -> ExactSceneMetrics {
+      runOne(hitMeasurer, text, size: 14, weight: 400, family: 0, slant: 0, spacing: 0,
+             lh: 18, ws: ws, clamp: 2, offer: 320)
+    }
+    let first = read(label)
+    let before = normalized
+    precondition(bitsEq(first, read(label)) && bitsEq(first, read(normalizeMacWhitespace(label, whitespace: ws))))
+    precondition(before == normalized, "a cache hit rebuilt the host string")
+  }
+}
 
 // A preview too long for the single-line cache still has a width-specific entry.
 func measurePreview(_ offer: Float) -> ExactSceneMetrics {

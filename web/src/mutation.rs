@@ -140,6 +140,7 @@ pub(crate) fn script(
     controls.continuation = census.split_regions;
     controls.presses = page.cold.ordered();
     controls.cold_ime = page.cold.reader;
+    controls.persisted_text = page.cold.persisted_text;
     if !census.split_regions && !plan.facts.tx_split {
         controls.fresh_only(page.cold_control.is_some(), page.cold);
     }

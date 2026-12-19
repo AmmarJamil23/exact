@@ -633,7 +633,11 @@ pub fn admit_saved_web_plan(
                 .map(|requirements| crate::preflight::PackageUse {
                     name: &package.name,
                     metadata: Some(requirements),
-                    operations: package.operations.iter().map(String::as_str).collect(),
+                    operations: package
+                        .operations
+                        .iter()
+                        .map(|op| (op.as_str(), None))
+                        .collect(),
                 })
         })
         .collect();

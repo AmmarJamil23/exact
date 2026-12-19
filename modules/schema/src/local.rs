@@ -9,8 +9,8 @@ pub mod media;
 
 mod apple;
 pub use apple::{
-    apple_access, apple_provider, bind_ios_calls, provider_interface, AppleAccess,
-    AppleAccessError, AppleProvider,
+    apple_access, apple_provider, bind_ios_calls, check_ios_location, provider_interface,
+    AppleAccess, AppleAccessError, AppleProvider,
 };
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
@@ -327,7 +327,9 @@ fn add_sources(
         // A declaration lists every host. Preserve a broken adapter's
         // diagnostic there until the corresponding target is selected.
         let files = if targets.contains(&target) {
-            match source_files(root, target, consulted) {
+            match apple::check_recording(&schema.slices[0].grants, target)
+                .and_then(|_| source_files(root, target, consulted))
+            {
                 Ok(files) => files,
                 Err(reason) if targets.len() > 1 => {
                     refusal = Some(reason);

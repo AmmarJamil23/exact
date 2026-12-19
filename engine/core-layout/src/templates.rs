@@ -1,8 +1,6 @@
 //! Typed column recipes supplied only by a plan that declares a grid template.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
+use alloc::{boxed::Box, string::String, vec::Vec};
 use exact_core::layout_seam::LayoutDriver;
 use exact_layout::{AuthoredPercentage, GridAutoRepeat, GridTrackSize, LengthValue};
 

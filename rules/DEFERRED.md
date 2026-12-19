@@ -123,6 +123,15 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
+- **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
+  LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
+  pending ratification before shipment. The modules and Apple builders
+  admit the paired grants for the port of a shipped track recorder under
+  When In Use authorization. Always access, background starts and relaunch
+  remain deferred. Recording on a locked physical iPhone is unverified.
+  Withhold the support announcement until D7 passes and revert the waiver
+  at beta exit if that evidence is missing.
+
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
   pending the owner's ratification. Refuse `persist` on routed web pages

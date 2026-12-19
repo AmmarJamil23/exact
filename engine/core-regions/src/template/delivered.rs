@@ -2,9 +2,6 @@
 //! places at which the list differs from the one kept, and the occurrences kept there are the
 //! only ones read (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use crate::{Item, Own};
 use exact_core_eval::{instruction, ResourcePart};
 use exact_plan::{bytes::Reader, Items, Stdlib};

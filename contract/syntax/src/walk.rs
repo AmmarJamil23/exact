@@ -68,6 +68,7 @@ pub enum ScopedChildLists<'a> {
 impl<'a> Iterator for ScopedChildLists<'a> {
     type Item = (&'a [Node], Binds<'a>);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { items, front, back } => {
@@ -86,6 +87,7 @@ impl<'a> Iterator for ScopedChildLists<'a> {
 }
 
 impl DoubleEndedIterator for ScopedChildLists<'_> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { items, front, back } => {
@@ -151,12 +153,14 @@ pub struct ChildLists<'a>(ScopedChildLists<'a>);
 impl<'a> Iterator for ChildLists<'a> {
     type Item = &'a [Node];
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         self.0.next().map(|(list, _)| list)
     }
 }
 
 impl DoubleEndedIterator for ChildLists<'_> {
+    #[inline]
     fn next_back(&mut self) -> Option<Self::Item> {
         self.0.next_back().map(|(list, _)| list)
     }
@@ -311,33 +315,109 @@ impl Node {
     /// Every node in `nodes` and under them, each before the nodes under it
     /// and in source order otherwise.
     pub fn walk(nodes: &[Node]) -> Walk<'_> {
+        let mut inline = [&[][..]; NODE_WALK_INLINE];
+        let inline_len = if nodes.is_empty() {
+            0
+        } else {
+            inline[0] = nodes;
+            1
+        };
         Walk {
-            stack: vec![nodes.iter()],
+            inline,
+            inline_len,
+            overflow: Vec::new(),
         }
     }
 }
 
+const NODE_WALK_INLINE: usize = 8;
+const EXPR_WALK_INLINE: usize = 6;
+
 /// The iterator [`Node::walk`] returns.
 pub struct Walk<'a> {
-    stack: Vec<std::slice::Iter<'a, Node>>,
+    inline: [&'a [Node]; NODE_WALK_INLINE],
+    inline_len: u8,
+    overflow: Vec<&'a [Node]>,
+}
+
+impl<'a> Walk<'a> {
+    #[inline]
+    fn push_slice(&mut self, slice: &'a [Node]) {
+        if slice.is_empty() {
+            return;
+        }
+        if (self.inline_len as usize) < NODE_WALK_INLINE {
+            let idx = self.inline_len as usize;
+            self.inline[idx] = slice;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(slice);
+        }
+    }
+
+    #[inline]
+    fn push_children(&mut self, node: &'a Node) {
+        match node {
+            Node::Element { children, .. }
+            | Node::Use { children, .. }
+            | Node::WithStyle { body: children, .. }
+            | Node::Section { body: children, .. }
+            | Node::Each { body: children, .. }
+            | Node::Let { body: children, .. } => self.push_slice(children),
+            Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => {}
+            Node::When {
+                then, otherwise, ..
+            } => {
+                self.push_slice(otherwise);
+                self.push_slice(then);
+            }
+            Node::Match { some, none, .. } => {
+                self.push_slice(none);
+                self.push_slice(&some.1);
+            }
+            Node::MatchArms { arms, .. } => {
+                for arm in arms.iter().rev() {
+                    self.push_slice(&arm.body);
+                }
+            }
+        }
+    }
 }
 
 impl<'a> Iterator for Walk<'a> {
     type Item = &'a Node;
 
+    #[inline]
     fn next(&mut self) -> Option<&'a Node> {
-        while let Some(top) = self.stack.last_mut() {
-            if let Some(node) = top.next() {
-                for list in node.child_lists().rev() {
-                    if !list.is_empty() {
-                        self.stack.push(list.iter());
-                    }
-                }
-                return Some(node);
+        let (node, exhausted, from_overflow) = if let Some(top) = self.overflow.last_mut() {
+            let (node, rest) = top.split_first()?;
+            if rest.is_empty() {
+                (node, true, true)
+            } else {
+                *top = rest;
+                (node, false, true)
             }
-            self.stack.pop();
+        } else if self.inline_len > 0 {
+            let top = &mut self.inline[self.inline_len as usize - 1];
+            let (node, rest) = top.split_first()?;
+            if rest.is_empty() {
+                (node, true, false)
+            } else {
+                *top = rest;
+                (node, false, false)
+            }
+        } else {
+            return None;
+        };
+        if exhausted {
+            if from_overflow {
+                self.overflow.pop();
+            } else {
+                self.inline_len -= 1;
+            }
         }
-        None
+        self.push_children(node);
+        Some(node)
     }
 }
 
@@ -361,6 +441,7 @@ impl Expr {
         std::iter::from_fn(move || self.next_operand(&mut at))
     }
 
+    #[inline]
     fn next_operand(&self, at: &mut usize) -> Option<(&Expr, Binds<'_>)> {
         let mut binds = Binds::NONE;
         let operand: &Expr = match self {
@@ -554,14 +635,125 @@ impl Expr {
     /// This expression and every one under it, each before its operands
     /// and in source order otherwise.
     pub fn walk(&self) -> impl Iterator<Item = &Expr> {
-        let mut stack = vec![self];
-        std::iter::from_fn(move || {
-            let e = stack.pop()?;
-            let at = stack.len();
-            stack.extend(e.operands());
-            stack[at..].reverse();
-            Some(e)
-        })
+        ExprWalk {
+            inline: [self; EXPR_WALK_INLINE],
+            inline_len: 1,
+            overflow: Vec::new(),
+        }
+    }
+}
+
+struct ExprWalk<'a> {
+    inline: [&'a Expr; EXPR_WALK_INLINE],
+    inline_len: u8,
+    overflow: Vec<&'a Expr>,
+}
+
+impl<'a> ExprWalk<'a> {
+    #[inline]
+    fn push(&mut self, expr: &'a Expr) {
+        if (self.inline_len as usize) < EXPR_WALK_INLINE {
+            let idx = self.inline_len as usize;
+            self.inline[idx] = expr;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(expr);
+        }
+    }
+
+    #[inline]
+    fn push_operands(&mut self, expr: &'a Expr) {
+        match expr {
+            Expr::Number(..)
+            | Expr::Str(..)
+            | Expr::Bool(..)
+            | Expr::None(_)
+            | Expr::Hole(_)
+            | Expr::Ident(..) => {}
+            Expr::Template(parts, _) => {
+                for part in parts.iter().rev() {
+                    if let TemplatePart::Expr(e) = part {
+                        self.push(e);
+                    }
+                }
+            }
+            Expr::List(items, _)
+            | Expr::Call(_, items, _)
+            | Expr::EnumVariant { args: items, .. } => {
+                for item in items.iter().rev() {
+                    self.push(item);
+                }
+            }
+            Expr::RecordUpdate { base, fields, .. } => {
+                for field in fields.iter().rev() {
+                    self.push(field);
+                }
+                self.push(base);
+            }
+            Expr::Some(a, _)
+            | Expr::Member(a, _, _)
+            | Expr::NamedArg(_, a, _)
+            | Expr::Unary(_, a, _)
+            | Expr::Typed(a, _, _)
+            | Expr::OutcomeIs { subject: a, .. }
+            | Expr::ParseId { expr: a, .. } => self.push(a),
+            Expr::Binary(_, a, b, _) => {
+                self.push(b);
+                self.push(a);
+            }
+            Expr::Ternary(a, b, c, _) => {
+                self.push(c);
+                self.push(b);
+                self.push(a);
+            }
+            Expr::Match {
+                subject,
+                some,
+                none,
+                ..
+            } => {
+                self.push(none);
+                self.push(some);
+                self.push(subject);
+            }
+            Expr::EnumMatch {
+                subject,
+                outcome,
+                arms,
+                ..
+            } => {
+                for arm in arms.iter().rev() {
+                    self.push(&arm.body);
+                }
+                if let Some(gate) = outcome.as_ref().and_then(|o| o.gate.as_deref()) {
+                    self.push(gate);
+                }
+                self.push(subject);
+            }
+            Expr::Arrow { body, .. } => self.push(body),
+            Expr::Let { value, body, .. } => {
+                self.push(body);
+                self.push(value);
+            }
+        }
+    }
+}
+
+impl<'a> Iterator for ExprWalk<'a> {
+    type Item = &'a Expr;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a Expr> {
+        let expr = if let Some(expr) = self.overflow.pop() {
+            expr
+        } else if self.inline_len > 0 {
+            self.inline_len -= 1;
+            self.inline[self.inline_len as usize]
+        } else {
+            return None;
+        };
+        self.push_operands(expr);
+        Some(expr)
     }
 }
 
@@ -672,5 +864,65 @@ mod tests {
         }
         binders(d, &mut bound);
         assert_eq!(bound, ["v", "x", "i"]);
+    }
+
+    #[test]
+    fn deep_node_and_expr_walks_overflow_in_preorder() {
+        let mut src = String::from("component App\n  view\n");
+        let depth = NODE_WALK_INLINE + 6;
+        for d in 0..depth {
+            let indent = "  ".repeat(d + 2);
+            src.push_str(&format!("{indent}if true\n"));
+            src.push_str(&format!("{indent}  box\n"));
+        }
+        let leaf_indent = "  ".repeat(depth + 2);
+        src.push_str(&format!("{leaf_indent}text \"leaf\"\n"));
+        for d in (0..depth).rev() {
+            let indent = "  ".repeat(d + 2);
+            src.push_str(&format!("{indent}else\n"));
+            src.push_str(&format!("{indent}  span\n"));
+        }
+        let file = parse(&src).expect("deep view parses");
+        let walked = tags(&file.components[0].view);
+        let mut expected = Vec::new();
+        fn rec_nodes(nodes: &[Node], out: &mut Vec<String>) {
+            for n in nodes {
+                match n {
+                    Node::Element { tag, .. } => out.push(tag.clone()),
+                    Node::When { .. } => out.push("if".into()),
+                    _ => {}
+                }
+                for list in n.child_lists() {
+                    rec_nodes(list, out);
+                }
+            }
+        }
+        rec_nodes(&file.components[0].view, &mut expected);
+        assert_eq!(walked, expected);
+
+        let mut expr = String::from("x0");
+        for i in 1..=(EXPR_WALK_INLINE + 8) {
+            expr = format!("({expr} + x{i})");
+        }
+        let expr_file = parse(&format!("component App\n  derive d = {expr}\n")).expect("parses");
+        let root = &expr_file.components[0].derives[0].expr;
+        let walked_idents: Vec<&str> = root
+            .walk()
+            .filter_map(|e| match e {
+                Expr::Ident(n, _) => Some(n.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut expected_idents = Vec::new();
+        fn rec_expr<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
+            if let Expr::Ident(n, _) = e {
+                out.push(n.as_str());
+            }
+            for child in e.operands() {
+                rec_expr(child, out);
+            }
+        }
+        rec_expr(root, &mut expected_idents);
+        assert_eq!(walked_idents, expected_idents);
     }
 }

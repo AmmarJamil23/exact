@@ -410,18 +410,12 @@ final class MacButtonBezels {
 
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
-final class MacButtonFace: NSView {
+final class MacButtonFace: SceneBitmapView {
   let cell = NSButtonCell(textCell: "")
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
-  private var cached: (size: CGSize, scale: CGFloat, appearance: NSAppearance)?
-
-  override var wantsUpdateLayer: Bool { true }
-  func invalidateCell() {
-    cached = nil
-    needsDisplay = true
-  }
+  override var isFlipped: Bool { false }
 
   // The push bezel has a fixed height even when the button has ample space.
   // Use the cell's own metrics so a later smaller caption can restore it.
@@ -439,51 +433,13 @@ final class MacButtonFace: NSView {
     }
   }
 
-  override func viewDidChangeEffectiveAppearance() {
-    super.viewDidChangeEffectiveAppearance()
-    needsDisplay = true
-  }
-
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    let scale = macRasterScale(self, window?.backingScaleFactor ?? 2.0)
-    if cached?.scale != scale { needsDisplay = true }
-  }
-
-  override func layout() {
-    super.layout()
-    if cached?.size != bounds.size { needsDisplay = true }
-  }
-
-  override func viewDidHide() {
-    super.viewDidHide()
-    layer?.contents = nil
-    cached = nil
-  }
-
-  override func viewDidUnhide() {
-    super.viewDidUnhide()
-    needsDisplay = true
-  }
-
   override func updateLayer() {
-    guard let layer, !isHiddenOrHasHiddenAncestor else {
-      self.layer?.contents = nil
-      cached = nil
-      return
-    }
     let appearance = macViewAppearance(self)
-    let scale = macRasterScale(
-      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-    let key = (bounds.size, scale, appearance)
-    if let cached, cached == key, layer.contents != nil { return }
-    layer.contentsScale = scale
-    layer.contents = macDrawBitmap(bounds.size, scale) { _ in
-      appearance.performAsCurrentDrawingAppearance {
-        self.cell.draw(withFrame: self.bounds, in: self)
+    paintBitmap(appearance, space: macDeviceRGB) { scale, space in
+      macDrawBitmap(bounds.size, scale, space) { _ in
+        appearance.performAsCurrentDrawingAppearance { self.draw(self.bounds) }
       }
     }
-    cached = layer.contents != nil ? key : nil
   }
 
   override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
@@ -540,11 +496,6 @@ class SceneControlView: MacChoiceBox {
     }
     let view = face ?? MacButtonFace(frame: bounds)
     if face == nil {
-      view.wantsLayer = true
-      view.layerContentsRedrawPolicy = .onSetNeedsDisplay
-      view.translatesAutoresizingMaskIntoConstraints = false
-      view.wantsLayer = true
-      view.layerContentsRedrawPolicy = .onSetNeedsDisplay
       addSubview(view)
       face = view
     }
@@ -575,7 +526,7 @@ class SceneControlView: MacChoiceBox {
         }
       }
     }
-    view.invalidateCell()
+    view.invalidateDisplay()
     return view
   }
 
@@ -599,7 +550,7 @@ class SceneControlView: MacChoiceBox {
     guard let face else { return }
     if face.cell.isHighlighted != pressed {
       face.cell.isHighlighted = pressed
-      face.invalidateCell()
+      face.invalidateDisplay()
     }
     if face.selectedBezel, !hasAuthoredPaint, let layer {
       invalidateLayer()

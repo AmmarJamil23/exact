@@ -30,6 +30,8 @@ pub struct AppleAccess {
     pub names: Vec<String>,
     pub purposes: BTreeMap<String, String>,
     pub schemes: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub background_modes: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -47,6 +49,73 @@ impl From<String> for AppleAccessError {
     }
 }
 
+const RECORDING: &str = "geolocation.background-updates";
+const PURPOSE: &str = "NSLocationWhenInUseUsageDescription";
+
+pub(super) fn check_recording(grants: &[GrantSpec], target: Target) -> Result<(), String> {
+    let requires = |key| {
+        grants
+            .iter()
+            .any(|grant| matches!(grant, GrantSpec::Capability { name } if name == key))
+    };
+    if !requires(RECORDING) {
+        return Ok(());
+    }
+    if target != Target::Ios {
+        return Err(format!(
+            "{RECORDING} is iOS only. Select a foreground provider on {}.",
+            target.as_str()
+        ));
+    }
+    if !requires("geolocation") {
+        return Err(format!(
+            "Declare requires geolocation alongside requires {RECORDING} in module.contract."
+        ));
+    }
+    Ok(())
+}
+
+fn location_keys(manifest: &Value) -> Result<(), String> {
+    fn refuse(field: &str) -> String {
+        format!(
+            "Remove {field}. iOS local modules use When In Use authorization. \
+             For foreground use, remove allowsBackgroundLocationUpdates = true from Swift too, \
+             or iOS terminates the app. To keep recording after lock, declare requires geolocation \
+             and requires {RECORDING} in module.contract, approve both in app.json grants and \
+             explain locked-screen recording in apple.permissions.{PURPOSE}. \
+             Leave location out of host.ios.backgroundModes. The builder adds it automatically."
+        )
+    }
+    for key in [
+        "NSLocationAlwaysAndWhenInUseUsageDescription",
+        "NSLocationAlwaysUsageDescription",
+    ] {
+        if manifest["apple"]["permissions"].get(key).is_some() {
+            return Err(refuse(&format!("apple.permissions.{key}")));
+        }
+    }
+    if manifest["host"]["ios"]["backgroundModes"]
+        .as_array()
+        .is_some_and(|modes| modes.iter().any(|mode| mode == "location"))
+    {
+        return Err(refuse("location from host.ios.backgroundModes"));
+    }
+    Ok(())
+}
+
+/// App approvals cover the union of selected providers, including an empty selection.
+pub fn check_ios_location(manifest: &Value, recording: bool) -> Result<(), String> {
+    location_keys(manifest)?;
+    if !recording
+        && manifest["grants"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|v| v == RECORDING))
+    {
+        return Err(format!("Remove {RECORDING} from app.json grants or select a provider that requires it alongside geolocation."));
+    }
+    Ok(())
+}
+
 pub fn apple_access(
     app: &Path,
     id: &str,
@@ -57,8 +126,7 @@ pub fn apple_access(
     if required.is_empty() {
         return Ok(result);
     }
-    let bytes = fs::read(child(app, "app.json")?).map_err(|e| e.to_string())?;
-    let manifest: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let manifest = release::read_manifest(app)?;
     let permissions = &manifest["apple"]["permissions"];
     for grant in required {
         if let (Target::Ios, GrantSpec::Capability { name }) = (target, grant) {
@@ -100,21 +168,13 @@ pub fn apple_access(
             "photos.library" => "NSPhotoLibraryUsageDescription",
             "media.microphone" => "NSMicrophoneUsageDescription",
             "geolocation" if target == Target::Ios => {
-                for key in [
-                    "NSLocationAlwaysAndWhenInUseUsageDescription",
-                    "NSLocationAlwaysUsageDescription",
-                ] {
-                    if permissions.get(key).is_some() {
-                        return Err(format!("{id} supports only When In Use location on iOS. Remove apple.permissions.{key}.").into());
-                    }
-                }
-                if manifest["host"]["ios"]["backgroundModes"]
-                    .as_array()
-                    .is_some_and(|modes| modes.iter().any(|mode| mode == "location"))
-                {
-                    return Err(format!("{id} supports only When In Use location on iOS. Remove location from host.ios.backgroundModes.").into());
-                }
-                "NSLocationWhenInUseUsageDescription"
+                location_keys(&manifest)?;
+                PURPOSE
+            }
+            RECORDING => {
+                check_recording(required, target)?;
+                result.background_modes.insert("location".into());
+                continue;
             }
             "geolocation-background"
             | "geolocation-always"

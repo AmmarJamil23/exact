@@ -1,9 +1,7 @@
 //! The driver's tables and its job written out whole, for a check that compares them
 //! before and after a turn that is rolled back (LLP 1190 C5).
 use super::CoreLayoutDriver;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
 
 impl CoreLayoutDriver {

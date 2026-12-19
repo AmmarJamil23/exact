@@ -1,8 +1,7 @@
 //! Register allocation for long arithmetic bindings on a projected row (LLP 1190 C9.2).
 //! The first step reads a slot. The rest can only observe that value and the row item.
 use super::{execute, lower, Frame, Fuel, Opcode, Plan, Scope, Step, Trap, Value};
-#[cfg(exact_core_no_std)]
-use crate::no_std_prelude::*;
+use alloc::{boxed::Box, vec, vec::Vec};
 use exact_plan::Stdlib;
 
 pub type RowNumber = Box<dyn Fn(&Plan, &mut dyn Scope, &Value) -> Result<Value, Trap>>;

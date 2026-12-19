@@ -132,11 +132,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     let packages = native_views::local::ios(plan, app)?;
     let (triple, minimum) = swift_link::deployment_target(simulator, Some(manifest))?;
     plist.minimum_os = minimum;
-    plist.usage_descriptions.extend(packages.purposes.clone());
-    plist.authentication_schemes = packages.callbacks.iter().cloned().collect();
-    for scheme in packages.url_schemes() {
-        plist.add_url_scheme(&scheme);
-    }
+    packages.apply_plist(plist);
     let work = bundle
         .parent()
         .ok_or("missing staging directory")?

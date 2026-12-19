@@ -24,7 +24,12 @@ fn image_decode_scheduler_and_keyframe_tracks_parity() {
         .expect("ImageDecodeScheduler must precede ImageLoader.Flight")
         .0;
     let sched_path = dir.join("ImageDecodeSchedulerCore.swift");
-    fs::write(&sched_path, sched_core).unwrap();
+    let inspection = r#"
+extension ImageDecodeScheduler {
+  var queuedSlots: Int { lock.withLock { buckets.reduce(0) { $0 + $1.count } } }
+}
+"#;
+    fs::write(&sched_path, sched_core.to_owned() + inspection).unwrap();
 
     let main_src = r#"
 import Foundation
@@ -196,9 +201,14 @@ struct ParityMain {
     done.enter()
     let low1 = sched.enqueue(priority: .prefetch) { record("prefetch1"); done.leave() }
     done.enter()
-    sched.enqueue(priority: .visible) { record("vis1"); done.leave() }
+    let vis1 = sched.enqueue(priority: .visible) { record("vis1"); done.leave() }
     done.enter()
-    sched.enqueue(priority: .visible) { record("vis2"); done.leave() }
+    let vis2 = sched.enqueue(priority: .visible) { record("vis2"); done.leave() }
+    for _ in 0..<500 {
+      sched.updatePriority(vis1, to: .visible)
+      sched.updatePriority(vis2, to: .visible)
+    }
+    precondition(sched.queuedSlots < 100, "repeated priority changes grew the queue")
     let cancelled = sched.enqueue(priority: .visible) { preconditionFailure("cancelled job ran") }
     var dynamicCancel = false
     sched.enqueue(priority: .nearby, isCancelled: { dynamicCancel }) {

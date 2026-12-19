@@ -9,9 +9,7 @@ extern crate alloc;
 extern crate self as exact_core_plan;
 #[doc(hidden)]
 pub mod vocab;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use vocab::no_std_prelude::*;
+use alloc::{format, string::String, vec, vec::Vec};
 mod catalog;
 /// Identifiers belong to the package. The plan reader must also build without std.
 #[path = "../../../modules/packages/clipboard/src/identity.rs"]

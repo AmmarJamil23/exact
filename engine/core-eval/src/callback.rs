@@ -1,9 +1,7 @@
 //! Inline list callbacks retain the caller's operand stack. The instruction
 //! loop resumes at the innermost callback boundary.
 use super::{bounds, Frame, Step, Trap};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::vec::Vec;
 use exact_plan::{Opcode, Value};
 
 pub(crate) struct Callback {

@@ -1,9 +1,6 @@
 //! Update the fields of stationary leaf rows without replacing their frames.
 //! Only the ordinary publisher touches the style cascade (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 pub(super) struct Refresh {
     bindings: Vec<(usize, Field)>,

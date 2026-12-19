@@ -1341,3 +1341,5 @@ component Wrapper:
     let program = crate::lists::cells::authored(region.program::<{ u32::MAX }>());
     assert!(crate::tabs::window_link(program).is_some());
 }
+
+mod local_owner_tests;

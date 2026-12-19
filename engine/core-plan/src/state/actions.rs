@@ -1,8 +1,5 @@
 //! Evaluate an action against the committed snapshot and stage its intents together.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub(super) fn press_invocation(

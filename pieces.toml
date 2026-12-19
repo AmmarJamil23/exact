@@ -2236,6 +2236,7 @@ grow = [
   [386, "Resolve revision-bound text commands and read cached UTF-16 selection frames in Core (LLP 1258.001 D3)."],
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
   [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
+  [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
 ]
 
 [[piece]]

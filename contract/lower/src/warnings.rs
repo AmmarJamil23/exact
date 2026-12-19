@@ -84,7 +84,7 @@ pub(crate) fn with_text_styles(
     let (mut seen, mut platform) = (BTreeSet::new(), Vec::new());
     let mut transform_drag = false;
     while let Some((node, in_root, back)) = stack.pop() {
-        let (children, in_root, back): (Vec<&Node>, bool, Option<&str>) = match node {
+        match node {
             Node::Element {
                 tag,
                 positional,
@@ -134,16 +134,20 @@ pub(crate) fn with_text_styles(
                     tabs::single_tab(node, &mut out);
                     tabs::search_tab(node, &mut out);
                 }
-                let back = if keyed && !in_root {
+                let next_back = if keyed && !in_root {
                     literal(attrs, "navigationBack").filter(|name| !name.is_empty())
                 } else {
                     back
                 };
-                (children.iter().collect(), in_root || keyed, back)
+                let next_in_root = in_root || keyed;
+                stack.extend(children.iter().rev().map(|n| (n, next_in_root, next_back)));
             }
-            other => (other.child_lists().flatten().collect(), in_root, back),
-        };
-        stack.extend(children.into_iter().rev().map(|n| (n, in_root, back)));
+            other => {
+                for list in other.child_lists().rev() {
+                    stack.extend(list.iter().rev().map(|n| (n, in_root, back)));
+                }
+            }
+        }
     }
     (checked.file.styles.iter()).for_each(|s| line_height::multiplier(&s.attrs, &mut out));
     out.extend(screens::screen_by_state(checked));

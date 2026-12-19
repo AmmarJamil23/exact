@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::PropId;
 use exact_core::layout_seam::LayoutKind;
 use exact_core::style_ir::StylePropId as P;

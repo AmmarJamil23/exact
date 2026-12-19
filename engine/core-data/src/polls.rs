@@ -2,9 +2,7 @@
 //! `send = false`, and `"poll"` in their substitute JSON). Allocated only for plans that
 //! declare a live module, so products without modules pay zero bytes.
 use super::{zero, Due, Plan, TypeKind, TypesId, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::vec::Vec;
 
 pub struct Entry {
     pub resource: usize,

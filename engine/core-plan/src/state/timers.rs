@@ -1,8 +1,5 @@
 //! Interval timers (`after` / `every`, gated and keyed) settled inside each core turn.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 const FRAME_MS: f64 = 1000.0 / 60.0;
 

@@ -6,12 +6,6 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 
 #[path = "src/paint_field.rs"]
 mod paint_field;
-/// The prelude `paint_field` names when the crate builds without `std`; this script, a
-/// host program, has `std` and needs nothing from it.
-#[cfg(exact_core_no_std)]
-mod vocab {
-    pub mod no_std_prelude {}
-}
 
 macro_rules! admission {
     (

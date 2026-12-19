@@ -10,7 +10,7 @@ use contract_types::url::{allowed_schemes, UrlSink};
 
 pub(crate) fn emit_wheel_links(selected: &SelectedPlan, swift: &mut String) {
     swift.push_str(if selected.wheel {
-        r#"class MacTextBase: SceneTextLayerView {
+        r#"class MacTextBase: SceneBitmapView {
   var wheelNode: UInt32?
   var acceptsWheel: Bool { wheelNode != nil && NSApp?.currentEvent?.type == .scrollWheel }
 }
@@ -21,7 +21,7 @@ pub(crate) fn emit_wheel_links(selected: &SelectedPlan, swift: &mut String) {
 }
 "#
     } else {
-        r#"typealias MacTextBase = SceneTextLayerView
+        r#"typealias MacTextBase = SceneBitmapView
 extension SceneTextView {
   @inline(__always) var acceptsWheel: Bool { false }
 }

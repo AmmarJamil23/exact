@@ -10,133 +10,88 @@ final class WorkerCoreTextMeasurer {
   private struct FontKey: Hashable {
     let size: UInt32, weight: UInt32, slant: UInt32, family: UInt32, numeric: UInt32
   }
-  private struct BaseSpec: Equatable {
-    let font: FontKey
-    let lineHeightBits, clamp, spacingBits, whitespace, alignment, direction: UInt32
+  private struct LabelKey: Hashable {
+    let textHash: Int, font: FontKey
+    let lineHeight: UInt32?
+    let clamp, spacing, whitespace, alignment, direction: UInt32
+    var width: UInt32?
   }
-  private struct SingleLineEntry {
-    let text: String, spec: BaseSpec, advance: CGFloat, metrics: ExactSceneMetrics
-    let fromHostText: Bool, nonAsciiPrefix64: Bool
-  }
-  private struct WidthEntry {
-    let text: String, spec: BaseSpec, widthBits: UInt32, fromHostText: Bool
+  private struct Entry {
+    let text: String
     let metrics: ExactSceneMetrics
+    let advance: CGFloat?
+    let host: Bool
+
+    // Core Text can choose different glyphs for canonically equivalent strings.
+    func matches(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+      var copy = text
+      return copy.withUTF8 { stored in
+        stored.count == bytes.count
+          && memcmp(stored.baseAddress!, bytes.baseAddress!, bytes.count) == 0
+      }
+    }
   }
   private var fonts: [FontKey: CTFont] = [:]
   private static let labelLimit = 256, previewLimit = 64 * 1024
-  private var singleLine: [UInt64: SingleLineEntry] = [:]
-  private var labels: [UInt64: WidthEntry] = [:]
-  private var previews: [UInt64: WidthEntry] = [:]
-  private var previousPreviews: [UInt64: WidthEntry] = [:]
+  private var labels: [LabelKey: Entry] = [:]
+  private var previews: [LabelKey: Entry] = [:]
+  private var previousPreviews: [LabelKey: Entry] = [:]
   private var previewBytes = 0
   private var scratchUTF8: [UInt8] = []
   private struct AttributeKey: Hashable {
-    let font: ObjectIdentifier, spacing: UInt32, lineHeight: UInt32
+    let font: ObjectIdentifier
+    let spacing: UInt32
+    let lineHeight: CGFloat?
   }
   private var attributes: [AttributeKey: CFDictionary] = [:]
 
-  @inline(__always) private static func mix(_ h: UInt64, _ v: UInt64) -> UInt64 {
-    (h ^ v) &* 0x9e37_79b9_7f4a_7c15
-  }
-
-  private static func cleanHash(_ buf: UnsafeBufferPointer<UInt8>, _ whitespace: UInt32) -> UInt64?
-  {
-    var h: UInt64 = 0xcbf2_9ce4_8422_2325
-    if whitespace == Self.whiteSpacePreWrap || whitespace == Self.whiteSpacePre {
-      for b in buf {
-        if b == 0x0D { return nil }
-        h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3
-      }
-      return h
-    }
-    let preLine = whitespace == Self.whiteSpacePreLine
-    var prevSpace = true
-    for b in buf {
-      if b == 0x20 || (b == 0x0A && preLine) {
-        if prevSpace { return nil }
-        prevSpace = true
-      } else if b == 0x0A || b == 0x09 || b == 0x0C || b == 0x0D {
-        return nil
-      } else {
-        prevSpace = false
-      }
-      h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3
-    }
-    return prevSpace && !buf.isEmpty ? nil : h
-  }
-
-  private func normalizeIntoScratch(
-    _ buf: UnsafeBufferPointer<UInt8>, _ whitespace: UInt32
-  ) -> UInt64 {
-    scratchUTF8.removeAll(keepingCapacity: true)
-    if scratchUTF8.capacity < buf.count { scratchUTF8.reserveCapacity(buf.count) }
+  private func withNormalizedText(
+    _ bytes: UnsafeBufferPointer<UInt8>, _ whitespace: UInt32,
+    measure: (UnsafeBufferPointer<UInt8>) -> ExactSceneMetrics
+  ) -> ExactSceneMetrics {
     let preserve = whitespace == Self.whiteSpacePreWrap || whitespace == Self.whiteSpacePre
-    let preLine = whitespace == Self.whiteSpacePreLine
-    var inSpace = false
-    var prevCR = false
-    for b in buf {
-      if b == 0x0D || b == 0x0A {
-        if b == 0x0A && prevCR {
-          prevCR = false
-          continue
+    let lines = whitespace == Self.whiteSpacePreLine
+    if preserve {
+      if !bytes.contains(13) { return measure(bytes) }
+    } else {
+      var space = true
+      var clean = true
+      for byte in bytes {
+        if (byte == 32 && space) || byte == 9 || byte == 10 || byte == 12 || byte == 13 {
+          clean = false
+          break
         }
-        prevCR = (b == 0x0D)
-        if preserve || preLine {
-          if !preserve && scratchUTF8.last == 0x20 { scratchUTF8.removeLast() }
-          scratchUTF8.append(0x0A)
-          inSpace = true
-        } else if !inSpace && !scratchUTF8.isEmpty {
-          scratchUTF8.append(0x20)
-          inSpace = true
-        }
-      } else if !preserve && (b == 0x20 || b == 0x09 || b == 0x0C) {
-        prevCR = false
-        if !inSpace && !scratchUTF8.isEmpty {
-          scratchUTF8.append(0x20)
-          inSpace = true
-        }
-      } else {
-        prevCR = false
-        scratchUTF8.append(b)
-        inSpace = false
+        space = byte == 32
       }
+      if clean && !space { return measure(bytes) }
     }
-    if !preserve && scratchUTF8.last == 0x20 { scratchUTF8.removeLast() }
-    var h: UInt64 = 0xcbf2_9ce4_8422_2325
-    for b in scratchUTF8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
-    return h
-  }
-
-  private static func hashBase(_ textHash: UInt64, _ s: BaseSpec) -> UInt64 {
-    var h = mix(textHash, UInt64(s.font.size) | (UInt64(s.font.weight) << 32))
-    h = mix(h, UInt64(s.font.slant) | (UInt64(s.font.family) << 32))
-    h = mix(h, UInt64(s.font.numeric) | (UInt64(s.lineHeightBits) << 32))
-    h = mix(h, UInt64(s.clamp) | (UInt64(s.spacingBits) << 32))
-    h = mix(h, UInt64(s.whitespace) | (UInt64(s.alignment) << 16) | (UInt64(s.direction) << 32))
-    h = (h ^ (h >> 30)) &* 0xbf58_476d_1ce4_e5b9
-    return h ^ (h >> 27)
-  }
-
-  @inline(__always) private static func hashWidth(_ baseHash: UInt64, _ w: UInt32) -> UInt64 {
-    let h = mix(baseHash, UInt64(w))
-    return (h ^ (h >> 31)) &* 0x94d0_49bb_1331_11eb
-  }
-
-  private static func utf8Equals(_ text: String, _ buf: UnsafeBufferPointer<UInt8>) -> Bool {
-    var copy = text
-    return copy.withUTF8 { left in
-      left.count == buf.count
-        && (left.isEmpty || memcmp(left.baseAddress!, buf.baseAddress!, left.count) == 0)
+    scratchUTF8.removeAll(keepingCapacity: true)
+    scratchUTF8.reserveCapacity(bytes.count)
+    defer { if scratchUTF8.capacity > Self.previewLimit { scratchUTF8 = [] } }
+    var pendingSpace = false
+    var afterCR = false
+    for b in bytes {
+      if (preserve || lines) && (b == 10 || b == 13) {
+        if b != 10 || !afterCR { scratchUTF8.append(10) }
+        pendingSpace = false
+      } else if !preserve && (b == 32 || b == 9 || b == 10 || b == 12 || b == 13) {
+        pendingSpace = true
+      } else {
+        if pendingSpace, let last = scratchUTF8.last, last != 10 { scratchUTF8.append(32) }
+        pendingSpace = false
+        scratchUTF8.append(b)
+      }
+      afterCR = b == 13
     }
+    return scratchUTF8.withUnsafeBufferPointer(measure)
   }
 
   private func attributed(
     _ text: String, _ font: CTFont, _ spacing: Float, lineHeight: CGFloat? = nil
   ) -> CFAttributedString {
     // The dictionary retains its font for the lifetime of the identity key.
-    let lhBits = Float(lineHeight ?? -1).bitPattern
     let key = AttributeKey(
-      font: ObjectIdentifier(font), spacing: spacing.bitPattern, lineHeight: lhBits)
+      font: ObjectIdentifier(font), spacing: spacing.bitPattern, lineHeight: lineHeight)
     let attrs: CFDictionary
     if let hit = attributes[key] {
       attrs = hit
@@ -156,7 +111,7 @@ final class WorkerCoreTextMeasurer {
         values[kCTParagraphStyleAttributeName] = style
       }
       attrs = values as CFDictionary
-      if attributes.count >= 128 { attributes.removeAll(keepingCapacity: true) }
+      if attributes.count >= 64 { attributes.removeAll(keepingCapacity: true) }
       attributes[key] = attrs
     }
     return CFAttributedStringCreate(nil, text as CFString, attrs)!
@@ -219,16 +174,6 @@ final class WorkerCoreTextMeasurer {
   private static let whiteSpacePreWrap: UInt32 = 1, whiteSpaceNoWrap: UInt32 = 2
   private static let whiteSpacePreLine: UInt32 = 3, whiteSpacePre: UInt32 = 4
 
-  private func normalizeWhitespace(_ text: String, _ whitespace: UInt32) -> String {
-    guard !text.isEmpty else { return "" }
-    // Matches `kernel/tables/schema.json` WhiteSpace: 0=normal, 1=pre-wrap, 2=nowrap, 3=pre-line, 4=pre.
-    var copy = text
-    let isClean = copy.withUTF8 { Self.cleanHash($0, whitespace) != nil }
-    if isClean { return text }
-    _ = copy.withUTF8 { normalizeIntoScratch($0, whitespace) }
-    return String(decoding: scratchUTF8, as: UTF8.self)
-  }
-
   func measure(
     _ runs: UnsafeBufferPointer<ExactSceneMeasureRun>,
     _ paragraph: ExactSceneMeasureParagraph,
@@ -253,126 +198,90 @@ final class WorkerCoreTextMeasurer {
         return ExactSceneMetrics(width: 0, height: 0, baseline: 0)
       }
       let rawSlice = UnsafeBufferPointer(rebasing: bytes[start..<(start + len)])
-      // AppKit measures pre and nowrap intrinsically. Other hosts can still
-      // clip the reported advance to the original offer.
       let labelWidth: Float = nowrap ? .infinity : measureWidth
-      let fontKey = FontKey(
-        size: run.style.size.bitPattern, weight: run.style.weight, slant: run.style.slant,
-        family: run.style.family, numeric: run.style.numeric)
-      let spec = BaseSpec(
-        font: fontKey, lineHeightBits: Float(fixedLH ?? -1).bitPattern, clamp: UInt32(clamp),
-        spacingBits: run.style.spacing.bitPattern, whitespace: paragraph.whitespace,
-        alignment: paragraph.alignment, direction: paragraph.direction)
-      let rawCleanHash = Self.cleanHash(rawSlice, paragraph.whitespace)
-      let normBaseHash: UInt64?
-      if let ch = rawCleanHash {
-        if len <= Self.previewLimit {
-          let bh = Self.hashBase(ch, spec)
-          if let hit = lookupCache(
-            rawSlice, baseHash: bh, spec: spec, width: width, labelWidth: labelWidth,
-            clamp: clamp, hostOverride: nil)
-          {
-            return hit
-          }
-          normBaseHash = bh
-        } else {
-          normBaseHash = nil
-        }
-      } else {
-        let th = normalizeIntoScratch(rawSlice, paragraph.whitespace)
-        guard !scratchUTF8.isEmpty else {
+      return withNormalizedText(rawSlice, paragraph.whitespace) { normalized in
+        guard !normalized.isEmpty else {
           return ExactSceneMetrics(width: 0, height: 0, baseline: 0)
         }
-        if scratchUTF8.count <= Self.previewLimit {
-          let bh = Self.hashBase(th, spec)
-          let hit = scratchUTF8.withUnsafeBufferPointer {
-            lookupCache(
-              $0, baseHash: bh, spec: spec, width: width, labelWidth: labelWidth,
-              clamp: clamp, hostOverride: nil)
+        let short = normalized.count <= Self.labelLimit
+        var cacheKey: LabelKey?
+        if normalized.count <= Self.previewLimit {
+          var hash = Hasher()
+          hash.combine(bytes: UnsafeRawBufferPointer(normalized))
+          let font = FontKey(
+            size: run.style.size.bitPattern, weight: run.style.weight, slant: run.style.slant,
+            family: run.style.family, numeric: run.style.numeric)
+          var key = LabelKey(
+            textHash: hash.finalize(), font: font, lineHeight: fixedLH.map { Float($0).bitPattern },
+            clamp: UInt32(clamp), spacing: run.style.spacing.bitPattern,
+            whitespace: paragraph.whitespace,
+            alignment: paragraph.alignment, direction: paragraph.direction)
+          if short, let entry = labels[key], let advance = entry.advance, entry.matches(normalized)
+          {
+            let offer = entry.host ? labelWidth : width
+            // A finite Mac title can need a frame for fallback glyphs.
+            if offer > 0 && advance <= CGFloat(offer)
+              && !(entry.host && clamp == 1 && offer.isFinite
+                && normalized.prefix(64).contains { $0 >= 128 })
+            {
+              return entry.metrics
+            }
           }
-          if let hit { return hit }
-          normBaseHash = bh
-        } else {
-          normBaseHash = nil
-        }
-      }
-      let rawText = String(decoding: rawSlice, as: UTF8.self)
-      let hostText = workerLabelText(self, rawText, paragraph.whitespace)
-      let text =
-        hostText
-        ?? (rawCleanHash != nil ? rawText : String(decoding: scratchUTF8, as: UTF8.self))
-      let fromHostText = hostText != nil
-      let cacheWidth = fromHostText ? labelWidth : width
-      guard !text.isEmpty else { return ExactSceneMetrics(width: 0, height: 0, baseline: 0) }
-      let cacheBaseHash: UInt64?
-      if text.utf8.count <= Self.previewLimit {
-        let matchedPrecomputed: Bool
-        if rawCleanHash != nil {
-          matchedPrecomputed = Self.utf8Equals(text, rawSlice)
-        } else {
-          matchedPrecomputed = scratchUTF8.withUnsafeBufferPointer { Self.utf8Equals(text, $0) }
-        }
-        if matchedPrecomputed, let bh = normBaseHash {
-          cacheBaseHash = bh
-        } else {
-          var copy = text
-          let bh = copy.withUTF8 { buf -> UInt64 in
-            var h: UInt64 = 0xcbf2_9ce4_8422_2325
-            for b in buf { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
-            return Self.hashBase(h, spec)
+          func atWidth(_ offer: Float) -> ExactSceneMetrics? {
+            key.width = offer.bitPattern
+            let entry = short ? labels[key] : previews[key] ?? previousPreviews[key]
+            guard let entry, offer == (entry.host ? labelWidth : width), entry.matches(normalized)
+            else { return nil }
+            return entry.metrics
           }
-          if let hit = copy.withUTF8({
-            lookupCache(
-              $0, baseHash: bh, spec: spec, width: width, labelWidth: labelWidth,
-              clamp: clamp, hostOverride: fromHostText)
-          }) {
-            return hit
-          }
-          cacheBaseHash = bh
+          if let hit = atWidth(width) { return hit }
+          if labelWidth != width, let hit = atWidth(labelWidth) { return hit }
+          cacheKey = key
         }
-      } else {
-        cacheBaseHash = nil
-      }
 
-      let ctFont = resolveFont(run.style)
-      let label = attributed(text, ctFont, run.style.spacing)
-      if let measured = workerSingleLabel(
-        self, text, label, ctFont, run.style.spacing, CGFloat(labelWidth), clamp, fixedLH)
-      {
-        storeCache(
-          text: text, baseHash: cacheBaseHash, spec: spec, widthBits: cacheWidth.bitPattern,
-          fromHostText: fromHostText, val: measured.metrics, advance: measured.singleLineAdvance)
-        return measured.metrics
-      }
-      let (naturalLH, baseAscender) = Self.fontMetrics(ctFont, fixedLH)
-
-      if !text.utf8.contains(0x0A) {
-        let line = CTLineCreateWithAttributedString(label)
-        let lineW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        let advance = workerTextAdvance(self, lineW)
-        let fitsUnwrapped = measureWidth.isInfinite || advance <= CGFloat(measureWidth)
-        if clamp == 1 || fitsUnwrapped {
-          let h = Float(ceil(fixedLH ?? naturalLH))
-          let w = Float(
-            workerTextAdvance(self, width.isFinite ? min(lineW, CGFloat(width)) : lineW))
-          let result = ExactSceneMetrics(
-            width: w, height: h, baseline: clampBaseline(baseAscender, height: h))
-          storeCache(
-            text: text, baseHash: cacheBaseHash, spec: spec, widthBits: cacheWidth.bitPattern,
-            fromHostText: fromHostText, val: result,
-            advance: advance <= CGFloat(width) ? advance : nil)
-          return result
+        let decoded = String(decoding: normalized, as: UTF8.self)
+        let host = workerLabelText(self, decoded, paragraph.whitespace)
+        let text = host ?? decoded
+        func store(_ metrics: ExactSceneMetrics, advance: CGFloat? = nil) -> ExactSceneMetrics {
+          if var key = cacheKey {
+            key.width =
+              short && advance != nil ? nil : (host == nil ? width : labelWidth).bitPattern
+            let entry = Entry(text: text, metrics: metrics, advance: advance, host: host != nil)
+            storeCache(key, entry)
+          }
+          return metrics
         }
+
+        let ctFont = resolveFont(run.style)
+        let label = attributed(text, ctFont, run.style.spacing)
+        if let measured = workerSingleLabel(
+          self, text, label, ctFont, run.style.spacing, CGFloat(labelWidth), clamp, fixedLH)
+        {
+          return store(measured.metrics, advance: measured.singleLineAdvance)
+        }
+        let (naturalLH, baseAscender) = Self.fontMetrics(ctFont, fixedLH)
+
+        if !text.utf8.contains(0x0A) {
+          let line = CTLineCreateWithAttributedString(label)
+          let lineW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+          let advance = workerTextAdvance(self, lineW)
+          let fitsUnwrapped = measureWidth.isInfinite || advance <= CGFloat(measureWidth)
+          if clamp == 1 || fitsUnwrapped {
+            let h = Float(ceil(fixedLH ?? naturalLH))
+            let w = Float(
+              workerTextAdvance(self, width.isFinite ? min(lineW, CGFloat(width)) : lineW))
+            let result = ExactSceneMetrics(
+              width: w, height: h, baseline: clampBaseline(baseAscender, height: h))
+            return store(result, advance: advance <= CGFloat(width) ? advance : nil)
+          }
+        }
+        let multiLabel =
+          fixedLH != nil ? attributed(text, ctFont, run.style.spacing, lineHeight: fixedLH) : label
+        let result = measureMultilineAttr(
+          combined: multiLabel, width: measureWidth, clamp: clamp,
+          fixedLH: fixedLH, naturalLH: naturalLH, baseAscender: baseAscender)
+        return store(result)
       }
-      let multiLabel =
-        fixedLH != nil ? attributed(text, ctFont, run.style.spacing, lineHeight: fixedLH) : label
-      let result = measureMultilineAttr(
-        combined: multiLabel, width: measureWidth, clamp: clamp,
-        fixedLH: fixedLH, naturalLH: naturalLH, baseAscender: baseAscender)
-      storeCache(
-        text: text, baseHash: cacheBaseHash, spec: spec, widthBits: cacheWidth.bitPattern,
-        fromHostText: fromHostText, val: result)
-      return result
     }
 
     // Multi-run fallback using pure CoreText CTFramesetter.
@@ -400,43 +309,6 @@ final class WorkerCoreTextMeasurer {
   private static func fontMetrics(_ font: CTFont, _ fixedLH: CGFloat?) -> (CGFloat, CGFloat) {
     let (a, d, l) = (CTFontGetAscent(font), CTFontGetDescent(font), CTFontGetLeading(font))
     return (ceil(a + d + l), a + (fixedLH.map { ($0 - a - d) * 0.5 } ?? 0))
-  }
-
-  private func lookupWidth(
-    in table: [UInt64: WidthEntry], _ buf: UnsafeBufferPointer<UInt8>, _ bh: UInt64,
-    _ spec: BaseSpec, _ width: Float, _ labelWidth: Float, _ hostOverride: Bool?
-  ) -> ExactSceneMetrics? {
-    func probe(_ wBits: UInt32, _ reqHost: Bool?) -> ExactSceneMetrics? {
-      guard let e = table[Self.hashWidth(bh, wBits)], e.widthBits == wBits, e.spec == spec,
-        reqHost == nil || e.fromHostText == reqHost, Self.utf8Equals(e.text, buf)
-      else { return nil }
-      return e.metrics
-    }
-    let (wb, lb) = (width.bitPattern, labelWidth.bitPattern)
-    if wb == lb { return probe(wb, hostOverride) }
-    if hostOverride != false, let hit = probe(lb, true) { return hit }
-    return hostOverride != true ? probe(wb, false) : nil
-  }
-
-  private func lookupCache(
-    _ buf: UnsafeBufferPointer<UInt8>, baseHash bh: UInt64, spec: BaseSpec,
-    width: Float, labelWidth: Float, clamp: Int, hostOverride: Bool?
-  ) -> ExactSceneMetrics? {
-    if buf.count <= Self.labelLimit {
-      if let e = singleLine[bh], e.spec == spec,
-        hostOverride == nil || e.fromHostText == hostOverride, Self.utf8Equals(e.text, buf)
-      {
-        let cw = e.fromHostText ? labelWidth : width
-        if cw > 0 && e.advance <= CGFloat(cw)
-          && !(e.fromHostText && clamp == 1 && cw.isFinite && e.nonAsciiPrefix64)
-        {
-          return e.metrics
-        }
-      }
-      return lookupWidth(in: labels, buf, bh, spec, width, labelWidth, hostOverride)
-    }
-    return lookupWidth(in: previews, buf, bh, spec, width, labelWidth, hostOverride)
-      ?? lookupWidth(in: previousPreviews, buf, bh, spec, width, labelWidth, hostOverride)
   }
 
   private func measureMultilineAttr(
@@ -489,30 +361,11 @@ final class WorkerCoreTextMeasurer {
       baseline: clampBaseline(baseAscender, height: mh))
   }
 
-  private static func hasNonAsciiPrefix64(_ text: String) -> Bool {
-    text.utf8.withContiguousStorageIfAvailable { $0.prefix(64).contains { $0 >= 128 } }
-      ?? text.utf8.prefix(64).contains { $0 >= 128 }
-  }
-
-  private func storeCache(
-    text: String, baseHash: UInt64?, spec: BaseSpec, widthBits: UInt32,
-    fromHostText: Bool, val: ExactSceneMetrics, advance: CGFloat? = nil
-  ) {
-    guard let baseHash else { return }
-    let bytes = text.utf8.count
+  private func storeCache(_ key: LabelKey, _ entry: Entry) {
+    let bytes = entry.text.utf8.count
     if bytes <= Self.labelLimit {
-      if labels.count + singleLine.count >= 4_096 {
-        labels.removeAll(keepingCapacity: true)
-        singleLine.removeAll(keepingCapacity: true)
-      }
-      if let advance {
-        singleLine[baseHash] = SingleLineEntry(
-          text: text, spec: spec, advance: advance, metrics: val, fromHostText: fromHostText,
-          nonAsciiPrefix64: Self.hasNonAsciiPrefix64(text))
-      } else {
-        labels[Self.hashWidth(baseHash, widthBits)] = WidthEntry(
-          text: text, spec: spec, widthBits: widthBits, fromHostText: fromHostText, metrics: val)
-      }
+      if labels.count >= 4_096 { labels.removeAll(keepingCapacity: true) }
+      labels[key] = entry
       return
     }
     // Keep recent rows across a rotation so a small scroll back can reuse them.
@@ -521,8 +374,7 @@ final class WorkerCoreTextMeasurer {
       previews.removeAll(keepingCapacity: true)
       previewBytes = 0
     }
-    previews[Self.hashWidth(baseHash, widthBits)] = WidthEntry(
-      text: text, spec: spec, widthBits: widthBits, fromHostText: fromHostText, metrics: val)
+    previews[key] = entry
     previewBytes += bytes
   }
 }

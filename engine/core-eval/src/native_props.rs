@@ -1,9 +1,7 @@
 //! `Opcode::NativeProps` serialization matching `exact_runner::stdlib::native_props`,
 //! implemented without `std` or `serde_json` so `exact-core-eval` remains `#![no_std]`.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use crate::record::quote;
+use alloc::{string::String, vec::Vec};
 use exact_plan::Value;
 
 const MAX_SCHEMA_DEPTH: usize = 64;

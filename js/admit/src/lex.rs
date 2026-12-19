@@ -318,7 +318,8 @@ pub(crate) fn tokenize<'a>(src: &'a str) -> Result<Vec<Tok<'a>>, Finding> {
     let bytes = src.as_bytes();
     let mut i = 0usize;
     let mut line = 1usize;
-    let mut out: Vec<Tok<'a>> = Vec::with_capacity(bytes.len() / 6 + 8);
+    // A large source can be one literal or comment.
+    let mut out: Vec<Tok<'a>> = Vec::with_capacity((bytes.len() / 6).min(16_384));
     let mut template_brace_depths: Vec<usize> = Vec::new();
     let mut paren_is_control_header: Vec<bool> = Vec::new();
 

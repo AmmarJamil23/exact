@@ -1,6 +1,4 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{vec, vec::Vec};
 use exact_plan::{bytecode::Instruction, bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
 #[derive(Default)]
@@ -342,10 +340,8 @@ const MAX_CHOICE_DEPTH: usize = 32;
 mod domain {
     use super::Scan;
     use crate::direct;
-    #[cfg(exact_core_no_std)]
-    #[allow(unused_imports)]
-    use crate::vocab::no_std_prelude::*;
     use alloc::collections::BTreeSet;
+    use alloc::vec::Vec;
     use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
     fn literal(p: &Plan, op: Opcode, arg: u64) -> Option<Value> {
         match op {

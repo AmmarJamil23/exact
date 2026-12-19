@@ -134,17 +134,11 @@ final class ImageDiskCache: @unchecked Sendable {
     while true {
       lock.lock()
       guard activeLookups < maxConcurrentLookups, lookupHead < pendingLookups.count else {
-        if lookupHead > 0 && lookupHead == pendingLookups.count {
-          pendingLookups.removeAll(keepingCapacity: true)
-          lookupHead = 0
-        }
         lock.unlock()
         return
       }
-      guard let (url, completion) = pendingLookups[lookupHead] else {
-        lookupHead += 1
-        continue
-      }
+      // Only slots strictly before the head have been cleared.
+      let (url, completion) = pendingLookups[lookupHead]!
       pendingLookups[lookupHead] = nil
       lookupHead += 1
       if lookupHead == pendingLookups.count {
@@ -375,12 +369,11 @@ final class ImageDiskCache: @unchecked Sendable {
         out[i + 1] = Self.hexDigits[Int(b & 0x0F)]
         i += 2
       }
-      out[64] = 0x2E
-      out[65] = 0x65
-      out[66] = 0x78
-      out[67] = 0x69
-      out[68] = 0x63
-      return 69
+      for byte in ".exic".utf8 {
+        out[i] = byte
+        i += 1
+      }
+      return i
     }
     return dir.appendingPathComponent(filename, isDirectory: false)
   }
@@ -398,47 +391,42 @@ final class ImageDiskCache: @unchecked Sendable {
     return fields.map { (String(describing: $0.key), String(describing: $0.value)) }
   }
 
-  private static func trimBytes(
-    _ buf: UnsafeBufferPointer<UInt8>, _ loIn: Int, _ hiIn: Int, quotes: Bool = false
-  ) -> (Int, Int) {
-    var lo = loIn
-    var hi = hiIn
-    while lo < hi && (buf[lo] == 0x20 || buf[lo] == 0x09 || (quotes && buf[lo] == 0x22)) { lo += 1 }
-    while hi > lo && (buf[hi - 1] == 0x20 || buf[hi - 1] == 0x09 || (quotes && buf[hi - 1] == 0x22))
-    { hi -= 1 }
-    return (lo, hi)
+  private typealias Bytes = UnsafeBufferPointer<UInt8>.SubSequence
+
+  private static func trimmed(_ bytes: Bytes, quotes: Bool = false) -> Bytes {
+    func skip(_ b: UInt8) -> Bool { b == 32 || b == 9 || (quotes && b == 34) }
+    var part = bytes
+    while let first = part.first, skip(first) { part.removeFirst() }
+    while let last = part.last, skip(last) { part.removeLast() }
+    return part
   }
 
-  private static func asciiEq(
-    _ buf: UnsafeBufferPointer<UInt8>, _ lo: Int, _ hi: Int, _ lower: StaticString
-  ) -> Bool {
-    guard hi - lo == lower.utf8CodeUnitCount else { return false }
-    return lower.withUTF8Buffer { t in
-      for i in 0..<t.count {
-        var b = buf[lo + i]
-        if b >= 0x41 && b <= 0x5A { b &+= 32 }
-        if b != t[i] { return false }
+  private static func matches(_ bytes: Bytes, _ lower: StaticString) -> Bool {
+    guard bytes.count == lower.utf8CodeUnitCount else { return false }
+    return lower.withUTF8Buffer { name in
+      bytes.elementsEqual(name) { b, expected in
+        (65...90).contains(b) ? b + 32 == expected : b == expected
       }
-      return true
     }
   }
 
-  private static func parseDeltaSecondsMs(
-    _ buf: UnsafeBufferPointer<UInt8>, _ lo: Int, _ hi: Int
-  ) -> Int64? {
-    guard lo < hi else { return nil }
-    var acc: UInt64 = 0
-    var overflow = false
-    for i in lo..<hi {
-      let b = buf[i]
-      guard b >= 48 && b <= 57 else { return nil }
-      if !overflow {
-        let (m, o1) = acc.multipliedReportingOverflow(by: 10)
-        let (s, o2) = m.addingReportingOverflow(UInt64(b - 48))
-        if o1 || o2 { overflow = true } else { acc = s }
-      }
+  private static func nextPart(_ bytes: inout Bytes) -> Bytes? {
+    guard !bytes.isEmpty else { return nil }
+    let end = bytes.firstIndex(of: UInt8(ascii: ",")) ?? bytes.endIndex
+    let part = bytes[..<end]
+    bytes = bytes[end...].dropFirst()
+    return part
+  }
+
+  private static func deltaMs(_ bytes: Bytes) -> Int64? {
+    guard !bytes.isEmpty else { return nil }
+    var seconds: UInt64 = 0
+    for b in bytes {
+      guard (48...57).contains(b) else { return nil }
+      // Continue validating the digits after saturation.
+      if seconds <= UInt64(Int64.max) / 1000 { seconds = seconds * 10 + UInt64(b - 48) }
     }
-    return overflow ? Int64.max : saturatingSecondsToMs(acc)
+    return saturatingSecondsToMs(seconds)
   }
 
   static func parseMeta(
@@ -446,7 +434,6 @@ final class ImageDiskCache: @unchecked Sendable {
     prior: EntryMeta? = nil
   ) -> EntryMeta? {
     var hasCacheControl = false
-    var noStore = false
     var ccNoCache = false
     var ccMustRevalidate = false
     var ccImmutable = false
@@ -457,103 +444,79 @@ final class ImageDiskCache: @unchecked Sendable {
     var lastModified = prior?.lastModified
 
     for (rawName, rawVal) in headers {
-      var nc = rawName
-      var vc = rawVal
-      let kind: Int = nc.withUTF8 { nb in
-        if asciiEq(nb, 0, nb.count, "vary") { return 1 }
-        if asciiEq(nb, 0, nb.count, "cache-control") { return 2 }
-        if asciiEq(nb, 0, nb.count, "age") { return 3 }
-        if asciiEq(nb, 0, nb.count, "etag") { return 4 }
-        if asciiEq(nb, 0, nb.count, "last-modified") { return 5 }
-        return 0
-      }
-      if kind == 0 { continue }
-      let refused: Bool = vc.withUTF8 { vb in
-        switch kind {
-        case 1:
-          var s = 0
-          for i in 0...vb.count where i == vb.count || vb[i] == 0x2C {
-            let (a, b) = trimBytes(vb, s, i)
-            if asciiEq(vb, a, b, "*") || asciiEq(vb, a, b, "authorization")
-              || asciiEq(vb, a, b, "cookie")
-            {
-              return true
-            }
-            s = i + 1
-          }
-        case 2:
-          hasCacheControl = true
-          var s = 0
-          for i in 0...vb.count where i == vb.count || vb[i] == 0x2C {
-            let (a, b) = trimBytes(vb, s, i)
-            if asciiEq(vb, a, b, "no-store") {
-              noStore = true
-            } else if asciiEq(vb, a, b, "no-cache") {
-              ccNoCache = true
-            } else if asciiEq(vb, a, b, "must-revalidate") {
-              ccMustRevalidate = true
-            } else if asciiEq(vb, a, b, "immutable") {
-              ccImmutable = true
-            } else if let eq = (a..<b).first(where: { vb[$0] == 0x3D }) {
-              let (ka, kb) = trimBytes(vb, a, eq)
-              let (va, vb2) = trimBytes(vb, eq + 1, b, quotes: true)
-              if asciiEq(vb, ka, kb, "no-cache") {
-                ccNoCache = true
-              } else if let ms = parseDeltaSecondsMs(vb, va, vb2) {
-                if asciiEq(vb, ka, kb, "max-age") {
-                  ccMaxAgeMs = ms
-                } else if asciiEq(vb, ka, kb, "stale-while-revalidate") {
-                  ccSwrMs = ms
-                }
+      var name = rawName
+      var value = rawVal
+      let accepted = name.withUTF8 { key in
+        value.withUTF8 { bytes in
+          if matches(key[...], "vary") {
+            var parts = bytes[...]
+            while let part = nextPart(&parts) {
+              let field = trimmed(part)
+              if matches(field, "*") || matches(field, "authorization") || matches(field, "cookie")
+              {
+                return false
               }
             }
-            s = i + 1
+          } else if matches(key[...], "cache-control") {
+            hasCacheControl = true
+            var parts = bytes[...]
+            while let part = nextPart(&parts) {
+              let eq = part.firstIndex(of: UInt8(ascii: "=")) ?? part.endIndex
+              let directive = trimmed(part[..<eq])
+              if matches(directive, "no-cache") {
+                ccNoCache = true
+              } else if eq == part.endIndex {
+                if matches(directive, "no-store") { return false }
+                if matches(directive, "must-revalidate") { ccMustRevalidate = true }
+                if matches(directive, "immutable") { ccImmutable = true }
+              } else if let ms = deltaMs(trimmed(part[(eq + 1)...], quotes: true)) {
+                if matches(directive, "max-age") { ccMaxAgeMs = ms }
+                if matches(directive, "stale-while-revalidate") { ccSwrMs = ms }
+              }
+            }
+          } else if matches(key[...], "age") {
+            if let ms = deltaMs(trimmed(bytes[...])) { ageMs = ms }
+          } else {
+            let tag = matches(key[...], "etag")
+            if tag || matches(key[...], "last-modified") {
+              let part = trimmed(bytes[...])
+              if !part.isEmpty {
+                let text =
+                  part.count == bytes.count ? rawVal : String(decoding: part, as: UTF8.self)
+                if tag { etag = text } else { lastModified = text }
+              }
+            }
           }
-        case 3:
-          let (a, b) = trimBytes(vb, 0, vb.count)
-          if let ms = parseDeltaSecondsMs(vb, a, b) { ageMs = ms }
-        case 4, 5:
-          let (a, b) = trimBytes(vb, 0, vb.count)
-          if a < b {
-            let str =
-              (a == 0 && b == vb.count) ? rawVal : String(decoding: vb[a..<b], as: UTF8.self)
-            if kind == 4 { etag = str } else { lastModified = str }
-          }
-        default: break
+          return true
         }
-        return false
       }
-      if refused { return nil }
+      if !accepted { return nil }
     }
-    if noStore { return nil }
-    // RFC 9111 §4.3.4: a 304 response replaces supplied header fields and preserves omitted ones.
-    let (noCache, mustRevalidate, immutable, policyMaxAgeMs, policySwrMs) =
-      (prior != nil && !hasCacheControl)
-      ? (
-        prior!.noCache, prior!.mustRevalidate, prior!.immutable, prior!.policyMaxAgeMs,
-        prior!.policySwrMs
-      )
-      : (ccNoCache, ccMustRevalidate, ccImmutable, ccMaxAgeMs, ccSwrMs)
-    let effectiveMaxAge = saturatingSub(policyMaxAgeMs, ageMs)
+    // A 304 replaces supplied fields and preserves omitted ones (RFC 9111 §4.3.4).
+    if let prior, !hasCacheControl {
+      ccNoCache = prior.noCache
+      ccMustRevalidate = prior.mustRevalidate
+      ccImmutable = prior.immutable
+      ccMaxAgeMs = prior.policyMaxAgeMs
+      ccSwrMs = prior.policySwrMs
+    }
+    let effectiveMaxAge = saturatingSub(ccMaxAgeMs, ageMs)
     let staleRemaining =
-      (mustRevalidate || noCache || policySwrMs == 0)
-      ? Int64(0) : saturatingSub(saturatingAdd(policyMaxAgeMs, policySwrMs), ageMs)
-    let effectiveSwr =
-      (mustRevalidate || noCache || policySwrMs == 0)
-      ? Int64(0) : saturatingSub(staleRemaining, effectiveMaxAge)
+      ccMustRevalidate || ccNoCache || ccSwrMs == 0
+      ? 0 : saturatingSub(saturatingAdd(ccMaxAgeMs, ccSwrMs), ageMs)
     return EntryMeta(
       url: url,
       etag: etag,
       lastModified: lastModified,
       storedAtWallMs: nowWallMs,
       maxAgeMs: effectiveMaxAge,
-      swrMs: effectiveSwr,
-      mustRevalidate: mustRevalidate,
-      noCache: noCache,
-      immutable: immutable,
+      swrMs: saturatingSub(staleRemaining, effectiveMaxAge),
+      mustRevalidate: ccMustRevalidate,
+      noCache: ccNoCache,
+      immutable: ccImmutable,
       byteLen: byteLen,
-      policyMaxAgeMs: policyMaxAgeMs,
-      policySwrMs: policySwrMs,
+      policyMaxAgeMs: ccMaxAgeMs,
+      policySwrMs: ccSwrMs,
       staleRemainingMs: staleRemaining)
   }
 
@@ -674,66 +637,31 @@ final class ImageDiskCache: @unchecked Sendable {
   }
 
   static func decodeExic(_ raw: Data) -> CachedEntry? {
-    let parsed: (EntryMeta, Int)? = raw.withUnsafeBytes { buf -> (EntryMeta, Int)? in
-      guard buf.count >= 10, buf[0] == 0x45, buf[1] == 0x58, buf[2] == 0x49, buf[3] == 0x43,
-        (UInt16(buf[4]) | (UInt16(buf[5]) << 8)) == 1
-      else { return nil }
-      let metaLen = Int(buf[6]) | (Int(buf[7]) << 8) | (Int(buf[8]) << 16) | (Int(buf[9]) << 24)
-      guard metaLen > 0, 10 + metaLen <= buf.count else { return nil }
-      let m = UnsafeBufferPointer(rebasing: buf.bindMemory(to: UInt8.self)[10..<(10 + metaLen)])
-      var pos = 0
-      func nextLine() -> (Int, Int)? {
-        guard pos <= m.count else { return nil }
-        let lo = pos
-        while pos < m.count && m[pos] != 0x0A { pos += 1 }
-        let hi = pos
-        pos += 1
-        return (lo, hi)
+    guard raw.count >= 10, raw.starts(with: "EXIC".utf8) else { return nil }
+    let length = raw.withUnsafeBytes { bytes -> Int in
+      guard bytes.loadUnaligned(fromByteOffset: 4, as: UInt16.self).littleEndian == 1 else {
+        return 0
       }
-      func parseI64(_ r: (Int, Int)) -> Int64? {
-        var p = r.0
-        guard p < r.1 else { return nil }
-        let neg = m[p] == 0x2D
-        if neg { p += 1 }
-        guard p < r.1 else { return nil }
-        var acc: UInt64 = 0
-        while p < r.1 {
-          let b = m[p]
-          guard b >= 48 && b <= 57 else { return nil }
-          let (mul, o1) = acc.multipliedReportingOverflow(by: 10)
-          let (sum, o2) = mul.addingReportingOverflow(UInt64(b - 48))
-          if o1 || o2 { return nil }
-          acc = sum
-          p += 1
-        }
-        if neg {
-          return acc == UInt64(Int64.max) + 1
-            ? Int64.min : (acc <= UInt64(Int64.max) ? -Int64(acc) : nil)
-        }
-        return acc <= UInt64(Int64.max) ? Int64(acc) : nil
-      }
-      func str(_ r: (Int, Int)) -> String? {
-        r.0 == r.1 ? "" : String(bytes: m[r.0..<r.1], encoding: .utf8)
-      }
-      guard let r0 = nextLine(), let r1 = nextLine(), let r2 = nextLine(),
-        let r3 = nextLine(), let r4 = nextLine(), let r5 = nextLine(), let r6 = nextLine(),
-        r6.1 - r6.0 >= 3, let url = str(r0), let etagRaw = str(r1), let lmRaw = str(r2),
-        let storedAt = parseI64(r3), let maxAge = parseI64(r4), let swr = parseI64(r5)
-      else { return nil }
-      let clampedMaxAge = max(0, maxAge)
-      let clampedSwr = max(0, swr)
-      let policyMaxAge = nextLine().flatMap(parseI64).map { max(0, $0) } ?? clampedMaxAge
-      let policySwr = nextLine().flatMap(parseI64).map { max(0, $0) } ?? clampedSwr
-      let staleRemaining = nextLine().flatMap(parseI64).map { max(0, $0) }
-      let meta = EntryMeta(
-        url: url, etag: etagRaw.isEmpty ? nil : etagRaw, lastModified: lmRaw.isEmpty ? nil : lmRaw,
-        storedAtWallMs: storedAt, maxAgeMs: clampedMaxAge, swrMs: clampedSwr,
-        mustRevalidate: m[r6.0] == 0x31, noCache: m[r6.0 + 1] == 0x31,
-        immutable: m[r6.0 + 2] == 0x31, byteLen: buf.count - (10 + metaLen),
-        policyMaxAgeMs: policyMaxAge, policySwrMs: policySwr, staleRemainingMs: staleRemaining)
-      return (meta, 10 + metaLen)
+      return Int(UInt32(littleEndian: bytes.loadUnaligned(fromByteOffset: 6, as: UInt32.self)))
     }
-    guard let (meta, bodyOffset) = parsed else { return nil }
-    return CachedEntry(meta: meta, data: raw[(raw.startIndex + bodyOffset)..<raw.endIndex])
+    guard length > 0, length <= raw.count - 10,
+      let text = String(data: raw.dropFirst(10).prefix(length), encoding: .utf8)
+    else { return nil }
+    let lines = text.split(separator: "\n", maxSplits: 10, omittingEmptySubsequences: false)
+    guard lines.count >= 7, lines[6].utf8.count == 3,
+      let storedAt = Int64(lines[3]), let maxAge = Int64(lines[4]), let swr = Int64(lines[5])
+    else { return nil }
+    let flags = Array(lines[6].utf8)
+    guard flags.allSatisfy({ $0 == 48 || $0 == 49 }) else { return nil }
+    let body = raw.dropFirst(10 + length)
+    let meta = EntryMeta(
+      url: String(lines[0]), etag: lines[1].isEmpty ? nil : String(lines[1]),
+      lastModified: lines[2].isEmpty ? nil : String(lines[2]),
+      storedAtWallMs: storedAt, maxAgeMs: maxAge, swrMs: swr,
+      mustRevalidate: flags[0] == 49, noCache: flags[1] == 49, immutable: flags[2] == 49,
+      byteLen: body.count, policyMaxAgeMs: lines.count > 7 ? Int64(lines[7]) : nil,
+      policySwrMs: lines.count > 8 ? Int64(lines[8]) : nil,
+      staleRemainingMs: lines.count > 9 ? Int64(lines[9]) : nil)
+    return CachedEntry(meta: meta, data: body)
   }
 }

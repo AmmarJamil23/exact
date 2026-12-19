@@ -2,9 +2,6 @@ use super::*;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
 mod subscriptions;
 use crate::input::WindowCommit;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
 use exact_core_plan::{
@@ -487,11 +484,7 @@ where
                     refresh_frames = false;
                     engine.sync_geometry_frames();
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(exact_engine_development)]
                 let details = engine.dev_snapshot_slots().map(|old| {
                     let handler = engine
                         .due_action(due)
@@ -543,11 +536,7 @@ where
                     *through = at;
                     halted = true;
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(exact_engine_development)]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
                     refresh_frames = engine.authored_test();
@@ -766,7 +755,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             session.set_change_key(change_key);
         }
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(exact_engine_development)]
         let old_slots = self.dev_snapshot_slots();
         let (verdict, writes) = self.land_reply_mode(cap, reply, target, true);
         if let Some(session) = self.session.as_mut() {
@@ -797,7 +786,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             writes,
             arrival,
         );
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(exact_engine_development)]
         if let Some(old_slots) = old_slots {
             self.describe_last_turn(None, None, old_slots, false);
         }

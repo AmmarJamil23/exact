@@ -3,6 +3,9 @@ measured_ms = 1380
 budget_ms = 2800
 readings_ms = [1313, 1288, 1244, 1380, 1284]
 
+builds = "Both Cargo commands compile into the shared target directory."
+exclusive = ["build-directory"]
+
 gate = true
 package = "exact-core"
 paths = ["engine/core-layout", "engine/core", "engine/core-http", "engine/core-eval", "engine/core-link", "engine/core-plan", "engine/core-regions", "engine/core-route", "apps/hello", "plan/tables/format.json", "kernel", "layout/api", "layout/block", "layout/flex", "layout/unit", "text/engine", "text/tables"]

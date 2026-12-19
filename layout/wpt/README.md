@@ -548,14 +548,18 @@ refuse lost matches by name, and the ordinary replay names new matches.
   A body class can change the height of each checked block from a
   pixel length to `auto` before an immediate check. Each block must
   be a direct child of the body with one percentage-height flex
-  container in horizontal writing mode. A vertical container can
-  resolve its height against the viewport after the change.
+  container. Check physical height on the container’s block axis
+  in horizontal writing and on its inline axis in vertical writing.
   Compare the cascade on both class lists. Require the
   same checker targets and exclude any other change. Restore the
   height rule in the reading so that the script can override the
-  initial inline heights. With 48 px of content, flex heights of
-  0% and 200% both resolve to 48 px once the 160 px basis is gone.
-  [CSS Sizing §5.2](https://www.w3.org/TR/css-sizing-3/#percentage-sizing)
+  initial inline heights. Once the 160 px basis is gone, horizontal
+  rows at 0% and 200% both fit 48 px of content. Vertical rows at
+  0% and 50% use the 600 px viewport and measure 0 and 300 px.
+  All four items remain 48 px tall.
+  [CSS Sizing 3 §5.2.1](https://www.w3.org/TR/css-sizing-3/#cyclic-percentage-contribution) ·
+  [CSS Writing Modes 4 §7.3.1](https://www.w3.org/TR/css-writing-modes-4/#orthogonal-auto) ·
+  [Flexbox §9.2](https://www.w3.org/TR/css-flexbox-1/#line-sizing)
 
   Require static blocks and flex boxes under an unstyled root and body.
   Check only their border-box sizes. An unstyled `p` or `pre` label and
