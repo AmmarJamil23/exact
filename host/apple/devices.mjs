@@ -4,7 +4,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, homedir, networkInterfaces, tmpdir } from 'node:os';
-import { createServer as createTCPServer } from 'node:net';
+import { createServer as createTCPServer, isIPv4 } from 'node:net';
 import { basename, dirname, resolve } from 'node:path';
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { decodePng, encodePng, pngDimensions } from '../../scripts/png.mjs';
@@ -1059,7 +1059,7 @@ function phoneAddress() {
 
 /** The simulator uses loopback. Only the foreground phone app needs a LAN address. */
 export async function phoneBridge(address = process.env.EXACT_AGENT_HOST ?? phoneAddress()) {
-  if (!address) throw new Error('phone agent needs a reachable Mac IPv4 address (EXACT_AGENT_HOST)');
+  if (!isIPv4(address) || address === '0.0.0.0') throw new Error('phone agent needs a reachable Mac IPv4 address (EXACT_AGENT_HOST)');
   const token = randomBytes(32).toString('hex');
   const sockets = new Set();
   let accept, fail;
