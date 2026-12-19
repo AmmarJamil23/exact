@@ -174,7 +174,7 @@ test('the SDK patch is made in a linked worktree, and a failed Git step refuses'
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('sdkSource rejects option-like or refspec upstream values and buildIpa rejects traversal build ids', async () => {
+test('sdkSource and buildIpa reject invalid identifiers and preserve a worker timeout', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-build-trust-'));
   const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
   let server;
@@ -196,26 +196,32 @@ test('sdkSource rejects option-like or refspec upstream values and buildIpa reje
     mkdirSync(resolve(appDir, '.exact'), { recursive: true });
     writeFileSync(resolve(appDir, 'app.contract'), 'component App\n  view\n    text "ok"\n');
     const seen = [];
-    let badId = '../other-service/secret?k=1#';
+    let buildId, failure;
     server = Bun.serve({
       port: 0,
       async fetch(request) {
         const url = new URL(request.url);
         seen.push(`${request.method} ${url.pathname}${url.search}`);
         if (url.pathname === '/subpath/sdk') return Response.json({ upstream: git(checkout, 'rev-parse', 'HEAD') });
-        if (url.pathname === '/subpath/build') return Response.json({ id: badId, missing: [] });
+        if (url.pathname === '/subpath/build') return Response.json({ id: buildId, missing: [] });
+        if (url.pathname === '/subpath/b1/') return Response.json({ status: 'failed', failure, error: 'Finished host-dev profile' });
         return Response.json({ error: 'unexpected path' }, { status: 500 });
       },
     });
     const base = `${server.url.origin}/subpath`, env = { HOME: dir, EXACT_BUILD_URL: base };
     const tokenFile = resolve(dir, `.exact-build-token-${new Bun.CryptoHasher('sha256').update(base).digest('hex').slice(0, 16)}`);
     writeFileSync(tokenFile, 't'.repeat(40), { mode: 0o600 });
-    for (const id of ['../other-service/secret?k=1#', '..', '.', 'a/b', '']) {
-      badId = id;
-      await expect(buildIpa({ dir: appDir }, resolve(dir, 'out.ipa'), { checkout, env })).rejects.toThrow(/invalid build id/);
+    const build = () => buildIpa({ dir: appDir }, resolve(dir, 'out.ipa'), { checkout, env });
+    for (buildId of ['../other-service/secret?k=1#', '..', '.', 'a/b', '']) {
+      await expect(build()).rejects.toThrow(/invalid build id/);
     }
     expect(seen.some((line) => line.includes('/other-service/'))).toBe(false);
     expect(seen.every((line) => line.startsWith('GET /subpath/sdk?') || line.startsWith('POST /subpath/build?'))).toBe(true);
+    buildId = 'b1';
+    failure = { class: 'timeout' };
+    await expect(build()).rejects.toThrow(/timed out .*b1/);
+    failure = { class: 'user' };
+    await expect(build()).rejects.toThrow(/failed .*b1/);
   } finally { server?.stop(true); rmSync(dir, { recursive: true, force: true }); }
 });
 

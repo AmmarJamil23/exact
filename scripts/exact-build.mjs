@@ -243,7 +243,8 @@ export async function buildIpa(app, ipa, { checkout, options = {}, env = process
     if (status.status === 'failed') {
       for (const d of status.diagnostics ?? []) say(`${d.file}:${d.line}:${d.col} [${d.id}] ${d.message}`);
       if (!status.diagnostics?.length) say(String(status.error ?? '').slice(-8000));
-      throw Object.assign(new Error(`share: the iPhone build on Exact Build failed (build ${accepted.id}); its errors are above.`), { code: 'build_failed' });
+      const reason = status.failure?.class === 'timeout' ? 'timed out' : 'failed';
+      throw Object.assign(new Error(`share: the iPhone build on Exact Build ${reason} (build ${accepted.id}).`), { code: 'build_failed' });
     }
     if (status.status === 'succeeded') break;
     if (Date.now() > deadline) throw Object.assign(new Error(`share: Exact Build build ${accepted.id} did not finish in 30 minutes`), { code: 'build_failed' });
