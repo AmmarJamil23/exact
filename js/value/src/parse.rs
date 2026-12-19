@@ -154,7 +154,7 @@ fn take_tail<T>(scratch: &mut Vec<T>, base: usize) -> Vec<T> {
 
 #[derive(Default)]
 struct KeyInterner {
-    slots: Vec<Option<Arc<String>>>,
+    slots: Vec<(u64, Option<Arc<String>>)>,
 }
 
 impl KeyInterner {
@@ -166,14 +166,18 @@ impl KeyInterner {
             return Arc::new(key.to_owned());
         }
         if self.slots.is_empty() {
-            self.slots.resize_with(Self::MASK + 1, || None);
+            self.slots.resize_with(Self::MASK + 1, || (0, None));
         }
-        let base = hash_key(key.as_bytes()) & Self::MASK;
+        let h = hash_key(key.as_bytes());
+        let base = (h as usize) & Self::MASK;
         let mut empty = None;
         for step in 0..4 {
             let idx = (base + step) & Self::MASK;
-            match &self.slots[idx] {
-                Some(existing) if existing.as_str() == key => return Arc::clone(existing),
+            let (slot_hash, slot_key) = &self.slots[idx];
+            match slot_key {
+                Some(existing) if *slot_hash == h && existing.as_str() == key => {
+                    return Arc::clone(existing);
+                }
                 Some(_) => {}
                 None => {
                     empty = Some(idx);
@@ -183,13 +187,13 @@ impl KeyInterner {
         }
         let arc = Arc::new(key.to_owned());
         let idx = empty.unwrap_or(base);
-        self.slots[idx] = Some(Arc::clone(&arc));
+        self.slots[idx] = (h, Some(Arc::clone(&arc)));
         arc
     }
 }
 
 #[inline]
-fn hash_key(bytes: &[u8]) -> usize {
+fn hash_key(bytes: &[u8]) -> u64 {
     let mut h = (bytes.len() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let mut i = 0;
     while i + 8 <= bytes.len() {
@@ -197,10 +201,19 @@ fn hash_key(bytes: &[u8]) -> usize {
         h = (h ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
         i += 8;
     }
-    for &b in &bytes[i..] {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    if i + 4 <= bytes.len() {
+        let w = u64::from(u32::from_ne_bytes(bytes[i..i + 4].try_into().unwrap()));
+        h = (h ^ w).wrapping_mul(0x517c_c1b7_2722_0a95);
+        i += 4;
     }
-    ((h ^ (h >> 32)) ^ (h >> 16)) as usize
+    if i < bytes.len() {
+        let mut tail = 0u64;
+        for (shift, &b) in bytes[i..].iter().enumerate() {
+            tail |= u64::from(b) << (shift * 8);
+        }
+        h = (h ^ tail).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    h ^ (h >> 32) ^ (h >> 16)
 }
 
 pub(crate) struct Parser<'a> {
@@ -285,7 +298,7 @@ impl<'a> Parser<'a> {
         let mut at = self.at;
         while at < bytes.len() {
             let b = bytes[at];
-            if b != b' ' && b != b'\n' && b != b'\t' && b != b'\r' {
+            if b > b' ' || !matches!(b, b' ' | b'\n' | b'\t' | b'\r') {
                 self.at = at;
                 return Some(b);
             }
@@ -468,16 +481,27 @@ impl<'a> Parser<'a> {
             Some(_) => return Err(self.error(Code::InvalidNumber)),
         }
         let mut float = overflowed;
+        let mut frac_digits = 0i32;
         if self.at < len && bytes[self.at] == b'.' {
             float = true;
             let mut at = self.at + 1;
             let frac_start = at;
             while at < len {
-                let b = bytes[at];
-                if !b.is_ascii_digit() {
+                let d = bytes[at].wrapping_sub(b'0');
+                if d >= 10 {
                     break;
                 }
-                zero &= b == b'0';
+                if d != 0 {
+                    zero = false;
+                }
+                if !overflowed {
+                    if significand <= (u64::MAX - 9) / 10 {
+                        significand = significand * 10 + u64::from(d);
+                        frac_digits = frac_digits.saturating_add(1);
+                    } else {
+                        overflowed = true;
+                    }
+                }
                 at += 1;
             }
             self.at = at;
@@ -488,6 +512,7 @@ impl<'a> Parser<'a> {
                 });
             }
         }
+        let mut signed_exponent = 0i32;
         if self.at < len && matches!(bytes[self.at], b'e' | b'E') {
             float = true;
             self.at += 1;
@@ -524,6 +549,11 @@ impl<'a> Parser<'a> {
                 }
                 exponent = exponent * 10 + d;
             }
+            signed_exponent = if positive_exponent {
+                exponent
+            } else {
+                -exponent
+            };
         }
         if !float {
             return Ok(if positive {
@@ -535,6 +565,28 @@ impl<'a> Parser<'a> {
             } else {
                 Number::Float(-(significand as f64))
             });
+        }
+        if zero {
+            return Ok(Number::Float(if positive { 0.0 } else { -0.0 }));
+        }
+        // Clinger exact IEEE-754 fast path: when both significand (<= 2^53) and
+        // 10^|exp| (|exp| <= 22) are exact f64 values, one multiply or divide is
+        // bit-for-bit correctly rounded without re-scanning the decimal text.
+        if !overflowed && significand <= (1u64 << 53) {
+            if let Some(exp10) = signed_exponent.checked_sub(frac_digits) {
+                if (-22..=22).contains(&exp10) {
+                    let mut value = significand as f64;
+                    if exp10 > 0 {
+                        value *= POW10[exp10 as usize];
+                    } else if exp10 < 0 {
+                        value /= POW10[(-exp10) as usize];
+                    }
+                    if !positive {
+                        value = -value;
+                    }
+                    return Ok(Number::Float(value));
+                }
+            }
         }
         // The text is JSON number syntax, which is ASCII and which the
         // decimal reader accepts.
@@ -648,6 +700,11 @@ impl<'a> Parser<'a> {
     }
 }
 
+const POW10: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
 const HEX_LUT: [u8; 256] = {
     let mut table = [0xFFu8; 256];
     let mut i = 0u8;
@@ -665,7 +722,7 @@ const HEX_LUT: [u8; 256] = {
 };
 
 /// Advance past bytes that are neither `"`, `\`, nor control chars (`< 0x20`),
-/// scanning 8 ASCII bytes per iteration via SWAR.
+/// scanning 8 bytes per iteration via SWAR across both ASCII and UTF-8 bytes.
 #[inline]
 fn scan_plain_string(bytes: &[u8], mut at: usize) -> usize {
     const LO: u64 = 0x0101_0101_0101_0101;
@@ -676,27 +733,16 @@ fn scan_plain_string(bytes: &[u8], mut at: usize) -> usize {
     let len = bytes.len();
     while at + 8 <= len {
         let w = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        if w & HI == 0 {
-            let ctrl = w.wrapping_sub(CTRL) & HI;
-            let q = w ^ QUOTE;
-            let has_quote = q.wrapping_sub(LO) & !q & HI;
-            let s = w ^ SLASH;
-            let has_slash = s.wrapping_sub(LO) & !s & HI;
-            let mask = ctrl | has_quote | has_slash;
-            if mask == 0 {
-                at += 8;
-                continue;
-            }
+        let ctrl = w.wrapping_sub(CTRL) & !w & HI;
+        let q = w ^ QUOTE;
+        let has_quote = q.wrapping_sub(LO) & !q & HI;
+        let s = w ^ SLASH;
+        let has_slash = s.wrapping_sub(LO) & !s & HI;
+        let mask = ctrl | has_quote | has_slash;
+        if mask != 0 {
             return at + (mask.trailing_zeros() as usize >> 3);
         }
-        let stop = at + 8;
-        while at < stop {
-            let b = bytes[at];
-            if b == b'"' || b == b'\\' || b < 0x20 {
-                return at;
-            }
-            at += 1;
-        }
+        at += 8;
     }
     while at < len {
         let b = bytes[at];
@@ -806,12 +852,50 @@ impl Members<'_, '_> {
     }
 
     fn key_shared(&mut self) -> Result<Option<Arc<String>>, Error> {
-        // An escaped key borrows the parser's string buffer during interning.
         let enable = self.parser.bytes.len() >= 128;
-        let mut keys = std::mem::take(&mut self.parser.keys);
-        let key = self.key()?.map(|key| keys.intern(key, enable));
-        self.parser.keys = keys;
-        Ok(key)
+        let parser = &mut *self.parser;
+        let Some(peek) = parser.whitespace() else {
+            return Err(parser.peek_error(Code::EofWhileParsingObject));
+        };
+        if peek == b'}' {
+            return Ok(None);
+        }
+        if self.first {
+            self.first = false;
+            if peek != b'"' {
+                return Err(parser.peek_error(Code::KeyMustBeAString));
+            }
+        } else if peek == b',' {
+            parser.at += 1;
+            match parser.whitespace() {
+                Some(b'"') => {}
+                Some(b'}') => return Err(parser.peek_error(Code::TrailingComma)),
+                Some(_) => return Err(parser.peek_error(Code::KeyMustBeAString)),
+                None => return Err(parser.peek_error(Code::EofWhileParsingValue)),
+            }
+        } else {
+            return Err(parser.peek_error(Code::ExpectedObjectCommaOrEnd));
+        }
+        parser.at += 1;
+        // Fast path for unescaped keys: borrow directly from `parser.bytes` so `parser.keys`
+        // can be mutated without moving the interner out and back.
+        let start = parser.at;
+        let end = scan_plain_string(parser.bytes, start);
+        if parser.bytes.get(end) == Some(&b'"') {
+            parser.at = end + 1;
+            let text = std::str::from_utf8(&parser.bytes[start..end]).map_err(|err| {
+                let mut error = parser.error_at(parser.at, Code::InvalidUnicodeCodePoint);
+                error.column = error
+                    .column
+                    .saturating_sub((end - start) - err.valid_up_to());
+                error
+            })?;
+            return Ok(Some(parser.keys.intern(text, enable)));
+        }
+        let mut keys = std::mem::take(&mut parser.keys);
+        let key = parser.string().map(|k| keys.intern(k, enable));
+        parser.keys = keys;
+        key.map(Some)
     }
 
     /// The next member's key; `None` at the closing brace.

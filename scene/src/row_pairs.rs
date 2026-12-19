@@ -11,6 +11,7 @@ use crate::no_std_prelude::*;
 use crate::{flag, Host, Item, Kind, Node, Replace, Revision, Role, Table, Tables};
 #[cfg(exact_core_no_std)]
 use alloc::collections::{BTreeMap as FastMap, BTreeSet as FastSet};
+#[cfg(test)]
 use alloc::collections::{BTreeMap, VecDeque};
 use core::ops::Range;
 #[cfg(not(exact_core_no_std))]
@@ -209,23 +210,18 @@ fn collect_inner(
     }
 
     // Filter to unique live list parents that were not themselves removed.
-    let mut live_parents: Vec<u32> = Vec::with_capacity(list_parents.len());
-    for &p in list_parents {
-        if !removed.contains(&p) && !live_parents.contains(&p) {
-            live_parents.push(p);
-        }
-    }
-    if live_parents.is_empty() {
-        return Vec::new();
-    }
-
     // When there are no in-place generation replacements, only list parents whose child list
     // changed (and therefore appear in `rev_nodes`) can possibly have leaving/entering rows.
-    let candidate_parents: Vec<u32> = if replaced_in_place.is_empty() {
-        live_parents.into_iter().filter(|p| rev_nodes.contains_key(p)).collect()
-    } else {
-        live_parents
-    };
+    let mut candidate_parents: Vec<u32> = Vec::with_capacity(list_parents.len());
+    let filter_changed = replaced_in_place.is_empty();
+    for &p in list_parents {
+        if !removed.contains(&p)
+            && (!filter_changed || rev_nodes.contains_key(&p))
+            && !candidate_parents.contains(&p)
+        {
+            candidate_parents.push(p);
+        }
+    }
     if candidate_parents.is_empty() {
         return Vec::new();
     }
@@ -270,9 +266,13 @@ fn collect_inner(
         }
     };
 
-    let mut rev_roles: FastMap<u32, u32> = fast_map_with_capacity(rev.roles.len());
+    let mut rev_listitems: FastSet<u32> = fast_set_with_capacity(rev.roles.len().min(64));
     for r in &rev.roles {
-        rev_roles.insert(r.node, r.role);
+        if r.role == LISTITEM_ROLE {
+            rev_listitems.insert(r.node);
+        } else if !rev_listitems.is_empty() {
+            rev_listitems.remove(&r.node);
+        }
     }
 
     let track_used = candidate_parents.len() > 1;
@@ -281,6 +281,14 @@ fn collect_inner(
     let mut used_node: FastSet<u32> = fast_set_with_capacity(0);
     let mut shape_arena: Vec<ShapeNode> = Vec::new();
     let mut walk_stack: Vec<u32> = Vec::new();
+    let mut leaving_roots: Vec<u32> = Vec::new();
+    let mut entering_roots: Vec<u32> = Vec::new();
+    let mut leaving: Vec<RowSlot> = Vec::new();
+    let mut entering: Vec<RowSlot> = Vec::new();
+    let mut next_in_bucket: Vec<usize> = Vec::new();
+    let mut skel_arena: Vec<NonLeafKey> = Vec::new();
+    let mut leaving_skels: Vec<Range<usize>> = Vec::new();
+    let mut ent_skel: Vec<NonLeafKey> = Vec::new();
 
     for p in candidate_parents {
         let Some(p_idx) = lookup_held(p) else {
@@ -307,9 +315,10 @@ fn collect_inner(
         };
 
         // Direct leaving row wrappers under `p` in `held` order.
-        let mut leaving_roots: Vec<u32> = Vec::new();
+        leaving_roots.clear();
+        leaving_roots.reserve(held_parent.children.len().min(removed.len()));
         for &c in &held_parent.children {
-            if !removed.contains(&c) || used_from.contains(&c) {
+            if !removed.contains(&c) || (track_used && used_from.contains(&c)) {
                 continue;
             }
             #[cfg(test)]
@@ -326,7 +335,19 @@ fn collect_inner(
         }
 
         // Direct entering row wrappers under `p` in `rev` order.
-        let mut entering_roots: Vec<u32> = Vec::new();
+        entering_roots.clear();
+        #[cfg(test)]
+        let skip_role = seed == PairSeed::SkipRoleFilter;
+        #[cfg(not(test))]
+        let skip_role = false;
+        if !skip_role && rev_listitems.is_empty() {
+            continue;
+        }
+        entering_roots.reserve(if skip_role {
+            new_children.len().min(rev.nodes.len())
+        } else {
+            new_children.len().min(rev_listitems.len())
+        });
         let held_kids: FastSet<u32> =
             if parent_changed && matches!(held_pos, Some(Positions::Sorted(_))) {
                 let mut s = fast_set_with_capacity(held_parent.children.len());
@@ -336,7 +357,8 @@ fn collect_inner(
                 fast_set_with_capacity(0)
             };
         for &c in new_children {
-            if used_node.contains(&c) {
+            if (track_used && used_node.contains(&c)) || (!skip_role && !rev_listitems.contains(&c))
+            {
                 continue;
             }
             let Some(&next_node) = rev_nodes.get(&c) else {
@@ -357,13 +379,6 @@ fn collect_inner(
             if !is_created {
                 continue;
             }
-            #[cfg(test)]
-            let skip_role = seed == PairSeed::SkipRoleFilter;
-            #[cfg(not(test))]
-            let skip_role = false;
-            if !skip_role && rev_roles.get(&c).copied() != Some(LISTITEM_ROLE) {
-                continue;
-            }
             entering_roots.push(c);
         }
         if entering_roots.is_empty() {
@@ -374,8 +389,9 @@ fn collect_inner(
         shape_arena.clear();
         let est_nodes = leaving_roots.len().saturating_add(entering_roots.len()).saturating_mul(8);
         shape_arena.reserve(est_nodes);
-        let mut leaving: Vec<RowSlot> = Vec::with_capacity(leaving_roots.len());
-        for root in leaving_roots {
+        leaving.clear();
+        leaving.reserve(leaving_roots.len());
+        for &root in &leaving_roots {
             let Some(start) = lookup_held(root) else {
                 continue;
             };
@@ -394,8 +410,9 @@ fn collect_inner(
             };
             leaving.push(RowSlot { root, shape, matched: false });
         }
-        let mut entering: Vec<RowSlot> = Vec::with_capacity(entering_roots.len());
-        for root in entering_roots {
+        entering.clear();
+        entering.reserve(entering_roots.len());
+        for &root in &entering_roots {
             let Some(shape) = walk_rev_subtree(
                 rev,
                 &rev_nodes,
@@ -416,7 +433,8 @@ fn collect_inner(
         // Pass 1: exact preorder shape fingerprint matching (collision-proof via equality),
         // using a flat intrusive bucket list to avoid per-bucket VecDeque allocations.
         let mut exact_buckets: FastMap<u64, (usize, usize)> = fast_map_with_capacity(leaving.len());
-        let mut next_in_bucket: Vec<usize> = vec![usize::MAX; leaving.len()];
+        next_in_bucket.clear();
+        next_in_bucket.resize(leaving.len(), usize::MAX);
         for (i, row) in leaving.iter().enumerate() {
             let h = hash_shape(&shape_arena[row.shape.clone()]);
             match exact_buckets.get_mut(&h) {
@@ -469,11 +487,7 @@ fn collect_inner(
 
         // Pass 2: symmetric bounded conditional-leaf variant fallback on remaining unmatched rows.
         #[cfg(test)]
-        let bare_root = seed == PairSeed::BareRootPass2;
-        #[cfg(not(test))]
-        let bare_root = false;
-
-        if bare_root {
+        if seed == PairSeed::BareRootPass2 {
             let mut root_buckets: BTreeMap<NonLeafKey, VecDeque<usize>> = BTreeMap::new();
             for (i, row) in leaving.iter().enumerate() {
                 if !row.matched {
@@ -499,9 +513,15 @@ fn collect_inner(
             continue;
         }
 
-        let mut skel_arena: Vec<NonLeafKey> = Vec::new();
-        let mut leaving_skels: Vec<Range<usize>> = vec![0..0; leaving.len()];
-        let mut skel_buckets: FastMap<u64, VecDeque<usize>> = fast_map_with_capacity(leaving.len());
+        skel_arena.clear();
+        let unmatched_leaving = leaving.len() - matched_count;
+        skel_arena.reserve(unmatched_leaving.saturating_mul(4));
+        ent_skel.reserve(8);
+        leaving_skels.clear();
+        leaving_skels.resize(leaving.len(), 0..0);
+        next_in_bucket.fill(usize::MAX);
+        let mut skel_buckets: FastMap<u64, (usize, usize)> =
+            fast_map_with_capacity(unmatched_leaving);
         for (i, row) in leaving.iter().enumerate() {
             if row.matched {
                 continue;
@@ -512,13 +532,20 @@ fn collect_inner(
             if skel.len() >= 2 {
                 let h = hash_skeleton(&skel_arena[skel.clone()]);
                 leaving_skels[i] = skel;
-                skel_buckets.entry(h).or_default().push_back(i);
+                match skel_buckets.get_mut(&h) {
+                    Some((_, tail)) => {
+                        next_in_bucket[*tail] = i;
+                        *tail = i;
+                    }
+                    None => {
+                        skel_buckets.insert(h, (i, i));
+                    }
+                }
             }
         }
         if skel_buckets.is_empty() {
             continue;
         }
-        let mut ent_skel: Vec<NonLeafKey> = Vec::new();
         for ent in &mut entering {
             if ent.matched {
                 continue;
@@ -531,21 +558,37 @@ fn collect_inner(
             }
             let h = hash_skeleton(&ent_skel);
             if let Some(bucket) = skel_buckets.get_mut(&h) {
-                if let Some(pos) = bucket.iter().position(|&li| {
-                    &skel_arena[leaving_skels[li].clone()] == ent_skel.as_slice()
+                let mut prev = usize::MAX;
+                let mut cur = bucket.0;
+                while cur != usize::MAX {
+                    if &skel_arena[leaving_skels[cur].clone()] == ent_skel.as_slice()
                         && symmetric_leaf_edits_within(
-                            &shape_arena[leaving[li].shape.clone()],
+                            &shape_arena[leaving[cur].shape.clone()],
                             ent_shape,
                             MAX_LEAF_EDITS_PER_PARENT,
                             MAX_LEAF_EDITS_PER_ROW,
                         )
-                }) {
-                    let li = bucket.remove(pos).unwrap();
-                    leaving[li].matched = true;
-                    ent.matched = true;
-                    used_from.insert(leaving[li].root);
-                    used_node.insert(ent.root);
-                    replaces.push(Replace::new(ent.root, leaving[li].root));
+                    {
+                        let nxt = next_in_bucket[cur];
+                        if prev == usize::MAX {
+                            bucket.0 = nxt;
+                        } else {
+                            next_in_bucket[prev] = nxt;
+                        }
+                        if bucket.1 == cur {
+                            bucket.1 = prev;
+                        }
+                        leaving[cur].matched = true;
+                        ent.matched = true;
+                        if track_used {
+                            used_from.insert(leaving[cur].root);
+                            used_node.insert(ent.root);
+                        }
+                        replaces.push(Replace::new(ent.root, leaving[cur].root));
+                        break;
+                    }
+                    prev = cur;
+                    cur = next_in_bucket[cur];
                 }
             }
         }
@@ -746,16 +789,13 @@ fn compare_node(
         return false;
     }
 
-    // Partition each parent's direct children into runs of leaves separated by non-leaf anchors.
+    // Partition each parent's direct children into contiguous leaf slices separated by non-leaf anchors.
     let mut a_rem = na.children as usize;
     let mut b_rem = nb.children as usize;
     let mut parent_edits = 0usize;
 
-    let mut a_leaves: Vec<ShapeNode> = Vec::new();
-    let mut b_leaves: Vec<ShapeNode> = Vec::new();
-
     loop {
-        a_leaves.clear();
+        let a_start = *ai;
         while a_rem > 0 {
             let Some(&child) = a.get(*ai) else {
                 return false;
@@ -763,11 +803,12 @@ fn compare_node(
             if child.children > 0 {
                 break;
             }
-            a_leaves.push(child);
             *ai += 1;
             a_rem -= 1;
         }
-        b_leaves.clear();
+        let a_leaves = &a[a_start..*ai];
+
+        let b_start = *bi;
         while b_rem > 0 {
             let Some(&child) = b.get(*bi) else {
                 return false;
@@ -775,13 +816,12 @@ fn compare_node(
             if child.children > 0 {
                 break;
             }
-            b_leaves.push(child);
             *bi += 1;
             b_rem -= 1;
         }
+        let b_leaves = &b[b_start..*bi];
 
-        let Some(edits) =
-            leaf_run_edit_distance(&a_leaves, &b_leaves, max_per_parent - parent_edits)
+        let Some(edits) = leaf_run_edit_distance(a_leaves, b_leaves, max_per_parent - parent_edits)
         else {
             return false;
         };
