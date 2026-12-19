@@ -64,11 +64,7 @@ pub(crate) fn run() -> Run {
         },
         (1, 1, 0, 2),
         128,
-        Page {
-            entries: Rc::from([]),
-            offset: 128,
-            level: LIFT + 1,
-        },
+        Page::from_entries(&[], 128, LIFT + 1),
         0,
     )
 }

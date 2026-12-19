@@ -174,18 +174,36 @@ impl Collection<'_> {
 
     pub fn key(&self, key: &[Value]) -> Result<Vec<u8>, Invalid> {
         // The primary family takes seven bytes. A field stored apart adds its number.
+        self.key_with_limit(key, self.primary_key_limit())
+    }
+
+    #[inline]
+    fn primary_key_limit(&self) -> usize {
         let apart = self.fields.iter().any(|field| field.apart.is_some());
-        self.key_with_limit(key, MAX_KEY_BYTES - 7 - 4 * usize::from(apart))
+        MAX_KEY_BYTES - 7 - 4 * usize::from(apart)
     }
 
     /// Encodes a primary key within the supplied component budget.
     pub fn key_with_limit(&self, key: &[Value], limit: usize) -> Result<Vec<u8>, Invalid> {
         require(!self.primary.is_empty(), Invalid::Projection)?;
-        self.components(
+        let mut bytes = Vec::new();
+        self.components_into(
             key,
             self.primary.iter().map(|&field| (field, false)),
             limit.min(MAX_KEY_BYTES),
+            &mut bytes,
+        )?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn validate_key(&self, key: &[Value]) -> Result<(), Invalid> {
+        require(!self.primary.is_empty(), Invalid::Projection)?;
+        self.check_components(
+            key,
+            self.primary.iter().map(|&field| (field, false)),
+            self.primary_key_limit().min(MAX_KEY_BYTES),
         )
+        .map(drop)
     }
 
     pub fn prefix_key(&self, prefix: &[Value]) -> Result<Vec<u8>, Invalid> {
@@ -193,8 +211,18 @@ impl Collection<'_> {
             .order
             .get(..self.prefix_len)
             .ok_or(Invalid::Projection)?;
+        let mut bytes = Vec::new();
         // The shortest cut is a single discriminator.
-        self.components(prefix, order(projections), ORDER_BODY_BYTES - 1)
+        self.components_into(prefix, order(projections), ORDER_BODY_BYTES - 1, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn prefix_key_len(&self, prefix: &[Value]) -> Result<usize, Invalid> {
+        let projections = self
+            .order
+            .get(..self.prefix_len)
+            .ok_or(Invalid::Projection)?;
+        self.check_components(prefix, order(projections), ORDER_BODY_BYTES - 1)
     }
 
     /// A stored order key places the order prefix and generation before these position bytes.
@@ -203,8 +231,117 @@ impl Collection<'_> {
             .order
             .get(..self.prefix_len)
             .ok_or(Invalid::Projection)?;
-        let prefix = self.prefix_key(prefix)?;
-        self.position_bytes(position, 1, ORDER_BODY_BYTES - prefix.len())
+        let prefix_len = self.prefix_key_len(prefix)?;
+        self.position_bytes(position, 1, ORDER_BODY_BYTES - prefix_len)
+    }
+
+    pub(crate) fn validate_position(&self, position: &Position) -> Result<(), Invalid> {
+        let prefix = position
+            .order
+            .get(..self.prefix_len)
+            .ok_or(Invalid::Projection)?;
+        let prefix_len = self.prefix_key_len(prefix)?;
+        let suffix = position
+            .order
+            .get(self.prefix_len..)
+            .ok_or(Invalid::Projection)?;
+        let limit = (ORDER_BODY_BYTES - prefix_len)
+            .checked_sub(2)
+            .ok_or(Invalid::Length)?;
+        require(!self.primary.is_empty(), Invalid::Projection)?;
+        let order_len =
+            self.check_components(suffix, order(&self.order[self.prefix_len..]), limit)?;
+        self.check_components(
+            &position.key,
+            self.primary.iter().map(|&field| (field, false)),
+            (limit - order_len).min(MAX_KEY_BYTES),
+        )
+        .map(drop)
+    }
+
+    pub(crate) fn validate_row(&self, row: &Row) -> Result<(), Invalid> {
+        self.check_row_fields(row)?;
+        let mut prefix_len = 0usize;
+        for proj in &self.order[..self.prefix_len] {
+            let slot = self.slot(proj.field)?;
+            require(!self.fields[slot].nullable, Invalid::Projection)?;
+            prefix_len +=
+                check_component_len(&row.fields[slot], (ORDER_BODY_BYTES - 1) - prefix_len)?;
+        }
+        let mut rem = (ORDER_BODY_BYTES - prefix_len)
+            .checked_sub(2)
+            .ok_or(Invalid::Length)?;
+        for proj in &self.order[self.prefix_len..] {
+            let slot = self.slot(proj.field)?;
+            require(!self.fields[slot].nullable, Invalid::Projection)?;
+            rem -= check_component_len(&row.fields[slot], rem)?;
+        }
+        let mut key_rem = rem.min(MAX_KEY_BYTES);
+        for &number in self.primary {
+            let slot = self.slot(number)?;
+            require(!self.fields[slot].nullable, Invalid::Projection)?;
+            key_rem -= check_component_len(&row.fields[slot], key_rem)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn row_matches_position(
+        &self,
+        row: &Row,
+        position: &Position,
+    ) -> Result<bool, Invalid> {
+        self.check_row_fields(row)?;
+        if position.order.len() != self.order.len() || position.key.len() != self.primary.len() {
+            return Ok(false);
+        }
+        for (proj, expected) in self.order.iter().zip(&position.order) {
+            let slot = self.slot(proj.field)?;
+            require(!self.fields[slot].nullable, Invalid::Projection)?;
+            let value = &row.fields[slot];
+            let raw = match value {
+                Value::Text(text) => text.len(),
+                Value::Bytes(bytes) => bytes.len(),
+                _ => 0,
+            };
+            require(raw <= ORDER_BODY_BYTES, Invalid::Length)?;
+            if value != expected {
+                return Ok(false);
+            }
+        }
+        for (&number, expected) in self.primary.iter().zip(&position.key) {
+            let slot = self.slot(number)?;
+            require(!self.fields[slot].nullable, Invalid::Projection)?;
+            let value = &row.fields[slot];
+            let raw = match value {
+                Value::Text(text) => text.len(),
+                Value::Bytes(bytes) => bytes.len(),
+                _ => 0,
+            };
+            require(raw <= ORDER_BODY_BYTES, Invalid::Length)?;
+            if value != expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn check_row_fields(&self, row: &Row) -> Result<(), Invalid> {
+        require(
+            (row.shape, row.version) == (self.shape, self.version),
+            Invalid::Shape,
+        )?;
+        if row.fields.len() != self.fields.len()
+            || self.primary.is_empty()
+            || self.prefix_len > self.order.len()
+        {
+            return Err(Invalid::Projection);
+        }
+        for (value, field) in row.fields.iter().zip(self.fields) {
+            if value != &Value::Null || !field.nullable {
+                field.check(value)?;
+            }
+        }
+        Ok(())
     }
 
     fn position_bytes(
@@ -218,17 +355,29 @@ impl Collection<'_> {
             .get(self.prefix_len..)
             .ok_or(Invalid::Projection)?;
         let limit = limit.checked_sub(2).ok_or(Invalid::Length)?;
-        let mut bytes = vec![1];
-        let order = self.components(suffix, order(&self.order[self.prefix_len..]), limit)?;
-        let key = self.key_with_limit(&position.key, limit - order.len())?;
-        bytes.extend(order);
-        bytes.extend(key);
+        require(!self.primary.is_empty(), Invalid::Projection)?;
+        let order_fields = order(&self.order[self.prefix_len..]);
+        let key_fields = self.primary.iter().map(|&field| (field, false));
+        let order_len = self.check_components(suffix, order_fields.clone(), limit)?;
+        let key_len = self.check_components(
+            &position.key,
+            key_fields.clone(),
+            (limit - order_len).min(MAX_KEY_BYTES),
+        )?;
+        let mut bytes = Vec::with_capacity(2 + order_len + key_len);
+        bytes.push(1);
+        for (value, (_, descending)) in suffix.iter().zip(order_fields) {
+            encode_checked_component(value, descending, &mut bytes);
+        }
+        for (value, (_, descending)) in position.key.iter().zip(key_fields) {
+            encode_checked_component(value, descending, &mut bytes);
+        }
         bytes.push(discriminator);
         Ok(bytes)
     }
 
     pub fn cut_key(&self, prefix: &[Value], cut: &Cut) -> Result<Vec<u8>, Invalid> {
-        let limit = ORDER_BODY_BYTES - self.prefix_key(prefix)?.len();
+        let limit = ORDER_BODY_BYTES - self.prefix_key_len(prefix)?;
         match cut {
             Cut::Low => Ok(vec![0]),
             Cut::High => Ok(vec![2]),
@@ -239,6 +388,30 @@ impl Collection<'_> {
                     if matches!(cut, Cut::After(_)) { 2 } else { 0 },
                     limit,
                 )
+            }
+        }
+    }
+
+    pub(crate) fn validate_cut(&self, prefix: &[Value], cut: &Cut) -> Result<(), Invalid> {
+        let limit = ORDER_BODY_BYTES - self.prefix_key_len(prefix)?;
+        match cut {
+            Cut::Low | Cut::High => Ok(()),
+            Cut::Before(position) | Cut::After(position) => {
+                require(position.order.starts_with(prefix), Invalid::Projection)?;
+                let suffix = position
+                    .order
+                    .get(self.prefix_len..)
+                    .ok_or(Invalid::Projection)?;
+                let limit = limit.checked_sub(2).ok_or(Invalid::Length)?;
+                require(!self.primary.is_empty(), Invalid::Projection)?;
+                let order_len =
+                    self.check_components(suffix, order(&self.order[self.prefix_len..]), limit)?;
+                self.check_components(
+                    &position.key,
+                    self.primary.iter().map(|&field| (field, false)),
+                    (limit - order_len).min(MAX_KEY_BYTES),
+                )
+                .map(drop)
             }
         }
     }
@@ -254,41 +427,40 @@ impl Collection<'_> {
         Ok((lo, hi))
     }
 
-    fn components(
+    fn components_into(
+        &self,
+        values: &[Value],
+        fields: impl ExactSizeIterator<Item = (u32, bool)> + Clone,
+        limit: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Invalid> {
+        let exact = self.check_components(values, fields.clone(), limit)?;
+        out.reserve_exact(exact);
+        for (value, (_, descending)) in values.iter().zip(fields) {
+            encode_checked_component(value, descending, out);
+        }
+        Ok(())
+    }
+
+    fn check_components(
         &self,
         values: &[Value],
         fields: impl ExactSizeIterator<Item = (u32, bool)>,
         limit: usize,
-    ) -> Result<Vec<u8>, Invalid> {
+    ) -> Result<usize, Invalid> {
         require(values.len() == fields.len(), Invalid::Projection)?;
-        let mut widths = values.iter().map(|value| match value {
-            Value::Text(text) => text.len() + 2,
-            Value::Bytes(bytes) => bytes.len() + 2,
-            Value::Unsigned(_) | Value::Signed(_) | Value::Number(_) => 8,
-            Value::Boolean(_) => 1,
-            Value::Null => 0,
-        });
-        require(
-            widths.try_fold(limit, usize::checked_sub).is_some(),
-            Invalid::Length,
-        )?;
-        let mut bytes = Vec::new();
-        for (value, (number, descending)) in values.iter().zip(fields) {
+        let mut written = 0usize;
+        for (value, (number, _)) in values.iter().zip(fields) {
             let field = &self.fields[self.slot(number)?];
             require(!field.nullable, Invalid::Projection)?;
             field.check(value)?;
-            let encoded = component(value, limit - bytes.len())?;
-            bytes.extend(
-                encoded
-                    .into_iter()
-                    .map(|byte| if descending { !byte } else { byte }),
-            );
+            written += check_component_len(value, limit - written)?;
         }
-        Ok(bytes)
+        Ok(written)
     }
 }
 
-fn order(fields: &[Projection]) -> impl ExactSizeIterator<Item = (u32, bool)> + '_ {
+fn order(fields: &[Projection]) -> impl ExactSizeIterator<Item = (u32, bool)> + Clone + '_ {
     fields.iter().map(|p| (p.field, p.descending))
 }
 
@@ -313,61 +485,98 @@ impl Field {
 }
 
 pub fn order_component(value: &Value) -> Result<Vec<u8>, Invalid> {
-    component(value, MAX_KEY_BYTES)
+    let exact = check_component_len(value, MAX_KEY_BYTES)?;
+    let mut out = Vec::with_capacity(exact);
+    encode_checked_component(value, false, &mut out);
+    Ok(out)
 }
 
-fn component(value: &Value, limit: usize) -> Result<Vec<u8>, Invalid> {
-    const SIGN: u64 = 1 << 63;
-    let fixed = |bytes: [u8; 8]| {
-        require(limit >= bytes.len(), Invalid::Length)?;
-        Ok(bytes.into())
-    };
+#[inline]
+fn check_component_len(value: &Value, limit: usize) -> Result<usize, Invalid> {
     match value {
         Value::Null => Err(Invalid::Projection),
-        Value::Unsigned(n) => fixed(n.to_be_bytes()),
-        Value::Signed(n) => fixed(((*n as u64) ^ SIGN).to_be_bytes()),
+        Value::Unsigned(_) | Value::Signed(_) => {
+            require(limit >= 8, Invalid::Length)?;
+            Ok(8)
+        }
         Value::Number(n) => {
-            let bits = canonical(*n)?.to_bits();
-            fixed((if bits & SIGN == 0 { bits ^ SIGN } else { !bits }).to_be_bytes())
+            canonical(*n)?;
+            require(limit >= 8, Invalid::Length)?;
+            Ok(8)
+        }
+        Value::Boolean(_) => {
+            require(limit >= 1, Invalid::Length)?;
+            Ok(1)
+        }
+        Value::Text(text) => escaped_len(text.as_bytes(), limit),
+        Value::Bytes(bytes) => escaped_len(bytes, limit),
+    }
+}
+
+#[inline]
+fn escaped_len(bytes: &[u8], limit: usize) -> Result<usize, Invalid> {
+    let base = bytes.len().checked_add(2).ok_or(Invalid::Length)?;
+    require(base <= limit, Invalid::Length)?;
+    let extra = limit - base;
+    let zeros = bytes.iter().filter(|&&b| b == 0).count();
+    require(zeros <= extra, Invalid::Length)?;
+    Ok(base + zeros)
+}
+
+#[inline]
+fn encode_checked_component(value: &Value, descending: bool, out: &mut Vec<u8>) {
+    const SIGN: u64 = 1 << 63;
+    let write_u64 = |mut bits: u64, out: &mut Vec<u8>| {
+        if descending {
+            bits = !bits;
+        }
+        out.extend_from_slice(&bits.to_be_bytes());
+    };
+    match value {
+        Value::Null => unreachable!("checked component cannot be null"),
+        Value::Unsigned(n) => write_u64(*n, out),
+        Value::Signed(n) => write_u64((*n as u64) ^ SIGN, out),
+        Value::Number(n) => {
+            let bits = (if *n == 0.0 { 0.0 } else { *n }).to_bits();
+            write_u64(if bits & SIGN == 0 { bits ^ SIGN } else { !bits }, out);
         }
         Value::Boolean(bit) => {
-            require(limit >= 1, Invalid::Length)?;
-            Ok(vec![u8::from(*bit)])
+            let b = u8::from(*bit);
+            out.push(if descending { !b } else { b });
         }
-        Value::Text(text) => escaped(text.as_bytes(), limit),
-        Value::Bytes(bytes) => escaped(bytes, limit),
+        Value::Text(text) => encode_escaped_checked(text.as_bytes(), descending, out),
+        Value::Bytes(bytes) => encode_escaped_checked(bytes, descending, out),
     }
 }
 
-fn escaped(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Invalid> {
-    let extra = limit
-        .checked_sub(2)
-        .and_then(|limit| limit.checked_sub(bytes.len()))
-        .ok_or(Invalid::Length)?;
-    if bytes.len() <= extra {
-        let mut key = Vec::new();
-        escape(bytes, |byte| {
-            key.push(byte);
-            Some(())
-        })
-        .ok_or(Invalid::Length)?;
-        return Ok(key);
+fn encode_escaped_checked(bytes: &[u8], descending: bool, out: &mut Vec<u8>) {
+    if !bytes.contains(&0) {
+        if !descending {
+            out.extend_from_slice(bytes);
+            out.extend_from_slice(&[0, 0]);
+        } else {
+            out.extend(bytes.iter().map(|&b| !b));
+            out.extend_from_slice(&[255, 255]);
+        }
+        return;
     }
-    escape_tight(bytes, limit)
-}
-
-#[cold]
-fn escape_tight(bytes: &[u8], limit: usize) -> Result<Vec<u8>, Invalid> {
-    // Close to the limit, stage at most one component and allocate only on success.
-    let mut scratch = [0; MAX_KEY_BYTES];
-    let mut room = scratch[..limit].iter_mut();
-    escape(bytes, |byte| {
-        *room.next()? = byte;
-        Some(())
-    })
-    .ok_or(Invalid::Length)?;
-    let written = limit - room.len();
-    Ok(scratch[..written].to_vec())
+    if !descending {
+        for &byte in bytes {
+            out.push(byte);
+            if byte == 0 {
+                out.push(255);
+            }
+        }
+        out.extend_from_slice(&[0, 0]);
+    } else {
+        for &byte in bytes {
+            out.push(!byte);
+            if byte == 0 {
+                out.push(0);
+            }
+        }
+        out.extend_from_slice(&[255, 255]);
+    }
 }
 
 #[inline]
