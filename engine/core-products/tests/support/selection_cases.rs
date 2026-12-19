@@ -522,6 +522,15 @@ component App:
         r#"named(tall ? "md" : "sm")"#,
     ),
     metric_pair!(
+        "optional-leading",
+        r#"component App:
+  state size = some("space.md")
+  action change:
+    size = some("space.sm")
+"#,
+        r#"(match size { case some(h) => h, case none => "20px" })"#,
+    ),
+    metric_pair!(
         "conditional-setting-leading",
         r#"component App:
   state height = "space.md" persist

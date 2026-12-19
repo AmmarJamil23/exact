@@ -1170,3 +1170,8 @@ fn a_height_prefix_survives_conditional_writes() {
 fn a_partial_height_read_does_not_hide_a_swapped_metric() {
     metric_height!("swap-leading", base, &[20., base, 20., base]);
 }
+
+#[test]
+fn optional_height_keeps_the_selected_metric_after_unwrapping() {
+    metric_height!("optional-leading", base, &[base, 8.]);
+}

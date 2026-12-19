@@ -473,32 +473,82 @@ fn a_large_height_template_spends_budget_on_bytes() {
 }
 
 #[test]
-fn unrelated_list_slots_and_boolean_derives_leave_room_for_height_writers() {
-    use std::fmt::Write;
-    let mut src = String::from("component App:\n  state height = \"26px\" persist\n");
-    let mut guards = Vec::new();
-    for n in 0..16 {
+fn unrelated_guard_reads_leave_room_for_height_writers() {
+    for numeric in [false, true] {
+        use std::fmt::Write;
+        let mut src = String::from("component App:\n  state height = \"26px\" persist\n");
+        let mut guards = Vec::new();
+        for n in 0..16 {
+            if numeric {
+                writeln!(src, "  state x{n} = {n}").unwrap();
+                guards.push(format!("x{n}"));
+            } else {
+                writeln!(
+                    src,
+                    "  state items{n} = [1]\n  state x{n} = {n}\n  derive set{n} = x{n} > 0"
+                )
+                .unwrap();
+                guards.push(format!("items{n}.length > 0 && set{n}"));
+            }
+        }
+        let guard = if numeric {
+            format!("{} > 0", guards.join(" + "))
+        } else {
+            guards.join(" && ")
+        };
+        for n in 0..512 {
+            writeln!(src, "  action small{n}:\n    height = \"space.sm\"").unwrap();
+        }
         writeln!(
             src,
-            "  state items{n} = [1]\n  state x{n} = {n}\n  derive set{n} = x{n} > 0"
-        )
-        .unwrap();
-        guards.push(format!("items{n}.length > 0 && set{n}"));
-    }
-    for n in 0..512 {
-        writeln!(src, "  action small{n}:\n    height = \"space.sm\"").unwrap();
-    }
-    writeln!(
-        src,
-        r#"  action large:
+            r#"  action large:
     height = "space.md"
   view:
     text "A" line-height=({} ? height : "24px")"#,
-        guards.join(" && ")
-    )
-    .unwrap();
-    let values = open_heights(&compile(&src));
-    for expected in ["26px", "space.md", "space.sm", "24px"] {
+            guard
+        )
+        .unwrap();
+        let values = open_heights(&compile(&src));
+        for expected in ["26px", "space.md", "space.sm", "24px"] {
+            assert!(values.contains(&Value::str(expected)), "{values:?}");
+        }
+    }
+}
+
+#[test]
+fn optional_height_reads_keep_the_initial_payload_and_writes() {
+    let p = compile(
+        r#"component App:
+  state size = some("space.md")
+  action change:
+    size = some("space.sm")
+  view:
+    text "A" line-height=(match size { case some(h) => h, case none => "20px" })
+"#,
+    );
+    let values = open_heights(&p);
+    for expected in ["space.md", "space.sm", "20px"] {
         assert!(values.contains(&Value::str(expected)), "{values:?}");
     }
+}
+
+#[test]
+fn a_deep_guard_does_not_hide_the_height_of_a_shallower_alias() {
+    use std::fmt::Write;
+    let mut src = String::from(
+        r#"component App:
+  state saved = "space.md" persist
+  derive h0 = saved
+"#,
+    );
+    for n in 0..32 {
+        writeln!(src, "  derive h{} = h{n}", n + 1).unwrap();
+    }
+    src.push_str(
+        r#"  view:
+    text "A" line-height=(h32 != "" ? h8 : "20px")
+"#,
+    );
+    let values = open_heights(&compile(&src));
+    assert!(values.contains(&Value::str("space.md")), "{values:?}");
 }
