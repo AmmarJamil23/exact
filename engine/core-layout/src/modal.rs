@@ -87,8 +87,8 @@ impl CoreLayoutDriver {
         if present == covered {
             return Ok(());
         }
-        if self.txn_active && self.covered_before.is_none() {
-            self.covered_before = Some(self.covered.clone());
+        if self.txn_active {
+            self.undo.push(DriverUndo::Covered(id, present));
         }
         if covered {
             self.covered.insert(id);

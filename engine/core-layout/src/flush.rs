@@ -51,6 +51,9 @@ impl CoreLayoutDriver {
             return;
         }
         for id in core::mem::take(&mut self.dirty_buttons) {
+            if self.txn_active {
+                self.undo.push(DriverUndo::DirtyButton(id, true));
+            }
             let Some(button) = self.nodes.find(&slot_key(id)) else {
                 continue;
             };
@@ -130,7 +133,10 @@ impl CoreLayoutDriver {
         self.flush_dirty_buttons();
         self.summarize_measured_text(slices).await?;
         self.asked.set(0);
-        let mut root_specs = Vec::with_capacity(self.roots.len());
+        let (mut one_root, mut many_roots) = (None, Vec::new());
+        if self.roots.len() > 1 {
+            many_roots.reserve(self.roots.len());
+        }
         for &slot in &self.roots {
             slices.charge().await;
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
@@ -140,8 +146,10 @@ impl CoreLayoutDriver {
                 continue;
             };
             let space = meta.root_space().unwrap_or_default();
-            let w = LayoutUnit::from_raw(space.width);
-            let h = LayoutUnit::from_raw(space.height);
+            let (w, h) = (
+                LayoutUnit::from_raw(space.width),
+                LayoutUnit::from_raw(space.height),
+            );
             let cs = ConstraintSpace {
                 available: [Available::Definite(w), Available::Definite(h)],
                 percent_basis: [Some(w), Some(h)],
@@ -149,8 +157,17 @@ impl CoreLayoutDriver {
                 env: self.inline_env_revision(),
                 ..Default::default()
             };
-            root_specs.push((viewport, cs, Solver::Block));
+            if self.roots.len() > 1 {
+                many_roots.push((viewport, cs, Solver::Block));
+            } else {
+                one_root = Some((viewport, cs, Solver::Block));
+            }
         }
+        let root_specs = if self.roots.len() > 1 {
+            many_roots.as_slice()
+        } else {
+            one_root.as_slice()
+        };
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
         let mut saved = dirty_emit.len()..dirty_emit.len();
         let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());
@@ -161,7 +178,7 @@ impl CoreLayoutDriver {
         loop {
             let mut res = self
                 .job
-                .txn_revalidate_roots(&root_specs, slices)
+                .txn_revalidate_roots(root_specs, slices)
                 .await
                 .map_err(refused)?;
             let receipts = Receipts(core::mem::take(&mut res.receipts), self.job.arena().clone());
@@ -171,17 +188,16 @@ impl CoreLayoutDriver {
                     slices.charge().await;
                 }
                 let slot = dirty_emit[index];
-                dirty_seen.0.insert(slot_key(slot));
-                let first = self
-                    .nodes
-                    .get(&slot_key(slot))
-                    .and_then(|meta| meta.key)
-                    .and_then(|key| self.job.tree().measured_leaf(key));
-                if let Some(first) = first.map(|leaf| leaf.first_line()) {
-                    if self.nodes.find(&slot_key(slot)).unwrap().first_baseline != first {
-                        self.save_meta(slot);
-                        self.nodes.find_mut(&slot_key(slot)).unwrap().first_baseline = first;
-                    }
+                let key = slot_key(slot);
+                dirty_seen.0.insert(key);
+                let first = self.nodes.find(&key).and_then(|meta| {
+                    let leaf = self.job.tree().measured_leaf(meta.key?)?;
+                    let first = leaf.first_line();
+                    (meta.first_baseline != first).then_some(first)
+                });
+                if let Some(first) = first {
+                    self.save_meta(slot);
+                    self.nodes.find_mut(&key).unwrap().first_baseline = first;
                 }
             }
             let mut any_moved = false;
@@ -272,7 +288,7 @@ impl CoreLayoutDriver {
                 return Err(CoreFault::InvalidPlan);
             }
         }
-        for (i, slot) in dirty_emit.into_iter().enumerate() {
+        for (i, &slot) in dirty_emit.iter().enumerate() {
             if i % 32 == 0 {
                 slices.charge().await;
             }
@@ -319,6 +335,11 @@ impl CoreLayoutDriver {
                 emit(delta)?;
             }
         }
+        dirty_emit.clear();
+        if dirty_emit.capacity() > 256 {
+            dirty_emit.shrink_to(64);
+        }
+        self.releafed = dirty_emit;
         stats.host_measurements = self.asked.get();
         Ok(stats)
     }

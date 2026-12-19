@@ -190,22 +190,29 @@ impl Forest {
                 if raw_runs.len() % 3 != 0 {
                     return None;
                 }
-                let mut runs = Vec::with_capacity(raw_runs.len() / 3);
-                let mut covered = 0usize;
+                let (mut runs, mut covered, mut sorted, mut prev_end) =
+                    (Vec::with_capacity(raw_runs.len() / 3), 0usize, true, 0usize);
                 for chunk in raw_runs.chunks_exact(3) {
-                    let o = chunk[0].as_number()? as usize;
-                    let n = chunk[1].as_number()? as usize;
-                    let l = chunk[2].as_number()? as usize;
+                    let (o, n, l) = (
+                        chunk[0].as_number()? as usize,
+                        chunk[1].as_number()? as usize,
+                        chunk[2].as_number()? as usize,
+                    );
                     if l == 0 || o + l > old_len || n + l > items.len() {
                         return None;
                     }
+                    sorted &= o >= prev_end;
+                    prev_end = o + l;
                     covered += l;
                     runs.push((o, n, l));
                 }
                 if covered + places.len() != items.len() {
                     return None;
                 }
-                let mut keyed = Vec::with_capacity(places.len());
+                let mut keyed: Vec<(usize, Keyed)> = Vec::with_capacity(places.len());
+                let mut seen: Vec<u32> = (places.len() > 16)
+                    .then(|| vec![0; (places.len() * 2).next_power_of_two()])
+                    .unwrap_or_default();
                 let mut scratch = Default::default();
                 for place in places.iter() {
                     let index = place.as_number()? as usize;
@@ -218,14 +225,34 @@ impl Forest {
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
                     let identity = crate::typed(key.return_pc(), &raw).ok()?;
                     let collides_survivor = kept.identity_index(&identity).is_some_and(|old_idx| {
-                        runs.iter()
-                            .any(|&(o, _, l)| old_idx >= o && old_idx < o + l)
+                        if sorted && runs.len() > 8 {
+                            let pos = runs.partition_point(|&(o, _, _)| o <= old_idx);
+                            pos > 0 && old_idx < runs[pos - 1].0 + runs[pos - 1].2
+                        } else {
+                            runs.iter()
+                                .any(|&(o, _, l)| old_idx >= o && old_idx < o + l)
+                        }
                     });
-                    if collides_survivor
-                        || keyed
+                    if collides_survivor {
+                        return None;
+                    }
+                    if !seen.is_empty() {
+                        let mask = seen.len() - 1;
+                        let h = identity
+                            .as_bytes()
                             .iter()
-                            .any(|(_, k): &(usize, Keyed)| k.identity == identity)
-                    {
+                            .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+                                (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+                            });
+                        let mut slot = h as usize & mask;
+                        while seen[slot] != 0 {
+                            if keyed[(seen[slot] - 1) as usize].1.identity == identity {
+                                return None;
+                            }
+                            slot = (slot + 1) & mask;
+                        }
+                        seen[slot] = (keyed.len() + 1) as u32;
+                    } else if keyed.iter().any(|(_, k)| k.identity == identity) {
                         return None;
                     }
                     keyed.push((
@@ -249,18 +276,21 @@ impl Forest {
                 if !Items::ptr_eq(&items, reply) || places.is_empty() {
                     return None;
                 }
-                let mut keyed = Vec::new();
-                for place in places.iter() {
+                let (mut keyed, mut scratch) = (Vec::new(), Default::default());
+                for (pos, place) in places.iter().enumerate() {
                     let index = place.as_number()? as usize;
                     let item = items.get(index)?;
                     if kept.stands(index, item).is_some() {
                         continue;
                     }
+                    if keyed.is_empty() {
+                        keyed.reserve(places.len() - pos);
+                    }
                     let mut frame = Own {
                         frame: Item::row(scope, Some(region), item, index),
                         beyond: Default::default(),
                     };
-                    let key = key.run(p, &mut frame).ok()?;
+                    let key = key.run_with(&mut scratch, p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
                     let occurrence = Keyed {
                         identity: kept.identity(index, &key)?,

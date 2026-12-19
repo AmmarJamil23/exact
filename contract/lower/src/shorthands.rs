@@ -607,15 +607,7 @@ impl Lowerer<'_> {
                     ..a.clone()
                 };
                 let (code, ty) = self.typed_code(&clear.value, scope, locals)?;
-                values::check_style_value(
-                    &self.cx,
-                    &clear,
-                    FONT_LONGHANDS,
-                    &ty,
-                    font,
-                    scope,
-                    &self.types.shapes,
-                )?;
+                self.check_style(&clear, FONT_LONGHANDS, &ty, font, scope)?;
                 for row in FONT_LONGHANDS {
                     bindings.push(crate::style_row(*row, code, a.written));
                 }
@@ -626,19 +618,61 @@ impl Lowerer<'_> {
         if a.name == "font" && self.type_font(a, scope, locals, font, bindings)? {
             return Ok(());
         }
+        if matches!(
+            a.name.as_str(),
+            "border"
+                | "border-top"
+                | "border-right"
+                | "border-bottom"
+                | "border-left"
+                | "column-rule"
+                | "outline"
+        ) {
+            if let Expr::Str(text, span) = &a.value {
+                let parts = border(&a.name, text, *span)?;
+                let mut compiled = Vec::with_capacity(3);
+                for (part_idx, part) in parts.into_iter().enumerate() {
+                    let value = if part_idx == 0
+                        && exact_kernel_style::style::relative::named_length(&part).is_none()
+                    {
+                        let pt = part.ends_with("pt");
+                        let n: f64 = part
+                            .strip_suffix("px")
+                            .or_else(|| part.strip_suffix("pt"))
+                            .unwrap_or(&part)
+                            .parse()
+                            .unwrap();
+                        Expr::Number(n * if pt { 4.0 / 3.0 } else { 1.0 }, *span)
+                    } else {
+                        Expr::Str(part, *span)
+                    };
+                    let comp = Attr {
+                        name: a.name.clone(),
+                        value,
+                        span: a.span,
+                        written: a.written,
+                    };
+                    let (code, ty) = self.typed_code(&comp.value, scope, locals)?;
+                    compiled.push((comp, code, ty));
+                }
+                for (index, row) in rows(&a.name).iter().copied().enumerate() {
+                    let (comp, code, ty) = &compiled[index % 3];
+                    self.check_style(comp, &[row], ty, font, scope)?;
+                    bindings.push(crate::style_row(row, *code, a.written));
+                }
+                return Ok(());
+            }
+        }
         for (index, row) in rows(&a.name).iter().copied().enumerate() {
             let value = component(&a.value, &a.name, index)?;
-            let component = Attr { value, ..a.clone() };
+            let component = Attr {
+                name: a.name.clone(),
+                value,
+                span: a.span,
+                written: a.written,
+            };
             let (code, ty) = self.typed_code(&component.value, scope, locals)?;
-            values::check_style_value(
-                &self.cx,
-                &component,
-                &[row],
-                &ty,
-                font,
-                scope,
-                &self.types.shapes,
-            )?;
+            self.check_style(&component, &[row], &ty, font, scope)?;
             bindings.push(crate::style_row(row, code, a.written));
         }
         if a.name == "font" {

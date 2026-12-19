@@ -89,29 +89,33 @@ impl Lowerer<'_> {
             Some((declared, rest)) => (declared.as_slice(), rest),
             None => (&[][..], attrs),
         };
-        // A class choice's side that sets no row leaves it as the node has
-        // it unwritten: its tag's fixed rows, then a link's colour.
-        let unwritten: Vec<(exact_kernel_style::StyleId, Expr)> = t
-            .fixed_styles
-            .iter()
-            .map(|(id, v)| (*id, Expr::Str(v.to_string(), *span)))
-            .chain(
-                self.link_colour(tag, parent_tag, attrs, children)
-                    .map(|e| (exact_kernel_style::StyleId::TextColor, e)),
-            )
-            .collect();
         let styles = |name: &str| self.styles.get(name).map(Vec::as_slice);
         let primary = tag == "scroll" && self.nav_place.primary_scroll(attrs);
         let cover = (tag == "list" || primary) && grouped::may_cover_viewport(&self.root.view);
         let mut class_choices = std::collections::BTreeMap::new();
-        let (class_label, mut expanded) = crate::class::rows_mapped(
-            attrs,
-            &styles,
-            &unwritten,
-            cover.then_some((&*self, tag.as_str())),
-            self.sites.is_some().then_some(&mut class_choices),
-        )?
-        .unzip();
+        let (class_label, mut expanded) = if attrs.iter().any(|a| a.name == "class") {
+            // A class choice's side that sets no row leaves it as the node has
+            // it unwritten: its tag's fixed rows, then a link's colour.
+            let unwritten: Vec<(exact_kernel_style::StyleId, Expr)> = t
+                .fixed_styles
+                .iter()
+                .map(|(id, v)| (*id, Expr::Str(v.to_string(), *span)))
+                .chain(
+                    self.link_colour(tag, parent_tag, attrs, children)
+                        .map(|e| (exact_kernel_style::StyleId::TextColor, e)),
+                )
+                .collect();
+            crate::class::rows_mapped(
+                attrs,
+                &styles,
+                &unwritten,
+                cover.then_some((&*self, tag.as_str())),
+                self.sites.is_some().then_some(&mut class_choices),
+            )?
+            .unzip()
+        } else {
+            (None, None)
+        };
         if primary && cover {
             sheet.extend(crate::class::scroll_sheet(
                 attrs,
@@ -416,7 +420,7 @@ impl Lowerer<'_> {
             in_svg,
             *span,
             self.host_transforms.contains(&(*span, *instance)),
-            !self.may_hold_absolute(children),
+            || !self.may_hold_absolute(children),
         )?;
         let expanded = relative.as_deref().unwrap_or(expanded);
         let first = parent_tag.is_none() && arm.is_none() && order == 0;
@@ -480,30 +484,13 @@ impl Lowerer<'_> {
         } else {
             None
         };
-        // What the node takes unwritten, a state's base where its author
-        // writes none: its tag's fixed rows (an `hr`'s separator colour),
-        // then a link's colour, which is pushed after them.
-        let mut implied: Vec<(&str, Expr)> = t
-            .fixed_styles
+        let has_state_part = expanded
             .iter()
-            .filter_map(|(id, v)| {
-                Some((
-                    crate::states::row_name(*id)?,
-                    Expr::Str(v.to_string(), *span),
-                ))
-            })
-            .collect();
-        implied.extend(
-            self.link_colour(tag, parent_tag, expanded, children)
-                .map(|e| ("color", e)),
-        );
-        // A run inside a paragraph has no box of its own on every host: its hover, focus and
-        // press are its paragraph's; press rows paint no individual run on Apple or
-        // Linux either. (A run is a text node under a text node, as the kernel
-        // has it: under `text`, `time` or `option` alike.)
-        if parent_tag
-            .and_then(tags::tag)
-            .is_some_and(|p| p.node_type == NodeType::Text)
+            .any(|a| contract_syntax::state::state_of(&a.name).is_some());
+        if has_state_part
+            && parent_tag
+                .and_then(tags::tag)
+                .is_some_and(|p| p.node_type == NodeType::Text)
             && t.node_type == NodeType::Text
         {
             let host = |a: &&Attr| {
@@ -529,20 +516,39 @@ impl Lowerer<'_> {
                 a.span,
             );
         }
-        let states = self.fold_states(
-            expanded,
-            target,
-            &implied,
-            class_len,
-            scope,
-            locals,
-            &class_choices,
-        )?;
+        let states = if has_state_part {
+            let mut implied: Vec<(&str, Expr)> = t
+                .fixed_styles
+                .iter()
+                .filter_map(|(id, v)| {
+                    Some((
+                        crate::states::row_name(*id)?,
+                        Expr::Str(v.to_string(), *span),
+                    ))
+                })
+                .collect();
+            implied.extend(
+                self.link_colour(tag, parent_tag, expanded, children)
+                    .map(|e| ("color", e)),
+            );
+            self.fold_states(
+                expanded,
+                target,
+                &implied,
+                class_len,
+                scope,
+                locals,
+                &class_choices,
+            )?
+        } else {
+            None
+        };
         let expanded = states.as_ref().map_or(expanded, |s| s.attrs.as_slice());
         if let Some(error) = crate::lint::inset_conflict(expanded) {
             return Err(error);
         }
-        let mut bindings: Vec<BindingsRow> = Vec::new();
+        let mut bindings: Vec<BindingsRow> =
+            Vec::with_capacity(t.fixed_styles.len() + t.fixed_props.len() + expanded.len());
         let mut handlers: Vec<(EventKind, exact_plan::ActionsId, Vec<Code>)> = Vec::new();
         let mut surface: Option<exact_plan::SurfacesId> = None;
         for (style, value) in t.fixed_styles {
@@ -682,14 +688,14 @@ impl Lowerer<'_> {
         // the authored list: `expanded` is rewritten above (an
         // animation shorthand and its longhands compose), so a
         // position in it does not say whose an attribute is.
-        let own: Vec<&Attr> = attrs.iter().filter(|a| a.name != "class").collect();
-        let refused: Vec<&str> = own
-            .iter()
-            .filter(|a| native::refused(&self.cx, tag, a).is_some())
-            .map(|a| a.name.as_str())
-            .collect();
-        for a in &own {
-            self.errors.extend(native::refused(&self.cx, tag, a));
+        let mut refused: Vec<&str> = Vec::new();
+        if native::is_module_tag(tag) {
+            for a in attrs.iter().filter(|a| a.name != "class") {
+                if let Some(err) = native::refused(&self.cx, tag, a) {
+                    refused.push(a.name.as_str());
+                    self.errors.push(err);
+                }
+            }
         }
         let flex = tags::flex_container(tag, expanded);
         self.element_children = !children.is_empty();
@@ -1104,38 +1110,11 @@ impl Lowerer<'_> {
         self.data_row(tag, expanded, scope, locals, &mut bindings, &mut origins);
         // Two bindings for one row — a style's and the node's own, a
         // tag's fixed row and an attribute — the last one wins.
-        let mut competing = std::collections::BTreeSet::new();
-        if bindings.len() > 1 {
-            let mut seen: BTreeMap<(u8, u16), usize> = BTreeMap::new();
-            let mut unique = 0;
-            for index in 0..bindings.len() {
-                let b = &bindings[index];
-                let target = match seen.get(&(b.kind as u8, b.id)) {
-                    Some(&i) => {
-                        if self.authored_choices.is_some() && b.kind == BindingKind::Style {
-                            competing.insert(b.id);
-                        }
-                        i
-                    }
-                    None => {
-                        seen.insert((b.kind as u8, b.id), unique);
-                        unique += 1;
-                        unique - 1
-                    }
-                };
-                // Targets are in the consumed prefix: unread rows stay intact.
-                if target != index {
-                    bindings.swap(target, index);
-                    if let Some(origins) = &mut origins {
-                        origins.swap(target, index);
-                    }
-                }
-            }
-            bindings.truncate(unique);
-            if let Some(origins) = &mut origins {
-                origins.truncate(unique);
-            }
-        }
+        let competing = crate::class::dedup_bindings(
+            &mut bindings,
+            &mut origins,
+            self.authored_choices.is_some(),
+        );
         let handler_refs: Vec<(EventKind, exact_plan::ActionsId, &[Code])> = handlers
             .iter()
             .map(|(e, a, c)| (*e, *a, c.as_slice()))

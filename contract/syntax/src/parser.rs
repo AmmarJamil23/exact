@@ -162,6 +162,7 @@ struct Parser<'src> {
     expression_work: usize,
     tokens: Vec<Token>,
     pos: usize,
+    last_content_span: Option<Span>,
     names: NameSpans,
     margin_ranges: Vec<(Span, Span, Span)>,
     /// Expression IDs index this file's ranges, including its interpolations.
@@ -241,9 +242,46 @@ impl Parser<'_> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    fn next(&mut self) -> Token {
-        let t = self.peek().clone();
+    #[inline]
+    fn note_consumed(&mut self, idx: usize) {
+        let tok = &self.tokens[idx];
+        if !matches!(
+            tok.kind,
+            TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
+        ) {
+            self.last_content_span = Some(tok.span);
+        }
+    }
+
+    pub(super) fn refresh_last_content(&mut self) {
+        self.last_content_span = self.tokens[..self.pos]
+            .iter()
+            .rev()
+            .find(|t| {
+                !matches!(
+                    t.kind,
+                    TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
+                )
+            })
+            .map(|t| t.span);
+    }
+
+    #[inline]
+    fn bump(&mut self) -> Span {
+        let idx = self.pos.min(self.tokens.len() - 1);
+        let span = self.tokens[idx].span;
         if self.pos < self.tokens.len() - 1 {
+            self.note_consumed(idx);
+            self.pos += 1;
+        }
+        span
+    }
+
+    fn next(&mut self) -> Token {
+        let idx = self.pos.min(self.tokens.len() - 1);
+        let t = self.tokens[idx].clone();
+        if self.pos < self.tokens.len() - 1 {
+            self.note_consumed(idx);
             self.pos += 1;
         }
         t
@@ -259,7 +297,7 @@ impl Parser<'_> {
 
     fn eat_punct(&mut self, p: &str) -> bool {
         if self.at_punct(p) {
-            self.next();
+            self.bump();
             true
         } else {
             false
@@ -276,7 +314,7 @@ impl Parser<'_> {
 
     fn expect_punct(&mut self, p: &'static str) -> R<Span> {
         if self.at_punct(p) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -287,7 +325,7 @@ impl Parser<'_> {
 
     fn expect_word(&mut self, w: &'static str) -> R<Span> {
         if self.at_ident(w) {
-            Ok(self.next().span)
+            Ok(self.bump())
         } else {
             self.err(
                 "syntax-expected",
@@ -320,7 +358,7 @@ impl Parser<'_> {
     fn newline(&mut self) -> R<()> {
         match self.peek_kind() {
             TokenKind::Newline => {
-                self.next();
+                self.bump();
                 Ok(())
             }
             TokenKind::Eof => Ok(()),

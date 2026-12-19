@@ -45,15 +45,20 @@ impl CoreLeaf {
         typo: Option<&TypographyRows>,
         runs_empty: bool,
     ) -> Option<Measurement> {
-        let floor = runs_empty
-            .then(|| self.width_invariant_floor(typo))
-            .flatten();
-        if let Some((cw, m)) = self.at_width.get() {
-            if cw == w.raw() || floor.is_some_and(|f| w >= f && cw >= f.raw()) {
+        let cached = self.at_width.get();
+        if let Some((cw, m)) = cached {
+            if cw == w.raw() {
                 return Some(m);
             }
         }
-        floor?;
+        let floor = runs_empty
+            .then(|| self.width_invariant_floor(typo))
+            .flatten()?;
+        if let Some((cw, m)) = cached {
+            if w >= floor && cw >= floor.raw() {
+                return Some(m);
+            }
+        }
         let (natural, _) = self.intrinsic.get()?;
         (w.raw() >= natural.width).then_some(natural)
     }

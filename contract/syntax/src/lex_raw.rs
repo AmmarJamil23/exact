@@ -71,7 +71,7 @@ impl RawToken {
 /// Scan `src` completely into byte-contiguous [`RawToken`]s (`concat == src`).
 pub fn scan_raw(src: &str) -> Vec<RawToken> {
     let bytes = src.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 4 + 8);
+    let mut out = Vec::with_capacity(bytes.len() / 2 + 8);
     let mut pos = 0usize;
     let mut line = 1u32;
     let mut col = 1u32;
@@ -124,7 +124,7 @@ pub fn scan_raw(src: &str) -> Vec<RawToken> {
             pos += 2;
             col += 2;
             RawKind::Slashdash
-        } else if let Some(dashes) = vendor_attr_dashes(src, pos) {
+        } else if let Some(dashes) = (b == b'-').then(|| vendor_attr_dashes(src, pos)).flatten() {
             pos += dashes;
             scan_ident_tail(bytes, &mut pos);
             col += (pos - start) as u32;
