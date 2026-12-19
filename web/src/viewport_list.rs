@@ -1,5 +1,5 @@
 //! Platform turns retain list regions as DOM ranges; no element wraps their rows.
-use crate::{expr::Scope, plan::Plan};
+use crate::{control::pick, expr::Scope, plan::Plan};
 use exact_plan::RegionKind;
 type Checked<T> = Result<T, String>;
 pub(crate) fn enabled(plan: &Plan) -> bool {
@@ -187,18 +187,14 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         ("/*viewport.transfer*/", "$work.domScans++;"),
         ("/*viewport.flatten*/", "$work.patchRows+=rows.length;"),
     ] {
-        runtime = hook(&runtime, from, if plan.facts.development { to } else { "" })?;
+        runtime = hook(&runtime, from, pick(plan.facts.development, to))?;
     }
     source.push_str(&runtime);
     if crate::list_window::containment(plan) {
         source.push_str(&hook(
             STYLE_RUNTIME,
             "/*viewport.style*/",
-            if plan.facts.development {
-                "$work.patchRows+=rows.length;"
-            } else {
-                ""
-            },
+            pick(plan.facts.development, "$work.patchRows+=rows.length;"),
         )?);
     }
     Ok(source)
@@ -257,11 +253,10 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) 
     } else {
         "const wanted=new Set(rows.map(row=>row.key));"
     };
-    let count = if plan.facts.development && platforms {
-        "$work.patchRows+=rows.length;$work.domScans+=old.size;"
-    } else {
-        ""
-    };
+    let count = pick(
+        plan.facts.development && platforms,
+        "$work.patchRows+=rows.length;$work.domScans+=old.size;",
+    );
     let reuse = platforms && !plan.facts.compared_rows.borrow().is_empty();
     let (open, close) = if reuse {
         ("if(!ordered&&old.size){", "}")
@@ -338,7 +333,6 @@ pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> Strin
     if inputs.page || inputs.current || !inputs.persisted.is_empty() {
         // The document names sites. The snapshot supplies each site's instance
         // paths in document order. A missing site cannot consume a sibling.
-        use crate::control::pick;
         let count = development && crate::resource::sources::platforms(plan);
         return [
             pick(enabled(plan), "rows=viewportFlatten(rows);"),
@@ -353,12 +347,10 @@ pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> Strin
         ]
         .concat();
     }
-    if startup {
-        if development {
-            "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
-        } else {
-            "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
-        }
+    if startup && development {
+        "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length){hostAdoptionAgrees=false;return;}rows.forEach((row,i)=>{const node=children[i];"
+    } else if startup {
+        "const children=parent===r?Array.from(parent.children).filter(n=>n.dataset.k!==undefined):parent.children;if(children.length!==rows.length)return;rows.forEach((row,i)=>{const node=children[i];"
     } else if enabled(plan) && development {
         "rows=viewportFlatten(rows);if(parent.children.length!==rows.length)hostAdoptionAgrees=false;let cursor=parent.firstElementChild;rows.forEach(row=>{while(cursor&&(!cursor.dataset.k||cursor.localName!==row.tag))cursor=cursor.nextElementSibling;const node=cursor;if(!node){hostAdoptionAgrees=false;return;}cursor=node.nextElementSibling;"
     } else if enabled(plan) {

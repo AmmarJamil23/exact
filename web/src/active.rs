@@ -1053,11 +1053,7 @@ pub(crate) fn adoption<'a>(plan: &'a Plan) -> &'a Adoption {
                                 inputs.persisted.insert(id);
                             }
                         }
-                        Opcode::LoadDerive => {
-                            if let Some(values) = args.get(&id) {
-                                pending.extend_from_slice(values);
-                            }
-                        }
+                        Opcode::LoadDerive => pending.extend(args.get(&id).into_iter().flatten()),
                         opcode if crate::bindings::uses_resource(opcode) => {
                             let row = &plan.resources[id as usize];
                             let platform = crate::resource::sources::platform(plan, row);
