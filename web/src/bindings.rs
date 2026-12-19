@@ -471,42 +471,28 @@ fn version_inputs(
             if kind == Version::Resource && !uses_resource(i.op) {
                 continue;
             }
-            let value = match i.op {
-                Opcode::LoadSlot if plan.router.is_some_and(|r| r.0 == id) => {
-                    router = true;
-                    continue;
-                }
-                Opcode::LoadSlot
-                    if kind == Version::Full
-                        && crate::leaf_updates::enabled(plan)
-                        && crate::leaf_updates::slots(plan).contains(&id) =>
-                {
-                    continue;
-                }
-                Opcode::LoadSlot => {
-                    let index = crate::resource::slots(plan)
-                        .binary_search(&id)
-                        .map_err(|_| "binding dependency slot")?;
-                    if plan.slots[id as usize].owner.is_some() {
-                        format!("bindingVersions[{index}]")
-                    } else {
-                        format!("s{index}")
-                    }
-                }
-                Opcode::LoadResource => crate::derive::resource_input(plan, id),
-                Opcode::PendingResource => format!("resources[{id}].pending"),
-                Opcode::FailedResource => format!("resources[{id}].failed"),
-                Opcode::FailureResource => format!("resources[{id}].failure"),
-                Opcode::PendingMutation => format!("mutations[{id}].pending"),
-                Opcode::FailedMutation | Opcode::FailureMutation => {
-                    format!("mutations[{id}].failure")
-                }
-                op => match crate::expr::page_read(plan, op, id) {
-                    Some(value) => value,
-                    None => continue,
-                },
-            };
-            values.insert(value);
+            if i.op != Opcode::LoadSlot {
+                values.extend(crate::derive::version_input(plan, i.op, id));
+                continue;
+            }
+            if plan.router.is_some_and(|r| r.0 == id) {
+                router = true;
+                continue;
+            }
+            if kind == Version::Full
+                && crate::leaf_updates::enabled(plan)
+                && crate::leaf_updates::slots(plan).contains(&id)
+            {
+                continue;
+            }
+            let index = crate::resource::slots(plan)
+                .binary_search(&id)
+                .map_err(|_| "binding dependency slot")?;
+            values.insert(if plan.slots[id as usize].owner.is_some() {
+                format!("bindingVersions[{index}]")
+            } else {
+                format!("s{index}")
+            });
         }
     }
     if !scope.flat && kind != Version::Resource {
@@ -835,11 +821,14 @@ pub(crate) fn hidden(
         && !membership.deeper
         && (membership.arms.len() > 1 || wide && !membership.arms.is_empty())
         && !local(membership.codes.clone());
+    let member_inputs = |codes| {
+        version_inputs(plan, codes, scope, Version::Membership, false).map(|inputs| inputs.values)
+    };
     let mut flags = ",m";
     let version = if !membership.collection {
         None
     } else if !partitioned && !wide {
-        let narrow = version_inputs(plan, all, scope, Version::Membership, false)?.values;
+        let narrow = member_inputs(all)?;
         deps.retain(|dep| !narrow.contains(dep));
         deps.extend(narrow.iter().cloned());
         let narrow = print(narrow);
@@ -857,17 +846,10 @@ pub(crate) fn hidden(
         let item = scope
             .item(depth, scope.uses_route_frames(plan))
             .ok_or("membership visit is outside its shell scope")?;
-        let common = version_inputs(
-            plan,
-            std::mem::take(&mut membership.codes),
-            scope,
-            Version::Membership,
-            false,
-        )?
-        .values;
+        let common = member_inputs(std::mem::take(&mut membership.codes))?;
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for (name, codes) in std::mem::take(&mut membership.arms) {
-            let mut inputs = version_inputs(plan, codes, scope, Version::Membership, false)?.values;
+            let mut inputs = member_inputs(codes)?;
             inputs.retain(|dep| common.binary_search(dep).is_err());
             if !inputs.is_empty() {
                 groups.entry(inputs).or_default().push(name);
