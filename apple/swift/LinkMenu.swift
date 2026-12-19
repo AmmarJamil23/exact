@@ -73,7 +73,8 @@ final class LinkMenu: UIContextMenuInteraction {
     // Only a marked grouped row or a direct list child can lift. A link that is
     // itself a row shares its card with other rows.
     let site: ExactSceneSite? = scene.row(rowID, .site)
-    if (site?.grouped_edges ?? 0) & 1 == 0 {
+    let grouped = (site?.grouped_edges ?? 0) & 1 != 0
+    if !grouped {
       guard let list = UInt32(exactly: scene.parent(rowID)), scene.role(list) == .list
       else { return nil }
     }
@@ -83,6 +84,15 @@ final class LinkMenu: UIContextMenuInteraction {
     if let paint: ExactScenePaint = scene.row(rowID, .paint) {
       let fill = host.packedControlColour(paint.background_light, paint.background_dark)
       parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
+    }
+    // The window does not clip the preview to the card. Keep only the part
+    // of the card mask that falls inside this row.
+    if grouped, let mask = parent.layer.mask as? CAShapeLayer, let path = mask.path {
+      let origin = row.convert(mask.frame.origin, from: parent)
+      let outline = UIBezierPath(cgPath: path)
+      outline.apply(CGAffineTransform(translationX: origin.x, y: origin.y))
+      let bounds = CGPath(rect: row.bounds, transform: nil)
+      parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
     }
     let target = UIPreviewTarget(container: window, center: parent.convert(row.center, to: window))
     return UITargetedPreview(view: row, parameters: parameters, target: target)

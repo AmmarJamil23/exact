@@ -772,6 +772,7 @@ final class SessionView: UIView {
     // Model a separate paint layer by leaving the view clear.
     host.overrideUserInterfaceStyle = .light
     row.overrideUserInterfaceStyle = .dark
+    row.updateTraitsIfNeeded()
     let lift = highlight()
     check(lift?.view === row, "the link lifted without its neighbouring button")
     check(lift?.target.container === window && lift?.target.center == CGPoint(x: 170, y: 170),
@@ -779,12 +780,40 @@ final class SessionView: UIView {
     check(lift?.parameters.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1),
           "the lift lost the row's dark fill")
     row.overrideUserInterfaceStyle = .light
+    row.updateTraitsIfNeeded()
     card.frame.origin.y += 20
     let drop = dismiss()
     check(drop?.view === row && drop?.target.container === window &&
           drop?.target.center == CGPoint(x: 170, y: 190), "dismissal missed the moved row")
     check(drop?.parameters.backgroundColor == UIColor(red: 1, green: 0, blue: 0, alpha: 1),
           "dismissal lost the row's light fill")
+    // Moving the preview to the window removes the card's clip. Use the same
+    // mask at each row position, including when the card has only one row.
+    let mask = CAShapeLayer()
+    card.layer.mask = mask
+    func corners(_ y: CGFloat, _ height: CGFloat, top: Bool, bottom: Bool) {
+      card.frame.size.height = height
+      row.frame.origin.y = y
+      mask.frame = card.bounds
+      mask.path = CGPath(roundedRect: card.bounds, cornerWidth: 24, cornerHeight: 24, transform: nil)
+      for preview in [highlight(), dismiss()] {
+        guard let path = preview?.parameters.visiblePath else {
+          check(false, "the preview lost the card mask")
+          return
+        }
+        check(row.bounds.insetBy(dx: -0.01, dy: -0.01).contains(path.bounds),
+              "the preview included another row")
+        for x: CGFloat in [2, 298] {
+          check(path.contains(CGPoint(x: x, y: 2)) != top, "wrong top corners")
+          check(path.contains(CGPoint(x: x, y: 58)) != bottom, "wrong bottom corners")
+        }
+      }
+    }
+    corners(0, 180, top: true, bottom: false)
+    corners(60, 180, top: false, bottom: false)
+    corners(120, 180, top: false, bottom: true)
+    corners(0, 60, top: true, bottom: true)
+    card.layer.mask = nil
     scene.parents[11] = 14
     check(highlight()?.view === row, "a direct list row lost its preview")
     scene.parents[11] = -1
@@ -929,6 +958,12 @@ final class SessionView: UIView {
                 anchor: "with: row.traitCollection",
                 replacement: "with: $active ? host.traitCollection : row.traitCollection",
                 failure: "the lift lost the row's dark fill",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "if grouped, let mask",
+                replacement: "if !$active && grouped, let mask",
+                failure: "the preview lost the card mask",
             },
             Mutation {
                 file: "LinkMenu.swift",
