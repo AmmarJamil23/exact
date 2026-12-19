@@ -37,7 +37,9 @@ final class SceneSwitch: UISwitch {
   /// An authored accent can change on an ancestor alone; its scope sets that ancestor's tint.
   override func tintColorDidChange() {
     super.tintColorDidChange()
-    if let host, let node { host.syncSwitchAccent(node) }
+    if let host, let node, let snapshot = host.snapshot {
+      onTintColor = host.switchAccent(snapshot, node)
+    }
   }
 
   @objc private func toggled() {
@@ -53,17 +55,16 @@ extension SessionView {
     let on = (authored?.state ?? 0) & SceneState.checked != 0
     if toggle.isOn != on { toggle.setOn(on, animated: toggle.node == id && toggle.window != nil) }
     toggle.node = id
-    syncSwitchAccent(id)
-  }
-
-  func syncSwitchAccent(_ id: UInt32) {
-    guard let snapshot, let toggle = views[id] as? SceneSwitch else { return }
     toggle.onTintColor = switchAccent(snapshot, id)
+    let form: ExactSceneFormControl? = snapshot.row(id, .formcontrol)
+    if (form?.flags ?? 0) & 64 != 0 {
+      toggle.removeTarget(self, action: #selector(press(_:)), for: .touchUpInside)
+    } else if toggle.actions(forTarget: self, forControlEvent: .touchUpInside) == nil {
+      toggle.addTarget(self, action: #selector(press(_:)), for: .touchUpInside)
+    }
   }
 
-  /// A toggle is the control's `input` and then its `change`, as a checkbox's click is
-  /// (https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox)).
-  /// The face then follows the scene, so a handler that keeps the state turns it back.
+  /// After both checkbox events, a handler that keeps the old state turns the switch back.
   func deliverSwitch(_ id: UInt32, _ on: Bool) {
     guard let snapshot, let n = snapshot.node(id), !snapshot.inert(n.node),
       n.flags & SceneFlag.disabled == 0, let target = snapshot.nativeTarget(id)
@@ -73,9 +74,7 @@ extension SessionView {
       postNativeInput(target, $0, value: value)
     }.count
     guard runs > 0 else { return syncSwitchFace(id) }
-    // Each run dispatches one posted event; the face follows the last.
-    for run in 1...runs {
-      runPosted(shown: true) { [weak self] _ in if run == runs { self?.syncSwitchFace(id) } }
-    }
+    for _ in 1..<runs { runPosted(shown: true) }
+    runPosted(shown: true) { [weak self] _ in self?.syncSwitchFace(id) }
   }
 }

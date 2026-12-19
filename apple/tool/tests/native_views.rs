@@ -1143,6 +1143,7 @@ fn first_layout_matches_native_fields_labels_and_switches() -> exact_apple_tool:
         &source,
         r#"component App:
   state name = "Towering Peaks"
+  state on = false
   action edit(value: string):
     name = value
   view:
@@ -1156,11 +1157,11 @@ fn first_layout_matches_native_fields_labels_and_switches() -> exact_apple_tool:
         row width=300 box-sizing="border-box" padding="20px 16px" gap=12 align-items="flex-start":
           column flex=1:
             text "Automatic"
-          input type="checkbox" switch aria-label="Automatic"
+          input type="checkbox" switch bind=on aria-label="Automatic"
         row width=300 box-sizing="border-box" padding="20px 16px" gap=12 align-items="flex-start":
           column flex=1:
             text "Explicit"
-          input type="checkbox" switch width=63 aria-label="Explicit"
+          input type="checkbox" switch width=63 press=edit("Pressed") aria-label="Explicit"
 "#,
     )
     .unwrap();
@@ -1175,10 +1176,9 @@ final class ReferenceView: UIView {
   var mounted: (() -> Void)?
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window != nil, let mounted {
-      self.mounted = nil
-      DispatchQueue.main.async { mounted() }
-    }
+    guard window != nil, let mounted else { return }
+    self.mounted = nil
+    DispatchQueue.main.async { mounted() }
   }
 }
 final class FieldProbe: ExactNativeInstance {
@@ -1194,21 +1194,21 @@ final class FieldProbe: ExactNativeInstance {
     var fields = [UITextField]()
     var labels = [UILabel]()
     var switches = [CGRect]()
+    var failures = [String]()
     func visit(_ view: UIView) {
       if let toggle = view as? UISwitch {
         switches.append(toggle.convert(toggle.bounds, to: child))
+        if toggle.allControlEvents.contains(.touchUpInside) != (toggle.accessibilityLabel == "Explicit") {
+          failures.append("switch press target")
+        }
         return
       }
-      if let field = view as? UITextField {
-        if field.text == "Towering Peaks" { fields.append(field) }
-        return
-      }
+      if let field = view as? UITextField, field.text == "Towering Peaks" { fields.append(field) }
       if let label = view as? UILabel, label.text == "00000000000000000000" { labels.append(label) }
       view.subviews.forEach(visit)
     }
     visit(window)
     fields.sort { $0.convert($0.bounds, to: window).minY < $1.convert($1.bounds, to: window).minY }
-    var failures = [String]()
     if fields.count != 3 || labels.count != 1 { failures.append("fields \(fields.count), labels \(labels.count)") }
     for (index, field) in fields.enumerated() {
       let native = UITextField()
