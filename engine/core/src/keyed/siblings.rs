@@ -66,19 +66,59 @@ struct Frame<V> {
     volatile: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Part<V> {
     item: Option<V>,
     first_else: bool,
     path: Rc<str>,
-    reads: Rc<BTreeSet<usize>>,
-    children: Rc<[Part<V>]>,
+    reads: Option<Rc<BTreeSet<usize>>>,
+    children: Option<Rc<[Part<V>]>>,
     bytes: usize,
     outer: usize,
     pub(super) rows: usize,
     old_rows: usize,
     pub(super) reuse: bool,
     volatile: bool,
+}
+
+impl<V> Part<V> {
+    fn with_path(path: &str) -> Self {
+        Self {
+            item: None,
+            first_else: false,
+            path: Rc::from(path),
+            reads: None,
+            children: None,
+            bytes: 0,
+            outer: 0,
+            rows: 0,
+            old_rows: 0,
+            reuse: false,
+            volatile: false,
+        }
+    }
+
+    #[inline]
+    fn child_slice(&self) -> &[Self] {
+        self.children.as_deref().unwrap_or(&[])
+    }
+}
+
+/// Checks whether sorted `writes` contains `path` or any descendant (`path/...` or `path:...`).
+fn has_write_under(writes: &[String], path: &str) -> bool {
+    if writes.is_empty() {
+        return false;
+    }
+    let start = writes.partition_point(|w| w.as_str() < path);
+    for w in &writes[start..] {
+        let Some(rest) = w.strip_prefix(path) else {
+            break;
+        };
+        if rest.is_empty() || rest.starts_with(['/', ':']) {
+            return true;
+        }
+    }
+    false
 }
 
 impl<V: Clone + Default> Siblings<V> {
@@ -111,13 +151,7 @@ impl<V: Clone + Default> Siblings<V> {
                 .zip(paths)
                 .any(|(p, path)| &*p.path != path)
         {
-            self.parts = paths
-                .iter()
-                .map(|path| Part {
-                    path: path.as_str().into(),
-                    ..Part::default()
-                })
-                .collect();
+            self.parts = paths.iter().map(|path| Part::with_path(path)).collect();
         }
         for (part, item) in self.parts.iter_mut().zip(items) {
             if !part.item.as_ref().is_some_and(|old| same(old, item)) {
@@ -129,8 +163,8 @@ impl<V: Clone + Default> Siblings<V> {
 
     pub fn guard_reads(&self, index: usize) -> Option<Rc<BTreeSet<usize>>> {
         let row = self.parts.get(index)?;
-        (row.first_else && !row.volatile && !self.changed.is_disjoint(&row.reads))
-            .then(|| row.reads.clone())
+        let reads = row.reads.as_ref()?;
+        (row.first_else && !row.volatile && !self.changed.is_disjoint(reads)).then(|| reads.clone())
     }
 
     pub fn begin(
@@ -148,10 +182,7 @@ impl<V: Clone + Default> Siblings<V> {
         }
         let fresh = index == self.parts.len();
         if fresh {
-            self.parts.push(Part {
-                path: path.into(),
-                ..Part::default()
-            });
+            self.parts.push(Part::with_path(path));
         }
         let part = &mut self.parts[index];
         part.old_rows = part.rows;
@@ -160,18 +191,28 @@ impl<V: Clone + Default> Siblings<V> {
         part.reuse = !fresh
             && !part.volatile
             && part.bytes <= remaining
-            && (guard_unchanged || self.changed.is_disjoint(&part.reads))
-            && !self.writes.iter().any(|w| {
-                w.strip_prefix(path)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':']))
-            })
+            && (guard_unchanged
+                || part
+                    .reads
+                    .as_ref()
+                    .is_none_or(|r| self.changed.is_disjoint(r)))
+            && !has_write_under(&self.writes, path)
             && retain(part.outer);
         if part.reuse {
             self.reused = true;
-            reads.extend(part.reads.iter().copied());
+            if let Some(part_reads) = &part.reads {
+                if reads.is_empty() {
+                    *reads = (**part_reads).clone();
+                } else {
+                    reads.extend(part_reads.iter().copied());
+                }
+            }
             return Some(part.bytes);
         }
-        let children = part.children.to_vec();
+        let children = part
+            .children
+            .as_deref()
+            .map_or_else(Vec::new, |c| c.to_vec());
         self.stack.push(Frame {
             parents: core::mem::replace(&mut self.parts, children),
             earlier: core::mem::take(reads),
@@ -194,11 +235,20 @@ impl<V: Clone + Default> Siblings<V> {
         let children = core::mem::replace(&mut self.parts, frame.parents);
         let part = &mut self.parts[index];
         part.first_else = first_else;
-        part.children = children.into();
-        part.reads = Rc::new(core::mem::replace(reads, frame.earlier));
-        reads.extend(part.reads.iter().copied());
+        part.children = (!children.is_empty()).then(|| children.into());
+        let own_reads = core::mem::replace(reads, frame.earlier);
+        if own_reads.is_empty() {
+            part.reads = None;
+        } else {
+            if reads.is_empty() {
+                *reads = own_reads.clone();
+            } else {
+                reads.extend(own_reads.iter().copied());
+            }
+            part.reads = Some(Rc::new(own_reads));
+        }
         part.rows = if part.is_loop() {
-            part.children.iter().map(|row| row.rows).sum()
+            part.child_slice().iter().map(|row| row.rows).sum()
         } else {
             end.0 - frame.start.0
         };
@@ -223,7 +273,7 @@ impl<V> Siblings<V> {
 
 impl<V> Part<V> {
     fn is_loop(&self) -> bool {
-        self.children
+        self.child_slice()
             .first()
             .is_some_and(|child| child.item.is_some())
     }
@@ -232,7 +282,7 @@ impl<V> Part<V> {
         if self.is_loop() {
             &[]
         } else {
-            &self.children
+            self.child_slice()
         }
     }
 }
@@ -241,8 +291,9 @@ impl<V> Part<V> {
 /// A static wrapper places its children one level below.
 pub(super) fn spans<V>(parts: &[Part<V>]) -> impl Iterator<Item = &Part<V>> {
     parts.iter().flat_map(|part| {
-        if !part.reuse && part.is_loop() && part.children.iter().any(|row| row.reuse) {
-            &*part.children
+        let children = part.child_slice();
+        if !part.reuse && part.is_loop() && children.iter().any(|row| row.reuse) {
+            children
         } else {
             core::slice::from_ref(part)
         }
