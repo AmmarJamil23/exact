@@ -13,6 +13,7 @@ use crate::capsec_carriers::{
     ExactEnvCarrier, ExactFsCarrier, ExactHttpCarrier, ExactNativeModuleCarrier, FsBackend,
     HttpTransport, NativeModuleDispatcher,
 };
+use crate::host::borrow_vm_str;
 use exact_grants::policy::{
     ApprovedDeployRecord, CarrierBudgetSpec, ResolvedPolicy, APP_PRINCIPAL,
 };
@@ -23,10 +24,74 @@ use ibex_vm::cap_table::RevocationEpoch;
 use ibex_vm::descriptor::freeze_object;
 use ibex_vm::modules_rt::CapabilityResolver;
 use ibex_vm::object::{alloc_object_with_proto, put_own_prop_unchecked};
-use ibex_vm::string::heap_string_to_rust;
 use ibex_vm::Vm;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+enum CapFamily {
+    NetFetch = 0,
+    NetWebSocket = 1,
+    FsRead = 2,
+    FsWrite = 3,
+    EnvRead = 4,
+    SqliteOpen = 5,
+    SecretKeep = 6,
+    StorageKv = 7,
+    NativeModule = 8,
+}
+
+impl CapFamily {
+    const COUNT: usize = 9;
+
+    #[inline]
+    fn from_op(op: &Operation) -> Self {
+        match op {
+            Operation::Fetch { .. } | Operation::FetchMethod { .. } => Self::NetFetch,
+            Operation::WebSocket { .. } => Self::NetWebSocket,
+            Operation::FsRead { .. } => Self::FsRead,
+            Operation::FsWrite { .. } => Self::FsWrite,
+            Operation::EnvRead { .. } => Self::EnvRead,
+            Operation::SqliteOpen { .. } => Self::SqliteOpen,
+            Operation::SecretKeep { .. } => Self::SecretKeep,
+            Operation::StorageKv { .. } => Self::StorageKv,
+            Operation::NativeModule { .. } => Self::NativeModule,
+        }
+    }
+
+    #[inline]
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "net.fetch" => Some(Self::NetFetch),
+            "net.websocket" => Some(Self::NetWebSocket),
+            "fs.read" => Some(Self::FsRead),
+            "fs.write" => Some(Self::FsWrite),
+            "env.read" => Some(Self::EnvRead),
+            "sqlite.open" => Some(Self::SqliteOpen),
+            "secret.keep" => Some(Self::SecretKeep),
+            "storage.kv" => Some(Self::StorageKv),
+            "native.module" => Some(Self::NativeModule),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::NetFetch => "net.fetch",
+            Self::NetWebSocket => "net.websocket",
+            Self::FsRead => "fs.read",
+            Self::FsWrite => "fs.write",
+            Self::EnvRead => "env.read",
+            Self::SqliteOpen => "sqlite.open",
+            Self::SecretKeep => "secret.keep",
+            Self::StorageKv => "storage.kv",
+            Self::NativeModule => "native.module",
+        }
+    }
+}
 
 /// Machine-readable denial reason matching frozen JS `err.reason` (`Ibex design record 0013` §3.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +160,7 @@ impl BudgetDebit {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct BudgetUsage {
     calls: u64,
     request_bytes: u64,
@@ -160,8 +225,8 @@ struct LiveSessionState {
     session_epoch: u64,
     turn_id: u64,
     revoked: bool,
-    app_accounts: BTreeMap<String, BudgetUsage>,
-    pkg_accounts: BTreeMap<(String, String), BudgetUsage>,
+    app_accounts: [BudgetUsage; CapFamily::COUNT],
+    pkg_accounts: BTreeMap<Arc<str>, [BudgetUsage; CapFamily::COUNT]>,
 }
 
 /// RAII concurrency lease tagged with `session_epoch` (`Ibex design record 0013.000` §3.4).
@@ -172,8 +237,9 @@ struct LiveSessionState {
 pub struct BudgetLease {
     live: Arc<Mutex<LiveSessionState>>,
     session_epoch: u64,
-    principal: String,
-    family: String,
+    /// `None` represents [`APP_PRINCIPAL`]; `Some` shares the package key stored in `pkg_accounts`.
+    pkg_principal: Option<Arc<str>>,
+    family: CapFamily,
     holding_concurrency: bool,
 }
 
@@ -181,6 +247,11 @@ impl BudgetLease {
     /// Epoch under which this lease was minted.
     pub fn session_epoch(&self) -> u64 {
         self.session_epoch
+    }
+
+    #[inline]
+    fn principal(&self) -> &str {
+        self.pkg_principal.as_deref().unwrap_or(APP_PRINCIPAL)
     }
 }
 
@@ -193,15 +264,11 @@ impl Drop for BudgetLease {
         if state.session_epoch != self.session_epoch {
             return;
         }
-        if let Some(acc) = state.app_accounts.get_mut(&self.family) {
-            acc.in_flight = acc.in_flight.saturating_sub(1);
-        }
-        if self.principal != APP_PRINCIPAL {
-            if let Some(acc) = state
-                .pkg_accounts
-                .get_mut(&(self.principal.clone(), self.family.clone()))
-            {
-                acc.in_flight = acc.in_flight.saturating_sub(1);
+        let f = self.family as usize;
+        state.app_accounts[f].in_flight = state.app_accounts[f].in_flight.saturating_sub(1);
+        if let Some(pkg) = self.pkg_principal.as_deref() {
+            if let Some(accounts) = state.pkg_accounts.get_mut(pkg) {
+                accounts[f].in_flight = accounts[f].in_flight.saturating_sub(1);
             }
         }
     }
@@ -236,7 +303,7 @@ impl CapSecSession {
                 session_epoch: 1,
                 turn_id: 1,
                 revoked: false,
-                app_accounts: BTreeMap::new(),
+                app_accounts: [BudgetUsage::default(); CapFamily::COUNT],
                 pkg_accounts: BTreeMap::new(),
             })),
             denial_sink: None,
@@ -279,17 +346,17 @@ impl CapSecSession {
 
     /// Snapshot of currently active `in_flight` count for `(principal, family)`.
     pub fn in_flight_count(&self, principal: &str, family: &str) -> u32 {
+        let Some(fam) = CapFamily::from_name(family) else {
+            return 0;
+        };
         let state = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if principal == APP_PRINCIPAL {
-            state
-                .app_accounts
-                .get(family)
-                .map_or(0, |acc| acc.in_flight)
+            state.app_accounts[fam as usize].in_flight
         } else {
             state
                 .pkg_accounts
-                .get(&(principal.to_string(), family.to_string()))
-                .map_or(0, |acc| acc.in_flight)
+                .get(principal)
+                .map_or(0, |accounts| accounts[fam as usize].in_flight)
         }
     }
 
@@ -318,11 +385,13 @@ impl CapSecSession {
     pub fn reset_turn(&self) {
         let mut state = self.live.lock().unwrap_or_else(|e| e.into_inner());
         state.turn_id = state.turn_id.saturating_add(1);
-        for acc in state.app_accounts.values_mut() {
+        for acc in &mut state.app_accounts {
             acc.reset_cumulative();
         }
-        for acc in state.pkg_accounts.values_mut() {
-            acc.reset_cumulative();
+        for accounts in state.pkg_accounts.values_mut() {
+            for acc in accounts {
+                acc.reset_cumulative();
+            }
         }
     }
 
@@ -335,7 +404,7 @@ impl CapSecSession {
         state.turn_id = 1;
         state.revoked = false;
         state.session_grant = self.policy.policy().app.clone();
-        state.app_accounts.clear();
+        state.app_accounts = [BudgetUsage::default(); CapFamily::COUNT];
         state.pkg_accounts.clear();
         state.session_epoch
     }
@@ -361,7 +430,10 @@ impl CapSecSession {
         debit: BudgetDebit,
         expected: Option<u64>,
     ) -> Result<BudgetLease, DenialRecord> {
-        let family = operation_family(op);
+        let fam = CapFamily::from_op(op);
+        let f = fam as usize;
+        let family = fam.as_str();
+        let is_app = principal == APP_PRINCIPAL;
         let app_grants = &self.policy.policy().app;
         let pkg_grants = self.policy.grants_for_principal(principal);
         let app_budget = self.policy.app_budget(family);
@@ -386,24 +458,15 @@ impl CapSecSession {
                 Err(build_denial(state.turn_id, principal, family, op, reason))
             } else {
                 // Two-phase check-then-commit so a failed parent budget never mutates child counters.
-                let app_ok = match app_budget {
-                    None => true,
-                    Some(spec) => state
-                        .app_accounts
-                        .get(family)
-                        .cloned()
-                        .unwrap_or_default()
-                        .can_admit(spec, debit),
-                };
-                let pkg_ok = match pkg_budget {
-                    None => true,
-                    Some(spec) => state
+                let app_ok =
+                    app_budget.is_none_or(|spec| state.app_accounts[f].can_admit(spec, debit));
+                let pkg_ok = pkg_budget.is_none_or(|spec| {
+                    state
                         .pkg_accounts
-                        .get(&(principal.to_string(), family.to_string()))
-                        .cloned()
-                        .unwrap_or_default()
-                        .can_admit(spec, debit),
-                };
+                        .get(principal)
+                        .map_or_else(BudgetUsage::default, |a| a[f])
+                        .can_admit(spec, debit)
+                });
                 if !app_ok || !pkg_ok {
                     Err(build_denial(
                         state.turn_id,
@@ -413,23 +476,27 @@ impl CapSecSession {
                         DenialReason::BudgetExhausted,
                     ))
                 } else {
-                    state
-                        .app_accounts
-                        .entry(family.to_string())
-                        .or_default()
-                        .apply(debit);
-                    if principal != APP_PRINCIPAL {
-                        state
-                            .pkg_accounts
-                            .entry((principal.to_string(), family.to_string()))
-                            .or_default()
-                            .apply(debit);
-                    }
+                    state.app_accounts[f].apply(debit);
+                    let pkg_principal = if is_app {
+                        None
+                    } else if let Some((k, accounts)) = state.pkg_accounts.get_key_value(principal)
+                    {
+                        let key = k.clone();
+                        let _ = accounts;
+                        state.pkg_accounts.get_mut(principal).unwrap()[f].apply(debit);
+                        Some(key)
+                    } else {
+                        let key: Arc<str> = Arc::from(principal);
+                        let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
+                        accounts[f].apply(debit);
+                        state.pkg_accounts.insert(key.clone(), accounts);
+                        Some(key)
+                    };
                     Ok(BudgetLease {
                         live: self.live.clone(),
                         session_epoch: state.session_epoch,
-                        principal: principal.to_string(),
-                        family: family.to_string(),
+                        pkg_principal,
+                        family: fam,
                         holding_concurrency: debit.hold_concurrency,
                     })
                 }
@@ -450,8 +517,10 @@ impl CapSecSession {
         lease: &BudgetLease,
         bytes: u64,
     ) -> Result<(), DenialRecord> {
-        let principal = lease.principal.as_str();
-        let family = lease.family.as_str();
+        let principal = lease.principal();
+        let fam = lease.family;
+        let f = fam as usize;
+        let family = fam.as_str();
         let debit = BudgetDebit {
             response_bytes: bytes,
             ..BudgetDebit::default()
@@ -471,24 +540,15 @@ impl CapSecSession {
                     suggested_minimal_grant: None,
                 })
             } else {
-                let app_ok = match app_budget {
-                    None => true,
-                    Some(spec) => state
-                        .app_accounts
-                        .get(family)
-                        .cloned()
-                        .unwrap_or_default()
-                        .can_admit(spec, debit),
-                };
-                let pkg_ok = match pkg_budget {
-                    None => true,
-                    Some(spec) => state
+                let app_ok =
+                    app_budget.is_none_or(|spec| state.app_accounts[f].can_admit(spec, debit));
+                let pkg_ok = pkg_budget.is_none_or(|spec| {
+                    state
                         .pkg_accounts
-                        .get(&(principal.to_string(), family.to_string()))
-                        .cloned()
-                        .unwrap_or_default()
-                        .can_admit(spec, debit),
-                };
+                        .get(principal)
+                        .map_or_else(BudgetUsage::default, |a| a[f])
+                        .can_admit(spec, debit)
+                });
                 if !app_ok || !pkg_ok {
                     Err(DenialRecord {
                         turn_id: state.turn_id,
@@ -500,17 +560,15 @@ impl CapSecSession {
                         suggested_minimal_grant: None,
                     })
                 } else {
-                    state
-                        .app_accounts
-                        .entry(family.to_string())
-                        .or_default()
-                        .apply(debit);
-                    if principal != APP_PRINCIPAL {
-                        state
-                            .pkg_accounts
-                            .entry((principal.to_string(), family.to_string()))
-                            .or_default()
-                            .apply(debit);
+                    state.app_accounts[f].apply(debit);
+                    if let Some(pkg) = lease.pkg_principal.as_ref() {
+                        if let Some(accounts) = state.pkg_accounts.get_mut(pkg.as_ref()) {
+                            accounts[f].apply(debit);
+                        } else {
+                            let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
+                            accounts[f].apply(debit);
+                            state.pkg_accounts.insert(pkg.clone(), accounts);
+                        }
                     }
                     Ok(())
                 }
@@ -541,7 +599,7 @@ impl CapSecSession {
             let mut state = self.live.lock().unwrap_or_else(|e| e.into_inner());
             state.revoked = true;
             state.session_epoch = state.session_epoch.saturating_add(1);
-            state.app_accounts.clear();
+            state.app_accounts = [BudgetUsage::default(); CapFamily::COUNT];
             state.pkg_accounts.clear();
             state.session_epoch
         };
@@ -625,7 +683,9 @@ impl CapSecResolver {
                     let Some(name) = js_str(vm, name_val) else {
                         return Err(vm.make_type_error("env.get(name) requires a string key"));
                     };
-                    match carrier.get(&pkg, &name) {
+                    let got = carrier.get(&pkg, &name);
+                    drop(name);
+                    match got {
                         Ok(Some(v)) => {
                             let sp = vm
                                 .alloc_str(&v)
@@ -662,7 +722,9 @@ impl CapSecResolver {
                         .heap
                         .max_heap_bytes
                         .saturating_sub(vm.heap.charged_bytes());
-                    match read_carrier.read_text(&pkg_r, &path, heap_headroom) {
+                    let read_res = read_carrier.read_text(&pkg_r, &path, heap_headroom);
+                    drop(path);
+                    match read_res {
                         Ok(text) => {
                             let sp = vm
                                 .alloc_str(&text)
@@ -687,7 +749,10 @@ impl CapSecResolver {
                 let Some(text) = args.get(1).copied().and_then(|v| js_str(vm, v)) else {
                     return Err(vm.make_type_error("fs.writeText(path, text) requires strings"));
                 };
-                match write_carrier.write_text(&pkg_w, &path, &text) {
+                let write_res = write_carrier.write_text(&pkg_w, &path, &text);
+                drop(text);
+                drop(path);
+                match write_res {
                     Ok(()) => Ok(JsValue::UNDEFINED),
                     Err(err) => Err(err.into_js_error(vm)),
                 }
@@ -720,23 +785,22 @@ impl CapSecResolver {
                         .get(1)
                         .copied()
                         .and_then(|v| js_str(vm, v))
-                        .unwrap_or_else(|| "GET".to_string());
+                        .unwrap_or(Cow::Borrowed("GET"));
                     let body = args
                         .get(2)
                         .copied()
                         .and_then(|v| js_str(vm, v))
+                        .map(Cow::into_owned)
                         .unwrap_or_default();
                     let heap_headroom = vm
                         .heap
                         .max_heap_bytes
                         .saturating_sub(vm.heap.charged_bytes());
-                    match carrier.fetch_simple(
-                        &pkg,
-                        &url,
-                        &method,
-                        body.into_bytes(),
-                        heap_headroom,
-                    ) {
+                    let fetch_res =
+                        carrier.fetch_simple(&pkg, &url, &method, body.into_bytes(), heap_headroom);
+                    drop(method);
+                    drop(url);
+                    match fetch_res {
                         Ok(resp) => {
                             let text = String::from_utf8_lossy(&resp.body);
                             let sp = vm
@@ -779,12 +843,15 @@ impl CapSecResolver {
                         .get(1)
                         .copied()
                         .and_then(|v| js_str(vm, v))
-                        .unwrap_or_default();
+                        .unwrap_or(Cow::Borrowed(""));
                     let headroom = vm
                         .heap
                         .max_heap_bytes
                         .saturating_sub(vm.heap.charged_bytes());
-                    match carrier.invoke(&pkg, &module, &op, &payload, headroom) {
+                    let invoke_res = carrier.invoke(&pkg, &module, &op, &payload, headroom);
+                    drop(payload);
+                    drop(op);
+                    match invoke_res {
                         Ok(out) => {
                             let sp = vm
                                 .alloc_str(&out)
@@ -865,12 +932,12 @@ pub(crate) fn cap_denied_js(vm: &mut Vm, denial: &DenialRecord) -> JsValue {
     vm.make_cap_denied_error(denial.reason.as_str(), &denial.cap, "capability denied")
 }
 
-fn js_str(vm: &Vm, val: JsValue) -> Option<String> {
+fn js_str(vm: &Vm, val: JsValue) -> Option<Cow<'_, str>> {
     if !val.is_string() {
         return None;
     }
     let ptr = val.as_ptr()?;
-    Some(unsafe { heap_string_to_rust(&vm.heap, ptr) })
+    Some(borrow_vm_str(vm, ptr))
 }
 
 fn wrap_frozen_binding(vm: &mut Vm, entries: &[(&str, JsValue)]) -> Result<JsValue, JsValue> {
@@ -902,20 +969,6 @@ fn wrap_frozen_binding(vm: &mut Vm, entries: &[(&str, JsValue)]) -> Result<JsVal
     let out = JsValue::from_object(final_ptr);
     vm.pop_roots(saved);
     Ok(out)
-}
-
-pub(crate) fn operation_family(op: &Operation) -> &'static str {
-    match op {
-        Operation::Fetch { .. } | Operation::FetchMethod { .. } => "net.fetch",
-        Operation::WebSocket { .. } => "net.websocket",
-        Operation::FsRead { .. } => "fs.read",
-        Operation::FsWrite { .. } => "fs.write",
-        Operation::EnvRead { .. } => "env.read",
-        Operation::SqliteOpen { .. } => "sqlite.open",
-        Operation::SecretKeep { .. } => "secret.keep",
-        Operation::StorageKv { .. } => "storage.kv",
-        Operation::NativeModule { .. } => "native.module",
-    }
 }
 
 fn classify_grant_denial(
