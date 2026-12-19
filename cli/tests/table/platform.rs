@@ -8,13 +8,12 @@ style Hot:
     color="#880000"
 component App:
   resource page = exactPage() as shape Page
-  derive isWeb = page.platform == "web"
   state busy = false
   action load:
     busy = true
   view:
     column:
-      if isWeb:
+      if "web" == page.platform:
         button "Load" appearance="none" class=Hot press=load
       if page.platform == "ios":
         scroll height=120 refresh=load refreshing=busy:
@@ -43,14 +42,20 @@ fn platform_admission() {
 #[test]
 fn platform_reachable_refusals() {
     for host in ["ios", "android"] {
-        let out = check(host, &SHARED.replace("if isWeb:", "if !isWeb:"));
-        assert_eq!(finding_sites(&out, "table.looks"), [("app.contract", 16)]);
+        let out = check(
+            host,
+            &SHARED.replace(
+                "if \"web\" == page.platform:",
+                "if page.platform != \"web\":",
+            ),
+        );
+        assert_eq!(finding_sites(&out, "table.looks"), [("app.contract", 15)]);
     }
     let out = check("web", &SHARED.replace("== \"ios\"", "!= \"ios\""));
     assert!(out
         .findings
         .iter()
-        .any(|f| f.message.contains("refreshing") && f.range.as_ref().unwrap().line == 18));
+        .any(|f| f.message.contains("refreshing") && f.range.as_ref().unwrap().line == 17));
 }
 
 #[test]
@@ -59,6 +64,8 @@ fn platform_neutral_checks_both_arms() {
         ("\"ios\"", "\"wbe\"", "wbe"),
         ("refreshing=busy", "refreshing=unknown", "unknown"),
         ("height=120", "height=\"bad-unit\"", "bad-unit"),
+        ("height=120", "height=busy", "bool"),
+        ("refreshing=busy", "refreshing=1", "bool"),
         ("busy = true", "busy = 1", "bool"),
     ] {
         for host in ["", "web"] {
@@ -66,31 +73,6 @@ fn platform_neutral_checks_both_arms() {
             assert!(
                 out.findings.iter().any(|f| f.message.contains(error)),
                 "{host} {to}: {:?}",
-                out.findings
-            );
-        }
-    }
-}
-
-#[test]
-fn platform_forwarded_condition_explains_admission() {
-    for (decl, call, guard) in [
-        ("props", "Child(web=isWeb)", "let yes = web\n      if yes:"),
-        ("inject", "Child()", "if web:"),
-    ] {
-        let child = format!("  provide:\n    web = isWeb\n  view:\n    {call}\ncomponent Child:\n  {decl}:\n    web: bool\n  state busy");
-        let source = SHARED
-            .replace("  state busy", &child)
-            .replace("if isWeb:", guard)
-            .replace("if page.platform == \"ios\":", "if !web:");
-        for host in ["ios", "web"] {
-            let out = check(host, &source);
-            assert!(
-                out.findings
-                    .iter()
-                    .any(|f| f.message.contains("not proven false")
-                        && f.message.contains("page.platform")),
-                "{host} {decl}: {:?}",
                 out.findings
             );
         }
@@ -130,7 +112,6 @@ fn platform_client_shell_ships_one_arm() {
             "{path:?}"
         );
         assert_eq!(text.matches("SlotFill").count(), 1);
-        assert!(!text.contains("platformSample"));
     }
 }
 
@@ -154,41 +135,33 @@ fn platform_android_image_preflight_uses_selected_sources() {
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
     assert_eq!(
         finding_sites(
-            &check(&source.replace("if isWeb:", "if !isWeb:")),
+            &check(&source.replace(
+                "if \"web\" == page.platform:",
+                "if page.platform != \"web\":"
+            )),
             "[android-svg-image]"
         ),
-        [("app.contract", 16)]
+        [("app.contract", 15)]
     );
-}
-
-#[test]
-fn platform_checks_literals_even_in_dead_branches_and_prop_arguments() {
-    let bad = SHARED.replace(
-        "text \"Pull\"",
-        "text (page.platform == \"wbe\" ? \"Pull\" : \"Push\")",
-    );
-    let passed= SHARED.replace("text \"end\"", "Label(web=(page.platform == \"wbe\"))\ncomponent Label:\n  props:\n    web: bool\n  view:\n    text \"Label\"");
-    for source in [bad, passed] {
-        let app = Scratch::new(&[("app.contract", source.as_bytes())]);
-        let path = app.0.join("app.contract");
-        let Err(errors) = contract::compile_path_ported_for_target(&path, "web") else {
-            panic!("accepted {source}")
-        };
-        assert!(
-            errors.iter().any(|e| e.id == "type-page-platform"),
-            "{errors:?}"
-        );
-    }
 }
 
 #[test]
 fn platform_publication_checks_dead_arm() {
     for (from, to) in [
-        ("refreshing=busy", "refreshing=unknown"),
+        (r#"text "Pull""#, "text unknown"),
         ("height=120", "height=\"bad-unit\""),
+        ("height=120", "height=busy"),
+        ("text \"Pull\"", "text busy"),
         ("text \"Pull\"", "text ("),
+        ("text \"Pull\"", "text (busy + 1)"),
+        (
+            "text \"Pull\"",
+            "if page.platform == \"wbe\":\n            text \"typo\"",
+        ),
     ] {
-        let source = SHARED.replace(from, to);
+        let source = SHARED
+            .replace(" refresh=load refreshing=busy", "")
+            .replace(from, to);
         let app = Scratch::new(&[("app.contract", source.as_bytes()), ("app.json", MANIFEST)]);
         let out = app.0.join("out");
         let result = exact_static_web::build(&exact_static_web::Build {
@@ -200,33 +173,6 @@ fn platform_publication_checks_dead_arm() {
         assert_eq!(result.exit_code, 1, "{source} {:?}", result.findings);
         assert!(!out.join("index.html").exists());
     }
-}
-
-#[test]
-fn platform_scopes_view_bindings() {
-    let local = SHARED.replace(
-        "if isWeb:",
-        "let os = page.platform\n      if os == \"web\":",
-    );
-    let out = check("ios", &local);
-    assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-    let shadow = SHARED
-        .replace(
-            "  derive isWeb = page.platform == \"web\"",
-            "  state user = Page(platform=\"web\")",
-        )
-        .replace(
-            "if isWeb:",
-            "let page = user\n      if page.platform == \"web\":",
-        );
-    let out = check("ios", &shadow);
-    assert!(
-        out.findings
-            .iter()
-            .any(|d| d.actual.as_deref() == Some("[type-let-shadow]")),
-        "{:?}",
-        out.findings
-    );
 }
 
 const COVER: &[u8] = br#"<svg width="10" height="10"/>"#;
@@ -276,80 +222,26 @@ fn platform_preflight_sees_spliced_members() {
         &[
             (
                 "app.contract",
-                br#"type Page = { platform: string }
-component App:
-  resource page = exactPage() as shape Page
+                br#"component App:
   members "./article.contract"
   view:
     column:
-      if isWeb:
+      if "web" == page.platform:
         image "assets/hero.svg" aria-label="Cover"
       text "Ready"
 "#,
             ),
             (
                 "article.contract",
-                br#"members App:
-  derive isWeb = page.platform == "web"
+                br#"type Page = { platform: string }
+members App:
+  resource page = exactPage() as shape Page
 "#,
             ),
             ("assets/hero.svg", COVER),
         ],
     );
     assert_eq!(out.exit_code, 0, "{:?}", out.findings);
-}
-
-#[test]
-fn platform_requires_the_target_answer_to_fit_the_page() {
-    let source = r#"type Page = { platform: enum<"web", "ios"> }
-component App:
-  resource page = exactPage() as shape Page
-  view:
-    column:
-      if page.platform == "web":
-        text "W"
-      else:
-        text "Other"
-"#;
-    assert_eq!(check("", source).exit_code, 0);
-    for other in ["ios", "macos"] {
-        let out = check("android", &source.replace("ios", other));
-        let issue = out
-            .findings
-            .iter()
-            .find(|f| f.message.contains("resources.host-fact-fields"));
-        assert_eq!(
-            issue.and_then(|f| f.range.as_ref()).map(|r| r.line),
-            Some(3),
-            "{other}: {:?}",
-            out.findings
-        );
-    }
-    let ok = check("android", &source.replace("ios", "android"));
-    assert_eq!(ok.exit_code, 0, "{:?}", ok.findings);
-}
-
-#[test]
-fn platform_prerender_agrees_with_live_prop() {
-    let app = Scratch::new(&[
-        ("app.json", MANIFEST),
-        (
-            "app.contract",
-            include_bytes!("../../../web/tests/fixtures/viewport/page-platform.contract"),
-        ),
-    ]);
-    let out = app.0.join("out");
-    let result = exact_static_web::build(&exact_static_web::Build {
-        app: app.0.clone(),
-        out: out.clone(),
-        development: false,
-        fragment: None,
-    });
-    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
-    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
-    let (initial, activation) = html.split_once("<script>").unwrap();
-    assert_eq!(initial.matches(">web<").count(), 2, "{initial}");
-    assert!(activation.contains("platformSample"));
 }
 
 #[test]
@@ -426,13 +318,19 @@ component App:
 "#;
     for (op, count) in [("==", 0), ("!=", 1)] {
         let source = source.replace("==", op);
-        let (out, _) = run("exact module inspect ios", &[
+        let (out, app) = run("exact module inspect ios", &[
             ("app.contract", source.as_bytes()),
             ("app.json", br#"{"app":{"name":"Shop","id":"dev.exact.shop"},"packages":["local/item-entry"]}"#),
             ("modules/item-entry/module.contract", include_bytes!("../../../apps/shop/modules/item-entry/module.contract")),
             ("modules/item-entry/ios/ItemEntry.swift", include_bytes!("../../../apps/shop/modules/item-entry/ios/ItemEntry.swift"))
         ]);
         assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&app.0.join("app.contract"), "ios").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(plan.views.len(), count);
         assert_eq!(
             out.result["surface"]["surface"]["entries"]
                 .as_array()
@@ -446,35 +344,97 @@ component App:
 }
 
 #[test]
-fn platform_forwarded_guard_explains_child_refusal() {
-    let out = check(
-        "ios",
-        r##"type Page = { platform: string }
-style Hot:
-  :hover:
-    color="#008800"
+fn platform_packaging_and_saved_admission_use_the_selected_host() {
+    let app = Scratch::new(&[
+        ("app.json", MANIFEST),
+        (
+            "app.contract",
+            br#"type Page = { platform: string }
 component App:
   resource page = exactPage() as shape Page
   view:
-    Wrapper(web=(page.platform == "web"))
-component Wrapper:
-  props:
-    web: bool
+    column:
+      if page.platform == "web":
+        image "assets/cover.svg" aria-label="Cover"
+      text "Ready"
+"#,
+        ),
+        ("assets/cover.svg", COVER),
+    ]);
+    for host in ["web", "ios"] {
+        let contract::PortCompiled::Ordinary(plan, map) =
+            contract::compile_path_ported_for_target(&app.0.join("app.contract"), host).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(map.bundled_svg_images().count(), usize::from(host == "web"));
+        let bytes = plan.encode();
+        let path = app.0.join("saved.plan");
+        let sidecar = contract::saved_package_admission(&bytes, &map, None);
+        std::fs::write(contract::package_admission_path(&path), sidecar).unwrap();
+        let replay = contract::admit_saved_web_plan(&plan, &bytes, &path, &app.0, None, &[]);
+        assert_eq!(replay.is_ok(), host == "web");
+        if let Err(errors) = replay {
+            assert!(errors[0].message.contains("ios"), "{errors:?}");
+        }
+    }
+}
+
+#[test]
+fn platform_dynamic_page_uses_the_original_snapshot() {
+    let app = Scratch::new(&[
+        ("app.json", MANIFEST),
+        (
+            "app.contract",
+            br#"type Page = { platform: string, onLine: bool }
+component App:
+  resource page = exactPage() as shape Page
+  derive isWeb = page.platform == "web"
   view:
     column:
-      if web:
-        HotButton()
-component HotButton:
-  state n = 0
-  action tap:
-    n = n + 1
-  view:
-    button "Load" appearance="none" class=Hot press=tap
-"##,
-    );
-    let error = finding(&out, "table.looks").unwrap();
+      text (page.onLine ? "Online" : "Offline")
+      text page.platform
+      if isWeb:
+        text "Browser"
+"#,
+        ),
+    ]);
+    let out = app.0.join("out");
+    let result = exact_static_web::build(&exact_static_web::Build {
+        app: app.0.clone(),
+        out: out.clone(),
+        development: false,
+        fragment: None,
+    });
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+    let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let (initial, activation) = html.split_once("<script>").unwrap();
     assert!(
-        error.message.contains("not proven false") && error.message.contains("page.platform"),
-        "{error:?}"
+        initial.contains(">Offline<") && !initial.contains(">web<"),
+        "{initial}"
     );
+    assert!(activation.contains("platformSample"));
+}
+
+#[test]
+fn platform_checks_expanded_structure_before_selection() {
+    for (view, id) in [
+        ("if page.platform == \"ios\":\n      text \"First\"\n    else:\n      text \"Other\"", "lower-root-region"),
+        ("column:\n      if page.platform == \"ios\":\n        list listStyle=\"grouped\":\n          text \"Outside section\"", "lower-grouped-list"),
+        ("column:\n      if page.platform == \"ios\":\n        option \"No select\"", "lower-option-parent"),
+        ("column:\n      if page.platform == \"ios\":\n        hr:\n          text \"Child\"", "lower-void"),
+    ] {
+        let source = format!("type Page = {{ platform: string }}\ncomponent App:\n  resource page = exactPage() as shape Page\n  view:\n    {view}\n");
+        let app = Scratch::new(&[("app.contract", source.as_bytes())]);
+        for host in [None, Some("web")] {
+            let mut session = contract::CompileSession::new();
+            let path = app.0.join("app.contract");
+            let result = match host {
+                Some(name) => session.compile_path_ported_for_target(&path, name),
+                None => session.compile_path_ported(&path),
+            };
+            let errors = result.err().expect(&source);
+            assert!(errors.iter().any(|e| e.id == id), "{source} {errors:?}");
+        }
+    }
 }

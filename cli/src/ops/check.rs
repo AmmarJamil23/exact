@@ -144,29 +144,32 @@ pub(super) fn check_source(
     stdin: bool,
     overlays: Option<contract::CompileSession>,
 ) -> Outcome {
-    let path = request.cwd.join(target);
-    let overlay = overlays.as_ref().and_then(|session| {
-        session
-            .contract_overlay(&path)
-            .map(str::to_owned)
-            .or_else(|| std::fs::read_to_string(&path).ok())
-    });
     let mut session = overlays.unwrap_or_default();
-    let mut report = if let Some(text) = overlay {
-        session.check_path_source(&path, &text)
-    } else if stdin {
-        let buf = match read_bounded_stdin(std::io::stdin(), MAX_CHECK_STDIN_BYTES) {
-            Ok(s) => s,
+    let path = request.cwd.join(target);
+    let source = if stdin {
+        match read_bounded_stdin(std::io::stdin(), MAX_CHECK_STDIN_BYTES) {
+            Ok(text) => Some(text),
             Err(e) => {
                 return Outcome::refused(vec![Diagnostic::new(
                     ids::CLI_INTERNAL,
                     format!("cannot read stdin: {e}"),
-                )]);
+                )])
             }
-        };
-        session.check_path_source(&path, &buf)
+        }
     } else {
-        contract::check_path(&path)
+        session
+            .contract_overlay(&path)
+            .map(str::to_owned)
+            .or_else(|| std::fs::read_to_string(&path).ok())
+    };
+    let named = matches!(
+        request.host,
+        Some("web" | "ios" | "android" | "macos" | "linux")
+    );
+    let mut report = match source {
+        Some(text) if named => session.check_before_admission(&path, &text),
+        Some(text) => session.check_path_source(&path, &text),
+        None => contract::check_path(&path),
     };
 
     // Admission needs the same entry the editor checked, even before the first save.
@@ -178,52 +181,60 @@ pub(super) fn check_source(
             let platform = (host != "preview").then_some(host);
             let compiled = session.check_target(&path, platform, &mut report.files);
             match compiled {
-                Ok(contract::PortCompiled::Ordinary(plan, map)) => {
-                    let fixed = if host == "ios" {
-                        exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan)
-                    } else {
-                        Ok(plan)
-                    };
-                    fixed
-                        .inspect_err(|why| {
-                            target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why))
-                        })
-                        .ok()
-                        .map(|p| (host, p, map, false))
-                }
-                Ok(contract::PortCompiled::Collection(coll)) if host == "ios" => {
-                    match exact_apple_tool::build::admit_ios_collection(&path, coll) {
-                        Ok((plan, map)) => Some((host, plan, map, true)),
-                        Err(failure) => {
-                            target_findings = failure.outcome().findings;
-                            None
+                Ok(ported) => match ported {
+                    contract::PortCompiled::Ordinary(plan, map) if host == "ios" => {
+                        match exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan)
+                        {
+                            Ok(plan) => Some((host, plan, map, false)),
+                            Err(why) => {
+                                target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+                                None
+                            }
                         }
                     }
-                }
-                Ok(contract::PortCompiled::Collection(coll)) => {
-                    let admission = match host {
-                        "linux" => super::linux::collection(
-                            coll.map.compiled_app_root(),
-                            coll.envelope,
-                            &coll.plan,
-                            false,
-                            false,
-                        )
-                        .map(drop),
-                        "macos" => exact_macos::admit::admit_collection(&coll),
-                        _ => Ok(()),
-                    };
-                    match admission {
-                        Ok(()) => Some((host, coll.plan.into_plan(), coll.map, true)),
-                        Err(message) => {
-                            let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
-                            finding.range =
-                                exact_apple_tool::build::collection_declaration_range(&coll.map);
-                            target_findings.push(finding);
-                            None
+                    contract::PortCompiled::Ordinary(plan, map) => Some((host, plan, map, false)),
+                    contract::PortCompiled::Collection(coll) if host == "ios" => {
+                        match exact_apple_tool::build::admit_ios_collection(&path, coll) {
+                            Ok((plan, map)) => Some((host, plan, map, true)),
+                            Err(failure) => {
+                                target_findings = failure.outcome().findings;
+                                None
+                            }
                         }
                     }
-                }
+                    contract::PortCompiled::Collection(coll)
+                        if matches!(host, "macos" | "linux") =>
+                    {
+                        let admission = if host == "linux" {
+                            super::linux::collection(
+                                coll.map.compiled_app_root(),
+                                coll.envelope,
+                                &coll.plan,
+                                false,
+                                false,
+                            )
+                            .map(|_| ())
+                        } else {
+                            exact_macos::admit::admit_collection(&coll)
+                        };
+                        match admission {
+                            Ok(()) => Some((host, coll.plan.into_plan(), coll.map, true)),
+                            Err(message) => {
+                                let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
+                                if let Some(range) =
+                                    exact_apple_tool::build::collection_declaration_range(&coll.map)
+                                {
+                                    finding = finding.range(range);
+                                }
+                                target_findings.push(finding);
+                                None
+                            }
+                        }
+                    }
+                    contract::PortCompiled::Collection(coll) => {
+                        Some((host, coll.plan.into_plan(), coll.map, true))
+                    }
+                },
                 Err(errors) => {
                     report.ok = false;
                     report.diagnostics.extend(errors.into_iter().map(|error| {
@@ -421,7 +432,7 @@ pub(super) fn check_source(
                 return;
             }
             error_count += 1;
-            findings.push(admit::host_finding(&map, message, key, hint, ranges));
+            findings.push(admit::host_finding(message, key, hint, ranges));
         };
         if host == "linux" {
             if !is_origin {

@@ -144,8 +144,11 @@ pub use error::{LowerError, OPERAND_LIMIT};
 pub use fields::Profile;
 pub use identity::compiler_identity;
 use lint::unknown_tag;
-pub use lint::{lint, lint_unused, lint_unused_with_views, lint_with_views};
-pub use native::{is_module_tag, module_tags, names_tokens_outside_views};
+pub use lint::{
+    check_view_structure, check_view_values, lint, lint_unused, lint_unused_with_views,
+    lint_with_views, reachable_components,
+};
+pub use native::{is_module_tag, module_tags, module_tags_in, names_tokens_outside_views};
 pub use native_typed::{DeclaredView, EVENT_MARKER};
 pub use selection::{AttributeArms, Selection};
 pub use sites::{ButtonSite, CaptureSites, Declared, NodeSite, Origin, Sites, Written};
@@ -560,6 +563,55 @@ fn lower_with_sites(
     }
 }
 
+fn check_root(root: &contract_syntax::Component) -> Result<(), Vec<LowerError>> {
+    let view = &root.view;
+    if view.is_empty() {
+        return Err(err_one(
+            "lower-one-root",
+            "the view is empty: the root view is exactly one node",
+            root.span,
+        ));
+    }
+    // Peel transparent lexical wrappers (`Node::Let`, `Node::WithStyle`) that emit no DOM/Plan
+    // wrapper node when verifying the single-element root invariant (`LLP 1223.001` D2/D5).
+    let mut root_view = view;
+    while root_view.len() == 1 {
+        match &root_view[0] {
+            Node::Let { body, .. } | Node::WithStyle { body, .. } => root_view = body,
+            _ => break,
+        }
+    }
+    if root_view.len() != 1 {
+        // LLP 1116.018: a message that names no edit lets a repair regroup
+        // the screen and drop what does not fit; this one keeps every node.
+        let names: Vec<String> = root_view
+            .iter()
+            .map(|n| match n {
+                Node::Element { tag, .. } => format!("`{tag}`"),
+                Node::Use { name, .. } => format!("`{name}`"),
+                _ => "a region".into(),
+            })
+            .collect();
+        return Err(err_one(
+            "lower-one-root",
+            format!(
+                "wrap the view's {} top-level nodes ({}) in one `column` to stack them, or one `row` to put them side by side, each node unchanged under it: the root view is exactly one node",
+                root_view.len(),
+                names.join(", ")
+            ),
+            root_view.get(1).map_or(root.span, Node::span),
+        ));
+    }
+    if !matches!(root_view[0], Node::Element { .. }) {
+        return Err(err_one(
+            "lower-root-region",
+            "the root of a view is a node; an `if`, `for`, or `match` cannot be the root (LLP 1010 §1: a keyed root could not reorder) — put it inside a `column` or a `main`",
+            root_view[0].span(),
+        ));
+    }
+    Ok(())
+}
+
 /// [`lower_with_sites`]'s declarations, bodies and view into `l`, for its
 /// plan: a refusal of its own as `Err`, those collected left in `l.errors`
 /// (an empty `Err` when only those stop it).
@@ -767,50 +819,7 @@ fn lower_body<'a>(
     l.sequences(&root.sequences, &scope)?;
     // The view, inlined (by `expand`, above).
     let view = &root.view;
-    if view.is_empty() {
-        return Err(err_one(
-            "lower-one-root",
-            "the view is empty: the root view is exactly one node",
-            root.span,
-        ));
-    }
-    // Peel transparent lexical wrappers (`Node::Let`, `Node::WithStyle`) that emit no DOM/Plan
-    // wrapper node when verifying the single-element root invariant (`LLP 1223.001` D2/D5).
-    let mut root_view = view;
-    while root_view.len() == 1 {
-        match &root_view[0] {
-            Node::Let { body, .. } | Node::WithStyle { body, .. } => root_view = body,
-            _ => break,
-        }
-    }
-    if root_view.len() != 1 {
-        // LLP 1116.018: a message that names no edit lets a repair regroup
-        // the screen and drop what does not fit; this one keeps every node.
-        let names: Vec<String> = root_view
-            .iter()
-            .map(|n| match n {
-                Node::Element { tag, .. } => format!("`{tag}`"),
-                Node::Use { name, .. } => format!("`{name}`"),
-                _ => "a region".into(),
-            })
-            .collect();
-        return Err(err_one(
-            "lower-one-root",
-            format!(
-                "wrap the view's {} top-level nodes ({}) in one `column` to stack them, or one `row` to put them side by side, each node unchanged under it: the root view is exactly one node",
-                root_view.len(),
-                names.join(", ")
-            ),
-            root_view.get(1).map_or(root.span, Node::span),
-        ));
-    }
-    if !matches!(root_view[0], Node::Element { .. }) {
-        return Err(err_one(
-            "lower-root-region",
-            "the root of a view is a node; an `if`, `for`, or `match` cannot be the root (LLP 1010 §1: a keyed root could not reorder) — put it inside a `column` or a `main`",
-            root_view[0].span(),
-        ));
-    }
+    check_root(root)?;
     if l.cx.stops_before_view() {
         return Err(Vec::new());
     }

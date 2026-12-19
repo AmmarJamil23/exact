@@ -1,41 +1,6 @@
 //! Page fields shared with native host sampling.
 pub use exact_plan::page::*;
 
-use exact_plan::{Plan, TypeKind, Value};
-
-/// The synchronous page answer used by both baking and browser prerender.
-pub fn static_answer(plan: &Plan, shape: exact_plan::TypesId) -> Result<Value, String> {
-    let ty = plan.type_(shape);
-    if ty.kind != TypeKind::Record {
-        return Err("exactPage() answers a record".into());
-    }
-    let page = Page::default();
-    let mut values = Vec::with_capacity(ty.fields.len as usize);
-    for f in ty.fields.iter() {
-        let field = plan.field(f);
-        let name = plan.str(field.name);
-        let value = match name {
-            "name" => Value::str(""),
-            _ => page.field(name).ok_or_else(|| {
-                format!(
-                    "exactPage() has no field `{name}`. Choose from {}.",
-                    FIELDS.join(", ")
-                )
-            })?,
-        };
-        if !value.conforms(plan, field.ty) {
-            let expected = match value {
-                Value::Bool(_) => "bool",
-                Value::Number(_) => "number",
-                _ => "string",
-            };
-            return Err(format!("exactPage() expects `{name}: {expected}`"));
-        }
-        values.push(value);
-    }
-    Ok(Value::record(values))
-}
-
 #[cfg(test)]
 mod tests {
     use super::Page;

@@ -1275,7 +1275,7 @@ pub fn check_declarations(
 /// Check a file: shared declarations, then every component. The first
 /// refusal, as [`check_all`] orders them.
 pub fn check(file: &File, style_attr: fn(&str) -> bool) -> Result<Checked<'_>, TypeError> {
-    check_with_sites(file, (false, true, true), style_attr, None)
+    check_with_sites(file, (false, true, true), style_attr, None, None)
         .0
         .map_err(|mut all| all.swap_remove(0))
 }
@@ -1290,7 +1290,7 @@ pub fn check_all(
     style_attr: fn(&str) -> bool,
     strings: Option<Arc<strings::Strings>>,
 ) -> Result<Checked<'_>, Vec<TypeError>> {
-    check_with_sites(file, (mapped, true, true), style_attr, strings).0
+    check_with_sites(file, (mapped, true, true), style_attr, strings, None).0
 }
 
 /// Like [`check_all`], forcing full syntactic expansion of all components (used by explicit
@@ -1301,7 +1301,7 @@ pub fn check_all_expanded(
     style_attr: fn(&str) -> bool,
     strings: Option<Arc<strings::Strings>>,
 ) -> Result<Checked<'_>, Vec<TypeError>> {
-    check_with_sites(file, (mapped, true, false), style_attr, strings).0
+    check_with_sites(file, (mapped, true, false), style_attr, strings, None).0
 }
 
 /// Like [`check_all`], also returning the typed [`HoleInfo`] map collected directly by the
@@ -1315,7 +1315,7 @@ pub fn check_all_with_holes(
     Result<Checked<'_>, Vec<TypeError>>,
     BTreeMap<Span, HoleInfo>,
 ) {
-    check_with_sites(file, (mapped, true, true), style_attr, strings)
+    check_with_sites(file, (mapped, true, true), style_attr, strings, None)
 }
 
 /// Check with declaration provenance and ownership identities, omitting caller spans.
@@ -1324,14 +1324,34 @@ pub fn check_all_for_verification(
     style_attr: fn(&str) -> bool,
     strings: Option<Arc<strings::Strings>>,
 ) -> Result<Checked<'_>, Vec<TypeError>> {
-    check_with_sites(file, (true, false, false), style_attr, strings).0
+    check_with_sites(file, (true, false, false), style_attr, strings, None).0
 }
+
+/// Check both arms with the compiler's value rules before a view is specialized.
+pub fn check_before_selection(
+    file: &File,
+    style_attr: fn(&str) -> bool,
+    strings: Option<Arc<strings::Strings>>,
+    element: ElementCheck,
+) -> Result<Checked<'_>, Vec<TypeError>> {
+    check_with_sites(
+        file,
+        (false, true, true),
+        style_attr,
+        strings,
+        Some(element),
+    )
+    .0
+}
+
+type ElementCheck = fn(&contract_syntax::Node, &Scope, &Shapes) -> Result<(), TypeError>;
 
 fn check_with_sites(
     file: &File,
     (capture_sites, capture_callers, allow_unexpanded): (bool, bool, bool),
     style_attr: fn(&str) -> bool,
     strings: Option<Arc<strings::Strings>>,
+    element: Option<ElementCheck>,
 ) -> (
     Result<Checked<'_>, Vec<TypeError>>,
     BTreeMap<Span, HoleInfo>,
@@ -1379,6 +1399,7 @@ fn check_with_sites(
         ..ComponentTypes::default()
     });
     let mut sink = Sink::default();
+    sink.element = element;
     for refusal in std::mem::take(&mut types.shapes.refused) {
         sink.push(refusal);
     }

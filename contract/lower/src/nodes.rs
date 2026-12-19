@@ -340,7 +340,12 @@ impl Lowerer<'_> {
         crate::tables::check(tag, parent_tag, self.in_dl_group, expanded, children, *span)?;
         controls::check_progress(tag, expanded, children)?;
         crate::live_time::check(tag, expanded, *span)?;
-        let alert = self.check_menu_shapes(tag, expanded, children, *span)?;
+        let class = grouped::ClassRows {
+            rows: &|a| self.class_rows(a),
+            without_inherited: &|a| self.without_inherited(a),
+            cx: Some(&self.cx),
+        };
+        let alert = class.check_menu_shapes(tag, expanded, children, *span)?;
         let parted = self.alert_parts(tag, expanded, children, alert, *span, *instance);
         let children: &[Node] = parted.as_deref().unwrap_or(children);
         let closedby = menus::implied_closedby(tag, expanded, *span, alert);
@@ -358,11 +363,7 @@ impl Lowerer<'_> {
                 sections = Some(grouped::sections(
                     list,
                     children,
-                    grouped::ClassRows {
-                        rows: &|a| self.class_rows(a),
-                        without_inherited: &|a| self.without_inherited(a),
-                        cx: Some(&self.cx),
-                    },
+                    class,
                     &self.declaration_arms,
                 )?);
                 (

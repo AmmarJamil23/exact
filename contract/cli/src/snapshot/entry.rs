@@ -774,22 +774,7 @@ pub(super) fn compile_file(
         0,
     )
     .map_err(|m| fail(format!("entry {} preview: {m}", widget.kind)))?;
-    let mut reached = HashSet::from([root.name.clone()]);
-    loop {
-        let before = reached.len();
-        for c in &file.components {
-            if reached.contains(&c.name) {
-                Node::walk(&c.view).for_each(|n| {
-                    if let Node::Use { name, .. } = n {
-                        reached.insert(name.clone());
-                    }
-                });
-            }
-        }
-        if reached.len() == before {
-            break;
-        }
-    }
+    let reached = contract_lower::reachable_components(&file, std::slice::from_ref(&root.name));
     file.components.retain(|c| reached.contains(&c.name));
     let routes = file.routes.take();
     file.tests.clear();

@@ -615,6 +615,149 @@ pub fn lint_with_views(
     lint_components(file, Some(views), |_| true)
 }
 
+/// Check computed values in the lexical scope the type checker used.
+pub fn check_view_values(
+    node: &Node,
+    scope: &contract_types::Scope,
+    shapes: &contract_types::Shapes,
+) -> Result<(), contract_types::TypeError> {
+    use contract_types::{infer, TypeError};
+    use tags::AttrTarget::*;
+    use values::PropSyntax::*;
+    let Node::Element {
+        tag,
+        positional,
+        attrs,
+        ..
+    } = node
+    else {
+        return Ok(());
+    };
+    let Some(kind) = tags::tag(tag) else {
+        return Ok(());
+    };
+    let cx = crate::cx::LowerCx::default();
+    let error = |e: LowerError| TypeError::new(e.id, e.message, e.span);
+    if let (Some(prop), Some(e)) = (kind.positional, positional.first()) {
+        values::check_prop_value(&cx, tag, e, e.span(), prop, &infer(e, scope, shapes)?)
+            .map_err(error)?;
+    }
+    for a in attrs {
+        let Some(target) = tags::attr_valued(&a.name, &a.value) else {
+            continue;
+        };
+        let Ok(ty) = infer(&a.value, scope, shapes) else {
+            continue;
+        };
+        match target {
+            Styles(rows) if !matches!(a.value, Expr::Str(..) | Expr::Number(..)) => {
+                values::check_style_value(&cx, a, rows, &ty, &[], scope, shapes)
+            }
+            Prop(p) | InvertedBoolProp(p)
+                if !matches!(
+                    values::prop_syntax(&a.name, p),
+                    GlassGroup | IntersectMargin | SplitWidth | AriaBool | Atoms
+                ) && !matches!(
+                    a.name.as_str(),
+                    "navigationTabAccessory" | "midiinputs" | "drop-reject"
+                ) =>
+            {
+                values::check_prop_value(&cx, &a.name, &a.value, a.span, p, &ty)
+            }
+            _ => continue,
+        }
+        .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// Check both arms of the expanded view before selecting a platform.
+pub fn check_view_structure(checked: &contract_types::Checked<'_>) -> Result<(), Vec<LowerError>> {
+    use crate::{controls, grouped, tables};
+    let root = &checked.expanded.root;
+    crate::check_root(root)?;
+    let refusals = crate::warnings::refusals_view(&root.view);
+    if !refusals.is_empty() {
+        return Err(refusals);
+    }
+    let arms = grouped::declaration_arms(&checked.expanded);
+    let style = |name: &str| {
+        checked
+            .file
+            .styles
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.attrs.as_slice())
+    };
+    let class = grouped::ClassRows {
+        rows: &|attrs| crate::class::rows(attrs, &style, &[]),
+        without_inherited: &|_| None,
+        cx: None,
+    };
+    let mut todo = vec![(root.view.as_slice(), None, false)];
+    while let Some((nodes, parent, group)) = todo.pop() {
+        for node in nodes {
+            let Node::Element {
+                tag,
+                attrs,
+                children,
+                span,
+                ..
+            } = node
+            else {
+                todo.extend(node.child_lists().map(|list| (list, parent, group)));
+                continue;
+            };
+            controls::check_nesting(tag, parent, *span)?;
+            controls::check_search_results(tag, parent, attrs)?;
+            if let Some(kind) = tags::tag(tag) {
+                controls::check_link_interactions(tag, kind.node_type, attrs)?;
+            }
+            controls::check_progress(tag, attrs, children)?;
+            tables::check(tag, parent, group, attrs, children, *span)?;
+            crate::live_time::check(tag, attrs, *span)?;
+            class.check_menu_shapes(tag, attrs, children, *span)?;
+            if tag == "list" {
+                let mut rows = class
+                    .expand(attrs)?
+                    .map(|(_, rows)| rows)
+                    .unwrap_or_default();
+                rows.extend_from_slice(attrs);
+                tags::validate_list(tag, &rows, *span)?;
+                if let Some(sheet) = grouped::sheet(tag, &rows)? {
+                    grouped::sections(sheet, children, class, &arms)?;
+                }
+            }
+            todo.push((
+                children,
+                Some(tag),
+                parent == Some("dl") && tables::is_div(tag),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Component uses reachable from the given entry points.
+pub fn reachable_components(file: &File, roots: &[String]) -> std::collections::BTreeSet<String> {
+    let components: std::collections::HashMap<_, _> =
+        file.components.iter().map(|c| (&c.name, c)).collect();
+    let mut reached = std::collections::BTreeSet::new();
+    let mut todo: Vec<_> = roots.iter().collect();
+    while let Some(name) = todo.pop() {
+        if let Some(c) = components
+            .get(name)
+            .filter(|_| reached.insert(name.clone()))
+        {
+            todo.extend(Node::walk(&c.view).filter_map(|node| match node {
+                Node::Use { name, .. } => Some(name),
+                _ => None,
+            }));
+        }
+    }
+    reached
+}
+
 /// A bad literal value (`color="notacolor"`) in a component of the root's
 /// file that nothing the root renders uses (LLP 1156.005 D3). Lowering walks
 /// from the root, so without this it built clean and was refused only at the
@@ -631,38 +774,11 @@ pub fn lint_unused_with_views(
     let Some(root) = file.components.first() else {
         return Vec::new();
     };
-    let mut reached = vec![false; file.components.len()];
-    reached[0] = true;
-    let mut todo = vec![0];
-    while let Some(i) = todo.pop() {
-        fn uses<'n>(nodes: &'n [Node], out: &mut Vec<&'n str>) {
-            for n in nodes {
-                match n {
-                    Node::Use { name, children, .. } => {
-                        out.push(name);
-                        uses(children, out);
-                    }
-                    node => {
-                        for list in node.child_lists() {
-                            uses(list, out);
-                        }
-                    }
-                }
-            }
-        }
-        let mut names = Vec::new();
-        uses(&file.components[i].view, &mut names);
-        for name in names {
-            for (j, c) in file.components.iter().enumerate() {
-                if c.name == name && !reached[j] {
-                    reached[j] = true;
-                    todo.push(j);
-                }
-            }
-        }
-    }
+    let reached = reachable_components(file, std::slice::from_ref(&root.name));
     let own = root.span.source_id;
-    let unused = |i: usize| !reached[i] && file.components[i].span.source_id == own;
+    let unused = |i: usize| {
+        !reached.contains(&file.components[i].name) && file.components[i].span.source_id == own
+    };
     // The lint stands beside a type error; as the only verdict it may judge
     // only what needs no context: a literal value outside SVG (whose
     // attributes lowering renames). An attribute's name, a value read from a

@@ -444,9 +444,6 @@ impl Census {
                             _ => None,
                         })
                     });
-                if let Some(hint) = d.range.as_ref().and_then(|r| map.platform_hint(&r.file, r.line)) {
-                    d.message.push_str(hint);
-                }
                 d
             })
             .collect()

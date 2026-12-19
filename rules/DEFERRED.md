@@ -118,14 +118,14 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
-- **Local page platform comparisons** (LLP 1207 D8, LLP 1258.003 D4).
+- **Direct page platform comparisons in view `if`** (LLP 1207 D8, LLP 1258.003 D4).
   Granted on 2026-12-19 under the owner's delegation, pending ratification.
   The consumer is a shared two-route client shell with web pointer styles
-  and native pull to refresh. For a named target the Contract compiler may
-  admit only the arm selected by a comparison of the component's own
-  unconditional `exactPage().platform` with a host name. The waiver covers
-  no new syntax, general constant propagation or propagation through
-  props or injections.
+  and iOS pull to refresh. A named target may admit just the selected arm
+  when the entire condition compares the platform of the component's own
+  unconditional built-in `exactPage()` resource with a host name using
+  `==` or `!=` in either order. This adds no syntax or general constant
+  propagation. Bindings, props and injections carry no proof.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,

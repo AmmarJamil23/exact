@@ -54,9 +54,7 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
-    pub(crate) selected: Option<Box<File>>,
     pub(crate) platform: Option<&'static str>,
-    pub(crate) forwarded: std::collections::BTreeSet<(u32, u32)>,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -180,6 +178,11 @@ impl Sources {
     pub(crate) fn path(&self, span: contract_syntax::Span) -> &Path {
         &self.paths[span.source_id as usize]
     }
+
+    pub(crate) fn resolve_all(&self, all: Vec<impl Into<CompileError>>) -> Vec<CompileError> {
+        all.into_iter().map(|e| self.resolve(e.into())).collect()
+    }
+
     pub(crate) fn resolve(&self, mut error: CompileError) -> CompileError {
         error.file = Some(self.path(error.span).into());
         for related in error.related.iter_mut() {
@@ -291,13 +294,8 @@ impl Loader<'_, '_> {
         path: &Path,
         authored: Result<(), Vec<CompileError>>,
     ) -> Result<File, Vec<CompileError>> {
-        let resolve = |sources: &Sources, all: Vec<CompileError>| {
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>()
-        };
         if let Err(all) = authored.and_then(|()| self.load_inputs()) {
-            return Err(resolve(&self.sources, all));
+            return Err(self.sources.resolve_all(all));
         }
         self.check_collection_count(self.units.iter())?;
         // Each component's `param.` names, as their tokens (LLP 1121 D15),
@@ -329,7 +327,7 @@ impl Loader<'_, '_> {
                 .map(CompileError::from),
         );
         if !params_refused.is_empty() {
-            return Err(resolve(&self.sources, params_refused));
+            return Err(self.sources.resolve_all(params_refused));
         }
         // The design, read before scoping: its motion tokens, and the params of
         // those kinds, are written into the views first (`contract_lower::motion`).
@@ -358,10 +356,7 @@ impl Loader<'_, '_> {
             let all: Vec<_> = params.iter().chain(&designed).cloned().collect();
             refused.extend(contract_lower::params::collisions(&all));
             if !refused.is_empty() {
-                return Err(resolve(
-                    &self.sources,
-                    refused.into_iter().map(CompileError::from).collect(),
-                ));
+                return Err(self.sources.resolve_all(refused));
             }
         }
         let identities: Vec<String> = self
@@ -382,22 +377,21 @@ impl Loader<'_, '_> {
         match self.scope() {
             Ok((mut file, mut scopes)) => {
                 contract_syntax::normalize_merged(&mut file)
-                    .map_err(|e| resolve(&self.sources, vec![e.into()]))?;
+                    .map_err(|e| self.sources.resolve_all(vec![e]))?;
                 let escaped = contract_lower::params::escaped(&file, &owned);
                 if !escaped.is_empty() {
-                    let all = escaped.into_iter().map(CompileError::from).collect();
-                    return Err(resolve(&self.sources, all));
+                    return Err(self.sources.resolve_all(escaped));
                 }
                 file.library = library.components;
                 file.library_packages = library.packages;
                 file.design = design;
                 file.package_designs = package_designs;
                 crate::modules::desugar(&mut file, &scopes)
-                    .map_err(|all| resolve(&self.sources, all))?;
+                    .map_err(|all| self.sources.resolve_all(all))?;
                 self.sources.entry_names = std::mem::take(&mut scopes[0].names);
                 Ok(file)
             }
-            Err(all) => Err(resolve(&self.sources, all)),
+            Err(all) => Err(self.sources.resolve_all(all)),
         }
     }
 }
@@ -724,9 +718,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
-                selected: None,
                 platform: None,
-                forwarded: Default::default(),
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],

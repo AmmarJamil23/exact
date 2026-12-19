@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Targets accepted by the Contract build command.
-pub use exact_plan::page::PLATFORMS as MODULE_TARGETS;
+pub const MODULE_TARGETS: &[&str] = &["ios", "macos", "tvos", "android", "web", "linux", "windows"];
 
 fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
     plan.modules.iter().filter_map(|row| {
@@ -262,6 +262,8 @@ pub(crate) struct WebProvider {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SavedAdmission<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    platform: Option<String>,
     digest: String,
     role: String,
     importer: String,
@@ -352,6 +354,7 @@ fn encode_admission(
         }
     }
     serde_json::to_string(&SavedAdmission {
+        platform: sources.platform.map(str::to_owned),
         digest: plan_digest(bytes),
         role: role.into(),
         importer: portable_path(&sources.admission_importer),
@@ -530,6 +533,11 @@ fn read_package_admission(
         serde_json::from_slice(&record).map_err(|error| refuse(&error.to_string()))?;
     if record.digest != plan_digest(bytes) {
         return Err(refuse("the sidecar belongs to different plan bytes"));
+    }
+    if let Some(host) = record.platform.as_deref().filter(|&h| h != "web") {
+        return Err(refuse(&format!(
+            "this plan selected {host} views and cannot run on web"
+        )));
     }
     if record.role != role {
         return Err(refuse(&format!(

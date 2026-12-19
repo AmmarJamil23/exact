@@ -462,102 +462,65 @@ impl Loader<'_, '_> {
                     key: other_key,
                     text: src,
                 }) => {
-                    let mut decl_files = std::mem::take(&mut self.declaration_files);
-                    let (
-                        pkgs,
-                        providers,
-                        admitted_watch,
-                        edge_errors,
-                        refused_errors,
-                        decl_diags,
-                        complete,
-                    ) = {
-                        let mut loader =
-                            Loader::new(self.cx, app_root, &entry, entry.clone(), &src, &other_key);
-                        std::mem::swap(&mut loader.declaration_files, &mut decl_files);
-                        let boundary = loader
-                            .declaration_files
-                            .boundary
-                            .replace(app_root.to_path_buf());
-                        let calls = loader.load_for_admission(
-                            &other_key,
-                            &src,
-                            roots(&other_key),
-                            Some(&app_root.join("app.ts")),
-                            &manifest,
-                            target,
-                        );
-                        let complete = loader.complete();
-                        let borrowed_pkgs = loader.packages(&calls);
-                        let providers = crate::module_targets::source_web_providers(
-                            app_root,
-                            &manifest,
-                            &loader.sources,
-                            borrowed_pkgs.iter().map(|(index, _)| *index),
-                            provider_lookups.as_mut(),
-                        );
-                        let pkgs: Vec<(
-                            usize,
-                            String,
-                            BTreeSet<String>,
-                            Option<crate::preflight::PackageRequirements>,
-                        )> = borrowed_pkgs
-                            .iter()
-                            .map(|(idx, p)| {
-                                (
-                                    *idx,
-                                    p.name.to_owned(),
-                                    p.operations.iter().map(|s| (*s).to_owned()).collect(),
-                                    p.metadata.cloned(),
-                                )
-                            })
-                            .collect();
-                        let admitted_watch = if capture_watch
-                            && watch_path.as_ref() == Some(&loader.root_given)
-                            && complete
-                        {
-                            loader.sources.package_admission =
-                                loader.package_records(&borrowed_pkgs, &providers);
-                            loader.sources.admission_importer = loader.sources.paths[0]
-                                .canonicalize()
-                                .ok()
-                                .and_then(|path| {
-                                    path.parent()?
-                                        .strip_prefix(app_root)
-                                        .ok()
-                                        .map(Path::to_path_buf)
-                                })
-                                .unwrap_or_default();
-                            loader.sources.manifest = Some(manifest.clone());
-                            let path = loader.root_given.clone();
-                            let loaded = loader.finish(&path, Ok(()));
-                            let refused = std::mem::take(&mut loader.refused);
-                            Some(Box::new(
-                                refused.join(loaded).map(|file| (file, loader.sources)),
-                            ))
-                        } else {
-                            None
-                        };
-                        loader.declaration_files.boundary = boundary;
-                        std::mem::swap(&mut loader.declaration_files, &mut decl_files);
-                        (
-                            pkgs,
-                            providers,
-                            admitted_watch,
-                            loader.edge_errors,
-                            loader.refused.errors,
-                            loader.declaration_diagnostics,
-                            complete,
-                        )
-                    };
-                    self.declaration_files = decl_files;
-                    roster_complete &= complete;
-                    if let Some(watch_loaded) = admitted_watch {
-                        self.sources.admitted_watch = Some(watch_loaded);
+                    let mut loader =
+                        Loader::new(self.cx, app_root, &entry, entry.clone(), &src, &other_key);
+                    loader.declaration_files = std::mem::take(&mut self.declaration_files);
+                    let calls = loader.load_for_admission(
+                        &other_key,
+                        &src,
+                        roots(&other_key),
+                        Some(&app_root.join("app.ts")),
+                        &manifest,
+                        target,
+                    );
+                    let complete = loader.complete();
+                    let borrowed_pkgs = loader.packages(&calls);
+                    let providers = crate::module_targets::source_web_providers(
+                        app_root,
+                        &manifest,
+                        &loader.sources,
+                        borrowed_pkgs.iter().map(|(index, _)| *index),
+                        provider_lookups.as_mut(),
+                    );
+                    let pkgs: Vec<(
+                        usize,
+                        String,
+                        BTreeSet<String>,
+                        Option<crate::preflight::PackageRequirements>,
+                    )> = borrowed_pkgs
+                        .iter()
+                        .map(|(idx, p)| {
+                            (
+                                *idx,
+                                p.name.to_owned(),
+                                p.operations.iter().map(|s| (*s).to_owned()).collect(),
+                                p.metadata.cloned(),
+                            )
+                        })
+                        .collect();
+                    if capture_watch && watch_path.as_ref() == Some(&loader.root_given) && complete
+                    {
+                        loader.sources.package_admission =
+                            loader.package_records(&borrowed_pkgs, &providers);
+                        loader.sources.admission_importer = other_key
+                            .parent()
+                            .and_then(|dir| dir.strip_prefix(app_root).ok())
+                            .unwrap_or_else(|| Path::new(""))
+                            .to_path_buf();
+                        loader.sources.manifest = Some(manifest.clone());
+                        let path = loader.root_given.clone();
+                        let loaded = loader.finish(&path, Ok(()));
+                        let refused = std::mem::take(&mut loader.refused);
+                        self.sources.admitted_watch = Some(Box::new(
+                            refused.join(loaded).map(|file| (file, loader.sources)),
+                        ));
                     }
-                    self.edge_errors.extend(edge_errors);
-                    self.edge_errors.extend(refused_errors);
-                    self.declaration_diagnostics.extend(decl_diags);
+                    self.declaration_files = loader.declaration_files;
+                    roster_complete &= complete;
+                    self.edge_errors.extend(loader.edge_errors);
+                    self.edge_errors.extend(loader.refused.errors);
+                    self.declaration_diagnostics
+                        .extend(loader.declaration_diagnostics);
                     other_results.push((pkgs, providers));
                 }
                 Err(mut error) => {
@@ -710,23 +673,14 @@ impl Loader<'_, '_> {
             }
         }
         let mut imports = self.admission_scopes();
-        if primary {
-            self.sources.platform = MODULE_TARGETS
-                .iter()
-                .copied()
-                .find(|&name| target == Some(name));
-        }
         let (roots, reached) = self.reached(imports.as_ref(), primary, &names);
         let mut tags = BTreeSet::new();
         for &(unit, index) in &reached {
-            for node in Node::walk(&self.units[unit].file.components[index].view) {
-                if let Node::Element { tag, .. } = node {
-                    if contract_lower::is_module_tag(tag) {
-                        tags.insert(
-                            scoped(imports.as_ref(), unit, super::Kind::Component, tag).to_owned(),
-                        );
-                    }
-                }
+            let view = &self.units[unit].file.components[index].view;
+            for (tag, _) in contract_lower::module_tags_in(view) {
+                tags.insert(
+                    scoped(imports.as_ref(), unit, super::Kind::Component, &tag).to_owned(),
+                );
             }
         }
         let before = self.units.len();
@@ -761,16 +715,24 @@ impl Loader<'_, '_> {
         self.imports = imports;
         self.keep_going = false;
         self.check_local_tags(manifest);
-        if let Some(host) = self.sources.platform {
+        if let Some(&host) = MODULE_TARGETS
+            .iter()
+            .find(|&&h| primary && Some(h) == target)
+        {
             // This scan only schedules resolution. Imports may rename a device source.
-            let device = self.units.iter().any(|u| {
-                u.file.components.iter().chain(&u.file.members).any(|c| {
-                    c.resources
-                        .iter()
-                        .any(contract_syntax::inline::reads_device)
-                })
-            });
-            if device && self.complete() {
+            let components = || {
+                self.units
+                    .iter()
+                    .flat_map(|u| u.file.components.iter().chain(&u.file.members))
+            };
+            let device = components()
+                .flat_map(|c| &c.resources)
+                .any(contract_syntax::inline::reads_device);
+            let candidate = device
+                && components()
+                    .flat_map(|c| Node::walk(&c.view))
+                    .any(|node| crate::platform::comparison(node).is_some());
+            if candidate && self.complete() {
                 if let Err(errors) = self.resolve_target(manifest, host, &names) {
                     self.edge_errors.extend(errors);
                 }
@@ -784,7 +746,11 @@ impl Loader<'_, '_> {
                     &mut self.edge_errors,
                 );
             }
-            if let Some(file) = self.sources.selected.as_deref_mut() {
+            if let Some(file) = self
+                .resolved
+                .as_mut()
+                .filter(|_| self.sources.platform.is_some())
+            {
                 tags = contract_lower::module_tags(file)
                     .into_iter()
                     .map(|(tag, _)| tag)
@@ -819,33 +785,58 @@ impl Loader<'_, '_> {
         calls
     }
 
-    // Only the resolved declarations can identify the built-in page. Retain
-    // the original for language checks and share the selection with lowering.
     fn resolve_target(
         &mut self,
         manifest: &Manifest,
-        host: &str,
+        host: &'static str,
         names: &[String],
     ) -> Result<(), Vec<CompileError>> {
-        let roots: Vec<_> = names
-            .iter()
-            .map(|name| scoped(self.imports.as_ref(), 0, super::Kind::Component, name).to_owned())
-            .collect();
         self.sources.manifest = Some(manifest.clone());
         self.resolved = Some(self.finish(&self.root_given.clone(), Ok(()))?);
-        let file = self.resolved.as_ref().unwrap();
-        let (selected, live) = crate::platform::select(file, host, &roots)
-            .map_err(|e| vec![self.sources.resolve(e)])?;
+        let file = self.resolved.as_mut().unwrap();
+        let sources = &self.sources;
+        let sites = crate::platform::sites(file).map_err(|e| sources.resolve(e))?;
+        let mut roots: Vec<_> = names
+            .iter()
+            .map(|n| sources.entry_name(super::Kind::Component, n).to_owned())
+            .collect();
+        roots.extend(file.components.first().map(|c| c.name.clone()));
+        if !sites.is_empty() {
+            let strings = crate::strings::load_with_manifest(self.manifest_root, manifest)?;
+            let checked = contract_types::check_before_selection(
+                file,
+                contract_lower::tags::style,
+                strings,
+                contract_lower::check_view_values,
+            )
+            .map_err(|es| sources.resolve_all(es))?;
+            contract_analyze::check_all(&checked).map_err(|es| sources.resolve_all(es))?;
+            contract_lower::check_view_structure(&checked).map_err(|es| sources.resolve_all(es))?;
+            let mut words = Vec::new();
+            let views = crate::native::check(file, manifest, &sources.views, sources, &mut words)?;
+            if !words.is_empty() {
+                return Err(words);
+            }
+            let declared = views.into_iter().map(|v| (v.tag, v.declared)).collect();
+            let errors = contract_lower::lint_with_views(file, &declared);
+            if !errors.is_empty() {
+                return Err(sources.resolve_all(errors));
+            }
+            crate::platform::select(file, &sites, host, &mut roots);
+            self.sources.platform = Some(host);
+        }
+        let reached = contract_lower::reachable_components(file, &roots);
+        if !sites.is_empty() {
+            file.components.retain(|c| reached.contains(&c.name));
+        }
         if matches!(host, "ios" | "android") {
-            let input = selected.as_ref().unwrap_or(file);
-            let reached = input
+            let live = file
                 .components
                 .iter()
                 .enumerate()
-                .filter_map(|(i, c)| live.contains(&c.name).then_some((0, i)));
-            check_images(host, &[input], reached, None, &mut self.edge_errors);
+                .filter_map(|(i, c)| reached.contains(&c.name).then_some((0, i)));
+            check_images(host, &[file], live, None, &mut self.edge_errors);
         }
-        self.sources.selected = selected.map(Box::new);
         Ok(())
     }
 
@@ -935,12 +926,8 @@ impl Loader<'_, '_> {
                     .iter()
                     .enumerate()
                     .map(move |(index, c)| {
-                        let key = imports
-                            .and_then(|(unique, _)| {
-                                unique[unit].get(&(super::Kind::Component, c.name.clone()))
-                            })
-                            .unwrap_or(&c.name);
-                        (key.as_str(), (unit, index))
+                        let key = scoped(imports, unit, super::Kind::Component, &c.name);
+                        (key, (unit, index))
                     })
             })
             .collect();
@@ -1153,19 +1140,12 @@ impl Loader<'_, '_> {
                     Origin::Pinned(name) | Origin::Package { name, .. } => name,
                     _ => return None,
                 };
+                let imports = self.imports.as_ref().filter(|_| self.resolved.is_none());
                 let mut operations: BTreeSet<_> = self
                     .package_modules(index)
                     .filter(|m| {
                         m.imported
-                            || if self.resolved.is_some() {
-                                calls.contains(&m.name)
-                            } else {
-                                self.imports.as_ref().is_some_and(|(unique, _)| {
-                                    unique[index]
-                                        .get(&(super::Kind::Call, m.name.clone()))
-                                        .is_some_and(|name| calls.contains(name))
-                                })
-                            }
+                            || calls.contains(scoped(imports, index, super::Kind::Call, &m.name))
                     })
                     .map(|m| m.declared.as_str())
                     .collect();

@@ -365,7 +365,12 @@ impl CompileSession {
     /// Check `src` at `path` under this session's workspace policy, overlays, and Layer 1 cache
     /// (`LLP 1238.001`, `LLP 1243.003` D3).
     pub fn check_path_source(&mut self, path: &Path, src: &str) -> CheckReport {
-        self.with_cx(|cx| crate::edits::check_path_source_in(cx, path, src))
+        self.with_cx(|cx| crate::edits::check_path_source_in(cx, path, src, false))
+    }
+
+    /// Collect editor diagnostics before host admission. The host lowers selected views.
+    pub fn check_before_admission(&mut self, path: &Path, src: &str) -> CheckReport {
+        self.with_cx(|cx| crate::edits::check_path_source_in(cx, path, src, true))
     }
 
     /// Run `check_path_source` with a temporary per-call overlay map merged on top of the

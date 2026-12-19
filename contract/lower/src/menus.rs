@@ -5,7 +5,7 @@
 //! what its shape implies of its outside (LLP 1115.000 D13.4): an alert has
 //! none.
 
-use crate::{err, LowerError, Lowerer};
+use crate::{err, grouped::ClassRows, LowerError};
 use contract_syntax::{Attr, Expr, Node, Span};
 use exact_kernel_style::StyleId;
 
@@ -365,7 +365,7 @@ pub(crate) const HR: &[(StyleId, &str)] = &[
 /// confirmation, and its `closedby`, unless written, is what that
 /// confirmation does (LLP 1115 D6; LLP 1115.000 D13.4), so every host and
 /// the web's `dialog` behave alike. `alert` is whether its rows are an
-/// alert's ([`Lowerer::check_menu_shapes`]). **An alert has no outside:**
+/// alert's ([`ClassRows::check_menu_shapes`]). **An alert has no outside:**
 /// `closerequest`, so Escape and Back cancel it and a tap outside does
 /// nothing, as `UIAlertController(.alert)`, `NSAlert` and Material's dialog
 /// do. Any other shape is the platform's chooser (an action sheet, a menu),
@@ -488,7 +488,7 @@ impl Row<'_> {
     }
 }
 
-impl Lowerer<'_> {
+impl ClassRows<'_> {
     /// `hr` is void; a popover or `dialog` whose role is `alertdialog` is a
     /// confirmation, which an Apple host presents as the platform's sheet.
     /// Its rows are text, text fields when it is an alert (a prompt),
@@ -668,7 +668,7 @@ impl Lowerer<'_> {
                     tag, attrs, span, ..
                 } => {
                     let mut all = self
-                        .class_rows(attrs)
+                        .expand(attrs)
                         .ok()
                         .flatten()
                         .map_or_else(Vec::new, |(_, rows)| rows);

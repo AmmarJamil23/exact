@@ -50,7 +50,7 @@ pub(crate) fn compile_path_warned_in(
         warned,
         PathMode::Compile(ComponentTier::Frames),
     )
-    .map(ordinary)
+    .map(|result| ordinary(result.expect("compile requested")))
 }
 
 pub(crate) fn check_path_with_holes(
@@ -58,6 +58,7 @@ pub(crate) fn check_path_with_holes(
     path: &Path,
     src: &str,
     warnings: &mut Vec<CompileError>,
+    admission_follows: bool,
 ) -> (Result<(), Vec<CompileError>>, CheckedDiagnostics) {
     let mut checked = CheckedDiagnostics::default();
     // Render diagnostics need the sites from lowering, but no development map.
@@ -69,7 +70,7 @@ pub(crate) fn check_path_with_holes(
         false,
         contract_lower::Profile::Web,
         Some(warnings),
-        PathMode::Check(&mut checked),
+        PathMode::Check(&mut checked, admission_follows),
     );
     (res.map(|_| ()), checked)
 }
@@ -93,12 +94,12 @@ pub(crate) fn compile_path_warned_inline(
         warned,
         PathMode::Compile(ComponentTier::Inline),
     )
-    .map(ordinary)
+    .map(|result| ordinary(result.expect("compile requested")))
 }
 
 enum PathMode<'a> {
     Compile(ComponentTier),
-    Check(&'a mut CheckedDiagnostics),
+    Check(&'a mut CheckedDiagnostics, bool),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -111,14 +112,14 @@ fn compile_path_lowered(
     profile: contract_lower::Profile,
     warned: Option<&mut Vec<CompileError>>,
     mut mode: PathMode<'_>,
-) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+) -> Result<Option<(LoweredPlan, Option<SourceMap>)>, Vec<CompileError>> {
     let app_root = app_root(path)?;
     // A file's syntax refusals do not stop the passes after it: they check
     // what parsed, and the refusals lead what they report (`Refused::join`).
     let mut refused = sources::Refused::default();
     let (loaded, mut sources) =
         sources::load_partial_with_sources(cx, path, src, &app_root, &mut refused);
-    if let PathMode::Check(checked) = &mut mode {
+    if let PathMode::Check(checked, _) = &mut mode {
         checked.texts.extend(
             sources
                 .paths()
@@ -133,7 +134,14 @@ fn compile_path_lowered(
         // A language check runs before the selected host admits collections and streams.
         let (tier, checking, holes) = match mode {
             PathMode::Compile(tier) => (tier, false, None),
-            PathMode::Check(checked) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
+            PathMode::Check(_, true)
+                if !platform::sites(&file)
+                    .map_err(|e| sources.resolve(e))?
+                    .is_empty() =>
+            {
+                return Ok(None);
+            }
+            PathMode::Check(checked, _) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
         };
         sources.allow_web_options = checking;
         let target = (capture, surfaces, profile, checking, tier);
@@ -148,6 +156,7 @@ fn compile_path_lowered(
             holes,
             &mut refused,
         )
+        .map(Some)
     });
     // A warning about a program some of which was refused may be about what
     // is missing: none is said until the syntax is whole.
@@ -331,6 +340,9 @@ fn compile_loaded_lowered_with_holes(
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
+    if sources.platform.is_none() {
+        platform::sites(&file).map_err(|e| vec![sources.resolve(e)])?;
+    }
     if sources.manifest.is_none() {
         let (manifest, bytes) = Manifest::read_with_source(app_root).map_err(|message| {
             vec![CompileError {
@@ -378,11 +390,7 @@ fn compile_loaded_lowered_with_holes(
             BTreeMap::new(),
         )
         .map(ordinary)
-        .map_err(|all| {
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>()
-        })?;
+        .map_err(|all| sources.resolve_all(all))?;
         let map = sites.map(|sites| SourceMap::new(sites, sources, app_root, file));
         return Ok((LoweredPlan::Ordinary(plan), map));
     }
@@ -401,22 +409,19 @@ fn compile_loaded_lowered_with_holes(
         .collect();
     picker::check_manifest(&file, manifest)
         .and(orientationlock::check_manifest(&file, manifest))
-        .map_err(|all| {
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>()
-        })?;
+        .map_err(|all| sources.resolve_all(all))?;
     // Surface findings join the compile's own refusals; neither hides the other.
-    let surface: Vec<CompileError> = match surfaces.then(|| surface::arguments(&app_root)) {
-        Some(declared) => match declared.map_err(|e| vec![e])? {
-            Some(declared) => contract_analyze::check_surface_arguments(&file, &declared)
+    let surface = match surfaces
+        .then(|| surface::arguments(&app_root))
+        .transpose()
+        .map_err(|e| vec![e])?
+        .flatten()
+    {
+        Some(declared) => sources.resolve_all(
+            contract_analyze::check_surface_arguments(&file, &declared)
                 .err()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|e| sources.resolve(e.into()))
-                .collect(),
-            None => Vec::new(),
-        },
+                .unwrap_or_default(),
+        ),
         None => Vec::new(),
     };
     let joined = |mut all: Vec<CompileError>| {
@@ -427,34 +432,6 @@ fn compile_loaded_lowered_with_holes(
         ret.keep_paths(sources.paths());
     }
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
-    platform::check_literals(&file).map_err(|e| sources.resolve(e))?;
-    let (file, original) = if let Some(selected) = sources.selected.take() {
-        // Validate the original tree, including structural checks that depend on
-        // expansion. Only the selected tree reaches admission and publication.
-        compile_file_lowered_with_holes(
-            cx,
-            &file,
-            (Some(&app_root), Some(&manifest.json)),
-            strings.clone(),
-            (CaptureSites::None, profile, port, tier),
-            None,
-            None,
-            None,
-            declared_views.clone(),
-        )
-        .map_err(|errors| {
-            errors
-                .into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>()
-        })?;
-        (*selected, Some(file))
-    } else {
-        (file, None)
-    };
-    if sources.platform.is_some() && capture.is_mapped() {
-        sources.forwarded = platform::forwarded(&file);
-    }
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
         if let Some(routes) = &file.routes {
@@ -549,42 +526,31 @@ fn compile_loaded_lowered_with_holes(
         &serde_json::Value::Null
     };
     let assets = (Some(app_root.as_path()), Some(json));
-    let compiled = match warned.as_deref_mut() {
-        Some(warned) => {
-            let mut own = grants::check(&file, &app_root, strings.as_deref());
-            own.extend(shortcut_warnings_with_manifest(
-                &file,
-                &app_root,
-                Some(manifest),
-            ));
-            let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
-            own.extend(fallbacks.map(CompileError::warning));
-            let compiled = compile_file_lowered_with_holes(
-                cx,
-                &file,
-                assets,
-                strings,
-                target,
-                Some(&mut own),
-                Some(&mut finish_account),
-                holes_out,
-                declared_views,
-            );
-            warned.extend(own.into_iter().map(|e| sources.resolve(e)));
-            compiled
-        }
-        None => compile_file_lowered_with_holes(
-            cx,
+    let mut own = Vec::new();
+    if warned.is_some() {
+        own = grants::check(&file, &app_root, strings.as_deref());
+        own.extend(shortcut_warnings_with_manifest(
             &file,
-            assets,
-            strings,
-            target,
-            None,
-            Some(&mut finish_account),
-            holes_out,
-            declared_views,
-        ),
-    };
+            &app_root,
+            Some(manifest),
+        ));
+        let fallbacks = contract_lower::var_tokens::fallback_warning(&sources.var_fallbacks);
+        own.extend(fallbacks.map(CompileError::warning));
+    }
+    let compiled = compile_file_lowered_with_holes(
+        cx,
+        &file,
+        assets,
+        strings,
+        target,
+        warned.is_some().then_some(&mut own),
+        Some(&mut finish_account),
+        holes_out,
+        declared_views,
+    );
+    if let Some(warnings) = warned.as_deref_mut() {
+        warnings.extend(own.into_iter().map(|e| sources.resolve(e)));
+    }
     if let Some(errors) = finalization_errors {
         return Err(joined(errors));
     }
@@ -594,11 +560,7 @@ fn compile_loaded_lowered_with_holes(
                 all.insert(0, error);
             }
         }
-        joined(
-            all.into_iter()
-                .map(|e| sources.resolve(e))
-                .collect::<Vec<_>>(),
-        )
+        joined(sources.resolve_all(all))
     })?;
     if !surface.is_empty() {
         return Err(cap_diagnostics(surface));
@@ -627,7 +589,7 @@ fn compile_loaded_lowered_with_holes(
         lowered,
         sites
             .filter(|_| !checking)
-            .map(|sites| SourceMap::new(sites, sources, &app_root, original.unwrap_or(file))),
+            .map(|sites| SourceMap::new(sites, sources, &app_root, file)),
     ))
 }
 
@@ -694,24 +656,6 @@ pub(crate) fn compile_file_once(
     .map(ordinary)
 }
 
-pub(crate) fn compile_file_inline(
-    file: &File,
-    asset_root: Option<&Path>,
-    strings: Option<std::sync::Arc<contract_types::strings::Strings>>,
-    capture: CaptureSites,
-    profile: contract_lower::Profile,
-) -> Result<(Plan, Option<contract_lower::Sites>), Vec<CompileError>> {
-    compile_file_lowered(
-        file,
-        (asset_root, None),
-        strings,
-        (capture, profile, false, ComponentTier::Inline),
-        None,
-        None,
-    )
-    .map(ordinary)
-}
-
 /// [`compile_file_once`] for a target that carries the collection port when `port`: the
 /// lowering call is the port's, and nothing else differs.
 pub(crate) fn compile_file_lowered<'a>(
@@ -723,7 +667,7 @@ pub(crate) fn compile_file_lowered<'a>(
     finalize_account: Option<&'a mut FinalizeAccount<'a>>,
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
-    platform::check_literals(file)?;
+    platform::sites(file)?;
     compile_file_lowered_with_holes(
         &mut cx,
         file,
@@ -906,7 +850,7 @@ fn compile_file_lowered_with_holes<'a>(
                     if plan.str(row.source) != exact_plan_analysis::page::SOURCE {
                         continue;
                     }
-                    if let Err(message) = exact_plan_analysis::page::static_answer(plan, row.ty) {
+                    if let Err(message) = bake::page_answer(plan, row.ty) {
                         let root = &checked.expanded.root;
                         let decl = root.resources.iter().find(|r| r.name == plan.str(row.name));
                         return Err(vec![contract_lower::LowerError {

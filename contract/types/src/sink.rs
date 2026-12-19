@@ -78,6 +78,7 @@ pub(crate) fn err_dependent<T>(
 /// diagnostic only when there is no earlier error to explain it.
 #[derive(Debug, Default)]
 pub(crate) struct Sink {
+    pub(crate) element: Option<crate::ElementCheck>,
     pub(crate) errors: Vec<TypeError>,
     pub(crate) holes: BTreeMap<Span, HoleInfo>,
     pub(crate) surfaces: Option<SurfaceArguments>,

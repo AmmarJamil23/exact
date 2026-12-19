@@ -334,7 +334,6 @@ fn viewport_publication() {
         "motion",
         "contrast",
         "tints",
-        "page-platform",
         "data",
         "gated",
         "refused",

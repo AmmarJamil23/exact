@@ -56,10 +56,7 @@ pub use grants::kept_names as kept_secret_names;
 pub mod lean;
 mod lowered;
 mod platform;
-use lowered::{
-    compile_file_inline, compile_file_once, compile_loaded, compile_path_warned,
-    compile_path_warned_inline,
-};
+use lowered::{compile_file_once, compile_loaded, compile_path_warned, compile_path_warned_inline};
 mod manifest;
 mod migrate_styles;
 pub use migrate_styles::migrate_source;
@@ -395,15 +392,20 @@ fn vars(file: &mut contract_syntax::File) -> Result<Vec<CompileError>, CompileEr
     let warning = contract_lower::var_tokens::fallback_warning(&found.fallbacks);
     Ok(warning.map(CompileError::warning).into_iter().collect())
 }
+fn parse_text(src: &str, warnings: &mut Vec<CompileError>) -> Result<File, CompileError> {
+    let mut file = contract_syntax::parse(src)?;
+    contract_syntax::resolve_clock_timelines(&mut file)?;
+    params(&mut file)?;
+    warnings.extend(vars(&mut file)?);
+    sources::check_text_inputs(&file)?;
+    Ok(file)
+}
+
 /// Compile one source text to a validated plan. A text has no path, so a
 /// `use … from "./file.contract"` in it cannot be resolved: compile a file
 /// that uses others with [`compile_path`].
 pub fn compile(src: &str) -> Result<Plan, CompileError> {
-    let mut file = contract_syntax::parse(src)?;
-    contract_syntax::resolve_clock_timelines(&mut file)?;
-    params(&mut file)?;
-    vars(&mut file)?;
-    sources::check_text_inputs(&file)?;
+    let file = parse_text(src, &mut Vec::new())?;
     if let Some(u) = file.uses.first() {
         return Err(CompileError {
             pass: "use",
@@ -418,17 +420,15 @@ pub fn compile(src: &str) -> Result<Plan, CompileError> {
             related: Box::new([]),
         });
     }
-    compile_file(file, None)
+    check_text_profile(&file)?;
+    compile_text(&file, contract_lower::Profile::Web, ComponentTier::Frames)
 }
 
 /// [`compile`] at an explicit [`ComponentTier`] (`LLP 1243.002` D1).
 pub fn compile_at_tier(src: &str, tier: ComponentTier) -> Result<Plan, CompileError> {
-    let mut file = contract_syntax::parse(src)?;
-    contract_syntax::resolve_clock_timelines(&mut file)?;
-    params(&mut file)?;
-    vars(&mut file)?;
-    sources::check_text_inputs(&file)?;
+    let file = parse_text(src, &mut Vec::new())?;
     check_text_profile(&file)?;
+    platform::sites(&file)?;
     let checked = contract_types::check(&file, contract_lower::tags::style)?;
     let analysis = contract_analyze::check(&checked)?;
     contract_lower::lower_at_tier(&checked, &analysis, None, tier).map_err(CompileError::from)
@@ -436,63 +436,43 @@ pub fn compile_at_tier(src: &str, tier: ComponentTier) -> Result<Plan, CompileEr
 
 /// [`compile`] with full inline component expansion for targets not yet reading `component_defs`.
 pub fn compile_inline(src: &str) -> Result<Plan, CompileError> {
-    let mut file = contract_syntax::parse(src)?;
-    contract_syntax::resolve_clock_timelines(&mut file)?;
-    params(&mut file)?;
-    vars(&mut file)?;
-    sources::check_text_inputs(&file)?;
+    let file = parse_text(src, &mut Vec::new())?;
     check_text_profile(&file)?;
-    compile_file_inline(
-        &file,
-        None,
-        None,
-        CaptureSites::None,
-        contract_lower::Profile::Web,
-    )
-    .map(|(plan, _)| plan)
-    .map_err(first)
+    compile_text(&file, contract_lower::Profile::Web, ComponentTier::Inline)
 }
 /// [`compile`], with the warnings beside its result (LLP 1116 D6): every
 /// one the text earns once it type-checks, whether it then compiled or not.
 pub fn compile_warned(src: &str) -> (Result<Plan, CompileError>, Vec<CompileError>) {
     let mut warned = Vec::new();
-    let result = contract_syntax::parse(src)
-        .map_err(CompileError::from)
-        .and_then(|mut file| {
-            contract_syntax::resolve_clock_timelines(&mut file)?;
-            params(&mut file)?;
-            warned.extend(vars(&mut file)?);
-            sources::check_text_inputs(&file)?;
-            check_text_profile(&file)?;
-            compile_file_warned(
-                &file,
-                None,
-                None,
-                CaptureSites::None,
-                contract_lower::Profile::Web,
-                &mut warned,
-            )
-            .map(|(plan, _)| plan)
-            .map_err(first)
-        });
+    let result = parse_text(src, &mut warned).and_then(|file| {
+        check_text_profile(&file)?;
+        compile_file_warned(
+            &file,
+            None,
+            None,
+            CaptureSites::None,
+            contract_lower::Profile::Web,
+            &mut warned,
+        )
+        .map(|(plan, _)| plan)
+        .map_err(first)
+    });
     (result, warned)
 }
 /// [`compile`] for a terminal entry (LLP 1101): the terminal admission
 /// profile first, then the plan with the terminal's field sheet — what
 /// [`compile_path_terminal`] does for a file, for a test's source text.
 pub fn compile_terminal(src: &str) -> Result<Plan, CompileError> {
-    let mut file = contract_syntax::parse(src)?;
-    contract_syntax::resolve_clock_timelines(&mut file)?;
-    params(&mut file)?;
-    vars(&mut file)?;
-    sources::check_text_inputs(&file)?;
+    let file = parse_text(src, &mut Vec::new())?;
     terminal::check(&file).map_err(first)?;
     picker::check_manifest(&file, &Manifest::default())
         .and(orientationlock::check_manifest(&file, &Manifest::default()))
         .map_err(first)?;
-    compile_file_output(&file, None, None, false, contract_lower::Profile::Terminal)
-        .map(|(plan, _)| plan)
-        .map_err(first)
+    compile_text(
+        &file,
+        contract_lower::Profile::Terminal,
+        ComponentTier::Frames,
+    )
 }
 /// Compile a file by path, resolving every `use … from "./other.contract"`
 /// (LLP 1017 P8): the used file is loaded the same way, transitively, and
@@ -885,11 +865,7 @@ pub fn compile_path_terminal(path: &Path) -> Result<Plan, Vec<CompileError>> {
     let src = read_source(path).map_err(|e| vec![e])?;
     let app_root = app_root(path)?;
     let (file, sources) = sources::load(path, &src, &app_root)?;
-    terminal::check(&file).map_err(|all| {
-        all.into_iter()
-            .map(|e| sources.resolve(e))
-            .collect::<Vec<_>>()
-    })?;
+    terminal::check(&file).map_err(|all| sources.resolve_all(all))?;
     compile_path_checked(path, &src, false, true, contract_lower::Profile::Terminal)
         .map(|(plan, _)| plan)
 }
@@ -907,10 +883,7 @@ pub fn shortcut_findings(path: &Path) -> Result<Vec<CompileError>, Vec<CompileEr
     let app_root = app_root(path)?;
     let (file, sources) = sources::load(path, &src, &app_root)?;
     contract_lower::check_collection_port(&file).map_err(|e| sources.resolve(e.into()))?;
-    Ok(shortcut_warnings(&file, &app_root)
-        .into_iter()
-        .map(|e| sources.resolve(e))
-        .collect())
+    Ok(sources.resolve_all(shortcut_warnings(&file, &app_root)))
 }
 
 fn shortcut_warnings(file: &contract_syntax::File, app_root: &Path) -> Vec<CompileError> {
@@ -1179,13 +1152,6 @@ pub(crate) fn compile_path_checked_in(
     lowered::compile_path_warned_in(cx, path, src, mapped.into(), surfaces, profile, None)
 }
 
-fn compile_file(file: File, asset_root: Option<&Path>) -> Result<Plan, CompileError> {
-    check_text_profile(&file)?;
-    compile_file_output(&file, asset_root, None, false, contract_lower::Profile::Web)
-        .map(|(plan, _)| plan)
-        .map_err(first)
-}
-
 fn check_text_profile(file: &File) -> Result<(), CompileError> {
     if !file.collections().is_empty() {
         return Ok(());
@@ -1202,14 +1168,22 @@ impl From<CompileError> for Vec<CompileError> {
     }
 }
 
-fn compile_file_output(
+fn compile_text(
     file: &File,
-    asset_root: Option<&Path>,
-    strings: Option<std::sync::Arc<contract_types::strings::Strings>>,
-    mapped: bool,
     profile: contract_lower::Profile,
-) -> Result<(Plan, Option<contract_lower::Sites>), Vec<CompileError>> {
-    compile_file_once(file, asset_root, strings, mapped.into(), profile, None)
+    tier: ComponentTier,
+) -> Result<Plan, CompileError> {
+    lowered::compile_file_lowered(
+        file,
+        (None, None),
+        None,
+        (CaptureSites::None, profile, false, tier),
+        None,
+        None,
+    )
+    .map(lowered::ordinary)
+    .map(|(plan, _)| plan)
+    .map_err(first)
 }
 
 /// Boot the plan once against `data` and write eligible resource boot values

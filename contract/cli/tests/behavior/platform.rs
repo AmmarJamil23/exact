@@ -40,39 +40,45 @@ fn platform_selection_preserves_stateful_slot_and_press_trace() {
     let shell = include_str!("../fixtures/page-platform/app.contract");
     let target = std::env::consts::OS;
     let (plain, selected) = plans(shell, target);
-    assert!(selected.resources.is_empty());
+    assert_eq!(selected.resources.len(), 1);
+    assert!(!plain.regions.is_empty());
+    assert!(selected.regions.is_empty());
     let expected = trace(plain);
     assert_eq!(expected, trace(selected));
-    for (input, call) in [("props", "Frame(web=isWeb)"), ("inject", "Frame()")] {
-        let (start, frame) = shell.split_once("component Frame:\n  slot\n").unwrap();
-        let (guard, arms) = frame.split_once("      column testId=").unwrap();
-        let (bindings, _) = guard.split_once("  view:").unwrap();
-        let parent = start
-            .replace(
-                "  action follow",
-                &format!("{bindings}  provide:\n    web = isWeb\n  action follow"),
-            )
-            .replace("Frame()", call);
-        let source=format!("{parent}component Frame:\n  slot\n  {input}:\n    web: bool\n  view:\n    if web:\n      column testId={arms}");
-        let (plain, selected) = plans(&source, target);
-        assert!(plain.encode() == selected.encode(), "{input}");
-        assert_eq!(trace(plain), trace(selected));
-    }
 }
 
 #[test]
 fn platform_arm_and_slot_are_unique_per_target() {
     let path = Path::new("tests/fixtures/page-platform/app.contract");
-    for &host in exact_plan::page::PLATFORMS {
+    for &host in contract::MODULE_TARGETS {
         let PortCompiled::Ordinary(plan, map) =
             contract::compile_path_ported_for_target(path, host).unwrap()
         else {
             panic!()
         };
+        assert!(map
+            .component_costs()
+            .iter()
+            .any(|(name, uses, _)| name == "Counter" && *uses == 1));
+        let presses = plan
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| {
+                node.handlers
+                    .iter()
+                    .any(|id| plan.handler(id).event == exact_plan::EventKind::Press)
+            })
+            .map(|(i, _)| {
+                let (_, (span, _)) = map.node(i).unwrap();
+                span.line
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(presses, [30], "{host}");
         let lines = (0..plan.nodes.len())
             .filter_map(|i| map.node(i).map(|(_, (span, _))| span.line))
             .collect::<Vec<_>>();
-        for (line, needed) in [(21, host == "web"), (24, host != "web"), (11, true)] {
+        for (line, needed) in [(19, host == "web"), (22, host != "web"), (11, true)] {
             assert_eq!(
                 lines.iter().filter(|&&n| n == line).count(),
                 usize::from(needed),
@@ -129,31 +135,6 @@ component App:
         );
         assert!(plain.encode() == web.encode(), "{binding}");
     }
-}
-
-#[test]
-fn platform_drops_dead_child_facts_and_keeps_live_fields() {
-    let (_, web) = plans(
-        r#"type Page = { platform: string, hasFocus: bool }
-component App:
-  resource page = exactPage() as shape Page
-  view:
-    column:
-      if page.hasFocus && page.platform != "web":
-        Hidden()
-      else:
-        text (page.platform == "web" ? (page.hasFocus ? "Focused" : "Blurred") : "Other")
-component Hidden:
-  resource facts = exactPage() as shape Page
-  view:
-    text facts.platform
-"#,
-        "web",
-    );
-    assert_eq!(web.resources.len(), 1);
-    assert_eq!(web.str(web.resources[0].name), "page");
-    assert!(web.encode().windows(7).any(|s| s == b"Focused"));
-    assert!(!web.encode().windows(5).any(|s| s == b"Other"));
 }
 
 #[test]
@@ -218,7 +199,7 @@ component Details:
 "#;
     let (plain, selected) = plans(source, "web");
     assert_eq!(plain.resources.len(), 2);
-    assert!(selected.resources.is_empty());
+    assert_eq!(selected.resources.len(), 1);
 }
 
 #[test]
@@ -240,7 +221,7 @@ component Home:
 "#,
         "ios",
     );
-    assert!(selected.resources.is_empty());
+    assert_eq!(selected.resources.len(), 1);
     assert!(selected.encode().windows(4).any(|s| s == b"Home"));
 }
 
@@ -258,16 +239,109 @@ component App:
 "#;
 
 #[test]
-fn platform_resolves_root_bindings_in_route_guards() {
-    let (_, selected) = plans(GUARDED, "ios");
-    assert!(selected.resources.is_empty());
+fn platform_route_guard_is_unchanged() {
+    for source in [
+        GUARDED.to_string(),
+        GUARDED.replace("when isWeb", "when page.platform == \"wbe\""),
+    ] {
+        let (plain, named) = plans(&source, "ios");
+        assert!(plain.encode() == named.encode());
+    }
 }
 
 #[test]
-fn platform_checks_route_guard_literals_without_a_target() {
-    let typo = GUARDED
-        .replace("when isWeb", "when page.platform == \"wbe\"")
-        .replace("  derive isWeb = page.platform == \"web\"\n", "");
-    let err = contract::compile(&typo).unwrap_err();
-    assert_eq!(err.id, "type-page-platform");
+fn platform_only_selects_direct_comparisons_of_the_local_resource() {
+    let source = r##"style Hot:
+  color="#008800"
+type Facts = { platform: string }
+component App:
+  resource info = exactPage() as shape Facts
+  state page = Facts(platform="web")
+  derive Hot = info.platform == "web"
+  view:
+    column:
+      if page.platform == "web":
+        text "User"
+      if Hot:
+        text "Binding"
+      if !(info.platform == "web"):
+        text "Negated"
+      text (info.platform == "wbe" ? "One" : "Two") class=Hot
+"##;
+    let (plain, named) = plans(source, "ios");
+    assert!(plain.encode() == named.encode());
+    let (_, added) = plans(
+        &format!("{source}      if \"ios\" != info.platform:\n        text \"Wrong\"\n"),
+        "ios",
+    );
+    assert!(named.encode() == added.encode());
+}
+
+#[test]
+fn platform_preserves_pending_route_dependencies() {
+    let source = r#"type Page = { platform: string }
+type Session = { signedIn: bool }
+source getSession() -> Session:
+  url "https://notes.example/session"
+routes nav pending=Splash:
+  home "/" Home
+  private "/private" Private:
+    when page.platform == "ios" || session.signedIn else redirect home
+component App:
+  resource page = exactPage() as shape Page
+  resource session = getSession() as shape Session else empty()
+  view:
+    column:
+      outlet
+component Splash:
+  view:
+    text "Waiting"
+component Home:
+  view:
+    text "Home"
+component Private:
+  view:
+    text "Private"
+"#;
+    let (plain, named) = plans(source, "ios");
+    assert!(plain.encode() == named.encode());
+    let guarded = source.replace(
+        "      outlet",
+        "      outlet\n      if page.platform != \"ios\":\n        text \"Other\"",
+    );
+    let (_, selected) = plans(&guarded, "ios");
+    assert!(plain.encode() == selected.encode());
+}
+
+#[test]
+fn platform_literal_is_checked_in_source_text() {
+    let source = include_str!("../fixtures/page-platform/app.contract");
+    let error = contract::compile(&source.replace("\"web\"", "\"wbe\""))
+        .err()
+        .unwrap();
+    assert_eq!(error.id, "type-page-platform");
+    assert_eq!(error.span.line, 18);
+}
+
+#[test]
+fn platform_keeps_the_callers_page_and_declared_type() {
+    let source = r#"type Page = { platform: enum<"web", "ios"> }
+component App:
+  resource page = exactPage() as shape Page
+  derive os = page.platform
+  view:
+    column:
+      if page.platform != "web":
+        text os
+      text "Ready"
+"#;
+    let (_, selected) = plans(source, "web");
+    let (hand, _) = plans(
+        &source.replace("      if page.platform != \"web\":\n        text os\n", ""),
+        "web",
+    );
+    assert_eq!(selected.resources.len(), 1);
+    assert_eq!(selected.derives.len(), 1);
+    assert!(hand.encode() == selected.encode());
+    contract::check(&selected).unwrap();
 }

@@ -107,26 +107,23 @@ pub enum ScopedChildListsMut<'a> {
     /// Fixed 0..=2 mutable child lists.
     Fixed {
         /// First child list.
-        first: Option<(&'a mut [Node], Binds<'a>)>,
+        first: Option<(&'a mut Vec<Node>, Binds<'a>)>,
         /// Second child list.
-        second: Option<(&'a mut [Node], Binds<'a>)>,
+        second: Option<(&'a mut Vec<Node>, Binds<'a>)>,
     },
     /// Multi-arm match mutable child lists.
     Arms(std::slice::IterMut<'a, ViewMatchArm>),
 }
 
 impl<'a> Iterator for ScopedChildListsMut<'a> {
-    type Item = (&'a mut [Node], Binds<'a>);
+    type Item = (&'a mut Vec<Node>, Binds<'a>);
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { first, second } => first.take().or_else(|| second.take()),
-            Self::Arms(it) => it.next().map(|arm| {
-                (
-                    arm.body.as_mut_slice(),
-                    Binds::slice(arm.pattern.bindings()),
-                )
-            }),
+            Self::Arms(it) => it
+                .next()
+                .map(|arm| (&mut arm.body, Binds::slice(arm.pattern.bindings()))),
         }
     }
 }
@@ -135,12 +132,9 @@ impl DoubleEndedIterator for ScopedChildListsMut<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         match self {
             Self::Fixed { first, second } => second.take().or_else(|| first.take()),
-            Self::Arms(it) => it.next_back().map(|arm| {
-                (
-                    arm.body.as_mut_slice(),
-                    Binds::slice(arm.pattern.bindings()),
-                )
-            }),
+            Self::Arms(it) => it
+                .next_back()
+                .map(|arm| (&mut arm.body, Binds::slice(arm.pattern.bindings()))),
         }
     }
 }
@@ -169,13 +163,13 @@ impl<'a> Iterator for ChildListsMut<'a> {
     type Item = &'a mut [Node];
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.next().map(|(list, _)| list)
+        self.0.next().map(|(list, _)| list.as_mut_slice())
     }
 }
 
 impl DoubleEndedIterator for ChildListsMut<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
-        self.0.next_back().map(|(list, _)| list)
+        self.0.next_back().map(|(list, _)| list.as_mut_slice())
     }
 }
 

@@ -1186,50 +1186,29 @@ fn needs_rename(
         if depth > 256 {
             return None;
         }
-        match node {
-            Node::Element { children, .. }
-            | Node::Let { body: children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. } => {
-                rename |= !matches!(node, Node::Element { .. });
-                pending.extend(children.iter().map(|child| (child, depth)));
+        // Count a fill only when the callee renders it, including forwarded slots.
+        if let Node::Use { name, children, .. } = node {
+            if discarded_slots.contains(name) {
+                rename |= !children.is_empty();
+                continue;
             }
-            Node::When {
-                then, otherwise, ..
-            } => {
-                pending.extend(then.iter().chain(otherwise).map(|child| (child, depth)));
+            if !component_index
+                .get(name.as_str())
+                .is_some_and(|&i| file.components[i].slot)
+            {
+                continue;
             }
-            Node::Each { body, .. } => {
-                rename = true;
-                pending.extend(body.iter().map(|child| (child, depth)));
-            }
-            Node::Match { some, none, .. } => {
-                rename = true;
-                pending.extend(some.1.iter().chain(none).map(|child| (child, depth)));
-            }
-            Node::MatchArms { arms, .. } => {
-                rename = true;
-                pending.extend(
-                    arms.iter()
-                        .flat_map(|arm| arm.body.iter())
-                        .map(|child| (child, depth)),
-                );
-            }
-            // A discarded slot fill is neither renamed nor emitted. Count a
-            // fill only when the callee renders it, including forwarded slots.
-            Node::Use { name, children, .. } => {
-                rename |= !children.is_empty() && discarded_slots.contains(name);
-                if let Some(component) = component_index
-                    .get(name.as_str())
-                    .map(|&idx| &file.components[idx])
-                {
-                    if component.slot && !discarded_slots.contains(name) {
-                        pending.extend(children.iter().map(|child| (child, depth)));
-                    }
-                }
-            }
-            Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => {}
         }
+        rename |= matches!(
+            node,
+            Node::Let { .. }
+                | Node::WithStyle { .. }
+                | Node::Section { .. }
+                | Node::Each { .. }
+                | Node::Match { .. }
+                | Node::MatchArms { .. }
+        );
+        pending.extend(node.children().map(|child| (child, depth)));
     }
     Some(rename)
 }

@@ -17,28 +17,6 @@ use crate::Value;
 
 /// Reserved resource source, answered before the app data seam.
 pub const SOURCE: &str = "exactPage";
-/// The platform reported by browser documents, including prerender.
-pub const WEB: &str = "web";
-
-macro_rules! platforms {
-    ($($os:literal),+) => {
-        /// Host names accepted by Contract builds and page platform comparisons.
-        pub const PLATFORMS: &[&str] = &[$($os),+, WEB];
-
-        /// Native page projection. Hostless tools can also run on other systems.
-        pub fn native_platform() -> Option<&'static str> {
-            $(if cfg!(target_os = $os) {
-                return Some($os);
-            })+
-            #[cfg(not(exact_core_no_std))]
-            return Some(std::env::consts::OS);
-            #[cfg(exact_core_no_std)]
-            None
-        }
-    };
-}
-platforms!("ios", "macos", "tvos", "android", "linux", "windows");
-
 /// Fields an app may declare, filled by name.
 pub const FIELDS: &[&str] = &[
     "platform",
@@ -226,7 +204,7 @@ impl Page {
     pub fn field(self, name: &str) -> Option<Value> {
         match name {
             // Browser and static page answers are independent of the build machine.
-            "platform" => Some(Value::str(WEB)),
+            "platform" => Some(Value::str("web")),
             "visibilityState" => Some(Value::str(self.visibility_state())),
             "frozen" => Some(Value::Bool(self.frozen)),
             "onLine" => Some(Value::Bool(self.on_line)),

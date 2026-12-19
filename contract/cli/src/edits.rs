@@ -674,19 +674,20 @@ pub fn check_path_source_with_policy(
 ) -> CheckReport {
     let mut cx = crate::cx::CompileCx::empty();
     cx.policy = Some(crate::workspace_policy::ActivePolicy::from_policy(policy));
-    check_path_source_in(&mut cx, path, src)
+    check_path_source_in(&mut cx, path, src, false)
 }
 
 /// Multi-file check entrypoint over an in-memory root snapshot `src` at `path` (supports `--stdin`).
 pub fn check_path_source(path: &Path, src: &str) -> CheckReport {
     let mut cx = crate::cx::CompileCx::empty();
-    check_path_source_in(&mut cx, path, src)
+    check_path_source_in(&mut cx, path, src, false)
 }
 
 pub(crate) fn check_path_source_in(
     cx: &mut crate::cx::CompileCx<'_>,
     path: &Path,
     src: &str,
+    admission_follows: bool,
 ) -> CheckReport {
     let display = path.to_string_lossy().to_string();
     let mut files = BTreeMap::new();
@@ -704,7 +705,8 @@ pub(crate) fn check_path_source_in(
         .flatten();
 
     let mut warnings = Vec::new();
-    let (compiled, checked) = crate::lowered::check_path_with_holes(cx, path, src, &mut warnings);
+    let (compiled, checked) =
+        crate::lowered::check_path_with_holes(cx, path, src, &mut warnings, admission_follows);
     warnings.sort_by_key(crate::warning_rank);
 
     // Harvest multi-file missing-`use` fixes when any `contract-use-missing` fired.

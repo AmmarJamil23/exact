@@ -14,10 +14,8 @@ component App:
 component Frame:
   slot
   resource page = exactPage() as shape Page
-  derive platform = page.platform
-  derive isWeb = !(platform != "web")
   view:
-    if isWeb && ("web" == page.platform || page.platform == "ios"):
+    if page.platform == "web":
       column testId="WebWrap":
         children
     else:

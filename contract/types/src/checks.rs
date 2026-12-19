@@ -1211,6 +1211,9 @@ pub(super) fn check_view(nodes: &[Node], scope: &Scope, shapes: &Shapes, sink: &
                 ..
             } => {
                 check_view_element(tag, positional, attrs, *instance, scope, shapes, sink);
+                if let Some(check) = sink.element {
+                    sink.keep_unit(check(n, scope, shapes));
+                }
                 check_view(children, scope, shapes, sink);
             }
             Node::Use { args, children, .. } => {

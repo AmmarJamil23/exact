@@ -26,7 +26,8 @@ fn answers(source: &str, field: &str) -> &'static [&'static str] {
         (viewport::SOURCE, "gpuTier") => &page::GPU_TIERS,
         (page::SOURCE, "navigationType") => &page::NAVIGATION_TYPES,
         (page::SOURCE, "visibilityState") => &["visible", "hidden"],
-        (page::SOURCE, "platform") => page::PLATFORMS,
+        // These providers currently expose only their bake answers here.
+        (page::SOURCE, "platform") => &["web"],
         (midi::SOURCE, "state") => &["denied", "granted"],
         (transport::SOURCE, "state") => &["stopped"],
         (transport::SOURCE, "reason" | "clock") => &[""],
