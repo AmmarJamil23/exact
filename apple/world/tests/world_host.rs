@@ -1288,6 +1288,21 @@ fn panicking_tick_make(
     )
 }
 
+fn start_row(row: &WorldRow, sides: Sides, store: Option<PathBuf>) -> WorldSession {
+    WorldSession::start_row_with(
+        row,
+        AppleWindow::Headless,
+        exact_game_host::ViewFacts {
+            points: [64.0, 64.0],
+            scale: 1.0,
+            safe: [0.0; 4],
+        },
+        sides,
+        store,
+    )
+    .unwrap()
+}
+
 #[test]
 fn panicking_tick_ends_world_reports_refusal_and_notifies_fault_sink() {
     let wake_count = Arc::new(AtomicUsize::new(0));
@@ -1304,18 +1319,7 @@ fn panicking_tick_ends_world_reports_refusal_and_notifies_fault_sink() {
         surface: "panic-tick",
         make: panicking_tick_make,
     };
-    let session = WorldSession::start_row_with(
-        &row,
-        AppleWindow::Headless,
-        exact_game_host::ViewFacts {
-            points: [64.0, 64.0],
-            scale: 1.0,
-            safe: [0.0; 4],
-        },
-        sides,
-        None,
-    )
-    .unwrap();
+    let session = start_row(&row, sides, None);
     assert!(
         until(|| session.ended().then_some(())).is_some(),
         "frame thread must end cleanly after tick panic"
@@ -1348,20 +1352,13 @@ fn panicking_frame_retires_mount_and_keeps_host_alive() {
         surface: "panic-frame",
         make: panicking_frame_make,
     };
-    let session = WorldSession::start_row_with(
+    let session = start_row(
         &row,
-        AppleWindow::Headless,
-        exact_game_host::ViewFacts {
-            points: [64.0, 64.0],
-            scale: 1.0,
-            safe: [0.0; 4],
-        },
         Sides::new(Arc::new(move || {
             w.fetch_add(1, Ordering::SeqCst);
         })),
         None,
-    )
-    .unwrap();
+    );
     assert!(
         until(|| session.ended().then_some(())).is_some(),
         "frame thread must mark ended after mid-frame panic"
@@ -1423,4 +1420,30 @@ fn completed_turn_survives_foreground_exit() {
         .success());
     start(2);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cloned_sides_keep_each_turn_in_its_own_store() {
+    let root = scratch("stores");
+    let mount = |name: &str, sides| {
+        let session = start_row(
+            &exact_apple_world::hosted::FIXTURE,
+            sides,
+            Some(root.join(name)),
+        );
+        until(|| session.take_record()).expect("ready");
+        session
+    };
+    let sides = Sides::new(Arc::new(|| {}));
+    let first = mount("first", sides.clone());
+    let second = mount("second", sides);
+    first.post_message("roll").unwrap();
+    let files = ["first", "second"].map(|name| root.join(name).join("world.save"));
+    let written = until(|| files.iter().position(|file| file.exists()));
+    let saved = first.close().unwrap();
+    assert_eq!(written, Some(0));
+    assert!(second.saved().is_none());
+    assert_eq!(std::fs::read(&files[0]).unwrap(), saved);
+    second.close();
+    std::fs::remove_dir_all(root).unwrap();
 }
