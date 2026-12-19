@@ -211,10 +211,7 @@ impl Entry {
                     }
                 }
             },
-            look: |r| match E::STEPS {
-                Some(_) => r.named_look::<E>(E::NAME),
-                None => r.look::<E>(),
-            },
+            look: |r| r.named_look::<E>(E::NAME),
             encode: |snippet, change, starts_over| {
                 let (now, before) = change.pair::<E>()?;
                 Some(encoded(
