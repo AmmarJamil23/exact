@@ -935,20 +935,7 @@ fn validate_handoff_route(
 }
 
 pub(crate) fn drain_to_newline<R: BufRead>(reader: &mut R) -> io::Result<()> {
-    let mut chunk = [0u8; 4096];
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(());
-        }
-        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
-            reader.consume(pos + 1);
-            return Ok(());
-        }
-        let n = available.len().min(chunk.len());
-        chunk[..n].copy_from_slice(&available[..n]);
-        reader.consume(n);
-    }
+    reader.skip_until(b'\n').map(|_| ())
 }
 
 pub(crate) fn jsonrpc_result(id: Value, result: Value) -> String {
