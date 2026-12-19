@@ -137,3 +137,115 @@ fn a_fold_that_forgets_a_replaced_generation_is_refused() {
     host.delta(&[item(2, 2, &[])], &[], &[]);
     host.shown();
 }
+
+#[test]
+fn shown_part_compacts_utf8_to_entry_strings_and_each_reclaims_burst_capacity() {
+    let mut p = Publisher::new(1, 1).unwrap();
+    let mut sides = Sides::default();
+    sides.entries.extend([entry(7)]);
+    sides
+        .texts
+        .insert(2, (exact_scene::Text::new(2), "a".repeat(8192)));
+    let tables = Tables {
+        roots: vec![1],
+        items: vec![item(1, 1, &[2]), item(2, 1, &[])],
+        sides,
+    };
+    let whole = p.make(None, &tables).unwrap().expect("whole revision");
+    assert!(whole.utf8.len() >= 8192);
+    p.acknowledge(&Acknowledgement::new(1, whole.header.revision, 1))
+        .unwrap();
+
+    // Queue 24 deltas each carrying 8 KiB of Text plus a short navigation Entry URL.
+    for step in 0..24u64 {
+        let mut rows = Sides::default();
+        rows.texts.insert(
+            2,
+            (
+                exact_scene::Text::new(2),
+                format!("{step}:{}", "z".repeat(8192)),
+            ),
+        );
+        rows.entries.extend([entry(100 + step)]);
+        let rev = p
+            .change(
+                &[1],
+                Change {
+                    items: Vec::new(),
+                    rows,
+                    removals: Vec::new(),
+                },
+            )
+            .unwrap()
+            .expect("delta revision");
+        let num = rev.header.revision;
+        p.acknowledge(&Acknowledgement::new(1, num, 1)).unwrap();
+    }
+    // Every queued shown_part holds only its Entry URL bytes, not the 8 KiB Text payload.
+    {
+        let shown = p.shown.borrow();
+        assert_eq!(shown.1.parts.len(), 24);
+        for part in &shown.1.parts {
+            assert!(
+                part.utf8.len() < 32,
+                "shown_part copied unrelated utf8 bytes: {}",
+                part.utf8.len()
+            );
+        }
+    }
+    // Settling via Behind::each applies all entries accurately and reclaims burst capacity.
+    {
+        let snap = p.snapshot();
+        assert_eq!(snap.entries().len(), 25);
+        assert!(snap.row::<Entry>(1).is_none());
+        assert!(snap.entry(123).is_some());
+    }
+    assert_eq!(p.shown.borrow().1.parts.capacity(), 0);
+}
+
+#[test]
+fn compare_matches_between_dense_and_sparse_node_ids() {
+    let build = |id_base: u32| {
+        let (r, a, b, c) = (id_base, id_base + 1, id_base + 2, id_base + 3);
+        let mut old_sides = Sides::default();
+        old_sides
+            .texts
+            .insert(u64::from(c), (exact_scene::Text::new(c), "old".into()));
+        let old = Tables {
+            roots: vec![r],
+            items: vec![
+                item(r, 1, &[a, b]),
+                item(a, 1, &[]),
+                item(b, 1, &[c]),
+                item(c, 1, &[]),
+            ],
+            sides: old_sides,
+        };
+        let mut new_sides = Sides::default();
+        new_sides
+            .texts
+            .insert(u64::from(c), (exact_scene::Text::new(c), "new".into()));
+        let new = Tables {
+            roots: vec![r],
+            items: vec![
+                item(r, 1, &[a, b]),
+                item(a, 1, &[c]),
+                item(c, 2, &[]),
+                item(b, 1, &[]),
+            ],
+            sides: new_sides,
+        };
+        (old, new, c)
+    };
+    for id_base in [1u32, 1_000_000u32] {
+        let (old, new, c) = build(id_base);
+        let rev = Publisher::compared(Header::default(), &old, &new)
+            .unwrap()
+            .expect("diff revision");
+        assert_eq!(rev.removals.len(), 1);
+        assert_eq!(rev.removals[0].key, u64::from(c) | (1u64 << 32));
+        assert_eq!(rev.nodes.len(), 3);
+        assert_eq!(rev.texts.len(), 1);
+        assert_eq!(core::str::from_utf8(&rev.utf8).unwrap(), "new");
+    }
+}
