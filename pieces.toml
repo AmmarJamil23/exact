@@ -4087,6 +4087,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],
   [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
   [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],
   [1, "Keep the focused AppKit view with a moving inspector while identifying shared field editors separately (LLP 1263.001 D1)."],

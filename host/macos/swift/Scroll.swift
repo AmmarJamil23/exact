@@ -445,7 +445,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   }
 
   var inspectorReader = MacInspectorReader()
-  private var primary = false
+  private(set) var primary = false
   private var creditLimit = NSEdgeInsets()
   private var readsInset = false
   private var documentPadding = NSEdgeInsets()

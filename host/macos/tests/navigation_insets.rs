@@ -110,8 +110,9 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         ..links.find("struct ScrollPositionWrites").unwrap()];
     run_appkit(&[
         &format!("enum Plain {{\n{stub}\n}}"),
-        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
+        include_str!("../swift/ZoomScroll.swift"),
         &scroll,
         include_str!("../swift/InspectorReader.swift"),
         include_str!("../swift/ScrollReports.swift"),
@@ -121,6 +122,7 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/Reveal.swift"),
         include_str!("ScrollInsets.swift"),
         include_str!("SheetClearance.swift"),
+        include_str!("ZoomScroll.swift"),
         include_str!("ListPlacementRows.swift"),
     ]);
 }
@@ -207,6 +209,7 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let cfg = MacosAppConfig::defaults_for("apple-navigation");
     let selected = select_for_plan(&NAVIGATION, &cfg, true);
     let (_, swift) = emit_links(&selected);
+    assert!(!swift.contains(include_str!("../swift/ZoomScroll.swift")));
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);

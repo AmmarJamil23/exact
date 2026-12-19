@@ -159,6 +159,9 @@ extension SessionView {
     }
     if selected.page_zoom && !selected.origin {
         swift.push_str(include_str!("../swift/PageZoom.swift"));
+        if selected.navigation_scroll {
+            swift.push_str(include_str!("../swift/ZoomScroll.swift"));
+        }
         swift.push_str(if selected.dialogs && selected.native_hints {
             include_str!("../swift/PagePopovers.swift")
         } else {

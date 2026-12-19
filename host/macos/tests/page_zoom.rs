@@ -23,6 +23,16 @@ fn page_zoom_selects_only_the_window_that_can_present_it() {
     assert!(!selected.no_std);
     let (_, swift) = emit_links(&selected);
     assert!(swift.contains(include_str!("../swift/PageZoom.swift")));
+    let projection = include_str!("../swift/ZoomScroll.swift");
+    assert!(!swift.contains(projection));
+    let routed = contract::compile(include_str!("mail/zoom-scroll.contract")).unwrap();
+    for worker in [false, true] {
+        let mut options = MacosAppConfig::defaults_for("zoom-list");
+        options.worker_engine = worker;
+        let selected = select_for_plan(&routed, &options, true);
+        assert_eq!(selected.worker_engine, worker);
+        assert!(emit_links(&selected).1.contains(projection));
+    }
     for plain in [
         contract::compile_path(&app.join("app.contract")).unwrap(),
         contract::compile("component App\n  action dim\n    setWindowOpacity(0.75)\n  view\n    button press=dim\n      text \"Dim\"\n").unwrap(),
