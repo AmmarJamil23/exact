@@ -241,13 +241,14 @@ test('a photo keeps its gesture and the new position when a release replaces its
   let host;
   try {
     host = await mountMotion({querySelectorAll: () => [el]}, {clock, wasmUrl});
-    for (const distance of [96, 24]) {
+    for (const [distance, end] of [[96, 'pointerup'], [48, 'pointercancel'], [24, 'pointerup']]) {
       for (const [type, x] of [['pointerdown', 150], ['pointermove', 144],
-        ['pointermove', 144 - distance], ['pointerup', 144 - distance]]) {
+        ['pointermove', 144 - distance], [end, 144 - distance]]) {
         clock.now += 200;
         el.dispatch({type, pointerId: 1, clientX: x, clientY: 0, timeStamp: clock.now});
       }
       await Promise.resolve();
+      expect(el.style.translate).toBe('0px 0px');
       expect(el.style.touchAction).toBe('none');
     }
     expect(releases).toEqual([-96, -24]);

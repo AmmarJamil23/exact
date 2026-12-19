@@ -239,13 +239,15 @@ export async function engine({
     return out;
   };
 
-  const applyLiveProp = (el, prop, val) => {
+  const applyLiveProp = (el, prop, val, held) => {
     if (!el?.style) return;
+    if (held && (!held[prop] || held[prop].painted !== el.style[prop])) held[prop] = { start: el.style[prop] };
     if (prop === 'translate') el.style.translate = `${val[0]}px ${val[1]}px`;
     else if (prop === 'scale') el.style.scale = `${val[0]}`;
     else if (prop === 'rotate') el.style.rotate = `${val[0]}deg`;
     else if (prop === 'opacity') el.style.opacity = `${val[0]}`;
     else if (prop === 'height') el.style.height = `${val[0]}px`;
+    if (held) held[prop].painted = el.style[prop];
   };
 
   const gestureProgram = {
@@ -313,19 +315,27 @@ export async function engine({
         const right = vw > 0 && Number.isFinite(e.clientX) ? Math.max(0, vw - e.clientX) : Infinity;
         return rtl ? [right, left] : [left, right];
       };
-      let deadlineTimer = null;
+      let deadlineTimer = null, photo;
       const dispatchBatch = ({ status, events }) => {
         for (const ev of events) {
           const targetEl = views.get(ev.node) ?? (ev.node === id ? el : null);
+          const held = photo && photo.program === ev.programId && targetEl === el && !detached ? photo.held : null;
           if (ev.type === 'lifecycle') {
             if (ev.kind === 'began') {
+              if (targetEl === el && el.$trelease && !handleBinding) photo = { program: ev.programId, held: {} };
               api.animate?.({ op: 'animate', id: ev.node, property: ev.property, delay: 0, duration: 0, values: [] });
-            } else if (ev.kind === 'ended' && ev.committedTarget && targetEl) {
-              applyLiveProp(targetEl, ev.property, ev.committedTarget);
+            } else if (ev.kind === 'ended' || ev.kind === 'cancelled') {
+              if (held && ev.kind === 'cancelled') {
+                for (const [prop, { start, painted }] of Object.entries(held)) {
+                  if (el.style[prop] === painted) el.style[prop] = start;
+                }
+              }
+              if (held) photo = null;
+              if (ev.committedTarget && targetEl) applyLiveProp(targetEl, ev.property, ev.committedTarget);
             }
             onEvent?.(ev, { ancestorScrollAxes });
           } else if (ev.type === 'present') {
-            if (targetEl) applyLiveProp(targetEl, ev.property, ev.value);
+            if (targetEl) applyLiveProp(targetEl, ev.property, ev.value, held);
             onPresent?.(ev);
           } else if (ev.type === 'haptic') {
             onHaptic?.(ev);
