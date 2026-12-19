@@ -814,6 +814,10 @@ cargo test -p exact-windows-editor
 
 On Windows, compare word movement with a native Rich Edit control. The
 test and the apps use the same Windows compatibility and DPI manifest.
+Insert each sample into an empty control and check the full text. On
+Windows 11 ARM64, passing `3 500 kg` as the window title during creation
+can drop the leading digit.
+
 Run with and without Chinese and Japanese language support. With both
 dictionaries present, expect 766 matching movements. When Windows
 reports language-neutral rules for either language, Rich Edit can move
