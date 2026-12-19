@@ -155,7 +155,7 @@ afterEach(async () => {
       println!("cargo:rerun-if-env-changed=EXACT_BAKE_INPUTS");
       ${watched.map(path => `println!("cargo:rerun-if-changed=../${path}");`).join('\n      ')}
       let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-      std::fs::write(out.join("compat.json"), r#"${JSON.stringify({target,inputs:{platform:'windows',app:id,store:{L:'A'},keys:[]}})}"#).unwrap();
+      std::fs::write(out.join("compat.json"), r#"${JSON.stringify({target,inputs:{platform:'windows',app:id,store:{L:'A'},keys:[]},embedded:{assets:[]}})}"#).unwrap();
       std::fs::write(out.join("artifacts.json"), r#"{"version":1,"artifacts":[],"sources":{}}"#).unwrap();
       let mut plan = std::fs::read("../app.contract").unwrap();
       plan.extend(std::fs::read("../value.ts").or_else(|_| std::fs::read("../value/index.ts")).unwrap());

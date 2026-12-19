@@ -875,21 +875,20 @@ export function depInfoChanges(bin, app = null) {
 export function packagedBuildChanges(receipt, directory, app, { launch, hashes } = {}) {
   if (!existsSync(receipt)) return ['missing compiler build receipt'];
   const build = JSON.parse(readFileSync(receipt, 'utf8'));
-  if (build.version !== 1 || !build.binary?.inputs || !build.sourceInputs?.inputs || !build.sourceInputs.inventory || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
+  const assets = build.compat?.embedded?.assets;
+  if (build.version !== 1 || !Array.isArray(assets) || !build.binary?.inputs || !build.sourceInputs?.inputs || !build.sourceInputs.inventory || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
   const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes: build.trust === 'development' ? hashes : undefined });
   const products = build.products.filter(product => /\.(exe|dll)$/.test(product.path));
   if (!products.some(product => product.path.endsWith('.exe'))) changed.push('receipt has no executable');
   changed.push(...packagedProductChanges(build, directory, app));
-  const compatibility = resolve(directory, 'compat.json');
-  if (existsSync(compatibility)) {
-    const assets = JSON.parse(readFileSync(compatibility, 'utf8')).embedded?.assets ?? [];
-    for (const asset of assets.filter(asset => /^shaders\/[A-Za-z_][A-Za-z0-9_]*\.wgsl$/.test(asset.name))) {
-      const path = resolve(directory, asset.name);
-      try {
-        const bytes = readFileSync(path);
-        if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) changed.push(path);
-      } catch { changed.push(path); }
-    }
+  // A partial copy can lose both a shader and the packaged compat.json that lists it.
+  for (const asset of assets) {
+    if (!/^shaders\/[A-Za-z_][A-Za-z0-9_]*\.wgsl$/.test(asset.name)) continue;
+    const path = resolve(directory, asset.name);
+    try {
+      const bytes = readFileSync(path);
+      if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) changed.push(path);
+    } catch { changed.push(path); }
   }
   return changed;
 }
