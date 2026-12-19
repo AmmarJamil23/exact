@@ -168,11 +168,10 @@ public final class RowRasterShelf {
   public var inFlightCount: Int { inFlight.count }
 
   public func cachedImage(for key: RowRasterKey) -> CGImage? {
-    guard var entry = resident[key] else { return nil }
+    guard let idx = resident.index(forKey: key) else { return nil }
     lruClock &+= 1
-    entry.lruTick = lruClock
-    resident[key] = entry
-    return entry.image
+    resident.values[idx].lruTick = lruClock
+    return resident.values[idx].image
   }
 
   public func pin(_ key: RowRasterKey) { pinnedKeys[key, default: 0] += 1 }
@@ -188,19 +187,12 @@ public final class RowRasterShelf {
 
   public func advanceEnvironmentEpoch() {
     envEpoch &+= 1
-    activeInFlightKeys.removeAll()
-    for (jobId, var entry) in inFlight {
-      entry.cancelled = true
-      inFlight[jobId] = entry
-    }
+    cancelAllInFlight()
   }
 
   public func reserve(node: UInt32, nodeGeneration: UInt32, key: RowRasterKey) -> RowRasterAdmission
   {
-    if resident[key] != nil {
-      _ = cachedImage(for: key)
-      return .hitCached
-    }
+    if cachedImage(for: key) != nil { return .hitCached }
     if activeInFlightKeys[key] != nil {
       return .alreadyInFlight
     }
@@ -277,12 +269,16 @@ public final class RowRasterShelf {
 
   /// Purges off-screen (unpinned) cached tiles on OS memory warning.
   public func handleMemoryWarning() {
-    var removedBytes = 0
-    for (key, entry) in resident where !isPinned(key) {
-      resident.removeValue(forKey: key)
-      removedBytes += entry.bytes
+    var kept: [RowRasterKey: ResidentEntry] = Dictionary(minimumCapacity: pinnedKeys.count)
+    var keptBytes = 0
+    if !pinnedKeys.isEmpty {
+      for (key, entry) in resident where isPinned(key) {
+        kept[key] = entry
+        keptBytes += entry.bytes
+      }
     }
-    residentBytes -= removedBytes
+    resident = kept
+    residentBytes = keptBytes
   }
 
   /// Explicitly reclaims unpinned LRU tiles so sustained high-velocity scrolling never stalls
@@ -308,40 +304,55 @@ public final class RowRasterShelf {
     guard !isScrolling else { return }
     let goal = max(0, targetBytes)
     guard residentBytes > goal else { return }
-    let candidates =
-      resident
-      .filter { !isPinned($0.key) }
-      .sorted { $0.value.lruTick < $1.value.lruTick }
-    for (key, entry) in candidates {
-      if residentBytes <= goal { break }
-      resident.removeValue(forKey: key)
-      residentBytes -= entry.bytes
-    }
+    evictSorted { residentBytes <= goal }
   }
 
   /// Invalidates all jobs and clears resident tiles on session teardown.
   public func teardown() {
     ownerEpoch &+= 1
-    activeInFlightKeys.removeAll()
-    for (jobId, var entry) in inFlight {
-      entry.cancelled = true
-      inFlight[jobId] = entry
-    }
+    cancelAllInFlight()
     resident.removeAll()
     residentBytes = 0
     pinnedKeys.removeAll()
   }
 
-  private func evictUnpinnedToFit(neededBytes: Int) -> Bool {
+  private func cancelAllInFlight() {
+    activeInFlightKeys.removeAll()
+    for (jobId, var entry) in inFlight {
+      entry.cancelled = true
+      inFlight[jobId] = entry
+    }
+  }
+
+  private func evictSorted(until satisfied: () -> Bool) {
     let candidates =
       resident
       .filter { !isPinned($0.key) }
       .sorted { $0.value.lruTick < $1.value.lruTick }
     for (key, entry) in candidates {
-      if reservedBytes + residentBytes + neededBytes <= maxBytes { return true }
+      if satisfied() { return }
       resident.removeValue(forKey: key)
       residentBytes -= entry.bytes
     }
+  }
+
+  private func evictUnpinnedToFit(neededBytes: Int) -> Bool {
+    var passes = 0
+    while reservedBytes + residentBytes + neededBytes > maxBytes && passes < 4 {
+      var oldestKey: RowRasterKey?
+      var oldestTick = UInt64.max
+      for (key, entry) in resident where entry.lruTick < oldestTick && !isPinned(key) {
+        oldestTick = entry.lruTick
+        oldestKey = key
+      }
+      guard let victim = oldestKey, let removed = resident.removeValue(forKey: victim) else {
+        return false
+      }
+      residentBytes -= removed.bytes
+      passes += 1
+    }
+    if reservedBytes + residentBytes + neededBytes <= maxBytes { return true }
+    evictSorted { reservedBytes + residentBytes + neededBytes <= maxBytes }
     return reservedBytes + residentBytes + neededBytes <= maxBytes
   }
 }

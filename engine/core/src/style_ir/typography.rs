@@ -132,9 +132,11 @@ impl ComputedStyle {
     }
 
     pub fn measurement_typography(&self) -> Option<TypographyRows> {
-        let start = self
-            .tokens
-            .partition_point(|(id, _)| *id < (P::LETTER_SPACING.0 | 0x8000));
+        const MIN_EXT: u16 = P::LETTER_SPACING.0 | 0x8000;
+        if self.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT) {
+            return None;
+        }
+        let start = self.tokens.partition_point(|(id, _)| *id < MIN_EXT);
         let mut rows = TypographyRows::default();
         for &(id, value) in &self.tokens[start..] {
             match (P(id & 0x7fff), value) {
@@ -171,6 +173,12 @@ impl ComputedStyle {
     }
 
     pub(super) fn typography_changes(&self, other: &Self) -> bool {
+        const MIN_EXT: u16 = P::LETTER_SPACING.0 | 0x8000;
+        if self.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT)
+            && other.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT)
+        {
+            return false;
+        }
         #[cfg(exact_typography)]
         if self.effective_decoration() != other.effective_decoration() {
             return true;
@@ -189,26 +197,50 @@ impl ComputedStyle {
     }
 
     pub(super) fn finish_typography(&mut self, parent: Option<&Self>) -> Result<(), CoreFault> {
+        const MIN_EXT: u16 = P::LETTER_SPACING.0 | 0x8000;
+        const _: () = assert!(
+            P::WHITE_SPACE.0 >= P::LETTER_SPACING.0
+                && P::TEXT_DECORATION.0 >= P::LETTER_SPACING.0
+                && P::OVERFLOW_WRAP.0 >= P::LETTER_SPACING.0
+                && P::HYPHENS.0 >= P::LETTER_SPACING.0
+                && P::TEXT_WRAP_STYLE.0 >= P::LETTER_SPACING.0
+                && P::TEXT_TRANSFORM.0 >= P::LETTER_SPACING.0
+                && P::TEXT_BOX_EDGE.0 >= P::LETTER_SPACING.0
+        );
         let Some(parent) = parent else { return Ok(()) };
-        if parent.tokens.is_empty() {
+        if parent.tokens.last().is_none_or(|(id, _)| *id < MIN_EXT) {
             return Ok(());
         }
-        for p in [
-            P::LETTER_SPACING,
-            P::WHITE_SPACE,
-            P::OVERFLOW_WRAP,
-            P::HYPHENS,
-            P::TEXT_WRAP_STYLE,
-            P::TEXT_TRANSFORM,
-            P::TEXT_BOX_EDGE,
-        ] {
-            if let Some(value) = parent.extension(p).filter(|_| self.extension(p).is_none()) {
-                self.set_extension(p, value)?;
+        let start = parent.tokens.partition_point(|(id, _)| *id < MIN_EXT);
+        #[cfg(exact_typography)]
+        let mut parent_dec = 0u8;
+        for &(id, value) in &parent.tokens[start..] {
+            let prop = P(id & 0x7fff);
+            match (prop, value) {
+                (
+                    P::LETTER_SPACING
+                    | P::WHITE_SPACE
+                    | P::OVERFLOW_WRAP
+                    | P::HYPHENS
+                    | P::TEXT_WRAP_STYLE
+                    | P::TEXT_TRANSFORM
+                    | P::TEXT_BOX_EDGE,
+                    Some(v),
+                ) => {
+                    if self.extension(prop).is_none() {
+                        self.set_extension(prop, v)?;
+                    }
+                }
+                #[cfg(exact_typography)]
+                (P::TEXT_DECORATION | ANCESTOR_DECORATION, Some(V::Keyword(lines))) => {
+                    parent_dec |= lines as u8;
+                }
+                _ => {}
             }
         }
         #[cfg(exact_typography)]
-        {
-            let ancestor = parent.effective_decoration() & !self.decoration();
+        if parent_dec != 0 {
+            let ancestor = parent_dec & !self.decoration();
             if ancestor != 0 {
                 self.set_extension(ANCESTOR_DECORATION, V::Keyword(ancestor.into()))?;
             }

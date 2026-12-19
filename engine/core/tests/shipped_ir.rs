@@ -762,3 +762,142 @@ fn custom_property_chains_match_a_plain_cascade_on_drawn_declarations() {
         }
     }
 }
+
+#[test]
+fn single_pass_style_decode_em_spill_typography_and_inline_removal_parity() {
+    use exact_core::{
+        layout_seam::{Constraints, LayoutKind},
+        style_ir::{
+            Selector, StyleIr, StyleOperand, StylePropId as P, StyleRule, StyleSite,
+            StyleValue as V,
+        },
+        CoreFault, CoreSession,
+    };
+
+    // 1. Header rule-count bomb (`count > input.len() / 12`) refuses with MalformedStyle before allocating.
+    let mut bomb = Vec::from(*b"SIR1");
+    bomb.extend_from_slice(&1_000_000u32.to_le_bytes());
+    bomb.extend_from_slice(&4u32.to_le_bytes());
+    bomb.extend_from_slice(&[0; 4]);
+    assert_eq!(StyleIr::decode(&bomb), Err(CoreFault::MalformedStyle));
+
+    // 2. >8 `em` relative properties exercise both the inline buffer and spill Vec in StyleSite::compute,
+    //    plus token overrides + typography inheritance + in-place InlineStyle property removal.
+    let em_props = [
+        P::WIDTH,
+        P::HEIGHT,
+        P::MIN_WIDTH,
+        P::MIN_HEIGHT,
+        P::MAX_WIDTH,
+        P::MAX_HEIGHT,
+        P::PAD_TOP,
+        P::PAD_RIGHT,
+        P::PAD_BOTTOM,
+        P::PAD_LEFT,
+        P::MARGIN_TOP,
+    ];
+    let mut child_rules: Vec<StyleRule> = em_props
+        .iter()
+        .enumerate()
+        .map(|(i, &prop)| StyleRule {
+            selector: Selector::default(),
+            specificity: 0,
+            order: i as u32,
+            property: prop,
+            operand: StyleOperand::Value(V::Em(((i + 1) as f32 * 0.5).to_bits())),
+        })
+        .collect();
+    child_rules.push(StyleRule {
+        selector: Selector::default(),
+        specificity: 0,
+        order: 99,
+        property: P::FONT_SIZE,
+        operand: StyleOperand::Value(V::Points(20.0f32.to_bits())),
+    });
+    child_rules.push(StyleRule {
+        selector: Selector::default(),
+        specificity: 0,
+        order: 100,
+        property: P::custom(0).unwrap(),
+        operand: StyleOperand::Value(V::Color(0xaabb_ccff)),
+    });
+    let parent_rules = [
+        StyleRule {
+            selector: Selector::default(),
+            specificity: 0,
+            order: 0,
+            property: P::custom(0).unwrap(),
+            operand: StyleOperand::Value(V::Color(0x1122_33ff)),
+        },
+        StyleRule {
+            selector: Selector::default(),
+            specificity: 0,
+            order: 1,
+            property: P::custom(1).unwrap(),
+            operand: StyleOperand::Value(V::Color(0x4455_66ff)),
+        },
+        StyleRule {
+            selector: Selector::default(),
+            specificity: 0,
+            order: 2,
+            property: P::WHITE_SPACE,
+            operand: StyleOperand::Value(V::Keyword(2)),
+        },
+        StyleRule {
+            selector: Selector::default(),
+            specificity: 0,
+            order: 3,
+            property: P::POINTER_EVENTS,
+            operand: StyleOperand::Value(V::Keyword(0)),
+        },
+    ];
+    let mut s = CoreSession::new(99);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let (_root, child) = s
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                site(&parent_rules),
+            )?;
+            let child = t.layout_node(
+                "hi",
+                Some(root),
+                LayoutKind::Text,
+                Constraints::default(),
+                site(&child_rules),
+            )?;
+            t.set_style_value(
+                child,
+                P::MARGIN_BOTTOM,
+                Some(StyleOperand::Value(V::Length(128))),
+            )?;
+            t.set_style_value(
+                child,
+                P::MARGIN_LEFT,
+                Some(StyleOperand::Value(V::Length(256))),
+            )?;
+            Ok((root, child))
+        })
+        .unwrap();
+    let st = s.computed_style(child).unwrap();
+    assert_eq!(st.width, V::Points(10.0f32.to_bits()));
+    assert_eq!(st.margin[0], V::Points(110.0f32.to_bits()));
+    assert_eq!(st.margin[2], V::Length(128));
+    assert_eq!(st.margin[3], V::Length(256));
+    assert_eq!(st.token(0), Some(V::Color(0xaabb_ccff)));
+    assert_eq!(st.token(1), Some(V::Color(0x4455_66ff)));
+    assert_eq!(st.measurement_typography().unwrap().whitespace, 2);
+    assert_eq!(st.interactive(), Some(false));
+    drop(st);
+
+    // Removing one inline property from a multi-property owned InlineStyle mutates cleanly in-place.
+    s.turn(|t| t.set_style_value(child, P::MARGIN_BOTTOM, None))
+        .unwrap();
+    let st = s.computed_style(child).unwrap();
+    assert_eq!(st.margin[2], V::Length(0));
+    assert_eq!(st.margin[3], V::Length(256));
+    let _ = StyleSite::default();
+}

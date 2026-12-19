@@ -438,12 +438,12 @@ pub fn place_with<V: Clone>(
                     });
                 }
                 Placed::Update { id, node } => {
+                    let row = turn.collection(parent).and_then(|c| c.row(*id));
+                    if row.is_some_and(|r| matches_row(r, node, text) == Some(true)) {
+                        continue;
+                    }
                     let fields = take_fields(node, text);
-                    let unchanged = turn
-                        .collection(parent)
-                        .and_then(|c| c.row(*id))
-                        .is_some_and(|r| r.equals_fields(fields.as_slice()));
-                    if !unchanged {
+                    if !row.is_some_and(|r| r.equals_fields(fields.as_slice())) {
                         keyed.push(KeyedEdit::Update { id: *id, fields });
                     }
                 }

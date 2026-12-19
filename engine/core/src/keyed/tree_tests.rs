@@ -440,3 +440,107 @@ fn declared_child_uses_its_source_order_until_a_sibling_arrives() {
     assert_eq!(held.child_order(parent).len(), 1);
     assert_eq!(held.child_order(parent).get(0), Some(a));
 }
+
+#[test]
+fn place_mixed_batch_skips_unchanged_rows_and_updates_changed_ones() {
+    let mut session = CoreSession::new(17);
+    session.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let make = |key: &str, body: &str, tid: Option<&str>, decl: u32| Node {
+        row: Row {
+            key: key.into(),
+            text: Some(body.into()),
+            test_id: tid.map(String::from),
+        },
+        declaration: decl,
+        kind: LayoutKind::Text,
+        fields: Vec::new(),
+        children: Vec::new(),
+    };
+    let mut live = Instances::default();
+    let (parent, initial_ids) = session
+        .turn(|turn| {
+            let parent = turn.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::default(),
+                StyleSite::default(),
+            )?;
+            attach(turn, parent)?;
+            let ids = place(
+                turn,
+                parent,
+                vec![
+                    Placed::Insert {
+                        at: 0,
+                        node: make("a", "alpha", Some("tid-a"), 1),
+                    },
+                    Placed::Insert {
+                        at: 1,
+                        node: make("b", "beta", None, 2),
+                    },
+                    Placed::Insert {
+                        at: 2,
+                        node: make("c", "gamma", Some("tid-c"), 3),
+                    },
+                ],
+                &Instances::default(),
+                &mut live,
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            )?;
+            Ok((parent, ids))
+        })
+        .unwrap();
+
+    // Mixed batch: unchanged Update on a, text+test_id Update on b, Delete c, Insert d.
+    let inserted = session
+        .turn(|turn| {
+            let mut next = Instances::default();
+            let slots = place(
+                turn,
+                parent,
+                vec![
+                    Placed::Update {
+                        id: initial_ids[0],
+                        node: make("a", "alpha", Some("tid-a"), 1),
+                    },
+                    Placed::Update {
+                        id: initial_ids[1],
+                        node: make("b", "beta-2", Some("tid-b"), 2),
+                    },
+                    Placed::Delete(initial_ids[2]),
+                    Placed::Insert {
+                        at: 2,
+                        node: make("d", "delta", None, 4),
+                    },
+                ],
+                &live,
+                &mut next,
+                String::as_str,
+                String::eq,
+                |_, _, _, _| Ok(()),
+            )?;
+            live = next;
+            Ok(slots)
+        })
+        .unwrap();
+
+    assert_eq!(inserted.len(), 1);
+    let order: Vec<_> = session.collection(parent).unwrap().iter().collect();
+    assert_eq!(order, [initial_ids[0], initial_ids[1], inserted[0]]);
+    assert_eq!(session.reader().get(initial_ids[0]).unwrap().text, "alpha");
+    assert_eq!(session.reader().get(initial_ids[1]).unwrap().text, "beta-2");
+    assert_eq!(session.reader().get(inserted[0]).unwrap().text, "delta");
+    assert_eq!(
+        crate::keyed::text::role(&session, parent, initial_ids[0]),
+        Some((true, Some("tid-a")))
+    );
+    assert_eq!(
+        crate::keyed::text::role(&session, parent, initial_ids[1]),
+        Some((true, Some("tid-b")))
+    );
+}

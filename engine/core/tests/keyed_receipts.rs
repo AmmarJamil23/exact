@@ -754,3 +754,114 @@ fn adjacent_insertions_find_their_following_sibling_once() {
         }
     }
 }
+
+#[test]
+fn replace_sites_preserves_duplicates_bitsets_and_error_refusals() {
+    use exact_core::{
+        codec::{FieldDesc, TypeDesc, WireKind},
+        keyed::{RowBinding, RowSchema, Scalar},
+        layout_seam::{Constraints, LayoutKind},
+        style_ir::StyleSite,
+        CoreFault, CoreSession, CoreVerdict, RefusalCause,
+    };
+
+    const STR_DESC: TypeDesc = TypeDesc {
+        tag: 41,
+        version: 1,
+        fields: &[
+            FieldDesc {
+                id: 1,
+                wire_kind: WireKind::Utf8,
+                offset: 0,
+                max_len: 128,
+            },
+            FieldDesc {
+                id: 2,
+                wire_kind: WireKind::Utf8,
+                offset: 0,
+                max_len: 256,
+            },
+        ],
+    };
+    let row = |k: &str, v: &str| vec![Scalar::Utf8(k.into()), Scalar::Utf8(v.into())];
+    let mut s = CoreSession::new(77);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let parent = s
+        .turn(|t| {
+            let p = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(64000, 64000),
+                StyleSite::default(),
+            )?;
+            t.mount_collection(
+                p,
+                RowSchema {
+                    desc: STR_DESC,
+                    key_field: 0,
+                },
+                RowBinding::text(1),
+            )?;
+            Ok(p)
+        })
+        .unwrap();
+
+    // Exercise >256 rows (IndexBitset::Large), duplicates, reorders, updates, and excess retirement.
+    let mut initial: Vec<Vec<Scalar>> = (0..300)
+        .map(|i| row(&format!("k-{i:03}"), &format!("v-{i}")))
+        .collect();
+    initial.push(row("dup", "dup-0"));
+    initial.push(row("dup", "dup-1"));
+    initial.push(row("dup", "dup-2"));
+    s.turn(|t| t.replace_keyed(parent, initial)).unwrap();
+    let initial_ids: Vec<_> = s.collection(parent).unwrap().iter().collect();
+    let dup0 = initial_ids[300];
+    let dup1 = initial_ids[301];
+    let dup2 = initial_ids[302];
+
+    // Keep first 2 duplicates (retire dup2), move dup1 before dup0, update, reverse slice, insert fresh.
+    let mut next = vec![row("fresh-head", "head"), row("dup", "dup-0-updated")];
+    for i in (0..260).rev() {
+        next.push(row(&format!("k-{i:03}"), &format!("v-{i}")));
+    }
+    next.push(row("dup", "dup-1"));
+    s.turn(|t| t.replace_keyed(parent, next)).unwrap();
+    let after_ids: Vec<_> = s.collection(parent).unwrap().iter().collect();
+    assert_eq!(after_ids.len(), 263);
+    assert_eq!(after_ids[1], dup0);
+    assert_eq!(after_ids[262], dup1);
+    assert!(s.collection(parent).unwrap().row(dup2).is_none());
+    assert_eq!(s.reader().get(dup0).unwrap().text, "dup-0-updated");
+    assert_eq!(s.reader().get(dup1).unwrap().text, "dup-1");
+
+    // Expanding duplicates beyond old count reuses existing occurrences first then inserts new ones.
+    let expanded = vec![
+        row("dup", "dup-0-updated"),
+        row("dup", "dup-1-new"),
+        row("dup", "dup-extra"),
+    ];
+    s.turn(|t| t.replace_keyed(parent, expanded)).unwrap();
+    let exp_ids: Vec<_> = s.collection(parent).unwrap().iter().collect();
+    assert_eq!(exp_ids.len(), 3);
+    assert_eq!(exp_ids[0], dup0);
+    assert_eq!(exp_ids[1], dup1);
+    assert_ne!(exp_ids[2], dup2);
+
+    // Non-UTF8 wanted key must refuse with TypeMismatch and leave collection intact.
+    let bad = vec![vec![Scalar::U32(9), Scalar::Utf8("x".into())]];
+    assert_eq!(
+        s.turn(|t| t.replace_keyed(parent, bad)),
+        Err(CoreVerdict::Refused(RefusalCause::Fault(
+            CoreFault::TypeMismatch
+        )))
+    );
+    assert_eq!(s.collection(parent).unwrap().order().len(), 3);
+
+    // Clear to empty, then repopulate from empty.
+    s.turn(|t| t.replace_keyed(parent, Vec::new())).unwrap();
+    assert!(s.collection(parent).unwrap().order().is_empty());
+    s.turn(|t| t.replace_keyed(parent, vec![row("only", "one")]))
+        .unwrap();
+    assert_eq!(s.collection(parent).unwrap().order().len(), 1);
+}

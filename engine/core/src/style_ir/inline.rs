@@ -177,6 +177,8 @@ impl InlineStyle {
             (Ok(i), None) => {
                 if slice.len() == 1 {
                     *self = Self::Empty;
+                } else if let Self::Owned(entries) = self {
+                    entries.remove(i);
                 } else {
                     let mut next = Vec::new();
                     next.try_reserve_exact(slice.len() - 1)?;

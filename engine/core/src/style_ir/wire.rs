@@ -284,7 +284,10 @@ fn indexed(index: &[u8], target: (Input, usize)) -> Result<bool, CoreFault> {
 impl StyleIr {
     pub fn encode(&self) -> Result<Vec<u8>, CoreFault> {
         let mut out = Vec::new();
-        out.try_reserve(12)?;
+        let estimated = 12usize
+            .saturating_add(self.rules.len().saturating_mul(18))
+            .saturating_add(self.subscriptions.len().saturating_mul(8));
+        out.try_reserve(estimated)?;
         out.extend_from_slice(b"SIR1");
         out.extend_from_slice(
             &u32::try_from(self.rules.len())
@@ -389,17 +392,53 @@ impl StyleIr {
         }
         Ok((count, input))
     }
-    pub fn decode(input: &[u8]) -> Result<Self, CoreFault> {
-        let (count, mut cursor) = Self::validate(input)?;
+    pub fn decode(mut input: &[u8]) -> Result<Self, CoreFault> {
+        if take(&mut input, 4)? != b"SIR1" {
+            return Err(MalformedStyle);
+        }
+        let count = u32::from_le_bytes(bytes(&mut input)?) as usize;
+        let len = u32::from_le_bytes(bytes(&mut input)?) as usize;
+        if len != input.len() || count > input.len() / 12 {
+            return Err(MalformedStyle);
+        }
         let mut rules = Vec::new();
         rules.try_reserve_exact(count)?;
+        let mut expected = 0usize;
+        let mut prev_rank = None;
         for _ in 0..count {
-            rules.push(read_rule(&mut cursor)?);
+            let rule = read_rule(&mut input)?;
+            let rank = (rule.specificity, rule.order);
+            if prev_rank.is_some_and(|p| p > rank) {
+                return Err(MalformedStyle);
+            }
+            prev_rank = Some(rank);
+            expected = expected
+                .checked_add(rule.selector.inputs().count())
+                .ok_or(MalformedStyle)?;
+            rules.push(rule);
+        }
+        if expected.checked_mul(8) != Some(input.len()) {
+            return Err(MalformedStyle);
         }
         let mut subscriptions = Vec::new();
-        subscriptions.try_reserve_exact(cursor.len() / 8)?;
-        for entry in cursor.chunks_exact(8) {
-            subscriptions.push(subscription(entry)?);
+        subscriptions.try_reserve_exact(expected)?;
+        let mut prev_sub = None;
+        for entry in input.chunks_exact(8) {
+            let sub = subscription(entry)?;
+            if prev_sub.is_some_and(|p| p >= sub) || sub.1 >= count {
+                return Err(MalformedStyle);
+            }
+            prev_sub = Some(sub);
+            subscriptions.push(sub);
+        }
+        if expected != 0 {
+            for (i, rule) in rules.iter().enumerate() {
+                for key in rule.selector.inputs() {
+                    if subscriptions.binary_search(&(key, i)).is_err() {
+                        return Err(MalformedStyle);
+                    }
+                }
+            }
         }
         Ok(Self {
             rules,

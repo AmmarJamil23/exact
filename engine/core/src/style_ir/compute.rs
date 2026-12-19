@@ -63,7 +63,8 @@ impl StyleSite {
         let metadata = kind == crate::layout_seam::LayoutKind::Metadata;
         let mut implied = 0u64;
         if rules.is_empty() && inline.is_empty() {
-            if let Some(p) = parent.filter(|p| !p.tokens.is_empty()) {
+            if let Some(p) = parent.filter(|p| p.tokens.first().is_some_and(|(id, _)| *id < 0x8000))
+            {
                 style.tokens = tokens::resolve_tokens(Vec::new(), Some(p), work)?;
             }
             if safe_area.is_some() {
@@ -96,7 +97,9 @@ impl StyleSite {
                     ));
                 }
             }
-            if !custom.is_empty() || parent.is_some_and(|p| !p.tokens.is_empty()) {
+            if !custom.is_empty()
+                || parent.is_some_and(|p| p.tokens.first().is_some_and(|(id, _)| *id < 0x8000))
+            {
                 style.tokens = tokens::resolve_tokens(custom, parent, work)?;
             }
             let resolve = |style: &ComputedStyle, op| match op {
@@ -114,7 +117,9 @@ impl StyleSite {
             }
             let mut named = None;
             let mut shorthand = false;
-            let mut relative = Vec::new();
+            let mut relative_inline = [(StylePropId(0), 0u32); 8];
+            let mut relative_len = 0usize;
+            let mut relative_spill = Vec::new();
             let mut insets_read = 0u16;
             let parent_font = parent.map_or(body.points(), |s| s.text.size(s.font_size));
             let mut mask = written_mask;
@@ -133,8 +138,13 @@ impl StyleSite {
                         }
                     }
                     if let StyleValue::Em(bits) = v {
-                        relative.try_reserve(1)?;
-                        relative.push((prop, bits));
+                        if relative_len < relative_inline.len() {
+                            relative_inline[relative_len] = (prop, bits);
+                            relative_len += 1;
+                        } else {
+                            relative_spill.try_reserve(1)?;
+                            relative_spill.push((prop, bits));
+                        }
                         continue;
                     }
                     let v = if let StyleValue::LengthRamp(id) = v {
@@ -230,15 +240,26 @@ impl StyleSite {
                 column.start(&mut style, font, shorthand, own_leading, body)?;
                 style.named = true;
             }
-            for (p, multiple) in relative {
+            if relative_len != 0 {
                 let size = style.text.size(style.font_size);
-                let resolved = range::em_length(size, f32::from_bits(multiple))?;
-                style.apply(p, StyleValue::Points(resolved.to_bits()), 0.)?;
+                for &(p, multiple) in &relative_inline[..relative_len] {
+                    let resolved = range::em_length(size, f32::from_bits(multiple))?;
+                    style.apply(p, StyleValue::Points(resolved.to_bits()), 0.)?;
+                }
+                for (p, multiple) in relative_spill {
+                    let resolved = range::em_length(size, f32::from_bits(multiple))?;
+                    style.apply(p, StyleValue::Points(resolved.to_bits()), 0.)?;
+                }
             }
             if insets_read != 0 {
                 style.set_extension(INSETS_READ, StyleValue::Keyword(insets_read))?;
             }
-            if !style.tokens.is_empty() && style.grid_columns().is_some() {
+            if style
+                .tokens
+                .last()
+                .is_some_and(|(id, _)| *id >= (StylePropId::GRID_COLUMNS.0 | 0x8000))
+                && style.grid_columns().is_some()
+            {
                 style.named |= column.tracks_body();
                 style.set_extension(GRID_REM, StyleValue::Points(body.points().to_bits()))?;
             }
@@ -247,8 +268,11 @@ impl StyleSite {
             style.display = Display::None;
         }
         style.finish_typography(parent)?;
-        if parent.is_some_and(|p| !p.tokens.is_empty())
-            && style.interactive().is_none()
+        if parent.is_some_and(|p| {
+            p.tokens
+                .last()
+                .is_some_and(|(id, _)| *id >= (StylePropId::POINTER_EVENTS.0 | 0x8000))
+        }) && style.interactive().is_none()
             && parent.and_then(ComputedStyle::interactive) == Some(false)
         {
             style.set_extension(StylePropId::POINTER_EVENTS, StyleValue::Keyword(0))?;
