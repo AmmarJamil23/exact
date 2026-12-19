@@ -171,8 +171,7 @@ fn key(name: &str, down: bool, at: u64) -> Input<'static, AppleDeviceEvent> {
 
 /// The tally a world's record cannot show: its first save's, read back.
 fn saved_tally(w: &mut dyn World<AppleDeviceEvent>) -> Tally {
-    let bytes = w.save(WallTime(1)).unwrap();
-    tally(&Envelope::read::<Tallies>(&bytes, ID, false).unwrap().sim)
+    saved_tally_as(w, ID)
 }
 
 fn frame(w: &mut dyn World<AppleDeviceEvent>, target: u64) -> FrameAnswer {
@@ -509,20 +508,20 @@ fn seeded_an_absence_ended_uncounted_is_refused() {
     assert_eq!(told_after_an_overlap(Seed::ForgetAbsence), (0, 0));
 }
 
-/// One save taken while hidden since 10 ms, and one taken after a hide at
-/// 10 and a show at 25 before any tick: a mount at 45 ms tells its first
-/// tick 35 and 15. Answers what each was told.
-fn told_after_a_restore(seed: Seed) -> [u64; 2] {
-    let mut hidden = world(Seed::None);
-    frame(&mut hidden, T0);
-    hidden.state(Event::Hide, WallTime(10 * MS)).unwrap();
-    let open = hidden.save(WallTime(11 * MS)).unwrap();
-    let mut back = world(Seed::None);
-    frame(&mut back, T0);
-    back.state(Event::Hide, WallTime(10 * MS)).unwrap();
-    back.state(Event::Show, WallTime(25 * MS)).unwrap();
-    let untold = back.save(WallTime(26 * MS)).unwrap();
-    [open, untold].map(|bytes| {
+/// Hide at 10 ms, show at 25 and restore at 45. A marked world adds
+/// the time since its latest save to the 15 ms still due on its next tick.
+fn told_on_mount(seed: Seed) -> [u64; 5] {
+    let mut w = world(Seed::None);
+    frame(&mut w, T0);
+    w.state(Event::Hide, WallTime(10 * MS)).unwrap();
+    let open = w.save(WallTime(11 * MS)).unwrap();
+    w.state(Event::Show, WallTime(25 * MS)).unwrap();
+    let untold = w.save(WallTime(26 * MS)).unwrap();
+    w.revision = Some(1);
+    let turn = w.turn_save(WallTime(25 * MS)).unwrap();
+    let active = w.save(WallTime(26 * MS)).unwrap();
+    let later = w.save(WallTime(50 * MS)).unwrap();
+    [open, untold, turn, active, later].map(|bytes| {
         let mut w = ready(made_as(&bytes, ID, WallTime(45 * MS), seed));
         frame(w.as_mut(), T0 + 100 * MS);
         saved_tally(w.as_mut()).away
@@ -531,12 +530,12 @@ fn told_after_a_restore(seed: Seed) -> [u64; 2] {
 
 #[test]
 fn a_restored_save_tells_the_absence_it_carried() {
-    assert_eq!(told_after_a_restore(Seed::None), [35, 15]);
+    assert_eq!(told_on_mount(Seed::None), [35, 15, 35, 34, 15]);
 }
 
 #[test]
 fn seeded_a_restored_open_absence_ended_uncounted_is_refused() {
-    assert_eq!(told_after_a_restore(Seed::ForgetAbsence), [0, 15]);
+    assert_eq!(told_on_mount(Seed::ForgetAbsence), [0, 15, 15, 15, 15]);
 }
 
 #[test]
