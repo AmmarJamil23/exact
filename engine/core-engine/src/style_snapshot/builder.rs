@@ -143,7 +143,7 @@ impl<'a> Builder<'a> {
         let items = self.index.children(parent, arm);
         out.reserve(items.len());
         for &item in items {
-            match item {
+            match item.unpack() {
                 ChildItem::Node(node_id) => out.push(self.emit_node(node_id, tuple, use_id)),
                 ChildItem::Region(region_id) => self.emit_region(region_id, tuple, use_id, out),
                 ChildItem::Use(cid) => {
@@ -201,7 +201,7 @@ impl<'a> Builder<'a> {
         let Some(owned_slots) = self.index.slots_by_owner.get(&arm) else {
             return;
         };
-        for &sid in owned_slots {
+        for &sid in owned_slots.iter() {
             if let Ok(v) = self
                 .eval
                 .eval_in(self.plan, self.plan.slot(sid).init, &self.frames)
@@ -507,7 +507,7 @@ impl<'a> Builder<'a> {
         use_id: Option<ComponentUsesId>,
         children: &mut Vec<ViewId>,
     ) {
-        let Some(region_id) = self.index.each_by_parent[node_id.0 as usize] else {
+        let Some(&region_id) = self.index.each_by_parent.get(&node_id) else {
             self.collect_children_into(Some(node_id), arm, tuple, use_id, children);
             return;
         };

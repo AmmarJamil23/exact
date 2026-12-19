@@ -78,3 +78,34 @@ component App:
     let tickets = ["ticket-0", "ticket-2"].map(|id| view.find_views_by_test_id(id)[0]);
     assert_eq!(view.view_node(view.roots()[0]).unwrap().children(), tickets);
 }
+
+#[test]
+fn packed_plan_index_keeps_compact_child_layout_and_list_parity() {
+    assert_eq!(std::mem::size_of::<super::index::PackedChild>(), 4);
+    let source = r#"component App:
+  derive items = ["alpha", "beta", "gamma"]
+  view:
+    column testId="root":
+      list listStyle="none" virtualized=true estimated-item-height=24 height=120 width=200 testId="list":
+        for item in items key=item:
+          Row(label=item)
+
+component Row:
+  props:
+    label: string
+  view:
+    text label testId=`item-${label}`
+"#;
+    let plan = Arc::new(contract::compile(source).unwrap());
+    let direct = project_static_snapshot(&plan, &[]).unwrap();
+    let index = Rc::new(PlanIndex::new(Arc::clone(&plan)));
+    assert_eq!(index.each_by_parent.len(), 1);
+    let indexed = project_static_snapshot_indexed(&index, "/", None, &[]).unwrap();
+    for id in ["root", "list", "item-alpha", "item-beta", "item-gamma"] {
+        assert_eq!(
+            direct.find_views_by_test_id(id).len(),
+            indexed.find_views_by_test_id(id).len(),
+            "view count mismatch for {id}"
+        );
+    }
+}
