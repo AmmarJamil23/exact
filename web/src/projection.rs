@@ -466,6 +466,8 @@ pub(crate) fn project_plan<'p>(
             page.activation =
                 crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
                     .map_err(unsupported)?;
+            crate::viewport_list::snapshot_keys(plan, runner, &mut page.activation)
+                .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             let before = page.activation.len();
             let prefix = nodes::runtime(plan, &mut page.activation).map_err(unsupported)?;

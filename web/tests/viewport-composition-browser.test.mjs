@@ -180,6 +180,7 @@ test('a page without a canvas observes fractional display density independently 
   });
 }, 30000);
 
+const publication = site => readFileSync(resolve(site, 'index.html'), 'utf8');
 const online = fixture('adoption');
 const header = online.slice(0, online.indexOf('  state count'));
 const branch = online.slice(online.indexOf('      if page'), online.indexOf('      for i'));
@@ -196,6 +197,7 @@ component App:
 const nested = online.replace(branch, '      if count == 0:\n' + indent(branch.replace(
   '        text "Offline"', '        text "Waiting"\n        text "Offline"')));
 
+const saved = {web_settings:{version:1, slots:{ready:{}}}};
 const cases = {
   online, row, persisted, current, nested,
   focus: online.replaceAll('onLine', 'hasFocus'),
@@ -206,7 +208,6 @@ const cases = {
 
 // Run after the parser has made the controls and before the inline client starts.
 function editBeforeActivation() {
-  document.currentScript.remove();
   window.notes = [...document.querySelectorAll('input')];
   window.counter = document.querySelector('[data-testid=count]');
   window.first = (notes[0] ?? counter).previousElementSibling;
@@ -225,13 +226,9 @@ function editBeforeActivation() {
 }
 
 async function checkAdoption(page, url, html, name, count) {
-  const at = html.lastIndexOf('<script>');
-  expect(at).toBeGreaterThan(0);
-  const edit = `<script>(${editBeforeActivation})();</script>`;
-  await page.route(url, route => route.fulfill({contentType:'text/html', body:html.slice(0, at) + edit + html.slice(at)}));
   if (name === 'persisted') await page.addInitScript(() =>
     localStorage.setItem('exact:settings:dev.exact.viewport:1:ready', 'true'));
-  await page.goto(url);
+  await beforeClient(page, url, html, editBeforeActivation);
   const observed = await page.evaluate(() => ({
     old: first.textContent,
     kept: first.isConnected,
@@ -259,9 +256,9 @@ async function checkAdoption(page, url, html, name, count) {
 
 for (const [name, source] of Object.entries(cases)) {
   test(`adoption preserves authored sites with ${name}`, async () => {
-    const manifest = name === 'persisted' ? {web_settings:{version:1, slots:{ready:{}}}} : {};
+    const manifest = name === 'persisted' ? saved : {};
     await publications(source, manifest, async (page, url, site) => {
-      const html = readFileSync(resolve(site, 'index.html'), 'utf8');
+      const html = publication(site);
       await checkAdoption(page, url, html, name, name === 'plain' ? 0 : 2);
     });
   }, 30000);
@@ -271,7 +268,7 @@ test('adoption moves zero inputs and rejects a full instance key as a site', asy
   for (const count of [8, 64]) {
     const source = online.replace('[1, 2]', JSON.stringify(Array.from({length:count}, (_,i) => i+1)));
     await publications(source, {}, async (page, url, site) => {
-      const html = readFileSync(resolve(site, 'index.html'), 'utf8');
+      const html = publication(site);
       await checkAdoption(page, url, html, 'online', count);
       const wrong = once(html, 'sites[site]?.pop()', 'sites[row.key]?.pop()');
       const failure = await rejectionMessage(checkAdoption(page, url, wrong, 'online', count));
@@ -280,23 +277,149 @@ test('adoption moves zero inputs and rejects a full instance key as a site', asy
   }
 }, 30000);
 
-test('adoption initializes row state from the live page', async () => {
-  const source = online.replace('onLine: bool', 'navigationType: string')
-    .replace(branch, '').replace('        input aria-label=', '        Badge(ready=page.navigationType != "")\n        input aria-label=') + `
+const badge = `
 component Badge:
   props:
     ready: bool
   state initial = ready
   view:
-    text (initial ? "Online" : "Offline")
+    text (initial ? "Yes" : "No")
 `;
+const app = header + '  view:\n    column:\n';
+
+async function beforeClient(page, url, html, setup, observe) {
+  const at = html.lastIndexOf('<script>');
+  expect(at).toBeGreaterThan(0);
+  const script = observe ? observe(html.slice(at)) : html.slice(at);
+  const body = html.slice(0, at) + `<script>document.currentScript.remove();(${setup})();</script>` + script;
+  await page.route(url, route => route.fulfill({contentType:'text/html', body}));
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(url);
+  expect(errors).toEqual([]);
+}
+
+function observeInitializers(script) {
+  return once(script, 'init?init():read()[slot]', 'init?record(init()):read()[slot]');
+}
+
+function recordState() {
+  window.calls = [];
+  window.record = value => { calls.push(value); return value; };
+}
+
+test('adoption initializes a child from the live loop item', async () => {
+  const source = app + `      for flag in [page.onLine] key=1:
+        Badge(ready=flag)
+` + badge;
   await publications(source, {}, async (page, url, site) => {
-    const html = readFileSync(resolve(site, 'index.html'), 'utf8');
-    await page.goto(url);
+    await beforeClient(page, url, publication(site), recordState, observeInitializers);
+    expect(await page.evaluate(() => [document.body.innerText, calls])).toEqual(['Yes', [true]]);
+  });
+}, 30000);
+
+test('adoption keeps restored component state in the retained list', async () => {
+  const source = header + `  state ready = false persist
+  view:
+    column:
+      if ready:
+        text "Restored"
+      else:
+        text "Default"
+      for i in [1, 2] key=i:
+        Badge(ready=ready)
+        input aria-label=\`Note \${i}\`
+      text (page.onLine ? "Online" : "Offline")
+` + badge;
+  await publications(source, saved, async (page, url, site) => {
+    await page.addInitScript(() => localStorage.setItem('exact:settings:dev.exact.viewport:1:ready', 'true'));
+    await beforeClient(page, url, publication(site), recordState, observeInitializers);
+    expect(await page.evaluate(() => [document.body.innerText.trim().split(/\s+/), calls]))
+      .toEqual([['Restored','Yes','Yes','Online'], [true,true]]);
+  });
+}, 30000);
+
+const reversed = app + `      for i in (page.onLine ? [2, 1] : [1, 2]) key=i:
+        input aria-label=\`Note \${i}\`
+      input aria-label="Tail"
+`;
+
+test('adoption bounds a reversed keyed range before the focused tail', async () => {
+  await publications(reversed, {}, async (page, url, site) => {
+    await beforeClient(page, url, publication(site), () => {
+      window.inputs = [...document.querySelectorAll('input')];
+      for (const node of inputs) node.value = node.ariaLabel;
+      inputs[2].focus();
+      inputs[2].setSelectionRange(1, 3, 'backward');
+      window.blurs = 0;
+      inputs[2].onblur = () => blurs++;
+    });
+    expect(await page.evaluate(() => {
+      const tail = inputs[2];
+      return {
+        order: [...document.querySelectorAll('input')].map(n => [inputs.indexOf(n), n.value, n.ariaLabel]),
+        tail: [blurs, document.activeElement === tail, tail.selectionStart, tail.selectionEnd, tail.selectionDirection],
+      };
+    })).toEqual({
+      order: [[1,'Note 2','Note 2'], [0,'Note 1','Note 1'], [2,'Tail','Tail']],
+      tail: [0, true, 1, 3, 'backward'],
+    });
+  });
+}, 30000);
+
+test('adoption keeps focused Markdown descendants of keyed rows', async () => {
+  const source = app + branch.replace('button "Add" press=add', 'text "Online"') + repeat +
+    '        text "[Guide](https://example.org)" markup="markdown"\n';
+  await publications(source, {}, async (page, url, site) => {
+    await beforeClient(page, url, publication(site), () => {
+      window.guides = [...document.links];
+      guides[1].focus();
+    });
+    expect(await page.evaluate(() => [
+      document.links.length, ...guides.map((node, i) => node === document.links[i]),
+      document.activeElement === guides[1],
+    ])).toEqual([2,true,true,true]);
+  });
+}, 30000);
+
+const scalarState = online.replace('onLine: bool', 'navigationType: string')
+    .replace(branch, '').replace('        input aria-label=', '        Badge(ready=page.navigationType != "")\n        input aria-label=') +
+    badge.replace('"Yes" : "No"', '"Online" : "Offline"');
+
+test('adoption adds no bytes for scalar component state', async () => {
+  const {brotliCompressSync, constants} = await import('node:zlib');
+  const params = {[constants.BROTLI_PARAM_QUALITY]:11, [constants.BROTLI_PARAM_LGWIN]:22};
+  const bytes = text => brotliCompressSync(text, {params}).length;
+  await publications(scalarState, {}, async (_, url, site, development) => {
+    if (development) return;
+    const html = publication(site);
+    const client = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
+    expect(bytes(html)).toBeLessThanOrEqual(5821);
+    expect(bytes(client)).toBeLessThanOrEqual(5692);
+  });
+}, 30000);
+
+test('adoption initializes row state once from the live page', async () => {
+  await publications(scalarState, {}, async (page, url, site) => {
+    await beforeClient(page, url, publication(site), recordState, observeInitializers);
     expect(await page.getByText('Online').count()).toBe(2);
-    const body = once(html, 'putBack(platformBeforeAdoption);', '');
-    await page.route(url, route => route.fulfill({contentType:'text/html', body}));
-    await page.reload();
-    expect(await page.getByText('Offline').count()).toBe(2);
+    expect(await page.evaluate(() => calls)).toEqual([true, true]);
+  });
+}, 30000);
+
+test('adoption follows equal keys by occurrence when reordered rows initialize state', async () => {
+  const source = reversed.replace('[2, 1] : [1, 2]', '[2, 1, 1] : [1, 1, 2]')
+    .replace('        input', '        Badge(ready=page.onLine)\n        input') + badge;
+  await publications(source, {}, async (page, url, site) => {
+    await beforeClient(page, url, publication(site), () => {
+      window.calls = [];
+      window.record = value => { calls.push(value); return value; };
+      window.inputs = [...document.querySelectorAll('input')];
+      inputs[3].focus();
+    }, observeInitializers);
+    expect(await page.evaluate(() => [
+      calls, document.activeElement === inputs[3],
+      [...document.querySelectorAll('input')].map(n => inputs.indexOf(n)),
+    ])).toEqual([[true,true,true], true, [2,0,1,3]]);
   });
 }, 30000);

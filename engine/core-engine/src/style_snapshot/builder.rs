@@ -166,6 +166,7 @@ impl<'a> Builder<'a> {
                     let slot_arm = self.plan.use_frame(cid).and_then(|uf| uf.slot_arm);
                     let caller_frames = slot_arm.map(|_| self.frames.clone()).unwrap_or_default();
                     self.push_frame(FrameKind::ComponentUse {
+                        site: cid,
                         carrier_region,
                         args,
                         values,
@@ -218,7 +219,14 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn push_row_frame(&mut self, region_id: RegionsId, key_code: Code, item: &Value, index: usize) {
+    fn push_row_frame(
+        &mut self,
+        region_id: RegionsId,
+        key_code: Code,
+        item: &Value,
+        index: usize,
+        occurrences: &mut HashMap<String, usize>,
+    ) {
         self.push_frame(FrameKind::Row {
             region: region_id.0,
             item: item.clone(),
@@ -227,6 +235,7 @@ impl<'a> Builder<'a> {
                 .then(|| index.to_string())
                 .unwrap_or_default(),
             key_value: Value::Number(index as f64),
+            ordinal: 0,
         });
         if key_code.len == 0 {
             return;
@@ -243,10 +252,19 @@ impl<'a> Builder<'a> {
                 },
             );
         if let Some(DevFrame {
-            kind: FrameKind::Row { key, key_value, .. },
+            kind:
+                FrameKind::Row {
+                    key,
+                    key_value,
+                    ordinal,
+                    ..
+                },
             ..
         }) = self.frames.last_mut().and_then(Rc::get_mut)
         {
+            let count = occurrences.entry(next.0.clone()).or_default();
+            *ordinal = *count;
+            *count += 1;
             (*key, *key_value) = next;
         }
     }
@@ -295,8 +313,9 @@ impl<'a> Builder<'a> {
                     self.active_regions.insert((region_id, 0, use_id));
                     out.reserve(items.len());
                 }
+                let mut occurrences = HashMap::new();
                 for (index, item) in items.iter().enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index);
+                    self.push_row_frame(region_id, r.key, item, index, &mut occurrences);
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();
@@ -524,8 +543,9 @@ impl<'a> Builder<'a> {
                 let cap = items.len().min(32);
                 rows.reserve(cap);
                 children.reserve(cap);
+                let mut occurrences = HashMap::new();
                 for (index, item) in items.iter().take(cap).enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index);
+                    self.push_row_frame(region_id, r.key, item, index, &mut occurrences);
                     self.init_arm_slots(row_arm);
                     let before = children.len();
                     self.collect_children_into(None, Some(row_arm), tuple, use_id, children);

@@ -274,7 +274,7 @@ pub(crate) fn literal_range_count(plan: &Plan, code: Code) -> Option<usize> {
     }
 }
 
-fn literal_list_count(plan: &Plan, code: Code) -> Option<usize> {
+pub(crate) fn literal_list_count(plan: &Plan, code: Code) -> Option<usize> {
     let ops: Vec<_> = instructions(plan.code(code))
         .collect::<Result<Vec<_>, _>>()
         .ok()?;

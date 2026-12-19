@@ -642,13 +642,7 @@ impl Hooks {
         hooks
     }
 
-    pub(crate) fn boot_turn(
-        &self,
-        js: &mut String,
-        development: bool,
-        platform: bool,
-        presses: bool,
-    ) {
+    pub(crate) fn boot_turn(&self, js: &mut String, development: bool, plan: &Plan, presses: bool) {
         if development {
             js.push_str(if self.activates_early() || presses {
                 "if(!globalThis.exactSessionCold){"
@@ -656,10 +650,12 @@ impl Hooks {
                 "if(!globalThis.exactSessionCold)"
             });
         }
-        js.push_str(if platform {
-            "platformFirst();r._viewportReveal?.();"
-        } else {
+        js.push_str(if !crate::resource::sources::platforms(plan) {
             "turn(()=>{});"
+        } else if crate::active::adoption(plan).live_state {
+            "platformSample(true);r._viewportReveal?.();"
+        } else {
+            "platformFirst();r._viewportReveal?.();"
         });
         self.finish_adoption(js, presses, "verdict!=='Accepted'");
         if (self.activates_early() || presses) && development {
@@ -929,11 +925,7 @@ impl Hooks {
         };
         let end_mark = pick(self.text, "n._ending=n.value;");
         let hold_clear = pick(hold, "n._hold=false;");
-        let hold_events = if hold {
-            "n.addEventListener('keyup',e=>{if(!e.isComposing)controlRelease(n);});n.addEventListener('blur',()=>{if(!document.hidden)controlRelease(n);});"
-        } else {
-            ""
-        };
+        let hold_events = pick(hold, "n.addEventListener('keyup',e=>{if(!e.isComposing)controlRelease(n);});n.addEventListener('blur',()=>{if(!document.hidden)controlRelease(n);});");
         let release_retire = pick(
             text_offer,
             "if(n._offer&&n._offer.value!==n.model)controlRetire(n);",

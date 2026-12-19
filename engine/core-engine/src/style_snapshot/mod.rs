@@ -46,6 +46,13 @@ pub enum SsrInstanceStep {
     },
 }
 
+/// A step that contributes to a mounted view's instance key. Equal row keys
+/// in the same list are distinguished by occurrence, including empty rows.
+pub enum SsrKey<'a> {
+    Row(RegionsId, &'a str, usize),
+    Use(ComponentUsesId),
+}
+
 /// One row of a virtualized `List` node projected for SSR.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SsrCollectionRow {
@@ -86,6 +93,7 @@ pub(super) enum FrameKind {
         index: usize,
         key: String,
         key_value: Value,
+        ordinal: usize,
     },
     Bound {
         region: u32,
@@ -93,6 +101,7 @@ pub(super) enum FrameKind {
         value: Value,
     },
     ComponentUse {
+        site: ComponentUsesId,
         carrier_region: u32,
         args: HashMap<u32, Code>,
         values: HashMap<u32, Value>,
@@ -710,6 +719,23 @@ impl DevStyleSnapshot {
     pub fn view_site_path(&self, view: ViewId) -> Option<(NodesId, Vec<SsrInstanceStep>)> {
         self.site_entry(view)
             .map(|(site, frames)| (*site, frames_to_steps(frames)))
+    }
+
+    /// The identity of each mounted site in document order, without cloning its values.
+    pub fn keyed_sites(&self) -> impl Iterator<Item = (NodesId, impl Iterator<Item = SsrKey<'_>>)> {
+        self.sites.iter().map(|(site, frames)| {
+            let path = frames.iter().filter_map(|frame| match &frame.kind {
+                FrameKind::Row {
+                    region,
+                    key,
+                    ordinal,
+                    ..
+                } => Some(SsrKey::Row(RegionsId(*region), key, *ordinal)),
+                FrameKind::ComponentUse { site, .. } => Some(SsrKey::Use(*site)),
+                FrameKind::When { .. } | FrameKind::Bound { .. } => None,
+            });
+            (*site, path)
+        })
     }
 
     /// Every mounted `(ViewId, NodesId, Vec<SsrInstanceStep>)` in kernel-view order.

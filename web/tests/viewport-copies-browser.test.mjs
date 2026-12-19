@@ -578,8 +578,9 @@ test('paused paint rejects omission of the guard on a hidden membership or initi
 
 test('viewport state initializes from the first accepted observation', async () => {
   for (const mode of modes) {
-    for (const [name, rollback] of [['paint-initial', 'putBack(platformBeforeAdoption);'], ['paint-initial-keyed','viewportRegions.clear();']]) {
-      const transform = html => once(html, rollback, '');
+    for (const name of ['paint-initial', 'paint-initial-keyed']) {
+      const transform = html => once(html, 'platformSample(true);r._viewportReveal?.();',
+        'view();platformSample(true);r._viewportReveal?.();');
       await expect(guardedPaint(name, mode, {transform})).rejects.toThrow('mounted viewport initializer settled text');
     }
   }

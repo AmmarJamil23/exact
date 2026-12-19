@@ -228,7 +228,7 @@ pub(crate) fn finish(plan: &Plan, mut source: String) -> Checked<String> {
 }
 pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) -> Checked<String> {
     let platforms = crate::resource::sources::platforms(plan);
-    let preserve = platforms || !crate::active::adoption(plan).persisted.is_empty();
+    let preserve = platforms || crate::active::adoption(plan).persisted;
     if !preserve && !window {
         return Ok(source);
     }
@@ -328,9 +328,54 @@ fn ordered(mut source: String) -> Checked<String> {
 }
 const PLACE: &str = "if(node!==cursor)parent.insertBefore(node,cursor);";
 
+// Once the live view has chosen its rows, their order cannot recover a
+// published instance. Bind the original paths before the first keyed patch.
+pub(crate) fn snapshot_keys(
+    plan: &Plan,
+    runner: &exact_core_engine::DevStyleSnapshot,
+    source: &mut String,
+) -> Checked<()> {
+    use exact_core_engine::style_snapshot::SsrKey;
+    let inputs = crate::active::adoption(plan);
+    if !inputs.structural || !(inputs.live_state || inputs.persisted) {
+        return Ok(());
+    }
+    let qualified = crate::resource::repeat_keys_qualified(plan, true, false);
+    let mut keys = std::collections::BTreeMap::<u32, Vec<String>>::new();
+    for (site, steps) in runner.keyed_sites() {
+        let mut key = String::new();
+        for step in steps {
+            match step {
+                SsrKey::Row(id, part, n) if !qualified => key = format!("r{}:{part}:{n}", id.0),
+                SsrKey::Use(id) if !qualified => key.push_str(&format!(":u{}", id.0)),
+                SsrKey::Row(id, part, n) => key.push_str(&format!(
+                    ",[{},{}]",
+                    id.0,
+                    serde_json::json!(format!("{part}:{n}"))
+                )),
+                SsrKey::Use(id) => key.push_str(&format!(",[\"u\",{}]", id.0)),
+            }
+        }
+        if !key.is_empty() {
+            if qualified {
+                key.replace_range(..1, "[");
+                key.push(']');
+            }
+            keys.entry(site.0).or_default().push(key);
+        }
+    }
+    if !keys.is_empty() {
+        let data = crate::sanitize::escape_inline_script(&serde_json::to_string(&keys).unwrap());
+        let anchor = "function adopt(parent,rows){";
+        let stamp = format!("if(parent===r){{const paths={data};const nodes=r.querySelectorAll('[data-k]');for(let i=nodes.length;i--;){{const n=nodes[i],k=n.dataset.k;if(k[0]==='n'&&paths[k.slice(1)])n.dataset.k+=paths[k.slice(1)].pop();}}}}");
+        *source = crate::active::events::replace_once(source, anchor, &format!("{anchor}{stamp}"))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> String {
     let inputs = crate::active::adoption(plan);
-    if inputs.page || inputs.current || !inputs.persisted.is_empty() {
+    if inputs.structural {
         // The document names sites. The snapshot supplies each site's instance
         // paths in document order. A missing site cannot consume a sibling.
         let count = development && crate::resource::sources::platforms(plan);
@@ -340,8 +385,10 @@ pub(crate) fn adopt_rows(plan: &Plan, development: bool, startup: bool) -> Strin
             "for(let n=parent.lastElementChild;n;n=n.previousElementSibling){",
             pick(count, "$work.domScans++;"),
             "const k=n.dataset.k;if(k)(sites[k]??=[]).push(n);}",
-            "rows.forEach(row=>{const site=row.key.match(/^[nbf]\\d+/)?.[0]??row.key;",
-            "const node=sites[site]?.pop();if(!node||node.localName!==row.tag){",
+            "rows.forEach(row=>{const site=row.key.match(/^(?:m\\d+-\\d+|[nbfw]\\d+)/)?.[0]??row.key;",
+            "const node=",
+            pick(inputs.live_state || inputs.persisted,"sites[row.key]?.pop()??"),
+            "sites[site]?.pop();if(!node||node.localName!==row.tag){",
             pick(development, "hostAdoptionAgrees=false;"),
             "return;}",
         ]
@@ -554,6 +601,8 @@ function viewportOrdered(parent,before,rows){
     rows.every((row,i)=>row.key===before[i].key);
 }
 "#;
+// After pruning, each new range owns a contiguous run at the cursor. Advance
+// once per surviving node in physical order, even if live keys are reversed.
 const RUNTIME: &str = r#"
 const viewportRegions=new Map(),viewportJournals=[];
 function viewportBegin(){viewportJournals.push(new Map());}
@@ -568,7 +617,7 @@ function viewportCursor(parent,node){while(node&&node!==parent.end&&!node._viewp
 function viewportOld(parent){if(parent._slots)return parent._slots;const old=new Map();for(const node of parent.children){/*viewport.scan*/if(!node.dataset.k)continue;old.set(old.has(node.dataset.k)?Symbol():node.dataset.k,node);}return old;}
 function viewportMove(parent,unit,cursor){viewportNodes(unit,node=>parent.insertBefore(node,cursor));}
 function viewportNodes(unit,visit){let node=unit.start;while(node){const next=node===unit.end?null:node.nextSibling;/*viewport.range*/visit(node);node=next;}}
-function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();if(old.size)for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);}}const first=slots.values().next().value,last=Array.from(slots.values()).at(-1);parent.insertBefore(start,first||cursor);parent.insertBefore(end,last?last.nextSibling:cursor);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,/*viewport.remove*/);}};}
+function viewportRange(parent,row,old,cursor){const start=document.createComment(''),end=document.createComment(''),physical=parent.physical||parent;start._viewportEdge=end._viewportEdge=true;const slots=new Map();let after=cursor;if(old.size)for(const child of viewportFlatten(row.children)){/*viewport.transfer*/const node=old.get(child.key);if(node){slots.set(child.key,node);old.delete(child.key);after=viewportCursor(parent,after.nextSibling);}}parent.insertBefore(start,cursor);parent.insertBefore(end,after);return {start,end,physical,_slots:slots,get firstChild(){const node=start.nextSibling;return node===end?null:node;},insertBefore(node,before){physical.insertBefore(node,before||end);},remove(){viewportNodes(this,/*viewport.remove*/);}};}
 "#;
 const STYLE_RUNTIME: &str = r#"
 const viewportStyles=new WeakMap();
