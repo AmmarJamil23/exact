@@ -497,3 +497,33 @@ fn the_reading_is_a_table_of_the_three_classes() {
          total                 49460       1024      16332\n"
     );
 }
+
+#[test]
+fn forbidden_crate_fast_path_matches_entire_forbidden_table() {
+    for &(group, crates) in FORBIDDEN {
+        for &entry in crates {
+            let sample = if entry.ends_with('_') {
+                format!("{entry}normalizer")
+            } else {
+                entry.to_owned()
+            };
+            assert_eq!(forbidden_crate(&sample), Some((group, entry)), "{sample}");
+        }
+    }
+    for allowed in [
+        "core",
+        "alloc",
+        "exact_core",
+        "exact_scene",
+        "exact_engine",
+        "exact_kernel_extra",
+    ] {
+        assert_eq!(forbidden_crate(allowed), None, "{allowed}");
+    }
+    assert_eq!(SENTINELS.len(), 5);
+    assert!(SENTINELS[0].1.len() >= 11 && SENTINELS[0].1.contains('k'));
+    assert!(SENTINELS[1].1.len() >= 11 && SENTINELS[1].1.contains('k'));
+    assert!(SENTINELS[2].1.len() >= 11 && SENTINELS[2].1.contains('j'));
+    assert!(SENTINELS[3].1.len() >= 11 && SENTINELS[3].1.contains('6'));
+    assert!(SENTINELS[4].1.len() >= 11 && SENTINELS[4].1.contains('6'));
+}

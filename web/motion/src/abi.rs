@@ -52,7 +52,7 @@ pub extern "C" fn m_scratch(i: u32) -> f64 {
 /// A node's `transition` row, the input's `len` bytes of CSS text.
 #[no_mangle]
 pub extern "C" fn m_transitions(node: f64, len: u32) -> u32 {
-    let text = unsafe { String::from_utf8_lossy(&IO[..len as usize]).into_owned() };
+    let text = unsafe { String::from_utf8_lossy(&IO[..len as usize]) };
     state().transitions(node as u64, &text) as u32
 }
 
@@ -237,8 +237,7 @@ pub extern "C" fn m_track(serial: f64, x: f64, y: f64, now: f64) -> u32 {
 pub extern "C" fn m_held(serial: f64) -> f64 {
     match state().held(serial as u64) {
         Some((node, p)) => {
-            let i = TARGETS.iter().position(|t| *t == p).unwrap_or(4);
-            unsafe { SCRATCH[0] = i as f64 };
+            unsafe { SCRATCH[0] = super::property_index(p) };
             node as f64
         }
         None => 0.0,
@@ -322,7 +321,7 @@ pub extern "C" fn m_gp_register_dsl(node: f64, len: u32) -> u32 {
         if n > IO.len() {
             return 0;
         }
-        String::from_utf8_lossy(&IO[..n]).into_owned()
+        String::from_utf8_lossy(&IO[..n])
     };
     state()
         .register_gesture_dsl(node_id, &text)
@@ -433,10 +432,7 @@ pub extern "C" fn m_gp_remove(program_id: u32) -> u32 {
         return 0;
     }
     let events = state().remove_gesture_program(ProgramId(program_id));
-    unsafe {
-        codec::encode_program_events(&events, &mut GP_EVENTS);
-        codec::status_bitmask(&events)
-    }
+    unsafe { codec::encode_program_events_with_status(&events, &mut GP_EVENTS) }
 }
 
 /// Returns the 6-bit CSS `TouchAction` bitmask for `node` (`TouchAction::AUTO` when absent/invalid).
@@ -465,7 +461,8 @@ pub extern "C" fn m_gp_pointer(
         unsafe { GP_EVENTS.clear() };
         return 0;
     };
-    let hit_chain = if phase == PointerPhase::Down {
+    let mut hit_buf = [0u64; codec::MAX_F64_IN];
+    let hit_count = if phase == PointerPhase::Down {
         let n = hit_len as usize;
         let slice = unsafe {
             if n > F64_IN.len() {
@@ -474,13 +471,13 @@ pub extern "C" fn m_gp_pointer(
             }
             &F64_IN[..n]
         };
-        let Some(chain) = codec::decode_hit_chain(slice) else {
+        let Some(len) = codec::decode_hit_chain_into(slice, &mut hit_buf) else {
             unsafe { GP_EVENTS.clear() };
             return 0;
         };
-        chain
+        len
     } else {
-        Vec::new()
+        0
     };
     let sample = PointerSample {
         pointer_id,
@@ -493,11 +490,8 @@ pub extern "C" fn m_gp_pointer(
             trailing: edge_trailing,
         },
     };
-    match state().gesture_pointer(sample, &hit_chain) {
-        Ok(events) => unsafe {
-            codec::encode_program_events(&events, &mut GP_EVENTS);
-            codec::status_bitmask(&events)
-        },
+    match state().gesture_pointer(sample, &hit_buf[..hit_count]) {
+        Ok(events) => unsafe { codec::encode_program_events_with_status(&events, &mut GP_EVENTS) },
         Err(_) => {
             unsafe { GP_EVENTS.clear() };
             0
@@ -509,10 +503,7 @@ pub extern "C" fn m_gp_pointer(
 #[no_mangle]
 pub extern "C" fn m_gp_advance(now_s: f64) -> u32 {
     match state().gesture_advance(now_s) {
-        Ok(events) => unsafe {
-            codec::encode_program_events(&events, &mut GP_EVENTS);
-            codec::status_bitmask(&events)
-        },
+        Ok(events) => unsafe { codec::encode_program_events_with_status(&events, &mut GP_EVENTS) },
         Err(_) => {
             unsafe { GP_EVENTS.clear() };
             0
@@ -534,10 +525,7 @@ pub extern "C" fn m_gp_cancel_node(node: f64) -> u32 {
         return 0;
     };
     let events = state().gesture_cancel_node(node_id);
-    unsafe {
-        codec::encode_program_events(&events, &mut GP_EVENTS);
-        codec::status_bitmask(&events)
-    }
+    unsafe { codec::encode_program_events_with_status(&events, &mut GP_EVENTS) }
 }
 
 // The host interns authored keys for one drag. No application strings traverse the numeric ABI.

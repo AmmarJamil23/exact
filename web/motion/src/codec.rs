@@ -33,11 +33,24 @@ pub const STATUS_RELEASED: u32 = 1 << 2;
 
 /// Validates and converts a JS `f64` node ID into `u64`, refusing `NaN`, infinities,
 /// negative values, fractional numbers, and values beyond `Number.MAX_SAFE_INTEGER`.
+#[inline]
 pub fn node_from_f64(raw: f64) -> Option<u64> {
     if !raw.is_finite() || raw < 0.0 || raw > MAX_SAFE_JS_INT || raw.fract() != 0.0 {
         return None;
     }
     Some(raw as u64)
+}
+
+/// Decodes a hit-test chain from `F64_IN` into a stack buffer without heap allocation,
+/// returning the decoded length or `None` if the slice exceeds `MAX_F64_IN` or has an invalid entry.
+pub fn decode_hit_chain_into(buf: &[f64], out: &mut [u64; MAX_F64_IN]) -> Option<usize> {
+    if buf.len() > MAX_F64_IN {
+        return None;
+    }
+    for (slot, &raw) in out.iter_mut().zip(buf) {
+        *slot = node_from_f64(raw)?;
+    }
+    Some(buf.len())
 }
 
 /// Decodes a hit-test chain from `F64_IN`, failing closed if any entry is invalid.
@@ -53,6 +66,7 @@ pub fn decode_hit_chain(buf: &[f64]) -> Option<Vec<u64>> {
 }
 
 /// Maps wire property code `0..=4` to [`Property`].
+#[inline]
 pub fn property_from_u32(code: u32) -> Option<Property> {
     match code {
         0 => Some(Property::Translate),
@@ -65,6 +79,7 @@ pub fn property_from_u32(code: u32) -> Option<Property> {
 }
 
 /// Maps [`Property`] to its wire code `0.0..=4.0`.
+#[inline]
 pub fn property_to_f64(property: Property) -> f64 {
     match property {
         Property::Translate => 0.0,
@@ -77,6 +92,7 @@ pub fn property_to_f64(property: Property) -> f64 {
 }
 
 /// Maps wire commit direction code `0..=2` to [`CommitDirection`].
+#[inline]
 pub fn commit_direction_from_u32(code: u32) -> Option<CommitDirection> {
     match code {
         0 => Some(CommitDirection::Positive),
@@ -87,6 +103,7 @@ pub fn commit_direction_from_u32(code: u32) -> Option<CommitDirection> {
 }
 
 /// Maps wire pointer phase code `0..=4` to [`PointerPhase`].
+#[inline]
 pub fn pointer_phase_from_u32(code: u32) -> Option<PointerPhase> {
     match code {
         0 => Some(PointerPhase::Down),
@@ -99,6 +116,7 @@ pub fn pointer_phase_from_u32(code: u32) -> Option<PointerPhase> {
 }
 
 /// Encodes [`GestureEventKind`] to its wire float code `0.0..=3.0`.
+#[inline]
 pub fn event_kind_to_f64(kind: GestureEventKind) -> f64 {
     match kind {
         GestureEventKind::Began => 0.0,
@@ -109,6 +127,7 @@ pub fn event_kind_to_f64(kind: GestureEventKind) -> f64 {
 }
 
 /// Encodes [`HapticKind`] to its wire float code `0.0..=3.0`.
+#[inline]
 pub fn haptic_kind_to_f64(kind: HapticKind) -> f64 {
     match kind {
         HapticKind::Selection => 0.0,
@@ -119,13 +138,35 @@ pub fn haptic_kind_to_f64(kind: HapticKind) -> f64 {
 }
 
 /// Encodes a 6-bit [`TouchAction`] mask into `u32`.
+#[inline]
 pub fn touch_action_to_u32(ta: TouchAction) -> u32 {
     u32::from(ta.bits())
 }
 
-/// Encodes [`GestureProgramEvent`] items into the self-framing `GP_EVENTS` `f64` stream (`LLP 1215.001` D4).
-pub fn encode_program_events(events: &[GestureProgramEvent], out: &mut Vec<f64>) {
+#[inline]
+fn event_wire_len(ev: &GestureProgramEvent) -> usize {
+    match ev {
+        GestureProgramEvent::Lifecycle { .. } => 10,
+        GestureProgramEvent::Present { .. } => 6,
+        GestureProgramEvent::Haptic(_) => 3,
+        GestureProgramEvent::Commit(_) => 9,
+    }
+}
+
+/// Encodes [`GestureProgramEvent`] items into `out` and returns the status bitmask in one pass,
+/// reserving the exact output float count upfront to avoid intermediate reallocations.
+pub fn encode_program_events_with_status(
+    events: &[GestureProgramEvent],
+    out: &mut Vec<f64>,
+) -> u32 {
     out.clear();
+    let mut bits = STATUS_ACCEPTED;
+    if events.is_empty() {
+        return bits;
+    }
+    bits |= STATUS_HAS_EVENTS;
+    let needed: usize = events.iter().map(event_wire_len).sum();
+    out.reserve(needed);
     for ev in events {
         match ev {
             GestureProgramEvent::Lifecycle {
@@ -137,6 +178,9 @@ pub fn encode_program_events(events: &[GestureProgramEvent], out: &mut Vec<f64>)
                 velocity,
                 ..
             } => {
+                if matches!(kind, GestureEventKind::Ended | GestureEventKind::Cancelled) {
+                    bits |= STATUS_RELEASED;
+                }
                 let (has_target, tx, ty) = match committed_target {
                     Some(v) => (1.0, v.x, v.y),
                     None => (0.0, 0.0, 0.0),
@@ -209,6 +253,12 @@ pub fn encode_program_events(events: &[GestureProgramEvent], out: &mut Vec<f64>)
             }
         }
     }
+    bits
+}
+
+/// Encodes [`GestureProgramEvent`] items into the self-framing `GP_EVENTS` `f64` stream (`LLP 1215.001` D4).
+pub fn encode_program_events(events: &[GestureProgramEvent], out: &mut Vec<f64>) {
+    let _ = encode_program_events_with_status(events, out);
 }
 
 /// Computes the status bitmask for an accepted gesture-program call.
