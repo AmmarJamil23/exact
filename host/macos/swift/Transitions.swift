@@ -117,17 +117,18 @@
   }
 
   static func clearLayout(_ layer: CALayer?) {
-    guard MacLayoutViewport.enabled else { return }
+    guard MacLayoutViewport.enabled, let layer, layer.animationKeys() != nil else { return }
     for key in ["position.x", "position.y", "bounds.size.width", "bounds.size.height"] {
-      layer?.removeAnimation(forKey: "exact.layout." + key)
+      layer.removeAnimation(forKey: "exact.layout." + key)
     }
   }
 
   static func reset(_ view: NSView) {
-    clearLayout(view.layer)
+    guard let layer = view.layer, layer.animationKeys() != nil else { return }
+    clearLayout(layer)
     settleScale(view)
     for key in ["transform.translation.x", "transform.translation.y", "opacity"] {
-      view.layer?.removeAnimation(forKey: "exact." + key)
+      layer.removeAnimation(forKey: "exact." + key)
     }
   }
 

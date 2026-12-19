@@ -76,6 +76,12 @@ func includeMacOwners(
 
   var isEmpty: Bool { boxes.isEmpty && labels.isEmpty && glyphs.isEmpty }
 
+  func wants(_ view: NSView) -> Bool {
+    (type(of: view) == SceneBoxView.self && boxes.count < Self.limit)
+      || (view is SceneTextView && labels.count < Self.limit)
+      || (isMacGlyphTextView(view) && glyphs.count < Self.limit)
+  }
+
   mutating func save(_ view: NSView) {
     func prepare() -> Bool {
       guard view.superview == nil, view.subviews.isEmpty, view.constraints.isEmpty,
@@ -93,16 +99,21 @@ func includeMacOwners(
       if view.alphaValue != 1 { view.alphaValue = 1 }
       if view.isHidden { view.isHidden = false }
       if view.bounds.origin != .zero { view.setBoundsOrigin(.zero) }
-      view.frame = .zero
-      layer.removeAllAnimations()
+      if view.frame != .zero { view.frame = .zero }
+      if layer.animationKeys() != nil { layer.removeAllAnimations() }
       if !CATransform3DIsIdentity(layer.transform) { layer.transform = CATransform3DIdentity }
-      (layer.contents, layer.backgroundColor, layer.borderWidth, layer.borderColor) = (
-        nil, nil, 0, Self.defaultBorder
-      )
-      (layer.cornerRadius, layer.cornerCurve, layer.opacity, layer.zPosition) = (0, .circular, 1, 0)
-      (layer.shadowOpacity, layer.shadowPath, layer.mask, layer.masksToBounds) = (
-        0, nil, nil, false
-      )
+      if layer.contents != nil { layer.contents = nil }
+      if layer.backgroundColor != nil { layer.backgroundColor = nil }
+      if layer.borderWidth != 0 { layer.borderWidth = 0 }
+      if layer.borderColor != Self.defaultBorder { layer.borderColor = Self.defaultBorder }
+      if layer.cornerRadius != 0 { layer.cornerRadius = 0 }
+      if layer.cornerCurve != .circular { layer.cornerCurve = .circular }
+      if layer.opacity != 1 { layer.opacity = 1 }
+      if layer.zPosition != 0 { layer.zPosition = 0 }
+      if layer.shadowOpacity != 0 { layer.shadowOpacity = 0 }
+      if layer.shadowPath != nil { layer.shadowPath = nil }
+      if layer.mask != nil { layer.mask = nil }
+      if layer.masksToBounds { layer.masksToBounds = false }
       return true
     }
     if let box = view as? SceneBoxView {
@@ -303,8 +314,8 @@ extension SessionView {
         var sameChildren = true
         if row.children_count > 0 {
           let next = children.dropFirst(Int(row.children_offset)).prefix(Int(row.children_count))
-          let oldKids = snapshot.children(row.node)
-          let changedKids = !oldKids.elementsEqual(next)
+          let oldKids = before == nil ? [] : snapshot.children(row.node)
+          let changedKids = before == nil || !oldKids.elementsEqual(next)
           sameChildren = !changedKids
           var reparented = false
           if changedKids || row.children_count == 1 {
@@ -320,8 +331,9 @@ extension SessionView {
             }
           }
           let sameOrder =
-            oldKids.count != next.count
-            && (oldKids.count < next.count ? isSubseq(oldKids, next) : isSubseq(next, oldKids))
+            before == nil
+            || (oldKids.count != next.count
+              && (oldKids.count < next.count ? isSubseq(oldKids, next) : isSubseq(next, oldKids)))
           if row.children_count > 1 && changedKids && (reparented || !sameOrder) {
             reorderedParents.append(row.node)
           }
@@ -411,7 +423,8 @@ extension SessionView {
     }
     for view in toDetach.reversed() {
       let unlink = view.superview.map { !retiringViews.contains(ObjectIdentifier($0)) } ?? false
-      detachView(view, recycle: recycle && unlink, unlink: unlink)
+      let saveLeaf = recycle && !unlink && view.subviews.isEmpty && retiredViews.wants(view)
+      detachView(view, recycle: recycle && (unlink || saveLeaf), unlink: unlink || saveLeaf)
     }
     adoptAppRecycledViews(self, detachedRecycled)
 
@@ -565,20 +578,24 @@ extension SessionView {
     }
 
     var parentCache: [UInt32: (NSView, CGPoint, CGPoint)] = [:]
+    func resolveParent(_ pid: UInt32) -> (NSView, CGPoint, CGPoint) {
+      if let cached = parentCache[pid] { return cached }
+      guard let pn = snapshot.node(pid) else { return (self, .zero, .zero) }
+      let up = UInt32(exactly: snapshot.parent(pid)).map(resolveParent) ?? (self, .zero, .zero)
+      let abs = CGPoint(x: CGFloat(pn.x) + up.2.x, y: CGFloat(pn.y) + up.2.y)
+      let entry =
+        views[pid].map { (containerView($0), .zero, abs) }
+        ?? (up.0, CGPoint(x: CGFloat(pn.x) + up.1.x, y: CGFloat(pn.y) + up.1.y), abs)
+      parentCache[pid] = entry
+      return entry
+    }
     func cachedPlacement(_ id: UInt32, _ row: ExactSceneNode? = nil) -> (NSView, CGRect, CGPoint) {
       guard !routeOwners.hasMounts, let pid = UInt32(exactly: snapshot.parent(id)),
         let node = row ?? snapshot.node(id)
       else {
         return placement(id, in: snapshot)
       }
-      let (parent, local, abs) =
-        parentCache[pid]
-        ?? {
-          let (p, f, a) = placement(pid, in: snapshot)
-          let v = views[pid].map { (containerView($0), CGPoint.zero, a) } ?? (p, f.origin, a)
-          parentCache[pid] = v
-          return v
-        }()
+      let (parent, local, abs) = resolveParent(pid)
       return (
         parent, node.frame.offsetBy(dx: local.x, dy: local.y),
         CGPoint(x: CGFloat(node.x) + abs.x, y: CGFloat(node.y) + abs.y)
@@ -631,7 +648,10 @@ extension SessionView {
         applyAppBoxShadow(box, id, snapshot, self)
       }
     }
-    pool.detachUnclaimed { self.detachView($0, recycle: recycle && $1, unlink: $1) }
+    pool.detachUnclaimed { view, unlink in
+      let saveLeaf = recycle && !unlink && view.subviews.isEmpty && self.retiredViews.wants(view)
+      self.detachView(view, recycle: recycle && (unlink || saveLeaf), unlink: unlink || saveLeaf)
+    }
     detachDemotedViews()
     placementScale = grid.scale
     applyMacGroupedLines(self, snapshot, placementIds, grid)
@@ -789,9 +809,9 @@ extension SessionView {
         layer.transform = CATransform3DIdentity
       }
       if let box = view as? SceneBoxView {
-        box.resetForRecycle(newId: id)
+        box.resetForLiveRecycle(newId: id)
       } else if let text = view as? SceneTextView {
-        text.resetForRecycle()
+        text.resetForLiveRecycle()
       }
       if let parent = view.superview { dirtyParentViews[ObjectIdentifier(parent)] = parent }
       return install(view, reused: true)
@@ -1049,7 +1069,6 @@ extension SessionView {
       let closed = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
       if closed { box.isHidden = true }
       if macosHasMaterial { applyAppMaterialOnBox(box, id, snapshot, self, closed: closed) }
-      applyAppBoxShadow(box, id, snapshot, self)
 
       var (role, subrole) = mapAppKitRole(
         snapshot.role(id), pressable: pressable, named: { !snapshot.name(id).isEmpty })

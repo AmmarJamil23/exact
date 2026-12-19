@@ -1437,9 +1437,12 @@ extension SessionView {
     if scrollReports.pending.isEmpty { scrollReports.cancel() }
     guard let session, !pending.isEmpty else { return }
     var sent = false
-    let scene = pending.count < 2 ? nil : snapshot
-    let placed = pending.map { (scene?.place($0.key) ?? Int.max, $0.key, $0.value) }
-    for (_, id, report) in placed.sorted(by: { $0.0 < $1.0 }) {
+    let ordered =
+      pending.count > 1
+      ? pending.map { (snapshot?.place($0.key) ?? Int.max, $0.key, $0.value) }
+        .sorted(by: { $0.0 < $1.0 }).map { ($0.1, $0.2) }
+      : Array(pending)
+    for (id, report) in ordered {
       guard let scroll = report.view, views[id] === scroll, let snapshot,
         snapshot.header.session == report.session,
         snapshot.header.generation == report.publicationGeneration,
