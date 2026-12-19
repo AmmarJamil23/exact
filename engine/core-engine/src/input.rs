@@ -85,6 +85,7 @@ pub(super) fn native_kind(kind: exact_scene::NativeEvent) -> Option<exact_plan::
         NativeEvent::IntrinsicSize => return None,
         NativeEvent::Submit => EventKind::Submit,
         NativeEvent::Refresh => EventKind::Refresh,
+        NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
         #[cfg(exact_geometry_observers)]
         NativeEvent::Resize => EventKind::Resize,
         #[cfg(exact_geometry_observers)]
@@ -781,7 +782,9 @@ where
             NativeEvent::Resize | NativeEvent::Intersect => {
                 self.observe(target, event, request, value, writes)
             }
-            NativeEvent::Refresh => self.dispatch_native_refresh(target, request, value, writes),
+            NativeEvent::Refresh | NativeEvent::ScrollDragStart => {
+                self.dispatch_scroll_action(target, event, request, value, writes)
+            }
             NativeEvent::ControlInput | NativeEvent::ControlChange => {
                 let Some(id) = self.live_native_slot(target, true) else {
                     return Verdict::Dropped;

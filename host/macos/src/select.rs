@@ -122,6 +122,7 @@ selection_flags! {
         bound_path: true,
         date_picker: true,
         select_control: false,
+        switch_control: false,
         wall_clock: false,
         button_metrics: false,
         root_settings: false,

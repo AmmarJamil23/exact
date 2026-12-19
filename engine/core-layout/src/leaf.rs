@@ -137,6 +137,7 @@ impl CoreLeaf {
             m.baseline = Some(baseline.min(m.size[1]));
             m
         };
+        let control = |w, h| with_baseline(u(w), u(h), u(h));
         let units = |p: f32| {
             LayoutUnit::saturating_from_f64(f64::from(p), Rounding::NearestAway)
                 .map_err(|_| LeafFailure::InvalidReply)
@@ -144,6 +145,11 @@ impl CoreLeaf {
         match self.kind {
             LayoutKind::Button => {
                 let [def_w, def_h] = native_button_size();
+                let button = |w, h| {
+                    let mut metrics = control(w, h);
+                    metrics.contributions[0].min_content = u(w.min(def_w));
+                    metrics
+                };
                 // A symbol caption has no independent box. The platform measures
                 // the whole face, including spacing between the symbol and title.
                 let points = |p: f32| {
@@ -153,8 +159,6 @@ impl CoreLeaf {
                     .natural()
                     .map(|(w, h)| (points(w), points(h)))
                     .unwrap_or_default();
-                let mut w = def_w.max(face_w);
-                let mut h = def_h.max(face_h);
                 if let Some(chrome) = self.button_chrome() {
                     let label = self.text.trim();
                     if !label.is_empty() {
@@ -184,30 +188,31 @@ impl CoreLeaf {
                             if chrome.standard && pts.is_some() {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            w = text_w.saturating_add(chrome_x).max(face_w);
-                            h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
+                            let max_w = text_w.saturating_add(chrome_x).max(face_w);
+                            let h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
+                            return Ok(button(max_w, h));
                         }
                     }
                 }
-                let mut m = with_baseline(u(w), u(h), u(h));
-                m.contributions[0].min_content = u(w.min(def_w));
-                return Ok(m);
+                return Ok(button(def_w.max(face_w), def_h.max(face_h)));
             }
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
+                #[cfg(exact_switch_control)]
+                let [w, h] = if k == LayoutKind::Switch {
+                    self.measurer.borrow().switch_size.unwrap_or([w, h])
+                } else {
+                    [w, h]
+                };
                 #[cfg(exact_select_control)]
                 let [w, h] = self.select_size([w, h], font)?;
-                return Ok(with_baseline(u(w), u(h), u(h)));
+                return Ok(control(w, h));
             }
-            LayoutKind::Progress => {
-                // Indeterminate progress indicator: 20 × 20 points in every column.
-                let side = u(20 * 64);
-                return Ok(with_baseline(side, side, side));
-            }
+            // The indicator is 20 points square. The bar is 10em wide and 1em tall.
+            LayoutKind::Progress => return Ok(control(20 * 64, 20 * 64)),
             LayoutKind::ProgressBar => {
-                // Determinate progress bar: 10em × 1em of the node's own font size.
                 let h = self.font.units.max(0);
-                return Ok(with_baseline(u(h.saturating_mul(10)), u(h), u(h)));
+                return Ok(control(h.saturating_mul(10), h));
             }
             LayoutKind::Svg | LayoutKind::Video => {
                 let mut m = constrained(u(300 * 64), u(150 * 64));

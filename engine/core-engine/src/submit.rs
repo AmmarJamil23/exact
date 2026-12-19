@@ -515,7 +515,7 @@ where
         if kind == NativeEvent::Key && value.len() > MAX_NATIVE_KEY_BYTES {
             return Some(Verdict::AppRefused);
         }
-        if kind != NativeEvent::Refresh {
+        if !matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart) {
             return None;
         }
         if request != 0 || !value.is_empty() {
@@ -531,16 +531,20 @@ where
     }
 
     #[cfg(exact_native)]
-    pub(super) fn dispatch_native_refresh(
+    pub(super) fn dispatch_scroll_action(
         &mut self,
         target: Target,
+        event: EventKind,
         request: u64,
         value: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        if let Some(verdict) =
-            self.native_payload(NativeEvent::Refresh, request, value, Some(target))
-        {
+        let kind = if event == EventKind::Refresh {
+            NativeEvent::Refresh
+        } else {
+            NativeEvent::ScrollDragStart
+        };
+        if let Some(verdict) = self.native_payload(kind, request, value, Some(target)) {
             return verdict;
         }
         let Some(id) = self.live_native_slot(target, true) else {
@@ -551,12 +555,12 @@ where
                 .sites
                 .site(s.core(), id)
                 .is_some_and(|(k, _)| k == Kind::Scroll)
-                && s.handler(id, exact_plan::EventKind::Refresh).is_some()
+                && s.handler(id, event).is_some()
         });
         if !accepts {
             return Verdict::Dropped;
         }
-        self.deliver_action(id, exact_plan::EventKind::Refresh, None, writes)
+        self.deliver_action(id, event, None, writes)
     }
 
     /// Dispatch an input already checked against a companion scene publisher.
@@ -599,7 +603,9 @@ where
                 if let Some(v) = self.native_payload(*kind, *request, value, Some(target)) {
                     return v;
                 }
-                if *kind == NativeEvent::Refresh && *native_target != target {
+                if matches!(kind, NativeEvent::Refresh | NativeEvent::ScrollDragStart)
+                    && *native_target != target
+                {
                     return Verdict::Dropped;
                 }
             }
@@ -690,11 +696,10 @@ where
                 Event::Submit { .. } => return Err(Verdict::AppRefused),
                 Event::Native {
                     target,
-                    kind: NativeEvent::Refresh,
+                    kind: kind @ (NativeEvent::Refresh | NativeEvent::ScrollDragStart),
                     ..
                 } => {
-                    self.navigable(*target, NativeEvent::Refresh)
-                        .ok_or(Verdict::Dropped)?;
+                    self.navigable(*target, *kind).ok_or(Verdict::Dropped)?;
                 }
                 _ => {}
             }

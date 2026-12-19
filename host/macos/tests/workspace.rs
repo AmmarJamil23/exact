@@ -188,6 +188,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             exact_scene::SHADOW_SWIFT,
             &format!("let shadowWire = {wire:?}"),
             include_str!("HotPathParity.swift"),
+            include_str!("HotPathVisibility.swift"),
         ]
         .join("\n"),
     )
