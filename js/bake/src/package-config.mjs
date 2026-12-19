@@ -46,7 +46,7 @@ function declaration(name, target, key, d) {
 }
 
 /** The app's entries for this target, merged by declared key before any environment variable is read. */
-function targetConfigs(manifest, target, development) {
+export function targetConfigs(manifest, target, development) {
   const entries = new Map(), basePackages = manifest.packages ?? {}, developmentPackages = manifest.development?.packages ?? {};
   for (const name of new Set([...Object.keys(basePackages), ...Object.keys(developmentPackages)])) {
     const base = basePackages[name]?.[target], overrides = developmentPackages[name]?.[target];

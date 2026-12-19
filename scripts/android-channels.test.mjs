@@ -2,10 +2,10 @@
 // strings per table, its sounds, and the small icon's pixels.
 import { test } from 'bun:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { androidGoogleServicesInputs, androidNotificationResources, googleServices, resourceText, valuesDirectory } from './android-channels.mjs';
+import { androidHostInputs, androidNotificationResources, googleServices, resourceText, valuesDirectory } from './android-channels.mjs';
 import { readPng } from './app-icons.mjs';
 import { encodePng } from './png.mjs';
 
@@ -112,23 +112,31 @@ test('a strings table goes to its resource directory, and its text escapes as th
   assert.equal(resourceText('?q'), '\\?q');
 });
 
-test('androidGoogleServicesInputs tracks Firebase option files and higher-priority absences for push builds (#1326)', () => inDir((dir) => {
-  const file = (id) => JSON.stringify({ project_info: { project_number: '123', project_id: 'p1' }, client: [{ client_info: { mobilesdk_app_id: `1:123:android:${id}`, android_client_info: { package_name: id } }, api_key: [{ current_key: 'k1' }] }] });
-  const app = { dir, id: 'dev.exact.gate', manifest: { app: { id: 'dev.exact.gate' }, packages: {} } };
-  // An app that neither pushes nor uses device.calls-push records no Firebase files.
-  assert.deepEqual(androidGoogleServicesInputs(app, { compat: { reach: { rows: [] } }, extensions: {} }), []);
-  // An app with @exact/push tracks google-services.json beside app.json even when absent.
-  const pushOpts = { compat: { reach: { rows: [] }, embedded: { trust: 'production' } }, extensions: { push: '@exact/push' } };
-  assert.deepEqual(androidGoogleServicesInputs(app, pushOpts), [resolve(dir, 'google-services.json')]);
-  // With a configured path absent and google-services.json present, both are tracked (creating the configured path shadows the default).
-  writeFileSync(resolve(dir, 'google-services.json'), file('dev.exact.gate'));
-  const configured = { ...app, manifest: { ...app.manifest, packages: { '@exact/push': { android: { googleServices: 'ci/firebase.json' } } } } };
-  assert.deepEqual(androidGoogleServicesInputs(configured, pushOpts), [resolve(dir, 'ci/firebase.json'), resolve(dir, 'google-services.json')]);
-  // Once the configured path matches, only the file read is tracked.
-  mkdirSync(resolve(dir, 'ci'));
-  writeFileSync(resolve(dir, 'ci/firebase.json'), file('dev.exact.gate'));
-  assert.deepEqual(androidGoogleServicesInputs(configured, pushOpts), [resolve(dir, 'ci/firebase.json')]);
-  // `device.calls-push` without `@exact/push` uses `@exact/calls`'s config or google-services.json.
-  const callsOpts = { compat: { reach: { rows: [{ grant: 'device.calls-push' }] }, embedded: { trust: 'production' } }, extensions: { calls: '@exact/calls' } };
-  assert.deepEqual(androidGoogleServicesInputs(app, callsOpts), [resolve(dir, 'google-services.json')]);
+test('Android receipts follow the Firebase files and Kotlin used by bound providers (#1326, #4413)', () => inDir((dir) => {
+  const id = 'dev.exact.gate', root = resolve(import.meta.dir, '..'), modules = resolve(dir, 'node_modules/@exact');
+  mkdirSync(modules, { recursive: true });
+  for (const name of ['push', 'calls']) symlinkSync(resolve(root, 'packages', name), resolve(modules, name), 'junction');
+  const manifest = { app: { id }, packages: {} }, push = { push: '@exact/push' }, calls = { calls: '@exact/calls' };
+  const inputs = (extensions, rows = []) => {
+    writeFileSync(resolve(dir, 'app.json'), JSON.stringify(manifest));
+    return androidHostInputs(root, { dir, manifest }, { extensions, compat: { reach: { rows }, embedded: { trust: 'production' } } });
+  };
+  const files = (...args) => inputs(...args).optional.filter(f => f.endsWith('.json'));
+  const fallback = resolve(dir, 'google-services.json'), custom = resolve(dir, 'firebase.json');
+  const client = JSON.stringify({ client: [{ client_info: { mobilesdk_app_id: 'app', android_client_info: { package_name: id } } }] });
+  assert.deepEqual(files({}), []);
+  assert.deepEqual(files(push), [fallback]);
+  writeFileSync(fallback, client);
+  manifest.packages['@exact/push'] = { android: { googleServices: 'firebase.json' } };
+  assert.deepEqual(files(push), [custom, fallback]);
+  writeFileSync(custom, client);
+  assert.deepEqual(files(push), [custom]);
+  const wake = [{ grant: 'device.calls-push' }], both = { ...push, ...calls };
+  assert.deepEqual(files(calls, wake), [fallback]);
+  manifest.implementations = { '@exact/push': { android: null } };
+  assert.deepEqual(files(push), []);
+  assert.deepEqual(files(both, wake), [fallback]);
+  assert.ok(inputs(both, wake).required.some(f => f.endsWith('android-push')));
+  manifest.implementations['@exact/calls'] = { android: null };
+  assert.deepEqual(files(both, wake), []);
 }));
