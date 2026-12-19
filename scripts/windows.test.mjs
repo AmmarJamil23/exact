@@ -991,9 +991,25 @@ test('packaged native freshness rejects changed source and copied binary bytes',
     writeFileSync(receipt,JSON.stringify(build));
     expect(packagedBuildChanges(receipt,root,app)).toEqual(['invalid compiler build receipt']);
     build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[],[root]);
-    writeFileSync(receipt,JSON.stringify(build));
-    expect(packagedBuildChanges(receipt,root,app)).toEqual([]);
-    writeFileSync(source,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual(['source']);
+    build.compat = { inputs: { platform: 'windows' } };
+    build.settings = { env: { PATH: { source: 'environment', value: 'baked', launch: true } } };
+    writeFileSync(receipt, JSON.stringify(build));
+    const checkOut = resolve(root, 'checked');
+    expect(packagedBuildChanges(receipt, root, app, { checkOut })).toEqual([]);
+    const checked = existsSync(checkOut) ? readFileSync(checkOut, 'utf8') : undefined;
+    writeFileSync(source, 'changed');
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual([]);
+    expect(packagedBuildChanges(receipt, root, app)).toEqual(['source']);
+    expect(packagedBuildChanges(receipt, root, app, { checked, launch: {} })).toEqual(['import.meta.env.PATH']);
+    expect(packagedBuildChanges(receipt, root, { ...app, id: 'another' }, { checked })).toEqual(['source']);
+    const other = resolve(root, 'other.json');
+    writeFileSync(other, readFileSync(receipt));
+    expect(packagedBuildChanges(other, root, app, { checked })).toEqual(['source']);
+    writeFileSync(receipt, JSON.stringify(build) + '\n');
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual(['source']);
+    writeFileSync(receipt, JSON.stringify(build));
+    writeFileSync(gpu, 'changed');
+    expect(packagedBuildChanges(receipt, root, app, { checked })).toEqual([gpu]);
     writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual([gpu]);
     rmSync(binary); expect(packagedBuildChanges(receipt,root,app)).toEqual([binary,gpu]);
   } finally { rmSync(root,{recursive:true,force:true}); }

@@ -770,7 +770,7 @@ if (verb === 'contract') {
     const prepared = await prepare();
     if (prepared) return log(prepared);
     // A native test or agent run checks once, including its reloads (LLP 1012.001.000 D1).
-    if (checksApple) {
+    if (checksApple || drivesNative && verb === 'test') {
       checkedRun = mkdtempSync(resolve(tmpdir(), 'exact-build-check-run-'));
       // Registered after `build.close` so native-reuse publication reads the checked plan before removal.
       process.once('exit', () => rmSync(checkedRun, { recursive: true, force: true }));
@@ -803,7 +803,7 @@ if (verb === 'contract') {
       try { process.env.EXACT_BUILD_CHECKED = buildCheck = readFileSync(checked, 'utf8'); rmSync(checked); } catch {}
     }
     if (built) return log(await withCargoFault(built));
-    if (checkedRun) {
+    if (checksApple) {
       for (let i = 0; i < rest.length; i++) {
         if (rest[i] === '--plan' && rest[i + 1]) {
           const snapped = snapshotExplicitPlan(rest[i + 1], resolve(checkedRun, `explicit-${i}`));

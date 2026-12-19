@@ -718,10 +718,10 @@ export async function buildFirst(host, app, { say = line => console.error(line),
 
 /** What a Windows drive of `app` launches, `dist-windows/<name>.exe`, and its changes since the build that packaged it
  * (`changed`, null when there is none), from the same receipt check the driver uses. */
-export function windowsBuild(app) {
+export function windowsBuild(app, checkOut) {
   const bin = resolve(process.env.EXACT_WINDOWS_OUTPUT ?? resolve(app.dir, 'dist-windows'), `${executableName(app)}.exe`);
   if (!existsSync(bin)) return { bin, changed: null };
-  return { bin, changed: packagedBuildChanges(resolve(bakeOutput(app), `windows-${bakeTarget('windows')}.build.json`), dirname(bin), app) };
+  return { bin, changed: packagedBuildChanges(resolve(bakeOutput(app), `windows-${bakeTarget('windows')}.build.json`), dirname(bin), app, { checkOut }) };
 }
 
 /** `buildFirst` for Windows: host/windows/build.mjs when the packaged build is missing or stale, said in one line, its
@@ -729,7 +729,8 @@ export function windowsBuild(app) {
  * Contract alone rebuilds too (incremental: about 30 s on the NucBox). */
 export async function windowsBuildFirst(app, { say = line => console.error(line) } = {}) {
   if (process.env.EXACT_WINDOWS_BIN) return 0; // the caller's own binary: the driver says it did not check
-  const { changed } = windowsBuild(app);
+  const checkOut = process.env.EXACT_BUILD_CHECK_OUT;
+  const { changed } = windowsBuild(app, checkOut);
   if (changed && !changed.length) return 0;
   const log = resolve(app.dir, '.exact', 'windows-build.log');
   say(`building for Windows: ${changed ? `the build is older than its sources (${named(app, changed)} changed)` : 'there is no build yet'}; its log: ${shown(log)}`);
@@ -737,7 +738,10 @@ export async function windowsBuildFirst(app, { say = line => console.error(line)
   const env = driveBuildEnv(app, process.env, launch, { windows: true });
   const { code, output } = await logged(process.execPath, [resolve(ROOT, 'host/windows/build.mjs'), app.name], log, { env: { ...env, EXACT_APP_DIR: app.dir }, say });
   if (code) say(failureSummary(output, { host: 'windows', code, log: shown(log) }));
-  else for (const line of warningLines(app.dir, 'windows', compilerWarnings(output))) say(line);
+  else {
+    for (const line of warningLines(app.dir, 'windows', compilerWarnings(output))) say(line);
+    if (checkOut) windowsBuild(app, checkOut);
+  }
   return code;
 }
 

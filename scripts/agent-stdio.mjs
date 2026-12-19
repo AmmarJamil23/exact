@@ -138,7 +138,7 @@ export async function openStdio({ host, plan, world, size, app, appServerUrl, en
   if (portable && childEnv.EXACT_PROOF_PRODUCTS) refuseStale(host, bin, proofProductChanges(childEnv.EXACT_PROOF_PRODUCTS, bin, a), 'rerun the proof'); else if (windows && childEnv.EXACT_WINDOWS_BIN) unchecked('windows', 'EXACT_WINDOWS_BIN');
   else if (windows) {
     const receipt = resolve(bakeOutput(a, childEnv), `windows-${bakeTarget('windows')}.build.json`);
-    refuseStale('windows', bin, packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv }), windowsRebuild());
+    refuseStale('windows', bin, packagedBuildChanges(receipt, dirname(bin), a, { launch: childEnv, checked: process.env.EXACT_BUILD_CHECKED }), windowsRebuild());
   }
   else if ((linux && childEnv.EXACT_LINUX_BIN) || (android && childEnv.EXACT_ANDROID_BIN)) unchecked(host, android ? 'EXACT_ANDROID_BIN' : 'EXACT_LINUX_BIN');
   else if (android && bin.endsWith('.apk')) refuseStale(host, bin, [...apkChanges(a, bin), ...bakedSettingChanges(bin, a)], androidRebuild(a, true));

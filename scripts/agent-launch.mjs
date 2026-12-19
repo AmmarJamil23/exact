@@ -871,14 +871,14 @@ export function depInfoChanges(bin, app = null) {
 }
 
 /** A packaged Windows app keeps compiler provenance in the private bake cache.
- * Require both unchanged source inputs and the exact copied executable/DLLs. */
-export function packagedBuildChanges(receipt, directory, app, { launch } = {}) {
+ * A test run checks sources once for this receipt. Every launch checks settings and packaged files. */
+export function packagedBuildChanges(receipt, directory, app, { launch, checked, checkOut } = {}) {
   if (!existsSync(receipt)) return ['missing compiler build receipt'];
-  const build = JSON.parse(readFileSync(receipt, 'utf8'));
+  const bytes = readFileSync(receipt), build = JSON.parse(bytes);
   if (build.version !== 1 || !build.binary?.inputs || !build.sourceInputs?.inputs || !build.sourceInputs.inventory || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
-  const changed = pendingBuildInputs(build, { includeSources: true, launch });
-  const products = build.products.filter(product => /\.(exe|dll)$/.test(product.path));
-  if (!products.some(product => product.path.endsWith('.exe'))) changed.push('receipt has no executable');
+  const key = createHash('sha256').update(JSON.stringify([receipt, directory, app.id])).update(bytes).digest('hex');
+  const changed = pendingBuildInputs(build, { includeSources: true, launch, checked: checked === key });
+  if (!build.products.some(product => product.path.endsWith('.exe'))) changed.push('receipt has no executable');
   changed.push(...packagedProductChanges(build, directory, app));
   const compatibility = resolve(directory, 'compat.json');
   if (existsSync(compatibility)) {
@@ -891,6 +891,7 @@ export function packagedBuildChanges(receipt, directory, app, { launch } = {}) {
       } catch { changed.push(path); }
     }
   }
+  if (checkOut && !changed.length) writeFileSync(checkOut, key);
   return changed;
 }
 
