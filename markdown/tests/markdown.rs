@@ -1441,14 +1441,15 @@ fn streamed_widget_and_fence_segments_split_mid_stream_and_on_close() {
         ]
     );
 
-    // Generic code fences stay Text in `segments()` and split in `segments_with_fences()`.
-    let with_code = "Intro\n\n```rust\nlet x = 1;\n```\n\nDone";
+    // The backtick is part of the name, so this is code even though x3wd is a widget.
+    let with_code = "Intro\n\n~~~`x3wd\nlet x = 1;\n~~~\n\nDone";
+    assert_eq!(segments(with_code, 0), [Segment::Text(with_code)]);
     assert_eq!(
         exact_markdown::segments_with_fences(with_code, 0),
         [
             Segment::Text("Intro"),
             Segment::Fence {
-                lang: "rust",
+                lang: "`x3wd",
                 body: "let x = 1;",
                 closed: true,
             },

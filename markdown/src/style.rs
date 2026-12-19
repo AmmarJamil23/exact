@@ -548,7 +548,7 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
                     BlockKind::Task(checked) => ParagraphKind::Task(checked),
                     BlockKind::Rule => ParagraphKind::Rule,
                     BlockKind::Fence => ParagraphKind::Fence,
-                    BlockKind::Code => ParagraphKind::Code(b.lang),
+                    BlockKind::Code => ParagraphKind::Code(source[b.lang].to_string()),
                     BlockKind::FootnoteDef => ParagraphKind::Footnote,
                     BlockKind::Table => ParagraphKind::Table,
                     BlockKind::Embed => ParagraphKind::Embed,

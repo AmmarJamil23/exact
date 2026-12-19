@@ -51,7 +51,7 @@ pub(crate) struct Block {
     pub depth: u8,
     pub quote: u8,
     /// A code block's info string, on its `Code` and opening `Fence`.
-    pub lang: String,
+    pub lang: B,
     pub markers: Vec<(B, MarkerKind)>,
     /// Inline content, one range per line.
     pub content: Vec<B>,
@@ -65,7 +65,7 @@ impl Block {
             range,
             depth: 0,
             quote: 0,
-            lang: String::new(),
+            lang: 0..0,
             markers: Vec::new(),
             content: Vec::new(),
         }
@@ -468,7 +468,8 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
 
         if quote == 0 {
             if let Some((ch, len, info)) = fence(rest) {
-                i = fenced(&lines, i, (ch, len, info), &mut blocks);
+                let lang = source.substr_range(info).expect("fence info in source");
+                i = fenced(&lines, i, (ch, len, lang.into()), &mut blocks);
                 open = false;
                 continue;
             }
@@ -576,7 +577,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
 fn fenced(
     lines: &[Line],
     i: usize,
-    (ch, len, info): (u8, usize, &str),
+    (ch, len, lang): (u8, usize, B),
     blocks: &mut Vec<Block>,
 ) -> usize {
     let open = &lines[i];
@@ -594,7 +595,7 @@ fn fenced(
     let body_end = close.unwrap_or(lines.len());
 
     let mut opening = Block::new(BlockKind::Fence, open.start..open.start + open.text.len());
-    opening.lang = info.to_string();
+    opening.lang = lang.clone();
     opening
         .markers
         .push((opening.range.clone(), MarkerKind::Hide));
@@ -606,7 +607,7 @@ fn fenced(
             BlockKind::Code,
             lines[i + 1].start..tail.start + tail.text.len(),
         );
-        code.lang = info.to_string();
+        code.lang = lang;
         code.group = group.clone();
         blocks.push(code);
     }

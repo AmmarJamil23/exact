@@ -370,11 +370,7 @@ fn segments_inner<'a, const TABLES_ONLY: bool>(
         let block = &blocks[idx];
         if !TABLES_ONLY && block.kind == BlockKind::Fence && block.group.start == block.range.start
         {
-            let open_line = &source[block.range.clone()];
-            let info = open_line
-                .trim_start_matches(' ')
-                .trim_start_matches(['`', '~'])
-                .trim();
+            let info = &source[block.lang.clone()];
             let widget = is_widget_fence_lang(info);
             if widget || split_fences {
                 flush(&mut text, &mut out);
