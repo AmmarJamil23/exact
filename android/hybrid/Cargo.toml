@@ -53,6 +53,7 @@ exact-plan-observe = { path = "../../plan/observe" }
 exact-plan-observe = { path = "../../plan/observe" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 contract = { path = "../../contract/cli" }
+contract-types = { path = "../../contract/types" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-vector = { path = "../../vector" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }

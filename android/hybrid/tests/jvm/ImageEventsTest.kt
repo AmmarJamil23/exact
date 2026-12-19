@@ -5,9 +5,11 @@ import exact.android.images.IMAGE_ERROR
 import exact.android.images.IMAGE_LOAD
 import exact.android.images.ImageResults
 import exact.android.images.ImageStore
+import exact.android.images.imageDataBytes
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.file.Files
+import java.util.Base64
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
@@ -21,7 +23,10 @@ internal object ImageEventsTest {
         }
         val assets = File(root, "app_assets").apply { mkdir() }
         File(assets, "broken.png").writeText("broken")
-        ImageIO.write(BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB), "png", File(assets, "good.png"))
+        val color = 0xff25834c.toInt()
+        val image = BufferedImage(2, 1, BufferedImage.TYPE_INT_ARGB)
+        image.setRGB(1, 0, color)
+        ImageIO.write(image, "png", File(assets, "good.png"))
         val replies = LinkedBlockingQueue<(HttpReply) -> Unit>()
         val transport = HttpTransport(object : HttpBackend {
             override fun execute(
@@ -73,9 +78,9 @@ internal object ImageEventsTest {
                 }
                 syncSceneImageDemands(scene, store, 1f, 100f, 100f)
             }
-            fun drain() {
+            fun drain(): List<String> {
                 check(ready.poll(5, TimeUnit.SECONDS) != null) { "no terminal image result at revision ${scene.revision}" }
-                store.drainReadyUrls(ArrayList())
+                return ArrayList<String>().also(store::drainReadyUrls)
             }
             fun expect(expected: String, retry: Boolean = false) {
                 check(delivered.singleOrNull() == expected) { "expected $expected, got $delivered" }
@@ -273,6 +278,35 @@ internal object ImageEventsTest {
             show(1 to ":exact-vec:missing")
             drain()
             expect("47/1/1/$IMAGE_ERROR")
+
+            val bytes = png.readBytes()
+            val body = Base64.getEncoder().encodeToString(bytes)
+            val inline = "data:image/png;base64,$body"
+            check(imageDataBytes(inline, bytes.size).contentEquals(bytes))
+            check(imageDataBytes(inline, 1) == null)
+            check(imageDataBytes("data:image/png;base64,AAAB", 1) == null)
+            for (source in listOf(inline, " DATA:IMAGE/PNG;BASE64,$body ")) {
+                show(1 to source)
+                val redraw = drain()
+                expect("${scene.revision}/1/1/$IMAGE_LOAD")
+                check(redraw.single() == source)
+                val node = scene.nodes.getValue(1)
+                val bitmap = checkNotNull(store.getOrFetch(node.imageUrl, 32, 32, node.objectFit))
+                check(bitmap.width == 2 && bitmap.height == 1 && bitmap.getPixel(1, 0) == color)
+                check(store.getOrFetch(source, 32, 32, node.objectFit) === bitmap)
+            }
+            for (source in listOf(
+                "data:image/png;base64,",
+                "data:image/png;base64,%%%%",
+                "data:İmage/png;base64,$body",
+                "data:image/jpeg;base64,$body",
+                "data:image/svg+xml;base64,$body",
+            )) {
+                show(1 to source)
+                check(drain().isEmpty())
+                expect("${scene.revision}/1/1/$IMAGE_ERROR")
+            }
+            check(replies.isEmpty()) { "data URL reached HTTP" }
 
             show(missing)
             store.shutdown()

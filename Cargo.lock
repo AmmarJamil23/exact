@@ -1162,6 +1162,7 @@ name = "exact-android"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "contract-types",
  "exact-core",
  "exact-core-engine",
  "exact-core-eval",

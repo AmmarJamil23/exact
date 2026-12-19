@@ -23,6 +23,18 @@ const APP: &str = r#"component App:
 "#;
 
 #[test]
+fn android_raster_headers_match_contract() {
+    use contract_types::url::RASTER_DATA_IMAGE_PREFIXES;
+    let store = include_str!("../app/src/main/java/exact/android/images/ImageStore.kt");
+    let headers = RASTER_DATA_IMAGE_PREFIXES
+        .iter()
+        .map(|prefix| format!("    {prefix:?},\n"))
+        .collect::<String>();
+    let table = format!("private val imageDataHeaders = listOf(\n{headers})");
+    assert!(store.contains(&table), "Use the Contract headers:\n{table}");
+}
+
+#[test]
 fn only_image_handlers_select_android_image_events() {
     let hello = contract::compile_path(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/hello/app.contract"),
