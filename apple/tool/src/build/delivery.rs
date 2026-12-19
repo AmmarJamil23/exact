@@ -232,6 +232,8 @@ pub(super) fn build_archive(
     let mut args = rust_archive_in(target, directory, &package);
     if development {
         push_rustflags(&mut args, &["--cfg", IOS_DEVELOPMENT]);
+    } else if target.ends_with("-darwin") {
+        push_rustflags(&mut args, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
     }
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
