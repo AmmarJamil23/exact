@@ -202,7 +202,6 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
         (".constructor", "@noble/hashes/esm/utils.js") => "no, isView check only",
         (".constructor", "date-fns/constructFrom.js") => "no, instanceof Date only",
         ("[<dynamic>]", "date-fns/constructFrom.js") => "no, symbol presence only",
-        ("[<dynamic>]", "viem/_esm/utils/data/pad.js") => "no, key limited to padStart or padEnd",
         ("[<dynamic>]", "viem/_esm/utils/encoding/toBytes.js") => "no, range check only",
         ("[<dynamic>]", "generated") => "no, __export reads all[name]",
         ("[<dynamic>]" | ".constructor" | "globalThis", _) => "no",

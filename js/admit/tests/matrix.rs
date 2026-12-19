@@ -685,7 +685,8 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 
 #[test]
 fn seeded_numeric_indices() {
-    let numeric = [
+    let proven = [
+        "function pad(s, dir) { return s[dir === 'right' ? 'padEnd' : 'padStart'](8, '0'); }",
         "function f(a, i) { const j = (i + 2) % 10; a[j] = a[(i + 4) % 10]; }",
         "function f(a, i) { a[i / 2] = a[(i >>> 2) + 1] + a[2 * i]; }",
         "for (let i = 0; i < 2; i++) a[i] = i;",
@@ -704,6 +705,10 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, i) { return a[i ? 'x' : 'constr\\u0075ctor']; }",
+        "function f(a, i) { return a[i ? 'toLocaleString' : 'x'](); }",
+        "function f(a, i) { return a[i ? 'x' : i]; }",
+        "function f(a, i) { return a[a[i] ? 'x' : 'y']; }",
         "function f(a, i) { return a[(i % 10) + 'word']; }",
         "function f(a, i) { return a[i ? i * 2 : 'constructor']; }",
         "function f(a, i) { return a[i]; }",
@@ -741,7 +746,7 @@ fn seeded_numeric_indices() {
                 "{origin:?} {src} {report:?}"
             );
         }
-        for src in numeric {
+        for src in proven {
             let (out, report) = admit_and_rewrite_traps(src, origin, Default::default())
                 .unwrap_or_else(|e| panic!("{origin:?} {src} {e:?}"));
             assert!(report.passed());

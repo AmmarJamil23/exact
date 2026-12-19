@@ -21,7 +21,6 @@ viem	Node zlib	no	1	ws/lib/permessage-deflate.js	3:21
 # viem-esm sha256 9f38735c3cc8c2d175c604b8196a1a106a491ba987ea9ea302d973a3d0d6bf90
 viem-esm	.constructor	no, isView check only	1	@noble/hashes/esm/utils.js	15@273:63
 viem-esm	[<dynamic>]	no	6	@noble/hashes/esm/sha3.js	76@352:15 76@352:29 76@352:40 76@352:52 137@383:14 149@393:10
-viem-esm	[<dynamic>]	no, key limited to padStart or padEnd	1	viem/_esm/utils/data/pad.js	17@69:18
 viem-esm	[<dynamic>]	no, range check only	3	viem/_esm/utils/encoding/toBytes.js	98@129:66 105@135:83 105@135:116
 viem-esm	[<dynamic>]	no	1	viem/_esm/utils/encoding/toHex.js	102@223:22
 # @noble/hashes sha256 92660c0e6fc739ee12a19f0c71d25e672a7d35a332472949b4d7e78f2b6de15a
@@ -94,7 +93,7 @@ zod	[<dynamic>]	no	4	zod/v4/locales/ka.js	11@6682:19 58@6728:38 58@6728:142 87@6
 zod	[<dynamic>]	no	4	zod/v4/locales/km.js	11@6776:19 56@6820:38 56@6820:142 85@6835:1342
 zod	[<dynamic>]	no	4	zod/v4/locales/kn.js	11@6873:19 56@6916:38 56@6916:142 82@6931:1185
 zod	[<dynamic>]	no	4	zod/v4/locales/ko.js	11@6964:19 53@7005:38 53@7005:142 86@7020:678
-zod	[<dynamic>]	no	10	zod/v4/locales/lt.js	87@7121:25 90@7123:24 91@7124:24 91@7124:40 145@7176:38 145@7176:142 158@7182:36 166@7189:36 175@7197:394 195@7208:36
+zod	[<dynamic>]	no	9	zod/v4/locales/lt.js	87@7121:25 90@7123:24 91@7124:24 145@7176:38 145@7176:142 158@7182:36 166@7189:36 175@7197:394 195@7208:36
 zod	[<dynamic>]	no	4	zod/v4/locales/mk.js	11@7232:19 55@7275:38 55@7275:142 84@7290:1021
 zod	[<dynamic>]	no	4	zod/v4/locales/ms.js	11@7323:19 54@7365:38 54@7365:142 83@7380:413
 zod	[<dynamic>]	no	4	zod/v4/locales/ne.js	11@7413:19 53@7454:38 53@7454:142 78@7469:1010
