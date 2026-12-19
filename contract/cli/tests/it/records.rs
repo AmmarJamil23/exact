@@ -136,6 +136,46 @@ component App:
     assert_eq!(text(&boot(source), "counts"), "3 3 0");
 }
 
+#[test]
+fn record_defaults_are_checked_even_without_a_constructor() {
+    for field in [
+        "bool = 1",
+        "number = 1 + 2",
+        "string? = none",
+        "number[] = []",
+    ] {
+        let src = format!("type R = {{ x: {field} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
+        let e = contract::compile(&src).unwrap_err();
+        assert_eq!(e.id, "syntax-field-default", "{field}: {e}");
+        assert_eq!(
+            (e.span.line, e.span.col),
+            (1, src.rfind("= ").unwrap() as u32 + 3)
+        );
+    }
+}
+
+#[test]
+fn record_default_wraps_an_optional_literal_once() {
+    let src = r#"type Row = { id: string, count: number? = -3 }
+component App:
+  derive row = Row(id="a").count
+  derive empty = Row(id="b", count=none).count
+  view:
+    text "ok"
+"#;
+    let r = boot(src);
+    let count = Value::some(Value::Number(-3.0));
+    assert_eq!(r.derive("row"), Some(&count));
+    assert_eq!(r.derive("empty"), Some(&Value::NONE));
+    let plan = r.plan();
+    let field = plan
+        .fields
+        .iter()
+        .find(|f| plan.str(f.name) == "count")
+        .unwrap();
+    assert_eq!(plan.field_default(field), Some(count));
+}
+
 const SHAPES: &str = "type F = {\n  a: string,\n  b: number,\n  c: bool,\n}\ncomponent App:\n  state f = F(a=\"q\", b=1, c=true)\n  state s = \"x\"\n";
 
 fn refused(derive: &str) -> contract::CompileError {

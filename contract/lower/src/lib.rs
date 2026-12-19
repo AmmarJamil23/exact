@@ -914,7 +914,8 @@ impl<'a> Lowerer<'a> {
                     let default = self
                         .field_defaults
                         .and_then(|defaults| defaults.get(&(name.clone(), fname.clone())))
-                        .and_then(|e| field_default_value(e, fty));
+                        .map(field_default_value)
+                        .transpose()?;
                     resolved.push((fname.clone(), self.ty_id(fty)?, default));
                 }
                 let refs: Vec<(&str, TypesId, Option<&Value>)> = resolved
@@ -1291,21 +1292,16 @@ impl<'a> Lowerer<'a> {
     }
 }
 
-fn field_default_value(expr: &Expr, ty: &Ty) -> Option<Value> {
-    let val = match expr {
-        Expr::Number(n, _) => Value::Number(*n),
-        Expr::Unary(contract_syntax::UnOp::Neg, inner, _) => match inner.as_ref() {
-            Expr::Number(n, _) => Value::Number(-*n),
-            _ => return None,
-        },
-        Expr::Str(s, _) => Value::str(s),
-        Expr::Bool(b, _) => Value::Bool(*b),
-        Expr::None(_) => return Some(Value::Option(None)),
-        Expr::List(items, _) if items.is_empty() => Value::list(Vec::new()),
-        _ => return None,
-    };
-    Some(match ty {
-        Ty::Option(_) => Value::Option(Some(std::rc::Rc::new(val))),
-        _ => val,
-    })
+fn field_default_value(expr: &Expr) -> Result<Value, LowerError> {
+    match expr {
+        Expr::Number(n, _) => Ok(Value::Number(*n)),
+        Expr::Str(s, _) => Ok(Value::str(s)),
+        Expr::Bool(b, _) => Ok(Value::Bool(*b)),
+        Expr::Some(inner, _) => field_default_value(inner).map(Value::some),
+        _ => err(
+            "lower-field-default",
+            "expected a literal field default",
+            expr.span(),
+        ),
+    }
 }
