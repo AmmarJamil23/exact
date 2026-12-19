@@ -66,8 +66,6 @@ pub(super) fn parse_core_gesture_commit(
             Vec::new()
         }
         #[cfg(exact_host_appkit)]
-        Wheel => return super::wheel::parse(kind, value).map(|(_, args)| args),
-        #[cfg(exact_host_appkit)]
         PointerDown | PointerMove | PointerUp => {
             let nums = parse_n(value, 7)?;
             let [x, y, client_x, client_y, pressure, buttons, flags] = nums[..] else {

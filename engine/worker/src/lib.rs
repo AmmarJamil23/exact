@@ -339,12 +339,6 @@ impl<C> State<C> {
         matches!(self.published.revision, Ok(None))
     }
 
-    fn reserve_count(&mut self, call: &Call<C>) -> &mut usize {
-        match call {
-            Call::ReservedEnd(Event::Shown { .. }, _) => &mut self.reserved_swipes,
-            _ => &mut self.reserved_ends,
-        }
-    }
     fn full(&self, reserve: bool) -> bool {
         let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
         let full = self.queue.len() - self.reserved_ends - self.reserved_swipes + reserved
