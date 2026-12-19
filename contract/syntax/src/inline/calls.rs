@@ -739,33 +739,38 @@ impl<'a> Cx<'a> {
     fn dispatches(&self, body: &[Stmt], target: &str) -> bool {
         let calls = |arm: &[Stmt]| matches!(arm, [s] if self.target(s) == Some((target, 1)));
         match body {
-            [Stmt::MatchArms { arms, .. }] => arms.iter().all(|a| calls(&a.body)),
-            [Stmt::Match { some, none, .. }] => calls(&some.1) && calls(none),
-            _ => {
-                // Independent guards can become one selection only if they
-                // compare the same key against distinct values.
-                let mut key = None;
-                let mut values = BTreeSet::new();
-                body.iter().all(|s| {
-                    let Stmt::If {
-                        cond: Expr::Binary(BinOp::Eq, lhs, rhs, _),
-                        then,
-                        otherwise,
-                        ..
-                    } = s
-                    else {
-                        return false;
-                    };
-                    let (Expr::Ident(name, _), Expr::Str(value, _)) = (&**lhs, &**rhs) else {
-                        return false;
-                    };
-                    *key.get_or_insert(name) == name
-                        && values.insert(value)
-                        && calls(then)
-                        && (otherwise.is_empty() || (body.len() == 1 && calls(otherwise)))
-                })
-            }
+            [Stmt::MatchArms { arms, .. }] => return arms.iter().all(|a| calls(&a.body)),
+            [Stmt::Match { some, none, .. }] => return calls(&some.1) && calls(none),
+            _ => {}
         }
+        // Only a single chain can have a fallback. An independent guard
+        // could fire alongside it.
+        let mut key = None;
+        let mut values = BTreeSet::new();
+        let mut guards = body;
+        while let [Stmt::If {
+            cond: Expr::Binary(BinOp::Eq, lhs, rhs, _),
+            then,
+            otherwise,
+            ..
+        }, rest @ ..] = guards
+        {
+            let ((Expr::Ident(name, _), Expr::Str(value, _))
+            | (Expr::Str(value, _), Expr::Ident(name, _))) = (&**lhs, &**rhs)
+            else {
+                return false;
+            };
+            if *key.get_or_insert(name) != name || !values.insert(value) || !calls(then) {
+                return false;
+            }
+            guards = match otherwise.as_slice() {
+                [] => rest,
+                _ if body.len() != 1 => return false,
+                [Stmt::If { .. }] => otherwise,
+                arm => return calls(arm),
+            };
+        }
+        guards.is_empty()
     }
 
     fn expand(&mut self) -> impl Iterator<Item = (usize, Vec<Stmt>)> + use<'_, 'a> {

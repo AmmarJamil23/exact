@@ -857,9 +857,15 @@ fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
         src += &format!("    if k == \"c{i}\"\n      move({i})\n");
     }
     src += "  view\n    column keydown=run\n      text `${n}`\n";
-    let overlapping = src.replace("\"c20\"", "\"c1\"");
-    for (source, dispatcher) in [(&src, true), (&overlapping, false)] {
-        let file = crate::parse(source).unwrap();
+    let chain = src.replace("if k", "elif k").replacen("elif", "if", 1);
+    for (source, total, dispatcher) in [
+        (src.replace("\"c20\"", "\"c1\""), 1260, false),
+        (src.replace("if k == \"c20\"", "else"), 1259, false),
+        (src.replace("k == \"c1\"", "\"c1\" == k"), 1260, true),
+        (chain, 1260, true),
+        (src, 1260, true),
+    ] {
+        let file = crate::parse(&source).unwrap();
         let (out, errors) = super::calls::expand_file(&file);
         assert!(matches!(out, std::borrow::Cow::Borrowed(_)));
         let [error] = errors.as_slice() else {
@@ -870,7 +876,10 @@ fn an_oversized_dispatcher_is_explained_before_any_body_is_copied() {
             source.lines().nth(error.span.line as usize - 1),
             Some("      move(17)")
         );
-        assert!(error.message.contains("1260 statements"), "{error:?}");
+        assert!(
+            error.message.contains(&format!("{total} statements")),
+            "{error:?}"
+        );
         assert!(error.message.contains("20 calls to `move`"), "{error:?}");
         assert_eq!(error.message.contains("`match`"), dispatcher, "{error:?}");
     }
