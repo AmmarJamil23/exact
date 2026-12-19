@@ -72,7 +72,7 @@ impl SourceMap {
         for frame in &plan.component_use_frames {
             fills[frame.use_id.0 as usize] = frame.slot_arm.map(|a| a.0);
         }
-        for (i, &(_, id)) in self.sites.component_uses.iter().enumerate() {
+        for (i, &id) in self.sites.component_map_order.iter().enumerate() {
             let call = plan.component_use(id);
             let entry = &mut doc["component_uses"][i];
             place(entry, call.parent, call.arm, call.order);

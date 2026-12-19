@@ -105,7 +105,7 @@ impl SourceMap {
             let range = self.source_range(span, end, &mut lines)?;
             Ok((file, range))
         };
-        for &(span, _) in &self.sites.component_uses {
+        for &span in &self.sites.component_uses {
             let call = location(span, self.end(span))?;
             let enclosing = (|| {
                 let mut parent = expansions.get(&span).copied().flatten()?;

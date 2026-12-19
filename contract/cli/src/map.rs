@@ -706,7 +706,7 @@ impl SourceMap {
         &self,
         id: exact_plan::ComponentUsesId,
     ) -> Option<(&std::path::Path, (Span, Span))> {
-        let (span, _) = *self.sites.component_uses.get(id.0 as usize)?;
+        let span = *self.sites.component_uses.get(id.0 as usize)?;
         let end = self.end(span);
         Some((self.sources.path(span), (span, end)))
     }
@@ -1029,7 +1029,8 @@ impl SourceMap {
             .expect("the full map retains the compiler's paths");
         if !self.sites.component_uses.is_empty() {
             out.extend_from_slice(b",\"component_uses\":[");
-            for (i, &(span, _)) in self.sites.component_uses.iter().enumerate() {
+            for (i, id) in self.sites.component_map_order.iter().enumerate() {
+                let span = self.sites.component_uses[id.0 as usize];
                 let end = self.end(span);
                 if i != 0 {
                     out.push(b',');
