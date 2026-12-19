@@ -81,6 +81,7 @@ pub(crate) mod provenance;
 pub(crate) mod recorded;
 pub(crate) mod region_tx;
 pub(crate) mod regions;
+pub mod request;
 pub(crate) mod resource;
 mod resource_heading;
 pub mod route_embed;
