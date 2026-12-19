@@ -97,7 +97,8 @@ pub(super) fn adapter(schema: &ModuleSchema, module: &str, stem: &str, out: &mut
     {
         return;
     }
-    let args = |name: &str| format!("{module}_{}Args", codegen::pascal_slug(name));
+    let prefix = codegen::pascal_slug(&schema.package_id);
+    let args = |name: &str| format!("{prefix}_{}Args", codegen::pascal_slug(name));
     for op in &schema.operations {
         writeln!(out, "extension {}: Decodable {{}}", args(&op.name)).unwrap();
     }

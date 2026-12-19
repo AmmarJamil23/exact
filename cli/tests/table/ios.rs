@@ -49,16 +49,20 @@ fn intersect_refusal_points_to_an_admitted_list_edge() {
 }
 
 #[test]
-fn module_refusal_names_only_unlinked_calls_and_explains_the_repair() {
-    let entry = br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
-use scheduleLocal from "@exact/notifications"
+fn device_calls_link_without_admitting_remote_push() {
+    let entry =
+        br#"use PhotoAsset, pickMedia as attach from "@exact/photos"
+use PushSubscription, scheduleLocal, subscribePush as subscribe, unsubscribePush from "@exact/notifications"
 use writeText from "@exact/clipboard"
 component Recorder:
   mutation saved as shape PhotoAsset[]
+  mutation subscription as shape PushSubscription
   action record:
     writeText(text="Recording")
     send saved = attach()
     scheduleLocal(id="meal", title="Log a meal")
+    send subscription = subscribe()
+    unsubscribePush()
   view:
     button "Record" press=record
 "#;
@@ -66,7 +70,7 @@ component Recorder:
       "app": {"id": "com.example.sample", "name": "Sample"},
       "host": {"ios": {}},
       "packages": ["@exact/photos", "@exact/notifications", "@exact/clipboard"],
-      "grants": ["notifications.deliver", "clipboard.write"]
+      "grants": ["notifications.deliver", "clipboard.write", "notifications.push"]
     }"#;
     let (out, _) = run(
         "exact check ios",
@@ -75,7 +79,7 @@ component Recorder:
     assert_eq!(out.exit_code, 1);
     assert_eq!(
         finding_sites(&out, "modules.send"),
-        [("app.contract", 8), ("app.contract", 9)]
+        [("app.contract", 11), ("app.contract", 12)]
     );
     let d = finding(&out, "modules.send").unwrap();
     assert_eq!(out.result["errors"], 1);
@@ -87,19 +91,21 @@ component Recorder:
     assert_eq!(
         consequences,
         [
-            "command.scheduleLocal",
+            "command.unsubscribePush",
             "completion.modules",
             "send.modules"
         ]
     );
     for detail in [
         "no linked provider",
-        "`pickMedia` from `@exact/photos`",
-        "`scheduleLocal` from `@exact/notifications`",
+        "`subscribePush` from `@exact/notifications`",
+        "`unsubscribePush` from `@exact/notifications`",
     ] {
         assert!(d.message.contains(detail), "{d:?}");
     }
-    assert!(!d.message.contains("clipboard"));
+    for linked in ["clipboard", "pickMedia", "scheduleLocal"] {
+        assert!(!d.message.contains(linked), "{d:?}");
+    }
     let repair = d.expected.as_deref().unwrap();
     assert!(repair.contains("exact module new") && repair.contains("modules/<slug>/ios/"));
     let exact_diag::Action::Command { argv } = &d.fixes[0].action else {

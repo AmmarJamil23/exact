@@ -1,26 +1,70 @@
 //! Project only the app approvals used by a selected Apple provider.
 use super::*;
 
-/// A scoped name after `local/` is reserved for a linked Swift provider.
-/// It cannot collide with an app-owned slug. Keep the declaration identity
-/// for target checks and exclude the provider from app source discovery.
+/// A scoped name after `local/` cannot collide with an app-owned slug.
+/// Give each linked slice its own Swift target, even when one app reaches
+/// both the camera and the microphone.
+struct IosSlice {
+    id: &'static str,
+    package: &'static str,
+    slice: &'static str,
+    declaration: &'static [u8],
+    sources: [&'static str; 2],
+}
+
+const IOS: &[IosSlice] = &[
+    IosSlice {
+        id: "local/@exact/media",
+        package: media::PACKAGE_ID,
+        slice: media::AUDIO,
+        declaration: include_bytes!("../../../registry/declarations/media.json"),
+        sources: ["ExactMedia.swift", "RecordingProvider.swift"],
+    },
+    IosSlice {
+        id: "local/@exact/media/camera",
+        package: media::PACKAGE_ID,
+        slice: "camera",
+        declaration: include_bytes!("../../../registry/declarations/media.json"),
+        sources: ["ExactMediaCamera.swift", "CameraProvider.swift"],
+    },
+    IosSlice {
+        id: "local/@exact/photos",
+        package: "@exact/photos",
+        slice: "picker",
+        declaration: include_bytes!("../../../registry/declarations/photos.json"),
+        sources: ["ExactPhotos.swift", "PhotosProvider.swift"],
+    },
+    IosSlice {
+        id: "local/@exact/notifications",
+        package: "@exact/notifications",
+        slice: "local",
+        declaration: include_bytes!("../../../registry/declarations/notifications.json"),
+        sources: ["ExactNotifications.swift", "NotificationsProvider.swift"],
+    },
+];
+
 pub fn provider_interface(id: &str) -> &str {
-    match id.strip_prefix("local/") {
-        Some(media::PACKAGE_ID) => media::PACKAGE_ID,
-        _ => id,
-    }
+    IOS.iter().find(|p| p.id == id).map_or(id, |p| p.package)
 }
 
 pub fn bind_ios_calls(file: &mut contract_syntax::File) {
     for m in &mut file.modules {
-        if m.package == media::PACKAGE_ID
-            && m.request
-                .strip_prefix("schema:")
-                .and_then(|s| s.split_once(':'))
-                .is_some_and(|(slice, _)| slice == media::AUDIO)
-            && matches!(m.declared.as_str(), media::START | media::STOP)
+        if m.kind != contract_syntax::ModuleKind::Send || m.live {
+            continue;
+        }
+        let Some((slice, _)) = m
+            .request
+            .strip_prefix("schema:")
+            .and_then(|s| s.split_once(':'))
+        else {
+            continue;
+        };
+        if let Some(provider) = IOS
+            .iter()
+            .find(|p| p.package == m.package && p.slice == slice)
         {
-            m.package.insert_str(0, "local/");
+            m.package = provider.id.into();
+            m.extension = m.package.clone();
         }
     }
 }
@@ -150,20 +194,27 @@ pub struct AppleProvider {
 }
 
 /// Select sources and grants from the same slice. The tool supplies the
-/// media schema because provider packages themselves depend on this crate.
+/// schemas because provider packages themselves depend on this crate.
 pub fn apple_provider(
     app: &Path,
     target: Target,
     plan: &exact_plan::Plan,
     id: &str,
     root: &Path,
-    media_schema: fn() -> ModuleSchema,
+    packages: &[(&str, fn() -> ModuleSchema)],
 ) -> Result<AppleProvider, AppleAccessError> {
-    let recording = target == Target::Ios && provider_interface(id) == media::PACKAGE_ID;
-    let (schema, folder, sources) = if recording {
-        let schema = recorder(plan, id, media_schema())?;
-        let folder = root.join("modules/packages/media/swift");
-        let sources = ["ExactMedia.swift", "RecordingProvider.swift"].map(|name| folder.join(name));
+    let provider = IOS.iter().find(|p| target == Target::Ios && p.id == id);
+    let (schema, folder, sources) = if let Some(p) = provider {
+        let (_, schema) = packages
+            .iter()
+            .find(|(name, _)| *name == p.package)
+            .ok_or_else(|| format!("No Swift provider for {id}"))?;
+        let schema = linked_slice(plan, p, schema())?;
+        let folder = root
+            .join("modules/packages")
+            .join(p.package.trim_start_matches("@exact/"))
+            .join("swift");
+        let sources = p.sources.map(|name| folder.join(name));
         (schema, folder, sources.into())
     } else {
         let schema = load(app, id, target)?;
@@ -177,7 +228,7 @@ pub fn apple_provider(
         (schema, folder, sources)
     };
     let access = apple_access(app, &schema.package_id, target, &schema.slices[0].grants)?;
-    let temporary_files = recording
+    let temporary_files = provider.is_some_and(|p| p.slice == media::AUDIO)
         || (target == Target::Ios
             && access
                 .names
@@ -192,33 +243,35 @@ pub fn apple_provider(
     })
 }
 
-/// Only the linked audio operations share the Swift call carrier. Verify the
-/// declaration before generating the decoder for the recorded reply.
-fn recorder(
+/// Validate each request before generating its argument and reply codecs.
+fn linked_slice(
     plan: &exact_plan::Plan,
-    id: &str,
+    p: &IosSlice,
     mut schema: ModuleSchema,
 ) -> Result<ModuleSchema, String> {
-    use media::{AUDIO, START, STOP};
     use sha2::{Digest, Sha256};
-    let declaration = include_bytes!("../../../registry/declarations/media.json");
-    let request = format!("schema:{AUDIO}:{:x}", Sha256::digest(declaration));
-    for row in plan.modules.iter().filter(|m| plan.str(m.package) == id) {
+    let request = format!("schema:{}:{:x}", p.slice, Sha256::digest(p.declaration));
+    schema.slices.retain(|s| s.name == p.slice);
+    schema.operations.retain(|op| op.slice == p.slice);
+    schema.streams.clear();
+    schema.views.clear();
+    if schema.slices.len() != 1 || schema.package_id != p.package {
+        return Err(format!("Missing {} slice for {}", p.slice, p.package));
+    }
+    for row in plan.modules.iter().filter(|m| plan.str(m.package) == p.id) {
         if !row.send
             || row.live
             || plan.str(row.request) != request
-            || !matches!(plan.str(row.declared), START | STOP)
+            || !schema
+                .operations
+                .iter()
+                .any(|op| op.name == plan.str(row.declared))
         {
-            return Err(
-                "Recompile the recording operations with the installed media schema".into(),
-            );
+            return Err(format!(
+                "Recompile the app with the installed {} schema",
+                p.package
+            ));
         }
     }
-    schema.slices.retain(|s| s.name == AUDIO);
-    schema
-        .operations
-        .retain(|op| matches!(op.name.as_str(), START | STOP));
-    schema.streams.clear();
-    schema.views.clear();
     Ok(schema)
 }

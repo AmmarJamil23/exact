@@ -35,6 +35,10 @@ public struct ExactPickedPhoto: Sendable, Equatable {
   public let byteLength: Int64
   public let stagedFileUrl: URL
 
+  var asset: PhotoAsset {
+    PhotoAsset(id: id, kind: kind == "video" ? .video : .image)
+  }
+
   public init(id: String, kind: String, mimeType: String, byteLength: Int64, stagedFileUrl: URL) {
     self.id = id
     self.kind = kind
@@ -198,14 +202,12 @@ public final class ExactPhotosSession: NSObject, ExactPhotosPickerSlice, @unchec
     } onCancel: {
       cancelPendingPick(requestId: requestId)
     }
-    return picked.map { item in
-      PhotoAsset(id: item.id, kind: item.kind == "video" ? .video : .image)
-    }
+    return picked.map(\.asset)
   }
 
   /// Settles the pick bound to `requestId` as cancelled, stops its loads and dismisses its
   /// controller. A request that is no longer active is left alone.
-  nonisolated private func cancelPendingPick(requestId: UInt64) {
+  nonisolated func cancelPendingPick(requestId: UInt64) {
     let claimed = state.lock.withLock { () -> ClaimedPick? in
       guard let pick = state.active, pick.requestId == requestId else { return nil }
       return state.claimLocked(pick)

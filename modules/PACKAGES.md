@@ -9,7 +9,9 @@ before adding a package to `app.json`.
 ## Where packages run
 
 On **iOS, Android, macOS and Linux**, call `writeText(text=value)` from
-`@exact/clipboard` as a statement. iOS also supports [audio recording](#exactmedia).
+`@exact/clipboard` as a statement. Ordinary iOS apps can also
+[record audio or take photos](#exactmedia), [pick media](#exactphotos)
+and [schedule reminders](#exactnotifications).
 For other device features, check the [built-ins](BUILTINS.md) or supply an
 [app-owned module](AUTHORING.md) for each target.
 
@@ -234,7 +236,7 @@ All five targets refuse the listener operations.
 
 ### `@exact/media`
 
-Record audio on iOS and the web.
+Record audio and take photos on iOS and the web.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -258,11 +260,16 @@ deletes any remaining clips when it ends.
 - On the web, use `await storage.fs.readFile(path)` and
   `await storage.fs.rm(path)` in `implementation({storage})`.
 
-`takePhoto` returns a `blob:` URL for the photo.
+On the web, `takePhoto` returns a `blob:` URL. On iOS, set
+`apple.permissions.NSCameraUsageDescription` in `app.json` and call
+`takePhoto` from a foreground user action. It returns a temporary JPEG
+path that lasts until the session ends. The simulator has no camera.
 
 ### `@exact/notifications`
 
-Only the web supports `scheduleLocal`. Push subscriptions are planned.
+On iOS, call `scheduleLocal` from a foreground user action. The system
+asks for permission before the first delivery. The reminder is immediate.
+The web also supports local reminders.
 None of the five targets can subscribe or unsubscribe from Contract.
 
 | Operation | Options | Result | Grants |
@@ -274,8 +281,8 @@ None of the five targets can subscribe or unsubscribe from Contract.
 `PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
 On the web, `scheduleLocal` requires notification permission for the site.
 The package does not request it. The web and Android exclude the push
-operations. On iOS the declarations pass the package check but the host
-has no linked provider. macOS, Linux and Windows exclude the package.
+operations. On iOS the push declarations pass the package check but the host
+has no push provider. macOS, Linux and Windows exclude the package.
 
 ### `@exact/oauth`
 
@@ -294,9 +301,9 @@ to an origin. For an app that signs in to its own backend, see the
 
 ### `@exact/photos`
 
-Only the web supports `pickMedia`. The web check also accepts
-`queryLibrary`, but the browser adapter has no implementation and the
-call fails at runtime. The four native targets refuse both calls.
+On iOS and the web, `pickMedia` lets the user choose images or videos.
+Native targets refuse `queryLibrary`. The web check accepts that call,
+but the browser adapter has no implementation and the call fails at runtime.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -310,7 +317,7 @@ it from an action that a person starts.
 On iOS, if the images are in Files, use
 `input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
 The document picker passes the selected files to
-`action picked(files: Picked[])`. The Photos library needs a separate picker.
+`action picked(files: Picked[])`. Use `pickMedia` to open Photos instead.
 
 ### `@exact/sign-in`
 

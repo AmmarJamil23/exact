@@ -1146,47 +1146,86 @@ fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
 }
 
 #[test]
-fn recording_alone_selects_only_foreground_calls() {
-    use local::media::{PACKAGE_ID, START};
+fn device_providers_select_only_the_reached_slices() {
     let app = tempfile::tempdir().unwrap();
-    let entry = app.path().join("app.contract");
-    fs::write(
-        &entry,
-        format!(
-            r#"use {START} from "{PACKAGE_ID}"
-component App:
+    let dir = app.path();
+    let entry = dir.join("app.contract");
+    let manifest = dir.join("app.json");
+    let media = exact_pkg_media::PACKAGE_ID;
+    let photos = exact_pkg_photos::PACKAGE_ID;
+    let notifications = exact_pkg_notifications::PACKAGE_ID;
+    const CAMERA: &str = "NSCameraUsageDescription";
+    const MIC: &str = "NSMicrophoneUsageDescription";
+    let app_json = serde_json::json!({
+        "app": {"name": "Notes", "id": "org.example.notes"},
+        "packages": [photos, media, notifications],
+        "grants": ["media.camera", "notifications.deliver", "media.microphone"],
+        "apple": {"permissions": {(CAMERA):"Attach a photo.", (MIC):"Record a note."}}
+    });
+    let photo = r#"    send saved = pickMedia()
+    send photo = takePhoto()
+    scheduleLocal(id="meal", title="Log a meal")
+"#;
+    let audio = "    startAudioRecording()\n";
+    for (commands, camera, recording) in [
+        (audio.to_owned(), false, true),
+        (photo.to_owned(), true, false),
+        (format!("{photo}{audio}"), true, true),
+    ] {
+        let code = format!(
+            r#"use PhotoAsset, pickMedia from "{photos}"
+use takePhoto, startAudioRecording from "{media}"
+use scheduleLocal from "{notifications}"
+component Recorder:
+  mutation saved as shape PhotoAsset[]
+  mutation photo as shape string
   action record:
-    {START}()
-  view:
+{commands}  view:
     button "Record" press=record
 "#
-        ),
-    )
-    .unwrap();
-    let manifest = app.path().join("app.json");
-    let mut app_json = serde_json::json!({
-        "app":{"name":"Voice","id":"dev.exact.voice"},"packages":[PACKAGE_ID],
-        "grants":["media.microphone"],
-        "apple":{"permissions":{"NSMicrophoneUsageDescription":"Record a voice note."}}
-    });
-    fs::write(&manifest, app_json.to_string()).unwrap();
-    let contract::PortCompiled::Ordinary(plan, _) =
-        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
-    else {
-        panic!("expected an ordinary app")
-    };
-    let pkg = ios(&plan, app.path()).unwrap();
-    assert!(pkg.calls && pkg.temporary_files);
-    assert!(!pkg.background_calls);
+        );
+        fs::write(&entry, code).unwrap();
+        fs::write(&manifest, app_json.to_string()).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        crate::admit_ios_plan(&plan, dir, false).unwrap();
+        let pkg = ios(&plan, dir).unwrap();
+        assert!(pkg.calls && !pkg.background_calls && !pkg.views);
+        assert_eq!(pkg.temporary_files, recording);
+        assert_eq!(
+            pkg.providers.len(),
+            3 * usize::from(camera) + usize::from(recording)
+        );
+        assert_eq!(pkg.purposes.contains_key(CAMERA), camera);
+        assert_eq!(pkg.purposes.contains_key(MIC), recording);
+        assert!(pkg
+            .providers
+            .iter()
+            .flat_map(|p| &p.sources)
+            .all(|path| path.is_file()));
+        for row in &plan.modules {
+            let key = format!("{}.{}", plan.str(row.package), plan.str(row.declared));
+            assert_eq!(
+                pkg.operations.iter().filter(|op| op.key == key).count(),
+                1,
+                "{key}"
+            );
+        }
 
-    app_json["apple"]["permissions"] = serde_json::json!({});
-    fs::write(manifest, app_json.to_string()).unwrap();
-    let issues = crate::admit_ios_plan(&plan, app.path(), false).unwrap_err();
-    assert_eq!(issues.len(), 1);
-    assert_eq!(
-        issues[0].key.as_deref(),
-        Some("apple.permissions.NSMicrophoneUsageDescription")
-    );
+        let key = if camera { CAMERA } else { MIC };
+        let mut missing = app_json.clone();
+        missing["apple"]["permissions"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        fs::write(&manifest, missing.to_string()).unwrap();
+        let issues = crate::admit_ios_plan(&plan, dir, false).unwrap_err();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, Some(format!("apple.permissions.{key}")));
+    }
 }
 
 #[cfg(target_os = "macos")]

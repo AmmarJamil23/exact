@@ -226,16 +226,34 @@ fn resolve_packages(
         .into_values()
         .filter(|id| id.starts_with("local/"))
     {
-        let mut provider =
-            local::apple_provider(app, target, plan, id, &root(), exact_pkg_media::schema)?;
+        let mut provider = local::apple_provider(
+            app,
+            target,
+            plan,
+            id,
+            &root(),
+            &[
+                (exact_pkg_media::PACKAGE_ID, exact_pkg_media::schema),
+                (exact_pkg_photos::PACKAGE_ID, exact_pkg_photos::schema),
+                (
+                    exact_pkg_notifications::PACKAGE_ID,
+                    exact_pkg_notifications::schema,
+                ),
+            ],
+        )?;
         let schema = provider.schema;
         if cfg!(test)
             && schema.package_id == local::media::PACKAGE_ID
+            && schema.slices[0].name == local::media::AUDIO
             && app == root().join("modules/packages/media/tests/ios")
         {
             provider.sources.push(app.join("AudioInput.swift"));
         }
-        let module = codegen::pascal_slug(&schema.package_id);
+        let module = codegen::pascal_slug(if schema.package_id.starts_with("local/") {
+            id
+        } else {
+            id.trim_start_matches("local/")
+        });
         let stem = module.strip_prefix("Local").unwrap_or(&module);
         if let Some(first) = seen.insert(module.clone(), id) {
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
