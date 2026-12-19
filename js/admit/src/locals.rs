@@ -82,12 +82,13 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
         return locals;
     }
     let scoping = built.semantic.scoping();
-    let numbers = numeric_references(&built.semantic);
+    let mut numbers = None;
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in built.semantic.nodes().iter() {
         let span = match node.kind() {
-            AstKind::ComputedMemberExpression(member) => {
-                if numeric(&member.expression, &numbers, 0) {
+            AstKind::ComputedMemberExpression(member) if matches!(scope, Scope::Module) => {
+                let numbers = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
+                if numeric(&member.expression, numbers, 0) {
                     locals.numeric_members.insert(member.span.end as usize);
                 }
                 continue;

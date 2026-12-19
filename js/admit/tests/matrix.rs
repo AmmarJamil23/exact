@@ -730,6 +730,12 @@ fn seeded_numeric_indices() {
     ];
 
     for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for (prefix, valid) in [("const i = 1;\n", true), ("const i = key;\n", false)] {
+            let src = format!("{prefix}function copy(a, b) {{ a[i] = b[i]; }}");
+            let bundle = Bundle::new(&src);
+            let result = bundle.admit_segment(prefix.len()..src.len(), origin, Default::default());
+            assert_eq!(result.is_ok(), valid, "{origin:?} {src} {result:?}");
+        }
         for src in unknown {
             let report = admit_source(src, origin, Default::default());
             assert!(

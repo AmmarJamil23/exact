@@ -332,9 +332,7 @@ fn inspect(
         let in_prop_key_pos =
             i > 0 && matches!(tokens[i - 1].kind, TokKind::LBrace | TokKind::Other(','));
 
-        // Dynamic code / require via computed property `[<const-str>]`, overly nested
-        // constant expressions, or unresolved non-numeric computed member/property keys
-        // (`Math.abs[k]`, `f[k]`, `function(){}[k]`, `/a/[k]`, `{[k]: make}`) — build-refused!
+        // Check nested expressions even when the module proves the key numeric.
         if matches!(tok.kind, TokKind::LBracket) {
             if let Some((eval, close)) = inspect_bracket_key(&tokens, i) {
                 let is_computed_prop_key = in_prop_key_pos
@@ -386,6 +384,7 @@ fn inspect(
                                 .rev()
                                 .find(|&&f| f & BRACE_FN != 0)
                                 .is_some_and(|&f| f & BRACE_ASYNC != 0);
+                        let end = base + tokens[close].end;
                         if (is_computed_member_bracket(
                             &tokens,
                             i,
@@ -394,7 +393,7 @@ fn inspect(
                             last_rbrace_was_expr,
                         ) || is_computed_prop_key)
                             && !is_provably_numeric_bracket(&tokens, i, close)
-                            && !locals().numeric_members.contains(&tokens[close].end)
+                            && !bundle.locals().numeric_members.contains(&end)
                         {
                             report.findings.push(Finding {
                                 symbol: "[<dynamic>]".into(),
