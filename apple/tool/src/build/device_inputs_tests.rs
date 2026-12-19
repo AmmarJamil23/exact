@@ -1192,7 +1192,7 @@ fn macos_release_outliner_emits_outlined_functions_in_staticlib() {
             "--config",
             "profile.release.opt-level=3",
         ]));
-        let mut flags = macos_release_flags(target, false);
+        let mut flags = macos_release_flags(target, false).to_vec();
         if !outline {
             flags.retain(|flag| !flag.contains("machine-outliner"));
         }
@@ -1299,7 +1299,7 @@ fn macos_release_outliner_exempts_speed_layout_crates() {
         let target = "aarch64-apple-darwin";
         let mut args = rust_archive_in(target, dir.to_str().unwrap(), "probe");
         args.extend(strings(&["--offline", "--message-format=json"]));
-        push_rustflags(&mut args, &macos_release_flags(target, false));
+        push_rustflags(&mut args, macos_release_flags(target, false));
         let cargo = catalogue::archive_command(&mut args, wrapper, suffix).unwrap();
         let output = catalogue::run_recipe_command(root_dir, cargo, "cargo", &args).unwrap();
         let path = core_product::artifact_archive(&output, "probe").unwrap();

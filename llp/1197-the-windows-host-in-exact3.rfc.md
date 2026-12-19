@@ -527,6 +527,38 @@ Check the caret, bounds and every pixel through a reversal in a short
 mixed-direction line and at both ends of a wrapped paragraph. Repeat
 with the save and restore operations forced to fail in turn.
 
+When an edit replaces a painted selection, start with the
+[saved ordinary pixels](../host/windows/editor/src/tsf/line.rs).
+Move that bitmap into place before comparing the old and new runs.
+The last painted selection can extend beyond the text being replaced.
+Repainting only changed ink over the highlight could leave the rest
+of it visible. Without the ordinary bitmap, redraw the whole field.
+Keep the same restrictions on target, layout, composition and reflow.
+
+[Select a digit](../host/windows/form/tests/desktop/device.rs) in
+`Plan 0` above two more lines. Replace it with `1`. Repeat with the
+first two lines highlighted, narrowing the selection to the digit
+without painting in between. At 96, 120, 144 and 192 DPI require the
+pixels, caret and selection bounds to match a fresh paint on each
+renderer.
+
+In a 406 × 220 field on Windows 11 x64, alternate the selected
+digit between 0 and 1 above twelve copies of the same line. Use
+`불🔥떡🍡호랑이🐯콩🌱`, `英🇬🇧日🇯🇵韓🇰🇷米🇺🇸` and
+`North end of the lake trail`. Run four pairs of optimized builds,
+starting with the updated one in the middle two. Drop two warmups
+and time sixteen replacements per build, text, renderer and scale
+at 96 and 144 DPI. Start after painting the selection. Stop at
+GDI flush, before display refresh.
+
+At 96 DPI above the Korean line, the median fell from 16.08 to
+1.38 ms in software and from 17.22 to 2.25 ms on hardware. The
+95th percentiles fell from 17.94 to 1.59 ms and from 18.35 to
+2.63 ms. Across all cases 746 of 768 replacements finished sooner.
+Including the selection paint, 722 finished sooner. Repeat without
+painting the selection as a control. The control medians moved
+by less than 0.11 ms in either direction.
+
 [Bind Direct2D](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/nf-d2d1-id2d1dcrendertarget-binddc)
 only to the [missing strip](../host/windows/editor/src/tsf/line/bounds.rs).
 Use [grayscale text smoothing](https://learn.microsoft.com/en-us/windows/win32/direct2d/supported-pixel-formats-and-alpha-modes#cleartype-and-alpha-modes)

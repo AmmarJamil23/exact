@@ -669,7 +669,7 @@ impl Strings {
         }
         if self.slots.is_empty() {
             self.seen += 1;
-            if self.seen < Self::AFTER {
+            if self.seen < Self::AFTER || remaining < 16 {
                 return Str::from(s);
             }
             let cap = (remaining / 16).next_power_of_two().clamp(256, Self::SLOTS);
@@ -770,7 +770,7 @@ impl Objects {
             return Items::from(stack.drain(start..));
         }
         if self.slots.is_empty() {
-            if !self.sharing() {
+            if !self.sharing() || remaining < 16 {
                 return Items::from(stack.drain(start..));
             }
             let cap = (remaining / 16).next_power_of_two().clamp(256, Self::SLOTS);
@@ -822,7 +822,7 @@ impl Options {
         }
         if self.slots.is_empty() {
             self.seen += 1;
-            if self.seen < Self::AFTER {
+            if self.seen < Self::AFTER || remaining < 16 {
                 return Rc::new(inner);
             }
             let cap = (remaining / 8).next_power_of_two().clamp(256, Self::SLOTS);

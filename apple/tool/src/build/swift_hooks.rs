@@ -911,6 +911,9 @@ impl SwiftHooks {
                 });
             } else {
                 out.push_str(include_str!("../../../swift/AutomationList.swift"));
+                if self.scroll || self.native_views {
+                    out.push_str(include_str!("../../../native-views/AutomationOrder.swift"));
+                }
             }
         } else {
             out.push_str(include_str!("../../../swift/NoTestIdentifiers.swift"));

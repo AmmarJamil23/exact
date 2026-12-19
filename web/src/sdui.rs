@@ -204,6 +204,7 @@ import { WidgetCellGraph, formatNumber } from "./web/src/sdui/cell-graph.mjs";
 const cases = [
   [NaN, 4, "\u2014"],
   [Infinity, 8, "\u2014"],
+  [Number.MAX_VALUE, 8, "\u2014%"],
   [-0.0, 4, "$0.00"],
   [2528.272, 4, "$2,528.27"],
   [0.065, 7, "6.5%"],

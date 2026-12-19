@@ -238,7 +238,7 @@ impl Invocation {
         engine.cached = carrier.local_cache.take();
         let pool = carrier.local_shell.get_or_init(Rc::default);
         engine.pooled_vm = pool.borrow_mut().take();
-        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude, false);
+        let prepared = engine.prepare_turn_vm(&carrier.bytecode, prelude, false, true);
         if let Some(kept) = engine.cached.take() {
             carrier.local_cache.set(Some(kept));
         }

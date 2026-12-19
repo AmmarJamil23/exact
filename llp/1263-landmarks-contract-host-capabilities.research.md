@@ -816,6 +816,18 @@ Hold Mount Fuji in the Asia row on the iPhone 17 Pro simulator with iOS 27.2. Th
 
 Target the enclosing controller and convert the live center and axes as for a drag. Both edges and the shadow clear the row during the initial lift. In the link menu probe, scroll and scale the strip between configuration and highlight. Require the original control, a clear background and the transformed target outside the clipping strip. Disable the link and require no custom highlight.
 
+### R108. Can the gallery fill the bottom band without moving a card?
+
+On the iOS 27.2 simulator the gallery cut off the second row at y = 840 on a 402 by 874 phone and at y = 635 on a 951 by 669 open Duo. Extend the page through the bottom band. Leave the scroll view on automatic adjustment and give the stationary badge overlay its own local bottom padding. In a nested controller the window can report zero while the overlay needs 34 points.
+
+The taller pane also enlarged the photo by 17 points. For this full-height gallery, subtract half the window bottom inset from the photo height and a fifth from the strip height before applying the 140-point minimum. Compare the initial screen, scroll to the last row and toggle badges. The first card stayed at y = 449 on the phone and 377⅔ on Duo. The last row still ended at 840 and 635. The photos filled the bottom band in both Duo postures. On a 375 by 667 simulator with iOS 26.5 the last row ended at 667 in both builds. A tap at the badge button’s center opened and closed the badges even though the automation query reported the button as unhittable.
+
+### R109. Can a scrolled caption obscure a stationary button?
+
+On the SE simulator from R108, scroll to the last row. The badge toggle kept its 48 by 46 frame at (298, 605). The caption behind it filled a 196 by 66 rectangle at (238, 601). XCTest reported the button as unhittable. Dragging just that strip sideways by 200½ points restored the hit. Tapping the button's center worked in both positions.
+
+Order the existing automation entries using the window hit (LLP 1172.015). With the same app plan and bytecode, XCTest found one hittable toggle at launch, at the last row, after opening badges and after closing them. Check the button by identifier at each stop. This measures automation. The container test checks the accessibility list separately.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

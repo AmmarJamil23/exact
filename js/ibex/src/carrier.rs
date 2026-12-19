@@ -191,13 +191,14 @@ impl IbexAppCarrier {
             self.retire_replacements += 1;
         }
         // A shape failure reaches the session door as an invalid plan value so it spends the ticket.
-        let outcome = self.engine.exec_rooted(
+        let outcome = self.engine.exec_rooted_bound(
             &self.bytecode,
             source_name,
             crate::ArgsInput::ValidatedBytes(args_bytes),
             Some(&source.signature),
             |_| Ok(Vec::new()),
             None,
+            true,
         )?;
         Ok((outcome.value_bytes, replaced))
     }
@@ -285,5 +286,50 @@ impl Drop for IbexCarrierWorker {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_js_api::{CallSignature, JsEngine};
+    use exact_js_value::Shape;
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+
+    #[test]
+    fn carrier_bound_cache_isolates_foreign_stateless_calls() {
+        let mod_a = ibex_compile::compile_module_with_exports(
+            "export function ping() { return 11; }",
+            &ibex_compile::CompileOptions::default(),
+        )
+        .unwrap();
+        let mod_b = ibex_compile::compile_module_with_exports(
+            "export function ping() { return 22; }",
+            &ibex_compile::CompileOptions::default(),
+        )
+        .unwrap();
+        let mut pb = PlanBuilder::new(0, 0);
+        let num = pb.primitive(TypeKind::Number);
+        pb.source("ping", &[], num);
+        let plan = pb.finish().unwrap();
+        let mut carrier = IbexAppCarrier::from_plan(plan, mod_a, EngineConfig::default()).unwrap();
+        let empty = Value::list(Vec::new()).to_bytes();
+        let (r1, _) = carrier.invoke_bytes("ping", &empty).unwrap();
+        let sig = CallSignature {
+            args: vec![],
+            result: Some(Shape::Number),
+        };
+        let foreign_mod = exact_js_api::CompiledModule {
+            name: "b.js".into(),
+            format: exact_js_api::BytecodeFormat::Ibex,
+            bytes: mod_b,
+        };
+        let foreign = carrier
+            .engine_mut()
+            .call_stateless_bytes(&foreign_mod, "ping", &empty, Some(&sig))
+            .unwrap();
+        let (r2, _) = carrier.invoke_bytes("ping", &empty).unwrap();
+        assert_eq!(r1, r2);
+        assert_ne!(r1, foreign.value_bytes);
     }
 }

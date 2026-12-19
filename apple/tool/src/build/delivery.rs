@@ -233,7 +233,7 @@ pub(super) fn build_archive(
     if development && !target.ends_with("-darwin") {
         push_rustflags(&mut args, &["--cfg", IOS_DEVELOPMENT]);
     } else {
-        push_rustflags(&mut args, &macos_release_flags(target, development));
+        push_rustflags(&mut args, macos_release_flags(target, development));
     }
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;

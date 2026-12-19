@@ -46,6 +46,33 @@ fn svg_path_variants_agree_across_commands_arcs_and_truncation() {
 }
 
 #[test]
+fn one_comma_separates_arguments_and_none_precedes_them() {
+    // SVG 2 §9.3.9 allows at most one comma between arguments.
+    for (d, kept) in [
+        ("M0 0 L10 10,,20 20", "M0 0 L10 10"),
+        ("M0 0 L10 10 , , 20 20", "M0 0 L10 10"),
+        ("M0 0 L10 10 L,20 20", "M0 0 L10 10"),
+        ("M0 0 L10 10 h , 5", "M0 0 L10 10"),
+        ("M,0 0", ""),
+        (" ,M0 0", ""),
+        ("M0 0 L10 10 Z,L5 5", "M0 0 L10 10 Z"),
+    ] {
+        assert_eq!(parse_d(d), parse_d(kept), "{d}");
+        assert_eq!(parse_d_commands(d), parse_d_commands(kept), "{d}");
+        assert!(parse_d_whole(d).is_none(), "{d}");
+        assert!(parse_d_authored(d).is_none(), "{d}");
+    }
+    let spaced = parse_d_whole("M 0 0 L 10 10 20 20 Z L 5 5").unwrap();
+    for d in ["M0,0L10,10,20,20ZL5,5", " M0 0,L10 10 , 20 20,Z L5 5"] {
+        assert_eq!(parse_d_whole(d).as_ref(), Some(&spaced), "{d}");
+    }
+    assert_eq!(
+        parse_d_whole("M0 0A5,5,0,0,1,10,0").unwrap(),
+        parse_d("M0 0A5 5 0 0110 0")
+    );
+}
+
+#[test]
 fn transform_list_parse_css_and_case_folding_parity() {
     let raw = "MATRIX(1, 0, 0, 1, 12, 24) Translate(10px, 5px) TranslateX(3px) TranslateY(4px) \
                SCALE(2) Scale(3, 4) ScaleX(1.5) ScaleY(0.5) \

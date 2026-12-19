@@ -760,10 +760,7 @@ impl Line {
             let mut restored = false;
             let empty = [RECT::default(); 2];
             let all = [field, RECT::default()];
-            let current = |old| {
-                let layout = store.layout.borrow();
-                layout.as_ref().is_some_and(|l| Rc::ptr_eq(l, old))
-            };
+            let current = store.layout.borrow().as_ref().map(Rc::as_ptr);
             let areas = match old {
                 Some((old, ink)) if view.same_ink(&old) => {
                     frame.color_ink = ink.color_ink;
@@ -781,13 +778,19 @@ impl Line {
                 }
                 Some((old, ink))
                     if self.prepare.is_some()
-                        && ink.selected.is_none()
+                        && (ink.selected.is_none()
+                            || matches!(ink.reuse, Some(Reuse::Layers { .. })))
                         && frame.selected.is_none()
                         && frame.marked.is_none()
-                        && current(&old) =>
+                        && current == Some(ink.layout.as_ptr()) =>
                 {
                     frame.saved = ink.saved;
                     save = ink.color_ink != Plain && matches!(ink.reuse, Some(Reuse::Plain));
+                    // A queued edit may replace less than the last painted selection.
+                    // Start with the complete unselected field before retaining any ink.
+                    if let Some(Reuse::Layers { normal, .. }) = ink.reuse {
+                        self.bitmap.replace(normal);
+                    }
                     frame.color_ink = ink.color_ink;
                     if let Some(color) = self.revisit(store, &old, &view, &mut frame, save) {
                         restored = true;

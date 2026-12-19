@@ -11,6 +11,7 @@ use super::merge_attrs;
 use crate::ast::vnext::STYLE_LIST_ATTR;
 use crate::ast::{Attr, BinOp, Expr, Node, StyleDecl, TemplatePart, ViewMatchArm};
 use crate::parser::SyntaxError;
+use crate::spans::VisitSpans;
 use crate::state::state_of;
 use crate::Span;
 use std::collections::{BTreeMap, BTreeSet};
@@ -277,11 +278,14 @@ fn expand_style_list_attrs(
     Ok(out)
 }
 
+/// The host looks `extra` leaves over `base`, without spans: two looks match by what they
+/// write, wherever each is written.
 fn effective_host_looks(base: &[Attr], extra: &[Attr]) -> BTreeMap<String, Expr> {
     let merged = merge_attrs(base, extra);
     let mut out = BTreeMap::new();
-    for a in merged {
+    for mut a in merged {
         if is_host_look(&a.name) {
+            a.value.visit_spans(&mut |span| *span = Span::default());
             out.insert(a.name, a.value);
         }
     }

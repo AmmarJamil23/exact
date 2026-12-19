@@ -325,6 +325,32 @@ component App:
     assert_eq!(err.id, "syntax-with-style-non-inherited", "{err}");
 }
 
+/// `style=[cond ? A : B]` admits a host look both styles write alike, and refuses one they
+/// write differently (`LLP 1223.001` D2).
+#[test]
+fn a_style_choice_admits_matching_host_looks() {
+    let same = r##"
+style On:
+  background-color="#111111"
+  :hover:
+    opacity=0.9
+style Off:
+  background-color="#EEEEEE"
+  :hover:
+    opacity=0.9
+component App:
+  state on = true
+  view:
+    column(style=[on ? On : Off]):
+      text("Card")
+"##;
+    contract::compile(same).expect("both styles write the same `:hover`");
+
+    let different = same.replacen("opacity=0.9", "opacity=0.5", 1);
+    let err = contract::compile(&different).unwrap_err();
+    assert_eq!(err.id, "lower-style-conditional-look", "{err}");
+}
+
 /// Property `1223.001/honest-list-grid-chrome-a11y` (D3, D4):
 /// Non-virtualized `@grid` + `@empty` + `@sticky` inside one `<scroll><column>`, virtualized
 /// `list` `@rows` + `@empty` + refusals, post-inlining `chrome` piercing `Use`/`When`, horizontal

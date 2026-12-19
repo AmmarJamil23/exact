@@ -149,22 +149,45 @@ pub fn served_graphql_pointer(path: &str) -> bool {
 /// Unescaped RFC 6901 tokens of a non-empty pointer starting with `/`, or `None` if invalid.
 #[inline]
 pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
-    p.strip_prefix('/')?
-        .split('/')
-        .enumerate()
-        .map(|(i, token)| {
-            (i < FIELD_POINTER_DEPTH
-                && token
-                    .match_indices('~')
-                    .all(|(at, _)| matches!(token.as_bytes().get(at + 1), Some(b'0' | b'1'))))
-            .then(|| token.replace("~1", "/").replace("~0", "~"))
-        })
-        .collect()
+    let rest = p.strip_prefix('/')?;
+    let segs = rest.as_bytes().iter().filter(|&&b| b == b'/').count() + 1;
+    if segs > FIELD_POINTER_DEPTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(segs);
+    for token in rest.split('/') {
+        let bytes = token.as_bytes();
+        let Some(first_tilde) = bytes.iter().position(|&b| b == b'~') else {
+            out.push(token.to_owned());
+            continue;
+        };
+        let mut unescaped = String::with_capacity(token.len());
+        unescaped.push_str(&token[..first_tilde]);
+        let mut i = first_tilde;
+        while i < bytes.len() {
+            if bytes[i] == b'~' {
+                match bytes.get(i + 1) {
+                    Some(b'0') => unescaped.push('~'),
+                    Some(b'1') => unescaped.push('/'),
+                    _ => return None,
+                }
+                i += 2;
+            } else {
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'~' {
+                    i += 1;
+                }
+                unescaped.push_str(&token[start..i]);
+            }
+        }
+        out.push(unescaped);
+    }
+    Some(out)
 }
 
 /// The first invalid explicit field pointer or conflict, by field place.
 pub fn invalid_field_pointer(plan: &Plan, shape: TypesId, pointers: &[String]) -> Option<usize> {
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(pointers.len());
     for (slot, (id, ptr)) in plan.type_(shape).fields.iter().zip(pointers).enumerate() {
         let field = plan.field(id);
         let tokens = if ptr.is_empty() {
