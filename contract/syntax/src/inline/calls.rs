@@ -832,10 +832,12 @@ impl<'a> Cx<'a> {
                         *span,
                     );
                 }
-                Stmt::Call { body, .. } if !self.local => {
-                    self.block(body);
-                }
+                Stmt::Call { .. } if self.local => continue,
                 _ => {}
+            }
+            // Keep the argument and renaming frames off the stack during descent.
+            if let Stmt::Call { body, .. } = stmt {
+                self.block(body);
             }
         }
     }
@@ -843,7 +845,7 @@ impl<'a> Cx<'a> {
     /// The call of `target` with `args` (`authored` of them the call's own,
     /// the rest held where the action was passed): the callee's parameters
     /// as `let`s of the arguments, then its statements, every name it binds
-    /// renamed apart and its own calls expanded in turn. A call that cannot
+    /// renamed apart. The block expands its calls in turn. A call that cannot
     /// be expanded keeps no body: its refusal is made here, or by the type
     /// pass from its counts.
     fn call(
@@ -901,9 +903,7 @@ impl<'a> Cx<'a> {
         }
         self.fresh += 1;
         if callee.params.is_empty() && name_counts(&callee.body).0 == 0 {
-            let mut body = callee.body.clone();
-            self.block(&mut body);
-            return body;
+            return callee.body.clone();
         }
         let (tag, k) = (self.tags.0, self.fresh);
         let renamed = |p: &str| format!("{p}@{tag}{k}");
@@ -915,7 +915,6 @@ impl<'a> Cx<'a> {
         let mut subst = Subst::values(&map, self.records);
         let mut own = subst_stmts(&callee.body, &mut subst, &BTreeMap::new());
         Names::default().apart(&mut own, self.tags.1, self.records, &mut self.fresh);
-        self.block(&mut own);
         callee
             .params
             .iter()
@@ -941,4 +940,26 @@ impl<'a> Cx<'a> {
 /// A name as its author wrote it, without its component or view suffix.
 pub fn shown(name: &str) -> &str {
     name.split('#').next().unwrap_or(name)
+}
+
+#[test]
+fn expand_a_full_chain_on_a_small_stack() {
+    let mut src = String::from("component App\n  state n = 0\n");
+    for i in 1..LIMIT {
+        src += &format!("  action a{i}\n    a{}()\n", i + 1);
+    }
+    src += &format!("  action a{LIMIT}\n    n = 1\n  view\n    text n.toString()\n");
+    let file = crate::parse(&src).unwrap();
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let actions = &file.components[0].actions;
+            let records = super::record_constructors(&file);
+            let mut cx = Cx::checked(actions, true, &file, &records).unwrap();
+            let (_, body) = cx.expand().next().unwrap();
+            assert_eq!(size(&body), LIMIT);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
