@@ -600,16 +600,20 @@ fn missing_native_features_prevent_reuse() {
     assert!(host.field_selection);
     assert!(!host.archive_plan.delivery_check);
     assert!(host.archive_plan.appkit_host);
-    assert!(host.capabilities().contains("core.bound_path"));
-    assert!(host.capabilities().contains("vector_metrics"));
+    let provided = host.capabilities();
+    assert!(provided.contains("core.appkit_host"));
+    assert!(provided.contains("core.bound_path"));
+    assert!(provided.contains("dialog_commands"));
+    assert!(provided.contains("vector_metrics"));
+    assert!(provided.contains("video"));
     let mut app = host.clone();
     app.dialog_commands = false;
-    assert!(app.capabilities().is_subset(&host.capabilities()));
+    assert!(app.capabilities().is_subset(&provided));
     app.prepare_editor = true;
     app.archive_plan.clipboard_writer = true;
     let missing = app
         .capabilities()
-        .difference(&host.capabilities())
+        .difference(&provided)
         .copied()
         .collect::<Vec<_>>();
     assert_eq!(missing, ["core.clipboard_writer", "prepare_editor"]);
