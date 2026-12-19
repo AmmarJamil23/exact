@@ -30,10 +30,8 @@ where
         shown: &Shown<'_>,
     ) -> bool {
         use exact_core::scene_delta::StringProperty;
-        if row
-            .layout
-            .is_some_and(|l| l.display == exact_core::style_ir::Display::None)
-        {
+        use exact_core::style_ir::Display;
+        if row.layout.map(|l| l.display) == Some(Display::None) {
             return true;
         }
         let props = &row.properties;
@@ -49,15 +47,18 @@ where
         if !ROUTES || self.plan.router.is_none() {
             return false;
         }
-        let Ok(Some(key)) = props.owned(StringProperty::NavigationKey) else {
+        let key = props.string(StringProperty::NavigationKey);
+        let Some(visit) = key.and_then(|k| k.with_str(str::parse::<u64>).ok()) else {
             return false;
         };
-        key.parse::<u64>().is_ok_and(|visit| {
-            shown
+        let Some((routes, value)) = self.session.as_ref().and_then(|s| s.route()) else {
+            return false;
+        };
+        routes.uncovered_top(value) != Some(visit)
+            && shown
                 .routes
                 .get_or_init(|| self.hidden_entries())
                 .contains(&visit)
-        })
     }
 
     /// The visits whose content is hidden: each off the selected tab, where a tab is

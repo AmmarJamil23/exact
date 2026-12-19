@@ -768,6 +768,17 @@ impl Routes {
             .and_then(integer)
     }
 
+    /// A restored stack outside the declared tabs can be covered by another stack.
+    pub fn uncovered_top(&self, value: &Value) -> Option<u64> {
+        let [_, Value::List(tabs), _] = fields(value)? else {
+            return None;
+        };
+        if tabs.len() != 1 {
+            self.selected(value, || {})?;
+        }
+        self.top_visit(value)
+    }
+
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {
