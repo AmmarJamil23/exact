@@ -872,6 +872,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             self.styles.as_deref(),
+            state.theme,
             region.descriptions,
         );
         let program = rows::Program::new(

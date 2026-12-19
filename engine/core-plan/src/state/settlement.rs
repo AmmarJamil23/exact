@@ -89,6 +89,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             &self.plan,
             state.columns::<SELECT>(),
             self.styles.as_deref(),
+            state.theme,
             state.region.as_ref().and_then(|r| r.descriptions),
         );
         let mut refusal = None;

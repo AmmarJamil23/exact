@@ -572,6 +572,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             Option<exact_core::style_ir::StyleOperand>,
         )> = Vec::new();
         let mut dynamic = Vec::new();
+        let mut rows = Vec::new();
         let mut prepared = BTreeMap::new();
         let mut labels = Vec::new();
         for (slot, node_id) in &mounted_slots {
@@ -622,27 +623,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 } else if let (Some(field), Some(eval), Some(state)) =
                     (rule.field(b.written), run, self.state.as_ref())
                 {
-                    // Handler-free rows have no item scope to evaluate again. A design edit
-                    // can reuse their raw line heights and leave numeric operands in place.
-                    if let (Field::Style(id, _), Some(region)) = (field, state.region.as_ref()) {
-                        if let Some((_, value)) = self
-                            .instances(region, *slot)
+                    // Row fields follow the last committed render, including moves and
+                    // replacements. Handler-free rows have no item scope to evaluate again.
+                    if let Some((_, value)) = state.region.as_ref().and_then(|region| {
+                        self.instances(region, *slot)
                             .fields(*slot)
                             .iter()
                             .rfind(|(f, _)| *f == field)
-                        {
-                            if id == P::LINE_HEIGHT {
-                                dynamic.push((*slot, field, value.clone(), b_id));
-                                continue;
-                            }
-                            if changed.is_none()
-                                && id != P::FONT_FAMILY
-                                && matches!(value, Some(Value::Number(_)))
-                                && self.occurrence(*slot).is_none()
-                            {
-                                continue;
-                            }
-                        }
+                    }) {
+                        rows.push((*slot, field, value.clone()));
+                        continue;
                     }
                     let body = lower(&p.code_at(b.expr))?;
                     let mut image = Image::<DATA>::new(state, &changes);
@@ -670,6 +660,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let baked = styles.and_then(|s| s.values());
         let columns = links.selected_columns::<SELECT>();
+        let publish_row = crate::field::repeated::<SELECT>(p, columns, styles, links.theme, None);
         let mounted = &mut self.mounted;
         let mut journal = Vec::new();
         self.core
@@ -688,6 +679,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                     for (slot, prop, val) in updates {
                         turn.set_style_value(slot, prop, val)?;
+                    }
+                    for (slot, field, value) in rows {
+                        publish_row(field, turn, slot, value.as_ref())?;
                     }
                     for (slot, field, val, binding) in dynamic {
                         match prepared.get(&(slot, binding)) {

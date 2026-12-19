@@ -597,6 +597,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         p,
         links.selected_columns::<SELECT>(),
         session.styles.as_deref(),
+        links.theme,
         links.regions.and_then(|r| r.descriptions),
     );
     let mut region = if let Some((parent, cut)) = marker {

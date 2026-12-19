@@ -174,9 +174,17 @@ fn direct_line_height_choices_follow_only_committed_design_edits() {
 
 #[test]
 fn design_edits_resolve_each_handler_free_rows_own_line_height() {
+    check_row_styles("20 : 18", [40., 20., 36.]);
+    check_row_styles(r#""20px" : "18px""#, [40., 20., 36.]);
+    check_row_styles("large : small", [46., 20., 34.]);
+}
+
+fn check_row_styles(sizes: &str, edited: [f32; 3]) {
     let plan = compile(
-        r#"component App:
+        &r#"component App:
   state rows = ["a", "20px", "normal"]
+  state large = "label.large"
+  state small = "label.small"
   state leading = "normal"
   action change:
     rows = ["normal", "24px", "a"]
@@ -184,12 +192,20 @@ fn design_edits_resolve_each_handler_free_rows_own_line_height() {
   view:
     column:
       for h in rows key=h:
-        text "Item" line-height=(h == "a" ? leading : h) font-size=(h == "a" ? 20 : 18)
-"#,
+        text "Item" line-height=(h == "a" ? leading : h) font-size=(h == "a" ? SIZES)
+"#
+        .replace("SIZES", sizes),
     );
     let design = |factor| {
         let mut builder = PlanBuilder::from_plan(plan.clone());
         builder.theme_token("normal", "", factor, 2, &[]);
+        let (large, small) = if factor == "2" {
+            ("23px", "17px")
+        } else {
+            ("20px", "18px")
+        };
+        builder.theme_token("label.large", "", large, 1, &[]);
+        builder.theme_token("label.small", "", small, 1, &[]);
         builder.finish().unwrap()
     };
     let bounds = Constraints::new(320 * 64, 640 * 64);
@@ -213,12 +229,12 @@ fn design_edits_resolve_each_handler_free_rows_own_line_height() {
     };
     assert_eq!(heights(&session), [30., 20., 27.]);
     edit(&mut session, "2");
-    assert_eq!(heights(&session), [40., 20., 36.]);
+    assert_eq!(heights(&session), edited);
     session.action(ActionsId(0), &[]).unwrap();
     let reordered = rows(&session);
     assert_eq!([reordered[0], reordered[2]], [ordered[2], ordered[0]]);
     assert_ne!(reordered[1], ordered[1]);
-    assert_eq!(heights(&session), [36., 24., 22.]);
+    assert_eq!(heights(&session), [edited[2], 24., 22.]);
     edit(&mut session, "1.5");
     assert_eq!(rows(&session), reordered);
     assert_eq!(heights(&session), [27., 24., 22.]);

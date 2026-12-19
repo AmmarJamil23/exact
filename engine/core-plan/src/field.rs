@@ -139,6 +139,7 @@ pub(super) fn repeated<'a, const SELECT: u32>(
     plan: &'a exact_plan::Plan,
     columns: Option<&'static crate::ColumnLink>,
     styles: Option<&'a dyn crate::baked::Operands>,
+    theme: Option<crate::ThemeLink>,
     descriptions: Option<&'static crate::regions::DescriptionMargins>,
 ) -> impl Fn(Field, &mut Turn<'_>, SlotId, Option<&Value>) -> Result<(), CoreFault> + Copy + 'a {
     let paint = styles.and_then(|s| s.paint());
@@ -156,6 +157,15 @@ pub(super) fn repeated<'a, const SELECT: u32>(
                 }
             }
         }
+        // Retain authored row operands. Resolve their names only when publishing so
+        // a design edit can reuse each row's choice with the new theme.
+        let resolved = match (theme, field, value) {
+            (Some(t), Field::Style(..) | Field::HostStyle(_), Some(v)) if v.as_str().is_some() => {
+                Some((t.themed)(plan, field, v.clone()))
+            }
+            _ => None,
+        };
+        let value = resolved.as_ref().or(value);
         if let Field::HostStyle(style_id) = field {
             let none = Value::Option(None);
             let val = value.unwrap_or(&none);

@@ -181,10 +181,7 @@ impl Rows {
                 &mut sole,
             );
             drop(sole);
-            let mut r = rendered.map_err(Failure::Trap)?;
-            if let Some(theme) = program.theme {
-                (theme.rows)(p, &mut r.nodes);
-            }
+            let r = rendered.map_err(Failure::Trap)?;
             turn.table_work().count(|c| {
                 c.rows_rendered += r.nodes.len() as u64;
                 c.bindings_run += fields_of(&r.nodes);

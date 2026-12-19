@@ -129,7 +129,6 @@ pub(crate) struct Program<'a> {
         &'a BTreeMap<usize, exact_core_data::Question>,
     )>,
     pub page_append: Option<append::Link>,
-    pub theme: Option<crate::ThemeLink>,
     /// Some body of the plan reads an occurrence's index.
     pub positions: bool,
     /// The publisher of a row's field.
@@ -421,7 +420,6 @@ impl<'a> Program<'a> {
             positions,
             publish,
             bodies: &state.bodies,
-            theme: state.theme,
             member_questions: None,
             page_append: None,
             hook: None,
@@ -496,7 +494,7 @@ impl<'a> Program<'a> {
         };
         let mut sole: exact_core_regions::template::Hook<'_> =
             (nest || self.hook.is_some()).then_some(&mut hook as _);
-        let mut r = (self.links.occurrence)(
+        let r = (self.links.occurrence)(
             self.program,
             p,
             region,
@@ -511,9 +509,6 @@ impl<'a> Program<'a> {
             &mut sole,
         )?;
         drop(sole);
-        if let Some(theme) = self.theme {
-            (theme.rows)(p, &mut r.nodes);
-        }
         Ok((r, hook.found))
     }
 

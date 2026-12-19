@@ -117,15 +117,6 @@ pub fn themed<const FULL: bool>(p: &Plan, field: Field, v: Value) -> Value {
     resolved.map(Value::str).unwrap_or(v)
 }
 
-pub fn rows<const FULL: bool>(p: &Plan, rows: &mut [exact_core::keyed::tree::Node<Value>]) {
-    for row in rows {
-        for (field, value) in &mut row.fields {
-            *value = value.take().map(|v| themed::<FULL>(p, *field, v));
-        }
-        self::rows::<FULL>(p, &mut row.children);
-    }
-}
-
 /// Any theme entry's default value by name (colours, lengths, numbers, font families).
 pub fn any_token<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     p.theme
@@ -138,7 +129,6 @@ pub fn any_token<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
 pub const FULL_THEME: crate::ThemeLink = crate::ThemeLink {
     batch: None,
     colour: any_token,
-    rows: rows::<true>,
     themed: themed::<true>,
     contextual: true,
 };
