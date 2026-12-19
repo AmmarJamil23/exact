@@ -71,6 +71,7 @@ struct StyleNode {
     id: u32,
     node_type: NodeType,
     parent: Option<u32>,
+    parent_idx: Option<usize>,
     children: Vec<u32>,
     props: PropList,
     style: StyleProps,
@@ -86,6 +87,7 @@ pub struct StyleTree {
     ios_starts: OnceLock<Vec<StyleProps>>,
     env: Env,
     display_scale: f32,
+    relative_nodes: usize,
 }
 
 impl Default for StyleTree {
@@ -260,6 +262,113 @@ static NEUTRAL_CONTROL_STARTS: LazyLock<[StyleProps; 3]> = LazyLock::new(|| {
     ]
 });
 
+struct StartMasks {
+    header: StyleMask,
+    tab_bar: StyleMask,
+    segmented: StyleMask,
+    text_style: StyleMask,
+    control: StyleMask,
+    all: StyleMask,
+}
+
+static START_MASKS: LazyLock<StartMasks> = LazyLock::new(|| {
+    let header = HEADER_START.mask;
+    let tab_bar = TAB_BAR_START.mask;
+    let segmented = SEGMENTED_START.mask;
+    let text_style = StyleMask::of(StyleId::FontWeight).union(StyleMask::of(StyleId::LineHeight));
+    let control = WEB_CONTROL_START
+        .mask
+        .union(WEB_BUTTON_START.mask)
+        .union(WEB_PROJECTED_BUTTON_START.mask)
+        .union(NEUTRAL_CONTROL_STARTS[0].mask)
+        .union(NEUTRAL_CONTROL_STARTS[1].mask)
+        .union(NEUTRAL_CONTROL_STARTS[2].mask);
+    let all = header
+        .union(tab_bar)
+        .union(segmented)
+        .union(text_style)
+        .union(control);
+    StartMasks {
+        header,
+        tab_bar,
+        segmented,
+        text_style,
+        control,
+        all,
+    }
+});
+
+fn set_resolved_in_place(style: &mut StyleProps, id: StyleId, px: f32) -> bool {
+    if !px.is_finite() || (px < 0.0 && crate::style::calc::nonnegative_row(id)) {
+        return false;
+    }
+    macro_rules! set_dim {
+        ($field:ident) => {{
+            let val = crate::Dimension::Points(px);
+            if style.mask.has(id) && style.$field == val {
+                return false;
+            }
+            style.$field = val;
+            style.mask.set(id);
+            return true;
+        }};
+    }
+    macro_rules! set_f32 {
+        ($field:ident) => {{
+            if style.mask.has(id) && style.$field == px {
+                return false;
+            }
+            style.$field = px;
+            style.mask.set(id);
+            return true;
+        }};
+    }
+    match id {
+        StyleId::FontSize => set_f32!(font_size),
+        StyleId::LineHeight => {
+            let val = LineHeight::Length(px);
+            if style.mask.has(id) && style.line_height == val {
+                return false;
+            }
+            style.line_height = val;
+            style.mask.set(id);
+            return true;
+        }
+        StyleId::Width => set_dim!(width),
+        StyleId::Height => set_dim!(height),
+        StyleId::MinWidth => set_dim!(min_width),
+        StyleId::MinHeight => set_dim!(min_height),
+        StyleId::MaxWidth => set_dim!(max_width),
+        StyleId::MaxHeight => set_dim!(max_height),
+        StyleId::PaddingTop => set_dim!(padding_top),
+        StyleId::PaddingRight => set_dim!(padding_right),
+        StyleId::PaddingBottom => set_dim!(padding_bottom),
+        StyleId::PaddingLeft => set_dim!(padding_left),
+        StyleId::MarginTop => set_dim!(margin_top),
+        StyleId::MarginRight => set_dim!(margin_right),
+        StyleId::MarginBottom => set_dim!(margin_bottom),
+        StyleId::MarginLeft => set_dim!(margin_left),
+        StyleId::FlexBasis => set_dim!(flex_basis),
+        StyleId::Top => set_dim!(top),
+        StyleId::Right => set_dim!(right),
+        StyleId::Bottom => set_dim!(bottom),
+        StyleId::Left => set_dim!(left),
+        StyleId::BorderRadiusTopLeft => set_dim!(border_radius_top_left),
+        StyleId::BorderRadiusTopRight => set_dim!(border_radius_top_right),
+        StyleId::BorderRadiusBottomRight => set_dim!(border_radius_bottom_right),
+        StyleId::BorderRadiusBottomLeft => set_dim!(border_radius_bottom_left),
+        StyleId::RowGap => set_f32!(row_gap),
+        StyleId::ColumnGap => set_f32!(column_gap),
+        StyleId::BorderWidthTop => set_f32!(border_width_top),
+        StyleId::BorderWidthRight => set_f32!(border_width_right),
+        StyleId::BorderWidthBottom => set_f32!(border_width_bottom),
+        StyleId::BorderWidthLeft => set_f32!(border_width_left),
+        StyleId::LetterSpacing => set_f32!(letter_spacing),
+        StyleId::ShapeMargin => set_f32!(shape_margin),
+        _ => style.set_resolved(id, px),
+    }
+}
+
 impl StyleTree {
     /// Create an empty style tree at CSS's default 16 px root font size and 1× display scale.
     pub fn new() -> Self {
@@ -271,6 +380,7 @@ impl StyleTree {
             ios_starts: OnceLock::new(),
             env: Env::default(),
             display_scale: 1.0,
+            relative_nodes: 0,
         }
     }
 
@@ -281,8 +391,12 @@ impl StyleTree {
                 StyleOp::CreateView { id, node_type } => {
                     if let Some(&idx) = self.by_id.get(id) {
                         let node = &mut self.nodes[idx];
+                        if !node.style.relative.is_empty() {
+                            self.relative_nodes -= 1;
+                        }
                         node.node_type = *node_type;
                         node.parent = None;
+                        node.parent_idx = None;
                         node.children.clear();
                         node.props = PropList::new();
                         node.style = StyleProps::default();
@@ -292,6 +406,7 @@ impl StyleTree {
                             id: *id,
                             node_type: *node_type,
                             parent: None,
+                            parent_idx: None,
                             children: Vec::new(),
                             props: PropList::new(),
                             style: StyleProps::default(),
@@ -315,7 +430,14 @@ impl StyleTree {
                         .by_id
                         .get(id)
                         .ok_or_else(|| format!("unknown style node {id}"))?;
+                    let was_rel = !self.nodes[idx].style.relative.is_empty();
                     self.nodes[idx].style.apply_patch(patch);
+                    let is_rel = !self.nodes[idx].style.relative.is_empty();
+                    match (was_rel, is_rel) {
+                        (false, true) => self.relative_nodes += 1,
+                        (true, false) => self.relative_nodes -= 1,
+                        _ => {}
+                    }
                 }
                 StyleOp::SetChildren { id, children } => {
                     let idx = *self
@@ -327,12 +449,14 @@ impl StyleTree {
                         if let Some(&cidx) = self.by_id.get(&child) {
                             if self.nodes[cidx].parent == Some(*id) {
                                 self.nodes[cidx].parent = None;
+                                self.nodes[cidx].parent_idx = None;
                             }
                         }
                     }
                     for &child in children {
                         if let Some(&cidx) = self.by_id.get(&child) {
                             self.nodes[cidx].parent = Some(*id);
+                            self.nodes[cidx].parent_idx = Some(idx);
                         }
                     }
                     self.nodes[idx].children = children.clone();
@@ -501,7 +625,18 @@ impl StyleTree {
 
     /// First node id with `testId == test_id` in preorder.
     pub fn find_first_by_test_id(&self, test_id: &str) -> Option<u32> {
-        self.find_by_test_id(test_id).into_iter().next()
+        let mut stack: Vec<u32> = self.roots.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            let Some(&idx) = self.by_id.get(&id) else {
+                continue;
+            };
+            let n = &self.nodes[idx];
+            if n.props.str(PropId::TestId) == Some(test_id) {
+                return Some(id);
+            }
+            stack.extend(n.children.iter().rev().copied());
+        }
+        None
     }
 
     /// All `<option>` choices of a `<select>` node in tree order.
@@ -556,53 +691,68 @@ impl StyleTree {
     }
 
     fn resolve_relative(&mut self) {
+        if self.relative_nodes == 0 {
+            return;
+        }
         let device = device_pixel(self.display_scale);
         let root_font = self.document_style.font_size;
-        let mut order = Vec::with_capacity(self.nodes.len());
-        let mut stack: Vec<u32> = self.roots.iter().rev().copied().collect();
-        while let Some(id) = stack.pop() {
-            let Some(&idx) = self.by_id.get(&id) else {
-                continue;
-            };
-            order.push(idx);
-            stack.extend(self.nodes[idx].children.iter().rev().copied());
-        }
-        for idx in order {
-            if self.nodes[idx].style.relative.is_empty() {
-                continue;
-            }
-            let parent_font = self.nodes[idx]
-                .parent
-                .and_then(|pid| self.by_id.get(&pid).copied())
-                .map_or(root_font, |pidx| {
+        let mut stack: Vec<(usize, f32)> = Vec::with_capacity(self.roots.len().max(16));
+        for &id in self.roots.iter().rev() {
+            if let Some(&idx) = self.by_id.get(&id) {
+                let parent_font = self.parent_idx(idx).map_or(root_font, |pidx| {
                     self.computed_source(pidx, StyleId::FontSize).font_size
                 });
-            let relative: Vec<_> = self.nodes[idx].style.relative.iter().collect();
-            let mut next = self.nodes[idx].style.clone();
-            let mut font = self.computed_source(idx, StyleId::FontSize).font_size;
-            for (id, unit, n) in &relative {
-                if *id == StyleId::FontSize {
-                    let px = unit.px(*n, root_font, parent_font, device, &self.env);
-                    next.set_resolved(*id, px);
+                stack.push((idx, parent_font));
+            }
+        }
+        let mut resolved: Vec<(StyleId, f32)> = Vec::new();
+        while let Some((idx, parent_font)) = stack.pop() {
+            let my_font = if self.nodes[idx].style.relative.is_empty() {
+                let style = &self.nodes[idx].style;
+                if style.mask.has(StyleId::FontSize) {
+                    style.font_size
+                } else {
+                    parent_font
+                }
+            } else {
+                let font_px = self.nodes[idx]
+                    .style
+                    .relative
+                    .get(StyleId::FontSize)
+                    .map(|(unit, n)| unit.px(n, root_font, parent_font, device, &self.env));
+                if let Some(px) = font_px {
+                    set_resolved_in_place(&mut self.nodes[idx].style, StyleId::FontSize, px);
+                }
+                let font = if self.nodes[idx].style.mask.has(StyleId::FontSize) {
+                    self.nodes[idx].style.font_size
+                } else {
+                    parent_font
+                };
+                resolved.clear();
+                for (id, unit, n) in self.nodes[idx].style.relative.iter() {
+                    if id != StyleId::FontSize {
+                        let px = unit.px(n, root_font, font, device, &self.env);
+                        resolved.push((id, px));
+                    }
+                }
+                for &(id, px) in &resolved {
+                    set_resolved_in_place(&mut self.nodes[idx].style, id, px);
+                }
+                font
+            };
+            let child_count = self.nodes[idx].children.len();
+            for i in (0..child_count).rev() {
+                let cid = self.nodes[idx].children[i];
+                if let Some(&cidx) = self.by_id.get(&cid) {
+                    stack.push((cidx, my_font));
                 }
             }
-            if next.mask.has(StyleId::FontSize) {
-                font = next.font_size;
-            }
-            for (id, unit, n) in relative {
-                if id != StyleId::FontSize {
-                    let px = unit.px(n, root_font, font, device, &self.env);
-                    next.set_resolved(id, px);
-                }
-            }
-            self.nodes[idx].style = next;
         }
     }
 
+    #[inline]
     fn parent_idx(&self, idx: usize) -> Option<usize> {
-        self.nodes[idx]
-            .parent
-            .and_then(|pid| self.by_id.get(&pid).copied())
+        self.nodes[idx].parent_idx
     }
 
     fn is_neutral_header(&self, idx: usize) -> bool {
@@ -728,16 +878,36 @@ impl StyleTree {
         })
     }
 
-    fn style_starts(&self, idx: usize) -> impl Iterator<Item = &StyleProps> {
-        [
-            self.is_neutral_header(idx).then(|| &*HEADER_START),
-            self.is_neutral_tab_bar(idx).then(|| &*TAB_BAR_START),
-            self.is_neutral_segmented(idx).then(|| &*SEGMENTED_START),
-            self.text_style_start(idx, true),
-            self.control_text_start(idx),
-        ]
-        .into_iter()
-        .flatten()
+    fn style_start_for(&self, idx: usize, id: StyleId) -> Option<&StyleProps> {
+        let masks = &*START_MASKS;
+        if !masks.all.has(id) {
+            return None;
+        }
+        if masks.header.has(id) && self.is_neutral_header(idx) && HEADER_START.mask.has(id) {
+            return Some(&*HEADER_START);
+        }
+        if masks.tab_bar.has(id) && self.is_neutral_tab_bar(idx) && TAB_BAR_START.mask.has(id) {
+            return Some(&*TAB_BAR_START);
+        }
+        if masks.segmented.has(id) && self.is_neutral_segmented(idx) && SEGMENTED_START.mask.has(id)
+        {
+            return Some(&*SEGMENTED_START);
+        }
+        if masks.text_style.has(id) {
+            if let Some(start) = self.text_style_start(idx, true) {
+                if start.mask.has(id) {
+                    return Some(start);
+                }
+            }
+        }
+        if masks.control.has(id) {
+            if let Some(start) = self.control_text_start(idx) {
+                if start.mask.has(id) {
+                    return Some(start);
+                }
+            }
+        }
+        None
     }
 
     fn inherited_source(&self, idx: usize, id: StyleId) -> Option<usize> {
@@ -747,10 +917,7 @@ impl StyleTree {
             if own.mask.has(id) {
                 return Some(s);
             }
-            if self
-                .style_starts(s)
-                .any(|start| start.mask.has(id) && !own.written.has(id))
-            {
+            if !own.written.has(id) && self.style_start_for(s, id).is_some() {
                 return None;
             }
             if !id.inherited() {
@@ -768,19 +935,20 @@ impl StyleTree {
             if own.mask.has(id) {
                 return own;
             }
-            if let Some(start) = self
-                .style_starts(s)
-                .find(|start| start.mask.has(id) && !own.written.has(id))
-            {
-                return start;
+            if !own.written.has(id) {
+                if let Some(start) = self.style_start_for(s, id) {
+                    return start;
+                }
             }
             if !id.inherited() {
                 return own;
             }
             cur = self.parent_idx(s);
         }
-        if let Some((_, style)) = self.bare_text_style(idx, id) {
-            return style;
+        if START_MASKS.text_style.has(id) {
+            if let Some((_, style)) = self.bare_text_style(idx, id) {
+                return style;
+            }
         }
         if self.document_style.mask.has(id) {
             return &self.document_style;
@@ -795,7 +963,7 @@ impl StyleTree {
             if own.written.has(id) {
                 return true;
             }
-            if own.mask.has(id) || !id.inherited() || self.style_starts(s).any(|t| t.mask.has(id)) {
+            if own.mask.has(id) || !id.inherited() || self.style_start_for(s, id).is_some() {
                 return false;
             }
             cur = self.parent_idx(s);
@@ -849,11 +1017,7 @@ impl<'a> StyleNodeRef<'a> {
 
     /// Whether a platform start stops inherited row `id` at this node.
     pub fn starts(&self, id: StyleId) -> bool {
-        !self.style.written.has(id)
-            && self
-                .tree
-                .style_starts(self.idx)
-                .any(|start| start.mask.has(id))
+        !self.style.written.has(id) && self.tree.style_start_for(self.idx, id).is_some()
     }
 
     /// Whether an author declaration chooses row `id` at or above this node.
@@ -883,10 +1047,7 @@ impl<'a> StyleNodeRef<'a> {
     /// Compute a full `StyleProps` for the rows requested in `rows` under CSS inheritance.
     pub fn computed_style(&self, rows: StyleMask) -> StyleProps {
         let mut out = self.style.clone();
-        for id in StyleMask::INHERITED.iter() {
-            if !rows.has(id) || out.mask.has(id) {
-                continue;
-            }
+        for id in rows.intersect(StyleMask::INHERITED).minus(out.mask).iter() {
             let src = self.tree.computed_source(self.idx, id);
             if src.mask.has(id) {
                 out.copy_rows(src, StyleMask::of(id));

@@ -320,11 +320,19 @@ fn try_answer_cold_grid_inner(
     let [col_gap, row_gap] = geom.simple_gaps(s, calc)?;
 
     let cols = &mut col_tracks[..ncols];
-
     let solvers = ItemSolvers::new(cold);
 
     // 2. Scan and place items in sparse row order (validating eligibility in one pass).
-    let mut items: Vec<PlacedGridItem> = Vec::with_capacity(kids.len());
+    let mut items_stack = [PlacedGridItem::empty(); 16];
+    let mut items_heap = Vec::new();
+    let items_buf: &mut [PlacedGridItem] = if kids.len() <= items_stack.len() {
+        &mut items_stack[..kids.len()]
+    } else {
+        items_heap.resize(kids.len(), PlacedGridItem::empty());
+        &mut items_heap
+    };
+    let mut item_len = 0usize;
+    let mut any_kids = false;
     let mut cur_row = 0usize;
     let mut cur_col = 0usize;
     let mut max_row = 0usize;
@@ -448,7 +456,8 @@ fn try_answer_cold_grid_inner(
                 }
             }
         }
-        items.push(PlacedGridItem {
+        any_kids |= has_kids;
+        items_buf[item_len] = PlacedGridItem {
             node: ch,
             row,
             col_start,
@@ -457,28 +466,19 @@ fn try_answer_cold_grid_inner(
             is_leaf,
             natural_reusable: has_kids && natural_grid_item(tree, ch, cs),
             display: cs.display,
-            nat_size: [LayoutUnit::ZERO; 2],
-            nat_padding: LayoutSides::default(),
-            nat_baseline: None,
-            nat_overflow: LayoutRect::default(),
-            nat_baselines: Baselines::default(),
-            nat_proof: HeightProof::Measured,
-            probe_avail_x: Available::MaxContent,
-            probe_fixed_x: None,
-            probe_percent_x: None,
-            probe_fit_inline: false,
-            obs_serial: 0,
-            obs_reused_prev: false,
-        });
+            ..PlacedGridItem::empty()
+        };
+        item_len += 1;
     }
-    if items.is_empty() {
+    if item_len == 0 {
         return None;
     }
+    let items = &mut items_buf[..item_len];
 
     let inner_x = finalize_simple_tracks(cols, col_gap, &geom, 0);
 
     if any_auto_min_col {
-        for it in &items {
+        for it in items.iter() {
             if any_auto_col && it.col_end - it.col_start == 1 {
                 continue;
             }
@@ -509,14 +509,31 @@ fn try_answer_cold_grid_inner(
 
     // 3. Initialize and verify row tracks.
     let nrows = s.grid.rows.len().max(max_row + 1);
-    let mut rows: Vec<Track> = Vec::with_capacity(nrows);
-    for r in 0..nrows {
-        rows.push(geom.simple_row(s, r, calc)?);
+    let mut row_stack: [Track; 16] = core::array::from_fn(|_| Track::collapsed());
+    let mut row_heap = Vec::new();
+    let rows: &mut [Track] = if nrows <= row_stack.len() {
+        &mut row_stack[..nrows]
+    } else {
+        row_heap.resize_with(nrows, Track::collapsed);
+        &mut row_heap
+    };
+    for (r, slot) in rows.iter_mut().enumerate() {
+        *slot = geom.simple_row(s, r, calc)?;
     }
 
     // 4. Pass 2: Measure natural block height for every item & accumulate row bases.
     let prev = cold.prev;
-    let mut guard = PrebuiltGuard::new(ctx.arena, items.len());
+    let mut ids_stack = [None; 16];
+    let mut ids_heap = Vec::new();
+    let ids_slice: &mut [Option<FragmentId>] = if !any_kids {
+        &mut []
+    } else if items.len() <= ids_stack.len() {
+        &mut ids_stack[..items.len()]
+    } else {
+        ids_heap.resize(items.len(), None);
+        &mut ids_heap
+    };
+    let mut guard = PrebuiltGuard::new(ctx.arena, ids_slice);
     for (idx, it) in items.iter_mut().enumerate() {
         let cinfo = tree.node_info(it.node);
         let cs = cinfo.style;
@@ -600,7 +617,7 @@ fn try_answer_cold_grid_inner(
     }
 
     // 5. Finalize row heights and positions (matching `AxisSizing`).
-    let inner_y = finalize_simple_tracks(&mut rows, row_gap, &geom, 1);
+    let inner_y = finalize_simple_tracks(rows, row_gap, &geom, 1);
     let total_size = LayoutSize {
         width: inner_x + geom.edges[0],
         height: inner_y + geom.edges[1],
