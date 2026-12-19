@@ -32,19 +32,34 @@ struct Behind {
 
 /// What several deltas leave of each node and entry they name, and the last roots.
 #[derive(Default)]
-struct Folded {
-    roots: Vec<u32>,
-    nodes: BTreeMap<u32, Option<Item>>,
-    entries: BTreeMap<u64, Option<(Entry, String)>>,
+struct Folded<'a> {
+    roots: &'a [u32],
+    nodes: BTreeMap<u32, Option<(&'a Node, &'a [u32])>>,
+    entries: BTreeMap<u64, Option<(Entry, &'a str)>>,
 }
 
-impl Folded {
+fn utf8_slice(utf8: &[u8], (at, count): (u32, u32)) -> Option<&[u8]> {
+    utf8.get(at as usize..)?.get(..count as usize)
+}
+
+fn append_entry_text<R: Side>(utf8: &mut Vec<u8>, row: &mut R, text: &str) -> Result<(), String> {
+    let (Ok(at), Ok(count)) = (u32::try_from(utf8.len()), u32::try_from(text.len())) else {
+        return Err("a revision's text exceeds u32; split the screen".into());
+    };
+    row.set_text((at, count));
+    utf8.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
+impl<'a> Folded<'a> {
     /// Fold `r` in: its removals, then its records, as an application takes them.
-    fn fold(&mut self, r: &Revision) -> Result<(), String> {
+    fn fold(&mut self, r: &'a Revision) -> Result<(), String> {
         let (node, entry) = (Table::Node as u32, <Entry as Side>::TABLE as u32);
         let malformed = || String::from("a published revision names rows it does not hold");
-        let roots = r.children.get(..r.header.roots as usize);
-        self.roots = roots.ok_or_else(malformed)?.to_vec();
+        self.roots = r
+            .children
+            .get(..r.header.roots as usize)
+            .ok_or_else(malformed)?;
         for x in &r.removals {
             if x.table == node {
                 self.nodes.insert(x.key as u32, None);
@@ -53,30 +68,24 @@ impl Folded {
             }
         }
         for n in &r.nodes {
-            let (at, count) = (n.children_offset as usize, n.children_count as usize);
-            let children = r.children.get(at..).and_then(|c| c.get(..count));
-            let children = children.ok_or_else(malformed)?.to_vec();
-            let node = Node {
-                children_offset: 0,
-                children_count: 0,
-                ..*n
-            };
-            self.nodes.insert(n.node, Some(Item { node, children }));
+            let children = r
+                .children
+                .get(n.children_offset as usize..)
+                .and_then(|c| c.get(..n.children_count as usize))
+                .ok_or_else(malformed)?;
+            self.nodes.insert(n.node, Some((n, children)));
         }
         for row in &r.entries {
-            let (at, count) = row.text();
-            let text = r
-                .utf8
-                .get(at as usize..)
-                .and_then(|t| t.get(..count as usize));
-            let text = String::from_utf8(text.ok_or_else(malformed)?.to_vec());
-            let mut row = *row;
-            row.set_text((0, 0));
-            let text = text.map_err(|_| malformed())?;
-            self.entries.insert(row.key(), Some((row, text)));
+            let bytes = utf8_slice(&r.utf8, row.text()).ok_or_else(malformed)?;
+            let text = core::str::from_utf8(bytes).map_err(|_| malformed())?;
+            self.entries.insert(row.key(), Some((*row, text)));
         }
         Ok(())
     }
+}
+
+fn len32(n: usize) -> Result<u32, String> {
+    u32::try_from(n).map_err(|_| "a revision table exceeds u32; split the screen".into())
 }
 
 impl Behind {
@@ -84,6 +93,9 @@ impl Behind {
     fn each(&mut self, snapshot: &mut Snapshot) -> Result<(), String> {
         for part in self.parts.drain(..) {
             snapshot.apply(&part)?;
+        }
+        if self.parts.capacity() > 4 {
+            self.parts = Vec::new();
         }
         Ok(())
     }
@@ -112,43 +124,69 @@ impl Behind {
         for part in &parts {
             folded.fold(part)?;
         }
-        let mut removals = Vec::new();
-        let mut items = Vec::new();
+        let mut r = Revision {
+            header: Header {
+                base: snapshot.header.revision,
+                roots: len32(folded.roots.len())?,
+                tables: 0,
+                ..last.header
+            },
+            ..Revision::default()
+        };
+        let (node_count, children_len) = folded
+            .nodes
+            .values()
+            .flatten()
+            .fold((0usize, folded.roots.len()), |(n, c), (_, ch)| {
+                (n + 1, c + ch.len())
+            });
+        r.children.reserve_exact(children_len);
+        r.children.extend_from_slice(folded.roots);
+        r.nodes.reserve_exact(node_count);
         for (&id, last) in &folded.nodes {
             let held = snapshot.item(id).map(|i| i.node.generation);
-            let stays = |g: &u32| last.as_ref().is_some_and(|i| i.node.generation == *g);
+            let stays = |g: &u32| last.is_some_and(|(n, _)| n.generation == *g);
             #[cfg(test)]
             let held = held.filter(|_| !self.forgets || last.is_none());
-            let gone = held.filter(|g| !stays(g)).map(|g| {
+            if let Some(g) = held.filter(|g| !stays(g)) {
                 let key = u64::from(id) | u64::from(g) << 32;
-                Removal::new(key, Table::Node as u32)
-            });
-            removals.extend(gone);
-            items.extend(last);
+                r.removals.push(Removal::new(key, Table::Node as u32));
+                r.header.tables |= Header::table_bit(Table::Node as u32);
+            }
+            if let Some((n, children)) = last {
+                let mut node = **n;
+                node.children_offset = len32(r.children.len())?;
+                node.children_count = len32(children.len())?;
+                r.children.extend_from_slice(children);
+                r.nodes.push(node);
+                r.header.tables |= Header::table_bit(Table::Node as u32);
+            }
         }
-        let mut rows = Sides::default();
-        let held: Vec<u64> = snapshot.entries().iter().map(|(e, _)| e.key()).collect();
+        let (entry_count, utf8_len) = folded
+            .entries
+            .values()
+            .flatten()
+            .fold((0usize, 0usize), |(n, b), (_, text)| {
+                (n + 1, b + text.len())
+            });
+        r.entries.reserve_exact(entry_count);
+        r.utf8.reserve_exact(utf8_len);
+        let entry_table = <Entry as Side>::TABLE as u32;
         for (key, last) in folded.entries {
             match last {
-                Some(row) => _ = <Entry as Side>::of_mut(&mut rows).insert(key, row),
-                None if held.contains(&key) => {
-                    removals.extend(Some(Removal::new(key, <Entry as Side>::TABLE as u32)))
+                Some((mut row, text)) => {
+                    append_entry_text(&mut r.utf8, &mut row, text)?;
+                    r.entries.push(row);
+                    r.header.tables |= Header::table_bit(entry_table);
+                }
+                None if snapshot.entry(key).is_some() => {
+                    r.removals.push(Removal::new(key, entry_table));
+                    r.header.tables |= Header::table_bit(entry_table);
                 }
                 None => {}
             }
         }
-        let header = Header {
-            base: snapshot.header.revision,
-            roots: 0,
-            tables: 0,
-            ..last.header
-        };
-        let change = Change {
-            items,
-            rows,
-            removals,
-        };
-        snapshot.apply(&encode(header, &folded.roots, change)?)?;
+        snapshot.apply(&r)?;
         #[cfg(debug_assertions)]
         {
             let named = |s: &Snapshot| (s.header.session, s.header.generation, s.header.revision);
@@ -254,18 +292,28 @@ impl Publisher {
     ) -> Result<Option<Revision>, String> {
         let held = held.filter(|_| self.based());
         let Some(held) = held else {
-            let change = Change {
-                items: tables.items.iter().collect(),
-                rows: tables.sides.clone(),
-                removals: Vec::new(),
-            };
-            return self.publish(&tables.roots, change, true).map(Some);
+            return self
+                .publish(
+                    &tables.roots,
+                    tables.items.iter(),
+                    &tables.sides,
+                    Vec::new(),
+                    true,
+                )
+                .map(Some);
         };
         if held == tables {
             return Ok(None);
         }
         let change = compare(held, tables);
-        self.publish(&tables.roots, change, false).map(Some)
+        self.publish(
+            &tables.roots,
+            change.items.into_iter(),
+            &change.rows,
+            change.removals,
+            false,
+        )
+        .map(Some)
     }
 
     /// The revision the comparison of `tables` with `held` builds under `header`, without
@@ -279,7 +327,15 @@ impl Publisher {
         if held == tables {
             return Ok(None);
         }
-        encode(header, &tables.roots, compare(held, tables)).map(Some)
+        let change = compare(held, tables);
+        encode_iter(
+            header,
+            &tables.roots,
+            change.items.into_iter(),
+            &change.rows,
+            change.removals,
+        )
+        .map(Some)
     }
 
     /// A change against the acknowledged revision; `None` when it carries nothing.
@@ -300,7 +356,14 @@ impl Publisher {
         if core::mem::take(&mut self.refuse) {
             return Err("seeded: the change is refused".into());
         }
-        self.publish(roots, change, false).map(Some)
+        self.publish(
+            roots,
+            change.items.into_iter(),
+            &change.rows,
+            change.removals,
+            false,
+        )
+        .map(Some)
     }
 
     /// Publish an empty delta revision against the acknowledged base when
@@ -310,7 +373,13 @@ impl Publisher {
         if !self.based() {
             return Err("a change needs an acknowledged base; publish whole".into());
         }
-        self.publish(roots, Change::default(), false)
+        self.publish(
+            roots,
+            core::iter::empty(),
+            &Sides::default(),
+            Vec::new(),
+            false,
+        )
     }
 
     #[cfg(all(
@@ -345,10 +414,12 @@ impl Publisher {
         )
     }
 
-    fn publish(
+    fn publish<'a>(
         &mut self,
         roots: &[u32],
-        change: Change<'_>,
+        items: impl ExactSizeIterator<Item = &'a Item> + Clone,
+        rows: &Sides,
+        removals: Vec<Removal>,
         whole: bool,
     ) -> Result<Revision, String> {
         #[cfg(all(
@@ -369,7 +440,7 @@ impl Publisher {
             whole: u32::from(whole),
             ..Header::default()
         };
-        let r = encode(header, roots, change)?;
+        let r = encode_iter(header, roots, items, rows, removals)?;
         {
             let mut shown = self.shown.borrow_mut();
             let (snapshot, behind) = &mut *shown;
@@ -436,7 +507,19 @@ fn shown_part(r: &Revision) -> Revision {
         ..Revision::default()
     };
     if !part.entries.is_empty() {
-        part.utf8.clone_from(&r.utf8);
+        let needed: usize = part.entries.iter().map(|row| row.text().1 as usize).sum();
+        part.utf8.reserve_exact(needed);
+        for row in &mut part.entries {
+            let Some(slice) = utf8_slice(&r.utf8, row.text()) else {
+                part.utf8.clear();
+                part.utf8.extend_from_slice(&r.utf8);
+                part.entries.clone_from(&r.entries);
+                break;
+            };
+            let new_at = part.utf8.len() as u32;
+            part.utf8.extend_from_slice(slice);
+            row.set_text((new_at, slice.len() as u32));
+        }
     }
     part.header.tables &= 1 << node | 1 << entry;
     part
@@ -445,21 +528,22 @@ fn shown_part(r: &Revision) -> Revision {
 /// What `tables` changes against `held`: the items that differ, in preorder; the side rows
 /// that differ; and the removals, nodes first, then by table and key.
 fn compare<'a>(held: &Tables, tables: &'a Tables) -> Change<'a> {
-    let (old, new) = (placed(held), placed(tables));
-    let gone = |i: &&Item| {
-        new.get(&i.node.node)
-            .is_none_or(|n| n.0.node.generation != i.node.generation)
-    };
-    let gone: Vec<&Item> = held.items.iter().filter(gone).collect();
-    let wiped: alloc::collections::BTreeSet<u32> = gone.iter().map(|i| i.node.node).collect();
-    let mut removals: Vec<Removal> = gone
-        .iter()
-        .map(|i| Removal::new(i.node.key(), Table::Node as u32))
-        .collect();
+    let (old, new) = (Placed::of(held), Placed::of(tables));
+    let mut removals = Vec::new();
+    let mut wiped = alloc::collections::BTreeSet::new();
+    for i in &held.items {
+        let gone = new
+            .get(i.node.node)
+            .is_none_or(|n| n.0.node.generation != i.node.generation);
+        if gone {
+            wiped.insert(i.node.node);
+            removals.push(Removal::new(i.node.key(), Table::Node as u32));
+        }
+    }
     let items = tables
         .items
         .iter()
-        .filter(|i| old.get(&i.node.node) != new.get(&i.node.node))
+        .filter(|i| old.get(i.node.node) != new.get(i.node.node))
         .collect();
     let mut diff = Diff {
         old: &held.sides,
@@ -477,17 +561,52 @@ fn compare<'a>(held: &Tables, tables: &'a Tables) -> Change<'a> {
     }
 }
 
-/// Each node's record and parent, by id.
-fn placed(t: &Tables) -> BTreeMap<u32, (&Item, Option<u32>)> {
-    let mut placed: BTreeMap<_, _> = t.items.iter().map(|i| (i.node.node, (i, None))).collect();
-    for item in &t.items {
-        for child in &item.children {
-            if let Some((_, parent)) = placed.get_mut(child) {
-                *parent = Some(item.node.node);
+/// Each node's record and parent, indexed densely when ids stay compact.
+enum Placed<'a> {
+    Dense(Vec<Option<(&'a Item, Option<u32>)>>),
+    Sparse(BTreeMap<u32, (&'a Item, Option<u32>)>),
+}
+
+impl<'a> Placed<'a> {
+    fn of(t: &'a Tables) -> Self {
+        let max_id = t
+            .items
+            .iter()
+            .map(|i| i.node.node as usize)
+            .max()
+            .unwrap_or(0);
+        if max_id <= t.items.len().saturating_mul(4).saturating_add(64) {
+            let mut slots = vec![None; max_id + 1];
+            for item in &t.items {
+                slots[item.node.node as usize] = Some((item, None));
+            }
+            for item in &t.items {
+                for &child in &item.children {
+                    if let Some(Some((_, parent))) = slots.get_mut(child as usize) {
+                        *parent = Some(item.node.node);
+                    }
+                }
+            }
+            return Self::Dense(slots);
+        }
+        let mut placed: BTreeMap<_, _> = t.items.iter().map(|i| (i.node.node, (i, None))).collect();
+        for item in &t.items {
+            for child in &item.children {
+                if let Some((_, parent)) = placed.get_mut(child) {
+                    *parent = Some(item.node.node);
+                }
             }
         }
+        Self::Sparse(placed)
     }
-    placed
+
+    #[inline]
+    fn get(&self, id: u32) -> Option<(&'a Item, Option<u32>)> {
+        match self {
+            Self::Dense(slots) => slots.get(id as usize).copied().flatten(),
+            Self::Sparse(map) => map.get(&id).copied(),
+        }
+    }
 }
 
 struct Diff<'a> {
@@ -500,7 +619,11 @@ struct Diff<'a> {
 impl Visit for Diff<'_> {
     fn side<R: Side>(&mut self) {
         let (old, new) = (R::of(self.old), R::of(self.new));
-        let wiped = |k: &u64| R::BY_NODE && self.wiped.contains(&(*k as u32));
+        if old.is_empty() && new.is_empty() {
+            return;
+        }
+        let has_wiped = R::BY_NODE && !self.wiped.is_empty();
+        let wiped = |k: &u64| has_wiped && self.wiped.contains(&(*k as u32));
         for (k, row) in new
             .iter()
             .filter(|(k, row)| wiped(k) || old.get(k) != Some(row))
@@ -522,50 +645,66 @@ impl Visit for Count<'_> {
 }
 
 /// Pack the roots, the items, the side rows and the removals into one revision.
-fn encode(header: Header, roots: &[u32], change: Change<'_>) -> Result<Revision, String> {
-    let len = |n: usize| -> Result<u32, String> {
-        u32::try_from(n).map_err(|_| "a revision table exceeds u32; split the screen".into())
-    };
+fn encode_iter<'a>(
+    header: Header,
+    roots: &[u32],
+    items: impl ExactSizeIterator<Item = &'a Item> + Clone,
+    rows: &Sides,
+    removals: Vec<Removal>,
+) -> Result<Revision, String> {
     let mut r = Revision {
         header,
         ..Revision::default()
     };
-    r.header.roots = len(roots.len())?;
-    r.children = roots.to_vec();
-    for item in change.items {
-        let mut n = item.node;
-        n.children_offset = len(r.children.len())?;
-        n.children_count = len(item.children.len())?;
-        r.children.extend(&item.children);
-        r.nodes.push(n);
+    r.header.roots = len32(roots.len())?;
+    let children_len = roots.len() + items.clone().map(|item| item.children.len()).sum::<usize>();
+    r.children.reserve_exact(children_len);
+    r.children.extend_from_slice(roots);
+    if items.len() > 0 {
         r.header.tables |= Header::table_bit(Table::Node as u32);
+        r.nodes.reserve_exact(items.len());
+        for item in items {
+            let mut n = item.node;
+            n.children_offset = len32(r.children.len())?;
+            n.children_count = len32(item.children.len())?;
+            r.children.extend_from_slice(&item.children);
+            r.nodes.push(n);
+        }
     }
     struct Feed<'a>(&'a mut Revision, &'a Sides, Result<(), String>);
     impl Visit for Feed<'_> {
         fn side<R: Side>(&mut self) {
-            for (row, text) in R::of(self.1).values() {
-                let r = &mut *self.0;
-                let (Ok(at), Ok(count)) = (u32::try_from(r.utf8.len()), u32::try_from(text.len()))
-                else {
-                    self.2 = Err("a revision's text exceeds u32; split the screen".into());
-                    return;
-                };
+            let table = R::of(self.1);
+            if table.is_empty() || self.2.is_err() {
+                return;
+            }
+            let r = &mut *self.0;
+            r.header.tables |= Header::table_bit(R::TABLE as u32);
+            let dst = R::rows_mut(r);
+            dst.reserve_exact(table.len());
+            if !R::HAS_TEXT {
+                dst.extend(table.values().map(|(row, _)| *row));
+                return;
+            }
+            let utf8_extra: usize = table.values().map(|(_, text)| text.len()).sum();
+            r.utf8.reserve(utf8_extra);
+            for (row, text) in table.values() {
                 let mut row = *row;
-                row.set_text((at, count));
-                r.utf8.extend_from_slice(text.as_bytes());
+                if let Err(err) = append_entry_text(&mut r.utf8, &mut row, text) {
+                    self.2 = Err(err);
+                    return;
+                }
                 R::rows_mut(r).push(row);
-                r.header.tables |= Header::table_bit(R::TABLE as u32);
             }
         }
     }
-    let mut feed = Feed(&mut r, &change.rows, Ok(()));
+    let mut feed = Feed(&mut r, rows, Ok(()));
     each_side(&mut feed);
     feed.2?;
-    r.header.tables |= change
-        .removals
+    r.header.tables |= removals
         .iter()
         .fold(0u64, |m, x| m | Header::table_bit(x.table));
-    r.removals = change.removals;
+    r.removals = removals;
     Ok(r)
 }
 
