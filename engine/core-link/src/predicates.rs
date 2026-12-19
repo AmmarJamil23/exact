@@ -205,18 +205,43 @@ pub fn plan_uses_open_window(p: &Plan) -> bool {
 
 /// Whether `p` declares any `color-scheme` binding (`Table::ColourScope` scheme override).
 pub fn plan_uses_color_scheme(p: &Plan) -> bool {
-    let color_scheme = exact_kernel_style::StyleId::ColorScheme as u16;
-    p.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == color_scheme)
+    declares_style(p, StyleId::ColorScheme)
 }
 
 /// Whether `p` declares any `accent-color` binding (`Table::ColourScope` accent override).
 pub fn plan_uses_accent_color(p: &Plan) -> bool {
-    let accent_color = exact_kernel_style::StyleId::AccentColor as u16;
+    declares_style(p, StyleId::AccentColor)
+}
+
+fn declares_style(p: &Plan, id: StyleId) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == accent_color)
+        .any(|b| b.kind == BindingKind::Style && b.id == id as u16)
+}
+
+/// Only baked colours can name a role. The release parser for open values reads sRGB pairs.
+pub fn plan_paints_accent(p: &Plan) -> bool {
+    use crate::style::{ios_literal, metric_literal_colours};
+    use exact_core_plan::paint::{field, PaintField, PaintValue::Accent};
+    use exact_core_plan::{guarded_forms, literal_value, Declaration::Paint};
+    let accent = |d| matches!(d, Paint(op) if matches!(op.value, Accent(_)));
+    p.bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Style)
+        .any(|b| {
+            let field = StyleId::from_bit(b.id.into()).and_then(|id| field(id.name()));
+            if !matches!(field, Some(PaintField::Background | PaintField::Border(_))) {
+                return false;
+            }
+            if let Some(v) = literal_value(p, &b) {
+                return ios_literal(p, &b, &v).is_some_and(accent)
+                    || crate::METRIC_COLUMNS
+                        .iter()
+                        .any(|&col| metric_literal_colours(p, &b, &v, col).is_some_and(accent));
+            }
+            guarded_forms::<{ crate::STYLE_CHOICES }>(p, &b, ios_literal)
+                .is_some_and(|forms| forms.into_iter().any(|(_, d)| accent(d)))
+        })
 }
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {

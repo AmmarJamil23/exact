@@ -124,3 +124,21 @@ pub(super) fn rust_catalogue<'a>(
     }
     w!(rust, "];\n");
 }
+
+/// The native mask occupies the spare bits above the last edge tag.
+pub(super) fn pattern_check(native: bool) -> String {
+    let (patterns, rule) = if native {
+        (
+            "(self.styles & ((1 << Self::ACCENT_SHIFT) - 1))",
+            "requires a pattern or accent and only valid edge tags",
+        )
+    } else {
+        ("self.styles", "must contain a dash or dot and no other patterns")
+    };
+    format!(
+        "if self.styles == 0 || {patterns}.to_le_bytes().into_iter().any(|byte| \
+         byte != 0 && !matches!(KernelBorderStyle::of(byte.into()), \
+         Some(KernelBorderStyle::Dashed | KernelBorderStyle::Dotted))) {{ \
+         return Err(\"BorderPattern.styles {rule}\".into()); }}\n"
+    )
+}

@@ -465,6 +465,7 @@ extension SessionView {
       if view is UILabel, layer.masksToBounds != (radius > 0) { layer.masksToBounds = radius > 0 }
     }
     guard var p: ExactScenePaint = snapshot.row(id, .paint) else {
+      clearAccent(self, id)
       directBackground(nil)
       removePaintLayer(id)
       clipPaintCorners(id, nil)
@@ -472,6 +473,7 @@ extension SessionView {
     }
     adjustInspectorPaint(self, id, &p)
     adjustSidebarPaint(self, id, &p)
+    dimAccent(self, id, &p)
     #if COLOUR_SCOPES
       let solidDirect = p.background_light == p.background_dark
     #else
@@ -804,6 +806,8 @@ private func adjustInspectorPaint(_: some UIView, _: UInt32, _: inout ExactScene
 
 private func adjustSidebarPaint(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
 
+private func clearAccent(_: some UIView, _: UInt32) {}
+private func dimAccent(_: some UIView, _: UInt32, _: inout ExactScenePaint) {}
 private func paintGroupedLines(_: some UIView, _: UInt32) {}
 
 @inline(__always) private func stripClipWidth<T: UIView>(_: T, _ width: CGFloat) -> CGFloat {
