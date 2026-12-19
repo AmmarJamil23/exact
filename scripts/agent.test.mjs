@@ -793,11 +793,11 @@ const reported = async (A, B, result, nodes = []) => {
 const page = { id: 1, type: 'View', depth: 0, x: 0, y: 0, w: 120, h: 200 };
 const box = (r) => [r.screen.x, r.screen.y, r.screen.w, r.screen.h];
 
-test('compare: what one picture has and the other lacks is a region, both ways', async () => {
-  // Content only the screen has.
+test('compare: added and missing content, including marks too small for a region', async () => {
+  const dot = await compared([], [[16, 8, 2, 2]], 120, 40);
+  assert.match(await reported(dot.A, dot.B, dot.result), /4 of 4800 points differ from r, first at \(16, 8\)/);
   const added = await compared([], [[30, 60, 60, 60]]);
   assert.deepEqual(added.result.regions.map(box), [[30, 60, 60, 60]]);
-  // Four bars in the reference, three here: the fourth is a region, with the reference's colour.
   const bars = (n) => Array.from({ length: n }, (_, k) => [10, 30 + 30 * k, 100, 10]);
   const deleted = await compared(bars(4), bars(3));
   assert.deepEqual(deleted.result.regions.map(box), [[10, 120, 100, 10]]);
@@ -907,6 +907,8 @@ test('compare: a recoloured row among look-alikes is its colours, with no hint',
 test('compare: content moved is a region with a hint where the move is plain; none where it is not', async () => {
   // A row of uneven marks 4 pt right of the reference's (evenly spaced marks would match at several offsets: no hint).
   const marks = (dx) => [[20, 6], [30, 4], [44, 8], [60, 5]].map(([x, mw]) => [x + dx, 40, mw, 10]);
+  const shifted = await compared(marks(0), marks(1));
+  assert.match(await reported(shifted.A, shifted.B, shifted.result), /within tolerance.*1 pt/);
   const moved = await compared(marks(0), marks(4));
   assert.equal(moved.result.regions.length, 1);
   assert.deepEqual(moved.result.regions[0].hint, { axis: 'x', d: -4 });

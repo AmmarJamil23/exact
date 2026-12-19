@@ -1,13 +1,5 @@
-// `screenshot <png> compare <reference.png>` (LLP 1012, "A screenshot compared with a reference"): the screen against a
-// picture of the original app, in text, saying only what the pixels show. The regions are where the two pictures differ,
-// cell by cell, merged into boxes; each is named by the node under its centre, with the colours on each side where they
-// differ, and a hint where its content plainly sits elsewhere in the reference. A box whose edges both pictures show
-// is given at its measured size in each. A picture of the differences is written beside the capture, one of the
-// regions alone, each cut from both pictures at their own resolution, and the two pictures side by side at half size.
-//
-// Everything is measured on a grid of one cell a point, each cell the area mean of the pixels it covers (flattened on
-// white first). Two cells match when each lies within INK of the other's 3×3 neighbourhood, so anti-aliasing and
-// sub-point offsets do not count.
+// `screenshot <png> compare <reference.png>` (LLP 1012). Each cell averages one point of the picture over white.
+// The score counts every differing cell. Only groups large enough to name get a region and a close-up.
 import assert from 'node:assert/strict';
 import { MalformedOperation, refusalMessage } from './agent-keys.mjs';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -50,8 +42,7 @@ export function grid(png, w, h) {
   return { w, h, rgb, lo, hi };
 }
 
-/** Whether cell i of A and cell j of B differ: either lies beyond INK of everything around the other in some channel.
- *  Edges a fraction of a point apart match; a point or more apart do not. */
+/** A channel must fall outside the other's 3×3 range by more than INK. A one-point shift can match. */
 export function differs(A, i, B, j) {
   for (let c = 0; c < 3; c++) {
     const a = A.rgb[i * 3 + c], b = B.rgb[j * 3 + c];
@@ -327,7 +318,11 @@ export function boxDiffs(A, B, result, nodes) {
 
 const hintText = ({ axis, d }, unit) => `its content sits ${Math.abs(d)} ${unit} ${axis === 'y' ? (d > 0 ? 'lower' : 'higher') : (d > 0 ? 'right' : 'left')} in the reference`;
 
-/** The text `compare` prints: a head line, a few lines a region, a line a measured box. */
+function difference({ w, h, top, bottom, match, mask }, reference) {
+  const total = w * (h - top - bottom), first = mask.indexOf(1);
+  return `${Math.round((1 - match) * total)} of ${total} points differ from ${reference}, first at (${first % w}, ${Math.floor(first / w)})`;
+}
+
 export function report(result, nodes, { reference, diff, side = null, close = null, unit = 'pt', boxes = [], painted = false }) {
   const pct = (v) => `${(Math.floor(v * 1000) / 10).toFixed(1)}%`, out = [];
   const left = [result.top ? `the top ${result.top} (status bar)` : '', result.bottom ? `the bottom ${result.bottom} (home indicator)` : ''].filter(Boolean).join(' and ');
@@ -346,7 +341,7 @@ export function report(result, nodes, { reference, diff, side = null, close = nu
   });
   for (const b of boxes) out.push(`  box    ${nodeName({ ...b.node, ...b.here })}: ${b.ref.w}×${b.ref.h} at ${b.ref.x},${b.ref.y} in the reference${b.alike ? ` (and ${b.alike} like it)` : ''}`);
   if (result.more) out.push(`  … and ${result.more} smaller region${result.more === 1 ? '' : 's'}, in the diff`);
-  if (!result.regions.length) out.push('  nothing differs');
+  if (!n) out.push(result.match === 1 ? `  within tolerance (a shift of 1 ${unit} can match)` : `  ${difference(result, reference)}`);
   return out.join('\n');
 }
 
@@ -545,9 +540,7 @@ export async function compareBox(s, box, path) {
   const ref = decodePng(readFileSync(path));
   referenceScale(ref, cols, rows);
   const result = compareGrids(grid(ref, cols, rows), grid(crop(png, x, y, width, height), cols, rows));
-  if (result.match === 1) return null;
-  const first = result.mask.indexOf(1);
-  return `${Math.round((1 - result.match) * cols * rows)} of ${cols * rows} points differ from ${path}, first at (${first % cols}, ${Math.floor(first / cols)})`;
+  return result.match === 1 ? null : difference(result, path);
 }
 
 // Compare the reported decimals with the authored distances without rounding away small offsets.

@@ -1411,11 +1411,10 @@ snapshots, clipped and blended with the views around them: an unpartitioned
 a video frame the player withholds or a hosted layer without a readable
 picture, the assertion names the node and the reason.
 
-`expect screenshot "badge" matches "refs/badge.png"` compares the visible
-border box with a PNG relative to the test file. The full box must be in
-the viewport. It uses the driver's screenshot comparison on a one-point
-grid, with the same tolerance for anti-aliasing. A mismatch reports the
-first differing point relative to the box.
+`expect screenshot "badge" matches "refs/badge.png"` compares the full border
+box with a PNG relative to the test file. The box must fit in the viewport.
+The driver's one-point grid tolerates anti-aliasing and can miss a one-point
+shift. A mismatch names the first differing point relative to the box.
 
 `expect layout "status-mark" height <= 24` bounds a node's laid-out `width` or `height` with
 `==`, `<=` or `>=`. The size is that of the box `agent <host> layout <target>` prints as `space
