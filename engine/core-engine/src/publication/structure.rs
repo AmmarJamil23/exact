@@ -145,13 +145,44 @@ impl Splice {
 }
 
 /// A region ends when the changes in length cancel. Only the final region
-/// can resize the projection, and then it includes the shifted tail.
+/// can resize the projection, and then it visits through the shifted tail.
 fn install_splices(
     items: &mut Vec<Item>,
     fresh: &mut [Fresh],
     mut splices: &[Splice],
 ) -> (Vec<SlotId>, impl Iterator<Item = usize>) {
     let mut placed = Vec::with_capacity(fresh.len());
+    let visits = |one: Option<core::ops::Range<usize>>, many: Vec<core::ops::Range<usize>>| {
+        one.into_iter().flatten().chain(many.into_iter().flatten())
+    };
+    if let [s0, s1] = splices {
+        if s0.held.is_empty() && s1.held.is_empty() {
+            let (window, dst, src) = match (s0.parts.as_slice(), s1.parts.as_slice()) {
+                ([], [Part::Fresh(r)])
+                    if s1.at == s1.end && s0.end <= s1.at && r.len() == s0.end - s0.at =>
+                {
+                    let len = s0.end - s0.at;
+                    items[s0.at..s1.at].rotate_left(len);
+                    (s0.at..s1.at, s1.at - len..s1.at, Some(r.clone()))
+                }
+                ([Part::Fresh(r)], [])
+                    if s0.at == s0.end && s0.at <= s1.at && r.len() == s1.end - s1.at =>
+                {
+                    let len = s1.end - s1.at;
+                    items[s0.at..s1.end].rotate_right(len);
+                    (s0.at..s1.end, s0.at..s0.at + len, Some(r.clone()))
+                }
+                _ => (0..0, 0..0, None),
+            };
+            if let Some(r) = src {
+                for (slot, f) in items[dst].iter_mut().zip(&mut fresh[r]) {
+                    placed.push(f.id);
+                    *slot = core::mem::take(&mut f.item);
+                }
+                return (placed, visits(Some(window), Vec::new()));
+            }
+        }
+    }
     let mut regions = Vec::with_capacity(splices.len());
     while let Some(first) = splices.first() {
         let start = first.at;
@@ -164,10 +195,7 @@ fn install_splices(
                 break;
             }
         }
-        if len != end - start {
-            len += items.len() - end;
-            end = items.len();
-        }
+        let resized = len != end - start;
         let mut run = Vec::with_capacity(len);
         let mut cursor = start;
         for s in &splices[..count] {
@@ -186,24 +214,28 @@ fn install_splices(
             cursor = s.end;
         }
         run.extend(items[cursor..end].iter_mut().map(core::mem::take));
-        regions.push((start..end, run));
+        regions.push((start..end, run, resized));
         splices = &splices[count..];
     }
     // A moved child can come from another region. Take all sources before
     // writing any destination, then reuse each range to index its new rows.
-    for (range, run) in &mut regions {
-        let end = range.start + run.len();
-        if run.len() == range.len() {
-            items[range.clone()].swap_with_slice(run);
-        } else {
+    for (range, run, resized) in &mut regions {
+        if *resized {
             items.splice(range.clone(), core::mem::take(run));
+            range.end = items.len();
+        } else {
+            items[range.clone()].swap_with_slice(run);
         }
-        range.end = end;
     }
     if items.capacity() > 64 && items.len() * 2 + 32 < items.capacity() {
         items.shrink_to(items.len() + (items.len() / 4).max(16));
     }
-    (placed, regions.into_iter().flat_map(|(range, _)| range))
+    let iter = if regions.len() <= 1 {
+        visits(regions.into_iter().next().map(|(r, ..)| r), Vec::new())
+    } else {
+        visits(None, regions.into_iter().map(|(r, ..)| r).collect())
+    };
+    (placed, iter)
 }
 
 impl Built {
@@ -639,17 +671,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         for &x in &change.parents {
             let ix = at(x)?;
             let order = reader.child_order(x);
-            let ids: Vec<SlotId> = (0..order.len()).filter_map(|i| order.get(i)).collect();
+            let mut ids = Vec::with_capacity(order.len() as usize);
+            ids.extend((0..order.len()).filter_map(|i| order.get(i)));
             let target = if reuse_staged {
                 &mut staged
             } else {
                 &mut provisional
             };
-            let new = ids
-                .iter()
-                .map(|&c| numbers.stage(&reader, target, c))
-                .collect::<Result<Vec<u32>, _>>()
-                .map_err(fault)?;
+            let new = stage_children(numbers, &reader, target, &ids)?;
             let old = &held[ix].children;
             let k = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
             let rest = old.len().min(new.len()) - k;
@@ -806,7 +835,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         // the new preorder: no changed parent is in a run, so a parent's place is its held
         // index, and a created child's is its run's, after every held item before the run.
         type Event = ((usize, usize, usize), usize, Option<(usize, usize)>);
-        let mut events: Vec<Event> = Vec::new();
+        let mut events: Vec<Event> = Vec::with_capacity(runs.len() + created.len());
         for (r, run) in runs.iter().enumerate() {
             events.push(((2 * run.ix + 1, 0, 0), r, None));
             for (si, (at_, _, parts)) in run.splices.iter().enumerate() {
@@ -849,12 +878,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let Some((si, j)) = part else {
                 let new = match run.staged_children.take() {
                     Some(new) => new,
-                    None => run
-                        .ids
-                        .iter()
-                        .map(|&c| numbers.stage(&reader, &mut staged, c))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(fault)?,
+                    None => stage_children(numbers, &reader, &mut staged, &run.ids)?,
                 };
                 parents.push((run.x, new));
                 continue;
@@ -879,6 +903,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 None => return Ok(None),
             }
         }
+        built.splices.reserve(runs.len());
         for run in runs {
             for (at_, end_, slots) in run.splices {
                 built.splices.push(Splice::new(at_, end_, run.depth, slots));
@@ -1030,6 +1055,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 Vec::new()
             } else {
                 ids.clear();
+                ids.reserve(order.len() as usize);
                 ids.extend((0..order.len()).filter_map(|i| order.get(i)));
                 #[cfg(test)]
                 if self.defects.misnumbered {
@@ -1039,11 +1065,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                         ids.iter().copied().filter(|c| c.generation > 0),
                     )?;
                 }
-                let children = ids
-                    .iter()
-                    .map(|&c| numbers.stage(&reader, staged, c))
-                    .collect::<Result<Vec<u32>, _>>()
-                    .map_err(fault)?;
+                let children = stage_children(numbers, &reader, staged, ids)?;
+                pending.reserve(ids.len());
                 pending.extend(ids.iter().copied().zip(children.iter().copied()).rev());
                 children
             };
@@ -1232,6 +1255,19 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 }
 
+fn stage_children(
+    numbers: &NodeNumbers,
+    reader: &exact_core::scene_delta::ReaderProjection,
+    staged: &mut StagedNumbers,
+    ids: &[SlotId],
+) -> Result<Vec<u32>, String> {
+    let mut out = Vec::with_capacity(ids.len());
+    for &c in ids {
+        out.push(numbers.stage(reader, staged, c).map_err(fault)?);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 fn seed_misnumbered(
     reader: &exact_core::scene_delta::ReaderProjection,
@@ -1255,41 +1291,40 @@ fn entry_back_guarded(
     node: u32,
     outlet: u32,
 ) -> bool {
-    if node == 0 || outlet == 0 {
-        return false;
-    }
-    let Some(outlet_row) = slot_of(outlet).and_then(|s| reader.get(s)) else {
-        return false;
-    };
-    let Ok(Some(back_id)) = outlet_row.properties.owned(StringProperty::NavigationBack) else {
+    let Some(outlet_row) = (node != 0 && outlet != 0)
+        .then(|| slot_of(outlet).and_then(|s| reader.get(s)))
+        .flatten()
+    else {
         return false;
     };
-    if back_id.is_empty() {
-        return false;
-    }
-    let Some(entry_slot) = slot_of(node) else {
+    let Some(back_id) = outlet_row.properties.string(StringProperty::NavigationBack) else {
         return false;
     };
-    let mut stack = alloc::vec![entry_slot];
-    while let Some(slot) = stack.pop() {
-        let Some(row) = reader.get(slot) else {
-            continue;
+    back_id.with_str(|back_id| {
+        let Some(entry_slot) = (!back_id.is_empty()).then(|| slot_of(node)).flatten() else {
+            return false;
         };
-        if row
-            .properties
-            .string(StringProperty::Id)
-            .is_some_and(|id| id == back_id.as_str())
-            && guards(
-                slot,
-                row.properties.flag(PropId::Disabled as u16) == Some(true),
-            )
-        {
-            return true;
+        let mut stack = alloc::vec![entry_slot];
+        while let Some(slot) = stack.pop() {
+            let Some(row) = reader.get(slot) else {
+                continue;
+            };
+            if row
+                .properties
+                .string(StringProperty::Id)
+                .is_some_and(|id| id == back_id)
+                && guards(
+                    slot,
+                    row.properties.flag(PropId::Disabled as u16) == Some(true),
+                )
+            {
+                return true;
+            }
+            let order = reader.child_order(slot);
+            stack.extend((0..order.len()).filter_map(|i| order.get(i)));
         }
-        let order = reader.child_order(slot);
-        stack.extend((0..order.len()).filter_map(|i| order.get(i)));
-    }
-    false
+        false
+    })
 }
 
 /// Update `Entry::back_guarded` on every entry when `back_guards` is enabled.

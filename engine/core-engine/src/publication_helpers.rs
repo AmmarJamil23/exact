@@ -199,19 +199,31 @@ pub(crate) fn fault(e: exact_core::CoreFault) -> String {
     format!("published scene: {e:?}")
 }
 
-/// The side tables in the order every revision builder visits them.
-struct Order(Vec<u32>);
+/// Stack-backed side-table rank map in the order every revision builder visits them.
+struct Order([u8; 64], u8);
 impl exact_scene::Visit for Order {
     fn side<R: exact_scene::Side>(&mut self) {
-        self.0.push(R::TABLE as u32);
+        self.0[R::TABLE as usize] = self.1;
+        self.1 += 1;
     }
 }
 
 pub(super) fn sort_removals(removals: &mut [exact_scene::Removal]) {
-    let mut order = Order(Vec::new());
+    if removals.len() <= 1 {
+        return;
+    }
+    let mut order = Order([u8::MAX; 64], 0);
     exact_scene::each_side(&mut order);
-    let rank = |table: u32| order.0.iter().position(|&t| t == table);
-    removals.sort_by_key(|r| (rank(r.table), r.key));
+    removals.sort_unstable_by_key(|r| {
+        (
+            order
+                .0
+                .get(r.table as usize)
+                .copied()
+                .filter(|&v| v != u8::MAX),
+            r.key,
+        )
+    });
 }
 
 impl<const SELECT: u32> Sites<SELECT> {
