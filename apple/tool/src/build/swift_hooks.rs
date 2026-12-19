@@ -49,10 +49,32 @@ pub(super) fn account_delivery_hooks() -> String {
 /// Emit image-loader Swift hooks into `source` for test fixtures compiled without a session.
 pub fn emit_image_loader_hooks(source: &mut String) {
     SwiftHooks {
-        images: true,
+        image_data: true,
         ..Default::default()
     }
-    .emit(source);
+    .emit_image_loader(source);
+}
+
+impl SwiftHooks {
+    fn emit_image_loader(&self, out: &mut String) {
+        out.push_str(&super::image_data_swift(self.image_data));
+        out.push_str("extension SceneImageView {\n");
+        if self.image_acceptance {
+            out.push_str("  @inline(__always) func notifyImageMountRemoved(cancelled: Bool) { (mountProbe as? ImageMountProbe)?.removed(self, cancelled: cancelled) }\n");
+            out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) { (mountProbe as? ImageMountProbe)?.requested(self, from: from, to: to, replacing: replacing) }\n");
+        } else {
+            out.push_str("  @inline(__always) func notifyImageMountRemoved(cancelled: Bool) {}\n");
+            out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) {}\n");
+        }
+        if !self.colour_scopes {
+            out.push_str("  @inline(__always) func clearImageScopeTint() {}\n");
+        }
+        super::seed_patches::emit_release_image_stub(
+            out,
+            !self.development && self.image_accessibility_acceptance,
+        );
+        out.push_str("}\n");
+    }
 }
 
 /// C header declarations for the opt-in Tier-2 CoreText glyph renderer (`exact-apple-session --features tier2-text`).
@@ -196,6 +218,7 @@ pub(super) struct SwiftHooks {
     pub images: bool,
     pub image_companion: bool,
     pub image_events: super::images::ImageEvents,
+    pub image_data: bool,
     pub image_edges: bool,
     pub symbol_paint: bool,
     pub video: bool,
@@ -1274,24 +1297,7 @@ impl SwiftHooks {
             out.push_str("}\n");
         }
         if self.images {
-            out.push_str("extension SceneImageView {\n");
-            if self.image_acceptance {
-                out.push_str("  @inline(__always) func notifyImageMountRemoved(cancelled: Bool) { (mountProbe as? ImageMountProbe)?.removed(self, cancelled: cancelled) }\n");
-                out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) { (mountProbe as? ImageMountProbe)?.requested(self, from: from, to: to, replacing: replacing) }\n");
-            } else {
-                out.push_str(
-                    "  @inline(__always) func notifyImageMountRemoved(cancelled: Bool) {}\n",
-                );
-                out.push_str("  @inline(__always) func notifyImageMountRequested(from: CGSize, to: CGSize, replacing: Bool) {}\n");
-            }
-            if !self.colour_scopes {
-                out.push_str("  @inline(__always) func clearImageScopeTint() {}\n");
-            }
-            super::seed_patches::emit_release_image_stub(
-                out,
-                !self.development && self.image_accessibility_acceptance,
-            );
-            out.push_str("}\n");
+            self.emit_image_loader(out);
         }
         if self.clock {
             out.push_str("extension Wake {\n");

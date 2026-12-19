@@ -105,7 +105,7 @@ Every conversion is verified against the pre-cutover legacy parser **before** th
 
 A migration refusal for invalid syntax or conflicting press paints points to the authored range. Preserve positions through token replacements, inserted block delimiters, compacted enum variants and repairs earlier on the same line.
 
-A multiline match expression can close on its last case line or on a separate line. Migration preserves nested matches and resumes rewriting declarations after the closing brace.
+In a braced match expression, `=>` marks an arm even when `case` aligns with `match`. The closing brace can appear on the last case line or on a separate line. Migration preserves nested matches and resumes rewriting declarations after the closing brace.
 
 For an element-local CSS property from an older app, `contract migrate` substitutes the declared literal into style values on that element and its descendants. The element resolves its declarations together, including forward references. A child can shadow a name. An inherited alias keeps the value at its declaration. Substitution preserves CSS token boundaries and leaves text and accessibility labels intact. A cycle, a computed value, or an inherited read that could cross a component, slot or reusable style requires an explicit edit. A refusal leaves the file intact. The project migration checklist uses the same conversion.
 

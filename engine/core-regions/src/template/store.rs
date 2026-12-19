@@ -202,20 +202,7 @@ impl DirectOp {
                 scope.slot(SlotsId(id), 0)
             }
             Self::Derive(id) => scope.derive(id, 0),
-            Self::Prop(id) => {
-                if let Some(v) = scope.component_prop(p, id, 0, depth)? {
-                    return Ok(v);
-                }
-                let row = p.unsettled_body(id).ok_or(Trap::Malformed { pc: 0 })?;
-                if scope.cut(row.owner.map(|a| p.arm(a).region.0)).is_none() {
-                    return Err(Trap::BadScope { pc: 0, depth: 0 });
-                }
-                if depth >= 64 {
-                    return Err(Trap::CallDepth { pc: 0 });
-                }
-                let body = scope.executable(id).ok_or(Trap::Malformed { pc: 0 })?;
-                exact_core_eval::run_at_depth(&body, p, scope, depth + 1)
-            }
+            Self::Prop(id) => exact_core_eval::op::direct_derive(p, scope, id, depth),
         }
     }
 }
@@ -223,39 +210,31 @@ impl DirectOp {
 #[inline]
 fn direct_op(p: &Plan, bytes: &[u8]) -> Option<DirectOp> {
     const RET: u8 = Opcode::Return as u8;
+    const FIELD: u8 = Opcode::Field as u8;
+    const ITEM: u8 = Opcode::LoadItem as u8;
     match *bytes {
-        [op, d0, d1, RET] => {
-            let d = u16::from_le_bytes([d0, d1]);
-            match op {
-                x if x == Opcode::LoadItem as u8 => Some(DirectOp::Item(d)),
-                x if x == Opcode::LoadIndex as u8 => Some(DirectOp::Index(d)),
-                x if x == Opcode::LoadBound as u8 => Some(DirectOp::Bound(d)),
+        [ITEM, a, b, FIELD, c, d, RET] => Some(DirectOp::ItemField(
+            u16::from_le_bytes([a, b]),
+            u16::from_le_bytes([c, d]),
+        )),
+        [op, a, b, RET] => {
+            let depth = u16::from_le_bytes([a, b]);
+            match Opcode::from_wire(op)? {
+                Opcode::LoadItem => Some(DirectOp::Item(depth)),
+                Opcode::LoadIndex => Some(DirectOp::Index(depth)),
+                Opcode::LoadBound => Some(DirectOp::Bound(depth)),
                 _ => None,
             }
         }
-        [op, d0, d1, fop, f0, f1, RET]
-            if op == Opcode::LoadItem as u8 && fop == Opcode::Field as u8 =>
-        {
-            Some(DirectOp::ItemField(
-                u16::from_le_bytes([d0, d1]),
-                u16::from_le_bytes([f0, f1]),
-            ))
-        }
         [op, a, b, c, d, RET] => {
             let id = u32::from_le_bytes([a, b, c, d]);
-            if op == Opcode::LoadSlot as u8 {
-                (id < p.slots.len() as u32).then_some(DirectOp::Slot(id))
-            } else if op == Opcode::LoadDerive as u8 && id < p.derives.len() as u32 {
-                if p.unsettled_body(id).is_none() {
-                    Some(DirectOp::Derive(id))
-                } else {
-                    p.component_defs
-                        .iter()
-                        .any(|d| id >= d.props.start && id < d.props.start + d.props.len)
-                        .then_some(DirectOp::Prop(id))
+            match Opcode::from_wire(op)? {
+                Opcode::LoadSlot if (id as usize) < p.slots.len() => Some(DirectOp::Slot(id)),
+                Opcode::LoadDerive if p.derives.get(id as usize)?.unsettled => {
+                    p.component_prop(id).map(|_| DirectOp::Prop(id))
                 }
-            } else {
-                None
+                Opcode::LoadDerive => Some(DirectOp::Derive(id)),
+                _ => None,
             }
         }
         _ => None,
@@ -290,11 +269,11 @@ impl ExecBody {
     }
 
     #[inline]
-    pub(crate) fn run_with_scratch(
+    pub(crate) fn run_with(
         &self,
+        scratch: &mut exact_core_eval::Scratch,
         p: &Plan,
         scope: &mut dyn Scope,
-        scratch: &mut exact_core_eval::Scratch,
     ) -> Result<Value, Trap> {
         match self {
             Self::Steps(s) => scratch.run(s, p, scope),
@@ -351,28 +330,12 @@ impl StepArena {
         Ok(id)
     }
 
-    pub(super) fn body_clone(&self, id: u32) -> Option<ExecBody> {
-        self.bodies.get(id as usize).map(|(_, b)| b.clone())
-    }
-
     pub(super) fn entry(&self, id: u32) -> Option<&ExecBody> {
         self.bodies.get(id as usize).map(|(_, b)| b)
     }
 
-    pub(super) fn steps_or_lower(&mut self, p: &Plan, id: u32) -> Option<Rc<[Step]>> {
-        let (code, entry) = self.bodies.get_mut(id as usize)?;
-        match entry {
-            ExecBody::Steps(steps) => Some(steps.clone()),
-            _ => {
-                let steps: Rc<[Step]> = Rc::from((self.lower)(&p.code_at(*code)).ok()?);
-                *entry = ExecBody::Steps(steps.clone());
-                Some(steps)
-            }
-        }
-    }
-
     fn exec(&self, id: u32, code: Code) -> ExecBody {
-        self.body_clone(id).unwrap_or(ExecBody::Literal(code))
+        self.entry(id).cloned().unwrap_or(ExecBody::Literal(code))
     }
 
     pub(super) fn program(&mut self, p: &Plan, code: Code) -> Result<ExecBody, Trap> {
@@ -434,16 +397,7 @@ impl super::Forest {
     pub(super) fn region_exec(&self, p: &Plan, region: u32) -> Result<crate::Region, Trap> {
         let r = &p.regions[region as usize];
         let mut regions = self.regions.borrow_mut();
-        let entry = *regions.get_or_try_insert(region, || {
-            let held = match *p.code_at(r.subject) {
-                [load, a, b, c, d, end] if end == Opcode::Return as u8 => {
-                    let id = u32::from_le_bytes([a, b, c, d]);
-                    load == Opcode::LoadSlot as u8
-                        || (load == Opcode::LoadDerive as u8
-                            && p.derives.get(id as usize).is_some_and(|d| !d.unsettled))
-                }
-                _ => false,
-            };
+        let entry = regions.get_or_try_insert(region, || {
             let mut bodies = self.bodies.borrow_mut();
             let subject = bodies.intern(p, r.subject)?;
             let key = (r.kind == RegionKind::Each)
@@ -452,7 +406,10 @@ impl super::Forest {
             Ok::<_, Trap>(crate::Region {
                 subject,
                 key,
-                computed: !held,
+                computed: !matches!(
+                    bodies.entry(subject),
+                    Some(ExecBody::Direct(DirectOp::Slot(_) | DirectOp::Derive(_)))
+                ),
             })
         })?;
         let bodies = self.bodies.borrow();

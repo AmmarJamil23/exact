@@ -1,12 +1,9 @@
 import UIKit
 
 @MainActor
-func watchOwnerEdge(_ content: SceneContent) {
+func watchOwnerEdge(_ content: UIView, changed: @escaping @MainActor () -> Void) {
   guard readsVerticalBarEdge else { return }
-  // The registration ends with this view. Resolve the current mount on delivery.
-  _ = FoldHost.observeBarEdge(content) { [weak content] in
-    if let content { content.host?.scheduleOwnerReport(content) }
-  }
+  _ = FoldHost.observeBarEdge(content, changed: changed)
 }
 
 @inline(__always) private func sampleTabSidebar<T: UIView>(_: T, _: UIViewController) -> UInt8 { 0 }

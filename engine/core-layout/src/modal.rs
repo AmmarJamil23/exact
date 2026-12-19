@@ -117,6 +117,19 @@ impl CoreLayoutDriver {
         }
     }
 
+    // The document size stays available for a fit-content height and for withdrawal.
+    pub(super) fn dialog_viewport(&mut self, id: SlotId, space: Constraints) -> Rc<BoxStyle> {
+        let inner = self
+            .observations
+            .as_ref()
+            .and_then(|s| s.containers.get(&id));
+        let size = inner.map_or(space, |&(width, height)| Constraints {
+            width,
+            height: height.unwrap_or(space.height),
+        });
+        self.viewport_box_style(size)
+    }
+
     /// The document and its top-layer boxes each have a solver viewport.
     pub(crate) fn resize_root(&mut self, id: SlotId, space: Constraints) -> Result<(), CoreFault> {
         self.save_meta(id);
@@ -127,7 +140,11 @@ impl CoreLayoutDriver {
         meta.root_mut().space = Some(space);
         let is_top = meta.kind.is_top_layer();
         if let Some(viewport) = meta.viewport() {
-            let vp = self.viewport_box_style(space);
+            let vp = if meta.kind == LayoutKind::Dialog {
+                self.dialog_viewport(id, space)
+            } else {
+                self.viewport_box_style(space)
+            };
             self.job.txn_set_shared_style(viewport, vp);
         }
         if is_top {
@@ -189,6 +206,13 @@ impl CoreLayoutDriver {
             return meta.placed_offset;
         };
         if meta.viewport().is_some() {
+            if let Some(owner) = self.observations.as_ref().and_then(|s| s.owners.get(&slot)) {
+                let [top, _, _, left] = owner.clearance();
+                return LayoutPoint {
+                    x: meta.placed_offset.x + LayoutUnit::from_raw(left),
+                    y: meta.placed_offset.y + LayoutUnit::from_raw(top),
+                };
+            }
             let mut origin = LayoutPoint::default();
             let mut cur = Some(parent);
             while let Some(p) = cur {

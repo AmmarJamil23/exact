@@ -572,6 +572,61 @@ fn seeded_prose_before_a_fence_keeps_its_own_styles() {
 }
 
 #[test]
+fn seeded_tables_keep_neighboring_markdown_sections_local() {
+    let section = "## Day\r\n*Report* 🦊\r\nStatus *pending\r\n";
+    let side = section.repeat(40);
+    let table = "City | Visits\r\n-- | --\r\n~~~ | *two*\r\n";
+    let mut source = format!("{side}{table}{side}");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    let initial = doc.markdown().unwrap();
+    assert_eq!(initial.context(61), 60..63);
+    assert_eq!(initial.context(122), 122..123);
+    assert_eq!(initial.context(184), 183..186);
+
+    let mut replace = |range: std::ops::Range<usize>, add: &str| {
+        let units = |at| source[..at].encode_utf16().count();
+        doc.replace(units(range.start)..units(range.end), add)
+            .unwrap();
+        source.replace_range(range, add);
+        check_styles(&doc, &source, add);
+        doc.markdown().unwrap()
+    };
+    let after = side.len() + table.len();
+    for (offset, line) in [(0, 61), (after, 184)] {
+        let at = offset + 20 * section.len() + "## Day\r\n*".len();
+        let view = replace(at..at + 1, "X");
+        assert_eq!(view.context(line), line - 1..line + 2);
+    }
+    for (old, next) in [("## Day", "## Day | *more*"), ("## Day | *more*", "## Day")] {
+        replace(after..after + old.len(), next);
+    }
+    let rule = side.len() + "City | Visits\r\n".len();
+    for ch in ["X", "-"] {
+        replace(rule..rule + 1, ch);
+    }
+    // Without the table the tildes open a code fence.
+    let start = side.len() - 2 * section.len();
+    replace(start..rule + "-- | --".len(), "## Join");
+    assert_eq!(initial.context(184), 183..186);
+}
+
+#[test]
+fn seeded_pipe_before_a_table_moves_its_header() {
+    let prefix = "A plain line\n".repeat(96);
+    let before = "*City Count*";
+    let after = "*City | Count*";
+    let mut source = format!("{prefix}{before}\n-- | --\n-- | --\nParis | 2\n");
+    let mut doc = Document::new(FIELD, 1, &source).unwrap().with_markdown();
+    assert_eq!(doc.markdown().unwrap().context(48), 32..64);
+    let at = prefix.len();
+    for (old, new) in [(before, after), (after, before)] {
+        doc.replace(at..at + old.len(), new).unwrap();
+        source.replace_range(at..at + old.len(), new);
+        check_styles(&doc, &source, new);
+    }
+}
+
+#[test]
 fn seeded_table_rows_keep_cell_styles_until_the_table_ends() {
     let row = "| *Report* | 🦊 [link](url) |\r\n";
     let prefix = format!("Title | Notes\r\n:-- | --:\r\n{}", row.repeat(80));

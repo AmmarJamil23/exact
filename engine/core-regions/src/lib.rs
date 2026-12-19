@@ -20,7 +20,6 @@ use no_std_prelude::*;
 pub mod template;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{Plan, Value};
-#[derive(Clone, Copy)]
 struct Region<B = template::ExecBody> {
     subject: B,
     key: Option<B>,
@@ -266,11 +265,13 @@ fn finish_reads(scope: &mut dyn Scope, prior: Option<BTreeSet<usize>>) -> BTreeS
     reads
 }
 
+type PropCache = Vec<Option<(Value, BTreeSet<usize>)>>;
+
 pub(crate) enum Props {
     Captured(alloc::rc::Rc<[Value]>),
     Lazy {
         args: alloc::rc::Rc<[template::ExecBody]>,
-        cache: Vec<Option<(Value, BTreeSet<usize>)>>,
+        cache: PropCache,
     },
 }
 
@@ -289,15 +290,6 @@ pub(crate) struct ComponentFrame<'a> {
     pub(crate) forward_siblings: bool,
 }
 
-impl ComponentFrame<'_> {
-    pub(crate) fn take_cache(&mut self) -> Option<Vec<Option<(Value, BTreeSet<usize>)>>> {
-        match &mut self.props {
-            Props::Lazy { cache, .. } if cache.capacity() > 0 => Some(core::mem::take(cache)),
-            _ => None,
-        }
-    }
-}
-
 impl Scope for ComponentFrame<'_> {
     fn component_prop(
         &mut self,
@@ -313,11 +305,8 @@ impl Scope for ComponentFrame<'_> {
         match &mut self.props {
             Props::Captured(values) if index < values.len() => Ok(Some(values[index].clone())),
             Props::Lazy { args, cache } if index < args.len() => {
-                if let template::ExecBody::Literal(code) = &args[index] {
-                    return Ok(Some(template::eval_literal(plan, *code)?));
-                }
-                if cache.len() < args.len() {
-                    cache.resize_with(args.len(), || None);
+                if cache.len() <= index {
+                    cache.resize_with(index + 1, || None);
                 }
                 // A header, key and row can share the value but subscribe separately.
                 if let Some((value, reads)) = &cache[index] {
@@ -413,6 +402,8 @@ impl Budget {
 
 pub(crate) struct Run<'a, 'h> {
     scratch: exact_core_eval::Scratch,
+    props: PropCache,
+    args: Vec<Value>,
     budget: Budget,
     hook: &'a mut template::Hook<'h>,
 }
@@ -421,6 +412,8 @@ impl<'a, 'h> Run<'a, 'h> {
     fn new(hook: &'a mut template::Hook<'h>) -> Self {
         Self {
             scratch: Default::default(),
+            props: Vec::new(),
+            args: Vec::new(),
             budget: Budget(0),
             hook,
         }
@@ -464,24 +457,19 @@ impl<'a, 'h> Run<'a, 'h> {
         scope: &mut dyn Scope,
         row: Option<u32>,
     ) -> Result<Value, Trap> {
-        if matches!(body, template::ExecBody::Literal(_)) {
-            return body.run_with_scratch(p, scope, &mut self.scratch);
-        }
         let capture = row.and_then(|r| self.hook.as_deref_mut()?.row_style(r));
         let Some(slot) = capture.filter(|s| s.as_ref().is_none_or(|s| s.checks.len() < 16)) else {
-            return body.run_with_scratch(p, scope, &mut self.scratch);
+            return body.run_with(&mut self.scratch, p, scope);
         };
         let Some(mut prior) = scope.reads().map(core::mem::take) else {
-            return body.run_with_scratch(p, scope, &mut self.scratch);
+            return body.run_with(&mut self.scratch, p, scope);
         };
-        let result = body.run_with_scratch(p, scope, &mut self.scratch);
+        let result = body.run_with(&mut self.scratch, p, scope);
         let reads = scope.reads().unwrap();
         if let Ok(value) = &result {
             if !reads.is_empty() {
                 let style = slot.get_or_insert_with(Default::default);
-                style
-                    .checks
-                    .push((body.clone(), exact_core_eval::one_nan(value.clone())));
+                style.checks.push((body.clone(), value.clone()));
                 style.reads.append(reads);
             }
         }
@@ -531,14 +519,13 @@ impl Region {
         scope: &mut dyn Scope,
         scratch: &mut exact_core_eval::Scratch,
     ) -> Result<Value, Trap> {
-        let subject = self.subject.run_with_scratch(p, scope, scratch)?;
+        let subject = self.subject.run_with(scratch, p, scope)?;
         Ok(if self.computed {
             exact_core_eval::one_nan(subject)
         } else {
             subject
         })
     }
-    #[allow(clippy::too_many_arguments)]
     fn visit(
         &self,
         p: &Plan,
@@ -548,17 +535,8 @@ impl Region {
         mut emit: impl FnMut(usize, String, &mut Item<'_>, &mut Run<'_, '_>) -> Result<(), Trap>,
     ) -> Result<(), Trap> {
         let subject = match (&self.subject, watch_row) {
-            (template::ExecBody::Literal(_), _) | (_, None) => {
-                self.subject(p, scope, &mut run.scratch)?
-            }
-            (body, Some(_)) => {
-                let subject = run.evaluate(body, p, scope, watch_row)?;
-                if self.computed {
-                    exact_core_eval::one_nan(subject)
-                } else {
-                    subject
-                }
-            }
+            (body, Some(_)) => run.evaluate(body, p, scope, watch_row)?,
+            _ => self.subject(p, scope, &mut run.scratch)?,
         };
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.return_pc(),
@@ -588,26 +566,28 @@ impl Region {
         };
         // Every key is validated before any row is initialized, as the kept rows and the
         // current engine validate them: a later row's refused key is the turn's refusal.
-        let mut repeats = KeyCounter::with_capacity(items.len());
-        let mut key_buf = String::new();
-        let mut identities = Vec::with_capacity(items.len());
-        let split = scope.siblings().is_some();
-        let key_pc = key.return_pc();
+        let mut keys = Keys {
+            text: String::new(),
+            ends: Vec::with_capacity(items.len()),
+        };
         for (index, value) in items.iter().enumerate() {
             let mut frame = Item::row(scope, Some(region), value, index);
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut run.budget, &mut run.scratch)?;
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut run.scratch, &mut run.budget)?;
+            keys.push(key.return_pc(), &raw)?;
             if let Some(keep) = run.hook.as_deref_mut() {
                 keep.charge_outer(p, bytes)?;
             }
-            typed_into(key_pc, &raw, &mut key_buf)?;
-            let occ = repeats.next_occurrence(&key_buf);
-            identities.push(template::address_numbered(path, occ, &key_buf));
         }
-        if split {
-            let (parts, _) = scope.siblings().unwrap();
-            parts.occurrences(&identities, &items, exact_core_eval::equivalent);
+        let mut addresses = keys
+            .numbered(&template::Fresh, 0)
+            .map(|id| template::address(path, &id));
+        let mut buffered = Vec::new();
+        if let Some((parts, _)) = scope.siblings() {
+            buffered.extend(addresses.by_ref());
+            parts.occurrences(&buffered, &items, exact_core_eval::equivalent);
         }
-        for ((index, value), prefix) in items.iter().enumerate().zip(identities) {
+        let prefixes = buffered.into_iter().chain(addresses);
+        for ((index, value), prefix) in items.iter().enumerate().zip(prefixes) {
             let mut frame = Item::row(scope, Some(region), value, index);
             emit(0, prefix, &mut frame, run)?;
         }
@@ -619,10 +599,10 @@ impl Region {
         key: &template::ExecBody,
         p: &Plan,
         frame: &mut dyn Scope,
-        budget: &mut Budget,
         scratch: &mut exact_core_eval::Scratch,
+        budget: &mut Budget,
     ) -> Result<(Value, usize), Trap> {
-        let raw = key.run_with_scratch(p, frame, scratch)?;
+        let raw = key.run_with(scratch, p, frame)?;
         let bytes = raw.text_len().saturating_add(24);
         budget.charge_pc(bytes, key.return_pc())?;
         Ok((raw, bytes))
@@ -637,7 +617,7 @@ impl Region {
         region: u32,
         kept: &dyn template::Kept,
     ) -> Result<template::Occurrences, Trap> {
-        let mut scratch = exact_core_eval::Scratch::default();
+        let mut scratch = Default::default();
         let subject = self.subject(p, scope, &mut scratch)?;
         let mismatch = Trap::TypeMismatch {
             pc: self.subject.return_pc(),
@@ -659,15 +639,11 @@ impl Region {
             }
         }
         let mut keyed = Vec::new();
-        let total = items.len();
-        // The typed keys of the items before the first that differs from the kept order,
-        // each the identity kept at its index.
-        let mut repeats: Option<KeyCounter> = None;
-        let mut key_buf = String::new();
+        let mut keys = Keys::default();
         let mut budget = Budget(0);
         let key_pc = key.return_pc();
         for (index, value) in items.iter().enumerate() {
-            if repeats.is_none() {
+            if keys.ends.is_empty() {
                 if let Some(bytes) = kept.stands(index, value) {
                     budget.charge_pc(bytes, key_pc)?;
                     continue;
@@ -680,26 +656,19 @@ impl Region {
             // A key is charged as it is read, before its type is checked, as a whole
             // render charges it: a key that crosses the budget and is not a key at all
             // refuses for its size.
-            let (raw, bytes) = self.raw(key, p, &mut frame, &mut budget, &mut scratch)?;
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, &mut budget)?;
             let own = !frame.beyond.get();
-            let identity = match &mut repeats {
-                None => match kept.identity(index, &raw) {
-                    Some(identity) => identity,
-                    None => {
-                        let counts =
-                            KeyCounter::seeded((0..index).map(|before| kept.at(before)), total);
-                        typed_into(key_pc, &raw, &mut key_buf)?;
-                        numbered_from(&key_buf, repeats.insert(counts))
-                    }
-                },
-                Some(repeats) => {
-                    typed_into(key_pc, &raw, &mut key_buf)?;
-                    numbered_from(&key_buf, repeats)
-                }
+            let standing = keys
+                .ends
+                .is_empty()
+                .then(|| kept.identity(index, &raw))
+                .flatten();
+            let identity = if let Some(id) = standing {
+                id
+            } else {
+                keys.push(key_pc, &raw)?;
+                String::new()
             };
-            if keyed.is_empty() {
-                keyed.reserve(total - index);
-            }
             keyed.push((
                 index,
                 template::Keyed {
@@ -711,8 +680,15 @@ impl Region {
                 },
             ));
         }
+        let from = keyed.len() - keys.ends.len();
+        let prefix = items.len() - keys.ends.len();
+        if prefix < items.len() {
+            for ((_, row), id) in keyed[from..].iter_mut().zip(keys.numbered(kept, prefix)) {
+                row.identity = id.into_owned();
+            }
+        }
         Ok(template::Occurrences {
-            len: total,
+            len: items.len(),
             keyed,
             runs: None,
         })
@@ -730,27 +706,25 @@ impl Region {
         start_index: usize,
         budget: &mut Budget,
     ) -> Result<Option<Vec<(usize, template::Keyed)>>, Trap> {
-        let delta = slice.len();
-        let mut keyed = Vec::with_capacity(delta);
-        let mut seen = (delta > 8).then(|| KeyCounter::with_capacity(delta));
-        let mut key_buf = String::new();
-        let mut scratch = exact_core_eval::Scratch::default();
-        let key_pc = key.return_pc();
+        let mut keyed = Vec::with_capacity(slice.len());
+        let mut seen: Option<alloc::collections::BTreeSet<String>> =
+            (slice.len() > 8).then(Default::default);
+        let mut scratch = Default::default();
         for (offset, value) in slice.iter().enumerate() {
             let index = start_index + offset;
             let mut frame = Own {
                 frame: Item::row(scope, Some(region), value, index),
                 beyond: core::cell::Cell::new(false),
             };
-            let (raw, bytes) = self.raw(key, p, &mut frame, budget, &mut scratch)?;
+            let (raw, bytes) = self.raw(key, p, &mut frame, &mut scratch, budget)?;
             let own = !frame.beyond.get();
-            typed_into(key_pc, &raw, &mut key_buf)?;
-            let dup = kept.identity_index(&key_buf).is_some()
+            let identity = typed(key.return_pc(), &raw)?;
+            let dup = kept.identity_index(&identity).is_some()
                 || match &mut seen {
-                    Some(set) => set.next_occurrence(&key_buf) > 0,
+                    Some(set) => !set.insert(identity.clone()),
                     None => keyed
                         .iter()
-                        .any(|(_, k): &(usize, template::Keyed)| k.identity == key_buf),
+                        .any(|(_, k): &(usize, template::Keyed)| k.identity == identity),
                 };
             if dup {
                 return Ok(None);
@@ -758,7 +732,7 @@ impl Region {
             keyed.push((
                 index,
                 template::Keyed {
-                    identity: key_buf.clone(),
+                    identity,
                     key: raw,
                     item: value.clone(),
                     bytes,
@@ -787,7 +761,10 @@ impl Region {
         let count = old_len.min(new_len);
         // Try a change at the back, then one at the front. Charge keys in document order.
         for (old, new) in [(0, 0), (old_len - count, new_len - count)] {
-            let Some(bytes) = stands_bytes(kept, old, &items[new..new + count]) else {
+            let mut standing = items[new..new + count].iter().enumerate();
+            let Some(bytes) = standing.try_fold(0usize, |sum, (i, item)| {
+                Some(sum.saturating_add(kept.stands(old + i, item)?))
+            }) else {
                 continue;
             };
             let mut budget = Budget(0);
@@ -878,153 +855,89 @@ impl Scope for Own<'_> {
     }
 }
 
-#[inline]
-fn write_key_identity(out: &mut String, raw: &Value) -> bool {
+/// The same typed identity indexes a row at render time and locates it on reveal.
+pub fn key_identity(raw: &Value) -> Option<String> {
+    typed(0, raw).ok()
+}
+
+fn typed(pc: usize, raw: &Value) -> Result<String, Trap> {
+    let mut out = String::with_capacity((raw.text_len() + 2).max(8));
+    write_key(&mut out, pc, raw)?;
+    Ok(out)
+}
+
+fn write_key(out: &mut String, pc: usize, raw: &Value) -> Result<(), Trap> {
     match raw {
-        Value::Number(n) if n.is_finite() => {
+        Value::Number(n) if !n.is_finite() => return Err(Trap::NonFiniteKey { pc }),
+        Value::Number(n) => {
             out.push_str("n:");
-            let n = if *n == 0. { 0. } else { *n };
-            if (0.0..1_000_000_000_000_000.0).contains(&n) && (n as u64) as f64 == n {
-                template::push_u64(out, n as u64);
+            if (0.0..1e15).contains(n) && (*n as u64) as f64 == *n {
+                template::push_u64(out, *n as u64);
             } else {
                 use core::fmt::Write;
-                let _ = write!(out, "{}", exact_num::Shortest(n));
+                write!(out, "{}", exact_num::Shortest(*n)).unwrap();
             }
-            true
         }
-        Value::Bool(b) => {
-            out.push_str(if *b { "b:true" } else { "b:false" });
-            true
-        }
+        Value::Bool(b) => out.push_str(if *b { "b:true" } else { "b:false" }),
         v if v.is_str() => {
             out.push_str("s:");
             out.push_str(v.text());
-            true
         }
-        _ => false,
+        _ => {
+            return Err(Trap::TypeMismatch {
+                pc,
+                op: Opcode::Return,
+            })
+        }
     }
+    Ok(())
 }
 
-/// The same typed identity indexes a row at render time and locates it on reveal.
-pub fn key_identity(raw: &Value) -> Option<String> {
-    let mut out = String::new();
-    write_key_identity(&mut out, raw).then_some(out)
-}
-
-pub(crate) fn typed_into(pc: usize, raw: &Value, out: &mut String) -> Result<(), Trap> {
-    out.clear();
-    if write_key_identity(out, raw) {
-        return Ok(());
-    }
-    Err(match raw {
-        Value::Number(_) => Trap::NonFiniteKey { pc },
-        _ => Trap::TypeMismatch {
-            pc,
-            op: Opcode::Return,
-        },
-    })
-}
-
-fn stands_bytes(kept: &dyn template::Kept, old_start: usize, items: &[Value]) -> Option<usize> {
-    let mut total = 0usize;
-    for (i, item) in items.iter().enumerate() {
-        total = total.saturating_add(kept.stands(old_start + i, item)?);
-    }
-    Some(total)
-}
-
-/// Open-addressed duplicate key counter backed by a single packed string buffer.
+/// Keep the changed keys together so duplicate counts can borrow their text.
+/// A kept prefix already contains the occurrence numbers for its repeated keys.
 #[derive(Default)]
-struct KeyCounter {
-    bytes: String,
-    entries: Vec<(u32, u32, usize)>,
-    table: Vec<u32>,
+struct Keys {
+    text: String,
+    ends: Vec<usize>,
 }
 
-impl KeyCounter {
-    const EMPTY: u32 = u32::MAX;
-
-    #[inline]
-    fn hash(key: &str) -> u64 {
-        key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        })
+impl Keys {
+    fn push(&mut self, pc: usize, value: &Value) -> Result<(), Trap> {
+        write_key(&mut self.text, pc, value)?;
+        self.ends.push(self.text.len());
+        Ok(())
     }
 
-    fn with_capacity(n: usize) -> Self {
-        if n == 0 {
-            return Self::default();
-        }
-        Self {
-            bytes: String::with_capacity(n.saturating_mul(12)),
-            entries: Vec::with_capacity(n),
-            table: vec![Self::EMPTY; n.saturating_mul(2).next_power_of_two().max(8)],
-        }
-    }
-
-    fn slot_mut(&mut self, key: &str) -> &mut usize {
-        if (self.entries.len() + 1) * 2 > self.table.len() {
-            let cap = (self.table.len() * 2).max(16);
-            let mask = cap - 1;
-            let mut table = vec![Self::EMPTY; cap];
-            for (i, &(off, len, _)) in self.entries.iter().enumerate() {
-                let mut slot =
-                    Self::hash(&self.bytes[off as usize..(off + len) as usize]) as usize & mask;
-                while table[slot] != Self::EMPTY {
-                    slot = (slot + 1) & mask;
-                }
-                table[slot] = i as u32;
-            }
-            self.table = table;
-        }
-        let mask = self.table.len() - 1;
-        let mut slot = Self::hash(key) as usize & mask;
-        loop {
-            let idx = self.table[slot];
-            if idx == Self::EMPTY {
-                let next = self.entries.len();
-                self.entries
-                    .push((self.bytes.len() as u32, key.len() as u32, 0));
-                self.bytes.push_str(key);
-                self.table[slot] = next as u32;
-                return &mut self.entries[next].2;
-            }
-            let (off, len, _) = self.entries[idx as usize];
-            if &self.bytes[off as usize..(off + len) as usize] == key {
-                return &mut self.entries[idx as usize].2;
-            }
-            slot = (slot + 1) & mask;
-        }
-    }
-
-    #[inline]
-    fn next_occurrence(&mut self, key: &str) -> usize {
-        let count = self.slot_mut(key);
-        let current = *count;
-        *count = current + 1;
-        current
-    }
-
-    fn seeded<'a>(identities: impl Iterator<Item = &'a str>, est: usize) -> Self {
-        let mut counts = Self::with_capacity(est);
-        for identity in identities {
-            let (text, min) = identity
+    fn numbered<'a>(
+        &'a self,
+        kept: &'a dyn template::Kept,
+        prefix: usize,
+    ) -> impl Iterator<Item = alloc::borrow::Cow<'a, str>> {
+        use alloc::borrow::Cow;
+        let mut counts = BTreeMap::new();
+        for i in 0..prefix {
+            let id = kept.at(i);
+            let (key, next) = id
                 .strip_prefix('d')
-                .and_then(|rest| rest.split_once(':'))
-                .and_then(|(n, t)| Some((t, n.parse::<usize>().ok()? + 1)))
-                .unwrap_or((identity, 1));
-            let count = counts.slot_mut(text);
-            *count = (*count).max(min);
+                .and_then(|s| s.split_once(':'))
+                .and_then(|(n, key)| Some((key, n.parse::<usize>().ok()? + 1)))
+                .unwrap_or((id, 1));
+            let count = counts.entry(key).or_insert(0usize);
+            *count = (*count).max(next);
         }
-        counts
-    }
-}
-
-/// A typed key's identity: itself at its first occurrence, numbered after.
-fn numbered_from(text: &str, repeats: &mut KeyCounter) -> String {
-    match repeats.next_occurrence(text) {
-        0 => text.to_owned(),
-        occurrence => format!("d{occurrence}:{text}"),
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            let key = &self.text[start..end];
+            start = end;
+            let n = counts.entry(key).or_default();
+            let id = if *n == 0 {
+                Cow::Borrowed(key)
+            } else {
+                Cow::Owned(format!("d{n}:{key}"))
+            };
+            *n += 1;
+            id
+        })
     }
 }
 pub mod mounted;

@@ -21,12 +21,6 @@ final class AppRouteSheets {
   private var chromeChanged = false
   func changedChrome() { chromeChanged = true }
 
-  // A change in fit can leave every sheet's native bounds and safe area unchanged.
-  @MainActor func fitChanged() {
-    inspector.measure()
-    for sheet in windows { sheet.measure() }
-  }
-
   var transitioning: Bool { applying || ending != nil || pending != nil }
 
   // AppKit can finish presentation before the page receives its first local allocation.

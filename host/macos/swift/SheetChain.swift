@@ -58,8 +58,8 @@ private final class SheetSource {
 
   func changed(_ pane: AppRoutePane, _ host: SessionView) {
     // A presenter change can leave its child's own allocation untouched.
-    for child in host.routeSheets.windows where child.sheetParent === pane.window {
-      child.measure()
+    for child in pane.window?.sheets ?? [] {
+      (child.contentView as? AppRoutePane)?.onLayout?()
     }
   }
 }

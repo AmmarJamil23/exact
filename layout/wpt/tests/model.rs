@@ -23,11 +23,13 @@ mod baseline;
 mod controls;
 mod definite;
 mod fieldset;
+mod first_line;
 mod flow;
 mod grid_labels;
 mod grid_tracks;
 mod inline_spacing;
 mod replaced_flow;
+mod subgrid;
 mod tables;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,6 +98,7 @@ struct Resolved {
     grid_line_names: [Option<exact_layout_grid::GridLineNames>; 2],
     grid_placement_raw: [[String; 2]; 2],
     track_lists: [Option<String>; 4],
+    subgrid: Option<subgrid::SharedTracks>,
     abspos_align_self: Option<String>,
     abspos_justify_self: Option<String>,
     replaced: Option<ReplacedInfo>,
@@ -171,6 +174,7 @@ fn compute(
                     ["auto".to_owned(), "auto".to_owned()],
                 ],
                 track_lists: [None, None, None, None],
+                subgrid: None,
                 abspos_align_self: None,
                 abspos_justify_self: None,
                 replaced: None,
@@ -472,6 +476,7 @@ fn compute(
             name == "html" || (name == "body" && root_overflow == [Overflow::Visible; 2]);
         let flex_parent = formatting_parent.is_some_and(|id| flex(styles[id].display));
         let grid_parent = formatting_parent.is_some_and(|id| grid(styles[id].display));
+        let subgrid = subgrid::shared_tracks(&rules, grid_parent && grid(display))?;
         let block_parent = formatting_parent.is_some_and(|id| {
             matches!(
                 styles[id].display,
@@ -529,6 +534,11 @@ fn compute(
                     }
                     continue;
                 }
+                "grid-template-rows" | "grid-template-columns" if subgrid.is_some() => {
+                    reading_extras.push_str(&format!("{name}:{value};"));
+                    continue;
+                }
+                "row-gap" | "column-gap" if subgrid.is_some() && value == "normal" => continue,
                 "overflow-x" | "overflow-y" => {
                     overflow[usize::from(name == "overflow-y")] = match value.as_str() {
                         "hidden" => Overflow::Hidden,
@@ -833,6 +843,7 @@ fn compute(
             grid_line_names: [None, None],
             grid_placement_raw,
             track_lists,
+            subgrid,
             abspos_align_self,
             abspos_justify_self,
             replaced,
@@ -939,27 +950,8 @@ pub fn convert_with_overrides(
         let parent_display = parent_id.map(|id| styles[id].display);
         styles[index].apply_grid_tracks(&mut style.style, parent_display, &mut tree.calc)?;
         if let Some(pid) = parent_id.filter(|&pid| grid(styles[pid].display)) {
-            let parent_explicit = [
-                computed[pid].style.grid.columns.len(),
-                computed[pid].style.grid.rows.len(),
-            ];
-            for axis in 0..2 {
-                let empty_names = exact_layout_grid::GridLineNames::default();
-                let names = styles[pid].grid_line_names[axis]
-                    .as_ref()
-                    .unwrap_or(&empty_names);
-                let pair = names
-                    .resolve_pair(
-                        [
-                            &styles[index].grid_placement_raw[axis][0],
-                            &styles[index].grid_placement_raw[axis][1],
-                        ],
-                        parent_explicit[axis],
-                        true,
-                    )
-                    .map_err(str::to_owned)?;
-                style.style.grid_item.placement[axis] = pair;
-            }
+            style.style.grid_item.placement =
+                styles[index].grid_placement(&styles[pid], &computed[pid].style.grid)?;
         }
         if let Some(ref rep) = styles[index].replaced {
             leaves[index] = Some(rep.measurement(
@@ -973,7 +965,7 @@ pub fn convert_with_overrides(
     let mut before_boxes: Vec<Option<(parity::Computed, String)>> =
         (0..styles.len()).map(|_| None).collect();
     let rem = styles.first().map_or(16., |r| r.font.size);
-    for (index, maybe_before) in doc.before_cascades().enumerate() {
+    for (index, maybe_before) in doc.sheet_cascades(crate::css::Subject::Before).enumerate() {
         let Some(before_cascade) = maybe_before? else {
             continue;
         };
@@ -995,8 +987,11 @@ pub fn convert_with_overrides(
     }
     fieldset::prepare(doc, &styles, &mut computed)?;
     let generated = before_boxes.iter().any(Option::is_some);
+    let formatted = first_line::prepare(doc, &styles, &computed, generated)?;
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
-    independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
+    if formatted.lines.is_empty() {
+        independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
+    }
     let mut nodes = vec![NodeKey::default(); styles.len()];
     let mut glyphs = BTreeMap::new();
     let mut buttons = BTreeMap::new();
@@ -1023,6 +1018,7 @@ pub fn convert_with_overrides(
         nodes: &mut nodes,
         fixed_grids: vec![false; styles.len()],
         fixed_lines: BTreeMap::new(),
+        single_lines: &formatted.lines,
         atomic_tables: BTreeSet::new(),
     };
     add.fixed_lines = add.baseline_lines().unwrap_or_default();
@@ -1047,6 +1043,7 @@ pub fn convert_with_overrides(
         }
     }
     trim::apply(doc, &styles, &nodes, &mut tree)?;
+    subgrid::apply(doc, &styles, &nodes, &mut tree)?;
     let before_reading = before_boxes
         .into_iter()
         .map(|b| b.map(|(_, css)| css))
@@ -1080,6 +1077,7 @@ pub fn convert_with_overrides(
         reading: crate::reading::Styles {
             elements,
             before: before_reading,
+            first: formatted.rules,
         },
         rtl,
         area,
@@ -1106,6 +1104,7 @@ struct Build<'a, 'doc, 'font> {
     nodes: &'a mut [NodeKey],
     fixed_grids: Vec<bool>,
     fixed_lines: BTreeMap<usize, LeafMetrics>,
+    single_lines: &'a BTreeMap<usize, LeafMetrics>,
     atomic_tables: BTreeSet<usize>,
 }
 
@@ -1285,6 +1284,7 @@ impl Build<'_, '_, '_> {
                 .any(|child| matches!(child, Child::Text(t) if !css_whitespace(t)))
             && self.independent_replaced_sizes(index);
         let atomic_gaps = local_scroll || (!maintained_space && self.atomic_gaps(index, &children));
+        let zero_spaces = self.zero_grid_spaces(index, &children);
         let body = node.name == "body" && !maintained_space;
         let local_geometry =
             body && self.styles[0].unstyled && style.unstyled && self.local_geometry_only(index);
@@ -1344,9 +1344,8 @@ impl Build<'_, '_, '_> {
                     if !verified_font && self.precedes_floats(index) {
                         continue;
                     }
-                    if !verified_font {
-                        if let Some(&line) = self.fixed_lines.get(&index) {
-                            self.add_lines(key, style.writing, text, line)?;
+                    if !verified_font && !zero_spaces {
+                        if self.add_fixed_lines(index, key, text)? {
                             continue;
                         }
                         if unmeasured_text || node.parent.is_some_and(|p| self.fixed_grids[p]) {

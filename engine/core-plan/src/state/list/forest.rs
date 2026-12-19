@@ -84,6 +84,12 @@ impl Sole for Sites<'_> {
         self.keeps_window(region)
     }
 
+    fn tracks_owned(&self) -> bool {
+        false
+    }
+
+    fn entered_fill(&self) {}
+
     fn selects_panels(&self) -> bool {
         self.preserved.is_none()
     }

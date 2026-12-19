@@ -114,14 +114,21 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
     assert!(uses_share(&plan));
     let inputs = CapturedInputs::for_plan(&plan, true, false, false, false).unwrap();
     assert!(inputs.shown);
-    for field_drain in [true, false] {
+    for (field_drain, companion) in [(true, true), (false, true), (true, false), (false, false)] {
         let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
         if field_drain {
-            emit_drain(Some(inputs), &mut sources, &mut header, &mut registry);
+            emit_drain(
+                Some(inputs),
+                companion,
+                &mut sources,
+                &mut header,
+                &mut registry,
+            );
         }
         emit(
             Some(inputs),
             Commands {
+                companion,
                 field_drain,
                 share: true,
                 reveal: true,
@@ -146,6 +153,15 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
         for name in ["take_host_commands", "acknowledge_host_commands"] {
             assert_eq!(header.matches(name).count(), 1);
             assert_eq!(registry.matches(name).count(), 1);
+        }
+        let receipt = if companion {
+            "exact_images_clock_shown_acknowledge_host_commands"
+        } else {
+            "exact_clock_shown_acknowledge_host_commands"
+        };
+        for output in [&header, &registry] {
+            assert!(output.contains("exact_clock_shown_take_host_commands"));
+            assert!(output.contains(receipt));
         }
         assert_eq!(registry.matches("func applyWindowScheme(").count(), 1);
     }

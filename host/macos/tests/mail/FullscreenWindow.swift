@@ -110,6 +110,27 @@ extension ExactMacAppDelegate {
       precondition(dialogs.inputWindow === child && dialog.sheetParent === window)
       precondition(
         abs(child.contentView!.bounds.height - dialog.contentLayoutRect.height / 2) < 1)
+      let detail = host.views[find("detail-sheet")!]!
+      child.contentView!.additionalSafeAreaInsets = NSEdgeInsets(
+        top: 13, left: 0, bottom: 0, right: 0)
+      for top in [17, 23] {
+        dialog.contentView!.additionalSafeAreaInsets = NSEdgeInsets(
+          top: CGFloat(top), left: 0, bottom: 0, right: 0)
+        until("independent nested sheet insets") {
+          review.frame.minY == CGFloat(top) && detail.frame.minY == 13
+            && find("chain").flatMap { host.snapshot?.text($0) } == "13,\(top)"
+        }
+      }
+      let initialTop = host.safeAreaInsets.top
+      host.additionalSafeAreaInsets = NSEdgeInsets(top: 8, left: 0, bottom: 0, right: 0)
+      until("document inset from nested dialog") {
+        host.safeAreaInsets.top > initialTop && review.frame.minY == 23 && detail.frame.minY == 13
+          && find("document-inset").flatMap { host.snapshot?.text($0) }
+            == String(Int(host.safeAreaInsets.top.rounded()))
+      }
+      host.additionalSafeAreaInsets = .init()
+      dialog.contentView!.additionalSafeAreaInsets = .init()
+      until("presenter cleared") { review.frame.minY == 0 && detail.frame.minY == 13 }
       for share in [0.75, 0.5] {
         press("resize-parent")
         checkHeight(share, children: 1)

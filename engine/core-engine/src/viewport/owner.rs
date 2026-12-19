@@ -348,7 +348,14 @@ where
             .string(exact_core::scene_delta::StringProperty::NavigationKey)
             .is_some();
         #[cfg(exact_native)]
+        let dialog = snapshot
+            .row::<exact_scene::Dialog>(owner.node)
+            .is_some_and(|(row, _)| row.kind == 1);
+        #[cfg(not(exact_native))]
+        let dialog = false;
+        #[cfg(exact_native)]
         let mounted = mounted
+            || dialog
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
@@ -369,7 +376,8 @@ where
         });
         #[cfg(not(exact_native))]
         let scroll_bar = None;
-        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, scroll_bar)
+        let Ok(changed) =
+            session.update_owner(slot, next, modal_route, resize_content, scroll_bar, dialog)
         else {
             return Verdict::CommitRefused;
         };

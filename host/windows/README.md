@@ -400,6 +400,12 @@ select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
 
+In Notes, type enough words to wrap onto a second line. Double-click
+the empty space after the first line. The last word on that line
+should be selected. Drag down to include the next word, then back
+to the empty space. Type X and undo. Press **Home** to return to
+the start of the first line.
+
 In Notes, paste two words separated by a tab. Put the caret just after
 the tab and press **Ctrl+Backspace**. Both words should remain. Undo,
 then press **Ctrl+Shift+Left** to select just the tab. Try two tabs in
@@ -623,6 +629,18 @@ In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
 on one line and `the museum*` on the next. The words on both lines
 are italic. Start the second line with `- [ ] ` to make a separate
 task. The stars no longer pair. Undo to restore the continuation.
+
+Try a table between two long sections. Paste these lines together
+without a blank line. Delete the middle line and its line break.
+The tildes now open a code block and the heading loses its bold
+weight. Undo to restore the table and heading.
+
+```text
+City | Visits
+--- | ---
+~~~ | *two*
+## Next stop
+```
 
 ## Compare hardware and software field painting
 

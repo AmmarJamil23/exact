@@ -10,6 +10,10 @@ struct WindowReads<'a> {
 }
 
 impl exact_core_regions::template::Sole for WindowReads<'_> {
+    fn keeps(&self, _: &Plan, _: u32, _: bool) -> bool {
+        false
+    }
+
     fn tracks_owned(&self) -> bool {
         true
     }
@@ -31,10 +35,14 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
         self.facts = Some(Rc::new(*facts.downcast().expect("window row panel facts")));
     }
 
+    fn keeps_window(&self, _: u32) -> bool {
+        false
+    }
     fn selects_panels(&self) -> bool {
         false
     }
 
+    fn begin(&mut self) {}
     fn charge_outer(&mut self, _: &Plan, bytes: usize) -> Result<(), Trap> {
         self.left = self
             .left
@@ -42,9 +50,22 @@ impl exact_core_regions::template::Sole for WindowReads<'_> {
             .ok_or_else(|| Trap::ValueTooLarge { pc: 0 }.at(ReadSite::Region(self.region)))?;
         Ok(())
     }
-
     fn release_outer(&mut self, bytes: usize) {
         self.left = self.left.saturating_add(bytes);
+    }
+    fn placed(&mut self, _: &str, _: SlotId) -> bool {
+        false
+    }
+    fn replaced(&mut self, _: &[SlotId]) {}
+    fn retiring(&mut self, _: &[SlotId]) {}
+    fn before_kept(
+        &mut self,
+        _: &Plan,
+        _: SlotId,
+        _: &mut dyn Scope,
+        _: &Turn<'_>,
+    ) -> Result<(), Trap> {
+        Ok(())
     }
 
     fn render(
@@ -170,17 +191,10 @@ impl List {
         };
         // Only inputs read exclusively by captured checks can bypass the subtree.
         let style = window.style.and_then(|style| {
-            let cell = if reads.is_empty() {
-                match style.reads.len() {
-                    0 => None,
-                    1 => style.reads.iter().next().copied(),
-                    _ => Some(usize::MAX),
-                }
-            } else {
-                let cell = style.reads.difference(&reads).next().copied();
+            let cell = style.reads.difference(&reads).next().copied();
+            if !reads.is_empty() {
                 reads.extend(&style.reads);
-                cell
-            };
+            }
             cell.map(|cell| (cell, Rc::new(style)))
         });
         Ok(RenderedChild {

@@ -855,12 +855,8 @@ impl List {
                     };
                     *popped += removed;
                     let rem = buf.len() - *popped;
-                    if rem == 0 || (buf.capacity() > 64 && rem * 4 < buf.capacity()) {
-                        *buf = if rem == 0 {
-                            Default::default()
-                        } else {
-                            Rc::new(buf[..rem].to_vec())
-                        };
+                    if compact_after_trim(buf.capacity(), rem) {
+                        *buf = Rc::new(buf[..rem].to_vec());
                         *popped = 0;
                     }
                 } else if front {

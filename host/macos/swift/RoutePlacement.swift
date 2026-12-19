@@ -1,19 +1,6 @@
 import AppKit
 
 extension SessionView {
-  func reportRoute(
-    _ id: ExactContentOwnerId, content: AppRoutePane?
-  ) {
-    guard let status = routeOwners.update(self, id, content: content),
-      !macCoreOffMain
-    else { return }
-    if status > 0 {
-      take()
-    } else if status == 0 {
-      refreshNavigationInsets(self, route: id.node)
-    }
-  }
-
   func attachRoute(_ id: ExactContentOwnerId, to pane: AppRoutePane) -> Bool {
     guard !retired, let snapshot, let window, let page = views[id.node],
       snapshot.node(id.node)?.generation == id.generation,

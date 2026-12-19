@@ -206,7 +206,7 @@ impl Forest {
                     return None;
                 }
                 let mut keyed = Vec::with_capacity(places.len());
-                let mut key_buf = String::new();
+                let mut scratch = Default::default();
                 for place in places.iter() {
                     let index = place.as_number()? as usize;
                     let item = items.get(index)?;
@@ -214,24 +214,24 @@ impl Forest {
                         frame: Item::row(scope, Some(region), item, index),
                         beyond: Default::default(),
                     };
-                    let raw = key.run(p, &mut frame).ok()?;
+                    let raw = key.run_with(&mut scratch, p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
-                    crate::typed_into(key.return_pc(), &raw, &mut key_buf).ok()?;
-                    let collides_survivor = kept.identity_index(&key_buf).is_some_and(|old_idx| {
+                    let identity = crate::typed(key.return_pc(), &raw).ok()?;
+                    let collides_survivor = kept.identity_index(&identity).is_some_and(|old_idx| {
                         runs.iter()
                             .any(|&(o, _, l)| old_idx >= o && old_idx < o + l)
                     });
                     if collides_survivor
                         || keyed
                             .iter()
-                            .any(|(_, k): &(usize, Keyed)| k.identity == key_buf)
+                            .any(|(_, k): &(usize, Keyed)| k.identity == identity)
                     {
                         return None;
                     }
                     keyed.push((
                         index,
                         Keyed {
-                            identity: key_buf.clone(),
+                            identity,
                             bytes: raw.text_len().saturating_add(24),
                             key: raw,
                             item: item.clone(),

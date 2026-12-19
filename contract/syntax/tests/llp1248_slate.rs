@@ -341,6 +341,21 @@ fn multiline_route_with_a_declaration_name_keeps_its_child_block() {
 }
 
 #[test]
+fn braced_match_with_aligned_arms_preserves_a_nested_match() {
+    let source = r#"fn sum(x: number?, y: number?) -> number =
+  match x {
+  case some(a) => match y { case some(b) => a + b, case none => a },
+  case none => 0
+  }
+"#;
+    let before = parse_source_partial_raw(source, 0).unwrap();
+    let slate = format_slate(source).unwrap();
+    let after = parse_source_partial_raw(&slate, 0).unwrap();
+    assert!(semantic_eq(before, after));
+    assert_eq!(format_slate(&slate).unwrap(), slate);
+}
+
+#[test]
 fn matches_in_ternary_arms_keep_their_braces() {
     let source = "fn f(x: number?) -> number = true ? match x {\n  case some(y) => y,\n  case none => 0\n} : match x {\n  case some(y) => 1,\n  case none => 2\n}\n";
     let slate = format_slate(source).unwrap();

@@ -81,34 +81,6 @@ struct Walk<'a, G> {
     inside_panel: bool,
     first_branch: Option<usize>,
     row_region: Option<u32>,
-    arg_buf: Vec<Value>,
-    prop_caches: Vec<Vec<Option<(Value, alloc::collections::BTreeSet<usize>)>>>,
-}
-
-impl<'a, G> Walk<'a, G> {
-    fn new(
-        forest: &'a Forest,
-        p: &'a Plan,
-        previous: &'a Instances<Value>,
-        writes: &'a LocalWrites<Value>,
-        live: &'a mut Instances<Value>,
-        gate: &'a mut G,
-        row_region: Option<u32>,
-    ) -> Self {
-        Self {
-            forest,
-            p,
-            previous,
-            writes,
-            live,
-            gate,
-            inside_panel: false,
-            first_branch: None,
-            row_region,
-            arg_buf: Vec::new(),
-            prop_caches: Vec::new(),
-        }
-    }
 }
 
 /// A whole render, as [`Forest::render`], through `gate`.
@@ -122,7 +94,17 @@ pub fn render<G: Gate>(
     hook: &mut Hook<'_>,
 ) -> Result<(Vec<Node<Value>>, Instances<Value>), Trap> {
     let (mut live, mut rows, mut run) = (Instances::default(), Vec::new(), Run::new(hook));
-    let mut walk = Walk::new(forest, p, previous, writes, &mut live, gate, None);
+    let mut walk = Walk {
+        forest,
+        p,
+        previous,
+        writes,
+        live: &mut live,
+        gate,
+        inside_panel: false,
+        first_branch: None,
+        row_region: None,
+    };
     walk.append(
         (forest.tree.root, Cow::Borrowed("")),
         scope,
@@ -153,7 +135,17 @@ pub fn occurrence<G: Gate>(
         .as_deref_mut()
         .and_then(|h| h.row_style(region))
         .map(|_| region);
-    let mut walk = Walk::new(forest, p, previous, writes, live, gate, row_region);
+    let mut walk = Walk {
+        forest,
+        p,
+        previous,
+        writes,
+        live,
+        gate,
+        inside_panel: false,
+        first_branch: None,
+        row_region,
+    };
     let earlier = scope.reads().map(core::mem::take);
     let mut frame = Item {
         context: context.clone(),
@@ -307,7 +299,7 @@ impl<G: Gate> Walk<'_, G> {
         let (forest, p) = (self.forest, self.p);
         let reuse = self.gate.reuse_fields();
         let mut last_expr: Option<(exact_plan::Code, Value)> = None;
-        forest.evaluate_node(p, declaration, path, |entry, body| {
+        forest.evaluate_node(p, declaration, path, |entry, steps| {
             let (field, bid) = (entry.field, entry.binding);
             let expr = p.binding(bid).expr;
             let text = field.unsets_on_refusal();
@@ -320,10 +312,10 @@ impl<G: Gate> Walk<'_, G> {
                     return Ok(Some(value.clone()));
                 }
             }
-            let (value, pc) = match body {
-                Some(body) => (
-                    run.evaluate(body, p, scope, self.row_region),
-                    body.return_pc(),
+            let (value, pc) = match steps {
+                Some(steps) => (
+                    run.evaluate(steps, p, scope, self.row_region),
+                    steps.return_pc(),
                 ),
                 None => (super::eval_literal(p, expr), expr.len as usize - 1),
             };
@@ -499,7 +491,6 @@ impl<G: Gate> Walk<'_, G> {
                     })
                     .map_err(|e| e.at(ReadSite::Region(i)))?,
                 Site::Use(id) => self.without_row(true, |this| {
-                    let cache = this.prop_caches.pop().unwrap_or_default();
                     let caller = run.caller(context, scope);
                     let mut call = forest.enter_component(
                         p,
@@ -508,13 +499,11 @@ impl<G: Gate> Walk<'_, G> {
                         this.previous,
                         this.writes,
                         this.live,
-                        &mut this.arg_buf,
-                        cache,
-                        &mut run.scratch,
+                        run,
                     )?;
                     let child = call.frame.context.clone();
                     let next_slots = ScopePath::enter(&call.link);
-                    let res = if let Some(wrapper_id) = (split && call.can_split)
+                    let result = if let Some(wrapper_id) = (split && call.can_split)
                         .then(|| single_node(forest, call.body))
                         .flatten()
                     {
@@ -539,11 +528,11 @@ impl<G: Gate> Walk<'_, G> {
                             next_slots,
                         )
                     };
-                    if let Some(mut cache) = call.frame.take_cache() {
+                    if let super::super::Props::Lazy { mut cache, .. } = call.frame.props {
                         cache.clear();
-                        this.prop_caches.push(cache);
+                        run.props = cache;
                     }
-                    res
+                    result
                 })?,
                 Site::Slot(slot_idx) => {
                     let sl = &p.component_slots[slot_idx as usize];

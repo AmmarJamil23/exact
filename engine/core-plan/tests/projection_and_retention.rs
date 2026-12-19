@@ -305,6 +305,9 @@ component App:
     // Full zero-survivor swap then partial reorder with moved rows.
     s.action(ActionsId(0), &[Value::list(other)]).unwrap();
     drain(&mut s);
+    s.action(ActionsId(0), &[Value::list(all[..50].to_vec())])
+        .unwrap();
+    drain(&mut s);
     let mut reordered = Vec::with_capacity(60);
     reordered.extend_from_slice(&all[40..60]);
     reordered.extend_from_slice(&all[10..40]);
@@ -328,7 +331,10 @@ component App:
     }
     let live_peak = live_bytes();
     // A refused action at high water must leave the mounted rows intact.
+    let before = all_texts(&s);
     assert!(s.action(ActionsId(0), &[Value::Number(1.0)]).is_err());
+    assert_eq!(all_texts(&s), before);
+    drop(before);
     s.action(ActionsId(0), &[initial.clone()]).unwrap();
     drain(&mut s);
     let live_trimmed = live_bytes();
@@ -475,4 +481,29 @@ fn settlement_direct_loads_dynamic_reads_and_multi_write_last_write_wins() {
     // Switching back to `flag = true` observes the previously stored `L1`.
     s.action(ActionsId(0), &[Value::Bool(true)]).unwrap();
     assert_eq!(all_texts(&s), ["L1", "5"]);
+}
+
+#[test]
+fn settlement_respects_a_linked_evaluator() {
+    let plan = compile_frames(
+        r#"component App:
+  state label = "before"
+  action update:
+    label = "after"
+  view:
+    text label
+"#,
+    );
+    let mut links = dynamic_links();
+    links.run = Some(|steps, plan, scope| {
+        let value = exact_core_eval::run(steps, plan, scope)?;
+        if steps.last().is_some_and(|s| s.pc == 5) && value == Value::str("after") {
+            return Ok(Value::str("linked"));
+        }
+        Ok(value)
+    });
+    let mut s = boot_selected(&plan, 1, Default::default(), "/", 0., links).unwrap();
+    s.action(ActionsId(0), &[]).unwrap();
+    assert_eq!(s.slot(SlotsId(0)), Some(&Value::str("after")));
+    assert_eq!(all_texts(&s), ["linked"]);
 }

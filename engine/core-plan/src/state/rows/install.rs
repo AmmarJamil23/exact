@@ -21,7 +21,7 @@ pub(super) struct Staged {
 
 /// The order a turn leaves, with the positions it leaves.
 struct Order {
-    at: index::PositionMap,
+    at: PositionMap,
     duplicates: bool,
     moves: Moves,
 }
@@ -31,7 +31,7 @@ enum Moves {
     /// patch's entries for them, in order.
     Appended(Vec<usize>),
     /// The order cut to its first occurrences.
-    Truncated(usize),
+    Truncated(usize, Option<Vec<Kept>>),
     /// Each position filled from where its occurrence stands or from the patch's entry.
     Moved {
         sources: Vec<Source>,
@@ -90,59 +90,26 @@ impl Rows {
 
     /// Stage the readers and the order `patch` leaves, its nested patches' first.
     fn prepare(&self, patch: &mut Patch) {
-        type ReaderEdits = BTreeMap<usize, Vec<(alloc::rc::Rc<str>, bool)>>;
-        let mut reader_edits = ReaderEdits::new();
-        let mut inner_edits = ReaderEdits::new();
-        let queue = |edits: &mut ReaderEdits,
-                     id: &alloc::rc::Rc<str>,
-                     before: &BTreeSet<usize>,
-                     after: &BTreeSet<usize>| {
-            if before == after {
-                return;
-            }
-            for &cell in before.symmetric_difference(after) {
-                edits
-                    .entry(cell)
-                    .or_default()
-                    .push((alloc::rc::Rc::clone(id), after.contains(&cell)));
-            }
-        };
-        let nested_cells = |kept: Option<&Kept>| {
-            let mut cells = BTreeSet::new();
-            for n in kept.into_iter().flat_map(|k| &k.nested) {
-                n.rows.cells(None, &mut cells);
-            }
-            cells
-        };
+        let mut readers = readers::Edits::default();
+        let mut inner = readers::Edits::default();
         let empty = BTreeSet::new();
         for (id, new) in &patch.kept {
-            let after = new.as_ref();
-            if patch.all_replaced && after.is_none() {
-                continue;
-            }
-            let old = (!patch.all_replaced).then(|| self.get(id)).flatten();
-            let same_reads = matches!(
-                (old, after),
-                (Some(o), Some(a)) if alloc::rc::Rc::ptr_eq(&o.reads, &a.reads)
+            let old = if patch.all_replaced {
+                None
+            } else {
+                self.get(id)
+            };
+            let new = new.as_ref();
+            readers.change(
+                id,
+                old.map_or(&empty, |k| &k.reads),
+                new.map_or(&empty, |k| &k.reads),
             );
-            if !same_reads {
-                queue(
-                    &mut reader_edits,
-                    id,
-                    old.map_or(&empty, |k| &*k.reads),
-                    after.map_or(&empty, |k| &*k.reads),
-                );
-            }
-            if old.is_some_and(|k| !k.nested.is_empty())
-                || after.is_some_and(|k| !k.nested.is_empty())
-            {
-                queue(
-                    &mut inner_edits,
-                    id,
-                    &nested_cells(old),
-                    &nested_cells(after),
-                );
-            }
+            inner.change(
+                id,
+                &nested_cells(old.map_or(&[], |k| &k.nested)),
+                &nested_cells(new.map_or(&[], |k| &k.nested)),
+            );
         }
         let mut nested_edits = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (id, at, nested) in &mut patch.nested {
@@ -160,21 +127,10 @@ impl Rows {
                 n.rows.cells(None, &mut before);
                 n.rows.cells(edits.get(&at).map(|p| &**p), &mut after);
             }
-            queue(&mut inner_edits, &kept.identity, &before, &after);
+            inner.change(&kept.identity, &before, &after);
         }
-        let apply = |base: &readers::Readers, edits: ReaderEdits| {
-            (patch.all_replaced || !edits.is_empty()).then(|| {
-                let mut next = if patch.all_replaced {
-                    readers::Readers::default()
-                } else {
-                    base.clone()
-                };
-                next.apply_edits(edits);
-                next
-            })
-        };
-        patch.staged.readers = apply(&self.readers, reader_edits);
-        patch.staged.inner = apply(&self.inner, inner_edits);
+        patch.staged.readers = readers.stage(&self.readers, patch.all_replaced);
+        patch.staged.inner = inner.stage(&self.inner, patch.all_replaced);
         patch.staged.order = self.stage_order(patch);
     }
 
@@ -204,14 +160,14 @@ impl Rows {
             }
         };
         if let Some(order) = &patch.order {
-            let mut at = index::PositionMap::default();
+            let mut at = PositionMap::default();
             for (i, id) in order.iter().enumerate() {
-                at.insert(alloc::rc::Rc::clone(id), i);
+                at.insert(id.clone(), i);
             }
             let sources = (order.iter())
                 .map(|id| match entries.get(&**id) {
                     Some(&j) => Source::Patch(j),
-                    None => Source::Kept(self.at[id]),
+                    None => Source::Kept(self.position(id)),
                 })
                 .collect();
             return Some(Order {
@@ -228,9 +184,9 @@ impl Rows {
                 at.remove(id);
             }
         }
-        let inserted = |at: &mut index::PositionMap| {
+        let inserted = |at: &mut PositionMap| {
             for (position, id) in &runs.inserted {
-                at.insert(alloc::rc::Rc::clone(id), *position);
+                at.insert(id.clone(), *position);
             }
         };
         let moves = if runs.runs == [(0, 0, old)] {
@@ -246,23 +202,16 @@ impl Rows {
                 moved(sources.collect(), 2 * old)
             }
         } else if runs.inserted.is_empty() && runs.runs == [(0, 0, new)] && new <= old {
-            for kept in &self.kept[new..] {
-                at.remove(&kept.identity);
-            }
-            if (new == 0 && self.kept.capacity() > 0)
-                || (self.kept.capacity() > 64 && new * 4 < self.kept.capacity())
-            {
-                moved((0..new).map(source).collect(), 0)
-            } else {
-                Moves::Truncated(new)
-            }
+            let compact =
+                compact_after_trim(self.kept.capacity(), new).then(|| Vec::with_capacity(new));
+            Moves::Truncated(new, compact)
         } else {
             let mut sources = vec![Source::Kept(0); new];
             for &(o, n, l) in &runs.runs {
                 for k in 0..l {
                     sources[n + k] = source(o + k);
                     if o != n {
-                        at.insert(alloc::rc::Rc::clone(&self.kept[o + k].identity), n + k);
+                        at.insert(self.kept[o + k].identity.clone(), n + k);
                     }
                 }
             }
@@ -329,9 +278,13 @@ impl Rows {
                             self.kept.push(kept);
                         }
                     }
-                    Moves::Truncated(len) => {
+                    Moves::Truncated(len, compact) => {
                         self.kept.truncate(len);
                         self.replace(&mut fresh, len);
+                        if let Some(mut rows) = compact {
+                            rows.append(&mut self.kept);
+                            self.kept = rows;
+                        }
                     }
                     Moves::Moved {
                         sources,
@@ -366,7 +319,7 @@ impl Rows {
         }
         self.bytes = patch.bytes;
         for (identity, k, nested) in patch.nested {
-            let i = self.at[&identity];
+            let i = self.position(&identity);
             let kept = &mut self.kept[i];
             let before = kept.nested[k].rows.bytes;
             kept.nested[k].rows.install(nested, live);
@@ -375,7 +328,7 @@ impl Rows {
     }
 
     /// Put each rendered occurrence the patch holds where it stands, below `len`.
-    fn replace(&mut self, fresh: &mut [(alloc::rc::Rc<str>, Option<Kept>)], len: usize) {
+    fn replace(&mut self, fresh: &mut [(Rc<str>, Option<Kept>)], len: usize) {
         for (identity, kept) in fresh {
             if let Some(&i) = self.at.get(identity).filter(|&&i| i < len) {
                 if let Some(kept) = kept.take() {

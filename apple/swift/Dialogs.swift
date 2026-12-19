@@ -313,7 +313,41 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     }
     return owner
   }
-  private final class SheetController: UIViewController {
+  func dialogOrigin(_ id: UInt32, _ frame: CGRect) -> CGPoint {
+    (controllers[id] as? SheetController)?.measured == true ? frame.origin : .zero
+  }
+
+  final class SheetController: UIViewController {
+    var measured = false
+    var report: ((SheetController) -> Void)?
+    private var pending = false
+
+    // Coalesce callbacks from the same layout. A scene application may start the next one.
+    func scheduleReport() {
+      guard report != nil, !pending else { return }
+      pending = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.pending = false
+        self.report?(self)
+      }
+    }
+
+    override func viewDidLayoutSubviews() {
+      super.viewDidLayoutSubviews()
+      scheduleReport()
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+      super.viewSafeAreaInsetsDidChange()
+      scheduleReport()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+      super.viewDidDisappear(animated)
+      scheduleReport()
+    }
+
     weak var configuredSheet: UISheetPresentationController?
     var heights: String?
   }
@@ -441,6 +475,9 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     controller.view = content
     controller.modalPresentationStyle = r.kind == 3 ? .popover : .pageSheet
     if let sheet = controller as? SheetController {
+      if let generation = s.node(id)?.generation {
+        bindDialogOwner(host, sheet, id, generation)
+      }
       configure(sheet, r)
     } else if r.kind == 4 {
       controller.sheetPresentationController?.detents = [.medium(), .large()]
@@ -693,7 +730,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
         #endif
         root.removeFromSuperview()
         parent.addSubview(root)
-        root.frame.origin = .zero
+        root.frame.origin = dialogOrigin(id, root.frame)
       }
       if let alert = controllers[id] as? UIAlertController {
         alert.title = text(id)
@@ -1332,3 +1369,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
 func retainDepartingDialogLayers(_ view: SessionView, replaced: [UInt32], animated: Bool) {
   view.dialogues.retainDepartingLayers(replaced: replaced, animated: animated)
 }
+
+@MainActor private func bindDialogOwner(
+  _: some UIView, _: DialogHost.SheetController, _: UInt32, _: UInt32
+) {}

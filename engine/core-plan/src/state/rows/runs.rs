@@ -9,7 +9,7 @@ use crate::vocab::no_std_prelude::*;
 pub(super) struct RunPatch {
     pub runs: Vec<(usize, usize, usize)>,
     pub len: usize,
-    pub inserted: Vec<(usize, alloc::rc::Rc<str>)>,
+    pub inserted: Vec<(usize, Rc<str>)>,
 }
 
 impl RunPatch {
@@ -22,7 +22,7 @@ impl RunPatch {
     }
 
     /// Position of `id` after this patch, in O(runs + inserted).
-    pub(super) fn index_of(&self, id: &str, old_at: &index::PositionMap) -> Option<usize> {
+    pub(super) fn index_of(&self, id: &str, old_at: &PositionMap) -> Option<usize> {
         if let Some((idx, _)) = self.inserted.iter().find(|(_, i)| &**i == id) {
             return Some(*idx);
         }
@@ -98,12 +98,12 @@ impl Rows {
         let mut raw_runs = runs.to_vec();
         let mut inserted = Vec::new();
         for (idx, k) in keyed {
-            match self.at.get(&k.identity) {
+            match self.at.get(k.identity.as_str()) {
                 Some(&old_idx) => {
                     kept_tracker.visit();
                     raw_runs.push((old_idx, *idx, 1));
                 }
-                None => inserted.push((*idx, alloc::rc::Rc::from(k.identity.as_str()))),
+                None => inserted.push((*idx, Rc::from(k.identity.as_str()))),
             }
         }
         raw_runs.sort_unstable_by_key(|&(_, n, _)| n);
@@ -133,7 +133,7 @@ impl Rows {
             if has_live {
                 patch.replaced.push(prefix(&self.path, &k.identity));
             }
-            patch.kept.push((alloc::rc::Rc::clone(&k.identity), None));
+            patch.kept.push((k.identity.clone(), None));
         };
         let mut cursor = 0usize;
         for &(o, _, l) in &by_old {
@@ -192,34 +192,18 @@ impl Rows {
         Vec<(usize, Placed<Value>)>,
         Vec<Option<usize>>,
     ) {
-        let mut any_survivor = false;
-        let mut monotonic = true;
-        let mut prev_old: Option<usize> = None;
-        let survivors: Vec<Option<usize>> = items
+        let survivors: Vec<_> = items
             .iter()
-            .map(|k| {
-                let found = self.at.get(k.identity.as_str()).copied();
-                if let Some(j) = found {
-                    any_survivor = true;
-                    if prev_old.is_some_and(|p| j <= p) {
-                        monotonic = false;
-                    }
-                    prev_old = Some(j);
-                }
-                found
-            })
+            .map(|k| self.at.get(k.identity.as_str()).copied())
             .collect();
+        let mut kept_old = vec![false; self.kept.len()];
+        for &j in survivors.iter().flatten() {
+            kept_old[j] = true;
+        }
         let (mut edits, mut placed) = (Vec::new(), Vec::new());
         let mut len = self.kept.len();
-        let kept_old = any_survivor.then(|| {
-            let mut kept_old = vec![false; self.kept.len()];
-            for &j in survivors.iter().flatten() {
-                kept_old[j] = true;
-            }
-            kept_old
-        });
         for (j, kept) in self.kept.iter().enumerate() {
-            if kept_old.as_ref().is_none_or(|k| !k[j]) {
+            if !kept_old[j] {
                 let id = &kept.identity;
                 for &slot in &kept.slots {
                     subtree(turn, slot, &mut patch.dropped);
@@ -229,11 +213,11 @@ impl Rows {
                 if has_live {
                     patch.replaced.push(prefix(&self.path, id));
                 }
-                patch.kept.push((alloc::rc::Rc::clone(id), None));
+                patch.kept.push((id.clone(), None));
             }
         }
-        patch.all_replaced = !any_survivor && !self.kept.is_empty();
-        if any_survivor && !monotonic {
+        patch.all_replaced = len == 0 && !self.kept.is_empty();
+        if !survivors.iter().flatten().is_sorted() {
             let steady = increasing(&survivors);
             for (i, s) in survivors.iter().enumerate() {
                 if let (Some(j), false) = (s, steady[i]) {
@@ -251,8 +235,8 @@ impl Rows {
                 .iter()
                 .zip(&survivors)
                 .map(|(k, old)| match old {
-                    Some(j) => alloc::rc::Rc::clone(&self.kept[*j].identity),
-                    None => alloc::rc::Rc::from(k.identity.as_str()),
+                    Some(j) => self.kept[*j].identity.clone(),
+                    None => Rc::from(k.identity.as_str()),
                 })
                 .collect(),
         );

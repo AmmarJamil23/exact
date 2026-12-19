@@ -176,7 +176,8 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
         bound: Value,
         slot: Value,
         derive: Value,
-        prop: Value,
+        prop: Option<Value>,
+        fallback: Rc<[Step]>,
         cut_region: Option<u32>,
     }
     impl Scope for MockScope {
@@ -187,7 +188,8 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
             _: usize,
             _: usize,
         ) -> Result<Option<Value>, Trap> {
-            Ok((derive == 1).then(|| self.prop.clone()))
+            assert_eq!(derive, 1);
+            Ok(self.prop.clone())
         }
         fn slot(&mut self, id: SlotsId, _: usize) -> Result<Value, Trap> {
             Ok(if id == SlotsId(0) {
@@ -200,10 +202,10 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
             Ok(self.derive.clone())
         }
         fn executable(&self, _: u32) -> Option<Rc<[Step]>> {
-            None
+            Some(self.fallback.clone())
         }
         fn cut(&self, region: Option<u32>) -> Option<u16> {
-            (region == self.cut_region).then_some(0)
+            (region == self.cut_region).then_some(1)
         }
         fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
             (depth == 0)
@@ -242,44 +244,47 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
         },
     );
 
-    let mut cases = Vec::new();
-    let mut push_asm = |b: &mut PlanBuilder, f: fn(&mut exact_plan::asm::Asm)| {
+    let mut code = |emit: &dyn Fn(&mut exact_plan::asm::Asm)| {
         let mut a = exact_plan::asm::Asm::new();
-        f(&mut a);
-        cases.push(b.code(a));
+        emit(&mut a);
+        b.code(a)
     };
-    push_asm(&mut b, |a| {
+    let item = code(&|a| {
         a.load_item(0);
     });
-    push_asm(&mut b, |a| {
+    let field = code(&|a| {
         a.load_item(0).field(1);
     });
-    push_asm(&mut b, |a| {
-        a.load_item(0).field(9);
+    let local_slot_code = code(&|a| {
+        a.load_slot(local_slot);
     });
-    push_asm(&mut b, |a| {
-        a.load_index(0);
+    let prop = code(&|a| {
+        a.load_derive(prop_derive);
     });
-    push_asm(&mut b, |a| {
-        a.load_bound(0);
-    });
-    push_asm(&mut b, |a| {
-        a.load_item(1);
-    });
-    let mut a = exact_plan::asm::Asm::new();
-    a.load_slot(root_slot);
-    cases.push(b.code(a));
-    let mut a = exact_plan::asm::Asm::new();
-    a.load_slot(local_slot);
-    let local_slot_code = b.code(a);
-    cases.push(local_slot_code);
-    let mut a = exact_plan::asm::Asm::new();
-    a.load_derive(settled_derive);
-    cases.push(b.code(a));
-    let mut a = exact_plan::asm::Asm::new();
-    a.load_derive(prop_derive);
-    cases.push(b.code(a));
-
+    let cases = [
+        item,
+        field,
+        local_slot_code,
+        prop,
+        code(&|a| {
+            a.load_item(0).field(9);
+        }),
+        code(&|a| {
+            a.load_index(0);
+        }),
+        code(&|a| {
+            a.load_bound(0);
+        }),
+        code(&|a| {
+            a.load_item(1);
+        }),
+        code(&|a| {
+            a.load_slot(root_slot);
+        }),
+        code(&|a| {
+            a.load_derive(settled_derive);
+        }),
+    ];
     let p = b.finish().unwrap();
     let mut arena = StepArena::new(exact_core_eval::lower);
     let mut scope = MockScope {
@@ -288,7 +293,8 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
         bound: Value::str("bound-v"),
         slot: Value::Number(42.0),
         derive: Value::Number(99.0),
-        prop: Value::str("prop-v"),
+        prop: Some(Value::str("prop-v")),
+        fallback: exact_core_eval::lower(p.code(item)).unwrap().into(),
         cut_region: None,
     };
 
@@ -301,29 +307,17 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
         assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
     }
 
-    // Type mismatch on ItemField when item is not a record matches the VM trap.
+    // Without a captured prop, the derive body sees the item at its owner's depth.
+    scope.prop = None;
+    scope.cut_region = Some(p.arm(comp_arms[0]).region.0);
+    let steps = exact_core_eval::lower(p.code(prop)).unwrap();
+    let direct = arena.program(&p, prop).unwrap();
+    assert_eq!(direct.run(&p, &mut scope), run(&steps, &p, &mut scope));
+
     scope.item = Value::Number(3.0);
-    let mut a = exact_plan::asm::Asm::new();
-    a.load_item(0).field(0);
-    let field_code = {
-        let mut p2 = p.clone();
-        let bytes = a.finish();
-        let offset = p2.code.len() as u32;
-        p2.code.to_mut().extend_from_slice(&bytes);
-        let code = Code {
-            offset,
-            len: bytes.len() as u32,
-        };
-        let steps = exact_core_eval::lower(p2.code(code)).unwrap();
-        let mut arena2 = StepArena::new(exact_core_eval::lower);
-        let id = arena2.intern(&p2, code).unwrap();
-        assert_eq!(
-            arena2.exec(id, code).run(&p2, &mut scope),
-            run(&steps, &p2, &mut scope)
-        );
-        code
-    };
-    let _ = field_code;
+    let steps = exact_core_eval::lower(p.code(field)).unwrap();
+    let direct = arena.program(&p, field).unwrap();
+    assert_eq!(direct.run(&p, &mut scope), run(&steps, &p, &mut scope));
 
     // Nested depth check on owned local slot refuses when region cut is absent.
     let local_id = arena.intern(&p, local_slot_code).unwrap();
@@ -336,4 +330,31 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
     );
     scope.cut_region = Some(p.arm(arms[0]).region.0);
     assert_eq!(op.run(&p, &mut scope, 1), Ok(Value::str("local-slot")));
+}
+
+#[test]
+fn handler_ancestors_cross_a_local_owner_but_skip_the_other_arm() {
+    let (mut b, outer) = conditional();
+    let off = b.constant(&Value::Bool(false));
+    let (_, inner) = b.region(RegionKind::When, None, Some(outer[0]), 0, off, off, 2);
+    let ty = b.primitive(exact_plan::TypeKind::Bool);
+    let slot = b.slot("visible", ty, off);
+    b.set_slot_owner(slot, inner[0]);
+    let action = b.action("select", &[], &[], off);
+    let handler = (exact_plan::EventKind::Press, action, &[][..]);
+    b.node(0, None, Some(inner[0]), 0, &[], &[handler], None);
+    let plan = b.finish().unwrap();
+    let forest = Template::declared(
+        &plan,
+        Vec::new(),
+        None,
+        |_, _| Some(LayoutKind::Container),
+        |_, _| Ok(None),
+    )
+    .unwrap()
+    .lower_forest(&plan, exact_core_eval::lower)
+    .unwrap();
+    assert!(forest.scoped(inner[0].0 as usize));
+    assert!(forest.scoped(outer[0].0 as usize));
+    assert!(!forest.scoped(outer[1].0 as usize));
 }

@@ -126,7 +126,7 @@ impl Rows {
         let dirty_indices = if all {
             Vec::new()
         } else {
-            let mut indices: Vec<usize> = dirty.iter().map(|&id| self.at[id]).collect();
+            let mut indices: Vec<usize> = dirty.iter().map(|&id| self.position(id)).collect();
             indices.sort_unstable();
             indices
         };

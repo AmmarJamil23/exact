@@ -300,12 +300,14 @@ impl Store {
         Ok((point, (total - remaining) as i32 * count.signum()))
     }
 
-    pub(super) fn word_at(&self, point: usize) -> Result<Range<usize>> {
+    pub(super) fn word_at(&self, hit: super::viewport::Hit) -> Result<Range<usize>> {
         let mut dictionary = None;
-        let stops = self.stops(point, 1, true, &mut dictionary)?;
+        let stops = self.stops(hit.at, 1, true, &mut dictionary)?;
         japanese::release(dictionary, || self.word_state())?;
+        // The empty space at the end of a wrapped row shares an offset
+        // with the first letter of the next row. Keep the two hits distinct.
         let end = stops
-            .partition_point(|&at| at <= point)
+            .partition_point(|&at| at < hit.at || (at == hit.at && !hit.trailing))
             .min(stops.len() - 1);
         Ok(stops[end.saturating_sub(1)]..stops[end])
     }

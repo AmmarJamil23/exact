@@ -82,30 +82,22 @@ const FNS: rows::Fns = rows::Fns {
         None => (rows::FNS.placed)(kept, turn, parent),
     },
     turn,
-    install: |kept, patch, live| {
-        if let Some(t) = kept.downcast_mut::<TabRows>() {
-            t.install(patch, live);
-        } else {
-            (rows::FNS.install)(kept, patch, live);
-        }
+    install: |kept, patch, live| match kept.downcast_mut::<TabRows>() {
+        Some(t) => t.install(patch, live),
+        None => (rows::FNS.install)(kept, patch, live),
     },
-    reads_any: |kept, changed| {
-        kept.downcast_ref::<TabRows>().map_or_else(
-            || (rows::FNS.reads_any)(kept, changed),
-            |t| {
-                (rows::FNS.reads_any)(t.rows.as_ref(), changed)
-                    || (t.waits() && changed.iter().any(|c| t.cells.contains(c)))
-            },
-        )
+    reads_any: |kept, changed| match kept.downcast_ref::<TabRows>() {
+        Some(t) => {
+            (rows::FNS.reads_any)(t.rows.as_ref(), changed)
+                || (t.waits() && changed.iter().any(|c| t.cells.contains(c)))
+        }
+        None => (rows::FNS.reads_any)(kept, changed),
     },
     reads_index: rows::FNS.reads_index,
     #[cfg(test)]
-    rendered: |patch| {
-        (rows::FNS.rendered)(
-            patch
-                .downcast_ref::<TabPatch>()
-                .map_or(patch, |t| t.rows.as_ref()),
-        )
+    rendered: |patch| match patch.downcast_ref::<TabPatch>() {
+        Some(t) => (rows::FNS.rendered)(t.rows.as_ref()),
+        None => (rows::FNS.rendered)(patch),
     },
     #[cfg(debug_assertions)]
     describe: |kept, out| match kept.downcast_ref::<TabRows>() {
@@ -355,9 +347,44 @@ impl Sole for Holes<'_, '_> {
     fn keeps_window(&self, region: u32) -> bool {
         self.keep.keeps_window(region)
     }
-
+    fn begin(&mut self) {
+        self.keep.begin();
+    }
     fn charge_outer(&mut self, p: &Plan, bytes: usize) -> Result<(), Trap> {
         self.keep.charge_outer(p, bytes)
+    }
+    fn release_outer(&mut self, bytes: usize) {
+        self.keep.release_outer(bytes);
+    }
+    fn panel_facts(&mut self, facts: Box<dyn Any>) {
+        self.keep.panel_facts(facts);
+    }
+    fn collects_panel_facts(&self) -> bool {
+        self.keep.collects_panel_facts()
+    }
+    fn window_facts(&self, node: &str) -> Option<Vec<&dyn Any>> {
+        self.keep.window_facts(node)
+    }
+    fn selects_panels(&self) -> bool {
+        self.keep.selects_panels()
+    }
+    fn placed(&mut self, key: &str, id: SlotId) -> bool {
+        self.keep.placed(key, id)
+    }
+    fn replaced(&mut self, ids: &[SlotId]) {
+        self.keep.replaced(ids);
+    }
+    fn retiring(&mut self, ids: &[SlotId]) {
+        self.keep.retiring(ids);
+    }
+    fn before_kept(
+        &mut self,
+        p: &Plan,
+        id: SlotId,
+        scope: &mut dyn Scope,
+        turn: &Turn<'_>,
+    ) -> Result<(), Trap> {
+        self.keep.before_kept(p, id, scope, turn)
     }
 
     #[inline]

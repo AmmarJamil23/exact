@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import CryptoKit
 import Foundation
+import ImageIO
 import QuartzCore
 
 /// Multi-session-safe persistent encoded image disk cache (`EXIC` v1, RFC 9111) + bounded
@@ -15,11 +16,7 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
   private var responses: [Int: HTTPURLResponse] = [:]
   private var refusals: [Int: Error] = [:]
   private var handlers: [Int: (Data?, HTTPURLResponse?, Error?) -> Void] = [:]
-  private let maxBytes: Int
-
-  init(maxBytes: Int = 16 * 1024 * 1024) {
-    self.maxBytes = maxBytes
-  }
+  static let encodedLimit = 16 * 1024 * 1024
 
   func register(
     _ task: URLSessionDataTask, done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
@@ -60,9 +57,9 @@ final class MacImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecke
       return
     }
     let next = (buffers[id]?.count ?? 0) + data.count
-    if next > maxBytes {
+    if next > Self.encodedLimit {
       refusals[id] = NSError(
-        domain: "body-ceiling: image response \(next) exceeds \(maxBytes)", code: 413)
+        domain: "body-ceiling: image response \(next) exceeds \(Self.encodedLimit)", code: 413)
       buffers.removeValue(forKey: id)
       lock.unlock()
       dataTask.cancel()
@@ -130,7 +127,7 @@ final class MacImageLoader {
     var diskFile: URL?
     var waiters:
       [UUID: (
-        pixels: CGSize, key: CacheKey, scale: CGFloat, done: (Result<MacLoadedImage, Error>) -> Void
+        pixels: CGSize, key: CacheKey, done: (Result<MacLoadedImage, Error>) -> Void
       )] = [:]
 
     func start(_ task: URLSessionDataTask) {
@@ -407,17 +404,18 @@ final class MacImageLoader {
     return next.url ?? url
   }
 
-  static func decodeCGImage(_ data: Data, pixels: CGSize, fit: UInt32, scale: CGFloat) throws
+  static func decodeCGImage(_ source: CGImageSource?, pixels: CGSize, fit: UInt32) throws
     -> MacLoadedImage
   {
-    let (cg, natural) = try ImagePixels.decode(data, pixels: pixels, fit: fit, allowFullImage: true)
+    let (cg, natural) = try ImagePixels.decode(
+      source, pixels: pixels, fit: fit, allowFullImage: true)
     return MacLoadedImage(
       cgImage: cg, natural: natural, isTemplate: false, decodedOnMain: Thread.isMainThread)
   }
 
   @discardableResult
   func loadRemote(
-    _ rawURL: URL, pixels: CGSize, fit: UInt32, scale: CGFloat,
+    _ rawURL: URL, pixels: CGSize, fit: UInt32,
     done: @escaping (Result<MacLoadedImage, Error>) -> Void
   ) -> UUID {
     let url = rewriteURL(rawURL)
@@ -429,7 +427,7 @@ final class MacImageLoader {
     }
     if let existing = flights[url] {
       existing.lock.lock()
-      existing.waiters[ticket] = (pixels, key, scale, done)
+      existing.waiters[ticket] = (pixels, key, done)
       let readyData = existing.data
       existing.lock.unlock()
       if readyData != nil {
@@ -438,7 +436,7 @@ final class MacImageLoader {
       return ticket
     }
     let flight = Flight()
-    flight.waiters[ticket] = (pixels, key, scale, done)
+    flight.waiters[ticket] = (pixels, key, done)
     flights[url] = flight
     diskQueue.async { [weak self, weak flight] in
       guard let self, let flight else { return }
@@ -536,11 +534,10 @@ final class MacImageLoader {
     }
     decodeQueue.async { [weak self, weak flight] in
       guard let self, let flight else { return }
-      let result: Result<MacLoadedImage, Error>
-      do {
-        let decodedImg =
-          try Self.decodeCGImage(data, pixels: first.pixels, fit: targetKey.fit, scale: first.scale)
-        result = .success(decodedImg)
+      let result = Result {
+        try Self.decodeCGImage(ImagePixels.source(data), pixels: first.pixels, fit: targetKey.fit)
+      }
+      if case .success = result {
         flight.lock.lock()
         let meta = flight.pendingMeta
         let file = flight.diskFile
@@ -561,8 +558,6 @@ final class MacImageLoader {
             }
           }
         }
-      } catch {
-        result = .failure(error)
       }
       DispatchQueue.main.async {
         flight.lock.lock()
@@ -601,7 +596,7 @@ final class MacImageLoader {
   var hasPendingLoads: Bool { !flights.isEmpty || !assetWaiters.isEmpty }
 
   func loadBundledAsset(
-    _ relPath: String, pixels: CGSize, fit: UInt32 = 0, scale: CGFloat,
+    _ relPath: String, pixels: CGSize, fit: UInt32 = 0,
     done: @escaping (Result<MacLoadedImage, Error>) -> Void
   ) {
     let key = CacheKey(relPath, pixels, fit, bundled: true)
@@ -613,17 +608,15 @@ final class MacImageLoader {
       done(.failure(NSError(domain: "missing bundle Resources directory", code: 1)))
       return
     }
-    let fileURL = resDir.appendingPathComponent(relPath)
     assetWaiters[key, default: []].append(done)
     guard assetWaiters[key]?.count == 1 else { return }
     decodeQueue.async { [weak self] in
       guard let self else { return }
-      let result: Result<MacLoadedImage, Error>
-      do {
-        let data = try Data(contentsOf: fileURL)
-        result = .success(try Self.decodeCGImage(data, pixels: pixels, fit: fit, scale: scale))
-      } catch {
-        result = .failure(error)
+      let result = Result {
+        let source =
+          try imageDataURL(relPath, limit: MacImageSessionDelegate.encodedLimit)
+          ?? ImagePixels.source(Data(contentsOf: resDir.appendingPathComponent(relPath)))
+        return try Self.decodeCGImage(source, pixels: pixels, fit: fit)
       }
       DispatchQueue.main.async {
         let waiters = self.assetWaiters.removeValue(forKey: key) ?? []
@@ -863,13 +856,13 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     }
     if kind == 0, let url = URL(string: source) {
       let ticket = loader.loadRemote(
-        url, pixels: target.pixels, fit: target.fit, scale: displayScale, done: finish)
+        url, pixels: target.pixels, fit: target.fit, done: finish)
       if incarnation == expected && loadingRaster && rasterTarget == target {
         interest = (url, ticket)
       }
     } else if kind == 1 {
       loader.loadBundledAsset(
-        source, pixels: target.pixels, fit: target.fit, scale: displayScale, done: finish)
+        source, pixels: target.pixels, fit: target.fit, done: finish)
     } else {
       loadingRaster = false
       if currentImage == nil { onNatural?(nil) }

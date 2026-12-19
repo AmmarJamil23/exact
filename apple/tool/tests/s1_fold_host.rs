@@ -1292,7 +1292,10 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     let fold_path = tmp.path().join("FoldHost.swift");
     let vp_path = tmp.path().join("Viewport.swift");
     let owner_path = tmp.path().join("ContentOwners.swift");
-    let owners = include_str!("../../swift/ContentOwners.swift");
+    let owners = concat!(
+        include_str!("../../swift/ControllerSample.swift"),
+        include_str!("../../swift/ContentOwners.swift")
+    );
     fs::write(&owner_path, owners).unwrap();
     let harness_path = tmp.path().join("Harness.swift");
     let bin = tmp.path().join("s1_fold_host_bin");

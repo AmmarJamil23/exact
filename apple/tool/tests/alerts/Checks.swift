@@ -193,6 +193,17 @@ final class AlertChecks {
             == reference.sheetPresentationController?.detents.count, "sheet detent")
         check(controller.presentingViewController != nil, "sheet presented")
         check(controller.view.bounds.height >= 240, "content height")
+        if controller.additionalSafeAreaInsets == .zero {
+          controller.additionalSafeAreaInsets = UIEdgeInsets(top: 9, left: 13, bottom: 0, right: 0)
+          controller.view.layoutIfNeeded()
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { self.next() }
+          return
+        }
+        let guide = controller.view.safeAreaLayoutGuide.layoutFrame
+        let root = host.views[UInt32(controller.view.tag)]
+        check(guide.minX >= 13 && guide.minY >= 9, "sheet guide changed")
+        check(root?.frame.origin == guide.origin, "dialog follows its sheet guide")
+        check(root?.frame.size == CGSize(width: 360, height: 240), "authored dialog size")
       } else {
         check(false, "sheet missing")
       }

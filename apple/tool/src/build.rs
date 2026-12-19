@@ -79,7 +79,7 @@ pub use core_product::{
 pub mod dev_host;
 pub(crate) mod images;
 pub mod module_pack;
-pub use images::{plan_uses_image_load, ImageEvents};
+pub use images::{image_data_swift, plan_uses_image_load, uses_image_data, ImageEvents};
 mod origin;
 pub use origin::{admit_ios_collection, collection_declaration_range, fixed_answers};
 mod list_placement;
@@ -679,9 +679,6 @@ fn build_at(
             if owner.sidebar && paths::sdk_version(&sdk)? >= (27, 0) {
                 sources.push(root().join("apple/swift/TabSidebar.swift"));
             }
-            if owner.samples_bands() {
-                sources.push(root().join("apple/swift/NativeChain.swift"));
-            }
         }
         own.register(
             &plan,
@@ -792,6 +789,20 @@ fn build_at(
             && !scene_admission
             && dialogs.is_none()
             && selected_inputs.is_some();
+        let dialog_sheet = alerts
+            && !canvas
+            && origin.is_none()
+            && !worker_engine
+            && (reloadable || crate::selection::dialog_sheet(&plan));
+        if dialog_sheet {
+            sources.push(root().join("apple/swift/DialogOwner.swift"));
+        }
+        if dialog_sheet || (owner.enabled && navigation) {
+            sources.push(root().join("apple/swift/ControllerSample.swift"));
+            if owner.samples_bands() {
+                sources.push(root().join("apple/swift/NativeChain.swift"));
+            }
+        }
         if worker_engine {
             header += swift_hooks::WORKER_ENGINE_C_HEADER;
             sources.push(root().join("apple/worker/CoreTextMeasure.swift"));
@@ -815,8 +826,7 @@ fn build_at(
         );
         input_catalogue = selected_inputs.is_some();
         let captured = selected_inputs.is_some() && origin.is_none();
-        let placement =
-            list_placement::select(&plan, captured, companion, resident.is_some(), &mut sources)?;
+        let placement = list_placement::select(&plan, captured, resident.is_some(), &mut sources)?;
         if let Some(selected) = selected_inputs.filter(|_| origin.is_none()) {
             if !app_worlds.is_empty() {
                 selected.emit_worlds(&mut header, &mut registry);
@@ -832,13 +842,14 @@ fn build_at(
                     companion,
                     accessible: accessibility,
                     navigation,
+                    dialog_sheet,
                     core_in_app: navigation && own.is_core(),
                     styled: text_styles,
                     worker: worker_engine,
                 },
             );
             if placement {
-                list_placement::emit(selected.prefix(), &mut header, &mut registry);
+                list_placement::emit(selected, companion, &mut header, &mut registry);
             }
         }
         if authored_inert && !accessibility {
@@ -854,12 +865,8 @@ fn build_at(
         let mut create = match (resident.is_some(), selected_inputs, text_styles) {
             (true, _, true) => "exact_host_styled_session".to_owned(),
             (true, _, false) => "exact_host_session".to_owned(),
-            (false, Some(selected), _) => {
-                let prefix = if companion {
-                    selected.image_prefix()
-                } else {
-                    selected.prefix()
-                };
+            (false, Some(_), _) => {
+                let prefix = CapturedInputs::publisher(companion);
                 let style = if text_styles { "_styled" } else { "" };
                 let scroll = if scroll || reports { "_inputs" } else { "" };
                 format!("{prefix}create{style}{scroll}")
@@ -950,6 +957,7 @@ fn build_at(
         sharing::emit(
             selected_inputs,
             sharing::Commands {
+                companion,
                 field_drain: field && field_commands,
                 select_text: (reloadable && captured) || sharing::uses_select_text(&plan),
                 replace_text: (reloadable && captured) || sharing::uses_replace_text(&plan),
@@ -1077,6 +1085,7 @@ fn build_at(
             local_drops: resident.is_some() || crate::selection::local_drops(&plan),
             images,
             image_companion: companion,
+            image_data: images && (reloadable || uses_image_data(&plan)),
             image_edges: images && (reloadable || images::uses_edges(&plan)),
             symbol_paint: images && (reloadable || images::uses_symbol_paint(&plan)),
             image_events,

@@ -3,8 +3,8 @@ css/CSS2	18	16	0	2	0	0	4da0d3b98306be812abaeeab0896f50168465fd744632ceb35340f582
 css/css-align	107	68	0	39	0	0	6cdd202537a6f05c7bab8810f7bedac6e282fc33c5fc0597323470cf5dc7047e
 css/css-box	8	8	0	0	0	0	29ee2e2d1c95a7bd161c8574e92f4e9275ac41e4fbafb335b16f3d9c4f33ffff
 css/css-display	0	0	0	0	0	0	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-css/css-flexbox	235	141	0	94	0	0	31200c5bfcae4b084f574039c949945961f991a10129d1b3e5c70010156ae8cd
-css/css-grid	574	259	0	315	0	0	6c47523c4886f105648808888c4e339c64d18b19834910bb6d0e88eb824dffe0
+css/css-flexbox	235	142	0	93	0	0	e93659782279a3f072f3f3b628de9549a1e1d0aa884f127b931305ac35873c35
+css/css-grid	574	268	0	306	0	0	d56637c24651a1555aaef27b0a9538d95301fd6b30af06a989df6c91907b97ba
 css/css-position	4	1	0	3	0	0	32f03aa1089c341498d8c3c3664d7c2c04216540139f2e035b047630fd4996ff
 css/css-sizing	100	59	0	41	0	0	c40d2338f82bb76b0ed09f00e9e4d8ad305a556faa0cbf07ba3e7435a8b6c358
 css/css-values	10	9	0	1	0	0	53dc9650de7888f7becf426dcb9f3ae79083a4967c90b084454850a698937400
@@ -188,6 +188,7 @@ css/css-flexbox/flex-minimum-height-flex-items-012.html
 css/css-flexbox/flex-minimum-height-flex-items-025.html
 css/css-flexbox/flex-minimum-size-001.html
 css/css-flexbox/flex-minimum-size-single-axis-scroll-container.html
+css/css-flexbox/flexbox-ignores-first-letter.html
 css/css-flexbox/flexbox-justify-content-wmvert-002.html
 css/css-flexbox/flexbox-justify-content-wmvert-003.html
 css/css-flexbox/flexbox-lines-must-be-stretched-by-default.html
@@ -456,9 +457,12 @@ css/css-grid/grid-items/grid-item-minimum-size-single-axis-scroll-container.html
 css/css-grid/grid-items/grid-items-percentage-paddings-margins-track-change-001.html
 css/css-grid/grid-model/fixed-width-intrinsic-width-should-exclude-scrollbar-001.html
 css/css-grid/grid-model/grid-button-001.html
+css/css-grid/grid-model/grid-container-ignores-first-letter-001.html
 css/css-grid/grid-model/grid-container-padding-border-size-001.html
 css/css-grid/grid-model/grid-container-rows-or-columns-only-001.html
 css/css-grid/grid-model/grid-float-002.html
+css/css-grid/grid-model/grid-item-accepts-first-letter-001.html
+css/css-grid/grid-model/grid-item-accepts-first-line-001.html
 css/css-grid/implicit-grids/grid-implicit-columns-auto-resolution-001.html
 css/css-grid/implicit-grids/grid-implicit-rows-auto-resolution-001.html
 css/css-grid/implicit-grids/grid-item-placed-in-trailing-implicit-column-001.html
@@ -501,6 +505,12 @@ css/css-grid/placement/grid-negative-line-placement-001.html
 css/css-grid/placement/grid-placement-invalid-double-span-001.html
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html
 css/css-grid/placement/grid-placement-unknown-named-area-001.html
+css/css-grid/subgrid/alignment-in-subgridded-axes-001.html
+css/css-grid/subgrid/subgrid-baseline-005.html
+css/css-grid/subgrid/subgrid-baseline-006.html
+css/css-grid/subgrid/subgrid-baseline-007.html
+css/css-grid/subgrid/subgrid-baseline-008.html
+css/css-grid/subgrid/subgrid-baseline-009.html
 css/css-position/position-absolute-margin-auto-001.html
 css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio/aspect-ratio-minimum-size-single-axis-scroll-container.html

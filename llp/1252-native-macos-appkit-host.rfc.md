@@ -668,6 +668,22 @@ limit. Clamp point heights and `fit-content` to that limit too. Until the
 content has a height, use 240 points for `fit-content`. Validate
 `navigationGrabber` with the same rules as UIKit. AppKit draws no grabber.
 
+For a dialog in a native sheet, use the sheet content view’s bounds and
+safe area as the containing block. A document that extends under its
+title bar does not make a titled sheet extend under its own. Let AppKit
+fill the selected height even when the content is shorter. Resolve
+percentages and local inset reads inside the sheet. Each nested sheet
+reports its own allocation and the actual presenter when a hierarchy
+reader is present.
+
+Share measurement and worker retries with route sheets. Coalesce layout
+notifications until scene application finishes and skip equal samples.
+Detach the pane before returning the view to the document. Discard late
+samples and clears after a reopen, including reuse of the same scene
+generation. In `mail::dialog::dialog_insets`, swap opposite insets without
+changing the usable size, close and reopen the dialog and change the old
+pane’s insets. Check both engines without a router.
+
 Keep the sheet open when a button edits its content. Present a child
 sheet or alert on the front sheet and dismiss children first. In
 `mail::fullscreen_dialog_on_main`, change the parent’s height with a

@@ -49,7 +49,6 @@ pub struct Forest {
     calls: RefCell<Sparse<Rc<Call>>>,
     initializers: Vec<(u32, SlotsId)>,
     scoped_arms: Vec<u64>,
-    empty_props: Rc<[Value]>,
 }
 type Lower = fn(&[u8]) -> Result<Body, String>;
 /// An occurrence of a keyed region: its identity among the region's keys, its item, the
@@ -261,49 +260,37 @@ impl SoleSite {
 pub trait Sole {
     /// A window has its own renderer. Ordinary rows stay with a parent
     /// that supplies a panel gate or a component scope.
-    fn keeps(&self, _plan: &Plan, _region: u32, _needs_parent: bool) -> bool {
-        false
-    }
-    fn tracks_owned(&self) -> bool {
-        false
-    }
+    fn keeps(&self, plan: &Plan, region: u32, needs_parent: bool) -> bool;
+    fn tracks_owned(&self) -> bool;
     /// A window can check bindings that read cells in the row frame before rendering its children.
     fn row_style(&mut self, _region: u32) -> Option<&mut Option<RowStyle>> {
         None
     }
     /// A window row can read an enclosing item directly through the fill's caller.
-    fn entered_fill(&self) {}
-    fn keeps_window(&self, _region: u32) -> bool {
-        false
-    }
-    fn begin(&mut self) {}
+    fn entered_fill(&self);
+    fn keeps_window(&self, region: u32) -> bool;
+    fn begin(&mut self);
 
     /// Charge the enclosing traversal before it evaluates the next site.
     fn charge_outer(&mut self, p: &Plan, bytes: usize) -> Result<(), Trap>;
-    fn release_outer(&mut self, _bytes: usize) {}
+    fn release_outer(&mut self, bytes: usize);
     fn outer_bytes(&self) -> usize {
         0
     }
     fn retain(&mut self, _path: &str, _outer: usize) -> bool {
         false
     }
-    fn panel_facts(&mut self, _facts: Box<dyn core::any::Any>) {}
-    fn collects_panel_facts(&self) -> bool {
-        false
-    }
+    fn panel_facts(&mut self, facts: Box<dyn core::any::Any>);
+    fn collects_panel_facts(&self) -> bool;
     /// The panel facts of the rows of the window at the node `node`, as this render leaves
     /// them; none where the hook keeps no windows.
     fn window_facts(&self, _node: &str) -> Option<Vec<&dyn core::any::Any>> {
         None
     }
-    fn selects_panels(&self) -> bool {
-        true
-    }
-    fn placed(&mut self, _key: &str, _id: exact_core::SlotId) -> bool {
-        false
-    }
-    fn replaced(&mut self, _ids: &[exact_core::SlotId]) {}
-    fn retiring(&mut self, _ids: &[exact_core::SlotId]) {}
+    fn selects_panels(&self) -> bool;
+    fn placed(&mut self, key: &str, id: exact_core::SlotId) -> bool;
+    fn replaced(&mut self, ids: &[exact_core::SlotId]);
+    fn retiring(&mut self, ids: &[exact_core::SlotId]);
     /// The nodes of occurrences about to render again: their kept regions' charges are
     /// spent before any of them renders.
     fn released(&mut self, _: &[exact_core::SlotId]) {}
@@ -313,13 +300,11 @@ pub trait Sole {
     }
     fn before_kept(
         &mut self,
-        _plan: &Plan,
-        _node: exact_core::SlotId,
-        _scope: &mut dyn Scope,
-        _turn: &exact_core::Turn<'_>,
-    ) -> Result<(), Trap> {
-        Ok(())
-    }
+        plan: &Plan,
+        node: exact_core::SlotId,
+        scope: &mut dyn Scope,
+        turn: &exact_core::Turn<'_>,
+    ) -> Result<(), Trap>;
 
     fn render(
         &mut self,
@@ -343,7 +328,8 @@ pub fn within<T>(
         None => f(scope),
         Some((e, rest)) => {
             if let Some(call) = &e.lazy {
-                let mut frame = call.frame(e.region, &e.context, scope, false, None, Vec::new());
+                let mut frame =
+                    call.frame(e.region, &e.context, scope, false, None, &mut Vec::new());
                 return within(rest, &mut frame, f);
             }
             let mut item = super::Item {
@@ -423,22 +409,14 @@ fn decimal_digits(buf: &mut [u8; 21], mut n: u64) -> usize {
 }
 
 /// `n` in decimal, appended to `out`.
-pub(crate) fn push_decimal(out: &mut String, n: usize) {
+fn push_decimal(out: &mut String, n: usize) {
     push_u64(out, n as u64);
 }
 
-pub(crate) fn push_u64(out: &mut String, n: u64) {
+pub(super) fn push_u64(out: &mut String, n: u64) {
     let mut buf = [0u8; 21];
     let at = decimal_digits(&mut buf, n);
     out.push_str(core::str::from_utf8(&buf[at..]).unwrap());
-}
-
-pub(crate) fn address_numbered(path: &str, occ: usize, key: &str) -> String {
-    if occ == 0 {
-        address(path, key)
-    } else {
-        address(path, &format!("d{occ}:{key}"))
-    }
 }
 
 /// Reactive bindings and conditions of a window row, before theme resolution.
@@ -468,9 +446,10 @@ impl RowStyle {
             track_owned: true,
             ..super::Item::row(scope, Some(site.region), item, index)
         };
-        let matched = self.checks.iter().all(|(body, expected)| {
-            body.run_with_scratch(p, &mut frame, scratch)
-                .is_ok_and(|v| exact_core_eval::equivalent(expected, &exact_core_eval::one_nan(v)))
+        let matched = self.checks.iter().all(|(steps, expected)| {
+            steps
+                .run_with(scratch, p, &mut frame)
+                .is_ok_and(|v| exact_core_eval::equivalent(expected, &v))
         });
         let reads = scope.reads().unwrap();
         let same = matched && *reads == self.reads;
@@ -659,7 +638,6 @@ impl Template {
             calls: RefCell::default(),
             initializers,
             scoped_arms,
-            empty_props: Rc::from([]),
         })
     }
 }
@@ -669,19 +647,21 @@ impl Template {
 fn scoped_arms(p: &Plan, scopes: &[ComponentScope], initializers: &[(u32, SlotsId)]) -> Vec<u64> {
     let mut marked = Vec::new();
     let len = p.arms.len();
-    for &(arm, _) in initializers {
-        store::mark_bit(&mut marked, len, arm as usize);
-    }
-    let roots = (p.nodes.iter())
+    let roots = p
+        .nodes
+        .iter()
         .filter(|n| !n.handlers.is_empty())
         .filter_map(|n| n.arm)
         .chain(
-            (p.component_uses.iter().zip(scopes))
+            p.component_uses
+                .iter()
+                .zip(scopes)
                 .filter(|(_, s)| s.slot_arm.is_some())
                 .filter_map(|(c, _)| c.arm),
         )
         .chain(
-            (p.component_use_frames.iter())
+            p.component_use_frames
+                .iter()
                 .filter(|f| f.action_args.len > 0)
                 .filter_map(|f| p.component_use(f.use_id).arm),
         );
@@ -691,6 +671,10 @@ fn scoped_arms(p: &Plan, scopes: &[ComponentScope], initializers: &[(u32, SlotsI
                 break;
             }
         }
+    }
+    // Mark local owners last so an owner cannot stop a handler's ancestor walk.
+    for &(arm, _) in initializers {
+        store::mark_bit(&mut marked, len, arm as usize);
     }
     marked
 }

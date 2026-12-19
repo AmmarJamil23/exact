@@ -623,7 +623,7 @@ impl Store {
             WordLeft | WordRight => self.word_steps(point, matches!(motion, WordRight), steps)?,
             WordAt(p) | ExtendWord(p, _) => {
                 let hit = self.with_layout(|l| l.hit(p, GXFPF_NEAREST))?;
-                let word = self.word_at(hit.at)?;
+                let word = self.word_at(hit)?;
                 let [start, end] = match motion {
                     ExtendWord(_, origin) => origin,
                     _ => [word.start, word.end],
@@ -633,6 +633,7 @@ impl Store {
                     word.start
                 } else {
                     anchor = start;
+                    trailing = true;
                     word.end.max(end)
                 }
             }

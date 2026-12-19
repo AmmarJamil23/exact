@@ -1,7 +1,11 @@
 //! The occurrences that read each cell. The index is persistent: a turn stages the readers
 //! it leaves beside those that stand, copying only the paths it writes, and installing them
 //! is a move, which allocates nothing.
-use alloc::rc::Rc;
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    vec::Vec,
+};
 use exact_core::Ordered;
 
 #[derive(Clone, Default)]
@@ -41,17 +45,41 @@ impl Readers {
         self.0.keys().copied()
     }
 
-    /// Apply batched `(id, reads)` edits grouped by cell, avoiding repeated COW copies on the
-    /// same cell's reader tree within one turn.
-    pub fn apply_edits(
-        &mut self,
-        edits: alloc::collections::BTreeMap<usize, alloc::vec::Vec<(Rc<str>, bool)>>,
-    ) {
-        for (cell, ops) in edits {
-            let mut ids = self.0.get(&cell).cloned().unwrap_or_default();
-            if !ids.is_empty() {
-                self.0.remove(&cell);
-            }
+    #[cfg(test)]
+    pub fn add(&mut self, cell: usize, id: &str) {
+        Edits(BTreeMap::from([(cell, Vec::from([(Rc::from(id), true)]))])).apply(self);
+    }
+}
+
+/// Apply all changes to one cell before putting its reader tree back.
+#[derive(Default)]
+pub(super) struct Edits(BTreeMap<usize, Vec<(Rc<str>, bool)>>);
+
+impl Edits {
+    pub fn change(&mut self, id: &Rc<str>, before: &BTreeSet<usize>, after: &BTreeSet<usize>) {
+        for &cell in before.symmetric_difference(after) {
+            self.0
+                .entry(cell)
+                .or_default()
+                .push((id.clone(), after.contains(&cell)));
+        }
+    }
+
+    pub fn stage(self, base: &Readers, reset: bool) -> Option<Readers> {
+        (reset || !self.0.is_empty()).then(|| {
+            let mut next = if reset {
+                Readers::default()
+            } else {
+                base.clone()
+            };
+            self.apply(&mut next);
+            next
+        })
+    }
+
+    pub fn apply(self, readers: &mut Readers) {
+        for (cell, ops) in self.0 {
+            let mut ids = readers.0.get(&cell).cloned().unwrap_or_default();
             for (id, reads) in ops {
                 if reads {
                     ids.insert(id, ());
@@ -59,17 +87,11 @@ impl Readers {
                     ids.remove(&*id);
                 }
             }
-            if !ids.is_empty() {
-                self.0.insert(cell, ids);
+            if ids.is_empty() {
+                readers.0.remove(&cell);
+            } else {
+                readers.0.insert(cell, ids);
             }
-        }
-    }
-
-    #[cfg(test)]
-    pub fn add(&mut self, cell: usize, id: &str) {
-        let mut ids = self.0.get(&cell).cloned().unwrap_or_default();
-        if ids.insert(Rc::from(id), ()) {
-            self.0.insert(cell, ids);
         }
     }
 }

@@ -520,15 +520,11 @@ final class ImageDiskCache: @unchecked Sendable {
       return LoadedImage(cg, natural: natural, mode: .automatic)
     }
     if appFile { return try decode(appImageSource(name)) }
-    // A computed URL can first become known here. Keep its payload out of asset names and logs.
+    if let source = try imageDataURL(name, limit: encodedLimit) { return try decode(source) }
+    // A computed source can supply a scheme absent from the plan.
     let scheme = name.utf8.drop(while: { $0 == UInt8(ascii: " ") }).prefix(5)
     if String(decoding: scheme, as: UTF8.self).lowercased() == "data:" {
-      throw URLError(
-        .unsupportedURL,
-        userInfo: [
-          NSLocalizedDescriptionKey:
-            "iOS images cannot load data URLs. Use an inline `svg` or a PNG asset."
-        ])
+      throw URLError(.unsupportedURL)
     }
     guard let url = Bundle.main.url(forResource: name, withExtension: nil) else { return nil }
     return try? decode(CGImageSourceCreateWithURL(url as CFURL, nil))
@@ -583,7 +579,7 @@ final class ImageDiskCache: @unchecked Sendable {
   static func decodeRemote(_ data: Data, pixels: CGSize, fit: UInt32, scale: CGFloat) throws
     -> LoadedImage
   {
-    let (cg, natural) = try ImagePixels.decode(data, pixels: pixels, fit: fit)
+    let (cg, natural) = try ImagePixels.decode(ImagePixels.source(data), pixels: pixels, fit: fit)
     if fit == 4 {
       let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
       let boxW = max(1, pixels.width.isFinite ? pixels.width : 1)
