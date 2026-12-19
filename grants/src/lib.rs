@@ -70,6 +70,14 @@ impl Origin {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathPrefix(Vec<String>);
 
+fn looks_like_windows_drive_path(path: &str) -> bool {
+    let bytes = path.strip_prefix(r"\\?\").unwrap_or(path).as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\')
+}
+
 impl PathPrefix {
     /// Build a prefix from an absolute, already-resolved path.
     ///
@@ -77,8 +85,10 @@ impl PathPrefix {
     /// because admitting either would mean deciding traversal semantics here,
     /// where the answer cannot be checked against the real filesystem.
     pub fn new(path: &str) -> Option<Self> {
-        if let Ok(native) = WindowsPath::parse(path, false) {
-            return Some(Self(native.grant_components()));
+        if looks_like_windows_drive_path(path) {
+            if let Ok(native) = WindowsPath::parse(path, false) {
+                return Some(Self(native.grant_components()));
+            }
         }
         // `doc:/` names the documents a person chose (Exact patch: LLP
         // 1069.010 D1), a namespace beside `app:/` resolved by the host.
@@ -118,10 +128,44 @@ impl PathPrefix {
     /// is covered by nothing — refusing is the only safe reading of a path
     /// this layer cannot interpret.
     pub fn covers(&self, path: &str) -> bool {
-        match Self::new(path) {
-            Some(target) => target.0.starts_with(&self.0),
-            None => false,
+        if looks_like_windows_drive_path(path) {
+            if let Ok(native) = WindowsPath::parse(path, false) {
+                return native.grant_components().starts_with(&self.0);
+            }
         }
+        let namespace = ["app:", "doc:", "home:", "bundle:"]
+            .into_iter()
+            .find_map(|ns| Some((ns, path.strip_prefix(ns)?.strip_prefix('/')?)));
+        if namespace.is_some_and(|(ns, rest)| {
+            ns == "doc:" && (rest.contains(['\\', '\0']) || rest.contains("//"))
+        }) {
+            return false;
+        }
+        let (namespace, rest) = if let Some(found) = namespace {
+            found
+        } else if path.starts_with('/') {
+            ("", path)
+        } else {
+            return false;
+        };
+        if self.0.first().map(String::as_str) != Some(namespace) {
+            return false;
+        }
+        let mut required = self.0[1..].iter();
+        for component in rest.split('/') {
+            match component {
+                "" => continue,
+                "." | ".." => return false,
+                other => {
+                    if let Some(want) = required.next() {
+                        if want != other {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        required.next().is_none()
     }
 
     /// The canonical namespace and whole path components. Browser hosts use
@@ -178,15 +222,22 @@ impl HttpMethod {
 
     /// Parse an HTTP method token (exact uppercase or ASCII case-insensitive).
     pub fn parse(token: &str) -> Option<Self> {
-        match token.to_ascii_uppercase().as_str() {
-            "GET" => Some(Self::Get),
-            "HEAD" => Some(Self::Head),
-            "POST" => Some(Self::Post),
-            "PUT" => Some(Self::Put),
-            "PATCH" => Some(Self::Patch),
-            "DELETE" => Some(Self::Delete),
-            "OPTIONS" => Some(Self::Options),
-            _ => None,
+        if token.eq_ignore_ascii_case("GET") {
+            Some(Self::Get)
+        } else if token.eq_ignore_ascii_case("HEAD") {
+            Some(Self::Head)
+        } else if token.eq_ignore_ascii_case("POST") {
+            Some(Self::Post)
+        } else if token.eq_ignore_ascii_case("PUT") {
+            Some(Self::Put)
+        } else if token.eq_ignore_ascii_case("PATCH") {
+            Some(Self::Patch)
+        } else if token.eq_ignore_ascii_case("DELETE") {
+            Some(Self::Delete)
+        } else if token.eq_ignore_ascii_case("OPTIONS") {
+            Some(Self::Options)
+        } else {
+            None
         }
     }
 

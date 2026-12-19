@@ -20,6 +20,8 @@
 //! only when an existing record changes meaning.
 
 use exact_num::{Fixed, Shortest};
+use std::collections::HashSet;
+use std::fmt::Write as _;
 
 /// The first four bytes, `EC2D` read as a little-endian u32.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"EC2D");
@@ -197,9 +199,13 @@ pub fn text_operands(s: &str, out: &mut Vec<f64>) {
 
 /// The string at operands `from..` of a record.
 pub fn text_at(r: &Record<'_>, from: usize) -> String {
-    (from..r.len())
-        .filter_map(|i| char::from_u32(r.at(i) as u32))
-        .collect()
+    let mut out = String::with_capacity(r.len().saturating_sub(from));
+    for i in from..r.len() {
+        if let Some(c) = char::from_u32(r.at(i) as u32) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Appends records to a list.
@@ -232,13 +238,40 @@ impl Writer {
     /// One record.
     pub fn op(&mut self, op: Op, operands: &[f64]) {
         debug_assert!(op.arity().is_none_or(|n| n == operands.len()));
-        self.bytes.reserve(8 + operands.len() * 8);
+        let total = 8 + operands.len() * 8;
+        if operands.len() <= 9 {
+            let mut buf = [0u8; 80];
+            buf[0..4].copy_from_slice(&(op as u32).to_le_bytes());
+            buf[4..8].copy_from_slice(&(operands.len() as u32).to_le_bytes());
+            for (i, v) in operands.iter().enumerate() {
+                let at = 8 + i * 8;
+                buf[at..at + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            self.bytes.extend_from_slice(&buf[..total]);
+        } else {
+            self.bytes.reserve(total);
+            self.bytes.extend_from_slice(&(op as u32).to_le_bytes());
+            self.bytes
+                .extend_from_slice(&(operands.len() as u32).to_le_bytes());
+            for v in operands {
+                self.bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        self.ops += 1;
+    }
+
+    /// One record streamed from an exact-length iterator without intermediate `Vec<f64>` allocation.
+    pub(crate) fn op_iter(&mut self, op: Op, len: usize, operands: impl Iterator<Item = f64>) {
+        debug_assert!(op.arity().is_none_or(|n| n == len));
+        self.bytes.reserve(8 + len * 8);
         self.bytes.extend_from_slice(&(op as u32).to_le_bytes());
-        self.bytes
-            .extend_from_slice(&(operands.len() as u32).to_le_bytes());
+        self.bytes.extend_from_slice(&(len as u32).to_le_bytes());
+        let mut written = 0usize;
         for v in operands {
             self.bytes.extend_from_slice(&v.to_le_bytes());
+            written += 1;
         }
+        debug_assert_eq!(written, len);
         self.ops += 1;
     }
 
@@ -308,7 +341,7 @@ impl std::fmt::Display for Malformed {
 /// wrong operand count or a truncated record. Structural only (LLP 1056 D3):
 /// the recorder settled semantics at the call.
 pub fn records(bytes: &[u8]) -> Result<Vec<Record<'_>>, Malformed> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity((bytes.len().saturating_sub(HEADER) / 32).min(256));
     each(bytes, |r| {
         out.push(r);
         Ok(())
@@ -378,6 +411,79 @@ fn each<'a>(
     Ok(count)
 }
 
+enum IdLookup {
+    /// Every created id lies in `start..start + len` (the recorder's monotonic sequence).
+    Contiguous { start: u32, len: u32 },
+    /// Small non-contiguous slice scanned directly on `ids`.
+    Linear,
+    /// Large non-contiguous set indexed in O(1).
+    Set(HashSet<u32>),
+}
+
+impl IdLookup {
+    fn from_existing(ids: &[u32]) -> Self {
+        if ids.is_empty() {
+            return Self::Contiguous { start: 0, len: 0 };
+        }
+        let start = ids[0];
+        let contiguous = ids
+            .iter()
+            .enumerate()
+            .all(|(i, &id)| u32::try_from(i).ok().and_then(|o| start.checked_add(o)) == Some(id));
+        if contiguous {
+            if let Ok(len) = u32::try_from(ids.len()) {
+                return Self::Contiguous { start, len };
+            }
+        }
+        if ids.len() <= 16 {
+            Self::Linear
+        } else {
+            Self::Set(ids.iter().copied().collect())
+        }
+    }
+
+    fn contains(&mut self, id: u32, ids: &[u32]) -> bool {
+        match self {
+            Self::Contiguous { start, len } => *len > 0 && id >= *start && (id - *start) < *len,
+            Self::Linear => {
+                if ids.len() > 16 {
+                    let set: HashSet<u32> = ids.iter().copied().collect();
+                    let found = set.contains(&id);
+                    *self = Self::Set(set);
+                    found
+                } else {
+                    ids.contains(&id)
+                }
+            }
+            Self::Set(set) => set.contains(&id),
+        }
+    }
+
+    fn insert(&mut self, id: u32, ids: &mut Vec<u32>) {
+        ids.push(id);
+        match self {
+            Self::Contiguous { start, len } => {
+                if *len == 0 {
+                    *start = id;
+                    *len = 1;
+                } else if start.checked_add(*len) == Some(id) {
+                    *len += 1;
+                } else if id >= *start && (id - *start) < *len {
+                    // Already covered by the contiguous range.
+                } else if ids.len() <= 16 {
+                    *self = Self::Linear;
+                } else {
+                    *self = Self::Set(ids.iter().copied().collect());
+                }
+            }
+            Self::Linear => {}
+            Self::Set(set) => {
+                set.insert(id);
+            }
+        }
+    }
+}
+
 /// The per-canvas structural check: [`records`], plus object ids
 /// (gradients, patterns, images: one space) that were created before use in
 /// this generation, and finite enum operands in range. `ids` carries the
@@ -385,8 +491,8 @@ fn each<'a>(
 pub fn check(bytes: &[u8], ids: &mut Vec<u32>) -> Result<usize, Malformed> {
     let valid_enum =
         |v: f64, bound: usize| v.is_finite() && v >= 0.0 && v < bound as f64 && v.fract() == 0.0;
+    let mut lookup = IdLookup::from_existing(ids);
     each(bytes, |r| {
-        let known = |id: f64, g: &Vec<u32>| g.contains(&(id as u32));
         let unknown = |at: usize| {
             Err(Malformed(format!(
                 "{} names object {} before it was created",
@@ -399,16 +505,16 @@ pub fn check(bytes: &[u8], ids: &mut Vec<u32>) -> Result<usize, Malformed> {
                 if r.is_empty() {
                     return Err(Malformed(format!("{} with no id", r.op.name())));
                 }
-                ids.push(r.at(0) as u32)
+                lookup.insert(r.at(0) as u32, ids);
             }
-            Op::Pattern if !known(r.at(1), ids) => return unknown(1),
+            Op::Pattern if !lookup.contains(r.at(1) as u32, ids) => return unknown(1),
             Op::Pattern if !valid_enum(r.at(2), 4) => {
                 return Err(Malformed(format!(
                     "Pattern repetition {}",
                     Shortest(r.at(2))
                 )))
             }
-            Op::Pattern => ids.push(r.at(0) as u32),
+            Op::Pattern => lookup.insert(r.at(0) as u32, ids),
             Op::ImageSmoothing if !valid_enum(r.at(0), 2) || !valid_enum(r.at(1), 3) => {
                 return Err(Malformed(format!(
                     "ImageSmoothing {} {}",
@@ -416,14 +522,14 @@ pub fn check(bytes: &[u8], ids: &mut Vec<u32>) -> Result<usize, Malformed> {
                     Shortest(r.at(1))
                 )))
             }
-            Op::DrawImage if !known(r.at(0), ids) => return unknown(0),
+            Op::DrawImage if !lookup.contains(r.at(0) as u32, ids) => return unknown(0),
             Op::FillGradient
             | Op::StrokeGradient
             | Op::ColorStop
             | Op::FillPattern
             | Op::StrokePattern
             | Op::PatternTransform
-                if !known(r.at(0), ids) =>
+                if !lookup.contains(r.at(0) as u32, ids) =>
             {
                 return unknown(0)
             }
@@ -468,12 +574,17 @@ pub fn check(bytes: &[u8], ids: &mut Vec<u32>) -> Result<usize, Malformed> {
 /// A readable form for the agent's `layout` (LLP 1056 §5): one call a line,
 /// at most `max_lines` lines and `max_bytes` bytes.
 pub fn describe(bytes: &[u8], max_lines: usize, max_bytes: usize) -> Vec<String> {
-    let Ok(recs) = records(bytes) else {
-        return vec!["(malformed)".into()];
-    };
-    let mut out = Vec::new();
-    let mut used = 0;
-    for (i, r) in recs.iter().enumerate() {
+    let mut out = Vec::with_capacity(max_lines.min(256));
+    let mut used = 0usize;
+    let mut truncated_at = None;
+    let mut scratch = String::with_capacity(32);
+    let mut index = 0usize;
+    let total = match each(bytes, |r| {
+        let i = index;
+        index += 1;
+        if truncated_at.is_some() {
+            return Ok(());
+        }
         // Numbers first; a record that ends in text (a font's families, a
         // run, an image's source) or pixels shows those as text or a count.
         let (numbers, tail) = match r.op {
@@ -483,39 +594,48 @@ pub fn describe(bytes: &[u8], max_lines: usize, max_bytes: usize) -> Vec<String>
             Op::PutImageData => (4, 2),
             _ => (r.len(), 0),
         };
-        let mut line = r.op.name().to_string();
+        let mut line = String::with_capacity(32);
+        line.push_str(r.op.name());
         if r.op == Op::Composite {
             line.push(' ');
             line.push_str(crate::COMPOSITE.get(r.at(0) as usize).unwrap_or(&"?"));
         } else {
             for v in r.operands().take(numbers) {
                 line.push(' ');
-                line.push_str(&trim(v));
+                push_trimmed(&mut line, &mut scratch, v);
             }
         }
         match tail {
-            1 => line.push_str(&format!(" {:?}", text_at(r, numbers))),
-            2 => line.push_str(&format!(" ({} pixels)", r.len().saturating_sub(numbers))),
+            1 => {
+                let _ = write!(line, " {:?}", text_at(&r, numbers));
+            }
+            2 => {
+                let _ = write!(line, " ({} pixels)", r.len().saturating_sub(numbers));
+            }
             _ => {}
         }
         if out.len() + 1 >= max_lines || used + line.len() > max_bytes {
-            out.push(format!("… {} more", recs.len() - i));
-            break;
+            truncated_at = Some(i);
+            return Ok(());
         }
         used += line.len() + 1;
         out.push(line);
+        Ok(())
+    }) {
+        Ok(total) => total,
+        Err(_) => return vec!["(malformed)".into()],
+    };
+    if let Some(at) = truncated_at {
+        out.push(format!("… {} more", total - at));
     }
     out
 }
 
-fn trim(v: f64) -> String {
-    let s = Fixed(v, 3).to_string();
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" {
-        "0".into()
-    } else {
-        s.to_string()
-    }
+fn push_trimmed(out: &mut String, scratch: &mut String, v: f64) {
+    scratch.clear();
+    let _ = write!(scratch, "{}", Fixed(v, 3));
+    let s = scratch.trim_end_matches('0').trim_end_matches('.');
+    out.push_str(if s == "-0" { "0" } else { s });
 }
 
 #[cfg(test)]

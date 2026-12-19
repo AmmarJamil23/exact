@@ -6,7 +6,8 @@
 
 use super::{Context2d, DomException, Inner, Spacing};
 use crate::font::{self, Estimate, Font, RawMetrics, TextMetrics, TextRun};
-use crate::list::{text_operands, Op};
+use crate::list::Op;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// `letterSpacing`/`wordSpacing`: a CSS length with a unit (Chrome refuses a
@@ -14,7 +15,7 @@ use std::sync::Arc;
 /// `ex` and `ch` are half an em, CSS's value where the font's own x-height
 /// and `0` advance are not measured (CSS Values 4 §6.1.1).
 fn spacing(v: &str) -> Option<Spacing> {
-    let t = v.trim().to_ascii_lowercase();
+    let t = v.trim();
     let (n, unit) = t
         .find(|c: char| c.is_ascii_alphabetic())
         .map(|i| t.split_at(i))?;
@@ -22,16 +23,23 @@ fn spacing(v: &str) -> Option<Spacing> {
         return None;
     }
     let value = exact_num::parse_f64(n).ok()?;
-    let (px, em) = match unit {
-        "em" => (0.0, value),
-        "ex" | "ch" => (0.0, value / 2.0),
-        _ => (font::length_px(&t, false)?, 0.0),
+    let (px, em) = if unit.eq_ignore_ascii_case("em") {
+        (0.0, value)
+    } else if unit.eq_ignore_ascii_case("ex") || unit.eq_ignore_ascii_case("ch") {
+        (0.0, value / 2.0)
+    } else {
+        (font::length_px(t, false)?, 0.0)
     };
     if !px.is_finite() || !em.is_finite() {
         return None;
     }
+    let mut text = exact_num::js(value);
+    text.reserve(unit.len());
+    for b in unit.bytes() {
+        text.push(b.to_ascii_lowercase() as char);
+    }
     Some(Spacing {
-        text: format!("{}{unit}", exact_num::js(value)),
+        text: Cow::Owned(text),
         px,
         em,
     })
@@ -65,9 +73,12 @@ impl Inner {
     /// The `Font` record for the current text attributes, sent when the
     /// replayer's differs.
     fn send_font(&mut self) {
+        if !self.state.font_dirty {
+            return;
+        }
         let t = &self.state.text;
         let f = &t.font;
-        let mut rec = vec![
+        let head = [
             f.size,
             f.weight as f64,
             f.style as f64,
@@ -78,11 +89,51 @@ impl Inner {
             t.letter_spacing.used(f.size),
             t.word_spacing.used(f.size),
         ];
-        text_operands(&f.family_list(), &mut rec);
-        if self.state.font_sent.as_deref() != Some(&rec[..]) {
-            self.op(Op::Font, &rec);
-            self.state.font_sent = Some(Arc::from(rec));
+        let family_chars = f.families.iter().map(|s| s.chars().count()).sum::<usize>()
+            + f.families.len().saturating_sub(1);
+        let total = 9 + family_chars;
+        let mut stack_buf = [0.0f64; 64];
+        let mut heap_buf = Vec::new();
+        let rec: &[f64] = if total <= stack_buf.len() {
+            stack_buf[..9].copy_from_slice(&head);
+            let mut at = 9;
+            for (i, fam) in f.families.iter().enumerate() {
+                if i > 0 {
+                    stack_buf[at] = b',' as u32 as f64;
+                    at += 1;
+                }
+                for c in fam.chars() {
+                    stack_buf[at] = c as u32 as f64;
+                    at += 1;
+                }
+            }
+            &stack_buf[..total]
+        } else {
+            heap_buf.reserve_exact(total);
+            heap_buf.extend_from_slice(&head);
+            for (i, fam) in f.families.iter().enumerate() {
+                if i > 0 {
+                    heap_buf.push(b',' as u32 as f64);
+                }
+                heap_buf.extend(fam.chars().map(|c| c as u32 as f64));
+            }
+            &heap_buf[..]
+        };
+        if self.state.font_sent.as_deref() != Some(rec) {
+            let owned = if let Some(cached) = self.font_records.iter().find(|r| &***r == rec) {
+                Arc::clone(cached)
+            } else {
+                let owned: Arc<[f64]> = Arc::from(rec);
+                if self.font_records.len() == 8 {
+                    self.font_records.remove(0);
+                }
+                self.font_records.push(Arc::clone(&owned));
+                owned
+            };
+            self.op(Op::Font, &owned);
+            self.state.font_sent = Some(owned);
         }
+        self.state.font_dirty = false;
     }
 
     fn draw_text(&mut self, op: Op, text: &str, x: f64, y: f64, max_width: Option<f64>) {
@@ -94,7 +145,7 @@ impl Inner {
                 return;
             }
         }
-        let text = font::prepare(text);
+        let text = font::prepare_cow(text);
         let raw = self.measure_raw(&text);
         let squeeze = max_width.filter(|m| *m < raw.width);
         let (width, scale) = match squeeze {
@@ -106,9 +157,19 @@ impl Inner {
         let ox = x - width * font::align_fraction(t.align, rtl);
         let oy = y + font::baseline_shift(&raw, t.baseline);
         self.send_font();
-        let mut rec = vec![ox, oy, scale, rtl as u8 as f64];
-        text_operands(&text, &mut rec);
-        self.op(op, &rec);
+        let prefix = [ox, oy, scale, rtl as u8 as f64];
+        let char_count = if text.is_ascii() {
+            text.len()
+        } else {
+            text.chars().count()
+        };
+        self.op_iter(
+            op,
+            4 + char_count,
+            prefix
+                .into_iter()
+                .chain(text.chars().map(|c| c as u32 as f64)),
+        );
     }
 }
 
@@ -116,8 +177,13 @@ impl Context2d {
     /// `font = v`: an unparseable value is ignored. It also sets
     /// `fontStretch` and `fontVariantCaps`, as the shorthand does.
     pub fn set_font(&self, v: &str) {
-        if let Some(f) = font::parse(v) {
-            self.g().state.text.font = f;
+        let mut g = self.g();
+        let Some(f) = g.font_parsed(v) else {
+            return;
+        };
+        if !Arc::ptr_eq(&g.state.text.font, &f) && g.state.text.font != f {
+            Arc::make_mut(&mut g.state.text).font = f;
+            g.state.font_dirty = true;
         }
     }
 
@@ -128,18 +194,17 @@ impl Context2d {
 
     /// The current font, parsed.
     pub fn font_value(&self) -> Font {
-        self.g().state.text.font.clone()
-    }
-
-    fn set_enum(&self, v: &str, names: &[&str], slot: fn(&mut Inner) -> &mut u8) {
-        if let Some(k) = names.iter().position(|n| *n == v) {
-            *slot(&mut self.g()) = k as u8;
-        }
+        (*self.g().state.text.font).clone()
     }
 
     /// `textAlign = v`.
     pub fn set_text_align(&self, v: &str) {
-        self.set_enum(v, &font::ALIGN, |g| &mut g.state.text.align)
+        if let Some(k) = font::ALIGN.iter().position(|n| *n == v) {
+            let mut g = self.g();
+            if g.state.text.align != k as u8 {
+                Arc::make_mut(&mut g.state.text).align = k as u8;
+            }
+        }
     }
 
     /// `textAlign`.
@@ -149,7 +214,12 @@ impl Context2d {
 
     /// `textBaseline = v`.
     pub fn set_text_baseline(&self, v: &str) {
-        self.set_enum(v, &font::BASELINE, |g| &mut g.state.text.baseline)
+        if let Some(k) = font::BASELINE.iter().position(|n| *n == v) {
+            let mut g = self.g();
+            if g.state.text.baseline != k as u8 {
+                Arc::make_mut(&mut g.state.text).baseline = k as u8;
+            }
+        }
     }
 
     /// `textBaseline`.
@@ -159,7 +229,12 @@ impl Context2d {
 
     /// `direction = v`.
     pub fn set_direction(&self, v: &str) {
-        self.set_enum(v, &font::DIRECTION, |g| &mut g.state.text.direction)
+        if let Some(k) = font::DIRECTION.iter().position(|n| *n == v) {
+            let mut g = self.g();
+            if g.state.text.direction != k as u8 {
+                Arc::make_mut(&mut g.state.text).direction = k as u8;
+            }
+        }
     }
 
     /// `direction`, as set: `inherit` resolves to the canvas node's only
@@ -170,7 +245,13 @@ impl Context2d {
 
     /// `fontKerning = v`.
     pub fn set_font_kerning(&self, v: &str) {
-        self.set_enum(v, &font::KERNING, |g| &mut g.state.text.kerning)
+        if let Some(k) = font::KERNING.iter().position(|n| *n == v) {
+            let mut g = self.g();
+            if g.state.text.kerning != k as u8 {
+                Arc::make_mut(&mut g.state.text).kerning = k as u8;
+                g.state.font_dirty = true;
+            }
+        }
     }
 
     /// `fontKerning`.
@@ -180,7 +261,13 @@ impl Context2d {
 
     /// `textRendering = v`.
     pub fn set_text_rendering(&self, v: &str) {
-        self.set_enum(v, &font::RENDERING, |g| &mut g.state.text.rendering)
+        if let Some(k) = font::RENDERING.iter().position(|n| *n == v) {
+            let mut g = self.g();
+            if g.state.text.rendering != k as u8 {
+                Arc::make_mut(&mut g.state.text).rendering = k as u8;
+                g.state.font_dirty = true;
+            }
+        }
     }
 
     /// `textRendering`.
@@ -190,7 +277,13 @@ impl Context2d {
 
     /// `fontVariantCaps = v`.
     pub fn set_font_variant_caps(&self, v: &str) {
-        self.set_enum(v, &font::CAPS, |g| &mut g.state.text.font.caps)
+        if let Some(k) = font::CAPS.iter().position(|n| *n == v) {
+            let mut g = self.g();
+            if g.state.text.font.caps != k as u8 {
+                Arc::make_mut(&mut Arc::make_mut(&mut g.state.text).font).caps = k as u8;
+                g.state.font_dirty = true;
+            }
+        }
     }
 
     /// `fontVariantCaps`.
@@ -201,7 +294,11 @@ impl Context2d {
     /// `fontStretch = v`: a keyword; anything else ignored.
     pub fn set_font_stretch(&self, v: &str) {
         if let Some((_, pct)) = font::STRETCH.iter().find(|(k, _)| *k == v) {
-            self.g().state.text.font.stretch = *pct;
+            let mut g = self.g();
+            if g.state.text.font.stretch != *pct {
+                Arc::make_mut(&mut Arc::make_mut(&mut g.state.text).font).stretch = *pct;
+                g.state.font_dirty = true;
+            }
         }
     }
 
@@ -219,26 +316,32 @@ impl Context2d {
     pub fn set_letter_spacing(&self, v: &str) {
         let mut g = self.g();
         if let Some(s) = spacing(v) {
-            g.state.text.letter_spacing = s;
+            if g.state.text.letter_spacing != s {
+                Arc::make_mut(&mut g.state.text).letter_spacing = s;
+                g.state.font_dirty = true;
+            }
         }
     }
 
     /// `letterSpacing`.
     pub fn letter_spacing(&self) -> String {
-        self.g().state.text.letter_spacing.text.clone()
+        self.g().state.text.letter_spacing.text.as_ref().to_owned()
     }
 
     /// `wordSpacing = v`: a CSS length; anything else ignored.
     pub fn set_word_spacing(&self, v: &str) {
         let mut g = self.g();
         if let Some(s) = spacing(v) {
-            g.state.text.word_spacing = s;
+            if g.state.text.word_spacing != s {
+                Arc::make_mut(&mut g.state.text).word_spacing = s;
+                g.state.font_dirty = true;
+            }
         }
     }
 
     /// `wordSpacing`.
     pub fn word_spacing(&self) -> String {
-        self.g().state.text.word_spacing.text.clone()
+        self.g().state.text.word_spacing.text.as_ref().to_owned()
     }
 
     /// `fillText(text, x, y)`.
@@ -284,7 +387,7 @@ impl Context2d {
     /// multiplied by the drawing matrix (LLP 1056 D8).
     pub fn measure_text(&self, text: &str) -> Result<TextMetrics, DomException> {
         let g = self.g();
-        let text = font::prepare(text);
+        let text = font::prepare_cow(text);
         let raw = g.measure_raw(&text);
         let t = &g.state.text;
         Ok(font::metrics(&raw, t.align, t.baseline, g.rtl()))
