@@ -294,3 +294,23 @@ fn a_bad_entry_range_is_refused_without_reserving_its_claimed_length() {
         part.utf8.capacity()
     );
 }
+
+#[test]
+fn bulk_removal_settles_the_shown_tree_before_an_input_reads_it() {
+    for count in [63, 64] {
+        let mut host = Host::new();
+        let children: Vec<_> = (2..=2 + count).collect();
+        let mut items = vec![item(1, 1, &children)];
+        items.extend(children[1..].iter().map(|&id| item(id, 1, &[])));
+        host.delta(&items, &[], &[]);
+        assert_eq!(host.0.shown.borrow().1.parts.len(), 1);
+        let gone: Vec<_> = children[1..]
+            .iter()
+            .map(|&id| (u64::from(id) | 1 << 32, NODE))
+            .collect();
+        host.delta(&[item(1, 1, &[2])], &[], &gone);
+        let queued = host.0.shown.borrow().1.parts.len();
+        assert_eq!(queued, if count == 64 { 0 } else { 2 });
+        assert_eq!(host.shown(), (vec![(1, 1), (2, 1)], vec![7]));
+    }
+}

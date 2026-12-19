@@ -104,14 +104,38 @@ fn wire_styled_and_json_string_escape_control_chars_and_unicode() {
 fn atoms_case_insensitive_scheme_relative_and_prefix_parity() {
     let atoms = Atoms::parse(
         r##"[{"name":"mention","link":"mention:","role":"button"},{"name":"rel","link":"relative","role":"link"},{"name":"tag","prefix":"#@","role":"button"}]"##,
-        r##"[{"source":"[Doc](notes/a.md)","label":"Notes A"},{"source":"@alice","label":"Alice"},{"source":"#fast","label":""}]"##,
+        r##"[{"source":"[Doc](notes/a.md)","label":"Notes A"},{"source":"@team","label":"Team"},{"source":"#fast","label":""}]"##,
     );
-    let src =
-        "Ping @alice on #fast and [Alice](MENTION:alice) plus [Doc](notes/a.md) and @unknown ";
+    let src = "Ping @team on #fast and [Team](MENTION:team) plus [Doc](notes/a.md) and @unknown ";
     let styled = style_with(src, None, &atoms);
     assert_eq!(styled.atoms.len(), 4);
     let labels: Vec<&str> = styled.atoms.iter().map(|a| a.label.as_str()).collect();
-    assert_eq!(labels, vec!["Alice", "fast", "Alice", "Notes A"]);
-    assert_eq!(styled.atoms[2].href, "MENTION:alice");
+    assert_eq!(labels, vec!["Team", "fast", "Team", "Notes A"]);
+    assert_eq!(styled.atoms[2].href, "MENTION:team");
     assert_eq!(styled.atoms[3].href, "notes/a.md");
+}
+
+#[test]
+fn colons_without_slashes_do_not_rescan_the_line() {
+    use std::time::{Duration, Instant};
+
+    let check = |line: &str| {
+        let source = format!("{line}\nSee https://example.org");
+        let start = Instant::now();
+        let styled = style(&source, None);
+        let elapsed = start.elapsed();
+        assert_eq!(styled.spans.len(), 1);
+        assert_eq!(styled.spans[0].href, "https://example.org");
+        elapsed
+    };
+    let plain = "a".repeat(40_000);
+    let colons = ":".repeat(plain.len());
+    // Allow for scheduling delays on shared machines.
+    for _ in 0..3 {
+        let limit = check(&plain).max(Duration::from_millis(1)) * 16;
+        if check(&colons) <= limit {
+            return;
+        }
+    }
+    panic!("a line of colons repeatedly took over 16 times as long as plain text");
 }

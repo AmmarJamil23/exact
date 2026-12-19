@@ -64,8 +64,9 @@ extension SessionView {
       guard let _: ExactSceneScrollPlacement = snapshot.row(id, .scrollplacement),
         let node = snapshot.node(id)
       else { continue }
-      if host == nil { host = ListPlacementHost.on(snapshot) }
-      _ = host!.state(id, node.generation)
+      let active = host ?? ListPlacementHost.on(snapshot)
+      _ = active.state(id, node.generation)
+      host = active
     }
   }
 

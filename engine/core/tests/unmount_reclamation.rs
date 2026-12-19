@@ -5,51 +5,9 @@ use exact_core::{
     scene_delta::StringProperty,
     CoreFault, CoreSession, CoreVerdict, RefusalCause, SlotId,
 };
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
-struct ThreadAlloc;
-
-thread_local! {
-    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
-    static LIVE_ALLOCS: Cell<isize> = const { Cell::new(0) };
-}
-
-// SAFETY: forwards every call unchanged to the system allocator while updating thread-local counters.
-unsafe impl GlobalAlloc for ThreadAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = System.alloc(layout);
-        if !ptr.is_null() {
-            let _ = LIVE_BYTES.try_with(|b| b.set(b.get() + layout.size() as isize));
-            let _ = LIVE_ALLOCS.try_with(|a| a.set(a.get() + 1));
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if !ptr.is_null() {
-            let _ = LIVE_BYTES.try_with(|b| b.set(b.get() - layout.size() as isize));
-            let _ = LIVE_ALLOCS.try_with(|a| a.set(a.get() - 1));
-        }
-        System.dealloc(ptr, layout);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = System.realloc(ptr, layout, new_size);
-        if !next.is_null() {
-            let delta = new_size as isize - layout.size() as isize;
-            let _ = LIVE_BYTES.try_with(|b| b.set(b.get() + delta));
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: ThreadAlloc = ThreadAlloc;
-
-fn live_stats() -> (isize, isize) {
-    (LIVE_BYTES.with(Cell::get), LIVE_ALLOCS.with(Cell::get))
-}
+#[path = "support/live_alloc.rs"]
+mod live_alloc;
+use live_alloc::live_stats;
 
 fn publish_and_release(session: &mut CoreSession) {
     if let Some(rev) = session.take_revision() {
@@ -158,8 +116,6 @@ fn bulk_unmount_reclaims_session_pages_and_pools_across_cycles() {
         let retained_bytes = post_bytes - cold_bytes;
         let retained_allocs = post_allocs - cold_allocs;
 
-        // With page/pool reclamation, more than 75% of burst bytes and 85% of burst allocs are freed.
-        // Without reclamation, CoreSession retains > 600 KiB of empty node/layout/reader/text pages.
         assert!(
             retained_bytes * 4 < peak_byte_growth,
             "cycle {cycle}: retained {retained_bytes} B above cold idle (peak growth {peak_byte_growth} B)"
@@ -170,7 +126,6 @@ fn bulk_unmount_reclaims_session_pages_and_pools_across_cycles() {
         );
         cycle_retained.push((retained_bytes, retained_allocs));
 
-        // Persistent chrome nodes remain completely intact.
         let reader = session.reader();
         assert_eq!(reader.len(), (1 + chrome.len()) as u32);
         for (i, &id) in chrome.iter().enumerate() {
@@ -181,7 +136,8 @@ fn bulk_unmount_reclaims_session_pages_and_pools_across_cycles() {
         }
     }
 
-    // Steady-state cycles after first slot reuse must not accumulate pages or allocations.
+    eprintln!("Session bytes and allocations above cold idle per cycle {cycle_retained:?}");
+    // The second and third cycles both reuse slots.
     assert!(
         (cycle_retained[2].0 - cycle_retained[1].0).abs() <= 4_096,
         "retained bytes drifted across cycles: {cycle_retained:?}"
@@ -199,9 +155,6 @@ fn rollback_after_page_reclamation_restores_reclaimed_pages_and_remounts_cleanly
     unmount_burst(&mut session, burst);
 
     let before_len = session.reader().len();
-    let before_children: Vec<SlotId> = (0..session.reader().child_order(root).len())
-        .map(|i| session.reader().child_order(root).get(i).unwrap())
-        .collect();
 
     // Allocate back into reclaimed node/layout/pool pages and then refuse the turn.
     let fault = session.turn(|turn| {
@@ -224,13 +177,12 @@ fn rollback_after_page_reclamation_restores_reclaimed_pages_and_remounts_cleanly
         )))
     );
 
-    // Reader and committed state must match pre-turn bit-for-bit.
     let reader = session.reader();
     assert_eq!(reader.len(), before_len);
     let after_children: Vec<SlotId> = (0..reader.child_order(root).len())
         .map(|i| reader.child_order(root).get(i).unwrap())
         .collect();
-    assert_eq!(after_children, before_children);
+    assert_eq!(after_children, chrome);
     for (i, &id) in chrome.iter().enumerate() {
         assert_eq!(
             reader.get(id).unwrap().text.try_string().unwrap(),
@@ -238,7 +190,6 @@ fn rollback_after_page_reclamation_restores_reclaimed_pages_and_remounts_cleanly
         );
     }
 
-    // Subsequent clean mount into the same reclaimed pages succeeds with exact state.
     let remounted = mount_burst(&mut session, root, 256, 1);
     let reader = session.reader();
     assert_eq!(reader.len(), before_len + remounted.len() as u32);
@@ -255,25 +206,19 @@ fn held_reader_projection_stays_intact_across_unmount_reclamation() {
     let (mut session, root, _chrome) = new_session();
     let burst = mount_burst(&mut session, root, 1_000, 0);
     let held = session.reader();
-    let sample_ids = [burst[1], burst[500], *burst.last().unwrap()];
+    let samples = [0, 499, 999].map(|i| (i, burst[i + 1]));
 
     unmount_burst(&mut session, burst);
     let (bytes_while_held, _) = live_stats();
 
-    // Every unmounted node in the held projection must remain readable and uncorrupted.
-    for (idx, &id) in sample_ids.iter().enumerate() {
-        let expected_row = match idx {
-            0 => 0,
-            1 => 499,
-            _ => 999,
-        };
+    for (expected_row, id) in samples {
         assert_eq!(
             held.get(id).unwrap().text.try_string().unwrap(),
             format!("burst-row-0-{expected_row}-payload-text-for-heap-reclamation")
         );
     }
 
-    // Dropping the held projection allows the next bulk release to reclaim the freed reader pages.
+    // The next bulk release can now reclaim the reader pages.
     drop(held);
     let second = mount_burst(&mut session, root, 256, 1);
     unmount_burst(&mut session, second);

@@ -86,7 +86,7 @@ impl ItemSolvers {
         if !matches!(style.position, Position::Static | Position::Relative)
             || style.order != 0
             || style.writing != Writing::default()
-            || style.columns.is_some()
+            || style.block.is_some()
             || style.uses_intrinsic_keyword(0)
             || style.has_intrinsic_bounds(1)
             || info.has_text
@@ -250,7 +250,7 @@ fn try_answer_cold_grid_inner(
         || s.writing != Writing::default()
         || s.aspect_ratio.is_some()
         || !non_scrolling_overflow(s)
-        || s.columns.is_some()
+        || s.block.is_some()
         || s.uses_intrinsic_keyword(0)
         || intrinsic_row_bounds(s, kind) != [false; 2]
         || info.has_text

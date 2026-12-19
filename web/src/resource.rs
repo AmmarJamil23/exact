@@ -781,7 +781,6 @@ fn nested(
                     if scope.guarded_resource
                         || guarded(plan, None)
                         || crate::mutation::can_cycle_gates(plan)
-                        || crate::routes::visit_state(plan)
                         || scope.instances
                             && crate::routes::wrap_direct_handlers(plan, census.development)
                     {

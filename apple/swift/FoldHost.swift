@@ -304,8 +304,9 @@ final class FoldHost {
           && gap == $0.keyboardGap && Self.sameRegions(regions, $0.sample.regions)
           && Self.sameFold(fold, $0.sample.fold)
       } == true
-    let document = documentBands(view, matching: unchanged ? lastDocument : nil)
-    guard !unchanged || document != nil else { return nil }
+    let update = documentBands(view, matching: lastDocument)
+    guard !unchanged || update != nil else { return nil }
+    let document = update ?? lastDocument
     let result: Int32
     if let document {
       result = document.withUnsafeBufferPointer { entries in
@@ -315,7 +316,10 @@ final class FoldHost {
       result = exact_session_resize_placed(session, &sample, gap)
     }
     if result >= 0 {
-      lastDocument = document
+      if let update {
+        if lastDocument != nil { refreshDocumentPresentation(view) }
+        lastDocument = update
+      }
       if kb != (last?.sample.keyboard_height ?? 0) || gap != (last?.keyboardGap ?? 0) {
         refreshOwnerKeyboards(view)
         refreshDialogKeyboards(view)
@@ -785,6 +789,8 @@ final class FoldHost {
     return frames.count == activeCols.count ? frames : []
   }
 }
+
+@inline(__always) private func refreshDocumentPresentation(_: some UIView) {}
 
 @inline(__always) private func refreshOwnerKeyboards<T: UIView>(_: T) {}
 

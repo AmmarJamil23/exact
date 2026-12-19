@@ -439,7 +439,7 @@ pub(crate) fn scan(source: &str) -> Vec<Block> {
         at += raw.len();
     }
 
-    let mut blocks: Vec<Block> = Vec::with_capacity((lines.len() / 3).max(4));
+    let mut blocks: Vec<Block> = Vec::with_capacity((lines.len() / 3).clamp(4, 256));
     let mut open = false; // whether the last block takes continuation lines
     let mut i = 0;
     while i < lines.len() {

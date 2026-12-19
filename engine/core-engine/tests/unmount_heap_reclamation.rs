@@ -6,52 +6,11 @@ use exact_engine_api::{
     Verdict, Viewport,
 };
 use exact_scene::Snapshot;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::rc::Rc;
 
-struct ThreadAlloc;
-
-thread_local! {
-    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
-    static LIVE_ALLOCS: Cell<isize> = const { Cell::new(0) };
-}
-
-// SAFETY: forwards every call unchanged to the system allocator while updating thread-local counters.
-unsafe impl GlobalAlloc for ThreadAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = System.alloc(layout);
-        if !ptr.is_null() {
-            let _ = LIVE_BYTES.try_with(|b| b.set(b.get() + layout.size() as isize));
-            let _ = LIVE_ALLOCS.try_with(|a| a.set(a.get() + 1));
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if !ptr.is_null() {
-            let _ = LIVE_BYTES.try_with(|b| b.set(b.get() - layout.size() as isize));
-            let _ = LIVE_ALLOCS.try_with(|a| a.set(a.get() - 1));
-        }
-        System.dealloc(ptr, layout);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = System.realloc(ptr, layout, new_size);
-        if !next.is_null() {
-            let delta = new_size as isize - layout.size() as isize;
-            let _ = LIVE_BYTES.try_with(|b| b.set(b.get() + delta));
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: ThreadAlloc = ThreadAlloc;
-
-fn live_stats() -> (isize, isize) {
-    (LIVE_BYTES.with(Cell::get), LIVE_ALLOCS.with(Cell::get))
-}
+#[path = "../../core/tests/support/live_alloc.rs"]
+mod live_alloc;
+use live_alloc::live_stats;
 
 struct FixedPlatform;
 
@@ -123,7 +82,7 @@ component App:
   )) : []
 
   action openPanel:
-    gen = gen + 1
+    gen = tick + 1
     open = true
 
   action closePanel:
@@ -201,7 +160,6 @@ fn unmount_reclaims_engine_and_publisher_heap_with_remount_parity() {
         let retained_bytes = idle_bytes - cold_bytes;
         let retained_allocs = idle_allocs - cold_allocs;
 
-        // Post-unmount live retention stays well below 15% of peak burst growth and below 8% of peak allocs.
         assert!(
             retained_bytes * 100 < peak_byte_growth * 15,
             "cycle {cycle}: retained {retained_bytes} B above cold idle (peak growth {peak_byte_growth} B)"
@@ -213,7 +171,7 @@ fn unmount_reclaims_engine_and_publisher_heap_with_remount_parity() {
         idle_retained.push((retained_bytes, retained_allocs));
     }
 
-    // Cycle 3 must not retain unboundedly more than Cycle 2 (no Publisher/Pool accumulation).
+    eprintln!("Engine bytes and allocations above cold idle per cycle {idle_retained:?}");
     assert!(
         (idle_retained[2].0 - idle_retained[1].0).abs() <= 65_536,
         "retained bytes crept across cycles: {idle_retained:?}"
@@ -223,36 +181,35 @@ fn unmount_reclaims_engine_and_publisher_heap_with_remount_parity() {
         "retained allocs crept across cycles: {idle_retained:?}"
     );
 
-    // Remount after 3 full reclamation cycles must match a cold engine in the same logical state.
+    // The control reaches the same generation without ever mounting the earlier rows.
     press(&mut engine, &mut snapshot, "open");
     let mut fresh = CoreEngine::new(&plan, 1, host_inputs()).expect("fresh engine");
     fresh.open("/").expect("open fresh");
     let mut fresh_snap = Snapshot::default();
     settle(&mut fresh, &mut fresh_snap);
     for _ in 0..3 {
-        press(&mut fresh, &mut fresh_snap, "open");
-        press(&mut fresh, &mut fresh_snap, "close");
         press(&mut fresh, &mut fresh_snap, "tick");
     }
     press(&mut fresh, &mut fresh_snap, "open");
 
     let cur_tables = snapshot.tables();
     let fresh_tables = fresh_snap.tables();
+    assert_eq!(cur_tables, engine.project_tables().unwrap().unwrap());
     assert_eq!(cur_tables.items.len(), fresh_tables.items.len());
     assert_eq!(cur_tables.sides.texts.len(), fresh_tables.sides.texts.len());
-    let mut cur_texts: Vec<&str> = cur_tables
-        .sides
-        .texts
-        .values()
-        .map(|(_, s)| s.as_str())
-        .collect();
-    let mut fresh_texts: Vec<&str> = fresh_tables
-        .sides
-        .texts
-        .values()
-        .map(|(_, s)| s.as_str())
-        .collect();
-    cur_texts.sort_unstable();
-    fresh_texts.sort_unstable();
-    assert_eq!(cur_texts, fresh_texts);
+    assert!(cur_tables.sides.texts.len() >= 2_100);
+    // Host numbers can differ after reuse. Compare the text at every position in preorder.
+    fn text(tables: &exact_scene::Tables, id: u32) -> Option<&str> {
+        tables
+            .sides
+            .texts
+            .get(&u64::from(id))
+            .map(|(_, s)| s.as_str())
+    }
+    for (current, first) in cur_tables.items.iter().zip(&fresh_tables.items) {
+        assert_eq!(
+            text(&cur_tables, current.node.node),
+            text(&fresh_tables, first.node.node)
+        );
+    }
 }

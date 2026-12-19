@@ -1391,19 +1391,13 @@ impl JobState {
         work.warm_same_space = false;
         work.used_cold = false;
         work.dirty_prev.clear();
-        if work.dirty_prev.capacity() > 64 {
-            work.dirty_prev.shrink_to(32);
-        }
-        if work.stack.capacity() > 32 {
-            work.stack.shrink_to(16);
-        }
         work.cold_declined.reclaim(&self.arena);
         work.cold_obs.clear();
-        self.trim_post_burst(&mut work);
         work.next_run = 0;
         work.requested = 0;
         work.received = 0;
         self.spare_work = Some(work);
+        self.trim_post_burst();
     }
     pub(crate) fn retire(&self, mut work: Box<Work>) {
         work.release = None;

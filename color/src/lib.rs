@@ -85,15 +85,7 @@ impl Space {
     }
 
     fn from_color_ident(s: &str) -> Option<Space> {
-        let bytes = s.as_bytes();
-        if bytes.len() > 20 || !bytes.is_ascii() {
-            return None;
-        }
-        let mut lower = [0u8; 20];
-        for (dst, &b) in lower.iter_mut().zip(bytes) {
-            *dst = b.to_ascii_lowercase();
-        }
-        Some(match &lower[..bytes.len()] {
+        Some(match crate::legacy::ascii_key(s, &mut [0; 20])? {
             b"srgb" => Space::Srgb,
             b"srgb-linear" => Space::SrgbLinear,
             b"display-p3" => Space::DisplayP3,
@@ -154,77 +146,38 @@ pub enum Parsed {
 /// Parse a CSS colour, or `None` when it is not one.
 pub fn parse(input: &str) -> Option<Parsed> {
     let s = trim(input);
-    let sb = s.as_bytes();
-    if sb.first() == Some(&b'#') {
-        return legacy::simple(s).map(bytes);
-    }
-    if sb.last() == Some(&b')') {
-        if let Some(open) = sb.iter().position(|&b| b == b'(') {
-            // `rgb (…)` is an identifier and a block, not a function (CSS Syntax 3 §4.3.4).
-            let name = &s[..open];
-            let body = &s[open + 1..s.len() - 1];
-            let nb = name.as_bytes();
-            let len = nb.len();
-            if len == 0 || len > 5 || !nb.is_ascii() {
-                return None;
+    if let Some((name, body)) = s.strip_suffix(')').and_then(|s| s.split_once('(')) {
+        // The function name must touch its opening parenthesis (CSS Syntax 3 §4.3.4).
+        let space = match legacy::ascii_key(name, &mut [0; 5])? {
+            b"lab" => Space::Lab,
+            b"lch" => Space::Lch,
+            b"oklab" => Space::Oklab,
+            b"oklch" => Space::Oklch,
+            b"color" => {
+                let body = trim_start(body);
+                let end = body.find(SPACE)?;
+                let space = Space::from_color_ident(&body[..end])?;
+                return wide_space(space, &body[end..]).map(Parsed::Wide);
             }
-            let mut lower = [0u8; 5];
-            for (dst, &b) in lower.iter_mut().zip(nb) {
-                *dst = b.to_ascii_lowercase();
+            _ => {
+                let (rgba, c, missing, space) = legacy::function(name, body)?;
+                let space = match space {
+                    legacy::LegacySpace::Srgb => Space::Srgb,
+                    legacy::LegacySpace::Hsl => Space::Hsl,
+                    legacy::LegacySpace::Hwb => Space::Hwb,
+                };
+                return Some(Parsed::Legacy(
+                    rgba,
+                    Wide {
+                        space,
+                        c,
+                        alpha: rgba.a,
+                        missing,
+                    },
+                ));
             }
-            match &lower[..len] {
-                b"rgb" | b"rgba" => {
-                    let (rgba, c, missing) = legacy::function_in(legacy::LegacySpace::Srgb, body)?;
-                    return Some(Parsed::Legacy(
-                        rgba,
-                        Wide {
-                            space: Space::Srgb,
-                            c,
-                            alpha: rgba.a,
-                            missing,
-                        },
-                    ));
-                }
-                b"hsl" | b"hsla" => {
-                    let (rgba, c, missing) = legacy::function_in(legacy::LegacySpace::Hsl, body)?;
-                    return Some(Parsed::Legacy(
-                        rgba,
-                        Wide {
-                            space: Space::Hsl,
-                            c,
-                            alpha: rgba.a,
-                            missing,
-                        },
-                    ));
-                }
-                b"hwb" => {
-                    let (rgba, c, missing) = legacy::function_in(legacy::LegacySpace::Hwb, body)?;
-                    return Some(Parsed::Legacy(
-                        rgba,
-                        Wide {
-                            space: Space::Hwb,
-                            c,
-                            alpha: rgba.a,
-                            missing,
-                        },
-                    ));
-                }
-                b"lab" => return wide_space(Space::Lab, body).map(Parsed::Wide),
-                b"lch" => return wide_space(Space::Lch, body).map(Parsed::Wide),
-                b"oklab" => return wide_space(Space::Oklab, body).map(Parsed::Wide),
-                b"oklch" => return wide_space(Space::Oklch, body).map(Parsed::Wide),
-                b"color" => {
-                    let body = trim_start(body);
-                    let end = body
-                        .as_bytes()
-                        .iter()
-                        .position(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'))?;
-                    let space = Space::from_color_ident(&body[..end])?;
-                    return wide_space(space, &body[end..]).map(Parsed::Wide);
-                }
-                _ => return None,
-            }
-        }
+        };
+        return wide_space(space, body).map(Parsed::Wide);
     }
     if s.eq_ignore_ascii_case("currentcolor") {
         return Some(Parsed::Current);

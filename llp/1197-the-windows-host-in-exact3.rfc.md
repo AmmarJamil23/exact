@@ -2077,10 +2077,13 @@ before the first worker reply. With two long paragraphs require a
 queued Home and character to take effect on the active paragraph's
 reply while its neighbor is still pending.
 
-When an edit follows one or more queued arrows, Home or End, use the
-completed rows to locate the edit before painting. Check the
-remaining keys against the new selection after each movement. Keep
-the previous pixels and hide the caret while the new text wraps.
+When an edit follows queued keyboard movement, locate the edit
+before painting. Arrows, Home and End can use completed rows. Word
+and paragraph moves, Ctrl+Home, Ctrl+End and Select All use the live
+text. A shortcut between a row move and a replacement must not
+flash the unedited text or its selection. Check the remaining keys
+against the new selection after each movement. Keep the previous
+pixels and hide the caret while the new text wraps.
 Keep those rows for undo. Withhold screen coordinates from text
 services and publish no layout change until the field paints. If the
 edit is refused, show the movement on the original text.
@@ -2095,6 +2098,30 @@ before the emoji. Compare the insertion offset and caret before and
 after undo with the same keys painted one at a time. Wrapping can place the caret on the next line.
 In a full field, verify that a rejected insertion leaves Home visible.
 Page keys still need a painted viewport.
+
+In the [mounted field](../host/windows/form/tests/desktop/held.rs),
+paste 4,096 repetitions of a numbered stop. Press Home, hold Ctrl
+and Shift and press Left, Right, End or Down. Type X. Check the
+field pixels after each requested paint through delivery of the edit.
+Keep the old pixels and withhold the caret and selection bounds
+while the replacement wraps. Undo must restore the original text and
+select the replaced range. Repeat on painted rows. Compare the edit,
+caret and final pixels.
+
+On Windows 11 x64, paste 4,096 copies of `Latin עברית كتب ` followed
+by 32 copies of `ticket price `. Repeat the Left and End cases in
+four pairs of optimized processes, reversing the middle two pairs.
+Discard two of seven cycles per case and process. All 40 edits kept
+the previous pixels while the replacement wrapped, up from zero.
+With Shift+Right alone all 20 did so in both builds. With Ctrl+Shift+Home
+the shortened text finished on the same paint in both builds.
+
+All 80 pairs matched on the replacement range, final caret and field
+pixels. For the Left and End shortcuts together, median time from
+paste through GDI flush was 181.9 ms before and 180.8 ms after.
+The 95th percentile rose from 238.5 to 240.7 ms. These times include
+sampling the field around the edit. Home still needs the original
+rows and the replacement still needs layout.
 
 A text service can change the target while handling a notification
 from a queued key. Check the target before replay and between keys.

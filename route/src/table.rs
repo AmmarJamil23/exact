@@ -261,7 +261,15 @@ impl Table {
     }
 
     /// Index the declared order once for callers that resolve separate batches.
-    pub fn pattern_index(&self, mut visit: impl FnMut()) -> PatternIndex {
+    pub fn pattern_index(&self, visit: impl FnMut()) -> PatternIndex {
+        self.build_index(visit, |_, _| {})
+    }
+
+    fn build_index(
+        &self,
+        mut visit: impl FnMut(),
+        mut record: impl FnMut(usize, &[&str]),
+    ) -> PatternIndex {
         let mut patterns = Patterns::default();
         let mut fallback = None;
         for (i, route) in self.routes.iter().enumerate() {
@@ -269,13 +277,16 @@ impl Table {
                 fallback.get_or_insert(i);
             } else {
                 let path = canonical(&route.pattern);
-                insert_route_pattern(
-                    &mut patterns,
-                    &segments(&path),
-                    route.allowed_values.as_deref(),
-                    i,
-                    &mut visit,
-                );
+                with_segments(&path, |parts| {
+                    insert_route_pattern(
+                        &mut patterns,
+                        parts,
+                        route.allowed_values.as_deref(),
+                        i,
+                        &mut visit,
+                    );
+                    record(i, parts);
+                });
             }
         }
         PatternIndex { patterns, fallback }
@@ -372,7 +383,7 @@ impl Table {
     ) -> Vec<Destination> {
         let url = canonical(location);
         let matched = match launch {
-            Some(launch) => launch.match_index(self, &url, true, &mut visit),
+            Some(launch) => launch.match_index(&url, true, &mut visit),
             None => self.match_index_with(&url, &mut visit),
         };
         let Some((index, params)) = matched else {
@@ -387,7 +398,7 @@ impl Table {
             if !ctx_raw.is_empty() {
                 let ctx_url = canonical(&ctx_raw);
                 let ctx_matched = match launch {
-                    Some(launch) => launch.match_index(self, &ctx_url, true, &mut visit),
+                    Some(launch) => launch.match_index(&ctx_url, true, &mut visit),
                     None => self.match_index_with(&ctx_url, &mut visit),
                 };
                 if let Some((ctx_idx, ctx_params)) = ctx_matched {
@@ -437,69 +448,61 @@ impl Table {
         if !indices.contains(&root) {
             indices.push(root);
         }
-        indices.reverse();
-        let mut params = Some(params);
         let mut out = Vec::with_capacity(indices.len());
-        for i in indices {
+        for &i in indices[1..].iter().rev() {
             let route = &self.routes[i];
-            let entry_url = if i == index {
-                url.clone()
+            let values: Vec<&str> = names_in(&route.pattern)
+                .iter()
+                .map(|name| params.get(name).map(String::as_str).unwrap_or(""))
+                .collect();
+            let path = if launch.is_some() {
+                Self::route_path(route, &values)
             } else {
-                let bound = params.as_ref().unwrap();
-                let values: Vec<&str> = names_in(&route.pattern)
-                    .iter()
-                    .map(|name| bound.get(name).map(String::as_str).unwrap_or(""))
-                    .collect();
-                let path = if launch.is_some() {
-                    Self::route_path(route, &values)
-                } else {
-                    self.path(&route.name, &values)
+                self.path(&route.name, &values)
+            };
+            let Ok(path) = path else {
+                continue;
+            };
+            let path = canonical(&path);
+            // A more specific route can own a synthesized parent's URL.
+            if route.pattern.contains(':') {
+                let owner = match launch {
+                    Some(launch_index) => launch_index.patterns.lookup_path(&path, &mut visit),
+                    None => self.match_pattern_index(&path, &mut visit).map(|(i, _)| i),
                 };
-                let Ok(path) = path else {
+                if owner != Some(i) {
                     continue;
-                };
-                let path = canonical(&path);
-                // A more specific route can own a synthesized parent's URL.
-                if route.pattern.contains(':') {
-                    let owner = match launch {
-                        Some(launch_index) => launch_index.patterns.lookup_path(&path, &mut visit),
-                        None => self.match_pattern_index(&path, &mut visit).map(|(i, _)| i),
-                    };
-                    if owner != Some(i) {
-                        continue;
+                }
+            }
+            let mut own =
+                launch.map_or_else(|| self.empty_params(), |launch| launch.params.clone());
+            if let Some(launch_index) = launch {
+                for &(_, param_slot) in &launch_index.route_bindings[i] {
+                    let value = &params.0[param_slot].1;
+                    if !value.is_empty() {
+                        own.set_at(param_slot, value.clone());
                     }
                 }
-                path
-            };
-            let own = if i == index {
-                params.take().unwrap()
             } else {
-                let bound = params.as_ref().unwrap();
-                let mut own =
-                    launch.map_or_else(|| self.empty_params(), |launch| launch.params.clone());
-                if let Some(launch_index) = launch {
-                    for &(_, param_slot) in &launch_index.route_bindings[i] {
-                        let value = &bound.0[param_slot].1;
-                        if !value.is_empty() {
-                            own.set_at(param_slot, value.clone());
-                        }
-                    }
-                } else {
-                    for name in names_in(&route.pattern) {
-                        if let Some(value) = bound.get(name) {
-                            own.insert(name.into(), value.clone());
-                        }
+                for name in names_in(&route.pattern) {
+                    if let Some(value) = params.get(name) {
+                        own.insert(name.into(), value.clone());
                     }
                 }
-                own
-            };
+            }
             out.push(Destination {
                 name: route.name.clone(),
-                url: entry_url,
+                url: path,
                 tab: tab.clone(),
                 params: own,
             });
         }
+        out.push(Destination {
+            name: self.routes[index].name.clone(),
+            url,
+            tab,
+            params,
+        });
         out
     }
 
@@ -566,48 +569,28 @@ pub(crate) struct LaunchIndex {
     pub(crate) root_urls: Vec<String>,
     pub(crate) params: Params,
     /// Per-route `(segment_index, param_slot)` bindings derived once from each canonical pattern.
-    pub(crate) route_bindings: Vec<Vec<(usize, usize)>>,
+    route_bindings: Vec<Vec<(usize, usize)>>,
 }
 
 impl LaunchIndex {
     pub(crate) fn new(table: &Table, mut visit: impl FnMut()) -> Self {
         let params = table.empty_params();
-        let mut patterns = Patterns::default();
-        let mut fallback = None;
-        let mut route_bindings = Vec::with_capacity(table.routes.len());
-        for (i, route) in table.routes.iter().enumerate() {
-            if route.notfound {
-                fallback.get_or_insert(i);
-                route_bindings.push(Vec::new());
-            } else {
-                let path = canonical(&route.pattern);
-                let mut bindings = Vec::new();
-                with_segments(&path, |parts| {
-                    insert_route_pattern(
-                        &mut patterns,
-                        parts,
-                        route.allowed_values.as_deref(),
-                        i,
-                        &mut visit,
-                    );
-                    for (seg_idx, seg) in parts.iter().enumerate() {
-                        if let Some(name) = seg.strip_prefix(':') {
-                            if let Some(slot) = params.index_of(name) {
-                                bindings.push((seg_idx, slot));
-                            }
-                        }
-                    }
-                });
-                route_bindings.push(bindings);
+        let mut route_bindings = vec![Vec::new(); table.routes.len()];
+        let patterns = table.build_index(&mut visit, |i, parts| {
+            for (segment, part) in parts.iter().enumerate() {
+                if let Some(name) = part.strip_prefix(':') {
+                    let slot = params.index_of(name).expect("checked parameter name");
+                    route_bindings[i].push((segment, slot));
+                }
             }
-        }
+        });
         let roots = table.roots();
         let root_urls = roots
             .iter()
             .map(|&r| canonical(&table.routes[r].pattern))
             .collect();
         Self {
-            patterns: PatternIndex { patterns, fallback },
+            patterns,
             names: table
                 .routes
                 .iter()
@@ -626,7 +609,6 @@ impl LaunchIndex {
 
     pub(crate) fn match_index(
         &self,
-        _table: &Table,
         url: &str,
         fallback: bool,
         mut visit: impl FnMut(),

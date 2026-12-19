@@ -1,6 +1,7 @@
 //! Byte-exact parity and edge-case tests for SDUI JSON serialization, `PRJ1`
 //! full/delta encoding, remote fallback visibility, atomic commits, and wire framing.
 
+use exact_core::scene_delta::StringProperty;
 use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota, SubArenaTable};
 use exact_core::{CoreSession, SlotId};
 use exact_engine_wire::CumulativeBudget;
@@ -328,11 +329,10 @@ fn prj1_delta_full_and_same_rev_roundtrip_and_remote_fallbacks_hold() {
     let mut session = CoreSession::new(7);
     let mut arenas = SubArenaTable::default();
     let quota = SubArenaQuota {
-        max_slots: 64,
+        max_slots: 4,
         max_bytes: 65_536,
     };
-    // Commit unsorted nodes to exercise the unsorted fallback branch too.
-    let mut unsorted = built.clone();
+    let mut unsorted = built;
     unsorted.reverse();
     let (slots, scene1) = commit_projected_scene(
         &mut session,
@@ -368,6 +368,37 @@ fn prj1_delta_full_and_same_rev_roundtrip_and_remote_fallbacks_hold() {
     let (is_delta_full, dec_full) = ProjectedScene::from_prj1_bytes(&full).unwrap();
     assert!(!is_delta_full);
     assert_eq!(dec_full.nodes.len(), scene2.nodes.len());
+
+    // Replace one slot at quota while both projections are out of index order.
+    let mut replacement = scene1.nodes.clone();
+    replacement[2].node_idx = 4095;
+    replacement[0].label = Some("Updated".into());
+    let (kept, _) = commit_projected_scene(
+        &mut session,
+        &mut arenas,
+        SubArenaId(1),
+        SubArenaProfile::FirstParty,
+        quota,
+        100,
+        2,
+        &slots,
+        Some(&scene1),
+        replacement,
+    )
+    .unwrap();
+    let reader = session.reader();
+    assert!(reader.get(slots[&1]).is_none());
+    assert_eq!(kept[&5], slots[&5]);
+    for (index, property, expected) in [
+        (4095, StringProperty::Id, "x3n-4095"),
+        (5, StringProperty::Label, "Updated"),
+    ] {
+        let node = reader.get(kept[&index]).unwrap();
+        assert_eq!(
+            node.properties.owned(property).unwrap().as_deref(),
+            Some(expected)
+        );
+    }
 }
 
 #[test]

@@ -21,8 +21,10 @@ final class VectorCatalogue {
         UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: at, as: UInt32.self))
       }
     }
-    let count = try word()
-    records.reserveCapacity(Int(count))
+    // Each record or template has at least two words before its payload.
+    let count = Int(try word())
+    guard count <= (data.count - at) / 8 else { throw VectorRecordError.truncated }
+    records.reserveCapacity(count)
     for _ in 0..<count {
       let site = try word()
       let length = Int(try word())
@@ -43,9 +45,9 @@ final class VectorCatalogue {
       #endif
     }
     if at < data.count {
-      let entries = try word()
-      guard entries > 0 else { throw VectorRecordError.truncated }
-      templates.reserveCapacity(Int(entries))
+      let entries = Int(try word())
+      guard entries > 0, entries <= (data.count - at) / 8 else { throw VectorRecordError.truncated }
+      templates.reserveCapacity(entries)
       for _ in 0..<entries {
         let size = Int(try word())
         guard size > 0, at + size <= data.count,
@@ -159,13 +161,12 @@ extension SessionView {
       let record = vectorCatalogue?.records[row.site]
     else { return }
     if view.site != row.site {
-      view.vector?.removeFromSuperview()
+      if view.vector != nil { view.resetRecycledVector() }
       let vector = VectorView(record: record)
       (vector.isUserInteractionEnabled, vector.isAccessibilityElement) = (false, false)
       vector.accessibilityElementsHidden = true
       view.addSubview(vector)
       (view.vector, view.site, vector.frame) = (vector, row.site, view.bounds)
-      view.paints.removeAll(keepingCapacity: true)
     }
     guard let vector = view.vector else { return }
     #if VECTOR_ACCEPTANCE

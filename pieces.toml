@@ -646,6 +646,9 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
+  [14, "Follow UIKit presentation through enclosing controllers for nested routes and dialogs (LLP 1263.000 D6)."],
+  [11, "Refresh a presented UIKit dialog’s native chain when its presenter reports layout (LLP 1263.000 D6)."],
   [7, "Measure fitted navigation sheets on route and controller changes, including bottom-only insets (LLP 1245.000 S3)."],
   [16, "Fit UIKit dialogs to additional controller insets without counting the system bottom band twice (LLP 1245.000 S3)."],
   [137, "Share controller samples between routes and ordinary UIKit sheets and bind reports to a live dialog (LLP 1245.000 S3)."],

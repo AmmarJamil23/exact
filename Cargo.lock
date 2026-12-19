@@ -2682,6 +2682,7 @@ dependencies = [
  "cssparser 0.38.0",
  "exact-layout",
  "exact-layout-block",
+ "exact-layout-columns",
  "exact-layout-flex",
  "exact-layout-grid",
  "regex",

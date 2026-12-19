@@ -1068,7 +1068,7 @@ impl Layout {
                     let empty_box = ctx.tree.children(node).is_empty()
                         && ctx.tree.text(node).is_empty()
                         && !ctx.tree.has_measured_leaf(node)
-                        && s.columns.is_none()
+                        && s.block.is_none()
                         && matches!(s.display, Display::Block | Display::Flex);
                     let mut item =
                         match Item::new(node, parent, s, &self.c, ctx.tree.calc_table(), empty_box)

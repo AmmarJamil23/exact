@@ -1,5 +1,5 @@
 //! Parity and edge-case tests for canonical URL checks, query decoding,
-//! stackless trie lookup, precomputed `LaunchIndex` bindings, and `Params` fast paths.
+//! trie lookup, precomputed `LaunchIndex` bindings, and `Params` fast paths.
 
 use exact_route::{canonical, is_canonical, CheckedTable, Params, Route, Table};
 
@@ -43,12 +43,9 @@ fn is_canonical_never_disagrees_with_canonical_roundtrip() {
         "/a/{x}",
         "/a/\"q\"",
     ];
-    for s in samples {
+    let check = |s: &str| {
         let canon = canonical(s);
-        let fast = is_canonical(s);
-        if fast {
-            assert_eq!(canon, s, "is_canonical false positive for {s:?}");
-        }
+        assert_eq!(is_canonical(s), canon == s, "{s:?}");
         assert_eq!(
             canonical(&canon),
             canon,
@@ -58,6 +55,13 @@ fn is_canonical_never_disagrees_with_canonical_roundtrip() {
             is_canonical(&canon),
             "canonical output should satisfy is_canonical for {s:?} -> {canon:?}"
         );
+    };
+    for s in samples {
+        check(s);
+    }
+    for c in (0..=127).map(char::from) {
+        check(&format!("/a{c}b"));
+        check(&format!("/a?q={c}b"));
     }
 }
 
@@ -68,6 +72,10 @@ fn location_canonical_and_query_edge_cases_match_whatwg() {
     assert_eq!(canonical("\\foo"), "//foo");
     assert_eq!(canonical("///posts/42"), "///posts/42");
     assert_eq!(canonical("/a/b/.."), "/a/");
+    assert_eq!(canonical("/a//b\\..\\c/."), "/a//c/");
+    assert_eq!(canonical("/a/%2e%2e/../b"), "/b");
+    assert_eq!(canonical("/é/%2F/.."), "/%C3%A9/");
+    assert_eq!(canonical("/a?x=1?"), "/a?x=1?");
     assert_eq!(canonical("/a/b/%2E%2e/c"), "/a/c");
     assert_eq!(
         exact_location::location_of("myapp://\\posts/42"),

@@ -1,8 +1,8 @@
 //! Revisions built from what changed (LLP 1190 C9.2). A delta carries the nodes and side
 //! rows the turn rebuilt and the rows it removed, against the revision the host
 //! acknowledged; a whole revision carries the projection. Nothing is compared or copied
-//! beyond what the delta names. The shown snapshot, which input acceptance reads, applies
-//! the deltas when it is read, as one change.
+//! beyond what the delta names. A bulk removal settles the shown snapshot immediately.
+//! Small changes can wait for input acceptance to read it.
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -267,8 +267,7 @@ impl Publisher {
     /// reads it: its node records, their tree and the navigation entries.
     pub fn snapshot(&self) -> Ref<'_, Snapshot> {
         {
-            let mut shown = self.shown.borrow_mut();
-            let (snapshot, behind) = &mut *shown;
+            let (snapshot, behind) = &mut *self.shown.borrow_mut();
             (self.settle)(behind, snapshot)
                 .expect("a published revision applies to the shown snapshot");
         }
@@ -397,16 +396,16 @@ impl Publisher {
             not(exact_core_product)
         ))]
         self.input_stamp.set(true);
-        {
-            let (snapshot, behind) = &mut *self.shown.borrow_mut();
-            let part = shown_part(&r);
-            if r.header.whole != 0 || behind.parts.len() >= BEHIND {
+        let (snapshot, behind) = self.shown.get_mut();
+        let part = shown_part(&r);
+        if r.header.whole != 0 || behind.parts.len() >= BEHIND {
+            (self.settle)(behind, snapshot)?;
+            snapshot.apply(&part)?;
+        } else {
+            let bulk = part.removals.len() >= 64;
+            behind.parts.push(part);
+            if bulk {
                 (self.settle)(behind, snapshot)?;
-                snapshot.apply(&part)?;
-            } else {
-                let flush = part.removals.len() >= 64;
-                behind.parts.push(part);
-                flush.then(|| (self.settle)(behind, snapshot)).transpose()?;
             }
         }
         self.revision = r.header.revision;
@@ -445,10 +444,7 @@ impl Publisher {
 /// flags, its ancestors and the entries that cover it). Every other side table is left
 /// out, so applying a change copies the entries and not the scene's side rows.
 fn shown_part(r: &Revision) -> Revision {
-    let (node, entry) = (
-        Table::Node as u32,
-        <exact_scene::Entry as Side>::TABLE as u32,
-    );
+    let (node, entry) = (Table::Node as u32, <Entry as Side>::TABLE as u32);
     let kept = |t: u32| t == node || t == entry;
     let mut part = Revision {
         header: r.header,

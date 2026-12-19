@@ -117,15 +117,7 @@ impl MixSpace {
     }
 
     fn from_name(name: &str) -> Option<MixSpace> {
-        let bytes = name.as_bytes();
-        if bytes.len() > 20 || !bytes.is_ascii() {
-            return None;
-        }
-        let mut lower = [0u8; 20];
-        for (dst, &b) in lower.iter_mut().zip(bytes) {
-            *dst = b.to_ascii_lowercase();
-        }
-        Some(match &lower[..bytes.len()] {
+        Some(match crate::legacy::ascii_key(name, &mut [0; 20])? {
             b"srgb" => MixSpace::Srgb,
             b"srgb-linear" => MixSpace::SrgbLinear,
             b"display-p3" => MixSpace::DisplayP3,
@@ -354,15 +346,14 @@ fn endpoint(w: &Wide, space: MixSpace) -> End {
     } else {
         let linear = w.linear_srgb();
         match space {
-            MixSpace::Hsl => {
+            MixSpace::Hsl | MixSpace::Hwb => {
                 let rgb = linear.map(linear_to_srgb);
                 srgb_chroma = Some(rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2]));
-                rgb_to_hsl(rgb)
-            }
-            MixSpace::Hwb => {
-                let rgb = linear.map(linear_to_srgb);
-                srgb_chroma = Some(rgb[0].max(rgb[1]).max(rgb[2]) - rgb[0].min(rgb[1]).min(rgb[2]));
-                rgb_to_hwb(rgb)
+                if space == MixSpace::Hsl {
+                    rgb_to_hsl(rgb)
+                } else {
+                    rgb_to_hwb(rgb)
+                }
             }
             _ => space.from_linear_srgb(linear),
         }

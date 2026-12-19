@@ -408,6 +408,10 @@ final class NavigationChecks {
       headingInset(h)
       return
     }
+    if argument("--nested-sheet") != nil {
+      nestedSheet(h)
+      return
+    }
     if let sample = argument("--scroll-inset-limit") {
       switch sample {
       case "yes": insetLimit(h)
@@ -726,6 +730,70 @@ final class NavigationChecks {
     marker.sendActions(for: .touchUpInside)
     stage += 1
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.next() }
+  }
+  private func nestedSheet(_ host: SessionView) {
+    let steps: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [
+      (0, 0, 0), (0, 13, 0), (23, 13, 0), (11, 13, 0),
+      (11, 13, 31), (11, 13, 7), (11, 13, 0), (11, 0, 0),
+    ]
+    let outer = host.window?.rootViewController?.presentedViewController as? UINavigationController
+    let inner = outer?.presentedViewController as? UINavigationController
+    if stage == 1 || stage == 2 {
+      let current = stage == 1 ? outer : inner
+      guard let current, current.viewIfLoaded?.window != nil,
+        current.transitionCoordinator == nil, !current.isBeingPresented
+      else {
+        if CACurrentMediaTime() < replyDeadline {
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+        } else {
+          check(false, "sheet did not finish presenting")
+          finish()
+        }
+        return
+      }
+    }
+    if stage < 2 {
+      press(stage == 0 ? "Open form" : "Options")
+    } else {
+      guard let root = host.window?.rootViewController, let parent = outer, let nav = inner,
+        let page = nav.topViewController, page.presentingViewController === parent,
+        let scene = host.snapshot
+      else {
+        check(false, "missing nested navigation stack")
+        finish()
+        return
+      }
+      let index = stage - 2
+      let top = parent.view.safeAreaInsets.top
+      let child = page.view.safeAreaInsets.top
+      let rootTop = Int(root.view.safeAreaInsets.top.rounded())
+      let expected =
+        "Presenter \(Int(top.rounded())), child \(Int(child.rounded())), root \(rootTop)"
+      let value = scene.all.lazy.map { scene.text($0) }.first { $0.hasPrefix("Presenter ") }
+      if value != expected && CACurrentMediaTime() < replyDeadline {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+        return
+      }
+      check(value == expected, "expected \(expected), read \(value ?? "nothing")")
+      geometry.append(["root": rootTop])
+      let baseline = geometry[0]["root"] as? Int
+      check(
+        top >= steps[index].parent && child >= steps[index].child
+          && baseline == rootTop - Int(steps[index].root), "missing additional insets")
+      guard index + 1 < steps.count else {
+        finish()
+        return
+      }
+      let next = steps[index + 1]
+      for (target, top) in [(parent, next.parent), (page, next.child), (root, next.root)]
+      where target.additionalSafeAreaInsets.top != top {
+        target.additionalSafeAreaInsets.top = top
+        target.view.layoutIfNeeded()
+      }
+    }
+    stage += 1
+    replyDeadline = CACurrentMediaTime() + 5
+    DispatchQueue.main.async { self.next() }
   }
   private func fittedSheet(_ host: SessionView) {
     if stage == 0 {

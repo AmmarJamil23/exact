@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 /// Checked, fallible frame encoder enforcing all wire ceilings (`P13`, `LLP 1222.002` D2).
 /// Replaces truncating `as` casts at every production server call site.
 pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, WireError> {
-    let mut out = Vec::with_capacity(estimated_frame_bytes(frame));
+    let mut out = Vec::with_capacity(estimated_frame_bytes(profile, frame));
     out.extend_from_slice(&profile.magic());
     out.push(WIRE_VERSION);
     match frame {
@@ -72,7 +72,7 @@ pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, Wire
             try_put_u16(&mut out, tables.len())?;
             let mut total_rows = 0usize;
             for t in tables {
-                if t.cols.len() > 8 {
+                if t.cols.len() > crate::codec::MAX_TABLE_COLUMNS {
                     return Err(WireError::BudgetExceeded);
                 }
                 total_rows = total_rows.saturating_add(t.rows.len());
@@ -159,12 +159,7 @@ pub fn try_encode_frame(profile: Profile, frame: &Frame) -> Result<Vec<u8>, Wire
             out.extend_from_slice(&skeleton_id.to_le_bytes());
         }
     }
-    let max_frame = if profile == Profile::Sandboxed {
-        crate::stream::MAX_SANDBOXED_FRAME_BYTES
-    } else {
-        crate::stream::MAX_FIRST_PARTY_FRAME_BYTES
-    };
-    if out.len() > max_frame {
+    if out.len() > profile.max_frame_bytes() {
         return Err(WireError::BudgetExceeded);
     }
     Ok(out)
@@ -412,12 +407,8 @@ fn try_put_node(out: &mut Vec<u8>, profile: Profile, node: &WireNode) -> Result<
             }
             out.push(1);
             out.push(assignments.len() as u8);
-            let mut seen = Vec::with_capacity(assignments.len());
-            for op in assignments {
-                if seen.contains(&op.target_cell) {
-                    return Err(WireError::DuplicateAssignTarget);
-                }
-                seen.push(op.target_cell);
+            for (i, op) in assignments.iter().enumerate() {
+                op.check_target(&assignments[..i])?;
                 put_u16(out, op.target_cell);
                 try_put_expr(out, &op.expr, 0)?;
             }

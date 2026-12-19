@@ -129,6 +129,9 @@ impl<T> Default for Tree<T> {
     }
 }
 impl<T: Clone> Tree<T> {
+    fn give_back(&self) -> bool {
+        self.values.give_back() | self.pool.give_back()
+    }
     fn empty_like(&self) -> Self {
         Self {
             pool: self.pool.clone(),
@@ -1206,19 +1209,14 @@ impl Scene {
 }
 
 impl crate::CoreSession {
-    /// Give back what a bulk revision grew the pending delta's pools of records and pages
-    /// to, once the revision is taken and its records released. Only a session whose plan
-    /// mounts rows after boot publishes such a revision, and only its product calls this.
+    /// Reclaim empty pages when a bulk revision releases its pending records.
+    /// Only products that can mount rows after boot link this call.
     pub fn release_records(&mut self) {
         let pending = &self.scene.pending;
-        let bulk = pending.edits.values.give_back()
-            | pending.edits.pool.give_back()
-            | pending
-                .children
-                .as_ref()
-                .is_some_and(|c| c.values.give_back() | c.pool.give_back());
+        let edits = pending.edits.give_back();
+        let children = pending.children.as_ref().is_some_and(Tree::give_back);
         // A sparse edit at a high slot needs its page again on the next turn.
-        if !bulk {
+        if !edits && !children {
             return;
         }
         self.scratch.release_idle();
@@ -1229,8 +1227,7 @@ impl crate::CoreSession {
             self.nodes.rows.drop_empty(Option::is_none);
             self.layout.rows.rows.drop_empty(Option::is_none);
         }
-        self.scene.reader.nodes.values.give_back();
-        self.scene.reader.nodes.pool.give_back();
+        self.scene.reader.nodes.give_back();
         self.texts.give_back();
         if let Some(pool) = &self.properties.pool {
             pool.give_back();

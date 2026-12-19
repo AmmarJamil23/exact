@@ -218,6 +218,7 @@ component App:
       "grants": ["geolocation", "media.camera"],
       "apple": {"permissions": {
         "NSCameraUsageDescription": "Scan an item.",
+        "NSMicrophoneUsageDescription": "Record a note.",
         "NSLocationWhenInUseUsageDescription": "Show nearby items."
       }}
     }"#;
@@ -235,7 +236,7 @@ component App:
         ),
         ("modules/camera/ios/Camera.swift", b""),
     ];
-    let location = "apple.permissions.NSLocationWhenInUseUsageDescription";
+    let microphone = "apple.permissions.NSMicrophoneUsageDescription";
     for cmd in ["exact check ios", "exact build ios --release --plan"] {
         let (out, _) = run(cmd, files);
         assert_eq!(out.exit_code, 0, "{cmd}: {:?}", out.findings);
@@ -243,8 +244,8 @@ component App:
             panic!("{cmd} expected one omitted purpose, got {:?}", out.findings);
         };
         assert_eq!(warning.id, "check.warning");
-        assert_eq!(warning.actual.as_deref(), Some(location));
-        assert!(warning.message.contains(location));
+        assert_eq!(warning.actual.as_deref(), Some(microphone));
+        assert!(warning.message.contains(microphone));
         assert!(warning.message.contains("Info.plist"));
     }
     assert_eq!(run("exact check ios --strict", files).0.exit_code, 1);
@@ -253,9 +254,11 @@ component App:
     let mut unused = files.to_vec();
     unused[0].1 = b"component App:\n  view:\n    text \"Items\"\n";
     let (out, _) = run("exact check ios", &unused);
-    assert_eq!(out.findings.len(), 2, "{:?}", out.findings);
+    assert_eq!(out.findings.len(), 3, "{:?}", out.findings);
     assert!(finding(&out, "apple.permissions.NSCameraUsageDescription").is_some());
+    let location = "apple.permissions.NSLocationWhenInUseUsageDescription";
     assert!(finding(&out, location).is_some());
+    assert!(finding(&out, microphone).is_some());
 }
 
 #[test]

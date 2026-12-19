@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use exact_core::style_ir::StyleIr;
 use exact_engine_wire::CumulativeBudget;
 
+pub(crate) const MAX_TABLE_COLUMNS: usize = 8;
 pub(crate) const SANDBOXED_MAX_STYLE_BYTES: usize = 16_384;
 
 pub use crate::codec_encode::try_encode_frame;
@@ -36,6 +37,12 @@ impl Profile {
         match self {
             Self::FirstParty => MAGIC_X3RS,
             Self::Sandboxed => MAGIC_X3WD,
+        }
+    }
+    pub(crate) fn max_frame_bytes(self) -> usize {
+        match self {
+            Self::FirstParty => crate::MAX_FIRST_PARTY_FRAME_BYTES,
+            Self::Sandboxed => crate::MAX_SANDBOXED_FRAME_BYTES,
         }
     }
     pub fn max_depth(self) -> usize {
@@ -234,8 +241,8 @@ pub fn compute_skeleton_id(payload: &[u8]) -> u64 {
     h
 }
 
-pub(crate) fn estimated_frame_bytes(frame: &Frame) -> usize {
-    match frame {
+pub(crate) fn estimated_frame_bytes(profile: Profile, frame: &Frame) -> usize {
+    let estimate = match frame {
         Frame::Init { id, title, .. } => 18 + id.len() + title.len(),
         Frame::Skeleton {
             cells,
@@ -246,13 +253,20 @@ pub(crate) fn estimated_frame_bytes(frame: &Frame) -> usize {
             style_ir,
             ..
         } => {
+            // The checked encoder still has to validate counts and row widths.
+            if tables.len() > MAX_TABLES {
+                return 0;
+            }
+            let mut table_bytes = 0;
+            for table in tables {
+                let (cols, rows) = (table.cols.len(), table.rows.len());
+                if cols > MAX_TABLE_COLUMNS || rows > MAX_TABLE_ROWS_TOTAL {
+                    return 0;
+                }
+                table_bytes += 16 + table.name.len() + cols * 12 + rows * cols * 10;
+            }
             32 + cells.len() * 20
-                + tables
-                    .iter()
-                    .map(|t| {
-                        16 + t.name.len() + t.cols.len() * 12 + t.rows.len() * t.cols.len() * 10
-                    })
-                    .sum::<usize>()
+                + table_bytes
                 + calcs.len() * 24
                 + series.len() * 48
                 + nodes.iter().map(|n| 12 + n.attrs.len() * 24).sum::<usize>()
@@ -266,13 +280,14 @@ pub(crate) fn estimated_frame_bytes(frame: &Frame) -> usize {
             payload_json,
         } => 10 + action.len() + payload_json.len(),
         Frame::Done { .. } => 14,
-    }
+    };
+    estimate.min(profile.max_frame_bytes())
 }
 
 /// Raw frame encoder retained for negative decoder tests that intentionally synthesize
 /// over-limit frames. Production emitters must use [`try_encode_frame`].
 pub fn encode_frame(profile: Profile, frame: &Frame) -> Vec<u8> {
-    let mut out = Vec::with_capacity(estimated_frame_bytes(frame));
+    let mut out = Vec::with_capacity(estimated_frame_bytes(profile, frame));
     out.extend_from_slice(&profile.magic());
     out.push(WIRE_VERSION);
     match frame {
@@ -449,7 +464,7 @@ fn decode_with_profile(
             for _ in 0..table_count {
                 let name = r.str(64)?;
                 let col_count = usize::from(r.u16()?);
-                if col_count == 0 || col_count > 8 {
+                if col_count == 0 || col_count > MAX_TABLE_COLUMNS {
                     return Err(WireError::BudgetExceeded);
                 }
                 let mut cols = Vec::with_capacity(col_count);
@@ -682,15 +697,8 @@ fn validate_node_stateless(node: &WireNode, profile: Profile) -> Result<(), Wire
             if assignments.len() > MAX_ASSIGNMENTS_PER_EVENT {
                 return Err(WireError::BudgetExceeded);
             }
-            if assignments.len() > 1 {
-                for (i, op) in assignments.iter().enumerate() {
-                    if assignments[..i]
-                        .iter()
-                        .any(|prev| prev.target_cell == op.target_cell)
-                    {
-                        return Err(WireError::DuplicateAssignTarget);
-                    }
-                }
+            for (i, op) in assignments.iter().enumerate() {
+                op.check_target(&assignments[..i])?;
             }
         }
     }
@@ -1246,4 +1254,28 @@ impl<'a> Reader<'a> {
             action,
         })
     }
+}
+
+#[test]
+fn invalid_table_dimensions_do_not_multiply_the_reservation() {
+    let frame = Frame::Skeleton {
+        skeleton_id: 1,
+        version: 1,
+        cells: Vec::new(),
+        tables: alloc::vec![StaticTable {
+            name: "empty".into(),
+            cols: alloc::vec![String::new(); 1_000],
+            rows: alloc::vec![Vec::new(); 1_000],
+        }],
+        calcs: Vec::new(),
+        series: Vec::new(),
+        nodes: Vec::new(),
+        style_ir: Vec::new(),
+    };
+    let estimate = estimated_frame_bytes(Profile::Sandboxed, &frame);
+    assert!(estimate < crate::MAX_SANDBOXED_FRAME_BYTES, "{estimate}");
+    assert_eq!(
+        try_encode_frame(Profile::Sandboxed, &frame),
+        Err(WireError::BudgetExceeded)
+    );
 }

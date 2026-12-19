@@ -77,6 +77,8 @@ fn navigation_observers_visit_only_loaded_modules_of_the_live_session() {
 fn navigation_fixture_selects_native_links_chrome_and_viewport() {
     use exact_apple_tool::selection;
     let p = contract::compile_path(&root().join("apps/apple-navigation/app.contract")).unwrap();
+    let nested = contract::compile(include_str!("navigation/nested-sheet.contract")).unwrap();
+    assert!(selection::native_chain(&nested));
     assert!(selection::navigation_chrome(&p));
     assert!(selection::hrefs(&p));
     assert!(selection::viewport(&p));
@@ -863,6 +865,20 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
     check_scroll_clearance("pushed-list", list, "--pushed-list", check)?;
     let named = include_str!("navigation/pushed_scroll.contract");
     check_scroll_clearance("pushed-scroll", named, "--pushed-list", check)
+}
+
+#[test]
+#[ignore = "compares nested sheet readings with both UIKit controllers"]
+fn nested_route_reads_its_presenting_stack() -> Result<()> {
+    check_scroll_clearance(
+        "nested-sheet",
+        include_str!("navigation/nested-sheet.contract"),
+        "--nested-sheet",
+        |row| {
+            assert_eq!(row["comparisons"], 18, "{row}");
+            Ok(())
+        },
+    )
 }
 
 #[test]

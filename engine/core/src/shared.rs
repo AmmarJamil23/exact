@@ -4,6 +4,8 @@ use crate::{slot::Pages, CoreFault};
 use alloc::rc::Rc;
 use core::cell::{Cell, RefCell};
 
+const WIDTH: usize = 16;
+
 enum Entry<T> {
     Free(Option<u32>),
     Live { count: Cell<u32>, value: T },
@@ -18,12 +20,12 @@ pub(crate) struct Storage<T> {
     reclaims: u64,
     // A small scene holds only a few directory nodes in each pool. A
     // shared node can hold sixteen links, so its first page dominates.
-    pages: Pages<Entry<T>, 16>,
+    pages: Pages<Entry<T>, WIDTH>,
+    /// Next unissued slot, starting at the first missing page after reclamation.
     next: u32,
     free: Option<u32>,
     /// The entries that hold a value.
     live: u32,
-    has_hole: bool,
 }
 impl<T> Storage<T> {
     #[inline(always)]
@@ -38,7 +40,7 @@ impl<T> Storage<T> {
         self.held(handle.slot).1
     }
 }
-/// The bytes of entries a reclaimed pool keeps warm for the next turn.
+/// Leave small pools intact for the next turn.
 const RETAINED: usize = 16 * 1024;
 pub(crate) struct Pool<T>(Rc<RefCell<Storage<T>>>);
 impl<T> Clone for Pool<T> {
@@ -55,7 +57,6 @@ impl<T> Default for Pool<T> {
             next: 0,
             free: None,
             live: 0,
-            has_hole: false,
         })))
     }
 }
@@ -73,29 +74,36 @@ impl<T> Pool<T> {
     pub(crate) fn refuse_page(&self) {
         self.0.borrow_mut().pages.refuse_page = true;
     }
-    /// Give back empty pages grown by a bulk turn, keeping live handles in place and
-    /// rebuilding the free list lowest-page-first so steady-state allocations stay dense.
+    /// Leave live handles in place. Link free slots in ascending order to keep
+    /// new allocations together on the lowest pages.
     pub fn give_back(&self) -> bool {
-        let s = &mut *self.0.borrow_mut();
-        let slots = s.pages.pages.len() * 16;
-        if slots <= s.live as usize * 2 + 32 || slots * core::mem::size_of::<Entry<T>>() <= RETAINED
+        // A reader can still be inside Text::with_str when a revision is released.
+        let Ok(mut pool) = self.0.try_borrow_mut() else {
+            return false;
+        };
+        let storage = &mut *pool;
+        let slots = storage.pages.pages.len() * WIDTH;
+        if slots <= storage.live as usize * 2 + 32
+            || slots * core::mem::size_of::<Entry<T>>() <= RETAINED
         {
             return false;
         }
-        if !s.pages.drop_empty(|e| matches!(e, Entry::Free(_))) {
+        if storage.live == 0 {
+            storage.pages.pages = alloc::vec::Vec::new();
+        } else if !storage.pages.drop_empty(|e| matches!(e, Entry::Free(_))) {
             return false;
         }
-        s.next = (s.pages.pages.len() * 16) as u32;
-        (s.free, s.has_hole) = (None, false);
-        for (p, page) in s.pages.pages.iter_mut().enumerate().rev() {
+        storage.next = (storage.pages.pages.len() * WIDTH) as u32;
+        storage.free = None;
+        for (p, page) in storage.pages.pages.iter_mut().enumerate().rev() {
             let Some(rows) = page else {
-                s.has_hole = true;
+                storage.next = (p * WIDTH) as u32;
                 continue;
             };
             for (i, entry) in rows.iter_mut().enumerate().rev() {
                 if matches!(entry, Entry::Free(_)) {
-                    *entry = Entry::Free(s.free);
-                    s.free = Some((p * 16 + i) as u32);
+                    *entry = Entry::Free(storage.free);
+                    storage.free = Some((p * WIDTH + i) as u32);
                 }
             }
         }
@@ -107,22 +115,16 @@ impl<T> Pool<T> {
     }
     pub fn put(&self, value: T) -> Result<Handle<T>, CoreFault> {
         let mut storage = self.0.borrow_mut();
-        if storage.free.is_none() && storage.has_hole {
-            if let Some(p) = storage.pages.pages.iter().position(Option::is_none) {
-                let base = (p * 16) as u32;
-                storage.pages.ensure(base)?;
-                for i in (0..16).rev() {
-                    *storage.pages.get_mut(base + i).unwrap() = Entry::Free(storage.free);
-                    storage.free = Some(base + i);
-                }
-            } else {
-                storage.has_hole = false;
-            }
-        }
         let slot = storage.free.unwrap_or(storage.next);
         if storage.free.is_none() {
             storage.pages.ensure(slot)?;
             storage.next += 1;
+            // At a page boundary skip pages already threaded onto the free list.
+            if storage.next % WIDTH as u32 == 0 {
+                while storage.pages.get(storage.next).is_some() {
+                    storage.next += WIDTH as u32;
+                }
+            }
         }
         let entry = storage.pages.get_mut(slot).expect("reserved pool entry");
         let Entry::Free(next) = *entry else {

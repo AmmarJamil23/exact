@@ -360,72 +360,16 @@ const PRJ1_FLAG_CHART: u32 = 1 << 10;
 const PRJ1_FLAG_ACTION_LOCAL: u32 = 1 << 11;
 const PRJ1_FLAG_ACTION_SERVER: u32 = 1 << 12;
 
-#[inline]
-fn push_u64_dec(out: &mut Vec<u8>, mut n: u64) {
-    let mut buf = [0u8; 20];
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    out.extend_from_slice(&buf[i..]);
+fn push_u64_dec(out: &mut Vec<u8>, n: u64) {
+    serde_json::to_writer(out, &n).expect("write integer to memory");
 }
 
-#[inline]
 fn push_json_str(out: &mut Vec<u8>, s: &str) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.push(b'"');
-    let bytes = s.as_bytes();
-    let mut start = 0usize;
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc: &[u8] = match b {
-            b'"' => b"\\\"",
-            b'\\' => b"\\\\",
-            0x08 => b"\\b",
-            0x0c => b"\\f",
-            b'\n' => b"\\n",
-            b'\r' => b"\\r",
-            b'\t' => b"\\t",
-            0..=0x1f => {
-                if start < i {
-                    out.extend_from_slice(&bytes[start..i]);
-                }
-                out.extend_from_slice(&[
-                    b'\\',
-                    b'u',
-                    b'0',
-                    b'0',
-                    HEX[(b >> 4) as usize],
-                    HEX[(b & 0xf) as usize],
-                ]);
-                start = i + 1;
-                continue;
-            }
-            _ => continue,
-        };
-        if start < i {
-            out.extend_from_slice(&bytes[start..i]);
-        }
-        out.extend_from_slice(esc);
-        start = i + 1;
-    }
-    if start < bytes.len() {
-        out.extend_from_slice(&bytes[start..]);
-    }
-    out.push(b'"');
+    serde_json::to_writer(out, s).expect("write string to memory");
 }
 
-#[inline]
 fn push_json_f64(out: &mut Vec<u8>, v: f64) {
-    if v.is_finite() {
-        let _ = serde_json::to_writer(&mut *out, &v);
-    } else {
-        out.extend_from_slice(b"null");
-    }
+    serde_json::to_writer(out, &v).expect("write number to memory");
 }
 
 /// Emit one `ProjectedNode` as a JSON object with keys in exact lexicographical order,

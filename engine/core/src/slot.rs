@@ -166,7 +166,7 @@ impl<T, const WIDTH: usize> Pages<T, WIDTH> {
         if self.pages.is_empty()
             || (self.pages.capacity() > 8 && self.pages.len() * 4 <= self.pages.capacity())
         {
-            self.pages.shrink_to(self.pages.len());
+            self.pages.shrink_to_fit();
         }
         dropped
     }

@@ -8,7 +8,7 @@ use std::{
 
 fn independent_axes(style: &BoxStyle) -> bool {
     style.aspect_ratio.is_none()
-        && style.columns.is_none()
+        && style.block.is_none()
         && style.float == FloatSide::None
         && style.overflow == [Overflow::Visible; 2]
         && style.min_size == [LengthValue::Auto; 2]

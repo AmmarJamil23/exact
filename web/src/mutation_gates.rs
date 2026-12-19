@@ -160,15 +160,34 @@ component App:
         let gates = |source: &str| {
             let compiled = contract::compile(source).unwrap();
             let mut plan = crate::plan::Plan::new(&compiled);
-            let runtime =
-                crate::routes::session(&plan, false, false, false, (false, false)).unwrap();
+            let runtime = crate::routes::session(&plan, Default::default()).unwrap();
             let start = runtime.find("function routeGates(){").unwrap();
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();
             plan.facts.app_module.asset_path = "app.mjs".into();
-            let commits = [false, true].map(|covered| {
-                plan.facts.covered_regions.set(covered);
-                crate::routes::commit_call(&plan, true)
+            plan.facts
+                .route_blur
+                .set(crate::active::departing_field(&plan));
+            let commits = [false, true].map(|journal| {
+                plan.facts.cache_journal.set(journal);
+                let turn = crate::mutation::route_turn(
+                    &plan, crate::mutation::full_transaction(), false, false,
+                ).unwrap();
+                let (_, tail) = turn.split_once("commitView();").unwrap();
+                let (accept, _) = tail.split_once("/*mode.accept*/").unwrap();
+                let field = crate::bindings::field_runtime(&plan, false);
+                let enter = if journal { "cacheUndo=outer;" } else { "" };
+                format!(r#"{field}
+const routeBlur={{field:{{}}}},outer=[],job=$appPending[0];
+let verdict;
+{enter}
+routeFieldEvent({{target:routeBlur.field}},()=>{{
+  const saved={{jobs:$appPending}};
+  routeGates();
+  {accept}
+}});
+if(verdict!=='Accepted'||({journal}&&cacheUndo!==outer))throw Error('lost field turn');
+if(!job||$appPending.length!==1||$appPending[0]!==job||job[1]!==moduleRow.seq)throw Error('lost module request');"#)
             });
             (
                 tail[..end].to_owned(),
@@ -248,14 +267,9 @@ forced.add(1);routeGates();
 if(!head||feed.active!==head||!moduleRow.pending)throw Error('transient module gate');
 "#;
         // Blur re-evaluates the same gates before the first request can start.
-        let blur = |call: &str| {
-            format!("{app_check}
-let cacheUndo=[], nested=false;
-function routeCommit(){{nested=true;routeGates()}}
-{call}
-if(!nested||!cacheUndo||$appPending.length!==1||$appPending[0][1]!==moduleRow.seq)throw Error('lost module request');")
-        };
-        let stale = blur("routeCommit();");
+        let blur = |call: &str| format!("{app_check}{call}");
+        let stale = blur(&direct.replace("$appPending=saved.jobs.concat($appPending);", ""));
+        assert_ne!(stale, blur(&direct));
         let plain_check = app_check.replace("routeGates()", "gates()");
         let mut script = String::new();
         for (code, body, expected) in [

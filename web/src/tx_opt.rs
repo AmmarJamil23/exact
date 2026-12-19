@@ -19,7 +19,6 @@ pub(crate) fn release_single_session(
         && census.embed.is_none()
         && !census.edit_only
         && !census.split_regions
-        && !crate::routes::visit_state(plan)
         && !crate::resource::sources::platforms(plan)
         && !crate::window_mode::enabled(plan)
         && (tx_split || large() || shared_columns(plan, census))
@@ -35,9 +34,7 @@ fn shared_columns(plan: &Plan, census: &crate::census::Census) -> bool {
 }
 
 pub(crate) fn fast_scopes(plan: &Plan) -> bool {
-    plan.facts.tx_split
-        || !crate::routes::visit_state(plan)
-            && (plan.facts.release_single_session || plan.nodes.len() >= 48)
+    plan.facts.tx_split || plan.facts.release_single_session || plan.nodes.len() >= 48
 }
 
 /// True when a release single-session plan has zero resources and only `newest`-mode mutations,
@@ -696,20 +693,18 @@ fn needs_boot_url_parse(plan: &Plan) -> bool {
 /// `regions/nav-<hash>.js` behind a synchronous `intercept()` shim.
 pub(crate) fn defer_nav_eligible(
     plan: &Plan,
-    development: bool,
+    census: &crate::census::Census,
     startup: bool,
-    visit: bool,
-    is_embed: bool,
-    split: bool,
 ) -> bool {
     plan.facts.tx_split
         && !plan.facts.route_options.stack_hash
-        && !development
+        && !census.development
         && !startup
-        && !visit
-        && !is_embed
-        && !split
+        && census.embed.is_none()
+        && !crate::routes::split::active(plan, census)
         && plan.resources.is_empty()
+        // Window commands and reuse messages need the URL codec before the first link.
+        && !crate::route_window::enabled(plan)
         && plan.route_guards.is_empty()
         && plan.redirects.is_empty()
         && plan.query_params.is_empty()
@@ -740,6 +735,17 @@ fn extract_scope_key(full_session: &str) -> Result<&str, String> {
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
     let scope_key = extract_scope_key(full_session)?;
+    // Timers read this binding before navigation loads. The module increments it
+    // through the same session context as the router.
+    let revision = full_session
+        .matches(",routeRevision=0")
+        .next()
+        .unwrap_or_default();
+    let paint = if plan.facts.route_blur.get() {
+        "routePaint();"
+    } else {
+        ""
+    };
     let expanded = crate::routes::expanded(plan);
     let tabs_helpers = if expanded {
         let mut idx_entries = Vec::new();
@@ -780,7 +786,7 @@ function routeShape(v){{return Object.defineProperties(v,{{stack:{{get(){{return
         "{scope_key}{url_encode}{tabs_helpers}\
 const navigation=globalThis.navigation||{{currentEntry:{{key:'0',index:0,getState:()=>history.state}},entries(){{return[this.currentEntry]}},updateCurrentEntry(o){{history.replaceState(o.state,'')}},addEventListener(t,f){{t=='currententrychange'&&addEventListener('popstate',()=>f({{navigationType:'traverse'}}))}},removeEventListener(){{}},traverseTo(){{}}}};\
 const historyEntry=()=>navigation.currentEntry;\
-let record,writing,published,traversing,publishing=0,navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
+let record,writing,published,traversing,publishing=0{revision},navMod,navLoad,routeMove,routeCommitFn,routeScrollRestore;\
 let routeHref=r=>{{if(typeof r!='string'||/\\p{{Cc}}/u.test(r)||(r=r.replace(/^ +| +$/g,''),/^[/\\\\]{{2}}|^(?!(?:https?|mailto|tel):)[^/?#\\\\:]*:/i.test(r)))throw Error('Unsafe href');return /^[/\\\\]/.test(r)?r.replace(/^[^?]*/,p=>p.replace(/\\\\/g,'/')):r;}};\
 const current=()=>record??=readRecord();\
 function readRecord(){{const s=historyEntry().getState();if(!s)return {{}};if(typeof s.scope==='string'&&s.scope.startsWith(scopeKey))return s;const {{scope,router,visitState,focus,focusVisit,focusFrame,scroll,kept,...host}}=s;return host;}}\
@@ -790,7 +796,7 @@ let nav={TX_COLD_NAV_MARK};\
 if(start.router?.stack?.at(-1)?.[2]===routeAddress())nav={restore_router};\
 if(start.scope){{const at=historyEntry().index;for(const e of navigation.entries()){{const s=e.index===at?start:e.getState();const next=s?.router?.next;if(s?.scope===routeScope&&next>nav.next)nav.next=next;}}}}\
 const routeTop=()=>nav.stack.at(-1);\
-function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;if(!published){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
+function routeCommit(){{if(routeCommitFn)return routeCommitFn();publishing++;try{{if(publishing>1)return;{paint}if(!published){{const old=current(),state={{...old,scope:routeScope,router:nav}};delete state.kept;delete state.visitState;writing=true;try{{navigation.updateCurrentEntry({{state}});if(record===old)record=state;}}finally{{writing=false;}}}}published=nav;}}finally{{publishing--;}}}}"
     ))
 }
 
@@ -954,10 +960,10 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     let prelude = crate::routes::prelude(plan, true, false);
     let full = crate::routes::session(
         plan,
-        no_delivery_routed(plan, false, false),
-        false,
-        false,
-        (false, false),
+        crate::routes::Session {
+            deferred_local: no_delivery_routed(plan, false, false),
+            ..Default::default()
+        },
     )?;
     // 1. Slice [0 .. const scopeKey=) from `full` (usually empty when prelude is separate)
     // and prepend the full URL codec prelude (`routeURL`, `routeRows`, `urlDecode`, `urlEncode`).

@@ -225,6 +225,10 @@ impl<T: Copy> NumberIndex<T> {
         };
         if entries.len() == 1 {
             self.0.remove(page);
+            if self.0.is_empty() || (self.0.capacity() > 8 && self.0.len() * 4 <= self.0.capacity())
+            {
+                self.0.shrink_to_fit();
+            }
         } else {
             let entries = Arc::make_mut(entries);
             entries.remove(i);
@@ -383,6 +387,19 @@ impl NodeNumbers {
         }
         Ok(())
     }
+    /// Release tracking for a node whose removal has been installed in the published projection.
+    pub fn retire(&mut self, id: SlotId, number: u32) {
+        self.remember_offset(id, 0.);
+        if id.generation == 0 || self.rebound(id.slot) != Some((id, number)) {
+            return;
+        }
+        let reused = Arc::make_mut(self.reused.as_mut().unwrap());
+        reused.rebound.remove(id.slot);
+        reused.by_number.remove(number);
+        if reused.rebound.0.is_empty() && reused.by_number.0.is_empty() {
+            self.reused = None;
+        }
+    }
     pub fn resolve(
         &self,
         reader: &crate::scene_delta::ReaderProjection,
@@ -463,6 +480,35 @@ impl NodeNumbers {
         }
         Ok(out)
     }
+    fn prune_unmounted(&mut self, reader: &crate::scene_delta::ReaderProjection) {
+        if let Some(reused) = &self.reused {
+            let any_dead = reused
+                .rebound
+                .0
+                .iter()
+                .flat_map(|p| p.iter())
+                .any(|&(_, (id, _))| reader.get(id).is_none());
+            if any_dead {
+                let mut next = ReusedNumbers::default();
+                for &(slot, (id, number)) in reused.rebound.0.iter().flat_map(|p| p.iter()) {
+                    if reader.get(id).is_some() {
+                        next.rebound.insert(slot, (id, number));
+                        next.by_number.insert(number, id);
+                    }
+                }
+                self.reused = (!next.rebound.0.is_empty()).then(|| Arc::new(next));
+            }
+        }
+        if let Some(offsets) = &mut self.scroll_offsets {
+            if offsets.keys().any(|&id| reader.get(id).is_none()) {
+                let map = Arc::make_mut(offsets);
+                map.retain(|&id, _| reader.get(id).is_some());
+                if map.is_empty() {
+                    self.scroll_offsets = None;
+                }
+            }
+        }
+    }
     pub fn walk<'a>(
         &'a mut self,
         reader: &'a crate::scene_delta::ReaderProjection,
@@ -470,6 +516,7 @@ impl NodeNumbers {
         navigation: bool,
     ) -> impl Iterator<Item = Result<HostRow, crate::CoreFault>> + 'a {
         use crate::scene_delta::StringProperty;
+        self.prune_unmounted(reader);
         let mut outlets = BTreeMap::new();
         let mut last_parent: Option<(SlotId, u32)> = None;
         reader.preorder(roots).map(move |mounted| {
@@ -623,6 +670,15 @@ impl PublishedRows {
             page[i] = PUBLISHED_EMPTY;
             if page.iter().all(|&v| v == PUBLISHED_EMPTY) {
                 self.initial[p] = None;
+                while self.initial.last().is_some_and(Option::is_none) {
+                    self.initial.pop();
+                }
+                if self.initial.is_empty()
+                    || (self.initial.capacity() > 8
+                        && self.initial.len() * 4 <= self.initial.capacity())
+                {
+                    self.initial.shrink_to_fit();
+                }
             }
         } else {
             self.reused.remove(id.bits());
@@ -638,3 +694,7 @@ impl PublishedRows {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "scene_names_tests.rs"]
+mod tests;

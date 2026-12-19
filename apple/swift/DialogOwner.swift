@@ -38,3 +38,7 @@ import UIKit
     sheet.scheduleReport()
   }
 }
+
+@MainActor func refreshPresentedDialog(_ child: UIViewController) {
+  (child as? DialogHost.SheetController)?.scheduleReport()
+}

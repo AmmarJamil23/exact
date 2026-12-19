@@ -392,21 +392,6 @@ pub(crate) fn key_record(plan: &Plan, handler: &exact_plan::HandlersRow) -> bool
 pub(crate) fn hover(plan: &Plan) -> bool {
     plan.handlers.iter().any(|h| h.event == EventKind::Hover)
 }
-/// The route commit's read of whether the focused node listens for `blur`, from what the
-/// listener's attachment writes: its `_events` entry where rows can carry several handlers,
-/// otherwise the `_retireBlur` mark (`runtime_for`). A document with an element always has an
-/// active element (the body when nothing else is focused), so the read does not guard it.
-pub(crate) fn focused_blur(plan: &Plan) -> String {
-    if multiple(plan) {
-        let row = admit_for(EventKind::Blur, true).expect("blur is admitted");
-        format!(
-            "||document.activeElement._events?.['{}:{:?}']",
-            row.dom, row.attachment
-        )
-    } else {
-        "||document.activeElement._retireBlur".into()
-    }
-}
 pub(crate) fn runtime(plan: &Plan, input: bool) -> String {
     runtime_for_plan(plan, multiple(plan), input)
 }
@@ -432,7 +417,6 @@ fn runtime_for_plan(plan: &Plan, multi: bool, input: bool) -> String {
             layout_pan: layout_pan(plan),
             menu_pointer: plan.handlers.iter().any(|h| menu_record(plan, &h)),
             settle_cancelled_input: plan.router.is_none(),
-            route_blur: plan.router.is_some(),
             ..Default::default()
         },
     )
@@ -672,6 +656,11 @@ fn runtime_for(
             out.push_str("run(e);n._eventEnding=true");
         }
         out.push_str(INPUT_END);
+    }
+    if route_blur && kinds.contains(&EventKind::Blur) {
+        out.push_str(
+            "if(row.event[0]==='blur'){n.addEventListener('blur',e=>e.isTrusted?routeFieldEvent(e,run):run(e),row.event[1]==='Capture');return;}",
+        );
     }
     if kinds.contains(&EventKind::Selectionchange) || kinds.contains(&EventKind::Select) {
         removal.push_str(include_str!("selection.js"));

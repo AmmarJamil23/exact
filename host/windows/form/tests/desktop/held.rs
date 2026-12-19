@@ -69,6 +69,52 @@ pub(super) unsafe fn frame(
     Ok((page, shown))
 }
 
+// After a queued Home, extend the selection by word or to the document
+// end. Only the replacement should be visible, even for one paint.
+pub(super) unsafe fn shortcut(
+    window: &Window,
+    note: &Control,
+    key: VIRTUAL_KEY,
+    pixels: impl Fn() -> Result<Vec<u32>>,
+) -> Result<std::ops::Range<usize>> {
+    let hwnd = note.hwnd;
+    let text = note.store().value()?;
+    assert!(!text.contains('X'));
+    let original = pixels()?;
+    let replace = || -> Result<()> {
+        reflow::press_key(window, note, VK_HOME, false, false, 1)?;
+        reflow::press_key(window, note, key, true, true, 1)?;
+        note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
+        Ok(())
+    };
+    replace()?;
+    assert!(note.store().preparing());
+    let start = Instant::now();
+    while !note.store().value()?.contains('X') {
+        assert!(start.elapsed() < LIMIT);
+        paint(hwnd)?;
+        assert!(
+            pixels()? == original,
+            "painted a queued selection for {key:?}"
+        );
+    }
+    assert!(note.store().owned_caret()?.is_none());
+    assert!(note.store().painted_selection().is_none());
+    let placed = settle(hwnd)?;
+    let edited = pixels()?;
+    assert!(edited != original, "no visible edit for {key:?}");
+    assert_eq!(note.handle(window, WM_UNDO, WPARAM(0), LPARAM(0))?.0, 1);
+    assert_eq!(note.store().value()?, text);
+    let selected = note.store().painted_selection().unwrap().0;
+    assert!(!selected.is_empty());
+    reflow::press_key(window, note, VK_END, true, false, 1)?;
+    settle(hwnd)?;
+    replace()?;
+    assert_eq!(settle(hwnd)?, placed);
+    assert!(pixels()? == edited);
+    Ok(selected)
+}
+
 pub(super) unsafe fn typing(
     window: &Window,
     form: &mut Form,

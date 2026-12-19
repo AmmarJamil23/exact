@@ -6,54 +6,11 @@ use crate::Entry;
 use alloc::borrow::Cow;
 use alloc::string::String;
 
-pub use exact_location::url::canonical;
+pub use exact_location::url::{canonical, is_canonical};
 pub use exact_location::{
     decode_url as decode, encode_uri_component, fragment_id, fragment_of, location_of,
     protocol_location_of,
 };
-
-#[inline]
-fn is_dot_segment(s: &str) -> bool {
-    match s.len() {
-        1 => s == ".",
-        2 => s == "..",
-        3 => s.eq_ignore_ascii_case("%2e"),
-        4 => s.eq_ignore_ascii_case(".%2e") || s.eq_ignore_ascii_case("%2e."),
-        6 => s.eq_ignore_ascii_case("%2e%2e"),
-        _ => false,
-    }
-}
-
-/// Whether `location` is already in canonical `pathname + search` form as produced by [`canonical`].
-pub fn is_canonical(location: &str) -> bool {
-    let Some(rest) = location.strip_prefix('/') else {
-        return false;
-    };
-    let (path, query) = match rest.split_once('?') {
-        Some((p, q)) if !q.is_empty() => (p, Some(q)),
-        Some(_) => return false,
-        None => (rest, None),
-    };
-    if path.as_bytes().iter().any(|&b| {
-        !(0x21..=0x7e).contains(&b)
-            || matches!(
-                b,
-                b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' | b'|' | b'\\'
-            )
-    }) {
-        return false;
-    }
-    if path.as_bytes().iter().any(|&b| b == b'.' || b == b'%')
-        && path.split('/').any(is_dot_segment)
-    {
-        return false;
-    }
-    query.is_none_or(|q| {
-        !q.as_bytes()
-            .iter()
-            .any(|&b| !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'#' | b'<' | b'>' | b'\''))
-    })
-}
 
 #[inline]
 pub(crate) fn canonical_cow(location: &str) -> Cow<'_, str> {

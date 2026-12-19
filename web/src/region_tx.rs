@@ -243,7 +243,6 @@ pub(crate) fn eligible(
     };
     if plan.routes.len() < 2
         || routes::split::selected(plan)
-        || routes::visit_state(plan)
         || plan.facts.drawings.enabled()
         || crate::window_mode::enabled(plan)
         || !plan.route_guards.is_empty()
@@ -256,7 +255,7 @@ pub(crate) fn eligible(
     if !routes::stateful(plan) || !routes::input(plan) {
         return false;
     }
-    if regions::guarded_frames_pub(plan) || !regions::has_multi_route_guards(plan) {
+    if regions::guarded_frames(plan) || !regions::has_multi_route_guards(plan) {
         return false;
     }
     // P9: only pay for the verifiedRegion + importmap loader when route-guarded subtrees
@@ -264,50 +263,26 @@ pub(crate) fn eligible(
     if !worth_splitting(plan) {
         return false;
     }
-    // Verify every `Navigate` handler forwards the clicked URL without arbitrary redirects.
-    for h in &plan.handlers {
-        if h.event == EventKind::Navigate && !regions::forwards_link(plan, h) {
-            return false;
-        }
-    }
-    // Closed non-link transition check: refuse if any non-Navigate handler, timer,
-    // mutation.then, module event, tool, or sequence can mutate the router slot.
-    let mut non_link_actions: BTreeSet<u32> = BTreeSet::new();
+    let mut actions = Vec::new();
     for h in &plan.handlers {
         if h.event != EventKind::Navigate {
-            non_link_actions.insert(h.action.0);
-        }
-    }
-    non_link_actions.extend(plan.timers.iter().map(|t| t.action.0));
-    non_link_actions.extend(plan.mutations.iter().filter_map(|m| m.then).map(|a| a.0));
-    non_link_actions.extend(plan.module_events.iter().map(|e| e.action.0));
-    non_link_actions.extend(plan.tools.iter().map(|t| t.action.0));
-    non_link_actions.extend(plan.sequences.iter().filter_map(|s| s.ended).map(|a| a.0));
-    for aid in non_link_actions {
-        let action = &plan.actions[aid as usize];
-        if action.writes.iter().any(|w| plan.write(w).slot == router) {
-            return false;
-        }
-        if active::walk(plan, vec![action.body]).iter().any(|ins| {
-            (ins.op == Opcode::StoreSlot && ins.args[0] as u32 == router.0)
-                || (ins.op == Opcode::Call
-                    && matches!(
-                        Stdlib::from_wire(ins.args[0] as u8),
-                        Some(
-                            Stdlib::Push
-                                | Stdlib::Replace
-                                | Stdlib::Go
-                                | Stdlib::Back
-                                | Stdlib::Reset
-                                | Stdlib::Open
-                                | Stdlib::Select
-                        )
-                    ))
-        }) {
+            actions.push(h.action);
+        } else if !regions::forwards_link(plan, h) {
             return false;
         }
     }
-    true
+    actions.extend(plan.timers.iter().map(|t| t.action));
+    actions.extend(plan.mutations.iter().filter_map(|m| m.then));
+    actions.extend(plan.module_events.iter().map(|e| e.action));
+    actions.extend(plan.tools.iter().map(|t| t.action));
+    actions.extend(plan.sequences.iter().filter_map(|s| s.ended));
+    plan.action_targets(actions).into_iter().all(|id| {
+        let action = plan.action(id);
+        !action.writes.iter().any(|w| plan.write(w).slot == router)
+            && !active::walk(plan, vec![action.body])
+                .iter()
+                .any(|op| regions::changes_router(plan, op))
+    })
 }
 
 fn worth_splitting(plan: &Plan) -> bool {
@@ -736,6 +711,8 @@ pub(crate) fn split_tx(
         "act",
         "routeHref",
         "routeMove",
+        "routePaint",
+        "routeRevision",
     ];
     for (name, module_source) in &closed_modules {
         let missing = chunk_api::missing_session_helpers(module_source, SESSION_HELPERS)?;

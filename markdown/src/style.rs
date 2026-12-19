@@ -323,8 +323,7 @@ fn analyze(
             let at = index(&mut footnotes, &mut ordinals, label);
             footnotes[at].1.push(range.clone());
         }
-        // Figures can only take the bare-URL path when `figure` matches `("", _, false)`,
-        // in which case `[^` is absent from the URL; still guard non-figure blocks cleanly.
+        // A figure can use a single link span instead of its inline marks.
         if !matches!(
             block.kind,
             BlockKind::Embed | BlockKind::Image | BlockKind::Video
@@ -349,12 +348,8 @@ fn analyze(
     let mut reusable_out = inline::Out::default();
     let mut cached_it = scanned_footnote_blocks.into_iter().peekable();
     for (bi, block) in blocks.iter_mut().enumerate() {
-        let mut cached_out = if cached_it.peek().is_some_and(|(idx, _)| *idx == bi) {
-            Some(cached_it.next().unwrap().1)
-        } else {
-            reusable_out.clear();
-            None
-        };
+        let mut cached_out = cached_it.next_if(|(idx, _)| *idx == bi).map(|(_, out)| out);
+        reusable_out.clear();
         let is_cached = cached_out.is_some();
         let out = cached_out.as_mut().unwrap_or(&mut reusable_out);
         let revealed = touches(&reveal, &block.group);

@@ -627,11 +627,12 @@ component App:
         }
         plan.facts.binding_graph.set(true);
         plan.facts.covered_regions.set(covered);
-        let template = crate::bindings::cache_turn(&plan, &template, true).unwrap();
+        plan.facts.cache_journal.set(covered);
+        let template = crate::bindings::cache_turn(&plan, &template, true, false).unwrap();
         let runtime =
             super::super::spent(&plan, template, true, &Default::default(), false).unwrap();
         let runtime = crate::bindings::rollback(&runtime, false).unwrap();
-        let runtime = crate::admission::clock::wire(&plan, runtime, true, false).unwrap();
+        let runtime = crate::admission::clock::wire(&plan, runtime, true, false, false).unwrap();
         let clock = "globalThis.exactClock={now:()=>0,set(){},clear(){}};";
         let journal = include_str!("binding-journal.js");
         let transaction = &runtime[..runtime.find("addEventListener('pagehide'").unwrap()];

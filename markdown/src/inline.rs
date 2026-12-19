@@ -378,10 +378,9 @@ pub(crate) fn scan_with(source: &str, content: &[B], scratch: &mut Scratch, out:
     let mut has_bracket_or_tick = false;
     let mut total_bytes = content.len().saturating_sub(1);
     for range in content {
-        let slice = &source[range.clone()];
-        let bytes = slice.as_bytes();
+        let bytes = &source.as_bytes()[range.clone()];
         total_bytes += bytes.len();
-        for &b in bytes {
+        for (i, &b) in bytes.iter().enumerate() {
             match b {
                 b'[' | b'`' => {
                     has_inline = true;
@@ -390,7 +389,7 @@ pub(crate) fn scan_with(source: &str, content: &[B], scratch: &mut Scratch, out:
                 b'\\' | b'<' | b'*' | b'_' | b'~' => {
                     has_inline = true;
                 }
-                b':' if !has_inline && slice.contains("://") => {
+                b':' if !has_inline && bytes[i + 1..].starts_with(b"//") => {
                     has_inline = true;
                 }
                 _ => {}

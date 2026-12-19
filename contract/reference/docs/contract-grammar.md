@@ -192,6 +192,15 @@ leaves a later send's failure standing. A failed request retains its previous va
 does not retry, and does not run `then`. A synchronous throw that refuses the sending
 action still rolls that action back; only an admitted request's failure persists.
 
+A mutation can end with `on failed(e):` after the optional `then` clause. Indent
+the handler's actions beneath it. The handler runs once for each failure the
+mutation accepts, with `e` bound to that send's `Failure`. Late replies to
+cancelled or superseded sends and replies to a retired component do not run
+the handler. It cannot send the same mutation, even through an action it calls.
+
+Static web publication refuses `on failed(e):`. For a mutation named `saved`,
+use `if failed(saved):` in the view to show a retry button.
+
 Finite string parameters are written `enum<"draft", "published">`. Members must be
 quoted, distinct strings, with at least one member. A literal call argument must be a
 member; a dynamic argument must have a compatible declared enum type. Shapes may

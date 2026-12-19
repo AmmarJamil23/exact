@@ -17,6 +17,13 @@ pub struct Rgba8 {
     pub a: f64,
 }
 
+pub(super) fn ascii_key<'a>(text: &str, buffer: &'a mut [u8]) -> Option<&'a [u8]> {
+    let key = buffer.get_mut(..text.len())?;
+    key.copy_from_slice(text.as_bytes());
+    key.make_ascii_lowercase();
+    Some(key)
+}
+
 /// A colour written without a function.
 pub(super) fn simple(s: &str) -> Option<Rgba8> {
     if let Some(hex) = s.strip_prefix('#') {
@@ -132,19 +139,14 @@ const fn is_css_space(b: u8) -> bool {
 
 #[inline]
 pub(super) fn trim(s: &str) -> &str {
-    let b = s.as_bytes();
-    let mut start = 0;
-    let mut end = b.len();
-    while start < end && is_css_space(b[start]) {
-        start += 1;
-    }
-    while end > start && is_css_space(b[end - 1]) {
+    let s = trim_start(s);
+    let mut end = s.len();
+    while end > 0 && is_css_space(s.as_bytes()[end - 1]) {
         end -= 1;
     }
-    &s[start..end]
+    &s[..end]
 }
 
-#[allow(dead_code)]
 #[inline]
 pub(super) fn trim_start(s: &str) -> &str {
     let b = s.as_bytes();
@@ -225,7 +227,6 @@ pub(super) fn channel(v: f64) -> u8 {
     super::round(v.clamp(0.0, 255.0)) as u8
 }
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum LegacySpace {
     Srgb,
@@ -234,8 +235,10 @@ pub(super) enum LegacySpace {
 }
 
 /// The 8-bit colour and the colour as written.
-#[allow(dead_code)]
-pub(super) fn function(name: &str, body: &str) -> Option<(Rgba8, [f64; 3], [bool; 4])> {
+pub(super) fn function(
+    name: &str,
+    body: &str,
+) -> Option<(Rgba8, [f64; 3], [bool; 4], LegacySpace)> {
     let space = if name.eq_ignore_ascii_case("rgb") || name.eq_ignore_ascii_case("rgba") {
         LegacySpace::Srgb
     } else if name.eq_ignore_ascii_case("hsl") || name.eq_ignore_ascii_case("hsla") {
@@ -245,11 +248,6 @@ pub(super) fn function(name: &str, body: &str) -> Option<(Rgba8, [f64; 3], [bool
     } else {
         return None;
     };
-    function_in(space, body)
-}
-
-/// The 8-bit colour and the colour as written for an already-dispatched legacy function space.
-pub(super) fn function_in(space: LegacySpace, body: &str) -> Option<(Rgba8, [f64; 3], [bool; 4])> {
     let (parts, alpha, legacy) = args_kind(body)?;
     let [x, y, z] = parts.map(component);
     let c = [x?, y?, z?];
@@ -281,6 +279,7 @@ pub(super) fn function_in(space: LegacySpace, body: &str) -> Option<(Rgba8, [f64
                 },
                 v.map(|x| x / 255.0),
                 missing,
+                space,
             ))
         }
         LegacySpace::Hsl | LegacySpace::Hwb => {
@@ -315,6 +314,7 @@ pub(super) fn function_in(space: LegacySpace, body: &str) -> Option<(Rgba8, [f64
                 },
                 [degrees(h), s * 100.0, l * 100.0],
                 missing,
+                space,
             ))
         }
     }

@@ -779,6 +779,11 @@ impl MeasuredBlockFrame {
             Ok(metrics) => self.metrics = metrics,
             Err(error) => return error.into(),
         }
+        if let (true, Some(size)) = (self.intrinsic(), s.size_containment()) {
+            self.intrinsics = MinMaxSizes::fixed(size.inline.unwrap_or(Z));
+            self.phase = Phase::Publish;
+            return FrameStep::Continue;
+        }
         self.separate = ctx.tree.parent(ctx.node).is_none()
             || self.space.new_formatting_context
             || column_content
@@ -839,16 +844,16 @@ impl MeasuredBlockFrame {
         self.independent = can_independent;
         self.children = ChildList::with_hint(children_len);
         self.phase = Phase::Children;
-        if !self.intrinsic() && leaf && !self.own_text && self.metrics.size[0].is_none() {
-            let empty = MinMaxSizes::fixed(self.metrics.edges[0]);
-            if let Err(error) = self.set_natural_width(ctx, empty) {
-                return error.into();
+        let simple_leaf = leaf && s.size_containment().is_none();
+        if simple_leaf && !self.own_text {
+            if !self.intrinsic() && self.metrics.size[0].is_none() {
+                let empty = MinMaxSizes::fixed(self.metrics.edges[0]);
+                if let Err(error) = self.set_natural_width(ctx, empty) {
+                    return error.into();
+                }
             }
-        }
-        if leaf && !self.own_text {
             self.complete_flow(ctx);
-        } else if leaf
-            && self.own_text
+        } else if simple_leaf
             && matches!(self.kind, QuestionTag::Measure)
             && matches!(self.space.available[0], Available::Definite(_))
             && self.space.exclusions.is_none()

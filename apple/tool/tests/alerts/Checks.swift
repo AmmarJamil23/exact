@@ -3,6 +3,12 @@ import UIKit
 final class AlertChecks {
   weak var host: SessionView?
   private var sheetStep = 0
+  private var presenterInsets: [(parent: CGFloat, child: CGFloat, root: CGFloat)] = [
+    (0, 0, 0), (0, 13, 0), (23, 13, 0), (11, 13, 0),
+    (11, 13, 31), (11, 13, 7), (11, 13, 0), (11, 0, 0),
+  ]
+  private var baseRootTop: CGFloat?
+  private var presenterDeadline: CFTimeInterval = 0
   private var awaitingAction = false
   var stage = 0, comparisons = 0, failures: [String] = [], ticks = 0
   init(_ host: SessionView) {
@@ -137,9 +143,82 @@ final class AlertChecks {
       check(a.isEnabled == b.isEnabled, "action enabled")
     }
   }
+  private func checkPresenter(_ host: SessionView) {
+    switch stage {
+    case 0:
+      press("Open sheet")
+    case 1:
+      press("Options")
+      presenterDeadline = CACurrentMediaTime() + 5
+    case 2:
+      if !presenterInsets.isEmpty {
+        compareInsets(host)
+        return
+      }
+      press("Done")
+    default:
+      check(
+        host.dialogues.controllers.values.allSatisfy { $0.presentingViewController == nil },
+        "sheets dismissed")
+      finish()
+      return
+    }
+    stage += 1
+    DispatchQueue.main.async { self.next() }
+  }
+
+  private func compareInsets(_ host: SessionView) {
+    guard
+      let parent = host.dialogues.controllers.values.first(where: {
+        $0.presentedViewController != nil
+      }),
+      let child = parent.presentedViewController, child.presentingViewController === parent,
+      let root = host.window?.rootViewController, parent.presentingViewController === root,
+      let scene = host.snapshot, let inset = presenterInsets.first
+    else {
+      check(false, "missing nested sheet")
+      finish()
+      return
+    }
+    let parentTop = parent.view.safeAreaInsets.top
+    let childTop = child.view.safeAreaInsets.top
+    let top = root.view.safeAreaInsets.top
+    let rootTop = Int(top.rounded())
+    let expected =
+      "Presenter \(Int(parentTop.rounded())), child \(Int(childTop.rounded())), root \(rootTop), outer \(rootTop)"
+    let value = scene.all.lazy.map { scene.text($0) }.first { $0.hasPrefix("Presenter ") }
+    if value != expected && CACurrentMediaTime() < presenterDeadline {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.next() }
+      return
+    }
+    check(value == expected, "expected \(expected), read \(value ?? "nothing")")
+    check(parentTop >= inset.parent, "missing presenter inset")
+    check(childTop >= inset.child, "missing child inset")
+    let baseline = baseRootTop ?? top
+    baseRootTop = baseline
+    check(abs(top - baseline - inset.root) < 0.5, "missing root inset")
+    presenterInsets.removeFirst()
+    if let next = presenterInsets.first {
+      // Only lay out the controller whose insets changed.
+      for (target, top) in [(parent, next.parent), (child, next.child), (root, next.root)]
+      where target.additionalSafeAreaInsets.top != top {
+        target.additionalSafeAreaInsets.top = top
+        target.view.layoutIfNeeded()
+      }
+      presenterDeadline = CACurrentMediaTime() + 5
+    } else {
+      press("Back to edit")
+    }
+    DispatchQueue.main.async { self.next() }
+  }
   func next() {
     guard let host = host else { return }
-    if awaitingAction || host.postedRuns > 0 || host.snapshot == nil
+    #if FIELD
+      let pendingFieldInput = host.postedRuns > 0
+    #else
+      let pendingFieldInput = false
+    #endif
+    if awaitingAction || pendingFieldInput || host.snapshot == nil
       || host.acknowledgement != nil || host.dialogues.moving
     {
       ticks += 1
@@ -152,6 +231,10 @@ final class AlertChecks {
       return
     }
     ticks = 0
+    if CommandLine.arguments.contains("--nested-sheet") {
+      checkPresenter(host)
+      return
+    }
     switch stage {
     case 0:
       guard let id = id("Remove"), var target = host.snapshot?.nativeTarget(id) else {

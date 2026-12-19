@@ -825,8 +825,7 @@ pub(super) unsafe fn check(
     );
     assert_eq!(note.store().value()?, format!("{long}WX"));
 
-    // Leave room for both the pre-edit layout and the last paragraph.
-    // Ctrl+End should restore the edited caret before another paint.
+    // Leave room for Ctrl+End to restore the edited caret alongside Undo.
     note.store().invalidate_layout();
     let draft = "Latin עברית كتب ".repeat(512);
     let first = format!("A{draft}\n{}", "row\n".repeat(40));
@@ -913,19 +912,24 @@ pub(super) unsafe fn check(
     }
     assert!(late.is_empty(), "Left waited for layout before {late:?}");
 
+    let mut area = RECT::default();
+    GetClientRect(hwnd, &mut area)?;
+    let pixels = || readback::pixels_across(hwnd, area, area.right);
+    // Give each case distinct ink even at the end of the paragraph.
+    for key in [VK_LEFT, VK_RIGHT, VK_END, VK_DOWN] {
+        paste(form, &format!("Stop {} ", key.0).repeat(4096))?;
+        let selected = held::shortcut(window, note, key, pixels)?;
+        let changes = drain(form, None);
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0], (selected, "X".into()));
+        assert_eq!(changes[0], changes[2]);
+    }
+
     // Compare both active ends before and after layout, across a hard
     // break and with one visible left-to-right endpoint on the same line.
-    for (i, (key, reverse)) in [
-        (VK_LEFT, false),
-        (VK_RIGHT, false),
-        (VK_LEFT, true),
-        (VK_RIGHT, true),
-    ]
-    .into_iter()
-    .cycle()
-    .take(8)
-    .enumerate()
-    {
+    for i in 0..8 {
+        let key = if i % 2 == 0 { VK_LEFT } else { VK_RIGHT };
+        let reverse = i % 4 >= 2;
         let body = "Latin עברית كتب ".repeat(256);
         let text = match i {
             0..4 => format!("אבג{i}{body}\n🦊{body}{i} كتب"),
@@ -1048,11 +1052,7 @@ pub(super) unsafe fn check(
     .into_iter()
     .enumerate()
     {
-        let text = format!(
-            "{index} {}{}",
-            "Latin עברית كتب ".repeat(4096),
-            "alpha beta ".repeat(30)
-        );
+        let text = format!("{index} {long}{}", "alpha beta ".repeat(30));
         paste(form, &text)?;
         let mut reference = None;
         for queued in [true, false] {

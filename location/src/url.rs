@@ -14,8 +14,8 @@ fn fragment_escape(b: u8) -> bool {
 /// A missing leading slash is prefixed before parsing; fragments disappear,
 /// and an empty query contributes no `?`.
 pub fn canonical(location: &str) -> String {
-    let leading = location.starts_with('/');
-    path_query(&clean(location, leading), leading)
+    let path = location.strip_prefix('/').unwrap_or(location);
+    path_query(&clean(path, false))
 }
 
 /// The browser's `hash` without its `#`: what follows the first `#`, with
@@ -46,12 +46,9 @@ pub fn location_of(href: &str) -> String {
             if !name.eq_ignore_ascii_case("http") && !name.eq_ignore_ascii_case("https") =>
         {
             let rest = after.strip_prefix("//").unwrap_or(after);
-            path_query(rest, rest.starts_with('/'))
+            path_query(rest.strip_prefix('/').unwrap_or(rest))
         }
-        Some((_, after)) => path_query(
-            without_authority(after.trim_start_matches(['/', '\\'])),
-            true,
-        ),
+        Some((_, after)) => path_query(without_authority(after.trim_start_matches(['/', '\\']))),
         None => canonical(&input),
     };
     match fragment_of(&input) {
@@ -125,8 +122,11 @@ pub fn search_param_url(url: &str, name: &str) -> String {
     };
     for pair in query.split('&').filter(|p| !p.is_empty()) {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let matched = (!key.contains(['%', '+']) && key == name)
-            || (key.contains(['%', '+']) && decode_url(key, true) == name);
+        let matched = if key.contains(['%', '+']) {
+            decode_url(key, true) == name
+        } else {
+            key == name
+        };
         if matched {
             return decode_url(value, true);
         }
@@ -160,57 +160,58 @@ fn scheme(input: &str) -> Option<(&str, &str)> {
 
 fn without_authority(input: &str) -> &str {
     let end = input.find(['/', '\\', '?', '#']).unwrap_or(input.len());
-    &input[end..]
+    let rest = &input[end..];
+    rest.strip_prefix(['/', '\\']).unwrap_or(rest)
 }
 
-fn path_query(input: &str, strip_leading_slash: bool) -> String {
+fn path_escape(b: u8) -> bool {
+    fragment_escape(b) || matches!(b, b'#' | b'?' | b'^' | b'{' | b'}' | b'|')
+}
+
+fn query_escape(b: u8) -> bool {
+    !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'#' | b'<' | b'>' | b'\'')
+}
+
+fn needs_segments(path: &str) -> bool {
+    path.contains('\\') || (path.contains(['.', '%']) && path.split('/').any(|s| dot_kind(s) != 0))
+}
+
+/// Whether the path and query already have the spelling produced by [canonical].
+pub fn is_canonical(url: &str) -> bool {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    path.starts_with('/')
+        && !path.bytes().any(path_escape)
+        && !needs_segments(path)
+        && (path.len() == url.len() || !query.is_empty())
+        && !query.bytes().any(query_escape)
+}
+
+fn path_query(input: &str) -> String {
     let input = input.split('#').next().unwrap_or("");
-    let (raw_path, query) = input.split_once('?').unwrap_or((input, ""));
-    let replaced = raw_path.contains('\\').then(|| raw_path.replace('\\', "/"));
-    let raw = replaced.as_deref().unwrap_or(raw_path);
-    let path = strip_leading_slash
-        .then(|| raw.strip_prefix('/'))
-        .flatten()
-        .unwrap_or(raw);
-    let path_escape = |b: u8| {
-        !(0x21..=0x7e).contains(&b)
-            || matches!(
-                b,
-                b'"' | b'#' | b'<' | b'>' | b'?' | b'^' | b'`' | b'{' | b'}' | b'|'
-            )
-    };
+    let (path, query) = input.split_once('?').unwrap_or((input, ""));
     let mut out = String::with_capacity(input.len() + 1);
-    out.push('/');
-    if path.contains(['.', '%']) && path.split('/').any(|s| dot_kind(s) != 0) {
-        let mut segments = Vec::new();
-        let mut iter = path.split('/').peekable();
-        while let Some(seg) = iter.next() {
-            match dot_kind(seg) {
-                0 => segments.push(seg),
-                dot => {
-                    if dot == 2 {
-                        segments.pop();
-                    }
-                    if iter.peek().is_none() {
-                        segments.push("");
-                    }
-                }
+    if needs_segments(path) {
+        // The output holds the segment stack. A final dot leaves a trailing slash.
+        let mut segments = path.split(['/', '\\']).peekable();
+        while let Some(seg) = segments.next() {
+            let dot = dot_kind(seg);
+            if dot == 2 {
+                out.truncate(out.rfind('/').unwrap_or(0));
             }
-        }
-        for (i, seg) in segments.iter().enumerate() {
-            if i > 0 {
+            if dot == 0 || segments.peek().is_none() {
                 out.push('/');
             }
-            encode_into(&mut out, seg, path_escape);
+            if dot == 0 {
+                encode_into(&mut out, seg, path_escape);
+            }
         }
     } else {
+        out.push('/');
         encode_into(&mut out, path, path_escape);
     }
     if !query.is_empty() {
         out.push('?');
-        encode_into(&mut out, query, |b| {
-            !(0x21..=0x7e).contains(&b) || matches!(b, b'"' | b'#' | b'<' | b'>' | b'\'')
-        });
+        encode_into(&mut out, query, query_escape);
     }
     out
 }

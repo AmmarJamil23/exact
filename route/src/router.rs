@@ -187,7 +187,7 @@ impl CheckedTable {
         mut visit: impl FnMut(),
     ) -> Option<Match> {
         let (row, params) = match &self.index {
-            Some(index) => index.match_index(self, url, fallback, visit),
+            Some(index) => index.match_index(url, fallback, visit),
             None if fallback => self.table.match_index_with(url, &mut visit),
             None => self.table.match_pattern_index(url, &mut visit),
         }?;
