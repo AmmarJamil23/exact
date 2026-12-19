@@ -209,26 +209,36 @@ pub struct KeptImage {
     pub entries: BTreeMap<String, KeptEntry>,
 }
 
+#[inline]
+fn valid_validator_str(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    (!s.is_empty() && s.len() <= KEPT_VALIDATOR_BYTES && s.bytes().all(|b| b >= 0x20 && b != 0x7f))
+        .then_some(s)
+}
+
 /// Validate a single HTTP validator header value (`ETag` / `Last-Modified`) fail-closed (`P13`):
 /// non-empty, `<= KEPT_VALIDATOR_BYTES`, and free of ASCII control characters (`CR`/`LF`/`NUL`/CTL).
 pub fn valid_validator(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    (!s.is_empty() && s.len() <= KEPT_VALIDATOR_BYTES && s.bytes().all(|b| b >= 0x20 && b != 0x7f))
-        .then(|| s.to_owned())
+    valid_validator_str(raw).map(str::to_owned)
 }
 
-/// Extract validated `(etag, last_modified)` headers from an HTTP response.
-pub fn extract_validators(headers: &[(String, String)]) -> (Option<String>, Option<String>) {
+fn extract_validators_str(headers: &[(String, String)]) -> (Option<&str>, Option<&str>) {
     let mut etag = None;
     let mut last_modified = None;
     for (name, value) in headers {
         if etag.is_none() && name.eq_ignore_ascii_case("etag") {
-            etag = valid_validator(value);
+            etag = valid_validator_str(value);
         } else if last_modified.is_none() && name.eq_ignore_ascii_case("last-modified") {
-            last_modified = valid_validator(value);
+            last_modified = valid_validator_str(value);
         }
     }
     (etag, last_modified)
+}
+
+/// Extract validated `(etag, last_modified)` headers from an HTTP response.
+pub fn extract_validators(headers: &[(String, String)]) -> (Option<String>, Option<String>) {
+    let (etag, last_modified) = extract_validators_str(headers);
+    (etag.map(str::to_owned), last_modified.map(str::to_owned))
 }
 
 impl KeptImage {
@@ -291,14 +301,14 @@ impl KeptImage {
         else {
             return false;
         };
-        let (new_etag, new_lm) = extract_validators(headers);
+        let (new_etag, new_lm) = extract_validators_str(headers);
         let mut changed = false;
         for (slot, next) in [
             (&mut entry.etag, new_etag),
             (&mut entry.last_modified, new_lm),
         ] {
-            if let Some(val) = next.filter(|v| slot.as_deref() != Some(v.as_str())) {
-                *slot = Some(val);
+            if let Some(val) = next.filter(|&v| slot.as_deref() != Some(v)) {
+                *slot = Some(val.to_owned());
                 changed = true;
             }
         }
@@ -445,25 +455,17 @@ impl KeptImage {
                 entries: BTreeMap::new(),
             });
         }
-        let fetches_by_source: crate::FastMap<&str, _> = plan
-            .fetches
-            .iter()
-            .rev()
-            .map(|f| (plan.str(plan.sources[f.source.0 as usize].name), f))
-            .collect();
-        let kept_by_name: crate::FastMap<&str, _> = plan
-            .resources
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, r)| eligible(r))
-            .filter_map(|(i, r)| {
-                Some((
-                    plan.str(r.name),
-                    (i, *fetches_by_source.get(plan.str(r.source))?),
-                ))
-            })
-            .collect();
+        let kept_by_name = (count > 4).then(|| {
+            plan.resources
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, r)| eligible(r))
+                .filter_map(|(i, r)| {
+                    Some((plan.str(r.name), (i, plan.fetch_named(plan.str(r.source))?)))
+                })
+                .collect::<crate::FastMap<&str, _>>()
+        });
         let mut entries = BTreeMap::new();
         for _ in 0..count {
             let name = read_str(&mut pos)?;
@@ -488,7 +490,17 @@ impl KeptImage {
                 .then(|| bytes.get(pos..pos + vlen))
                 .flatten()?;
             pos += vlen;
-            let &(res_idx, fetch) = kept_by_name.get(name)?;
+            let (res_idx, fetch) = match &kept_by_name {
+                Some(map) => *map.get(name)?,
+                None => {
+                    let (i, r) = plan
+                        .resources
+                        .iter()
+                        .enumerate()
+                        .find(|(_, r)| eligible(r) && plan.str(r.name) == name)?;
+                    (i, plan.fetch_named(plan.str(r.source))?)
+                }
+            };
             if account_key.is_none() && fetch_row_uses_secret(plan, fetch) {
                 return None;
             }

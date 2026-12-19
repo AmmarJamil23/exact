@@ -324,6 +324,47 @@ impl Family {
         };
         let key_pc = self.key.last().map_or(0, |step| step.pc);
         let mut same_order = prior.is_none() && items.len() == self.live.order.len();
+        // Fast unmount: avoid cloning keys/by_id or allocating positions when clearing the family.
+        if items.is_empty() && !same_order {
+            let reads = self
+                .join_reads(scope)
+                .filter(|r| *self.live.join_reads != **r);
+            if self.live.order.is_empty() && reads.is_none() {
+                return Ok(None);
+            }
+            let cancel = self
+                .live
+                .by_id
+                .iter()
+                .enumerate()
+                .filter(|(id, _)| prior.is_none_or(|p| !p.updates.contains_key(id)))
+                .filter_map(|(_, slot)| slot.as_deref()?.asked.active)
+                .collect();
+            let join_reads =
+                reads.map_or_else(|| Rc::clone(&self.live.join_reads), |r| Rc::new(r.clone()));
+            let live = Live {
+                join_reads,
+                ordinals: Rc::clone(&self.live.ordinals),
+                #[cfg(test)]
+                visited: self.live.visited.clone(),
+                #[cfg(any(test, debug_assertions))]
+                writes: self.live.writes.clone(),
+                #[cfg(debug_assertions)]
+                reads: self.live.reads.clone(),
+                ..Live::default()
+            };
+            return Ok(Some(Question::Family(ListChange {
+                pending: false,
+                failed: false,
+                current: true,
+                changed: prior.is_some_and(|l| l.changed) || !self.live.order.is_empty(),
+                payload: Box::new(Edit {
+                    live,
+                    issue: Vec::new(),
+                    cancel,
+                }),
+            })));
+        }
         let mut live = (!same_order).then(|| {
             let mut draft = self.live.clone_draft();
             if let Some(reply) = prior {
@@ -464,15 +505,32 @@ impl Family {
             }
             if unique_seen < live.keys.len() {
                 let mut dropped = Vec::new();
-                Rc::make_mut(&mut live.keys).retain(|_, &mut id| {
-                    if !positions[id].as_slice().is_empty() {
-                        return true;
-                    }
+                let mut drop_id = |id: usize| {
                     if let Some(cap) = live.by_id[id].take().and_then(|m| m.asked.active) {
                         dropped.push((id, cap));
                     }
-                    false
-                });
+                };
+                if unique_seen.saturating_mul(2) < live.keys.len() {
+                    let mut compact = FastMap::default();
+                    #[cfg(not(exact_core_no_std))]
+                    compact.reserve(unique_seen);
+                    for (k, &id) in live.keys.iter() {
+                        if positions[id].as_slice().is_empty() {
+                            drop_id(id);
+                        } else {
+                            compact.insert(k.clone(), id);
+                        }
+                    }
+                    live.keys = Rc::new(compact);
+                } else {
+                    Rc::make_mut(&mut live.keys).retain(|_, &mut id| {
+                        let keep = !positions[id].as_slice().is_empty();
+                        if !keep {
+                            drop_id(id);
+                        }
+                        keep
+                    });
+                }
                 dropped.sort_unstable_by_key(|(id, _)| *id);
                 cancel.extend(dropped.into_iter().map(|(_, cap)| cap));
             }

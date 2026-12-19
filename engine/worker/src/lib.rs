@@ -622,11 +622,13 @@ where
                 let mut completed = Vec::new();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut e = construct(owner);
-                    let publish =
-                        |e: &mut E, notes: &mut Vec<Notification>, motion: Option<&mut Motion>| {
-                            publish(&thread, e, notes, motion, &wake, &output)
-                        };
-                    let mut held = publish(&mut e, &mut completed, None);
+                    let publish = |e: &mut E,
+                                   notes: &mut Vec<Notification>,
+                                   motion: Option<&mut Motion>,
+                                   read_url: bool| {
+                        publish(&thread, e, notes, motion, read_url, &wake, &output)
+                    };
+                    let mut held = publish(&mut e, &mut completed, None, true);
                     let mut active_scroll: Option<Motion> = None;
                     loop {
                         let mut s = held.take().unwrap_or_else(|| thread.state.lock().unwrap());
@@ -645,7 +647,7 @@ where
                             s.pending_revision = false;
                         }
                         let Some((sequence, call)) = thread.pop(s, 0) else {
-                            held = publish(&mut e, &mut completed, None);
+                            held = publish(&mut e, &mut completed, None, true);
                             continue;
                         };
                         #[cfg(exact_host_appkit)]
@@ -666,6 +668,7 @@ where
                                 (r, run)
                             });
                         }
+                        let is_ack = matches!(call, Call::Acknowledge(_) | Call::Refuse(_));
                         let verdict = match call {
                             Call::Post(event, arrival) | Call::ReservedEnd(event, arrival) => {
                                 let posted = e.post_worker(event, arrival);
@@ -690,7 +693,8 @@ where
                                     next =
                                         thread.pop(thread.state.lock().unwrap(), completed.len());
                                 }
-                                held = publish(&mut e, &mut completed, active_scroll.as_mut());
+                                held =
+                                    publish(&mut e, &mut completed, active_scroll.as_mut(), true);
                                 continue;
                             }
                             Call::Resize(v) => e.resize(v),
@@ -702,24 +706,25 @@ where
                             Call::Open(url) => {
                                 let result = e.open(&url);
                                 completed.push(Notification::Opened { sequence, result });
-                                held = publish(&mut e, &mut completed, None);
+                                held = publish(&mut e, &mut completed, None, true);
                                 continue;
                             }
                             Call::Sync(q, answer) => {
                                 let result = e.sync(q);
-                                drop(publish(&mut e, &mut completed, None));
+                                drop(publish(&mut e, &mut completed, None, true));
                                 let _ = answer.send(result);
                                 continue;
                             }
                             Call::Turns(from, answer) => {
                                 let result = e.turns(from);
-                                drop(publish(&mut e, &mut completed, None));
+                                drop(publish(&mut e, &mut completed, None, false));
                                 let _ = answer.send(result);
                                 continue;
                             }
                         };
+                        let read_url = !is_ack && matches!(verdict, Verdict::Accepted);
                         completed.push(Notification::Verdict { sequence, verdict });
-                        held = publish(&mut e, &mut completed, active_scroll.as_mut());
+                        held = publish(&mut e, &mut completed, active_scroll.as_mut(), read_url);
                         #[cfg(exact_host_appkit)]
                         if ack {
                             // A completed scroll may still owe a refill until this publication.
@@ -1048,17 +1053,19 @@ fn publish<'a, E: Engine>(
     e: &mut E,
     notifications: &mut Vec<Notification>,
     _motion: Option<&mut Motion>,
+    read_url: bool,
     wake: &impl Fn(),
     output: &impl Fn(&mut E) -> bool,
 ) -> Option<Guard<'a, E::Capability>> {
     // Queued calls coalesce before a take; an unread handover keeps its slot and
     // marks pending_revision so draining the occupied slot wakes a deferred take.
-    let take = {
+    let (take, need_url) = {
         let mut s = shared.state.lock().unwrap();
         // A continuous stream of samples can keep the queue nonempty.
         // Only the call that finished belongs to this frame.
         #[cfg(exact_host_appkit)]
-        let continuous = _motion.is_some_and(|m| Call::motion_tail(&mut s.queue, m));
+        let continuous =
+            !s.queue.is_empty() && _motion.is_some_and(|m| Call::motion_tail(&mut s.queue, m));
         #[cfg(not(exact_host_appkit))]
         let continuous = false;
         let through = match (s.queue.is_empty(), continuous) {
@@ -1073,13 +1080,13 @@ fn publish<'a, E: Engine>(
         if take.is_some() {
             s.activity = Activity::Taking;
         }
-        take
+        (take, read_url || s.url.is_none())
     };
     let revision = take.map_or(Ok(None), |_| e.take_revision());
     let work = e.take_work();
     let cancelled = e.take_cancelled();
     let host_output = output(e);
-    let url = e.url();
+    let url = need_url.then(|| e.url());
     let mut s = shared.state.lock().unwrap();
     let actionable = notifications.iter().any(|note| {
         use Verdict::{Accepted, Dropped, Idle, Queued};
@@ -1102,14 +1109,24 @@ fn publish<'a, E: Engine>(
         || !cancelled.is_empty()
         || actionable
         || host_output;
-    s.url = Some(url);
+    let old_url = url.and_then(|u| {
+        if s.url.as_deref() == Some(u.as_str()) {
+            Some(u)
+        } else {
+            s.url.replace(u)
+        }
+    });
     if !matches!(revision, Ok(None)) {
         s.published.revision = revision;
         s.published.revision_through = take.expect("only a take publishes a revision");
     }
     append(&mut s.published.work, work);
     append(&mut s.published.cancelled, cancelled);
-    s.published.notifications.append(notifications);
+    if s.published.notifications.capacity() == 0 && !notifications.is_empty() {
+        mem::swap(&mut s.published.notifications, notifications);
+    } else {
+        s.published.notifications.append(notifications);
+    }
     trim_published_vec(notifications);
     let notify = available && !s.notified;
     #[cfg(test)]
@@ -1117,6 +1134,7 @@ fn publish<'a, E: Engine>(
     s.notified |= available;
     if notify {
         drop(s);
+        drop(old_url);
         wake();
         None
     } else {
