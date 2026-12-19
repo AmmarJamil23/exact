@@ -43,6 +43,9 @@ component Routes:
     draft = ""
   action increment:
     count = count + 1
+  action first:
+    count = count + 1
+    nav = push(nav, "/items/a")
   action next:
     nav = push(nav, "/items/b?q=second")
   action replaceItem:
@@ -71,6 +74,8 @@ component Routes:
         text "Unavailable"
       if entry.name == "home":
         text "Home" testId="heading"
+        link href="/items/a" press=first testId="first":
+          text "Open and count"
       if entry.name == "about":
         text "About" testId="heading"
       if entry.name == "person":

@@ -670,9 +670,12 @@ fn nested(
         let mut handlers = Vec::new();
         let mut mounted_action = None;
         let node_site = exact_plan::NodesId(id as u32);
+        use exact_plan::EventKind::{
+            Change, Error, Hover, Input, Intersect, Navigate, Press, Reachend, Reachstart, Submit,
+        };
         for id in node.handlers.iter() {
             let h = plan.handler(id);
-            if plan.facts.cold_region.is_some() && h.event == exact_plan::EventKind::Navigate {
+            if plan.facts.cold_region.is_some() && h.event == Navigate {
                 continue;
             }
             if crate::routes::input(plan)
@@ -687,10 +690,8 @@ fn nested(
                 continue;
             }
             let site = format!("handler:{}", id.0);
-            let gesture = matches!(
-                h.event,
-                exact_plan::EventKind::Press | exact_plan::EventKind::Submit
-            ) && !crate::control::gesture_values::slots(plan).is_empty();
+            let gesture = matches!(h.event, Press | Submit)
+                && !crate::control::gesture_values::slots(plan).is_empty();
             let mut action_scope = scope.clone();
             action_scope.gesture = gesture;
             let (mut body, captures_row) =
@@ -704,17 +705,13 @@ fn nested(
                 } else {
                     crate::commands::handler_body(plan, census, &action_scope, &h, node_site, &site)
                 };
-            use exact_plan::EventKind::{Intersect, Reachstart};
             let in_window = match h.event {
                 Reachstart => crate::list_window::pitch(plan, node_site).is_some(),
                 Intersect => crate::list_window::owns_intersection(plan, &node),
                 _ => false,
             };
             let event = match crate::active::events::admit_for(h.event, in_window) {
-                Ok(mut event)
-                    if node.node_type == NodeType::Image as u8
-                        && h.event == exact_plan::EventKind::Error =>
-                {
+                Ok(mut event) if node.node_type == NodeType::Image as u8 && h.event == Error => {
                     event.carried = crate::active::events::Carried::ImageError;
                     event
                 }
@@ -732,24 +729,17 @@ fn nested(
                     continue;
                 }
             };
-            if tag == "a" && plan.router.is_some() {
-                if plan.facts.route_options.client_shell && h.event == exact_plan::EventKind::Press
-                {
-                    body.insert_str(0, "if(!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.target?.closest('a[href]:not([target],[download])')?.origin===location.origin)e.preventDefault();");
-                } else if census.development && !plan.facts.route_options.client_shell {
-                    body.insert_str(0, "e.preventDefault();");
-                }
+            const LOCAL_CLICK: &str = "!e.button&&!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.target?.closest('a[href]:not([target],[download])')?.origin===location.origin";
+            let link = tag == "a" && plan.router.is_some();
+            if link && plan.facts.route_options.client_shell && h.event == Press {
+                body.insert_str(0, &format!("if({LOCAL_CLICK})e.preventDefault();"));
+            } else if link && census.development && !plan.facts.route_options.client_shell {
+                body.insert_str(0, "e.preventDefault();");
             }
             let routed_input =
                 scope.instances && plan.facts.route_inputs.contains(&(id.0 as usize));
             let extra = crate::active::events::extended(h.event);
-            if plan.view_event_name(&h).is_none()
-                && (extra
-                    || matches!(
-                        h.event,
-                        exact_plan::EventKind::Press | exact_plan::EventKind::Input
-                    ))
-            {
+            if plan.view_event_name(&h).is_none() && (extra || matches!(h.event, Press | Input)) {
                 let authored = h.args.len as usize;
                 let count = (plan.action(h.action).params.len as usize)
                     .checked_sub(authored)
@@ -777,48 +767,42 @@ fn nested(
                 "shapeDoor".into()
             } else {
                 body = crate::expr::event_arguments(plan, census, &action_scope, &h, &site, body);
-                if !(census.development || transactional(plan)) {
-                    if scope.guarded_resource
-                        || guarded(plan, None)
-                        || crate::mutation::can_cycle_gates(plan)
-                        || scope.instances
-                            && crate::routes::wrap_direct_handlers(plan, census.development)
-                    {
-                        // The control writer settles a field whose edit this turn refuses.
-                        format!("e=>{{e.stopPropagation();turn(({mode_arg})=>{{{body}}})}}")
+                let turn = || {
+                    let call = format!("turn(({mode_arg})=>{{{body}}})");
+                    if link && h.event == Press && census.data_regions {
+                        // Following the href would supersede the pending action.
+                        format!("if({call}==='Deferred'&&{LOCAL_CLICK})e.preventDefault()")
                     } else {
-                        format!("e=>{{e.stopPropagation();{}gates();render()}}", body)
+                        call
                     }
-                } else {
-                    let turn = format!("turn(({mode_arg})=>{{{body}}})");
-                    let control_result = matches!(
-                        h.event,
-                        exact_plan::EventKind::Input | exact_plan::EventKind::Change
-                    ) && !crate::control::admission::outside(plan);
-                    if control_result {
+                };
+                if census.development || transactional(plan) {
+                    let control = matches!(h.event, Input | Change)
+                        && !crate::control::admission::outside(plan);
+                    if control {
                         crate::control::admission::writer();
                     }
-                    let turn = crate::commands::menu_turn(plan, h.event, turn);
+                    let turn = crate::commands::menu_turn(plan, h.event, turn());
                     let stop = if crate::commands::handles_key(plan, &h) {
                         ""
                     } else {
                         "e.stopPropagation();"
                     };
-                    format!(
-                        "e=>{{{stop}{}{turn}}}",
-                        if control_result
-                            || matches!(
-                                h.event,
-                                exact_plan::EventKind::Reachstart
-                                    | exact_plan::EventKind::Reachend
-                                    | exact_plan::EventKind::Hover
-                            )
-                        {
-                            "return "
-                        } else {
-                            ""
-                        }
-                    )
+                    let result = if control || matches!(h.event, Reachstart | Reachend | Hover) {
+                        "return "
+                    } else {
+                        ""
+                    };
+                    format!("e=>{{{stop}{result}{turn}}}")
+                } else if scope.guarded_resource
+                    || guarded(plan, None)
+                    || crate::mutation::can_cycle_gates(plan)
+                    || scope.instances
+                        && crate::routes::wrap_direct_handlers(plan, census.development)
+                {
+                    format!("e=>{{e.stopPropagation();{}}}", turn())
+                } else {
+                    format!("e=>{{e.stopPropagation();{body}gates();render()}}")
                 }
             };
             if captures_row {
