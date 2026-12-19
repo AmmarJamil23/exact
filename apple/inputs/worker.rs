@@ -32,6 +32,8 @@ use commands::HostWake;
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
+    #[cfg(exact_wakelock)]
+    wakelock: Option<exact_apple_session::WakeRecord>,
     #[cfg(any(test, feature = "worker-haptics"))]
     haptics: Vec<u8>,
     #[cfg(feature = "clipboard-writer")]
@@ -121,6 +123,8 @@ enum WorkerSignal {
     #[cfg(exact_button_metrics)]
     Buttons(exact_apple_session::button_metrics::Snapshot),
     Deadline(ArmedDeadline, f64),
+    #[cfg(exact_wall_clock)]
+    WallClock,
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -260,6 +264,13 @@ impl WorkerCore {
                     #[cfg(exact_button_metrics)]
                     Some(WorkerSignal::Buttons(snapshot)) => {
                         snapshot.install(&mut self.loaded.engine)
+                    }
+                    #[cfg(exact_wall_clock)]
+                    Some(WorkerSignal::WallClock) => {
+                        match self.loaded.engine.refresh_wall_clock() {
+                            Ok(()) => Verdict::Accepted,
+                            Err(_) => Verdict::CommitRefused,
+                        }
                     }
                     Some(WorkerSignal::Deadline(arm, now_ms)) => {
                         self.loaded.engine.post_deadline(arm, now_ms)
@@ -890,6 +901,10 @@ pub unsafe extern "C" fn exact_worker_create_styled_ctx_inputs(
     )
 }
 
+fn failed_worker(msg: &str) -> *mut c_void {
+    Box::into_raw(Box::new(WorkerSession::failed(msg.into()))).cast()
+}
+
 unsafe fn start_styled(
     bytes: *const u8,
     len: usize,
@@ -899,16 +914,9 @@ unsafe fn start_styled(
     platform: impl FnOnce() -> Box<dyn StyledPlatform> + Send + 'static,
 ) -> *mut c_void {
     if bytes.is_null() || len == 0 {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "empty plan; embed a compiled plan".into(),
-        )))
-        .cast();
+        return failed_worker("empty plan; embed a compiled plan");
     }
-    let bytes = slice::from_raw_parts(bytes, len);
-    let plan_bytes = match exact_apple_session::bundled_plan(bytes) {
-        Some(bundle) => std::borrow::Cow::Borrowed(bundle),
-        None => std::borrow::Cow::Owned(bytes.to_vec()),
-    };
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let session = WorkerSession::start(
         move |_| core_styled_engine(&plan_bytes, id, platform(), viewport),
         links.is_null(),
@@ -923,7 +931,7 @@ struct SendMeasure(Measure);
 unsafe impl Send for SendMeasure {}
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_inputs(
     bytes: *const u8,
@@ -936,18 +944,12 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
     links: *mut c_void,
 ) -> *mut c_void {
     if bytes.is_null() || len == 0 {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "empty plan; embed a compiled plan".into(),
-        )))
-        .cast();
+        return failed_worker("empty plan; embed a compiled plan");
     }
     let Some(measure) = measure else {
-        return Box::into_raw(Box::new(WorkerSession::failed(
-            "missing text measurer; supply the platform callback".into(),
-        )))
-        .cast();
+        return failed_worker("missing text measurer; supply the platform callback");
     };
-    let plan_bytes = slice::from_raw_parts(bytes, len).to_vec();
+    let plan_bytes = exact_apple_session::BootBytes::from(slice::from_raw_parts(bytes, len));
     let viewport = Viewport {
         width,
         height,
@@ -964,7 +966,7 @@ pub unsafe extern "C" fn exact_worker_create_inputs(
 }
 
 /// # Safety
-/// Plan bytes are copied before spawning the worker thread. `measure` must be thread-safe.
+/// Transient plans are copied before the worker starts. `measure` must be thread-safe.
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_create_styled_inputs(
     bytes: *const u8,

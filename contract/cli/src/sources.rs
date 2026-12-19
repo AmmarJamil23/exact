@@ -34,7 +34,7 @@ use crate::CompileError;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
-pub(crate) use load::{load_partial_in, load_partial_with_sources};
+pub(crate) use load::{load_partial_in, load_partial_with_sources, migration_components};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -77,6 +77,7 @@ pub(crate) struct Sources {
     /// a row's written place against it (LLP 1122 D6), never the disk.
     pub(crate) texts: Vec<std::sync::Arc<str>>,
     pub(crate) manifest: Option<crate::Manifest>,
+    pub(crate) fetch_grants: Option<Box<crate::grants::FetchGrants>>,
     pub(crate) manifest_bytes: Vec<u8>,
     pub(crate) package_admission: Vec<crate::module_targets::SavedPackage>,
     pub(crate) linked_locals: std::collections::BTreeSet<String>,
@@ -241,11 +242,7 @@ pub(crate) fn read_all_in(
     src: &str,
     app_root: &Path,
 ) -> Sources {
-    let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let mut loader = Loader::new(cx, app_root, path, path.to_path_buf(), src, &root_key);
-    loader.keep_going = true;
-    let _ = loader.load_source(&root_key, src, 0);
-    loader.sources
+    load::read_units(cx, path, src, app_root).sources
 }
 
 impl Loader<'_, '_> {
@@ -724,6 +721,7 @@ impl<'a, 'b> Loader<'a, 'b> {
                 homes: Vec::new(),
                 texts: vec![src.into()],
                 manifest: None,
+                fetch_grants: None,
                 manifest_bytes: Vec::new(),
                 package_admission: Vec::new(),
                 linked_locals: Default::default(),

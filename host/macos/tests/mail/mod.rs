@@ -2,6 +2,7 @@
 pub(super) mod clipboard;
 mod load;
 mod network;
+mod retained;
 mod store;
 
 use super::*;
@@ -554,7 +555,7 @@ component App
       column id="sa-mac-content" height="var(--exact-window-content-safe-area-inset-top, 1px)" testId="content"
       column id="sa-mac-screen" height="var(--exact-screen-safe-area-inset-top, 1px)" testId="screen"
       text `${round(heightOf(content))},${round(heightOf(screen))}` testId="readout"
-      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))}` testId="native"
+      text `${round(relationTop(chain, "window-content"))},${round(relationTop(chain, "screen"))},${round(firstTop(chain))},${round(relationTop(chain, "root"))}` testId="native"
       column height="env(safe-area-inset-top)" testId="view"
       column width=100 height=80 scale=0.5 translate="10% 25%"
         column id="badge" width=40 height=20 translate="6px 4px" rotate="90deg" testId="badge"
@@ -788,6 +789,27 @@ fn list_shaped_text_on_appkit() {
     assert!(
         !worker.is_empty() && worker == direct,
         "shaped list pixels differ"
+    );
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the worker"]
+fn authored_positions_on_worker() {
+    authored_positions(true);
+}
+
+#[test]
+#[ignore = "runs the offscreen AppKit scroll position fixture on the captured session"]
+fn authored_positions_on_main() {
+    authored_positions(false);
+}
+
+fn authored_positions(worker: bool) {
+    exercise_list_fixture(
+        worker,
+        "Positions",
+        include_str!("positions.contract"),
+        include_str!("PositionsWindow.swift"),
     );
 }
 

@@ -21,7 +21,7 @@ fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
         .is_some_and(|load| load.op == Opcode::LoadSlot && Some(load.args[0]) == router)
 }
 
-fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
+pub(crate) fn router_tabs(plan: &Plan, id: RegionsId) -> bool {
     let row = plan.region(id);
     row.kind == RegionKind::Each
         && item_key(plan, row.key)
@@ -88,12 +88,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
         plan.facts.cold_region.is_none()
             && crate::routes::joined(plan)
             && (crate::routes::split::selected(plan) || !crate::regions::eligible(plan))
-            && plan
-                .routes
-                .iter()
-                .filter(|r| !r.notfound && r.parent.is_none())
-                .count()
-                > 1
+            && crate::routes::multiple_roots(plan)
             && !scroll_kinds(plan).is_empty()
             && (0..plan.regions.len()).any(|i| entries(plan, RegionsId(i as u32), true).is_some())
     })
@@ -355,10 +350,7 @@ pub(crate) fn scroll_session(
         });
     let shell_travel = plan.facts.route_options.client_shell
         && plan.route_guards.is_empty()
-        && plan
-            .handlers
-            .iter()
-            .any(|h| h.event == exact_plan::EventKind::Navigate);
+        && crate::routes::has_navigate_handler(plan);
     let source = [
         paths.as_deref().unwrap_or_default(),
         &crate::routes::session_template()?,

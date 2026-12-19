@@ -38,15 +38,8 @@ struct MacScrollGeometry {
         );
     }
     if selected.scroll {
-        if let Some(captured) = selected
-            .captured
-            .filter(|_| selected.virtual_lists && !selected.origin)
-        {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
-            } else {
-                captured.prefix()
-            };
+        if selected.captured.is_some() && selected.virtual_lists && !selected.origin {
+            let prefix = selected.session_prefix();
             header.push_str(&format!(
                 "size_t {prefix}list_placement_v2(void *, uint32_t, double *, double *);\n"
             ));
@@ -125,21 +118,30 @@ struct MacScrollGeometry {
         swift.push_str(&format!(
             "func openingViewportCover(_ session: UnsafeMutableRawPointer) -> Bool {{ {opening} }}\n"
         ));
-        if selected.window_content_insets || selected.screen_insets {
-            let prefix = if selected.worker_engine {
-                "exact_worker_"
+        if selected.system_scheme || selected.window_content_insets || selected.screen_insets {
+            let prefix = selected.session_prefix();
+            let (entry, flags, source) = if selected.system_scheme {
+                (
+                    "resize_with_window_insets_and_scheme",
+                    ", bool, bool",
+                    include_str!("../swift/SystemScheme.swift"),
+                )
             } else {
-                selected.captured.map_or("exact_session_", |c| c.prefix())
+                (
+                    "resize_with_window_insets",
+                    "",
+                    include_str!("../swift/GeometryOnly.swift"),
+                )
             };
             header.push_str(
                 "typedef struct { float x, y, width, height; } ExactWindowRect;\n\
                  typedef struct { ExactWindowRect session, content, display; ExactSafeAreaInsets content_safe; } ExactWindowFrames;\n"
             );
             header.push_str(&format!(
-                "int32_t {prefix}resize_with_window_insets(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *);\n"
+                "int32_t {prefix}{entry}(void *, float, float, float, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, bool, ExactSafeAreaInsets, const ExactWindowFrames *{flags});\n"
             ));
             swift.push_str(&format!(
-                "private let reportWindowInsets = {prefix}resize_with_window_insets\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
+                "private let reportWindowInsets = {prefix}{entry}\nprivate let readsWindowContent = {}\nprivate let readsScreen = {}\nprivate let readsNativeChain = {}\n",
                 selected.window_content_insets, selected.screen_insets, selected.native_chain
             ));
             if selected.native_chain && selected.route_sheets && selected.captured.is_some() {
@@ -158,6 +160,7 @@ struct MacScrollGeometry {
                 }
             }
             swift.push_str(include_str!("../swift/WindowInsets.swift"));
+            swift.push_str(source);
         } else {
             swift.push_str(include_str!("../swift/ViewInsets.swift"));
         }
@@ -168,6 +171,7 @@ struct MacScrollGeometry {
 @MainActor struct AppViewport {
   let opening = false
   private var lastSize: CGSize = .zero
+  func stop() {}
 
   mutating func start(_ view: SessionView, _ session: UnsafeMutableRawPointer) {
     lastSize = view.bounds.size
@@ -322,31 +326,11 @@ func macTabContainer(_ snapshot: Snapshot, _ id: UInt32) -> Bool {{
 "#);
     }
     emit_scroll_and_recycle_links(selected, swift);
-    if selected.hover {
-        let scrolling = if selected.scroll {
-            "if let scroll = view as? SceneScrollView, scroll.isLiveScrolling { return nil }"
-        } else {
-            ""
-        };
-        swift.push_str(&format!(
-            r#"func appHoverTarget(_ hit: NSView?, _ host: SessionView) -> UInt32? {{
-  var candidate = hit
-  var target: UInt32?
-  while let view = candidate, view !== host {{
-    {scrolling}
-    if target == nil, let box = view as? SceneBoxView, box.listensHover,
-      !box.isDisabled, !box.pointerEventsNone {{
-      target = box.nodeId
-    }}
-    candidate = view.superview
-  }}
-  return target
-}}
-"#
-        ));
+    swift.push_str(if selected.hover {
+        include_str!("../swift/Hover.swift")
     } else {
-        swift.push_str("@inline(__always) func appHoverTarget(_ hit: NSView?, _ host: SessionView) -> UInt32? { nil }\n");
-    }
+        "extension SessionView { @inline(__always) func updateHover(_ hit: NSView?) {} }\n"
+    });
     emit_router_and_href_links(selected, header, swift);
     emit_dialog_and_menu_links(selected, swift);
     emit_chrome_material_and_scope_links(selected, swift);
@@ -518,7 +502,8 @@ struct MacSectionHeaders {
     }
     if selected.scroll {
         swift.push_str(
-            r#"func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
+            r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
+func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
 @MainActor func appDefersRestingPointer(_ hit: NSView?) -> Bool {
   (hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true
 }
@@ -644,7 +629,8 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
         );
     } else {
         swift.push_str(
-            r#"@inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
+            r#"@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
+@inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
 @inline(__always) func macScrollDocumentContainer(_ view: NSView) -> NSView? { nil }

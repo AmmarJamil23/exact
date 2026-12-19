@@ -19,8 +19,8 @@ pub(super) struct Placement {
     /// The request the last projection carried.
     published: Option<Request>,
     /// A reveal ran since the planner's last turn.
-    revealed: bool,
-    /// A reveal ran since the last host report.
+    pub(super) revealed: bool,
+    /// A reveal ran since the last host report. AppKit tracks only nearest alignment.
     directed: bool,
     /// The offset an acknowledgement observed: its echo starts nothing.
     echo: Option<f64>,
@@ -48,9 +48,13 @@ impl Placement {
         }
     }
 
-    pub(super) fn reveal(&mut self) {
+    pub(super) fn reveal(&mut self, nearest: bool) {
         self.revealed = true;
-        self.directed = true;
+        self.directed = !cfg!(exact_host_appkit) || nearest;
+    }
+
+    pub(super) fn take_mac_reveal(&mut self) -> bool {
+        cfg!(exact_host_appkit) && core::mem::take(&mut self.directed)
     }
 }
 
@@ -96,7 +100,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// The host offset at which to settle the list's window before publication:
     /// its end, while the planner holds the end and the window there is unsettled.
     pub fn list_end_pending(&self, id: SlotId) -> Option<f64> {
-        if const { !PLACES } {
+        if !PLACES && !self.hostless_lists() {
             return None;
         }
         let list = self.list(id)?;

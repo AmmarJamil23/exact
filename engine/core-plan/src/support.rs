@@ -80,27 +80,39 @@ pub(crate) fn carried(prop: u16) -> Option<K> {
     })
 }
 
-/// The wake request (LLP 1172.008.001 D1). It has no row of the table: a host admits it
-/// only where a consumer of the wake result is linked ([`crate::WAKELOCK`]).
-pub(crate) const WAKELOCK_KEY: &str = "prop.wakelock";
-pub(crate) const WAKELOCK_COLUMN: Lower = Column(crate::vocab::PropId::Wakelock as u16, K::Str);
-
-/// Whether this build can admit the wake request: a device or web archive only where its
-/// plan binds it (`exact_wakelock`), and every host tool, check and hostless session. No
-/// other product carries its row, column or grammar (P9).
-pub(crate) const WAKE_ROWS: bool = cfg!(any(
-    exact_wakelock,
-    not(any(
-        target_os = "ios",
-        target_os = "android",
-        target_family = "wasm",
-        exact_host_appkit
-    ))
+// Host tools and hostless sessions know both grammars. Each device archive
+// admits only the screen requests selected by its plan.
+const HOST_TOOL: bool = !cfg!(any(
+    target_os = "ios",
+    target_os = "android",
+    target_family = "wasm",
+    exact_host_appkit
 ));
+pub(crate) const WAKE_ROWS: bool = HOST_TOOL || cfg!(exact_wakelock);
+pub(crate) const ORIENTATION_ROWS: bool = HOST_TOOL || cfg!(exact_orientationlock);
 
-/// The kind a column holds: a carried property's, or the admitted wake request's string.
+/// Each screen property needs a reader on this host (LLP 1172.008.001).
+pub(crate) fn screen(host: crate::AdmissionHost, key: &str, mask: u32) -> Option<Lower> {
+    use crate::{vocab::PropId, AdmissionHost::*};
+    let (bit, prop) = match (host, key) {
+        (UIKit | Portable, "prop.orientationlock") if ORIENTATION_ROWS => {
+            (crate::ORIENTATIONLOCK, PropId::Orientationlock)
+        }
+        (UIKit | AppKit | AndroidCanvas | Portable, "prop.wakelock") if WAKE_ROWS => {
+            (crate::WAKELOCK, PropId::Wakelock)
+        }
+        _ => return None,
+    };
+    (mask & bit != 0).then_some(Column(prop as u16, K::Str))
+}
+
+/// A screen request carries its validated word.
 pub(crate) fn held_kind(prop: u16) -> Option<K> {
-    carried(prop).or_else(|| (prop == crate::vocab::PropId::Wakelock as u16).then_some(K::Str))
+    carried(prop).or_else(|| {
+        ((WAKE_ROWS && prop == crate::vocab::PropId::Wakelock as u16)
+            || (ORIENTATION_ROWS && prop == crate::vocab::PropId::Orientationlock as u16))
+            .then_some(K::Str)
+    })
 }
 
 /// The name of the property a field of a node's own is lowered from.
@@ -113,16 +125,15 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 /// layout transitions and planar rotations on painted leaves.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let apple = uikit || host == crate::AdmissionHost::AppKit;
+    let canvas = host == crate::AdmissionHost::AndroidCanvas;
+    let motion = apple || canvas;
     match key {
         "style.transition" if !apple => Some(Metadata),
-        "style.field_sizing" if !apple => None,
+        "style.field_sizing" | "style.background_image" if !apple => None,
         "style.resize" if host != crate::AdmissionHost::AppKit => None,
-        "style.background_image" if !apple => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis"
-            if !apple && host != crate::AdmissionHost::AndroidCanvas =>
-        {
-            None
-        }
+        #[cfg(any(not(exact_core_product), exact_vectors))]
+        "style.transform" if !canvas => None,
+        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !motion => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
         "style.control_size" if !uikit => None,

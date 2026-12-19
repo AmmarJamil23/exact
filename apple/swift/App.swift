@@ -106,6 +106,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       }
     }
     prepareAppTransport(controller)
+    observeWallClock(controller)
     #if FIELD_KEYS
       let window = KeyWindow(windowScene: scene)
     #else
@@ -134,6 +135,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   }
   func sceneWillEnterForeground(_ scene: UIScene) {
     guard let screen = window?.rootViewController as? ScreenController else { return }
+    refreshWallClock(screen)
     screen.sessions.forEach { $0.syncWindowAuthFence() }
     observeLaunchForeground(screen)
   }
@@ -214,6 +216,9 @@ func openKeyboardMinY(in host: UIView) -> CGFloat? {
   dockedKeyboardFrame(in: host)?.minY
 }
 
+@MainActor @inline(__always) private func observeWallClock<T: UIViewController>(_: T) {}
+@MainActor @inline(__always) private func refreshWallClock<T: UIViewController>(_: T) {}
+
 @MainActor private func makeWindowScreen<T: UIScene>(_: T) -> ScreenController {
   ScreenController()
 }
@@ -224,6 +229,8 @@ class ScreenController: LaunchScreen {
   var rootedLaunch = false
   var restorationActivity: NSUserActivity?
   var sessions: [SessionView] = []
+  // The first session can paint before its sibling has been added.
+  var soleSession: SessionView? { count == 1 && sessions.count == 1 ? sessions.first : nil }
   #if RESIDENT
     var listener: ResidentListener?
   #endif
@@ -481,7 +488,16 @@ class ScreenController: LaunchScreen {
             if at < 0 { return nil }
           }
           if spokenByParagraph(self, id, forAutomation) { return nil }
-          if snapshot.role(id) == .none {
+          let role = snapshot.role(id)
+          // The button already speaks its caption, even through layout-only wrappers.
+          if hasButtonCaptions(snapshot) && !forAutomation && (role == .text || role == .heading) {
+            var parent = snapshot.parent(id)
+            while let ancestor = UInt32(exactly: parent) {
+              if snapshot.role(ancestor) == .button { return nil }
+              parent = snapshot.parent(ancestor)
+            }
+          }
+          if role == .none {
             if let view = views[id], isNativeViewHook(self, view) || isSystemPicker(self, view) {
               return view
             }
@@ -504,7 +520,7 @@ class ScreenController: LaunchScreen {
           #endif
           element.accessibilityIdentifier = testIdentifier(id) ?? String(id)
           element.accessibilityLabel = snapshot.name(id)
-          element.accessibilityTraits = snapshot.role(id).traits(for: snapshot.node(id)?.kind)
+          element.accessibilityTraits = role.traits(for: snapshot.node(id)?.kind)
           element.accessibilityFrameInContainerSpace =
             frame.origin.x.isFinite && frame.origin.y.isFinite && frame.size.width.isFinite
               && frame.size.height.isFinite ? frame : .zero
@@ -638,6 +654,7 @@ private func recordKeyboardLayout<S: UIViewController>(_: S, _: CGRect, _: CGFlo
 private func observedKeyboardOverlap<V: UIView>(_: V) -> CGRect? { nil }
 
 @inline(__always) private func isNativeViewHook<T: UIView>(_: T, _: UIView) -> Bool { false }
+@inline(__always) private func hasButtonCaptions<T>(_: T) -> Bool { false }
 @inline(__always) private func spokenByParagraph<T: UIView>(_: T, _: UInt32, _: Bool) -> Bool {
   false
 }

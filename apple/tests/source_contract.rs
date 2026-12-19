@@ -113,7 +113,7 @@ fn before_ios_17_identifier_containers_leave_the_voiceover_projection_alone() {
     assert!(!projection(&seed));
     assert!(identifiers.contains("view.accessibilityIdentifier = identifier"));
     let access = include_str!("../swift/Accessibility.swift");
-    assert!(access.contains("return [element] + (role.control ? [] : children())"));
+    assert!(access.contains("return [element] + (role.hidesChildren ? [] : children())"));
 }
 
 #[test]
@@ -165,6 +165,7 @@ fn swift_files_are_formatted() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let entries = [
         "swift",
+        "controls",
         "auth/swift",
         "account-origin/swift",
         "row-raster",
@@ -349,7 +350,7 @@ fn production_seeded_faults_do_not_grow() {
 fn retired_swift_seeds_have_full_out_of_band_parity() {
     use std::collections::{BTreeMap, BTreeSet};
 
-    const EXPECTED_RETIRED_SEED_COUNT: usize = 240;
+    const EXPECTED_RETIRED_SEED_COUNT: usize = 241;
 
     fn verify_parity(table: &serde_json::Value, swift_dir: &Path) -> Result<usize, String> {
         let retired: Vec<String> = table["retired_seeds"]
@@ -467,6 +468,12 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     for reader in [
         "OriginStartup.swift",
         "LaunchMark.swift",
+        "WallClock.swift",
+        "AutomationScroll.swift",
+        "GestureScroll.swift",
+        "ScrollTouch.swift",
+        "ScrollButton.swift",
+        "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
         "SessionChain.swift",
@@ -482,6 +489,8 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
     for presenter in [
         "Chrome.swift",
         "Style.swift",
+        "Button.swift",
+        "Href.swift",
         "DragLinks.swift",
         "TextArea.swift",
         "Field.swift",
@@ -543,8 +552,8 @@ fn chat_list_recycling_ime_keyboard_and_live_region_guards_hold() {
     for (name, src, needle) in [
         ("RowRecycle.swift", recycle, "resetRecycledVector("),
         ("RowRecycle.swift", recycle, "resetRecycledInput("),
-        ("RowRecycle.swift", recycle, "enqueueRecycledArchetype("),
-        ("RowRecycle.swift", recycle, "dequeueRecycledArchetype("),
+        ("RowRecycle.swift", recycle, "poolRemovedView("),
+        ("RowRecycle.swift", recycle, "takePooledView("),
         ("Host.swift", vectors, "func resetRecycledVector("),
         ("Field.swift", field, "func resetRecycledInput("),
         ("Field.swift", field, "markedTextRange != nil"),
