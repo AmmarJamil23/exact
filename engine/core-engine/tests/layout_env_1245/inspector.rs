@@ -761,3 +761,73 @@ fn compact_host_keeps_the_full_detail_without_overriding_authored_breakpoints() 
         }
     }
 }
+
+#[test]
+fn keyed_modal_in_the_selected_tab_has_its_own_sheet() {
+    use exact_engine_api::Event;
+    let plan = compile(
+        r#"
+routes nav:
+  tab home "/":
+    rename "/rename"
+  tab other "/other"
+component App:
+  action open:
+    nav = push(nav, "/rename")
+  action back:
+    nav = back(nav)
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      column flex=1:
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}`:
+            for e in t.stack key=e.id:
+              if e.name == "home":
+                column navigationKey=`${e.id}` testId="home":
+                  button "Open" press=open testId="open"
+              elif e.name == "rename":
+                column navigationKey=`${e.id}` navigationPresentation="modal" position="absolute" inset=0 testId="sheet":
+                  button "Cancel" press=back testId="cancel"
+              else:
+                column navigationKey=`${e.id}`:
+                  text "Other"
+      row role="tablist":
+        button "Home" role="tab" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home")
+        button "Other" role="tab" aria-controls="panel-other" aria-selected=(nav.tab == "other") press=pick("other")
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let node = node_id(&mut engine, "open");
+    engine.post(Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    let sheet = node_id(&mut engine, "sheet");
+    let entry = scene
+        .entries()
+        .into_iter()
+        .find(|(e, _)| e.node == sheet)
+        .unwrap()
+        .0;
+    assert_eq!(entry.presentation, exact_scene::Presentation::Sheet as u32);
+    assert_ne!(entry.modal_group, 0);
+    #[cfg(exact_native)]
+    assert_ne!(entry.presented_stack, 0);
+    assert!(scene.inert(node_id(&mut engine, "home")));
+    engine.set_modal_container_bounds(entry.modal_group, 360., 500.);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(
+        node_frame(&mut engine, &scene, "sheet"),
+        (0., 0., 360., 500.)
+    );
+    let node = node_id(&mut engine, "cancel");
+    engine.post(Event::Press { node });
+    assert_eq!(engine.run(), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(engine.url(), "/");
+    assert!(!scene.inert(node_id(&mut engine, "home")));
+}

@@ -839,86 +839,114 @@ pub(crate) fn normalize_stack_splits(file: &mut File) {
     {
         return;
     }
-    for node in children {
-        let Node::Each {
-            var,
-            list: Expr::Call(op, args, _),
-            key,
-            body,
+    normalize_stacks(children, routes, None);
+}
+
+fn normalize_stacks(nodes: &mut [Node], routes: &mut RoutesDecl, tab: Option<&str>) {
+    for node in nodes {
+        match node {
+            Node::Element {
+                children, attrs, ..
+            } if !attrs.iter().any(|a| a.name == "navigationKey") => {
+                normalize_stacks(children, routes, tab);
+            }
+            Node::Each {
+                list,
+                var,
+                key,
+                body,
+                ..
+            } => {
+                if member(list, "tabs") == Some(&routes.slot) {
+                    normalize_stacks(body, routes, Some(var));
+                    continue;
+                }
+                let stack = match list {
+                    Expr::Call(..) => is_stack_list(list, &routes.slot),
+                    _ => tab.is_some_and(|t| member(list, "stack") == Some(t)),
+                };
+                if stack && member(key, "id") == Some(var) {
+                    normalize_arms(body, routes, var);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn normalize_arms(nodes: &mut [Node], routes: &mut RoutesDecl, var: &str) {
+    for node in nodes {
+        let Node::When {
+            cond,
+            then,
+            otherwise,
             ..
         } = node
         else {
             continue;
         };
-        if op != "stack"
-            || !matches!(args.as_slice(), [Expr::Ident(name, _)] if name == &routes.slot)
-            || !visit_id(key, var)
+        normalize_arms(otherwise, routes, var);
+        let Some((name, _)) = entry_route(cond).filter(|(_, entry)| *entry == var) else {
+            continue;
+        };
+        let Some(route) = routes.rows.iter_mut().find(|r| r.name == name) else {
+            continue;
+        };
+        // A child pane may have a lookup loop that leaves the entry in scope.
+        let pane = match then.as_mut_slice() {
+            [Node::Each {
+                var: local,
+                index,
+                body,
+                ..
+            }] if route.parent.is_some() && local != var && index.as_deref() != Some(var) => {
+                body.as_mut_slice()
+            }
+            nodes => nodes,
+        };
+        let [Node::Element { attrs, .. }] = pane else {
+            continue;
+        };
+        if !keyed_pane(attrs, var) {
+            continue;
+        }
+        if route.parent.is_none() {
+            if let Some(index) = split_index(attrs) {
+                route.split = true;
+                attrs.remove(index);
+            }
+            continue;
+        }
+        if !matches!(route.presentation.as_deref(), None | Some("modal"))
+            || !attrs.iter().any(|a| {
+                a.name == "navigationPresentation"
+                    && matches!(&a.value, Expr::Str(v, _) if v == "modal")
+            })
         {
             continue;
         }
-        for arm in body {
-            let Node::When { cond, then, .. } = arm else {
-                continue;
-            };
-            let Some((name, entry)) = entry_route(cond) else {
-                continue;
-            };
-            if entry != *var {
-                continue;
+        if let Some(index) = attrs.iter().position(|a| a.name == "navigationInspector") {
+            if matches!(attrs[index].value, Expr::Bool(true, _)) {
+                route.presentation = Some("inspector".into());
+                attrs.remove(index);
             }
-            let Some(route) = routes.rows.iter_mut().find(|r| r.name == name) else {
-                continue;
-            };
-            if route.parent.is_none() {
-                if let [Node::Element { attrs, .. }] = then.as_mut_slice() {
-                    if let Some(index) = keyed_split(attrs, var) {
-                        route.split = true;
-                        attrs.remove(index);
-                    }
-                }
-                continue;
-            }
-            // An item lookup can wrap the pane in a keyed loop. It may not
-            // shadow the entry that supplies the pane's navigation key.
-            let pane = match then.as_mut_slice() {
-                [Node::Each {
-                    var: local,
-                    index,
-                    body,
-                    ..
-                }] if local != var && index.as_ref() != Some(var) => body.as_mut_slice(),
-                nodes => nodes,
-            };
-            let [Node::Element { attrs, .. }] = pane else {
-                continue;
-            };
-            if !matches!(route.presentation.as_deref(), None | Some("modal"))
-                || !attrs.iter().any(|a| {
-                    a.name == "navigationPresentation"
-                        && matches!(&a.value, Expr::Str(v, _) if v == "modal")
-                })
-                || !keyed_pane(attrs, var)
-            {
-                continue;
-            }
-            if let Some(index) = attrs.iter().position(|a| a.name == "navigationInspector") {
-                if matches!(attrs[index].value, Expr::Bool(true, _)) {
-                    route.presentation = Some("inspector".into());
-                    attrs.remove(index);
-                }
-            } else if route.presentation.is_none() {
-                route.presentation = Some("modal".into());
-            }
+        } else if route.presentation.is_none() {
+            route.presentation = Some("modal".into());
         }
     }
 }
 
-fn visit_id(expr: &Expr, entry: &str) -> bool {
-    matches!(expr, Expr::Member(base, field, _) if field == "id"
-        && matches!(base.as_ref(), Expr::Ident(name, _) if name == entry))
+fn member<'a>(expr: &'a Expr, field: &str) -> Option<&'a str> {
+    match expr {
+        Expr::Member(base, key, _) if key == field => match &**base {
+            Expr::Ident(var, _) => Some(var),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
-fn keyed_split(attrs: &[Attr], entry: &str) -> Option<usize> {
+fn split_index(attrs: &[Attr]) -> Option<usize> {
     let mut splits = attrs
         .iter()
         .enumerate()
@@ -927,7 +955,7 @@ fn keyed_split(attrs: &[Attr], entry: &str) -> Option<usize> {
     if !matches!(&attr.value, Expr::Str(s, _) if s == "split") || splits.next().is_some() {
         return None;
     }
-    keyed_pane(attrs, entry).then_some(index)
+    Some(index)
 }
 
 fn keyed_pane(attrs: &[Attr], entry: &str) -> bool {
@@ -936,7 +964,7 @@ fn keyed_pane(attrs: &[Attr], entry: &str) -> bool {
         .find(|a| a.name == "navigationKey")
         .is_some_and(|a| {
             matches!(&a.value, Expr::Template(parts, _)
-            if matches!(parts.as_slice(), [TemplatePart::Expr(e)] if visit_id(e, entry)))
+            if matches!(parts.as_slice(), [TemplatePart::Expr(e)] if member(e, "id") == Some(entry)))
         })
 }
 
@@ -954,32 +982,22 @@ pub(super) fn route_arm_match(cond: &Expr) -> Option<(String, String)> {
         }
         other => other,
     };
-    entry_route(inner).filter(|(_, var)| {
-        var == ROUTE_ENTRY_VAR || var.starts_with(&format!("{ROUTE_ENTRY_VAR}#"))
-    })
+    entry_route(inner)
+        .filter(|(_, var)| {
+            *var == ROUTE_ENTRY_VAR || var.starts_with(&format!("{ROUTE_ENTRY_VAR}#"))
+        })
+        .map(|(name, var)| (name.to_owned(), var.to_owned()))
 }
 
-fn entry_route(inner: &Expr) -> Option<(String, String)> {
-    let check = |base: &Expr, field: &str, name: &str| {
-        if field == "name" {
-            if let Expr::Ident(var, _) = base {
-                return Some((name.to_owned(), var.clone()));
-            }
-        }
-        None
+fn entry_route(inner: &Expr) -> Option<(&str, &str)> {
+    let Expr::Binary(BinOp::Eq, l, r, _) = inner else {
+        return None;
     };
-    match inner {
-        Expr::Binary(BinOp::Eq, l, r, _) => {
-            if let (Expr::Member(base, field, _), Expr::Str(name, _)) = (&**l, &**r) {
-                return check(base, field, name);
-            }
-            if let (Expr::Str(name, _), Expr::Member(base, field, _)) = (&**l, &**r) {
-                return check(base, field, name);
-            }
-            None
-        }
-        _ => None,
-    }
+    let (expr, name) = match (&**l, &**r) {
+        (expr, Expr::Str(name, _)) | (Expr::Str(name, _), expr) => (expr, name),
+        _ => return None,
+    };
+    Some((name, member(expr, "name")?))
 }
 
 /// List of all active `Entry` visits currently on route `route_name`.
