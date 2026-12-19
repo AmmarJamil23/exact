@@ -1186,27 +1186,28 @@ impl crate::CoreSession {
     /// Reclaim empty pages when a bulk revision releases its pending records.
     /// Only products that can mount rows after boot link this call.
     pub fn release_records(&mut self) {
-        let pending = &self.scene.pending;
-        let edits = pending.edits.give_back();
-        let children = pending.children.as_ref().is_some_and(Tree::give_back);
-        // A sparse edit at a high slot needs its page again on the next turn.
-        if !edits && !children {
-            return;
+        let (p, r) = (&self.scene.pending, &self.scene.reader);
+        let bulk = p.edits.give_back() | p.children.as_ref().is_some_and(Tree::give_back);
+        let pools = r.nodes.give_back()
+            | r.directed
+                .as_ref()
+                .is_some_and(|d| d.pages.give_back() | d.dir.give_back())
+            | self.texts.give_back()
+            | self.keyed.orders.give_back()
+            | self.properties.pool.as_ref().is_some_and(Pool::give_back);
+        self.layout.reclaim_pool();
+        if bulk {
+            self.scratch.release_idle();
+            if self.scratch.writes.is_empty() {
+                self.staged_text.rows.release_if_bulk();
+            }
         }
-        self.scratch.release_idle();
-        if self.scratch.writes.is_empty() {
-            self.staged_text.rows.release_if_bulk();
-        }
-        if self.scratch.journal.records_len() == 0 {
+        if (bulk || pools || self.nodes.rows.pages.len() > 4)
+            && self.scratch.journal.records_len() == 0
+        {
             self.nodes.rows.drop_empty(Option::is_none);
             self.layout.rows.rows.drop_empty(Option::is_none);
         }
-        self.scene.reader.nodes.give_back();
-        self.texts.give_back();
-        if let Some(pool) = &self.properties.pool {
-            pool.give_back();
-        }
-        self.layout.reclaim_pool();
     }
     /// Read one frame from the committed scene without retaining the row or its fields.
     pub fn reader_frame(&self, id: SlotId) -> Option<[f32; 4]> {

@@ -76,13 +76,12 @@ impl CompactSlot {
     #[inline]
     pub(crate) const fn get(self) -> Option<SlotId> {
         if self.slot == u32::MAX {
-            None
-        } else {
-            Some(SlotId {
-                slot: self.slot,
-                generation: self.generation,
-            })
+            return None;
         }
+        Some(SlotId {
+            slot: self.slot,
+            generation: self.generation,
+        })
     }
 
     #[inline]
@@ -148,26 +147,28 @@ impl<T, const WIDTH: usize> Pages<T, WIDTH> {
             self.pages = Vec::new();
         }
     }
+    /// Trim trailing empty slots and shrink the directory when sparse; returns whether shrunk.
+    pub(crate) fn trim(&mut self) -> bool {
+        while self.pages.last().is_some_and(Option::is_none) {
+            self.pages.pop();
+        }
+        let p = &mut self.pages;
+        let shrink = p.is_empty() || (p.capacity() > 8 && p.len() * 4 <= p.capacity());
+        if shrink {
+            p.shrink_to_fit();
+        }
+        shrink
+    }
     /// Drop every page whose entries all satisfy `empty`, then trim trailing holes.
     pub(crate) fn drop_empty(&mut self, mut empty: impl FnMut(&T) -> bool) -> bool {
         let mut dropped = false;
         for page in &mut self.pages {
-            if page
-                .as_ref()
-                .is_some_and(|rows| rows.iter().all(&mut empty))
-            {
+            if page.as_ref().is_some_and(|r| r.iter().all(&mut empty)) {
                 *page = None;
                 dropped = true;
             }
         }
-        while self.pages.last().is_some_and(Option::is_none) {
-            self.pages.pop();
-        }
-        if self.pages.is_empty()
-            || (self.pages.capacity() > 8 && self.pages.len() * 4 <= self.pages.capacity())
-        {
-            self.pages.shrink_to_fit();
-        }
+        self.trim();
         dropped
     }
 }
@@ -209,18 +210,12 @@ impl<T> Default for PagedColumn<T> {
 }
 impl<T> PagedColumn<T> {
     pub fn get(&self, id: SlotId) -> Option<&T> {
-        self.rows
-            .get(id.slot)?
-            .as_ref()
-            .filter(|(g, _)| *g == id.generation)
-            .map(|(_, value)| value)
+        let (g, v) = self.rows.get(id.slot)?.as_ref()?;
+        (*g == id.generation).then_some(v)
     }
     pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut T> {
-        self.rows
-            .get_mut(id.slot)?
-            .as_mut()
-            .filter(|(g, _)| *g == id.generation)
-            .map(|(_, value)| value)
+        let (g, v) = self.rows.get_mut(id.slot)?.as_mut()?;
+        (*g == id.generation).then_some(v)
     }
     pub fn insert(&mut self, id: SlotId, value: T) -> Result<(), CoreFault> {
         self.rows.ensure(id.slot)?;
@@ -285,8 +280,26 @@ impl SlotAllocator {
             m.generation == id.generation && matches!(m.membership, Membership::Live)
         })
     }
+    fn pop_eligible(&mut self) -> Option<u32> {
+        let (slot, next) = self.eligible()?;
+        self.heads.first = next;
+        if next.is_none() {
+            self.heads.last = None;
+        }
+        Some(slot)
+    }
     pub fn advance_ack(&mut self, epoch: u64) {
         self.acknowledged = self.acknowledged.max(epoch);
+        let mut ready = Vec::new();
+        while let Some(slot) = self.pop_eligible() {
+            ready.push(slot);
+        }
+        ready.sort_unstable_by(|a, b| b.cmp(a));
+        for slot in ready {
+            self.rows.get_mut(slot).expect("waiting slot").membership =
+                Membership::Free(self.heads.free);
+            self.heads.free = Some(slot);
+        }
     }
     fn write(&mut self, slot: u32, value: Meta, journal: &mut TxnJournal) -> Result<(), CoreFault> {
         if self.rows.get(slot).is_none() {
@@ -311,11 +324,7 @@ impl SlotAllocator {
             };
             self.heads.free = *next;
             slot
-        } else if let Some((slot, next)) = self.eligible() {
-            self.heads.first = next;
-            if next.is_none() {
-                self.heads.last = None;
-            }
+        } else if let Some(slot) = self.pop_eligible() {
             slot
         } else {
             let slot = self.heads.next;
@@ -326,14 +335,15 @@ impl SlotAllocator {
             slot
         };
         let mut meta = self.rows.get(slot).copied().unwrap_or_default();
-        meta.mount = if let Some(top) = self.heads.released_mounts.checked_sub(1) {
-            self.heads.released_mounts = top;
-            self.rows
-                .get(top)
-                .ok_or(CoreFault::StaleSlot)?
-                .released_mount
-        } else {
-            1
+        meta.mount = match self.heads.released_mounts.checked_sub(1) {
+            Some(top) => {
+                self.heads.released_mounts = top;
+                self.rows
+                    .get(top)
+                    .ok_or(CoreFault::StaleSlot)?
+                    .released_mount
+            }
+            None => 1,
         };
         meta.number = if meta.generation == 0 {
             slot + 1

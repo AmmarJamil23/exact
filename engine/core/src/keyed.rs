@@ -715,7 +715,7 @@ pub(crate) struct Collections {
     session: u64,
     pub(crate) window_owners: Directory<SlotId>,
     pub(crate) windows: Directory<crate::window::Window>,
-    orders: OrderPool,
+    pub(crate) orders: OrderPool,
     parents: Directory<CountedOrderTree>,
     items: Directory<CollectionGroup>,
     /// The style program every row of a declared tree starts from, compiled once.
