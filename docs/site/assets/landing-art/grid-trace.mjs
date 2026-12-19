@@ -1,4 +1,4 @@
-const phaseDurations = Object.freeze([0.90, 0.58, 0.72, 0.82, 0.70, 0.60]);
+const phaseDurations = Object.freeze([1.50, 1.00, 1.20, 1.35, 1.15, 1.00]);
 export const gridRevealDuration = phaseDurations.reduce((sum, duration) => sum + duration, 0);
 
 export async function gridTrace(image, signal) {
@@ -54,15 +54,15 @@ export async function gridTrace(image, signal) {
     const mask = document.createElementNS(svg.namespaceURI, 'mask');
     mask.id = `landing-grid-reveal-${index}`;
     mask.setAttribute('maskUnits', 'userSpaceOnUse');
-    mask.setAttribute('x', String(box.x - 4));
-    mask.setAttribute('y', String(box.y - 4));
-    mask.setAttribute('width', String(box.width + 8));
-    mask.setAttribute('height', String(box.height + 8));
+    mask.setAttribute('x', String(box.x - 12));
+    mask.setAttribute('y', String(box.y - 12));
+    mask.setAttribute('width', String(box.width + 24));
+    mask.setAttribute('height', String(box.height + 24));
     const reveal = stroke.element.cloneNode(false);
     for (const attribute of ['id', 'data-trace-phase', 'vector-effect']) reveal.removeAttribute(attribute);
     reveal.setAttribute('fill', 'none');
     reveal.setAttribute('stroke', 'white');
-    reveal.setAttribute('stroke-width', '4');
+    reveal.setAttribute('stroke-width', '16');
     reveal.setAttribute('stroke-linecap', 'round');
     reveal.setAttribute('stroke-linejoin', 'round');
     reveal.style.strokeDasharray = `${stroke.length} ${stroke.length}`;

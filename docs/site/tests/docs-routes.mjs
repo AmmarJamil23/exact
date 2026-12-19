@@ -152,7 +152,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       const inset = width === 320 ? 24 : 36;
       expect(layout.insets).toEqual([inset, inset, inset, inset, inset]);
       expect(layout.panelInsets).toEqual([0, 0]);
-      expect(Math.abs(layout.width - Math.min(522, layout.viewport - inset * 2))).toBeLessThan(1);
+      expect(Math.abs(layout.width - Math.min(522, layout.viewport - inset * 2) * 0.75)).toBeLessThan(1);
       expect(Math.abs(layout.width / layout.height - 1)).toBeLessThan(0.01);
       expect(Math.abs(layout.copyWidth - Math.min(522, layout.viewport - inset * 2))).toBeLessThan(1);
       expect(Math.abs(layout.centered)).toBeLessThan(1);

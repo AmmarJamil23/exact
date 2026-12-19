@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { decodePng } from '../../../tools/browser/png.mjs';
 
 export function registerLandingArtTests({ visit, withPage }) {
-  test('the landing-only bloom traces its grid, cycles distinct sphere styles and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
+  test('the compact landing pearl traces its grid, burns from a flat circle into a rotating material and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
     const errors = [], artRequests = [];
     const cdp = await page.context().newCDPSession(page);
     const setMedia = (gamut, motion) => cdp.send('Emulation.setEmulatedMedia', { features: [
@@ -61,27 +62,23 @@ export function registerLandingArtTests({ visit, withPage }) {
         context.clearRect(0, 0, canvas.width, canvas.height);
         context.drawImage(grid, 0, 0);
         const base = context.getImageData(0, 0, canvas.width, canvas.height).data;
-        let painted = 0, chromatic = 0, pink = 0, yellow = 0, red = 0, interior = 0, detailed = 0, faceInk = 0, interiorLuminance = 0;
-        const innerRadius = Math.min(canvas.width, canvas.height) * 0.2;
+        let painted = 0, vivid = 0, detailed = 0;
+        const tones = [];
+        const innerRadius = Math.min(canvas.width, canvas.height) * 0.14;
         const luminance = offset => data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
         let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
         for (let i = 0; i < data.length; i += 4) {
           const x = i / 4 % canvas.width;
           const y = Math.floor(i / 4 / canvas.width);
           if ((x - canvas.width / 2) ** 2 + (y - canvas.height / 2) ** 2 < innerRadius ** 2) {
-            interior++;
-            interiorLuminance += luminance(i);
-            if (Math.max(data[i], data[i + 1], data[i + 2]) < 60) faceInk++;
-            if (Math.max(Math.abs(luminance(i) - luminance(i + 4)), Math.abs(luminance(i) - luminance(i + canvas.width * 4))) > 20) detailed++;
+            tones.push(luminance(i));
+            if (Math.max(Math.abs(luminance(i) - luminance(i + 4)), Math.abs(luminance(i) - luminance(i + canvas.width * 4))) > 25) detailed++;
+            if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 75) vivid++;
           }
           if (Math.max(Math.abs(data[i] - base[i]), Math.abs(data[i + 1] - base[i + 1]), Math.abs(data[i + 2] - base[i + 2])) <= 12) continue;
           minX = Math.min(minX, x); minY = Math.min(minY, y);
           maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
           painted++;
-          if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 8) chromatic++;
-          if (data[i] > data[i + 1] + 8 && data[i + 2] > data[i + 1] + 4) pink++;
-          if (data[i] > data[i + 2] + 12 && data[i + 1] > data[i + 2] + 12) yellow++;
-          if (data[i] > data[i + 1] + 20 && data[i] > data[i + 2] + 20) red++;
         }
         const gridMarks = [[261, 0], [60, 60], [164, 80], [430, 13], [381, 57], [330, 144]].map(([px, py]) => {
           const cx = Math.round(px / 522 * canvas.width), cy = Math.round(py / 524.411 * canvas.height);
@@ -94,142 +91,112 @@ export function registerLandingArtTests({ visit, withPage }) {
           }
           return contrast > 10;
         });
-        return { meanLuminance: interiorLuminance / interior, painted, chromatic, pink, yellow, red, interior, detailed, faceInk, gridMarks, width: maxX - minX + 1, height: maxY - minY + 1 };
+        tones.sort((a, b) => a - b);
+        return {
+          painted, vivid, detailed, interior: tones.length,
+          highlight: tones[Math.floor(tones.length * 0.95)], shadow: tones[Math.floor(tones.length * 0.1)],
+          gridMarks, width: maxX - minX + 1, height: maxY - minY + 1,
+          centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2,
+        };
       }, { imageBytes: png.toString('base64'), backgroundBytes: background.toString('base64') });
-      return { hash: createHash('sha256').update(png).digest('hex'), ...coverage };
+      return { hash: createHash('sha256').update(png).digest('hex'), ...coverage, ...(style === gridOnly ? { rgba: decodePng(png).data } : {}) };
     };
     const control = page.locator('#landing-art');
-    const styleLabel = async () => (await control.getAttribute('aria-label')).split(' sphere.')[0];
+    const label = 'Pearlescent sphere. Drag or use arrow keys to rotate.';
+    expect(await control.getAttribute('aria-label')).toBe(label);
     expect(await page.locator('#landing-style-cycle, #landing-style-name').count()).toBe(0);
     const initialGrid = await pixels(gridOnly);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(500);
+    await page.clock.runFor(850);
     expect((await pixels(gridOnly)).gridMarks).toEqual([true, false, false, false, false, false]);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(740);
+    await page.clock.runFor(1100);
     const earlyGrid = await pixels(gridOnly);
     expect(earlyGrid.painted).toBeGreaterThan(initialGrid.painted + 20);
     expect(earlyGrid.gridMarks).toEqual([true, true, false, false, false, false]);
     expect((await pixels()).painted).toBe(0);
-    for (const [advance, visible] of [[1000, 3], [820, 4], [700, 5]]) {
+    for (const [advance, visible] of [[1100, 3], [1300, 4], [1300, 5], [1100, 6]]) {
       await page.clock.runFor(advance);
       expect((await pixels(gridOnly)).gridMarks).toEqual(Array.from({ length: 6 }, (_, index) => index < visible));
       expect((await pixels()).painted).toBe(0);
     }
     await page.clock.runFor(600);
-    const initialSphere = await pixels();
-    expect(initialSphere.painted).toBeGreaterThan(100);
+    const flat = await pixels();
     const completeGrid = await pixels(gridOnly);
     expect(completeGrid.gridMarks).toEqual([true, true, true, true, true, true]);
     expect(completeGrid.painted).toBeGreaterThan(earlyGrid.painted * 1.1);
-    await page.clock.runFor(320);
-    const fullSize = await pixels();
-    expect(fullSize.width).toBeGreaterThan(initialSphere.width * 1.06);
-    await page.clock.runFor(400);
+    expect(flat.highlight - flat.shadow).toBeLessThan(8);
+    await page.clock.runFor(1000);
+    const burning = await pixels();
+    expect(burning.hash).not.toBe(flat.hash);
+    expect(burning.detailed).toBeGreaterThan(flat.detailed + flat.interior * 0.02);
+    await page.clock.runFor(1050);
     const complete = await pixels();
-    expect(complete.hash).not.toBe(fullSize.hash);
-    expect(complete.painted).toBeGreaterThan(100);
-    expect(complete.chromatic).toBeLessThanOrEqual(complete.painted * 0.01);
-    await page.clock.runFor(2560);
-    expect((await pixels()).hash).not.toBe(complete.hash);
-    expect(await styleLabel()).toBe('Chrome');
-    const blendHashes = new Set(), blendWidths = [];
-    for (const advance of [730, 100, 130, 160]) {
+    expect(complete.hash).not.toBe(burning.hash);
+    expect(burning.detailed).toBeGreaterThan(complete.detailed + complete.interior * 0.02);
+    const stageBox = await stage.boundingBox();
+    expect(Math.abs(stageBox.width - 391.5)).toBeLessThan(1);
+    const expectSphere = frame => {
+      expect(frame.painted).toBeGreaterThan(100);
+      expect(Math.abs(frame.width - stageBox.width * 195.708 / 522)).toBeLessThanOrEqual(4);
+      expect(Math.abs(frame.width - frame.height)).toBeLessThanOrEqual(3);
+      expect(Math.abs(frame.centerX - stageBox.width * 261.554 / 522)).toBeLessThanOrEqual(3);
+      expect(Math.abs(frame.centerY - stageBox.height * 262.759 / 524.411)).toBeLessThanOrEqual(3);
+    };
+    const expectPearl = frame => {
+      expectSphere(frame);
+      expect(frame.highlight).toBeGreaterThan(190);
+      expect(frame.highlight - frame.shadow).toBeGreaterThan(35);
+      expect(frame.vivid).toBeLessThan(frame.interior * 0.2);
+    };
+    expectSphere(flat);
+    expectSphere(burning);
+    expectPearl(complete);
+    const rotations = new Set([complete.hash]);
+    for (const advance of [4000, 4000, 4000]) {
       await page.clock.runFor(advance);
+      const rotated = await pixels();
+      expectSphere(rotated);
+      rotations.add(rotated.hash);
+      expect(await control.getAttribute('aria-label')).toBe(label);
       expect(await page.locator('#landing-art canvas').evaluate(canvas => getComputedStyle(canvas).opacity)).toBe('1');
-      const blend = await pixels();
-      expect(blend.painted).toBeGreaterThan(complete.painted * 0.5);
-      blendHashes.add(blend.hash);
-      blendWidths.push(blend.width);
     }
-    expect(blendHashes.size).toBe(4);
-    expect(blendWidths[1]).toBeLessThan(complete.width * 0.97);
-    expect(blendWidths[1]).toBeGreaterThan(complete.width * 0.93);
-    expect(blendWidths[3]).toBeGreaterThan(blendWidths[1] * 1.04);
-    expect(await styleLabel()).toBe('Holographic');
-    expect((await pixels()).painted).toBeGreaterThan(100);
-
-    for (let mode = 1; mode < 9; mode++) {
-      await control.press('Space');
-      await page.clock.runFor(450);
-    }
-    expect(await styleLabel()).toBe('Cell');
-    const fluidBox = await control.boundingBox();
-    await page.mouse.move(fluidBox.x + fluidBox.width / 2, fluidBox.y + fluidBox.height / 2);
-    await page.mouse.down();
-    const suspended = await pixels();
-    await page.clock.runFor(1600);
-    const drifting = await pixels();
-    expect(drifting.hash).not.toBe(suspended.hash);
-    expect(Math.abs(drifting.width - suspended.width)).toBeLessThanOrEqual(1);
-    await page.mouse.up();
+    expect(rotations.size).toBe(4);
 
     await setMedia('srgb', 'reduce');
     await visit(page, '/');
     await ready();
     const still = await pixels();
     const stillGrid = await pixels(gridOnly);
-    expect(stillGrid).toEqual(completeGrid);
-    expect(still.width).toBeGreaterThan(initialSphere.width * 1.06);
+    const expectSameGrid = (actual, expected) => {
+      const { hash: actualHash, rgba: actualRgba, ...actualCoverage } = actual;
+      const { hash: expectedHash, rgba: expectedRgba, ...expectedCoverage } = expected;
+      expect(actualCoverage).toEqual(expectedCoverage);
+      expect(actualRgba.length).toBe(expectedRgba.length);
+      // Repainting an SVG hairline can round its antialiasing by one channel level.
+      let difference = 0;
+      for (let i = 0; i < actualRgba.length; i++) difference = Math.max(difference, Math.abs(actualRgba[i] - expectedRgba[i]));
+      expect(difference).toBeLessThanOrEqual(1);
+    };
+    expectSameGrid(stillGrid, completeGrid);
+    expect(Math.abs(still.width - flat.width)).toBeLessThanOrEqual(2);
+    expectPearl(still);
     await page.clock.runFor(8000);
-    expect(await styleLabel()).toBe('Chrome');
+    expect(await control.getAttribute('aria-label')).toBe(label);
     expect(await pixels()).toEqual(still);
-    expect(await pixels(gridOnly)).toEqual(stillGrid);
+    expectSameGrid(await pixels(gridOnly), stillGrid);
     expect((await pixels(backgroundOnly)).hash).not.toBe(still.hash);
-
-    const styles = ['Chrome', 'Holographic', 'Yellow balloon', '8-bit', 'ASCII', 'Voxel', 'Oil paint', 'Line skeleton', 'Clay', 'Cell', 'Poké Ball', 'Dither mosaic'];
-    const modeHashes = new Set(), lightLuminance = [];
-    const stageBox = await stage.boundingBox();
-    for (const [index, name] of styles.entries()) {
-      expect(await styleLabel()).toBe(name);
-      const mode = await pixels();
-      lightLuminance.push(mode.meanLuminance);
-      expect(mode.painted).toBeGreaterThan(100);
-      expect(Math.max(mode.width, mode.height), name).toBeLessThan(stageBox.width * 0.65);
-      if (name === 'Holographic' || name === 'Dither mosaic') expect(mode.chromatic).toBeGreaterThan(mode.painted * 0.02);
-      else if (name === 'Cell') {
-        expect(mode.pink).toBeGreaterThan(mode.painted * 0.1);
-        await page.clock.runFor(600);
-        expect(await pixels()).toEqual(mode);
-      }
-      else if (name === 'Yellow balloon') expect(mode.yellow).toBeGreaterThan(mode.painted * 0.1);
-      else if (name === 'Poké Ball') expect(mode.red).toBeGreaterThan(mode.painted * 0.1);
-      else if (name !== 'Clay') expect(mode.chromatic).toBeLessThanOrEqual(mode.painted * 0.01);
-      if (name === 'Dither mosaic') {
-        expect(mode.meanLuminance).toBeLessThan(230);
-        expect(mode.detailed).toBeGreaterThan(mode.interior * 0.03);
-        expect(mode.yellow + mode.red).toBeGreaterThan(mode.painted * 0.025);
-        await control.press('ArrowRight');
-        expect((await pixels()).hash).not.toBe(mode.hash);
-        await control.press('ArrowLeft');
-        expect(await pixels()).toEqual(mode);
-      }
-      modeHashes.add(mode.hash);
-      await control.press(index % 2 ? 'Enter' : 'Space');
-    }
-    expect(modeHashes.size).toBe(styles.length);
-    expect(await styleLabel()).toBe('Chrome');
-    expect(await pixels()).toEqual(still);
 
     await page.getByRole('switch', { name: 'Dark mode' }).click();
     await page.clock.runFor(32);
     background = await isolatedScreenshot(backgroundOnly);
     const dark = await pixels();
+    expectPearl(dark);
     expect(dark.hash).not.toBe(still.hash);
     expect((await pixels(backgroundOnly)).hash).not.toBe(dark.hash);
     await page.clock.runFor(600);
     expect(await pixels()).toEqual(dark);
 
-    for (const [index, name] of styles.entries()) {
-      if (!['ASCII', 'Line skeleton', 'Cell'].includes(name)) {
-        const material = await pixels();
-        expect(lightLuminance[index] - material.meanLuminance, name).toBeGreaterThan(6);
-      }
-      await control.press('Space');
-    }
-
-    for (let index = 0; index < styles.indexOf('Voxel'); index++) await control.press('Space');
-    expect(await styleLabel()).toBe('Voxel');
     const beforeDrag = await pixels();
     const box = await control.boundingBox();
     const nextPointer = () => control.evaluateHandle(element => ({
@@ -271,23 +238,13 @@ export function registerLandingArtTests({ visit, withPage }) {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
 
-    await visit(page, '/');
-    await ready();
-    for (let turn = 0; turn < 21; turn++) await control.press('ArrowRight');
-    for (let mode = 0; mode < styles.indexOf('Yellow balloon'); mode++) await control.press('Space');
-    expect(await styleLabel()).toBe('Yellow balloon');
-    const smile = await pixels();
-    expect(smile.faceInk).toBeGreaterThan(smile.interior * 0.02);
-    expect(Math.abs(smile.width - smile.height)).toBeLessThanOrEqual(2);
-
     try {
       await setMedia('p3', 'reduce');
       await visit(page, '/');
       expect(await page.evaluate(() => matchMedia('(color-gamut: p3)').matches)).toBe(true);
       await ready();
       const wide = await pixels();
-      expect(wide.painted).toBeGreaterThan(100);
-      expect(wide.chromatic).toBeLessThanOrEqual(wide.painted * 0.01);
+      expectPearl(wide);
       await page.clock.runFor(600);
       expect(await pixels()).toEqual(wide);
     } finally {

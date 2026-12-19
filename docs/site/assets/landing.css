@@ -108,7 +108,7 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt-copy"] { visibility
 }
 #landing-icon-stage {
   position: relative;
-  width: min(522px, 100%);
+  width: min(391.5px, 75%);
   aspect-ratio: 522 / 524.411;
   isolation: isolate;
 }

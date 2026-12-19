@@ -1,15 +1,12 @@
-import { BackSide, BufferGeometry, DataTexture, Float32BufferAttribute, Group, InstancedMesh, LinearFilter, LinearMipmapLinearFilter, LineSegments, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, PMREMGenerator, RepeatWrapping, Scene, ShaderMaterial, SphereGeometry } from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { createSurfaceStyles } from './surface-styles.mjs';
-import { createTactileStyles } from './tactile-styles.mjs';
-import { createPokeBall } from './poke-ball.mjs';
+import { BackSide, DataTexture, DataUtils, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, Mesh, MeshPhysicalMaterial, PMREMGenerator, RepeatWrapping, RGBAFormat, Scene, ShaderMaterial, SphereGeometry, Vector2 } from 'three';
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
 
-function studioReflection(renderer, polished = false, lightMode = false) {
+function studioReflection(renderer, lightMode) {
   const studio = new Scene();
   const geometry = new SphereGeometry(40, 32, 16);
   const material = new ShaderMaterial({
     side: BackSide, toneMapped: false,
-    uniforms: { polished: { value: polished ? 1 : 0 }, lightMode: { value: lightMode ? 1 : 0 } },
+    uniforms: { lightMode: { value: lightMode ? 1 : 0 } },
     vertexShader: `
       varying vec3 direction;
       void main() {
@@ -19,48 +16,37 @@ function studioReflection(renderer, polished = false, lightMode = false) {
     `,
     fragmentShader: `
       varying vec3 direction;
-      uniform float polished;
       uniform float lightMode;
       void main() {
         vec3 n = normalize(direction);
-        float key = dot(n, normalize(vec3(-0.65, 0.8, 0.9))) * 0.5 + 0.5;
-        float fill = pow(max(dot(n, normalize(vec3(0.8, 0.2, -0.5))), 0.0), 2.0);
-        float value = mix(0.12, 0.36, lightMode) + key * mix(0.78, 1.15, lightMode) + fill * 0.18;
-        float upper = smoothstep(-0.25, 0.45, n.y * 0.9 - n.x * 0.2);
-        float edge = smoothstep(0.35, 0.98, -n.z);
-        float silver = mix(0.055, 0.24, lightMode) + upper * mix(0.78, 1.10, lightMode)
-          + smoothstep(0.325, 0.875, key) * 0.24 + edge * 0.42;
-        gl_FragColor = vec4(vec3(mix(value, silver, polished)), 1.0);
+        float longitude = atan(n.x, n.z);
+        float latitude = asin(clamp(n.y, -1.0, 1.0));
+        float left = exp(-pow(abs((longitude + 1.18) / 0.60), 4.0))
+          * exp(-pow(abs((latitude - 0.25) / 1.05), 4.0));
+        float right = exp(-pow(abs((longitude - 1.55) / 0.68), 4.0))
+          * exp(-pow(abs((latitude + 0.10) / 0.95), 4.0));
+        float ceiling = smoothstep(0.20, 0.95, n.y);
+        float surround = smoothstep(0.10, 0.90, -n.z);
+        vec3 ambient = vec3(mix(0.008, 0.035, lightMode) + ceiling * 0.25 + surround * 0.38);
+        vec3 radiance = ambient + vec3(1.0, 0.98, 0.95) * left * 3.5
+          + vec3(0.94, 0.97, 1.0) * right * 2.6;
+        gl_FragColor = vec4(radiance, 1.0);
       }
     `,
   });
   studio.add(new Mesh(geometry, material));
   const generator = new PMREMGenerator(renderer);
   try {
-    return generator.fromScene(studio);
+    return generator.fromScene(studio, 0.012);
   } finally {
     generator.dispose(); geometry.dispose(); material.dispose();
   }
 }
 
-function lightRim(material, lightMode) {
-  const compile = material.onBeforeCompile;
-  const cacheKey = material.customProgramCacheKey();
-  material.onBeforeCompile = function (shader, renderer) {
-    compile.call(this, shader, renderer);
-    shader.uniforms.lightMode = lightMode;
-    shader.fragmentShader = `uniform float lightMode;\n${shader.fragmentShader}`.replace('#include <opaque_fragment>', `
-      float rim = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 3.0);
-      outgoingLight = mix(outgoingLight, vec3(2.2), rim * lightMode * 0.85);
-      #include <opaque_fragment>
-    `);
-  };
-  material.customProgramCacheKey = () => `${cacheKey}:light-rim`;
-}
-
-function filmThickness() {
-  const width = 128, height = 64;
-  const data = new Uint8Array(width * height * 4);
+function nacreTexture() {
+  const width = 256, height = 128;
+  const noise = new ImprovedNoise();
+  const data = new Uint16Array(width * height * 4);
   for (let row = 0; row < height; row++) {
     const latitude = row / (height - 1) * Math.PI;
     for (let column = 0; column < width; column++) {
@@ -68,13 +54,14 @@ function filmThickness() {
       const x = Math.sin(latitude) * Math.cos(longitude);
       const y = Math.cos(latitude);
       const z = Math.sin(latitude) * Math.sin(longitude);
-      const variation = 0.5 + Math.sin(x * 3.0 + y * 2.5) * 0.25 + Math.sin(z * 3.4 - y * 1.5) * 0.20;
+      const layers = noise.noise(x * 2.2 + 8.4, y * 2.2, z * 2.2) * 0.32;
+      const grain = noise.noise(x * 4.8, y * 4.8 + 3.1, z * 4.8) * 0.06;
       const offset = (row * width + column) * 4;
-      data[offset] = data[offset + 1] = data[offset + 2] = Math.round(variation * 255);
-      data[offset + 3] = 255;
+      data[offset] = data[offset + 1] = data[offset + 2] = DataUtils.toHalfFloat(0.55 + layers + grain);
+      data[offset + 3] = DataUtils.toHalfFloat(1);
     }
   }
-  const texture = new DataTexture(data, width, height);
+  const texture = new DataTexture(data, width, height, RGBAFormat, HalfFloatType);
   texture.wrapS = RepeatWrapping;
   texture.magFilter = LinearFilter;
   texture.minFilter = LinearMipmapLinearFilter;
@@ -83,201 +70,67 @@ function filmThickness() {
   return texture;
 }
 
-function voxelSphere(radius, environment) {
-  const cell = 12;
-  const positions = [];
-  const bound = Math.ceil(radius / cell);
-  const faces = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-  let extent = 0;
-  for (let x = -bound; x <= bound; x++) {
-    for (let y = -bound; y <= bound; y++) {
-      for (let z = -bound; z <= bound; z++) {
-        const distance = Math.hypot(x, y, z) * cell;
-        if (distance > radius) continue;
-        if (!faces.some(([a, b, c]) => Math.hypot(x + a, y + b, z + c) * cell > radius)) continue;
-        positions.push([x * cell, y * cell, z * cell]);
-        extent = Math.max(extent, Math.hypot(Math.abs(x * cell) + cell / 2,
-          Math.abs(y * cell) + cell / 2, Math.abs(z * cell) + cell / 2));
+export function pearl(renderer) {
+  const darkEnvironment = studioReflection(renderer, false);
+  const lightEnvironment = studioReflection(renderer, true);
+  // Its perspective silhouette spans the inner guides, 195.708 of the grid's 522 units.
+  const geometry = new SphereGeometry(102.29, 96, 64);
+  const nacre = nacreTexture();
+  const material = new MeshPhysicalMaterial({
+    color: 0xe9e5df, metalness: 0.88, roughness: 0.12,
+    roughnessMap: nacre, bumpMap: nacre, bumpScale: 14,
+    clearcoat: 0.65, clearcoatRoughness: 0.045,
+    iridescence: 0.42, iridescenceIOR: 1.35,
+    iridescenceThicknessMap: nacre,
+    iridescenceThicknessMinimum: 260, iridescenceThicknessMaximum: 430,
+    envMap: lightEnvironment.texture, envMapIntensity: 1,
+  });
+  const burn = {
+    revealProgress: { value: 0 },
+    revealCell: { value: 2.4 },
+    revealResolution: { value: new Vector2(1, 1) },
+    revealLightMode: { value: 1 },
+  };
+  material.onBeforeCompile = shader => {
+    Object.assign(shader.uniforms, burn);
+    shader.fragmentShader = `
+      uniform float revealProgress;
+      uniform float revealCell;
+      uniform vec2 revealResolution;
+      uniform float revealLightMode;
+    ` + shader.fragmentShader;
+    // Keep the physical reflections intact; each screen-space cell reveals their final color.
+    shader.fragmentShader = shader.fragmentShader.replace('#include <colorspace_fragment>', `
+      #include <colorspace_fragment>
+      if (revealProgress < 1.0) {
+        vec2 cell = floor(gl_FragCoord.xy / revealCell);
+        float noise = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+        vec2 center = ((cell + 0.5) * revealCell - revealResolution * 0.5)
+          / (revealResolution.y * 0.187);
+        float threshold = noise * 0.62 + min(length(center), 1.0) * 0.30;
+        float revealed = smoothstep(threshold, threshold + 0.08, revealProgress);
+        vec3 flatColor = vec3(mix(0.36, 0.64, revealLightMode));
+        gl_FragColor.rgb = mix(flatColor, gl_FragColor.rgb, revealed);
       }
-    }
-  }
-  const geometry = new RoundedBoxGeometry(cell, cell, cell, 1, 0.7);
-  const material = new MeshStandardMaterial({
-    color: 0xc7c7c7, roughness: 0.44, metalness: 0.2,
-    envMap: environment.texture, envMapIntensity: 0.9,
-  });
-  const mesh = new InstancedMesh(geometry, material, positions.length);
-  const matrix = new Matrix4();
-  positions.forEach(([x, y, z], index) => {
-    mesh.setMatrixAt(index, matrix.makeTranslation(x, y, z));
-  });
-  const innerGeometry = new SphereGeometry(radius - cell * 1.5, 32, 24);
+    `);
+  };
+  const sphere = new Mesh(geometry, material);
   const group = new Group();
-  group.add(new Mesh(innerGeometry, material), mesh);
-  group.scale.setScalar(radius / extent);
+  group.add(sphere);
   return {
-    mesh: group, material,
-    dispose() { mesh.dispose(); geometry.dispose(); innerGeometry.dispose(); material.dispose(); },
-  };
-}
-
-function skeletonSphere(radius, uniforms) {
-  const positions = [], weights = [];
-  const point = (latitude, longitude) => [
-    radius * Math.cos(latitude) * Math.cos(longitude),
-    radius * Math.sin(latitude),
-    radius * Math.cos(latitude) * Math.sin(longitude),
-  ];
-  const segment = (from, to, weight) => {
-    positions.push(...from, ...to);
-    weights.push(weight, weight);
-  };
-  for (let row = 1; row < 12; row++) {
-    const latitude = -Math.PI / 2 + row * Math.PI / 12;
-    for (let step = 0; step < 64; step++) {
-      segment(point(latitude, step * Math.PI / 32), point(latitude, (step + 1) * Math.PI / 32), row === 6 ? 1 : 0.6);
-    }
-  }
-  for (let column = 0; column < 12; column++) {
-    const longitude = column * Math.PI / 6;
-    for (let step = 0; step < 64; step++) {
-      segment(point(-Math.PI / 2 + step * Math.PI / 64, longitude),
-        point(-Math.PI / 2 + (step + 1) * Math.PI / 64, longitude), column % 3 === 0 ? 1 : 0.6);
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('weight', new Float32BufferAttribute(weights, 1));
-  const material = new ShaderMaterial({
-    uniforms, transparent: true, depthWrite: false, depthTest: true,
-    vertexShader: `
-      attribute float weight;
-      varying float facing; varying float lineWeight;
-      void main() {
-        facing = normalize(normalMatrix * position).z;
-        lineWeight = weight;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float lightMode;
-      varying float facing; varying float lineWeight;
-      void main() {
-        float alpha = mix(0.055, 0.90, smoothstep(-0.20, 0.70, facing)) * lineWeight;
-        gl_FragColor = vec4(vec3(mix(0.90, 0.035, lightMode)), alpha);
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-  const fillGeometry = new SphereGeometry(radius, 48, 32);
-  const fillMaterial = new ShaderMaterial({
-    uniforms, transparent: true, depthWrite: false, depthTest: true,
-    vertexShader: `
-      varying float facing;
-      void main() {
-        facing = max(normalize(normalMatrix * normal).z, 0.0);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float lightMode;
-      varying float facing;
-      void main() {
-        float alpha = 0.045 + (1.0 - facing) * 0.035;
-        gl_FragColor = vec4(vec3(mix(0.55, 0.16, lightMode)), alpha);
-        #include <colorspace_fragment>
-      }
-    `,
-  });
-  const group = new Group();
-  const lines = new LineSegments(geometry, material);
-  lines.renderOrder = 1;
-  group.add(new Mesh(fillGeometry, fillMaterial), lines);
-  return {
-    mesh: group,
-    dispose() { geometry.dispose(); material.dispose(); fillGeometry.dispose(); fillMaterial.dispose(); },
-  };
-}
-
-export function pearl(uniforms, renderer) {
-  const environment = studioReflection(renderer);
-  const chromeEnvironment = studioReflection(renderer, true);
-  const lightEnvironment = studioReflection(renderer, false, true);
-  const lightChromeEnvironment = studioReflection(renderer, true, true);
-  const radius = 142.164;
-  const surface = new SphereGeometry(radius, 64, 48);
-  const material = new MeshStandardMaterial({
-    color: 0xf5f5f5, metalness: 0, roughness: 0.72,
-    envMap: chromeEnvironment.texture, envMapIntensity: 1.1,
-    depthTest: true, depthWrite: true,
-  });
-  const thickness = filmThickness();
-  const holographic = new MeshPhysicalMaterial({
-    // A darker substrate preserves the thin film's interference colors.
-    color: 0x707070, metalness: 1, roughness: 0.18,
-    iridescence: 1, iridescenceIOR: 1.6,
-    iridescenceThicknessMap: thickness,
-    iridescenceThicknessMinimum: 260, iridescenceThicknessMaximum: 620,
-    envMap: environment.texture, envMapIntensity: 1.8,
-  });
-  const painted = createSurfaceStyles(uniforms);
-  const voxel = voxelSphere(radius, environment);
-  const skeleton = skeletonSphere(radius, uniforms);
-  const tactile = createTactileStyles(radius, surface, environment);
-  const pokeBall = createPokeBall(radius, environment);
-  for (const glossy of [material, holographic, ...tactile.glossyMaterials, ...pokeBall.materials]) {
-    lightRim(glossy, uniforms.lightMode);
-  }
-  const modes = [new Mesh(surface, material), new Mesh(surface, holographic), tactile.balloon,
-    new Mesh(surface, painted.pixel), new Mesh(surface, painted.ascii), voxel.mesh,
-    new Mesh(surface, painted.oil), skeleton.mesh, tactile.clay, tactile.cell,
-    pokeBall.mesh, new Mesh(surface, painted.mosaic)];
-  const physicalMaterials = [holographic, voxel.material, ...tactile.materials, ...pokeBall.materials];
-  let currentLightMode;
-  const sphere = new Group();
-  sphere.add(...modes);
-  modes.forEach((mesh, index) => { mesh.visible = index === 0; });
-  sphere.scale.setScalar(0.9);
-  sphere.renderOrder = 0;
-  return {
-    sphere,
-    revealStyle(mode, rotation) {
-      if (mode === 2) tactile.balloon.quaternion.copy(rotation).invert();
+    group, duration: 2.05, rotationStartsAt: 2.05,
+    resize(pixelRatio) {
+      burn.revealCell.value = 2.4 * pixelRatio;
+      renderer.getDrawingBufferSize(burn.revealResolution.value);
     },
-    update(rotation, mode = 0) {
-      const lightMode = uniforms.lightMode.value > 0.5;
-      if (currentLightMode !== lightMode) {
-        currentLightMode = lightMode;
-        material.envMap = (lightMode ? lightChromeEnvironment : chromeEnvironment).texture;
-        for (const surface of physicalMaterials) surface.envMap = (lightMode ? lightEnvironment : environment).texture;
-        holographic.color.setHex(lightMode ? 0xb8b8b8 : 0x707070);
-        holographic.iridescence = lightMode ? 0.78 : 1;
-        holographic.envMapIntensity = lightMode ? 1.35 : 1.8;
-        voxel.material.color.setHex(lightMode ? 0xd4d4d4 : 0xc7c7c7);
-      }
-      const reveal = uniforms.reveal.value;
-      const progress = Math.max(0, Math.min(1, reveal / 0.3));
-      const growth = progress * progress * (3 - 2 * progress);
-      const materialProgress = Math.max(0, Math.min(1, (reveal - 0.3) / 0.4));
-      const chrome = materialProgress * materialProgress * (3 - 2 * materialProgress);
-      sphere.scale.setScalar((0.9 + growth * 0.1) * uniforms.squeeze.value);
-      material.metalness = chrome;
-      material.roughness = 0.72 - chrome * 0.704;
-      material.envMapRotation.set(0, 0, 0);
-      holographic.envMapRotation.copy(material.envMapRotation);
-      voxel.material.envMapRotation.copy(material.envMapRotation);
-      tactile.update(material.envMapRotation, reveal, mode === 9);
-      for (const part of pokeBall.materials) part.envMapRotation.copy(material.envMapRotation);
-      for (let index = 0; index < modes.length; index++) modes[index].visible = index === mode;
+    update(reveal, lightMode) {
+      material.envMap = (lightMode ? lightEnvironment : darkEnvironment).texture;
+      burn.revealLightMode.value = lightMode ? 1 : 0;
+      burn.revealProgress.value = Math.max(0, Math.min(1, (reveal - 0.25) / 1.8));
     },
     dispose() {
-      surface.dispose();
-      material.dispose(); holographic.dispose(); painted.dispose();
-      pokeBall.dispose();
-      thickness.dispose();
-      voxel.dispose(); skeleton.dispose(); tactile.dispose();
-      environment.dispose(); chromeEnvironment.dispose();
-      lightEnvironment.dispose(); lightChromeEnvironment.dispose();
+      geometry.dispose(); material.dispose(); nacre.dispose();
+      darkEnvironment.dispose(); lightEnvironment.dispose();
     },
   };
 }
