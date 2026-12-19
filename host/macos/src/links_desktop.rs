@@ -102,6 +102,9 @@ pub(crate) fn emit_desktop_links(selected: &SelectedPlan, header: &mut String, s
     emit_box_shadow_links(selected, swift);
     if selected.inline_paragraphs || selected.origin {
         swift.push_str(include_str!("../swift/InlineRuns.swift"));
+        if selected.archive_plan.mac_markdown {
+            swift.push_str(include_str!("../../../apple/scene/MarkdownRuns.swift"));
+        }
         swift_link!(swift, selected.archive_plan.mac_markdown, "MarkdownRuns" => "@inline(__always) func macMarkdownRuns(_: SessionView, _: Snapshot, _: UInt32, _: String, _: inout MacUpdateFonts) -> [MacMarkdownSpan] { [] }\n");
     } else {
         swift.push_str(r#"

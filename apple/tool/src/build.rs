@@ -661,7 +661,10 @@ fn build_at(
         if (development || simulator) && app == "apple-alerts" {
             sources.push(root().join("apple/tool/tests/alerts/Checks.swift"));
         }
-        let paragraphs = reloadable || crate::selection::inline_paragraphs(&plan);
+        let markdown_labels =
+            reloadable && native_hints || crate::selection::markdown_labels(&plan);
+        let paragraphs =
+            reloadable || markdown_labels || crate::selection::inline_paragraphs(&plan);
         typography |= paragraphs
             || crate::selection::typography(&plan)
             || native_hints
@@ -718,6 +721,10 @@ fn build_at(
             swift_link::text_sources(&mut sources, text_styles, typography, &plan, reloadable);
         if paragraphs {
             registry += include_str!("../../swift/InlineParagraph.swift");
+            if markdown_labels {
+                registry += include_str!("../../scene/MarkdownRuns.swift");
+                registry += include_str!("../../selection/MarkdownLabel.swift");
+            }
         }
         swift_link::select_system_bars(&mut sources, &plan, reloadable && native_hints);
         request_catalogue = resident.is_some() || {

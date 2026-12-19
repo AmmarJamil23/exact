@@ -1,4 +1,4 @@
-//! AppKit measures and displays the same resolved Markdown runs (LLP 1186.005 D1).
+//! Apple measures and displays the same resolved Markdown runs (LLP 1186.005 D1).
 use exact_core::layout_seam::{font_size, run_decorations, LayoutKind, OwnedTextRun};
 use exact_core::style_ir::ComputedStyle;
 
