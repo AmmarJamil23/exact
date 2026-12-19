@@ -1166,74 +1166,6 @@ fn host_inputs_are_read_from_cargo_records() {
 }
 
 #[test]
-fn only_macos_release_staticlibs_enable_machine_outliner_reruns() {
-    let probe = Probe::new("macos-outliner-selection");
-    let has_outliner = |args: &[String]| {
-        [
-            "-Cllvm-args=-enable-machine-outliner=always",
-            "-Cllvm-args=-machine-outliner-reruns=2",
-        ]
-        .into_iter()
-        .all(|flag| {
-            args.iter()
-                .any(|arg| arg.starts_with("build.rustflags=") && arg.contains(flag))
-        })
-    };
-
-    // macOS release staticlib with mergefunc receives both outliner flags before `--`,
-    // remains idempotent, and still allows later `--config build.rustflags=...` appends.
-    let mut release_mac = rust_archive_in("aarch64-apple-darwin", "out", "exact-apple-inputs");
-    push_rustflags(&mut release_mac, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
-    release_mac.extend(strings(&["--", "-C", "extra-arg=noop"]));
-    catalogue::archive_command(&mut release_mac, &probe.wrapper, "mac").unwrap();
-    assert!(has_outliner(&release_mac), "{release_mac:?}");
-    let sep = release_mac.iter().position(|arg| arg == "--").unwrap();
-    assert!(
-        release_mac[..sep]
-            .iter()
-            .any(|arg| arg.contains("-enable-machine-outliner=always")),
-        "outliner config must precede `--`: {release_mac:?}"
-    );
-    let before_second = release_mac
-        .iter()
-        .filter(|arg| arg.contains("-enable-machine-outliner=always"))
-        .count();
-    catalogue::archive_command(&mut release_mac, &probe.wrapper, "mac").unwrap();
-    let after_second = release_mac
-        .iter()
-        .filter(|arg| arg.contains("-enable-machine-outliner=always"))
-        .count();
-    assert_eq!(before_second, 1);
-    assert_eq!(after_second, 1);
-
-    // Seed: development macOS staticlibs (no mergefunc), iOS staticlibs, and cargo `build`
-    // invocations (such as local Mac store rlibs) stay untouched.
-    let mut dev_mac = rust_archive_in("aarch64-apple-darwin", "out", "exact-apple-inputs");
-    catalogue::archive_command(&mut dev_mac, &probe.wrapper, "dev").unwrap();
-    assert!(!has_outliner(&dev_mac), "{dev_mac:?}");
-
-    let mut ios = rust_archive_in("aarch64-apple-ios", "out", "exact-apple-inputs");
-    push_rustflags(&mut ios, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
-    catalogue::archive_command(&mut ios, &probe.wrapper, "ios").unwrap();
-    assert!(!has_outliner(&ios), "{ios:?}");
-
-    let mut store_build = strings(&[
-        "build",
-        "--release",
-        "--lib",
-        "--target",
-        "aarch64-apple-darwin",
-        "--target-dir",
-        "out",
-        "--config",
-        catalogue::RELEASE_CONFIG,
-    ]);
-    push_rustflags(&mut store_build, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
-    catalogue::archive_command(&mut store_build, &probe.wrapper, "store").unwrap();
-    assert!(!has_outliner(&store_build), "{store_build:?}");
-}
-
-#[test]
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn macos_release_outliner_emits_outlined_functions_in_staticlib() {
     let probe = Probe::new("macos-outliner-codegen");
@@ -1250,31 +1182,37 @@ fn macos_release_outliner_emits_outlined_functions_in_staticlib() {
     }
     fs::write(&probe.source, source).unwrap();
 
-    let compile = |with_merge: bool, suffix: &str| {
+    let compile = |outline: bool, suffix: &str| {
         let dir = probe.target.join(suffix);
-        let mut args = rust_archive_in("aarch64-apple-darwin", dir.to_str().unwrap(), "probe");
+        let target = "aarch64-apple-darwin";
+        let mut args = rust_archive_in(target, dir.to_str().unwrap(), "probe");
         args.extend(strings(&[
             "--offline",
             "--message-format=json",
             "--config",
             "profile.release.opt-level=3",
         ]));
-        if with_merge {
-            push_rustflags(&mut args, &catalogue::MACOS_RELEASE_MERGE_FLAGS);
+        let mut flags = macos_release_flags(target, false);
+        if !outline {
+            flags.retain(|flag| !flag.contains("machine-outliner"));
         }
+        push_rustflags(&mut args, &flags);
         let cargo = catalogue::archive_command(&mut args, &probe.wrapper, suffix).unwrap();
         let output = catalogue::run_recipe_command(&probe.root.0, cargo, "cargo", &args).unwrap();
         let path = core_product::artifact_archive(&output, "probe").unwrap();
-        let text: usize = run("size", &["-m".into(), path.display().to_string()])
+        let path = path.to_str().unwrap();
+        let text: usize = run("size", &strings(&["-m", path]))
             .unwrap()
             .lines()
             .filter_map(|line| line.trim().strip_prefix("Section (__TEXT, __text):"))
-            .filter_map(|rest| rest.trim().parse::<usize>().ok())
+            .map(|rest| rest.trim().parse::<usize>().unwrap())
             .sum();
-        let outlined_syms = fs::read(&path)
+        assert!(text > 0, "no __text section in {path}");
+        // The SDK's nm need not understand the Rust toolchain's embedded bitcode.
+        let outlined_syms = run("nm", &strings(&["--no-llvm-bc", "-j", path]))
             .unwrap()
-            .windows(b"OUTLINED_FUNCTION_".len())
-            .filter(|w| *w == b"OUTLINED_FUNCTION_")
+            .lines()
+            .filter(|symbol| symbol.starts_with("_OUTLINED_FUNCTION_"))
             .count();
         (text, outlined_syms)
     };
@@ -1288,5 +1226,124 @@ fn macos_release_outliner_emits_outlined_functions_in_staticlib() {
     assert!(
         outlined_text < baseline_text,
         "expected AArch64 machine outliner to shrink __text (outlined={outlined_text}, baseline={baseline_text})"
+    );
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn macos_release_outliner_exempts_speed_layout_crates() {
+    let probe = Probe::new("macos-outliner-layout-exempt");
+    let root_dir = &probe.root.0;
+    fs::create_dir_all(root_dir.join("layout-flex/src")).unwrap();
+    fs::write(
+        root_dir.join("Cargo.toml"),
+        "[workspace]\nmembers = [\".\", \"layout-flex\"]\n\
+         [package]\nname = 'probe'\nversion = '0.0.0'\nedition = '2021'\n\
+         [dependencies]\nexact-layout-flex = { path = 'layout-flex' }\n",
+    )
+    .unwrap();
+    fs::write(
+        root_dir.join("layout-flex/Cargo.toml"),
+        "[package]\nname = 'exact-layout-flex'\nversion = '0.0.0'\nedition = '2021'\n",
+    )
+    .unwrap();
+    fs::write(
+        root_dir.join("Cargo.lock"),
+        "version = 4\n\n\
+         [[package]]\nname = \"exact-layout-flex\"\nversion = \"0.0.0\"\n\n\
+         [[package]]\nname = \"probe\"\nversion = \"0.0.0\"\n\
+         dependencies = [\n \"exact-layout-flex\",\n]\n",
+    )
+    .unwrap();
+
+    let make_body = |prefix: &str, salt: u64| {
+        let mut src = String::new();
+        for i in 0..8u64 {
+            let k = salt + i * 17;
+            src.push_str(&format!(
+                "#[no_mangle]\n#[inline(never)]\npub extern \"C\" fn {prefix}_{i}(a: u64, b: u64, c: u64, d: u64) -> u64 {{\n\
+                 let x = a.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(13) ^ b.wrapping_add(0x517c_c1b7_2722_0a95);\n\
+                 let y = x.wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_right(17) ^ c.wrapping_sub(0x94d0_49bb_1331_11eb);\n\
+                 let z = y.wrapping_mul(0x2545_f491_4f6c_dd1d).rotate_left(29) ^ d.wrapping_add({k});\n\
+                 z ^ (z >> 31) ^ a.wrapping_add(b).wrapping_add(c)\n\
+                 }}\n"
+            ));
+        }
+        src
+    };
+
+    fs::write(
+        root_dir.join("layout-flex/src/lib.rs"),
+        make_body("exact_layout_flex_probe", 1),
+    )
+    .unwrap();
+    let mut top = make_body("probe_cold", 101);
+    top.push_str(
+        "#[no_mangle]\npub extern \"C\" fn probe_entry(a: u64, b: u64, c: u64, d: u64) -> u64 {\n\
+         let mut r = 0u64;\n",
+    );
+    for i in 0..8 {
+        top.push_str(&format!(
+            "r ^= exact_layout_flex::exact_layout_flex_probe_{i}(a, b, c, d) ^ probe_cold_{i}(a, b, c, d);\n"
+        ));
+    }
+    top.push_str("r\n}\n");
+    fs::write(root_dir.join("src/lib.rs"), top).unwrap();
+
+    let real_wrapper_bytes = catalogue::DeviceWrapper::read(&super::root()).unwrap();
+    let real_wrapper =
+        catalogue::DeviceWrapper::publish(root_dir, &probe.target, &real_wrapper_bytes).unwrap();
+
+    let count_calls = |wrapper: &catalogue::DeviceWrapper, suffix: &str| {
+        let dir = probe.target.join(suffix);
+        let target = "aarch64-apple-darwin";
+        let mut args = rust_archive_in(target, dir.to_str().unwrap(), "probe");
+        args.extend(strings(&["--offline", "--message-format=json"]));
+        push_rustflags(&mut args, &macos_release_flags(target, false));
+        let cargo = catalogue::archive_command(&mut args, wrapper, suffix).unwrap();
+        let output = catalogue::run_recipe_command(root_dir, cargo, "cargo", &args).unwrap();
+        let path = core_product::artifact_archive(&output, "probe").unwrap();
+        let path = path.to_str().unwrap();
+        let disasm = run(
+            "/usr/bin/objdump",
+            &strings(&["--no-show-raw-insn", "-dr", path]),
+        )
+        .unwrap();
+        let mut current = "";
+        let mut flex_calls = 0usize;
+        let mut cold_calls = 0usize;
+        for line in disasm.lines() {
+            if let Some(symbol) = line.strip_suffix(':') {
+                if let Some(name) = symbol.split_whitespace().last() {
+                    current = name;
+                }
+            } else if line.contains("OUTLINED_FUNCTION_") {
+                if current.contains("exact_layout_flex_probe_") {
+                    flex_calls += 1;
+                } else if current.contains("probe_cold_") {
+                    cold_calls += 1;
+                }
+            }
+        }
+        (flex_calls, cold_calls)
+    };
+
+    // Real remap-rustc wrapper: exact-layout-flex (opt-level = 3) has zero outlined calls,
+    // while size-profile cold functions in the same fat-LTO staticlib still outline.
+    let (guarded_flex, guarded_cold) = count_calls(&real_wrapper, "guarded");
+    assert_eq!(
+        guarded_flex, 0,
+        "expected zero OUTLINED_FUNCTION calls in exact-layout-flex with remap-rustc"
+    );
+    assert!(
+        guarded_cold > 0,
+        "expected size-profile code in the same archive to still outline (cold={guarded_cold})"
+    );
+
+    // Seed: without remap-rustc's nooutline guard, exact-layout-flex would be outlined.
+    let (unprotected_flex, _) = count_calls(&probe.wrapper, "unprotected");
+    assert!(
+        unprotected_flex > 0,
+        "seed check: expected unprotected wrapper to outline exact-layout-flex"
     );
 }

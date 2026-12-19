@@ -12,6 +12,37 @@ toolchain=$("$1" --print sysroot)
 # here by their installed path instead; mapping that back keeps one name for each file, so a
 # machine with rust-src builds the bytes a machine without it does. The last match wins.
 commit=$("$1" -vV | sed -n 's/^commit-hash: //p')
+# Keep speed-profile layout solvers and SIMD UTF-8 validation un-outlined when
+# forced machine outlining is enabled for macOS release staticlibs.
+opt_level_3=0
+force_outliner=0
+nooutline_crate=0
+prev_c=0
+prev_crate=0
+for arg in "$@"; do
+    if [ "$prev_c" = 1 ]; then
+        case "$arg" in
+            opt-level=3) opt_level_3=1 ;;
+            llvm-args=*-enable-machine-outliner=always*) force_outliner=1 ;;
+        esac
+        prev_c=0
+        continue
+    fi
+    if [ "$prev_crate" = 1 ]; then
+        case "$arg" in
+            exact_layout|exact_layout_*|exact_core_layout|simdutf8) nooutline_crate=1 ;;
+        esac
+        prev_crate=0
+        continue
+    fi
+    case "$arg" in
+        -C) prev_c=1 ;;
+        --crate-name) prev_crate=1 ;;
+        --crate-name=exact_layout|--crate-name=exact_layout_*|--crate-name=exact_core_layout|--crate-name=simdutf8) nooutline_crate=1 ;;
+        -Copt-level=3) opt_level_3=1 ;;
+        -Cllvm-args=*-enable-machine-outliner=always*) force_outliner=1 ;;
+    esac
+done
 set -- "$@" \
     "--remap-path-prefix=$workspace=exact3" \
     "--remap-path-prefix=$cargo_home=cargo" \
@@ -19,5 +50,8 @@ set -- "$@" \
     "--remap-path-prefix=$toolchain/lib/rustlib/src/rust=/rustc/$commit"
 if [ -n "${OUT_DIR:-}" ]; then
     set -- "$@" "--remap-path-prefix=$OUT_DIR=exact3/generated/$CARGO_PKG_NAME"
+fi
+if [ "$opt_level_3" = 1 ] && [ "$force_outliner" = 1 ] && [ "$nooutline_crate" = 1 ]; then
+    set -- "$@" -C passes=forceattrs -C llvm-args=-force-attribute=nooutline
 fi
 exec "$@"

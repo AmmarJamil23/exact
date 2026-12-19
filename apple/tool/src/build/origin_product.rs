@@ -135,9 +135,7 @@ pub fn build_target_origin_archive_with_options(
         args.push("--config".into());
         args.push("profile.release.debug=\"line-tables-only\"".into());
     }
-    if !plan.development && plan.target.ends_with("-darwin") {
-        flags.extend(catalogue::MACOS_RELEASE_MERGE_FLAGS);
-    }
+    flags.extend(macos_release_flags(&plan.target, plan.development));
     push_rustflags(&mut args, &flags);
     args.push("--message-format=json-render-diagnostics".into());
     let mut cargo = catalogue::device_cargo(&root(), Path::new(dir_str), &mut args)?;
