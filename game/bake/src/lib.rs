@@ -350,18 +350,7 @@ pub fn add_render_keys(
 /// Derive a world's authoritative `EXGSKEY1` selection table from its producers
 /// and optional compute/render shader declarations using the exact target capabilities.
 pub fn expected_table(spec: &BakeSpec, target: TargetKind) -> Result<ShaderKeys, String> {
-    let producers = spec.producers;
-    expected_table_inner(
-        spec.name,
-        spec.renderer,
-        &|r, _| {
-            producers(r);
-            Ok(())
-        },
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )
+    spec.with_assets(|s| expected_table_with_assets(s, target))
 }
 
 /// Derive a world's authoritative `EXGSKEY1` selection table from an [`AssetBakeSpec`].
@@ -369,31 +358,20 @@ pub fn expected_table_with_assets(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<ShaderKeys, String> {
-    expected_table_inner(
-        spec.name,
-        spec.renderer,
-        spec.producers,
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )
+    expected_table_inner(spec, target.capabilities())
 }
 
 fn expected_table_inner(
-    name: &str,
-    renderer_kind: RendererKind,
-    producers: &dyn Fn(&mut Renderer, Capabilities) -> Result<(), String>,
-    compute_shaders: Option<fn(Capabilities) -> Vec<ComputeShaderDecl>>,
-    render_shaders: Option<fn(Capabilities) -> Vec<RenderShaderDecl>>,
-    target: TargetKind,
+    spec: &AssetBakeSpec<'_>,
+    caps: Capabilities,
 ) -> Result<ShaderKeys, String> {
-    let caps = target.capabilities();
-    let mut renderer = match renderer_kind {
+    let name = spec.name;
+    let mut renderer = match spec.renderer {
         RendererKind::Standard => Renderer::new(caps, 1, 0),
         RendererKind::ForPost => Renderer::for_post(caps, 1, 0),
     };
     renderer.record_selections()?;
-    producers(&mut renderer, caps)?;
+    (spec.producers)(&mut renderer, caps)?;
     let key_error = std::cell::RefCell::new(None);
     let mut table = renderer.shader_table(|text| match shader_key(text) {
         Ok(key) => key,
@@ -408,11 +386,11 @@ fn expected_table_inner(
     if let Some(err) = key_error.into_inner() {
         return Err(format!("{name}: shader key derivation failed: {err}"));
     }
-    if let Some(compute_fn) = compute_shaders {
+    if let Some(compute_fn) = spec.compute_shaders {
         let decls = compute_fn(caps);
         add_compute_keys(&mut table, name, &decls)?;
     }
-    if let Some(render_fn) = render_shaders {
+    if let Some(render_fn) = spec.render_shaders {
         let decls = render_fn(caps);
         add_render_keys(&mut table, name, &decls)?;
     }
@@ -630,26 +608,52 @@ pub fn capture_render_decls(
 /// Capture every shader module and vertex layout emitted by `spec` under
 /// `target.capabilities()` with `materialize_pipelines()` enabled.
 pub fn capture_shaders(spec: &BakeSpec, target: TargetKind) -> Result<CapturedShaders, String> {
-    let producers = spec.producers;
-    let make_world = spec.make_world;
-    capture_shaders_inner(
-        &AssetBakeSpec {
-            name: spec.name,
-            renderer: spec.renderer,
+    spec.with_assets(|s| capture_shaders_with_assets(s, target))
+}
+
+impl BakeSpec {
+    fn with_assets<T>(&self, f: impl FnOnce(&AssetBakeSpec<'_>) -> T) -> T {
+        f(&AssetBakeSpec {
+            name: self.name,
+            renderer: self.renderer,
             producers: &|r, _| {
-                producers(r);
+                (self.producers)(r);
                 Ok(())
             },
-            make_world: &|caps, eager| make_world(caps, eager),
-            view: spec.view,
-            frames: spec.frames,
-            period_ns: spec.period_ns,
-            probes: spec.probes,
-            compute_shaders: spec.compute_shaders,
-            render_shaders: spec.render_shaders,
-        },
-        target,
-    )
+            make_world: &self.make_world,
+            view: self.view,
+            frames: self.frames,
+            period_ns: self.period_ns,
+            probes: self.probes,
+            compute_shaders: self.compute_shaders,
+            render_shaders: self.render_shaders,
+        })
+    }
+}
+
+/// Bake for a platform package. Its validator must check the device ABI and
+/// each artifact, returning the shader keys and layout digests it decoded.
+/// Pin the returned digest with [`HostedWorld::with_bundle_sha256`] and
+/// validate the manifest on the device before registering it.
+pub fn bake_platform(
+    spec: &BakeSpec,
+    caps: Capabilities,
+    format: Format,
+    compile: impl FnOnce(&[CapturedModule]) -> Result<Vec<u8>, String>,
+    validate: impl FnOnce(&[u8]) -> Result<BTreeSet<(ShaderKey, [u8; 32])>, String>,
+) -> Result<(Vec<u8>, [u8; 32]), String> {
+    let captured = spec.with_assets(|s| capture_shaders_inner(s, caps, format))?;
+    let manifest = compile(&captured.modules)?;
+    if validate(&manifest)? != captured.expected_pairs() {
+        return Err(format!(
+            "{}: shader or layout mismatch; rebuild the platform manifest",
+            spec.name
+        ));
+    }
+    let mut bundle = captured.table.encode();
+    bundle.extend_from_slice(&manifest);
+    let digest = sha256(&bundle);
+    Ok((bundle, digest))
 }
 
 /// Capture every shader module and vertex layout emitted by an [`AssetBakeSpec`]
@@ -658,12 +662,13 @@ pub fn capture_shaders_with_assets(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<CapturedShaders, String> {
-    capture_shaders_inner(spec, target)
+    capture_shaders_inner(spec, target.capabilities(), target.target_format())
 }
 
 fn capture_shaders_inner(
     spec: &AssetBakeSpec<'_>,
-    target: TargetKind,
+    caps: Capabilities,
+    format: Format,
 ) -> Result<CapturedShaders, String> {
     if spec.frames == 0 {
         return Err(format!("{}: BakeSpec::frames must be non-zero", spec.name));
@@ -677,15 +682,8 @@ fn capture_shaders_inner(
         }
     }
 
-    let table = expected_table_inner(
-        spec.name,
-        spec.renderer,
-        spec.producers,
-        spec.compute_shaders,
-        spec.render_shaders,
-        target,
-    )?;
-    let made = (spec.make_world)(target.capabilities(), true)
+    let table = expected_table_inner(spec, caps)?;
+    let made = (spec.make_world)(caps, true)
         .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?
         .into_made(None, WallTime(0))
         .map_err(|e| format!("{}: into_made failed: {}", spec.name, e.0))?;
@@ -697,7 +695,7 @@ fn capture_shaders_inner(
     };
 
     world
-        .shaders(target.target_format(), 1, &mut |_| Ok(()))
+        .shaders(format, 1, &mut |_| Ok(()))
         .map_err(|e| format!("{}: bind bake target format failed: {}", spec.name, e.0))?;
     world
         .view(spec.view)
@@ -733,11 +731,11 @@ fn capture_shaders_inner(
         acc.scan_frame(spec.name, &frame)?;
     }
     if let Some(compute_fn) = spec.compute_shaders {
-        let decls = compute_fn(target.capabilities());
+        let decls = compute_fn(caps);
         acc.add_declared_compute(spec.name, &decls)?;
     }
     if let Some(render_fn) = spec.render_shaders {
-        let decls = render_fn(target.capabilities());
+        let decls = render_fn(caps);
         acc.add_declared_render(spec.name, &decls)?;
     }
     acc.finalize(spec.name, table)
@@ -865,12 +863,7 @@ pub fn verify_bundle(
     bundle: &[u8],
     target: TargetKind,
 ) -> Result<VerifyReport, String> {
-    let expected = capture_shaders(spec, target)?;
-    let validator = match target {
-        TargetKind::Vulkan => Some(open_pinned_spirv_validator()?),
-        TargetKind::MetalMacOs | TargetKind::MetalIos | TargetKind::MetalIosSimulator => None,
-    };
-    verify_bundle_with_captured(spec.name, bundle, &expected, target, validator.as_ref())
+    spec.with_assets(|s| verify_asset_bundle(s, bundle, target))
 }
 
 /// Verify an asset-backed world's baked bundle against its source-derived table,
@@ -907,24 +900,7 @@ pub fn verify_bundle_with_captured(
     target: TargetKind,
     validator: Option<&SpirvValidator>,
 ) -> Result<VerifyReport, String> {
-    let (keys, manifest) = ShaderKeys::decode(bundle)
-        .map_err(|e| format!("{world}: decode EXGSKEY1 shader key table failed: {e}"))?;
-    if keys != expected.table {
-        return Err(format!(
-            "{world}: EXGSKEY1 shader key table disagrees with source-derived expected table; rebake the bundle"
-        ));
-    }
-    let (shader_count, layout_count) =
-        verify_manifest_for_keys(world, &keys, manifest, Some(expected), target, validator)?;
-    Ok(VerifyReport {
-        world: world.to_string(),
-        target,
-        bundle_sha256: sha256(bundle),
-        manifest_sha256: sha256(manifest),
-        key_rows: keys.0.len(),
-        shader_count,
-        layout_count,
-    })
+    verify(world, bundle, Some(expected), target, validator)
 }
 
 /// Verify a standalone bundle's framing, key-to-manifest coverage, and backend validity
@@ -935,32 +911,26 @@ pub fn verify_bundle_structure(
     target: TargetKind,
     validator: Option<&SpirvValidator>,
 ) -> Result<VerifyReport, String> {
-    let (keys, manifest) = ShaderKeys::decode(bundle)
-        .map_err(|e| format!("{world}: decode EXGSKEY1 shader key table failed: {e}"))?;
-    if keys.0.is_empty() {
-        return Err(format!("{world}: EXGSKEY1 shader key table has zero rows"));
-    }
-    let (shader_count, layout_count) =
-        verify_manifest_for_keys(world, &keys, manifest, None, target, validator)?;
-    Ok(VerifyReport {
-        world: world.to_string(),
-        target,
-        bundle_sha256: sha256(bundle),
-        manifest_sha256: sha256(manifest),
-        key_rows: keys.0.len(),
-        shader_count,
-        layout_count,
-    })
+    verify(world, bundle, None, target, validator)
 }
 
-fn verify_manifest_for_keys(
+fn verify(
     world: &str,
-    keys: &ShaderKeys,
-    manifest: &[u8],
+    bundle: &[u8],
     expected: Option<&CapturedShaders>,
     target: TargetKind,
     validator: Option<&SpirvValidator>,
-) -> Result<(usize, usize), String> {
+) -> Result<VerifyReport, String> {
+    let (keys, manifest) = ShaderKeys::decode(bundle)
+        .map_err(|e| format!("{world}: decode EXGSKEY1 shader key table failed: {e}"))?;
+    if expected.is_some_and(|capture| keys != capture.table) {
+        return Err(format!(
+            "{world}: EXGSKEY1 shader key table disagrees with source-derived expected table; rebake the bundle"
+        ));
+    }
+    if keys.0.is_empty() {
+        return Err(format!("{world}: EXGSKEY1 shader key table has zero rows"));
+    }
     let mut present = BTreeMap::new();
     let mut actual_pairs = BTreeSet::new();
     let backend = match target {
@@ -1053,7 +1023,15 @@ fn verify_manifest_for_keys(
             }
         }
     }
-    Ok((present.len(), actual_pairs.len()))
+    Ok(VerifyReport {
+        world: world.to_string(),
+        target,
+        bundle_sha256: sha256(bundle),
+        manifest_sha256: sha256(manifest),
+        key_rows: keys.0.len(),
+        shader_count: present.len(),
+        layout_count: actual_pairs.len(),
+    })
 }
 
 #[cfg(test)]
