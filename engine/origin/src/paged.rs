@@ -463,7 +463,12 @@ fn answer(
         Ok(ack) => OriginAnswer::Paged {
             head: runner_head(ack.head),
             more: !ack.final_page,
-            rows: rows.iter().map(value).collect::<Result<_, _>>()?,
+            rows: rows
+                .iter()
+                .try_fold(Vec::with_capacity(rows.len()), |mut out, row| {
+                    out.push(value(row)?);
+                    Ok::<_, &'static str>(out)
+                })?,
         },
         Err(PageRefused::Replace(ReplaceRefusal::Port(
             why @ (OriginRefusal::RecoveryRequired

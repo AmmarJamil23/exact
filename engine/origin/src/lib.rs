@@ -901,15 +901,16 @@ impl Collecting {
                     )),
                 }
             }
-            CollectionReply::Read(Ok(window)) => OriginAnswer::Window {
-                read,
-                rows: Ok((
-                    runner_head(window.head),
-                    (window.rows.iter())
-                        .map(|presented| self.value(&presented.row))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )),
-            },
+            CollectionReply::Read(Ok(window)) => {
+                let mut rows = Vec::with_capacity(window.rows.len());
+                for presented in &window.rows {
+                    rows.push(self.value(&presented.row)?);
+                }
+                OriginAnswer::Window {
+                    read,
+                    rows: Ok((runner_head(window.head), rows)),
+                }
+            }
         })
     }
 
@@ -1001,11 +1002,10 @@ pub(crate) fn row_value(
     {
         return Err(bad());
     }
-    let fields = row.fields[..fields.len()]
-        .iter()
-        .zip(fields)
-        .map(|(field, kind)| match (field, kind.kind) {
-            (records::Value::Null, _) if kind.optional => Ok(Value::Option(None)),
+    let mut out = Vec::with_capacity(fields.len());
+    for (field, kind) in row.fields[..fields.len()].iter().zip(fields) {
+        out.push(match (field, kind.kind) {
+            (records::Value::Null, _) if kind.optional => Value::Option(None),
             (field, scalar) => {
                 let value = match (field, scalar) {
                     (records::Value::Number(n), TypeKind::Number) => Value::Number(*n),
@@ -1014,14 +1014,15 @@ pub(crate) fn row_value(
                     (records::Value::Text(s), TypeKind::String) => Value::str(s),
                     _ => return Err(bad()),
                 };
-                Ok(match kind.optional {
-                    true => Value::some(value),
-                    false => value,
-                })
+                if kind.optional {
+                    Value::some(value)
+                } else {
+                    value
+                }
             }
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Value::record(fields))
+        });
+    }
+    Ok(Value::record(out))
 }
 
 fn refusal(code: &'static str, message: &str, reason: &str) -> PortRefusal {
