@@ -175,6 +175,7 @@ fn router_shapes_are_already_named_by_the_plan_type_generator() {
 #[test]
 fn the_file_opens_with_what_app_ts_writes_one_line_each() {
     let declaration = contract::typescript(&contract::compile(CONTRACT).unwrap()).unwrap();
+    assert!(!declaration.contains("; settled: T"));
     let top: Vec<&str> = declaration.lines().take(30).collect();
     for line in [
         "//   export find: (string) => Item | null",
@@ -386,7 +387,7 @@ type Write = {
 type Overlay = {
   writes: Write[],
 }
-type TextStats = {
+type Settled = {
   words: number,
   chars: number,
 }
@@ -397,7 +398,7 @@ type Store = {
   name: string,
 }
 component App:
-  resource stats = analyze("hi") as shape TextStats else empty(words=0, chars=0)
+  resource stats = analyze("hi") as shape Settled else empty(words=0, chars=0)
   resource res = check() as shape Result else empty(code="")
   resource st = loadStore() as shape Store else empty(name="")
   resource layer = loadLayer() as shape Overlay
@@ -409,12 +410,14 @@ component App:
 "#;
     let plan = contract::compile(src).unwrap();
     let dts = contract::typescript(&plan).unwrap();
-    for name in ["TextStats", "Overlay", "Write", "A0"] {
+    for name in ["Settled", "Overlay", "Write", "A0"] {
         assert!(
             dts.contains(&format!("export type {name} = T")),
             "authored record {name} must be exported"
         );
     }
+    assert!(dts.contains("\"count\"?: __A"));
+    assert!(dts.contains("\"count\": T"));
     assert_eq!(dts.matches("type A0 = ").count(), 1);
     assert!(
         !dts.contains("export type Result = T"),

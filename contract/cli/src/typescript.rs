@@ -40,14 +40,11 @@ pub fn typescript_exporting(
     // First-party storage declaration source; compiler needs no native runtime.
     out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
-    emit_type_rows(plan, "T", false, &mut out)?;
-    // Named record exports can include A0. The compiler reserves names starting with __.
-    let answer = if !plan.field_defaults.is_empty() {
-        emit_type_rows(plan, "__A", true, &mut out)?;
-        "__A"
-    } else {
-        "T"
-    };
+    emit_type_rows(plan, false, &mut out)?;
+    let defaults = !plan.field_defaults.is_empty();
+    if defaults {
+        emit_type_rows(plan, true, &mut out)?;
+    }
     emit_named_record_exports(plan, &mut out);
     let mutation_sources: BTreeSet<_> = plan
         .actions
@@ -118,7 +115,11 @@ pub fn typescript_exporting(
             write!(out, "T{}", param.ty.0).unwrap();
         }
         let id = row.ty.0;
-        writeln!(out, "]; result: {answer}{id}; settled: T{id} }};").unwrap();
+        if defaults {
+            writeln!(out, "]; result: __A{id}; settled: T{id} }};").unwrap();
+        } else {
+            writeln!(out, "]; result: T{id} }};").unwrap();
+        }
     }
     out.push_str(
         "}\n\n\
@@ -177,9 +178,7 @@ pub fn typescript_exporting(
            function fetch<T>(input: RequestInfo | URL, init: Omit<RequestInit, \"exactUploadProgress\"> & { exactUploadProgress?: boolean; exactStream: (event: StreamEvent, socket?: StreamSocket) => T }): Promise<T>;\n\
          }\n\
          export type Sources = { [S in Source]: (...args: Args<S>) => Result<S> | Promise<Result<S>> };\n\
-         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n\
-         /** A source answer after the decoder fills in omitted fields. */\n\
-         export type Settled<S extends Source> = SourceMap[S]['settled'];\n",
+         export type Answer = <S extends Source>(source: S, ...args: Args<S>) => Result<S> | Promise<Result<S>>;\n",
     );
     let rust: BTreeSet<_> = rust_sources.iter().map(|s| quoted(s)).collect();
     writeln!(
@@ -458,12 +457,9 @@ fn string_type(plan: &Plan, row: &TypesRow) -> String {
     string_union(&values)
 }
 
-fn emit_type_rows(
-    plan: &Plan,
-    prefix: &str,
-    optional_defaults: bool,
-    out: &mut String,
-) -> Result<(), String> {
+fn emit_type_rows(plan: &Plan, answer: bool, out: &mut String) -> Result<(), String> {
+    // Only the compiler can name types starting with __. Apps can export A0 and Settled.
+    let prefix = if answer { "__A" } else { "T" };
     let quoted = |s: &str| serde_json::to_string(s).expect("a string is JSON");
     for (i, row) in plan.types.iter().enumerate() {
         write!(out, "type {prefix}{i} = ").unwrap();
@@ -490,7 +486,7 @@ fn emit_type_rows(
                 out.push_str("{ ");
                 for id in row.fields.iter() {
                     let field = plan.field(id);
-                    let opt = if optional_defaults && plan.default_for_field(id).is_some() {
+                    let opt = if answer && plan.default_for_field(id).is_some() {
                         "?"
                     } else {
                         ""
@@ -653,7 +649,6 @@ fn emit_named_record_exports(plan: &Plan, out: &mut String) {
     const BUILTIN_EXPORTS: &[&str] = &[
         "Sources",
         "Answer",
-        "Settled",
         "MutationSource",
         "ResourceSource",
         "SourceMap",
