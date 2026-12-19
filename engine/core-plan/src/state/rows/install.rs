@@ -3,9 +3,6 @@
 //! is made for the order it leaves. Installing it moves what was staged, so the commit
 //! allocates nothing and a refused turn leaves every record as it was.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 /// What a patch leaves, built before the commit.
 #[derive(Default)]

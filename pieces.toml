@@ -1434,6 +1434,7 @@ grow = [
   [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
   [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
+  [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
 ]
 
 [[piece]]
@@ -2235,6 +2236,7 @@ grow = [
   [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
   [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
+  [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
 ]
 
 [[piece]]
@@ -4110,6 +4112,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [14, "Distinguish AppKit clip rounding from a reader moving while the inspector is clamped at page zoom (LLP 1252 D3)."],
   [-32, "Let AppKit inherit safe areas from the zoomed session and remove the per-scroll projection and duplicate pane reading (LLP 1252 D3)."],
   [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],
   [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],

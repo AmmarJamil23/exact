@@ -105,6 +105,8 @@ pub(crate) fn wire_runtime(
 /// - `keptPersist(index, req, reply)` — scrubs on `no-store`/`Vary: *`, else writes raw JSON under
 ///   256 KiB entry / 512 KiB total cap with stale-plan and oldest-entry eviction.
 pub(crate) fn runtime(plan: &Plan, indices: &[usize]) -> String {
+    const KEPT_ONE: usize = 256 * 1024;
+    const KEPT_MAX: usize = 512 * 1024;
     let digest = plan_digest12(plan);
     let set = indices
         .iter()
@@ -112,13 +114,13 @@ pub(crate) fn runtime(plan: &Plan, indices: &[usize]) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        r#"const KEPT_ALL='exact:kept:v1:',KEPT_PRE='{prefix}',KEPT_IDS=new Set([{set}]),KEPT_ONE=262144,KEPT_MAX=524288;
+        r#"const KEPT_ALL='exact:kept:v1:',KEPT_PRE='{prefix}',KEPT_IDS=new Set([{set}]);
 function keptHash(s){{let a=0x243f6a88,b=0x85a308d3,c=0x13198a2e,d=0x03707344;for(let i=0;i<s.length;i++){{const x=s.charCodeAt(i);a=Math.imul(a^x,0x9e3779b1);b=Math.imul(b^(x+1),0x85ebca6b);c=Math.imul(c^(x+2),0xc2b2ae35);d=Math.imul(d^(x+3),0x27d4eb2f);a^=b>>>13;b^=c>>>15;c^=d>>>11;d^=a>>>16;}}return [a,b,c,d].map(v=>(v>>>0).toString(16).padStart(8,'0')).join('');}}
 function keptKey(i,req){{const h=(req.headers||[]).map(([k,v])=>[String(k).toLowerCase(),String(v)]).sort((x,y)=>x[0]<y[0]?-1:x[0]>y[0]?1:x[1]<y[1]?-1:x[1]>y[1]?1:0);return KEPT_PRE+i+':'+keptHash(JSON.stringify([req.method,req.url,h,req.body||'']));}}
 function keptHasAny(){{try{{const s=globalThis.localStorage;if(!s)return false;for(let i=0;i<s.length;i++)if(s.key(i)?.startsWith(KEPT_PRE))return true;}}catch{{}}return false;}}
 function keptForbids(reply){{const cc=String(reply.cc||'').toLowerCase(),v=String(reply.vary||'');return /(?:^|,)\s*no-store(?:\s*,|$)/.test(cc)||v.split(',').some(t=>t.trim()==='*');}}
 function keptHydrate(i,row,req){{if(!KEPT_IDS.has(i)||row._kh)return;row._kh=1;try{{const raw=globalThis.localStorage?.getItem(keptKey(i,req));if(!raw)return;const env=JSON.parse(raw);if(env&&typeof env.b==='string')row.value=row.decode(JSON.parse(env.b));}}catch{{}}}}
-function keptPersist(i,req,reply){{if(!KEPT_IDS.has(i)||typeof reply?.body!=='string')return;try{{const s=globalThis.localStorage;if(!s)return;const k=keptKey(i,req);if(keptForbids(reply)){{s.removeItem(k);return;}}if(reply.body.length>KEPT_ONE){{s.removeItem(k);return;}}const val=JSON.stringify({{t:Date.now(),b:reply.body}});const items=[];let total=val.length;for(let j=s.length-1;j>=0;j--){{const x=s.key(j);if(!x||!x.startsWith(KEPT_ALL))continue;if(!x.startsWith(KEPT_PRE)){{s.removeItem(x);continue;}}if(x===k)continue;const v=s.getItem(x)||'';let t=0;try{{t=JSON.parse(v)?.t||0;}}catch{{}}items.push([x,t,v.length]);total+=v.length;}}if(total>KEPT_MAX){{items.sort((a,b)=>a[1]-b[1]);for(const [x,,len]of items){{if(total<=KEPT_MAX)break;s.removeItem(x);total-=len;}}}}if(total<=KEPT_MAX)s.setItem(k,val);}}catch{{}}}}"#,
+function keptPersist(i,req,reply){{if(!KEPT_IDS.has(i)||typeof reply?.body!=='string')return;try{{const s=globalThis.localStorage;if(!s)return;const k=keptKey(i,req);if(keptForbids(reply)){{s.removeItem(k);return;}}if(reply.body.length>{KEPT_ONE}){{s.removeItem(k);return;}}const val=JSON.stringify({{t:Date.now(),b:reply.body}});const items=[];let total=val.length;for(let j=s.length-1;j>=0;j--){{const x=s.key(j);if(!x||!x.startsWith(KEPT_ALL))continue;if(!x.startsWith(KEPT_PRE)){{s.removeItem(x);continue;}}if(x===k)continue;const v=s.getItem(x)||'';let t=0;try{{t=JSON.parse(v)?.t||0;}}catch{{}}items.push([x,t,v.length]);total+=v.length;}}if(total>{KEPT_MAX}){{items.sort((a,b)=>a[1]-b[1]);for(const [x,,len]of items){{if(total<={KEPT_MAX})break;s.removeItem(x);total-=len;}}}}if(total<={KEPT_MAX})s.setItem(k,val);}}catch{{}}}}"#,
         prefix = format!("exact:kept:v1:{digest}:"),
     )
 }

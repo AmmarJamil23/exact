@@ -296,9 +296,10 @@ to an origin. For an app that signs in to its own backend, see the
 
 ### `@exact/photos`
 
-Only the web supports `pickMedia`. The web check also accepts
-`queryLibrary`, but the browser adapter has no implementation and the
-call fails at runtime. The four native targets refuse both calls.
+On the web, use `pickMedia` to let the user choose photos and videos.
+The browser picker returns only the selected files. `exact check web`
+refuses `queryLibrary` even with the `photos.library` grant. The four
+native targets refuse both calls.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|

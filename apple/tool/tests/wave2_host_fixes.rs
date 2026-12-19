@@ -1018,29 +1018,28 @@ extension SessionView {{
     );
     // Exercise the mounted child without requiring the arrangement container SDK.
     let arrangement = include_str!("../../swift/ArrangementHost.swift");
-    let pane = arrangement
-        .find("private final class ArrangedPane:")
-        .unwrap();
+    let pane = arrangement.find("func reportArrangedOwners(").unwrap();
     let end = arrangement[pane..].find("@available(iOS 27.1, *)").unwrap() + pane;
     let sidebar = include_str!("../../swift/TabSidebar.swift");
     let report = sidebar.find("@MainActor func reportTabOwners(").unwrap();
     let text = format!(
         r#"{text}
 {}
+@MainActor
 {}
 @MainActor func arrangedPane(_ host: SessionView) -> UIViewController {{
-  ArrangedPane(host, 30, 1, arrangedParent)
+  ContentPane(host, 30, 1, mounted: arrangedParent)
 }}
 @MainActor private struct Arrangements {{
-  let roots: [UInt32: MeasuredPane]
+  let roots: [UInt32: ContentPane]
   static func installed(_ host: SessionView) -> Arrangements? {{
-    guard let pane = host.views[30]?.next as? MeasuredPane else {{ return nil }}
+    guard let pane = host.views[30]?.next as? ContentPane else {{ return nil }}
     return Arrangements(roots: [30: pane])
   }}
 }}
 {}
 "#,
-        include_str!("../../swift/MeasuredPane.swift"),
+        include_str!("../../swift/ContentPane.swift"),
         &arrangement[pane..end],
         &sidebar[report..]
     );
@@ -1077,13 +1076,13 @@ extension SessionView {{
     }
     for (from, to, failure) in [
         (
-            "watchOwnerEdge(view)",
-            "if self is ResultPane { return }\n    watchOwnerEdge(view)",
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
         ),
         (
-            "watchOwnerEdge(view)",
-            "if self is ArrangedPane { return }\n    watchOwnerEdge(view)",
+            "watchOwnerEdge(view) { [weak self] in self?.report() }",
+            "if self is ResultPane { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
         ),
         (
@@ -1176,6 +1175,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let source = root.join("apple/swift/SpringLinks.swift");
     let hit = root.join("apple/swift/LinkHit.swift");
     let offer = root.join("apple/swift/LinkOffer.swift");
+    let preview = root.join("apple/swift/LinkPreview.swift");
     let lift = root.join("apple/swift/DragLinks.swift");
     let probe = root.join("apple/tool/tests/navigation/SpringLinkProbe.swift");
     let tmp = tempfile::tempdir().unwrap();
@@ -1183,7 +1183,7 @@ fn spring_link_rechecks_the_window_hit_and_presented_destination() {
     let path = root.join("apple/swift/LocalDrop.swift");
     let drop = root.join("apple/swift/DropLinks.swift");
     compile_swift(
-        &[&source, &hit, &offer, &lift, &path, &drop, &probe],
+        &[&source, &hit, &offer, &preview, &lift, &path, &drop, &probe],
         &["REPORTS"],
         &bin,
     );

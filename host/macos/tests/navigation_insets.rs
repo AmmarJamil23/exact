@@ -104,6 +104,24 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn appkit_idle_layer_memory_and_pixel_parity() {
+    run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Controls.swift"),
+        include_str!("../swift/Text.swift"),
+        include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
+        include_str!("../swift/Vectors.swift"),
+        exact_scene::EXGL_SWIFT,
+        include_str!("../../../apple/selection/GlyphLayout.swift"),
+        include_str!("../swift/GlyphText.swift"),
+        include_str!("IdleLayerParity.swift"),
+    ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn grouped_card_lines_follow_visible_rows_and_author_edges() {
     run_appkit(&[
         include_str!("../swift/GroupedLines.swift"),

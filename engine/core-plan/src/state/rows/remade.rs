@@ -1,9 +1,6 @@
 //! What the tab panels' link reads of kept rows and renders again in them (LLP 1190 C4).
 
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 /// The tab panels' link reads and extends kept rows through these (LLP 1190 C4). They read
 /// and write fields and call public entries alone, so a product without the link compiles

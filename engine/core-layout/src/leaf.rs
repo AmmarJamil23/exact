@@ -1,10 +1,8 @@
 //! A text, field or native button as the solvers' measured leaf: the host is asked
 //! through the session's text source, and each answer is kept until the leaf is replaced.
 use super::{flush::ButtonChrome, DriverText};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::rc::Rc;
+use alloc::{boxed::Box, format, string::String};
 use core::cell::{Cell, RefCell};
 use exact_core::{
     layout_seam::{
@@ -555,7 +553,7 @@ impl super::CoreLayoutDriver {
 
     #[cfg(any(exact_host_appkit, exact_button_metrics))]
     pub(crate) fn refresh_text_leaves(&mut self) {
-        let leaves: Vec<_> = self
+        let leaves: alloc::vec::Vec<_> = self
             .nodes
             .iter()
             .filter_map(|(_, meta)| {

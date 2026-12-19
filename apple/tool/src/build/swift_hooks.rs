@@ -484,12 +484,8 @@ impl SwiftHooks {
         }
         if self.sdui {
             out.push_str("typealias ExactSduiHostRef = ExactSduiSessionBridge\n");
-            out.push_str("@inline(__always) func makeExactSduiBridge(_ sessionId: UInt64, _ envelopeDigest: UInt64, _ viewportHeight: CGFloat) -> ExactSduiSessionBridge {\n");
-            out.push_str("  ExactSduiSessionBridge(sessionId: sessionId, envelopeDigest: envelopeDigest, viewportHeight: viewportHeight)\n");
-            out.push_str("}\n");
         } else {
             out.push_str("typealias ExactSduiHostRef = Void\n");
-            out.push_str("@inline(__always) func makeExactSduiBridge(_ sessionId: UInt64, _ envelopeDigest: UInt64, _ viewportHeight: CGFloat) -> ExactSduiHostRef {}\n");
         }
         out.push_str("extension SessionView {\n");
         let _ = writeln!(
@@ -541,15 +537,6 @@ impl SwiftHooks {
             out.push_str("  }\n");
             out.push_str("  func glyphTextFace(_ id: UInt32) { syncGlyphTextFace(id) }\n");
             out.push_str("  func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) { touched.formUnion(revision.glyph_lines.map(\\.node)) }\n");
-            if self.tier2_stress_lab {
-                out.push_str("  func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) { runTier2BenchIfRequested(raw) }\n");
-                out.push_str(
-                    "  func bringTier2OverlayToFront() { bringTier2StressLabToFront() }\n",
-                );
-            } else {
-                out.push_str("  @inline(__always) func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}\n");
-                out.push_str("  @inline(__always) func bringTier2OverlayToFront() {}\n");
-            }
         } else {
             out.push_str("  @inline(__always) func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }\n");
             match (self.inline_controls, menu_interactions) {
@@ -569,6 +556,11 @@ impl SwiftHooks {
             out.push_str("  @inline(__always) func glyphTextFace(_ id: UInt32) {}\n");
             out.push_str("  @inline(__always) func addGlyphTextTouched(_ touched: inout Set<UInt32>, _ revision: Revision) {}\n");
             out.push_str("  @inline(__always) func resetRecycledGlyphText(_ view: UIView) {}\n");
+        }
+        if self.tier2_text && self.tier2_stress_lab {
+            out.push_str("  func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) { runTier2BenchIfRequested(raw) }\n");
+            out.push_str("  func bringTier2OverlayToFront() { bringTier2StressLabToFront() }\n");
+        } else {
             out.push_str("  @inline(__always) func runTier2BenchIfNeeded(_ raw: UnsafeMutableRawPointer) {}\n");
             out.push_str("  @inline(__always) func bringTier2OverlayToFront() {}\n");
         }

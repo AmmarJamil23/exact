@@ -1,9 +1,7 @@
 //! The session's turns on its core: its layout turns, the host's publication, and the
 //! core's records of its transactions.
 use super::{Demand, Session};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{boxed::Box, string::String, vec::Vec};
 use exact_core::layout_seam::Constraints;
 use exact_core::{CoreSession, SlotId};
 

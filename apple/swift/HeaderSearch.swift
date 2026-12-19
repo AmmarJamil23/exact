@@ -297,16 +297,26 @@ func preserveSidebarEdit(_ primary: UINavigationController) {
         field.offset(from: field.beginningOfDocument, to: range.end)
       )
     } : nil
-  DispatchQueue.main.async { [weak primary, weak search, weak host, weak window] in
+  DispatchQueue.main.async {
+    [weak primary, weak search, weak host, weak window, weak prior = field] in
     guard let window, window.isKeyWindow, !window.isHidden,
       window.windowScene?.activationState != .background,
       let search, search.isActive,
       primary?.topViewController?.navigationItem.searchController === search,
       let host, search.events.current(search.searchBar) === host, let field = search.events.editor,
-      field.window === window, !field.isFirstResponder, field.text == text,
-      host.textInputPermitsEdit(field), KeyboardHost.firstResponder(in: window) == nil,
-      field.becomeFirstResponder()
+      field.window === window, field.text == text, host.textInputPermitsEdit(field)
     else { return }
+    // On expansion UIKit can focus a replacement with the caret at the end.
+    // Leave a surviving field or a new selection alone.
+    if field.isFirstResponder {
+      guard field !== prior, let caret = field.selectedTextRange, caret.isEmpty,
+        field.compare(caret.start, to: field.endOfDocument) == .orderedSame
+      else { return }
+    } else {
+      guard KeyboardHost.firstResponder(in: window) == nil, field.becomeFirstResponder() else {
+        return
+      }
+    }
     if let (start, end) = selection, field.markedTextRange == nil, field.text == text,
       let from = field.position(from: field.beginningOfDocument, offset: start),
       let to = field.position(from: field.beginningOfDocument, offset: end),

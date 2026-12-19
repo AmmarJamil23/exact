@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const CLOCK: &str = include_str!("FoldClock.swift");
 pub const STRIPS: &str = concat!(
     include_str!("../../../swift/ScrollPositionAxes.swift"),
     include_str!("../../../swift/ScrollPosition.swift"),
@@ -355,8 +356,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_horiz",
-            "if let ys = ySplit, ys.start > 0, ys.end < h {",
-            "if false, let ys = ySplit, ys.start > 0, ys.end < h {",
+            "ySplit = (relY, relY + f.height)",
+            "ySplit = nil",
             "tabletop",
             false,
         ),
@@ -404,8 +405,8 @@ pub fn compile_seeds(
         ),
         (
             "s1_fold_host_seed_visible_ancestor",
-            "cur = v.superview",
-            "cur = nil",
+            r"sequence(first: view, next: \.superview)",
+            "[view]",
             "hidden ancestor wrapper ran a fold spring",
             true,
         ),
@@ -588,6 +589,8 @@ pub fn compile_applier_probe(
             "-import-objc-header".to_owned(),
             tmp.join("ProbeBridge.h").to_str().unwrap().to_owned(),
         ];
+        let clock = probe_path.with_file_name("FoldClock.swift");
+        args.push(clock.to_str().unwrap().to_owned());
         for file in files {
             args.push(file.to_str().unwrap().to_owned());
         }

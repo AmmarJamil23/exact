@@ -520,26 +520,26 @@ impl PlistOptions {
         self
     }
 
-    /// Derive `UIBackgroundModes` and deduplicated physical `BGTaskSchedulerPermittedIdentifiers`
-    /// slots from `background_tasks`.
+    pub fn add_background_modes(&mut self, modes: impl IntoIterator<Item = String>) {
+        self.background_modes.extend(modes);
+        self.background_modes.sort_unstable();
+        self.background_modes.dedup();
+    }
+
     pub fn with_background_tasks(
         mut self,
         manifest: &contract::Manifest,
     ) -> Result<Self, StampError> {
         let tasks = background_tasks_from_manifest(&self.bundle_id, manifest)?;
         let slots = ios_background_slots(&tasks);
-        let mut modes = BTreeSet::new();
-        for slot in &slots {
-            modes.insert(
-                if slot.processing {
-                    "processing"
-                } else {
-                    "fetch"
-                }
-                .to_owned(),
-            );
-        }
-        self.background_modes = modes.into_iter().collect();
+        self.add_background_modes(slots.iter().map(|slot| {
+            if slot.processing {
+                "processing"
+            } else {
+                "fetch"
+            }
+            .to_owned()
+        }));
         self.background_task_identifiers = slots.into_iter().map(|s| s.identifier).collect();
         Ok(self)
     }

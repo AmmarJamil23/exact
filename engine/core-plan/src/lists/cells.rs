@@ -1,10 +1,8 @@
 //! A cells list supplies the padding its row's author left unsaid. Compile that
 //! decision against the host's metric column once for each row declaration.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{RegionLinks, StyleColumn};
+use alloc::{boxed::Box, vec::Vec};
 use core::any::Any;
 use exact_core::keyed::tree::Node;
 use exact_core::scene_delta::Field;

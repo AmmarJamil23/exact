@@ -675,6 +675,11 @@ lines. Only “Report” should be italic. Change `order_id` to `_id` on
 one line and to `order_` several lines below. The words between the
 underscores become italic. Undo the second edit to remove that span.
 
+Try `*Report* at C:\reports\order_id if 0 < count && price > 2`.
+The path and comparisons should stay plain as you edit them. Change
+`Report` to `Update` and undo. Both words should appear in italics.
+A `>` at the start of a line can still introduce a quote.
+
 In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
 on one line and `the museum*` on the next. The words on both lines
 are italic. Start the second line with `- [ ] ` to make a separate

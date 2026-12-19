@@ -164,11 +164,11 @@ fn flex_labels(
         Edit::AutoHeight { .. } => {
             for &root in roots {
                 let child = &computed[only_child(doc, root)?].style;
+                let height = usize::from(!child.writing.mode.is_vertical());
                 if !direct(root)
                     || computed[root].style.display != Display::Block
                     || child.display != Display::Flex
-                    || child.writing.mode.is_vertical()
-                    || !child.size[1].is_percentage()
+                    || !child.size[height].is_percentage()
                 {
                     return None;
                 }

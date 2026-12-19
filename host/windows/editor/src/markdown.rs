@@ -176,12 +176,14 @@ fn independent(source: &str) -> bool {
             b'*' if before().is_whitespace() && after().is_whitespace() => (),
             b'~' if before() != '~' && after() != '~' => (),
             b'[' | b']' => brackets += 1,
-            b'\\' | b'<' | b'>' => return false,
             b'`' | b'*' | b'_' | b'~' => markers += 1,
             _ => {}
         }
     }
-    if md::has_fence_marker(source) || md::has_table_rule(source) {
+    // Escapes and angle links stop at a line break. A quote prefix
+    // can change which paragraph the next line continues.
+    let quoted = source.contains('>') && source.lines().any(|s| s.trim_start().starts_with('>'));
+    if quoted || md::has_fence_marker(source) || md::has_table_rule(source) {
         return false;
     }
     if markers == 0 && brackets == 0 && !source.contains("://") {

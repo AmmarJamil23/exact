@@ -1306,8 +1306,8 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     assert_ne!(hidden, kb_src);
     let hidden_bin = compile_full(tmp.path(), &hidden, "keyboard_hidden");
     let steal = kb_src.replace(
-        "host.textInputPermitsEdit(field), KeyboardHost.firstResponder(in: window) == nil,",
-        "host.textInputPermitsEdit(field),",
+        "KeyboardHost.firstResponder(in: window) == nil, field.becomeFirstResponder()",
+        "field.becomeFirstResponder()",
     );
     assert_ne!(steal, kb_src);
     let steal_bin = compile_full(tmp.path(), &steal, "keyboard_steal");
@@ -1323,6 +1323,9 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
     );
     assert_ne!(selection, kb_src);
     let selection_bin = compile_full(tmp.path(), &selection, "keyboard_selection");
+    let lost = kb_src.replace("guard field !== prior,", "guard false, field !== prior,");
+    assert_ne!(lost, kb_src);
+    let lost_bin = compile_full(tmp.path(), &lost, "keyboard_focused_selection");
     let copy_mark = kb_src.replacen("field.markedTextRange == nil", "true", 1);
     assert_ne!(copy_mark, kb_src);
     let copy_mark_bin = compile_full(tmp.path(), &copy_mark, "keyboard_copy_mark");
@@ -1429,6 +1432,7 @@ fn ios_keyboard_notifications_resize_viewport_and_update_fold_host() {
             &duplicate_layout_bin,
             "unchanged keyboard reclaimed a manual scroll",
         ),
+        (&lost_bin, "expanding search lost the selection"),
         (&selection_bin, "replacement field lost the selection"),
         (&copy_mark_bin, "copied a selection from marked text"),
         (&overwrite_bin, "overwrote the new composition"),

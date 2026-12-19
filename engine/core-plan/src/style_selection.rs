@@ -1,8 +1,6 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId, StyleId};
 use crate::{support, AdmissionHost};
+use alloc::{format, string::String, vec, vec::Vec};
 use exact_core::layout_seam::eligibility::BoxSummary;
 use exact_plan::{BindingKind, BindingsId, BindingsRow, NodesRow, Plan};
 

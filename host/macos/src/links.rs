@@ -932,6 +932,11 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
     }
 
     if selected.tier2 {
+        swift.push_str(if selected.worker_engine {
+            "let macTier2FontRef = exact_worker_font_ref\n"
+        } else {
+            "let macTier2FontRef = exact_session_font_ref\n"
+        });
         swift.push_str(
             r#"func hasGlyphLinesRow(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
   exact_snapshot_row(snapshot.raw, SceneTable.glyphlines.rawValue, UInt64(id)) != nil
@@ -939,33 +944,11 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
 func addGlyphTextTouched(_ set: inout Set<UInt32>, _ revision: Revision) {
   for row in revision.glyph_lines { set.insert(row.node) }
 }
-"#,
-        );
-        let font_ref = if selected.worker_engine {
-            "exact_worker_font_ref"
-        } else {
-            "exact_session_font_ref"
-        };
-        swift.push_str(&format!(
-            "func macTier2FontRef(_ session: UnsafeMutableRawPointer, _ face: UInt32, _ sizeBits: UInt32) -> UnsafeRawPointer? {{ {font_ref}(session, face, sizeBits) }}\n"
-        ));
-        swift.push_str(
-            r#"
 func makeMacGlyphTextView() -> NSView { MacGlyphTextView(frame: .zero) }
 func isMacGlyphTextView(_ view: NSView) -> Bool { view is MacGlyphTextView }
 func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool {
   guard let glyphView = view as? MacGlyphTextView else { return false }
-  var ink = (snapshot.row(id, .textcolour) as ExactSceneTextColour?).map { ($0.light, $0.dark) }
-  if ink == nil {
-    var at = Int64(id)
-    while at >= 0 {
-      if snapshot.role(UInt32(at)) == .link {
-        ink = (0x0066_CCFF, 0x409C_FFFF)
-        break
-      }
-      at = snapshot.parent(UInt32(at))
-    }
-  }
+  let ink = snapshot.textInk(id)
   glyphView.axHidden = snapshot.isAccessibilityHidden(id)
   glyphView.apply(
     wire: snapshot.sideText(id, .glyphlines),
@@ -1153,10 +1136,10 @@ func postMacImageSizes(
 
     if selected.vectors {
         swift.push_str(r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { kind == SceneKind.svg.rawValue }
-func makeMacVectorView(_ id: UInt32) -> NSView { SceneVectorView(nodeId: id, frame: .zero) }
+func makeMacVectorView() -> NSView { SceneVectorView(frame: .zero) }
 func isMacVectorView(_ view: NSView) -> Bool { view is SceneVectorView }
-func resetRecycledMacVector(_ view: NSView, newId: UInt32) {
-  (view as? SceneVectorView)?.resetForRecycle(newId: newId)
+func resetRecycledMacVector(_ view: NSView) {
+  (view as? SceneVectorView)?.resetForRecycle()
 }
 func macVectorStore(_ host: SessionView) -> MacVectorStore {
   let store = (host.vectorStoreStorage as? MacVectorStore) ?? MacVectorStore()
@@ -1226,9 +1209,9 @@ func addVectorTouched(_ set: inout Set<UInt32>, _ revision: Revision, _ snapshot
     } else {
         swift.push_str(
             r#"@inline(__always) func isSvgSceneKind(_ kind: UInt32) -> Bool { false }
-@inline(__always) func makeMacVectorView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
+@inline(__always) func makeMacVectorView() -> NSView { NSView() }
 @inline(__always) func isMacVectorView(_ view: NSView) -> Bool { false }
-@inline(__always) func resetRecycledMacVector(_ view: NSView, newId: UInt32) {}
+@inline(__always) func resetRecycledMacVector(_ view: NSView) {}
 @inline(__always) func configureMacVectorView(
   _ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?
 ) -> Bool { false }

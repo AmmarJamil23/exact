@@ -86,7 +86,9 @@ fn build_cached(
                 }
                 Err(errors) => Err(errors
                     .into_iter()
-                    .map(|error| crate::admission::compile_refusal(error, &entry, &app))
+                    .map(|error| {
+                        crate::diagnostic::compiler_refusal(error, &entry, &app, Some(session))
+                    })
                     .collect()),
             }
         }

@@ -1,8 +1,5 @@
 //! A shared value contributes its full extent at each occurrence.
 use super::{Trap, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
 use exact_plan::bytecode::{MAX_STRING, MAX_VALUE_DEPTH, MAX_VALUE_NODES};
 #[derive(Clone, Copy)]

@@ -1,8 +1,5 @@
 //! Run-based structural matching and installation for order-changing replies (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 /// Compact structural order change carried in [`Patch`]: surviving runs `(old, new, len)`,
 /// the final length, and the newly inserted occurrences by `(new_index, identity)`.

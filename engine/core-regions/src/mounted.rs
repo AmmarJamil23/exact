@@ -1,11 +1,9 @@
 //! Mounted static sites and their event targets.
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-#[cfg(exact_core_no_std)]
 use alloc::collections::BTreeMap as FastMap;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+use alloc::{string::String, vec::Vec};
 use core::cell::RefCell;
 use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};

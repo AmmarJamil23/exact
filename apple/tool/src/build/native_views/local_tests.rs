@@ -1221,3 +1221,106 @@ fn local_provider_retries_a_recording() -> crate::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn seeded_ios_location_follows_the_selected_recorder() {
+    use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+    let probe = root().join("apple/tool/tests/fixtures/track-probe");
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let entry = app.join("app.contract");
+    for path in [
+        "app.contract",
+        "modules/recorder/module.contract",
+        "modules/recorder/ios/Recorder.swift",
+    ] {
+        let dest = app.join(path);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(probe.join(path), dest).unwrap();
+    }
+    let mut manifest = contract::Manifest::read(&probe).unwrap();
+    let key = "NSLocationWhenInUseUsageDescription";
+    let grant = "geolocation.background-updates";
+    let compile = |doc: &serde_json::Value| {
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    let plist = |packages: &Packages, manifest: &contract::Manifest| {
+        let mut opts = PlistOptions::minimal(&manifest.id, &manifest.name)
+            .with_background_tasks(manifest)
+            .unwrap();
+        packages.apply_plist(&mut opts);
+        render_info_plist(&opts)
+    };
+    let recorder = ios(&compile(&manifest.json), app).unwrap();
+    let xml = plist(&recorder, &manifest);
+    assert!(xml.contains("<key>UIBackgroundModes</key><array><string>location</string></array>"));
+    assert!(!xml.contains("BGTaskSchedulerPermittedIdentifiers"));
+    assert!(!recorder.needs_capture_permission());
+    assert!(recorder.providers[0]
+        .bindings
+        .contains("case \"start\":\n    guard context.userActivation && context.foreground"));
+
+    let map = app.join("modules/map");
+    fs::create_dir_all(map.join("ios")).unwrap();
+    fs::write(map.join("ios/Map.swift"), "").unwrap();
+    fs::write(
+        map.join("module.contract"),
+        "module:\n  requires geolocation\n  async locate() -> bool\n",
+    )
+    .unwrap();
+    manifest.json["packages"] = serde_json::json!(["local/map", "local/recorder"]);
+    manifest.json["link"] = serde_json::json!(["local/map"]);
+    manifest.json["apple"]["permissions"][key] = "  Record the route while locked.  ".into();
+    manifest.json["background_tasks"] = serde_json::json!([
+        {"id":"sync","kind":"refresh","handler":"sync"},
+        {"id":"upload","kind":"processing","handler":"upload"}
+    ]);
+    let both = ios(&compile(&manifest.json), app).unwrap();
+    let xml = plist(&both, &manifest);
+    assert!(xml.contains(&format!(
+        "<key>{key}</key><string>Record the route while locked.</string>"
+    )));
+    assert!(xml.contains(
+        "<key>UIBackgroundModes</key><array><string>fetch</string>\
+         <string>location</string><string>processing</string></array>"
+    ));
+    assert!(xml.contains(
+        "<key>BGTaskSchedulerPermittedIdentifiers</key><array>\
+         <string>org.example.trackprobe.processing.network</string>\
+         <string>org.example.trackprobe.refresh</string></array>"
+    ));
+
+    manifest
+        .json
+        .as_object_mut()
+        .unwrap()
+        .remove("background_tasks");
+    fs::write(&entry, "component App:\n  view:\n    text \"Map\"\n").unwrap();
+    for link in [serde_json::json!([]), serde_json::json!(["local/map"])] {
+        manifest.json["link"] = link;
+        let unused = compile(&manifest.json);
+        let errors = crate::admit_ios_plan(&unused, app, false).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(grant)),
+            "{errors:?}"
+        );
+    }
+    manifest.json["grants"] = serde_json::json!(["geolocation"]);
+    let remaining = ios(&compile(&manifest.json), app).unwrap();
+    let mut expected = PlistOptions::minimal(&manifest.id, &manifest.name);
+    expected
+        .usage_descriptions
+        .insert(key.into(), "Record the route while locked.".into());
+    assert_eq!(plist(&remaining, &manifest), render_info_plist(&expected));
+    assert_eq!(remaining.providers.len(), 1);
+    assert_eq!(remaining.providers[0].module, "LocalMap");
+    let release = |p: &Packages| {
+        serde_json::from_slice::<local::Release>(p.receipt.as_ref().unwrap()).unwrap()
+    };
+    let (full, subset) = (release(&both), release(&remaining));
+    full.check(&subset).unwrap();
+    assert!(subset
+        .delivery_capabilities()
+        .is_subset(&full.delivery_capabilities()));
+}

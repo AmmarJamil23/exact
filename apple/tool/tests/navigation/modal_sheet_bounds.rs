@@ -477,6 +477,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "setViewController(detail, for: .compact)",
         "setViewController(UINavigationController(), for: .compact)",
     )?;
+    let search_seed = collapse_seed(
+        "search-seed",
+        "frames.isEmpty || (adjacent",
+        "false || (adjacent",
+    )?;
     let back_seed = collapse_seed(
         "back-seed",
         "clear()\n    return proposed",
@@ -695,7 +700,9 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
     };
     let bars_view_seed = bar_seed(
         "bars-view-seed",
-        &["isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true"],
+        &[
+            "isRefreshControlHook(self, v) || UInt32(exactly: v.tag).map({ views[$0] === v }) == true",
+        ],
     )?;
     let bars_repeat_seed = bar_seed(
         "bars-repeat-seed",
@@ -829,6 +836,13 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             assert!(
                 compact.iter().any(|f| f == "lost compact detail"),
                 "unrelated compact stack escaped the handoff check: {compact:?}"
+            );
+            let search = run_probe(&mut device, &search_seed, &["--only=collapse"])?;
+            assert!(
+                search
+                    .iter()
+                    .any(|f| f == "fold replaced the active search split"),
+                "search split loss escaped the fold check: {search:?}"
             );
             let back = run_probe(&mut device, &back_seed, &["--only=collapse"])?;
             assert!(

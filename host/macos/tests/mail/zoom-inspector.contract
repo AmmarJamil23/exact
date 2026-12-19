@@ -45,6 +45,7 @@ component App:
             column id="inspector-probe" testId="local" position="absolute" top=0 left=0 width=4 height="var(--exact-safe-area-inset-top, 0px)"
             column position="absolute" bottom=30 right=0:
               button "Larger" press=zoom(1.25) testId="larger"
+              button "Middle" press=zoom(0.75) testId="middle"
               button "Smaller" press=zoom(0.5) testId="smaller"
               button "Reset" press=zoom(1) testId="reset"
               text `${round(columnTop(chain, 0))},${round(columnTop(chain, 1))},${round(splitLeft(chain))},${round(relationTop(chain, "session"))},${round(relationTop(chain, "window"))}` testId="reported"

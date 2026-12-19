@@ -70,18 +70,10 @@ pub fn separate(s: &BoxStyle) -> bool {
         // CSS Box Alignment 3 §5.1: a block container with content
         // alignment establishes an independent formatting context.
         || s.align_content != AlignContent::Normal
+        || s.display.is_flex_or_grid()
         || matches!(
             s.display,
-            Display::FlowRoot
-                | Display::Flex
-                | Display::InlineFlex
-                | Display::Grid
-                | Display::InlineGrid
-                | Display::GridLanes
-                | Display::InlineGridLanes
-                | Display::InlineBlock
-                | Display::Table
-                | Display::TableCell
+            Display::FlowRoot | Display::InlineBlock | Display::Table | Display::TableCell
         )
         || s.is_scroll_container()
         || s.establishes_columns()

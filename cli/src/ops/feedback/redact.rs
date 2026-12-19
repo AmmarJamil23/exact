@@ -448,13 +448,15 @@ fn redact_known_tokens(input: &str) -> (String, usize) {
             while i < bytes.len() && is_token_char(bytes[i]) {
                 i += 1;
             }
-            let tok = &input[start..i];
+            // A trailing dot ends the sentence, not the token.
+            let tok = input[start..i].trim_end_matches('.');
             if looks_like_known_secret_token(tok) {
                 out.push_str("[redacted]");
                 matches += 1;
             } else {
                 out.push_str(tok);
             }
+            out.push_str(&input[start + tok.len()..i]);
         } else {
             let ch = input[i..].chars().next().unwrap();
             out.push(ch);
@@ -525,16 +527,6 @@ fn char_class(b: u8) -> u8 {
     }
 }
 
-#[test]
-fn masks_short_header_credentials() {
-    let report = redact_text(
-        "X-API-Key: demo\nAuthorization: Bearer  test\nProxy-Authorization: Basic   YTpi ok",
-    );
-    assert_eq!(report.redacted, "X-API-Key: [redacted]\nAuthorization: Bearer  [redacted]\nProxy-Authorization: Basic   [redacted] ok");
-    assert_eq!(report.secret_matches, 3);
-    assert_eq!(redact_text(&report.redacted).secret_matches, 0);
-    assert_eq!(
-        redact_text("--api-key=demo").redacted,
-        "--api-key=[redacted]"
-    );
-}
+#[cfg(test)]
+#[path = "redact_tests.rs"]
+mod tests;

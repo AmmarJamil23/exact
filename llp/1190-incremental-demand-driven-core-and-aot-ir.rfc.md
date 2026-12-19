@@ -595,8 +595,9 @@ width change. Rolling back either restores the complete driver
 A keyed tree walk keeps the last published slot in each of 32
 buckets indexed by declaration. A changed block may reuse that slot's
 computed style only if both slots are live and their layout kind,
-style program, selector state, inline operands and inherited inputs
-match. The slots must share a parent or their parents must share the
+style program, inline operands and inherited inputs match. If the
+program reads any selector state, both states must match in full.
+The slots must share a parent or their parents must share the
 same computed style. A collision can cost a miss. Each box still
 updates its own subscriptions, descendants, geometry and undo record.
 The walk discards the slot references when it ends.
@@ -612,14 +613,16 @@ published slot with matching fields, values and declaration boundary.
 Keep these operands separate from the computed style so a different
 parent can still supply different inherited values. A single entering
 row needs no shared block for its children. For 24 equal wrappers with
-one child each and one exceptional child height, resolve four operands
+one child each and one exceptional child height, appending or
+prepending the wrappers must resolve four operands
 and compute four styles. A failed edit must leave both children unchanged
 and a later edit must affect only its target
 (`prepared_mounts_compute_only_changed_declarations`).
 
 The repeated row test changes one height and then restores it. At
-both 12 and 120 rows, the first row, each height change and the last
-child need four cascades in total. Distinct widths need one per row.
+both 12 and 120 rows, the first row and the two changes need three
+cascades in total. No rule reads the last-child flag. Distinct widths
+need one cascade per row.
 Separate checks cover stale slots, different programs, inherited
 colors, hover and rollback.
 
@@ -1244,6 +1247,18 @@ handler addresses with the scene. A refusal leaves all three intact.
 Window hooks keep their own accounting. With a 91-item selection projected
 to flags, changing two flags skips 89 three-node rows even when the header
 appears or disappears (`selection_reuses_unchanged_items_beside_a_conditional_header`).
+
+A keyed item can also keep the children of a conditional container.
+The item owns no local slots and contains just one two-way conditional.
+Each arm has one fixed container and can own local slots. When the item
+needs work, evaluate the condition and the selected container again.
+A change of item value or arm discards the saved children. So does any
+local write during this replay, since an event handler can capture an
+enclosing local without reading it for display. A partially rendered
+item keeps its place in the loop and places its changed children inside
+the container. The hover case skips at least 13 nodes on a display
+change beside a conditional header and agrees with a full render after
+switching arms (`a_display_change_after_hover_reuses_clean_children`).
 
 A window beside the loop keeps its own charge and subscriptions. In a
 30-item loop, changing two flags skips the other 28 three-node rows.

@@ -667,6 +667,11 @@ impl StyleSite {
         };
         self.update(state, input, value)
     }
+    pub(crate) fn reads_state(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|ir| !ir.subscriptions.is_empty())
+    }
     pub(crate) fn ptr_key(&self) -> usize {
         self.0.as_ref().map_or(0, |ir| Rc::as_ptr(ir) as usize)
     }

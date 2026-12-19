@@ -358,11 +358,7 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
             assert_eq!(engine.keyboard_policy(), expected);
         }
         assert_eq!(engine.tests.policy_scans.get(), 1, "{decl:?}");
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         {
             use exact_engine_api::Engine;
             let mut engine = engine;

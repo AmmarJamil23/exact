@@ -794,15 +794,27 @@ In Landmarks the list ended at 374 points folded and 405 open. The first result 
 
 A separate two-column UIKit split with a search controller lost keyboard focus on collapse. Restoring focus after collapse and expansion kept the field editable. In that trial the total number of observed live layers on reopening stayed between 224 and 225.
 
-A Landmarks trial kept the split mounted with no selected detail and asked UIKit to show the primary on collapse. Asking the active field to resume after each change left only one detached Close button. All six folds lost the keyboard, yet the list still stopped at 374. On reopening the field measured 220 points wide instead of 587. Keep the current handoff until a replacement preserves the keyboard, the native editor frame and the list clearance together (LLP 1263.001 D1).
+A Landmarks trial kept the split mounted with no selected detail and asked UIKit to show the primary on collapse. Asking the active field to resume after each change left only one detached Close button. All six folds lost the keyboard, yet the list still stopped at 374. On reopening the field measured 220 points wide instead of 587. Check the keyboard, the native editor frame and the list clearance together (LLP 1263.001 D1).
 
-With UI automation disconnected, activate search and insert `e` through the field. Across six round trips the detached Close count again reached seven. The focused field measured 362 points folded and 587 open. Resigning before both transfers held the count at one but left the reopened field at 216 points and the results heading out of view. Resigning only on the way out of the split still left seven buttons. Resigning only on the way in lost focus during the run. Keep the native handoff. These observations do not establish a cause for the animation wait.
+With UI automation disconnected, activate search and insert `e` through the field. Across six round trips the detached Close count again reached seven. The focused field measured 362 points folded and 587 open. Resigning before both transfers held the count at one but left the reopened field at 216 points and the results heading out of view. Resigning only on the way out of the split still left seven buttons. Resigning only on the way in lost focus during the run. These observations do not establish a cause for the animation wait.
 
 ### R105. Who settles a marked range when the toolbar changes?
 
 On the Duo simulator with iOS 27.2, start once open and once folded. In the active search field insert `e`, then call `setMarkedText` with `u` and the caret after it. Check the first responder, field identity, text, marked substring and caret offset before and after changing posture. Repeat in a two-column UIKit split with the search controller on the primary navigation item. Let that split collapse to the primary and resume editing after collapse or expansion if necessary.
 
 In both directions, both applications started with `eu` and a marked `u`. Each settled with a different focused field, `eu`, no marked range and the caret at offset two. Landmarks showed the three Europe results. The replacement field measured 362 points folded and 587 open in both applications. The native input owns this transition. Recreating the old mark would start a composition in a different input. This probe exercises a programmatic mark. Check candidate selection with a live input method separately.
+
+### R106. Can the same split own search through a fold?
+
+On Duo with iOS 27.2, use the primary for collapse while search has no selected detail. Keep the split attached even during the interval when UIKit has expanded and the projection still has no columns. Repeat R104. All twelve stops had one keyboard and a reachable first result. The field measured 362 points folded and 587 open. The visible list ended at 374 and 405 respectively. The count of detached Close buttons stayed at one across six round trips. With the sidebar detached on each fold it reached seven.
+
+Check the selection separately. By the expansion delegate callback the old field had left its window. UIKit focused its replacement with the caret at the end and typing `e` changed a selected `europe` to `europee`. Capturing before the size transition and restoring the selection into a replacement at the end caret gave `e` after both moves. In separate trials, opening Alps while folded and returning kept the query and results. Closing search while folded and reopening left the keyboard and results dismissed.
+
+### R107. What clips a card before the context menu opens?
+
+Hold Mount Fuji in the Asia row on the iPhone 17 Pro simulator with iOS 27.2. The card widened while its top and bottom stayed at the original row edges. The rounded corners returned as the menu appeared. Returning a preview with the default target reproduced the same cut.
+
+Target the enclosing controller and convert the live center and axes as for a drag. Both edges and the shadow clear the row during the initial lift. In the link menu probe, scroll and scale the strip between configuration and highlight. Require the original control, a clear background and the transformed target outside the clipping strip. Disable the link and require no custom highlight.
 
 ## Confidence and exit criteria
 

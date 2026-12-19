@@ -4,9 +4,6 @@
 //! walking it. The projection's items stay in preorder: each changed parent's run of
 //! changed children is one splice of the items, and the rows after it move by its length.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use exact_core::scene_delta::PendingChange;
 use exact_core::scene_names::StagedNumbers;

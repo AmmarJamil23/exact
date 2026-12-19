@@ -1,8 +1,6 @@
 //! Static publications in the same mount order as the session.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId};
+use alloc::vec::Vec;
 use exact_core::layout_seam::LayoutKind;
 use exact_plan::{BindingKind, EventKind, NodesId, Opcode, Plan, StrId};
 

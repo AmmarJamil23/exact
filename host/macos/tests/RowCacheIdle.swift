@@ -44,14 +44,15 @@ extension MacRowImages {
   fileprivate var pendingTrim: Timer? { trim }
 }
 
-private func imageBytes(_ img: CGImage) -> Data {
-  let w = img.width
+private func imageBytes(_ img: CGImage, paddedTo width: Int? = nil) -> Data {
+  let w = width ?? img.width
+  precondition(img.width <= w)
   let h = img.height
   let ctx = CGContext(
     data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
     space: CGColorSpaceCreateDeviceRGB(),
     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-  ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+  ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: h))
   return Data(bytes: ctx.data!, count: w * h * 4)
 }
 

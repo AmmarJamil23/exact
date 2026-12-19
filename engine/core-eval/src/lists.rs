@@ -5,9 +5,7 @@
 //! VM's to charge (`vm.rs`, the `Call` arm), as it charges `join`'s, whose
 //! text is built here too.
 
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{string::String, vec::Vec};
 use exact_plan::Value;
 
 /// Why `join` refused.

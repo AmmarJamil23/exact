@@ -20,6 +20,7 @@ pub struct Packages {
     pub(in crate::build) legacy: Vec<PathBuf>,
     pub(super) legacy_root: Option<PathBuf>,
     pub purposes: BTreeMap<String, String>,
+    background_modes: BTreeSet<String>,
     pub(super) routes: BTreeMap<String, String>,
     pub callbacks: BTreeSet<String>,
     pub(super) installed_abi: bool,
@@ -243,6 +244,7 @@ fn resolve_packages(
         let access = provider.access;
         result.temporary_files |= provider.temporary_files;
         result.purposes.extend(access.purposes);
+        result.background_modes.extend(access.background_modes);
         result.callbacks.extend(access.schemes);
         let grants = access
             .names
@@ -527,6 +529,15 @@ impl Packages {
         args.insert(0, object.display().to_string());
         self.write_receipt(ctx)?;
         Ok(args)
+    }
+
+    pub(in crate::build) fn apply_plist(&self, opts: &mut exact_apple_stamp::plist::PlistOptions) {
+        opts.usage_descriptions.extend(self.purposes.clone());
+        opts.add_background_modes(self.background_modes.iter().cloned());
+        opts.authentication_schemes = self.callbacks.iter().cloned().collect();
+        for scheme in self.url_schemes() {
+            opts.add_url_scheme(&scheme);
+        }
     }
 
     pub fn has_hatches(&self) -> bool {

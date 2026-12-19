@@ -2,6 +2,17 @@ import AppKit
 import QuartzCore
 
 extension Snapshot {
+  func textInk(_ id: UInt32, link: Bool? = nil) -> (UInt32, UInt32)? {
+    if let ink: ExactSceneTextColour = row(id, .textcolour) { return (ink.light, ink.dark) }
+    if link == false && !hasTable(.authored) { return nil }
+    var at = link == false ? parent(id) : Int64(id)
+    while at >= 0 {
+      if link == true || role(UInt32(at)) == .link { return (0x0066_CCFF, 0x409C_FFFF) }
+      at = parent(UInt32(at))
+    }
+    return nil
+  }
+
   func displayNone(_ id: UInt32) -> Bool {
     let authored: ExactSceneAuthored? = row(id, .authored)
     return (authored?.state ?? 0) & macDisplayNoneMask != 0
@@ -875,7 +886,7 @@ extension SessionView {
     }
 
     if isImageSceneKind(node.kind) { return reuse(isMacImageView) { makeMacImageView(id) } }
-    if isSvgSceneKind(node.kind) { return reuse(isMacVectorView) { makeMacVectorView(id) } }
+    if isSvgSceneKind(node.kind) { return reuse(isMacVectorView) { makeMacVectorView() } }
     if let surface = macReaderView(node.kind, existing) ?? macNativeView(node.kind, existing)
       ?? macFormControlView(node.kind, existing, id)
     {
@@ -998,7 +1009,6 @@ extension SessionView {
     _ view: NSView, id: UInt32, node: ExactSceneNode, snapshot: Snapshot,
     fonts: inout MacUpdateFonts, fresh: Bool = false
   ) throws -> CGFloat {
-    let hasAuthored = snapshot.hasTable(.authored)
     let disabled = (node.flags & SceneFlag.disabled) != 0
     let inert = snapshot.inert(id)
     let closedDialog = macosHasDialogs && isClosedAppDialog(self, id, snapshot)
@@ -1080,31 +1090,17 @@ extension SessionView {
       let ts: ExactSceneTextStyle? = snapshot.row(id, .textstyle)
       let clampInfo = snapshotTextStyleExtra(ts ?? .init())
       let font = fonts.textFont(self, snapshot, id, ts, clampInfo)
-      let ink: ExactSceneTextColour? = snapshot.row(id, .textcolour)
+      let ink = snapshot.textInk(id, link: linkText != nil)
       let effectiveClamp = macWhitespaceIsNowrap(clampInfo.whitespace) ? 1 : Int(clampInfo.clamp)
       let rawText = snapshot.text(id)
       let runs =
         linkText != nil && rawText.isEmpty
         ? MacInlineRuns() : MacInlineRuns(self, snapshot, id, rawText, &fonts)
-      let isInsideLink: Bool = {
-        if ink != nil { return false }
-        if linkText != nil { return true }
-        guard hasAuthored else { return false }
-        var at = snapshot.parent(id)
-        while at >= 0 {
-          if snapshot.role(UInt32(at)) == .link { return true }
-          at = snapshot.parent(UInt32(at))
-        }
-        return false
-      }()
-      let defaultLinkLight: UInt32 = 0x0066_CCFF
-      let defaultLinkDark: UInt32 = 0x409C_FFFF
       textView.axHidden = linkText != nil || axHidden
       textView.configure(
         text: rawText, font: font,
-        lightInk: ink?.light ?? (isInsideLink ? defaultLinkLight : 0),
-        darkInk: ink?.dark ?? (isInsideLink ? defaultLinkDark : 0),
-        hasInk: ink != nil || isInsideLink, alignment: macTextAlignment(ts),
+        lightInk: ink?.0 ?? 0, darkInk: ink?.1 ?? 0, hasInk: ink != nil,
+        alignment: macTextAlignment(ts),
         decoration: clampInfo.decoration, spacing: clampInfo.spacing,
         lineHeight: clampInfo.lineHeightSet != 0 ? CGFloat(clampInfo.lineHeight) : nil,
         clamp: effectiveClamp, ellipsis: clampInfo.overflow == 1, whitespace: clampInfo.whitespace,
@@ -1143,7 +1139,8 @@ extension SessionView {
       if macosHasMaterial { applyAppMaterialOnBox(box, id, snapshot, self, closed: closedDialog) }
 
       var (role, subrole) = mapAppKitRole(
-        !hasAuthored && node.kind == SceneKind.box.rawValue ? .none : snapshot.role(id),
+        node.kind == SceneKind.box.rawValue && !snapshot.hasTable(.authored)
+          ? .none : snapshot.role(id),
         pressable: pressable, named: { !snapshot.name(id).isEmpty })
       if let progress = box as? SceneProgressView {
         let authored: ExactSceneAuthored? = snapshot.row(id, .authored)

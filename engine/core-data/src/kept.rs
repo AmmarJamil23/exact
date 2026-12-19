@@ -4,11 +4,9 @@
 //! Pure `#![no_std]` with zero extra crate dependencies so `exact-core-data`, `exact-core-plan`,
 //! and `exact-core-engine` keep their strict dependency gate intact.
 
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use alloc::collections::BTreeMap;
-use exact_plan::{Plan, ResourcesRow, Value};
+use super::*;
+use alloc::borrow::ToOwned;
+use exact_plan::ResourcesRow;
 
 /// Magic header for `CoreEngine` kept-answer images (`LLP 1240.002` D4).
 const MAGIC: &[u8; 4] = b"EXKP";

@@ -164,7 +164,7 @@ Implemented in `cli/src/ops/dev/` using Rust standard library `std::net::TcpList
 - **Serving and `routes.json` resolution:**
   - Serves on `127.0.0.1:<port>` (preventing path traversal outside the active generation root).
   - Reads `routes.json` (`[{ pattern, document, status?, redirect? }]`, per `web/src/routes.rs:555-593`) from the active generation:
-    1. Exact static asset path when present on disk.
+    1. For a static asset, exclude the query and percent-decode the path once as UTF-8. Keep a literal `+` intact. Reject parent segments in the decoded path before looking up the file in the active generation.
     2. Matching route in `routes.json`: honors `308` redirects and serves the route's `document` (e.g. `index.html` or `routes/<i>.html` for parametric routes) with its declared status.
     3. Otherwise serves `404.html` (status 404) when present, or a plain 404 response.
   - When the latest build failed (`verdict != Pass`), serves an HTML diagnostic error page (status 500) carrying the formatted diagnostics and the same reload polling script so saving a fix automatically recovers the tab.

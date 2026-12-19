@@ -557,9 +557,6 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
   private var boxPaint: LabelPaint?
   // A new configuration can arrive before AppKit draws the previous one.
   private var paintedBox = false
-  private var raster: (size: CGSize, scale: CGFloat, appearance: NSAppearance)?
-
-  override var wantsUpdateLayer: Bool { true }
 
   func resetForRecycle(live: Bool = false) {
     let reader = MacParagraph.reader(self)
@@ -567,12 +564,12 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     backgroundTransition.reset()
     axHidden = false
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
-    if live, reader == nil, appearance == nil, raster != nil, layer?.contents != nil { return }
+    if live, reader == nil, appearance == nil, bitmap != nil, layer?.contents != nil { return }
     if appearance != nil { appearance = nil }
     label = nil
     boxPaint = nil
-    invalidateImage()
-    layer?.contents = nil
+    inlineHits = MacInlineHits()
+    clearDisplay()
     clearBoxPaint()
   }
 
@@ -610,21 +607,15 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     self.darkInk = darkInk
     self.hasAuthoredInk = hasInk
     boxPaint = paint.map(LabelPaint.init)
-    invalidateImage()
+    invalidateDisplay()
   }
 
-  private func invalidateImage() {
+  override func invalidateDisplay() {
     inlineHits = MacInlineHits()
-    raster = nil
-    needsDisplay = true
+    super.invalidateDisplay()
   }
 
   private var isDark: Bool { macViewIsDark(self) }
-
-  override func viewDidChangeEffectiveAppearance() {
-    super.viewDidChangeEffectiveAppearance()
-    invalidateImage()
-  }
 
   func readerText(_ label: MacLabel, dark: Bool? = nil) -> NSAttributedString {
     let color =
@@ -655,23 +646,6 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     return NSAttributedString(string: label.text, attributes: attrs)
   }
 
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    if window == nil { layer?.contents = nil }
-    invalidateImage()
-  }
-
-  private var rasterScale: CGFloat {
-    macRasterScale(self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
-  }
-
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    let scale = rasterScale
-    if scale != raster?.scale { layer?.contentsScale = scale }
-    if macCoreOffMain || scale != raster?.scale { invalidateImage() }
-  }
-
   override func hitTest(_ point: NSPoint) -> NSView? {
     if let link = inlineHits.link(in: self, at: point) { return link }
     if acceptsWheel { return super.hitTest(point) }
@@ -682,13 +656,7 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
 
   override func layout() {
     super.layout()
-    if MacParagraph.reader(self) != nil {
-      edgeLayers?.layout(self)
-      return
-    }
-    if layer?.contents == nil || raster?.size != bounds.size || raster?.scale != rasterScale {
-      needsDisplay = true
-    }
+    if MacParagraph.reader(self) != nil { edgeLayers?.layout(self) }
   }
 
   // Scrolling can move the cached image without drawing the glyphs again.
@@ -706,38 +674,18 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     }
     backgroundTransition.painted(layer)
     let reader = MacParagraph.reader(self)
-    guard let label, reader == nil, !label.text.isEmpty, bounds.width > 0.5, bounds.height > 0.5
-    else {
-      layer.contents = nil
+    guard let label, reader == nil, !label.text.isEmpty else {
+      clearDisplay()
       if let reader, let label { MacParagraph.display(reader, readerText(label, dark: dark)) }
       return
     }
-    let scale = rasterScale
-    // Let Core Text convert the ink once, before rasterization. Otherwise
-    // the layer commit converts every pixel of every new list label.
-    let space =
-      macCoreOffMain && boxPaint == nil && !label.ellipsis && enclosingScrollView != nil
-      ? macWindowRGBSpace(window) : macDeviceRGB
-    if let raster, raster.size == bounds.size, raster.scale == scale, raster.appearance === drawing,
-      let raw = layer.contents, CFGetTypeID(raw as CFTypeRef) == CGImage.typeID,
-      !macCoreOffMain || (raw as! CGImage).colorSpace == space
-    {
-      return
+    paintBitmap(drawing) { scale, space in
+      if allowDefer, deferMacScrollText(self) { return nil }
+      let ink =
+        hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor : macLabelInk(drawing)
+      let draw = { self.drawText(label, ink, scale, space) }
+      return appRowImage(self, label, ink, scale, space, draw, centered: boxPaint != nil)
     }
-    if allowDefer, deferMacScrollText(self) {
-      layer.contents = nil
-      return
-    }
-    let ink =
-      hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor : macLabelInk(drawing)
-    let draw = { self.drawText(label, ink, scale, space) }
-    let img = appRowImage(self, label, ink, scale, space, draw, centered: boxPaint != nil)
-    raster = (bounds.size, scale, drawing)
-    layer.contentsScale = scale
-    // On flipped `NSView` (`layer.isGeometryFlipped == true`), `.bottomLeft` pins row 0 (top of
-    // the upright `CGImage`) to the top-left of the view (`y = 0`).
-    layer.contentsGravity = .bottomLeft
-    layer.contents = img
   }
 
   func textLines(_ label: MacLabel, _ resolvedAttr: NSAttributedString) -> ([CTLine], [CGPoint]) {
@@ -813,28 +761,26 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
       : makeAttributed(label, NSColor(cgColor: ink) ?? NSColor.labelColor)
     let (lines, origins) = singleLineFit(label, ink) ?? textLines(label, resolvedAttr)
     let limit = origins.count
-    var pw = max(1, Int(ceil(bounds.width * scale)))
-    let ph = max(1, Int(ceil(bounds.height * scale)))
-    // The layer pins the image to the left edge. Omit only transparent
-    // trailing pixels, leaving two device pixels for antialiasing.
-    if macCoreOffMain, lines.count == 1, origins[0].x == 0, boxPaint == nil,
-      !label.ellipsis, label.decoration == 0,
+    let truncates =
+      label.ellipsis && limit > 0
+      && (limit < lines.count
+        || CTLineGetTypographicBounds(lines[limit - 1], nil, nil, nil) > Double(bounds.width))
+    var right = bounds.width
+    if limit > 0, boxPaint == nil, !truncates, label.decoration == 0, label.runs.joined == nil,
       label.text.utf8.allSatisfy({ (32...126).contains($0) }),
-      enclosingScrollView != nil
+      (0..<limit).allSatisfy({ origins[$0].x == 0 })
     {
-      let edge = CTLineGetImageBounds(lines[0], nil).maxX
-      if edge > 0 && edge < bounds.width { pw = min(pw, Int(ceil(edge * scale)) + 2) }
+      right = lines.prefix(limit).reduce(CGFloat.zero) {
+        max($0, CTLineGetImageBounds($1, nil).maxX)
+      }
     }
-    guard let ctx = macBitmapContext(pw, ph, scale, colorSpace) else { return nil }
+    guard let ctx = textBitmap(right, scale, colorSpace) else { return nil }
     ctx.textMatrix = .identity
 
     for i in 0..<limit {
       let line = lines[i]
       let baseline = bounds.height - origins[i].y
-      if label.ellipsis && i == limit - 1
-        && (limit < lines.count
-          || CTLineGetTypographicBounds(line, nil, nil, nil) > Double(bounds.width))
-      {
+      if i == limit - 1 && truncates {
         let start = CTLineGetStringRange(line).location
         let end = macTruncationEnd(
           lines, from: i, width: bounds.width, text: resolvedAttr.string as NSString)
@@ -946,4 +892,90 @@ func macAppearanceIsDark(_ appearance: NSAppearance) -> Bool {
 
 func macViewIsDark(_ view: NSView) -> Bool {
   macAppearanceIsDark(macViewAppearance(view))
+}
+
+class SceneDrawingView: SceneIdentifiedView {
+  override var wantsUpdateLayer: Bool { true }
+  func clearDisplay() { layer?.contents = nil }
+  func repaint() { needsDisplay = true }
+  func invalidateDisplay() { needsDisplay = true }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    clearDisplay()
+  }
+
+  override func viewDidUnhide() {
+    super.viewDidUnhide()
+    repaint()
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if window == nil { clearDisplay() }
+    invalidateDisplay()
+  }
+
+  override func viewDidChangeEffectiveAppearance() {
+    super.viewDidChangeEffectiveAppearance()
+    invalidateDisplay()
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    needsDisplay = true
+  }
+}
+
+// The layer owns the image. Retain only the inputs needed to detect an unchanged draw.
+class SceneBitmapView: SceneDrawingView {
+  private(set) var bitmap:
+    (size: CGSize, scale: CGFloat, appearance: NSAppearance, space: CGColorSpace)?
+  private var backingScale: CGFloat {
+    macRasterScale(self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+  }
+
+  override func layout() {
+    super.layout()
+    if bounds.width <= 0.5 || bounds.height <= 0.5 {
+      clearDisplay()
+    } else if bitmap?.size != bounds.size || bitmap?.scale != backingScale {
+      needsDisplay = true
+    }
+  }
+
+  override func invalidateDisplay() {
+    bitmap = nil
+    super.invalidateDisplay()
+  }
+
+  override func clearDisplay() {
+    bitmap = nil
+    super.clearDisplay()
+  }
+
+  func paintBitmap(
+    _ appearance: NSAppearance, space: CGColorSpace? = nil,
+    draw: (CGFloat, CGColorSpace) -> CGImage?
+  ) {
+    guard let layer, !isHiddenOrHasHiddenAncestor, bounds.width > 0.5, bounds.height > 0.5
+    else { return clearDisplay() }
+    let scale = backingScale
+    let space = space ?? macWindowRGBSpace(window)
+    let key = (bounds.size, scale, appearance, space)
+    if let bitmap, bitmap == key, layer.contents != nil { return }
+    guard let image = draw(scale, space) else { return clearDisplay() }
+    bitmap = key
+    layer.contentsScale = scale
+    // On flipped views this pins cropped text to the top left.
+    if isFlipped { layer.contentsGravity = .bottomLeft }
+    layer.contents = image
+  }
+
+  // Leave two device pixels for antialiasing at the trailing ink edge.
+  func textBitmap(_ right: CGFloat, _ scale: CGFloat, _ space: CGColorSpace) -> CGContext? {
+    let full = Int(ceil(bounds.width * scale))
+    let width = right > 0 && right < bounds.width ? min(full, Int(ceil(right * scale)) + 2) : full
+    return macBitmapContext(width, Int(ceil(bounds.height * scale)), scale, space)
+  }
 }

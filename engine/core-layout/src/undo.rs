@@ -1,7 +1,5 @@
 use super::{NodeMeta, OwnedTextRun, Rc, SlotId};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{boxed::Box, vec::Vec};
 use exact_layout::{FragmentArena, LinesId, NodeKey, Solver};
 
 pub(super) enum DriverUndo {

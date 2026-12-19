@@ -1175,8 +1175,8 @@ fn macos_wave5_dogfood_regressions_hold() {
     // 6. Tier-1 multi-run fallback text, block-link default LinkText ink, video box paint +
     //    AVAssetImageGenerator snapshot stills, and clipped rounded background modal sheets.
     assert!(applier.contains("let rawText = snapshot.text(id)"));
-    assert!(applier.contains("let isInsideLink: Bool = {"));
-    assert!(applier.contains("let defaultLinkLight: UInt32 = 0x0066_CCFF"));
+    assert!(applier.contains("snapshot.textInk(id, link: linkText != nil)"));
+    assert!(applier.contains("role(UInt32(at)) == .link { return (0x0066_CCFF, 0x409C_FFFF)"));
     assert!(video.contains("private func applyBoxChrome()"));
     assert!(video.contains("AVAssetImageGenerator(asset: asset)"));
     assert!(dialogs.contains("let shadowHost = NSView(frame: cardFrame)"));

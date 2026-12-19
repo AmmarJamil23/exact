@@ -299,16 +299,15 @@ extension SessionView {
       let tookPushLayout = takePushLayout && accepted
       if tookPushLayout { self.take() }
       DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
         #if CANVAS && IMAGES
-          if accepted { self?.flushCanvasImageSizes() }
+          if accepted { self.flushCanvasImageSizes() }
         #endif
-        if !tookPushLayout { self?.take() }
-        if let self {
-          resumeImageLoadHost(self)
-          reconcileRefreshHost(self, 0)
-        }
+        if !tookPushLayout { self.take() }
+        resumeImageLoadHost(self)
+        reconcileRefreshHost(self, 0)
         #if DEVELOPMENT
-          if self?.presentationIsSettled == true { self?.afterPresentation?() }
+          if self.presentationIsSettled { self.afterPresentation?() }
         #endif
       }
     }

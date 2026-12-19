@@ -360,12 +360,15 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         func pair(_ frames: [CGRect]) -> Bool {
           shareSplitColumns(sidebar, nav, frames)
         }
-        sidebar.onRemoval = { _ = pair([leading, trailing]) }
+        var keptParent = false
+        sidebar.onRemoval = {
+          keptParent = pair([leading, trailing]) && sidebar.parent === parent
+        }
         check(
           pair([leading, trailing]) && split.viewController(for: .primary) === sidebar,
           "sidebar outside inspector split")
         check(
-          sidebar.onRemoval == nil && sidebar.parent === split,
+          keptParent && sidebar.onRemoval == nil && sidebar.parent === split,
           "sidebar lost its parent during nested layout")
         check(
           !pair([leading, trailing.offsetBy(dx: 1, dy: 0)]) && sidebar.parent === parent

@@ -467,24 +467,18 @@ fn mounted_owner_refresh_includes_each_native_pane() {
         "../../tests/navigation/arranged_keyboard.contract"
     ))
     .unwrap();
-    let mut owner = owner_policy(&plan);
+    let owner = owner_policy(&plan);
     assert!(owner.arrangement && owner.owner_keyboard);
-    for (scroll, detail) in [(false, false), (true, false), (false, true), (true, true)] {
-        owner.search_detail = detail;
+    for scroll in [false, true] {
         let mut out = String::new();
         crate::build::swift_hooks::SwiftHooks {
             owner,
             scroll,
-            header_search: detail,
             viewport: true,
             window_host: true,
             ..Default::default()
         }
         .emit(&mut out);
-        assert_eq!(
-            out.matches("class MeasuredPane:").count(),
-            usize::from(scroll || detail)
-        );
         let body = |name: &str| out.split_once(name).unwrap().1.split_once("\n}").unwrap().0;
         let keyboard = body("func refreshOwnerKeyboards(");
         assert!(keyboard.contains("refreshMountedOwners(view)"));

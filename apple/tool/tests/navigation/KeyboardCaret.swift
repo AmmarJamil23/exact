@@ -438,7 +438,9 @@
       _ session: SessionView, _ nav: UINavigationController, _ binding: SearchEvents,
       _ search: SearchEditor
     ) {
-      func replaceEditor(markedSource: Bool, markedDestination: Bool) -> String? {
+      func replaceEditor(
+        markedSource: Bool = false, markedDestination: Bool = false, focusedCaret: Int? = nil
+      ) -> String? {
         let next = SearchEditor()
         session.addSubview(next)
         defer {
@@ -464,7 +466,13 @@
         search.editingNow = false
         binding.editor = next
         session.views[binding.id] = next
+        if let focusedCaret {
+          let caret = next.position(from: next.beginningOfDocument, offset: focusedCaret)!
+          next.selectedTextRange = next.textRange(from: caret, to: caret)
+          next.editingNow = true
+        }
         finishQueuedWork()
+        if focusedCaret != nil { check(next.attempts == 0, "focused replacement took focus twice") }
         check(next.editingNow && !search.editingNow, "replacement field lost the edit")
         return next.selectedTextRange.flatMap { next.text(in: $0) }
       }
@@ -477,6 +485,8 @@
       check(
         replaceEditor(markedSource: false, markedDestination: true) == "ps",
         "overwrote the new composition")
+      check(replaceEditor(focusedCaret: 6) == "Al", "expanding search lost the selection")
+      check(replaceEditor(focusedCaret: 3) == "", "expanding search replaced a new caret")
     }
   }
 #endif

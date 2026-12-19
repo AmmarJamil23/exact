@@ -4,6 +4,20 @@ struct MacInspectorReader {
   private var held:
     (route: UInt32, visit: UInt64, generation: UInt32, distance: CGFloat, expected: CGFloat)?
 
+  // AppKit rounds the clip and document edges separately. At the limit
+  // they can differ by one backing pixel, even at fractional page zoom.
+  @MainActor private func matches(_ clip: NSClipView, _ delta: CGFloat, pixels: CGFloat = 1) -> Bool
+  {
+    delta == 0
+      || abs(delta) * macRasterScale(clip, clip.window?.backingScaleFactor ?? 2)
+        <= pixels + 1e-6
+  }
+
+  @MainActor mutating func moved(_ clip: NSClipView) {
+    guard let held else { return }
+    if !matches(clip, clip.scrollPosition.y - held.expected, pixels: 0.5) { self.held = nil }
+  }
+
   // The clip can lose travel at either edge without a change in pane size.
   @MainActor mutating func beforeInsetChange(
     _ scroll: SceneScrollView, to inset: NSEdgeInsets? = nil
@@ -39,7 +53,7 @@ struct MacInspectorReader {
     let limit = clip.scrollRange.height
     let saved = prior.flatMap { reader in
       reader.visit == entry.visit && reader.generation == generation
-        && abs(distance - min(reader.expected, limit)) < 0.5 ? reader.distance : nil
+        && matches(clip, distance - min(reader.expected, limit)) ? reader.distance : nil
     }
     guard leaving || entry.presentation == ScenePresentation.inspector.rawValue else {
       return saved
@@ -75,7 +89,7 @@ struct MacInspectorReader {
     let next = min(limit, held.distance)
     guard previous != nil || next != held.expected else { return nil }
     let y = previous ?? clip.scrollPosition.y
-    guard abs(y - held.expected) < 0.5 || abs(y - limit) < 0.5 else {
+    guard matches(clip, min(abs(y - held.expected), abs(y - limit))) else {
       self.held = nil
       return nil
     }

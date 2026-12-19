@@ -37,14 +37,9 @@ extension SessionView {
       }
       return reportController(self, controller, session, id, &report, left, right, keyboard, nil)
     }
-    let result: Int32
-    if usesOwnerKeyboard(self) {
-      var depth = Float(self.ownerKeyboardDepth(content))
-      result = submit(&depth)
-    } else {
-      result = submit(nil)
-    }
-    return result
+    guard usesOwnerKeyboard(self) else { return submit(nil) }
+    var depth = Float(ownerKeyboardDepth(content))
+    return submit(&depth)
   }
 }
 

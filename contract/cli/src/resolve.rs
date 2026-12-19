@@ -635,13 +635,12 @@ fn package(
             };
             ("contract-use-package", message)
         })?;
-    // The manifest is the package's, where it really is: a linked directory,
-    // or Bun's `file:` install of per-file links, leads to the library's
-    // own `package.json`, and the package is the directory that holds it.
     consulted.extend(nearer);
     // The install's own path too: relinking it to another directory changes
     // what it resolves to without touching either directory's files.
     consulted.push(found.join("package.json"));
+    // A package manager can link the directory or individual files.
+    // The canonical manifest identifies the package root in either case.
     let manifest = found.join("package.json").canonicalize().map_err(|e| {
         (
             "contract-use-unreadable",
@@ -658,7 +657,10 @@ fn package(
             .get_or_insert_with(|| declared(policy.as_deref_mut(), dir, &name, boundary))
             .as_ref()
             .and_then(|(at, version)| {
-                let path = version.as_str()?.strip_prefix("file:")?;
+                let version = version.as_str()?;
+                let path = version
+                    .strip_prefix("file:")
+                    .or_else(|| version.strip_prefix("link:"))?;
                 at.join(path).join("package.json").canonicalize().ok()
             });
         if linked.as_deref() != Some(&manifest) {

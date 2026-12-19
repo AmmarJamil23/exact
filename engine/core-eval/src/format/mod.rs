@@ -10,9 +10,7 @@
 //! helpers inside the evaluator avoids exporting them alongside the steps
 //! in release products (LLP 1190 C7).
 
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
 mod locale;
 
 use core::fmt::Write;

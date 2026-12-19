@@ -7,18 +7,7 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -34,9 +23,6 @@ use exact_core::{
 };
 use exact_layout::no_std_collections::HashMap;
 use exact_layout::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 
 mod convert;
 mod drivers;

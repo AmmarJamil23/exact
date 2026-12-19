@@ -2,9 +2,6 @@
 //! issuing a head request, and the committed generation stays visible until
 //! that new head succeeds (LLP 1262).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use core::any::Any;
 use core::cell::{OnceCell, RefCell};
 use members::Parameters;

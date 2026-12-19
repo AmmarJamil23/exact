@@ -23,16 +23,7 @@ fn self_only_style_change(
 ) -> bool {
     if old_s.leaf_sizing == crate::LeafSizing::Button
         || old_s.aspect_ratio.is_some()
-        || !matches!(
-            old_s.display,
-            Display::Block
-                | Display::Flex
-                | Display::InlineFlex
-                | Display::Grid
-                | Display::InlineGrid
-                | Display::GridLanes
-                | Display::InlineGridLanes
-        )
+        || (old_s.display != Display::Block && !old_s.display.is_flex_or_grid())
         || old_s.display != new_s.display
         || old_s.writing != new_s.writing
         || old_s.text_orientation != new_s.text_orientation
@@ -77,15 +68,7 @@ fn self_only_style_change(
         return false;
     }
     let non_collapsing = old_s.display != Display::Block
-        || matches!(
-            parent_s.display,
-            Display::Flex
-                | Display::InlineFlex
-                | Display::Grid
-                | Display::InlineGrid
-                | Display::GridLanes
-                | Display::InlineGridLanes
-        )
+        || parent_s.display.is_flex_or_grid()
         || old_s.overflow[0] != Overflow::Visible
         || old_s.overflow[1] != Overflow::Visible
         || old_s.position != Position::Static
@@ -230,6 +213,7 @@ impl SimpleTree {
                 | (u16::from(d.nan_lengths != 0) << 6)
                 | (u16::from(h.unproven_natural_height != 0) << 7)
                 | (u16::from(h.intrinsic_depends_on_block != 0) << 8)
+                | (u16::from(d.viewport != 0) << 9)
         };
         while let Some(k) = next {
             let n = self.node_mut(k);

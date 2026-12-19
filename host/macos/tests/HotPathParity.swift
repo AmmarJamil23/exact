@@ -731,7 +731,7 @@ func isMacImageView(_ v: NSView) -> Bool { false }
 func makeMacImageView(_ id: UInt32) -> NSView { NSView() }
 func isSvgSceneKind(_ k: UInt32) -> Bool { false }
 func isMacVectorView(_ v: NSView) -> Bool { false }
-func makeMacVectorView(_ id: UInt32) -> NSView { NSView() }
+func makeMacVectorView() -> NSView { NSView() }
 func macReaderView(_ k: UInt32, _ v: NSView?) -> NSView? { nil }
 func macNativeView(_ k: UInt32, _ v: NSView?) -> NSView? { nil }
 func isVideoSceneKind(_ k: UInt32) -> Bool { false }

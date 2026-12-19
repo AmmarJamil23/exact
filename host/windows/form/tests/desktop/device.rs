@@ -678,6 +678,13 @@ fn seeded_markdown_edit_keeps_distant_styles_and_rebuilds_one_line() -> Result<(
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_windows_paths_keep_markdown_edits_local() -> Result<()> {
+    markdown_edit(r"*Report* at C:\reports\order_id if 0 < count && price > 2")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_identifiers_keep_markdown_edits_local() -> Result<()> {
     markdown_edit("*Report* for order_id: count * price ~20")
 }

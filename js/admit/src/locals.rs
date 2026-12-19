@@ -27,6 +27,16 @@ pub(crate) enum Scope {
     Segment,
 }
 
+// Plain object literals also contain colons. They need no scope analysis
+// until a caller asks about a binding or a computed key.
+pub(crate) fn parses_as_js(src: &str) -> bool {
+    let allocator = Allocator::default();
+    Parser::new(&allocator, src, SourceType::mjs())
+        .parse()
+        .diagnostics
+        .is_empty()
+}
+
 // Origin segments can be incomplete JavaScript. Require a complete parse
 // before exempting any reference or member site in the segment.
 pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
