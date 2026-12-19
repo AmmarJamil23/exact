@@ -86,11 +86,12 @@ fn request_route_settles_both_answers_into_visible_html() {
 #[test]
 fn compiled_route_reuses_its_sources_but_never_a_previous_answer() {
     let dir = app(FIXTURE);
-    let renderer = Renderer::compile(dir.path()).unwrap();
-    std::fs::remove_file(dir.path().join("app.contract")).unwrap();
+    let path = dir.path().join("app.contract");
+    let (plan, map) = contract::compile_path_mapped(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
     for value in ["initial", "updated"] {
         let mut asked = Vec::new();
-        let answer = renderer.render(DETAIL, 2, |work| {
+        let answer = render_compiled(&plan, &map, dir.path(), DETAIL, 2, |work| {
             asked.push(work.url.clone());
             ok(value)
         });
@@ -282,16 +283,18 @@ fn seeded_link_without_a_route_refuses_projection() {
 #[test]
 fn seeded_map_missing_a_visible_range_refuses_the_render() {
     let dir = app(FIXTURE);
-    let mut renderer = Renderer::compile(dir.path()).unwrap();
+    let path = dir.path().join("app.contract");
+    let (plan, _) = contract::compile_path_mapped(&path).unwrap();
     // Omit the last visible link from the map, keeping all earlier nodes in place.
     let shorter = edit(
         "          link href=\"/\" testId=\"list-link\":\n            text \"List\"\n",
         "",
     );
-    let path = dir.path().join("app.contract");
     std::fs::write(&path, shorter).unwrap();
-    renderer.map = Renderer::compile(dir.path()).unwrap().map;
-    let answer = renderer.render(DETAIL, 2, |work| answers(&work.url));
+    let (_, map) = contract::compile_path_mapped(&path).unwrap();
+    let answer = render_compiled(&plan, &map, dir.path(), DETAIL, 2, |work| {
+        answers(&work.url)
+    });
     let error = answer.unwrap_err();
     assert!(error.contains("no compiler source range"), "{error}");
 }
