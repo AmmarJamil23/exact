@@ -396,7 +396,7 @@ pub fn open(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal
 
 fn open_chain(
     table: &Table,
-    r: Router,
+    mut r: Router,
     location: &str,
     chain: Vec<Destination>,
     check: bool,
@@ -406,18 +406,16 @@ fn open_chain(
         return (r, Some(no_match(location)));
     };
     let leaf = chain.len() - 1;
-    let result = (|| {
-        let mut out = r.clone();
-        if out.tabs.is_empty() {
+    if r.tabs.is_empty() {
+        let orig_next = r.next;
+        let result = (|| {
             if check {
                 table.check().map_err(|e| refusal(e.message))?;
             }
             let roots = launch.map_or_else(|| table.roots(), |_| Vec::new());
-            for (root_pos, &root) in launch
-                .map_or(roots.as_slice(), |launch| &launch.roots)
-                .iter()
-                .enumerate()
-            {
+            let root_slice = launch.map_or(roots.as_slice(), |launch| &launch.roots);
+            r.tabs.reserve(root_slice.len());
+            for (root_pos, &root) in root_slice.iter().enumerate() {
                 let route = &table.routes[root];
                 // The location's own tab is seeded at its chain's root visit,
                 // so a launch at `/?q=a` spends the ids a launch at `/` does
@@ -428,20 +426,103 @@ fn open_chain(
                         name: route.name.clone(),
                         url: launch.map_or_else(
                             || canonical(&route.pattern),
-                            |launch| launch.root_urls[root_pos].clone(),
+                            |launch| launch.root_urls[root_pos].as_ref().to_owned(),
                         ),
                         tab: route.name.clone(),
                         params: launch
                             .map_or_else(|| table.empty_params(), |launch| launch.params.clone()),
                     },
                 };
-                let entry = mint(&mut out.next, d)?;
-                out.tabs.push(Tab {
+                let entry = mint(&mut r.next, d)?;
+                r.tabs.push(Tab {
                     name: route.name.clone(),
                     stack: vec![entry],
                 });
             }
+            let index = seated(table, &mut r, &target)?;
+            let mut entries = Vec::with_capacity(chain.len());
+            for (position, d) in chain.into_iter().enumerate() {
+                let mut entry = match r.tabs[index]
+                    .stack
+                    .get(position)
+                    .filter(|old| old.url == d.url)
+                {
+                    Some(old) => Entry {
+                        id: old.id,
+                        name: d.name,
+                        url: d.url,
+                        tab: d.tab,
+                        params: d.params,
+                        fragment: old.fragment.clone(),
+                    },
+                    None => mint(&mut r.next, d)?,
+                };
+                if position == leaf {
+                    entry.fragment = fragment_of(location);
+                }
+                entries.push(entry);
+            }
+            r.tabs[index].stack = entries;
+            r.tab = target;
+            Ok(())
+        })();
+        return match result {
+            Ok(()) => (r, None),
+            Err(err) => (
+                Router {
+                    tab: String::new(),
+                    tabs: Vec::new(),
+                    next: orig_next,
+                },
+                Some(err),
+            ),
+        };
+    }
+    let existing = r.tabs.iter().position(|t| t.name == target);
+    if let Some(index) = existing {
+        if r.tabs[index].stack.is_empty() {
+            return (r, Some(refusal(format!("unknown tab {target}"))));
         }
+        let needed = chain
+            .iter()
+            .enumerate()
+            .filter(|(pos, d)| {
+                r.tabs[index]
+                    .stack
+                    .get(*pos)
+                    .is_none_or(|old| old.url != d.url)
+            })
+            .count() as u64;
+        if r.next.saturating_add(needed) > (1u64 << 53) - 1 {
+            return (r, Some(refusal("router entry ids exhausted")));
+        }
+        let old_stack = core::mem::take(&mut r.tabs[index].stack);
+        let mut entries = Vec::with_capacity(chain.len());
+        let mut old_iter = old_stack.into_iter();
+        for (position, d) in chain.into_iter().enumerate() {
+            let old = old_iter.next();
+            let mut entry = match old.filter(|old| old.url == d.url) {
+                Some(old) => Entry {
+                    id: old.id,
+                    name: d.name,
+                    url: d.url,
+                    tab: d.tab,
+                    params: d.params,
+                    fragment: old.fragment,
+                },
+                None => mint(&mut r.next, d).expect("entry id headroom checked"),
+            };
+            if position == leaf {
+                entry.fragment = fragment_of(location);
+            }
+            entries.push(entry);
+        }
+        r.tabs[index].stack = entries;
+        r.tab = target;
+        return (r, None);
+    }
+    let result = (|| {
+        let mut out = r.clone();
         let index = seated(table, &mut out, &target)?;
         let mut entries = Vec::with_capacity(chain.len());
         for (position, d) in chain.into_iter().enumerate() {
@@ -479,30 +560,43 @@ pub fn push(table: &Table, r: Router, location: &str) -> (Router, Option<Refusal
     if r.tabs.is_empty() {
         return open(table, r, location);
     }
-    let result = (|| {
-        let d = destination(table, &r, location)?;
-        let index = selected(&r)?;
-        let fragment = fragment_of(location);
-        // A push of the location already on top is no new visit: as HTML
-        // replaces the entry for a same-URL navigation (LLP 1038), and
-        // navigates within the document for a new fragment (LLP 1153 D5).
-        if let Some(top) = r.tabs[index].stack.last().filter(|top| top.url == d.url) {
-            if top.fragment == fragment {
-                return Ok(r.clone());
-            }
-            let mut out = r.clone();
-            if let Some(top) = out.tabs[index].stack.last_mut() {
-                top.fragment = fragment;
-            }
-            return Ok(out);
+    let d = match destination(table, &r, location) {
+        Ok(d) => d,
+        Err(err) => return (r, Some(err)),
+    };
+    let index = match selected(&r) {
+        Ok(index) => index,
+        Err(err) => return (r, Some(err)),
+    };
+    push_resolved(r, index, d, fragment_of(location))
+}
+
+fn push_resolved(
+    mut r: Router,
+    index: usize,
+    d: Destination,
+    fragment: String,
+) -> (Router, Option<Refusal>) {
+    // A push of the location already on top is no new visit: as HTML
+    // replaces the entry for a same-URL navigation (LLP 1038), and
+    // navigates within the document for a new fragment (LLP 1153 D5).
+    if let Some(top) = r.tabs[index]
+        .stack
+        .last_mut()
+        .filter(|top| top.url == d.url)
+    {
+        if top.fragment != fragment {
+            top.fragment = fragment;
         }
-        let mut out = r.clone();
-        let mut entry = mint(&mut out.next, d)?;
-        entry.fragment = fragment;
-        out.tabs[index].stack.push(entry);
-        Ok(out)
-    })();
-    commit(r, result)
+        return (r, None);
+    }
+    let mut entry = match mint(&mut r.next, d) {
+        Ok(entry) => entry,
+        Err(err) => return (r, Some(err)),
+    };
+    entry.fragment = fragment;
+    r.tabs[index].stack.push(entry);
+    (r, None)
 }
 
 /// Rewrite the top visit at the same stack depth, minting a fresh visit id
@@ -519,46 +613,54 @@ pub fn replace(table: &Table, r: Router, location: &str) -> (Router, Option<Refu
 /// query-only or fragment-only updates (LLP 1209 D1).
 pub fn replace_entity(
     table: &Table,
-    r: Router,
+    mut r: Router,
     location: &str,
     identity_queries: &[&str],
 ) -> (Router, Option<Refusal>) {
     if r.tabs.is_empty() {
         return open(table, r, location);
     }
-    let result = (|| {
-        let d = destination(table, &r, location)?;
-        let index = selected(&r)?;
-        if r.tabs[index].stack.len() == 1 && d.name != r.tabs[index].stack[0].name {
-            return Err(refusal("replace cannot change the tab's root route"));
+    let d = match destination(table, &r, location) {
+        Ok(d) => d,
+        Err(err) => return (r, Some(err)),
+    };
+    let index = match selected(&r) {
+        Ok(index) => index,
+        Err(err) => return (r, Some(err)),
+    };
+    if r.tabs[index].stack.len() == 1 && d.name != r.tabs[index].stack[0].name {
+        return (
+            r,
+            Some(refusal("replace cannot change the tab's root route")),
+        );
+    }
+    let Some(old) = r.tabs[index].stack.last() else {
+        return (r, Some(refusal("router has no top")));
+    };
+    let same = same_entity(old, &d, identity_queries);
+    let old_id = old.id;
+    let fragment = fragment_of(location);
+    let replacement = if same {
+        Entry {
+            id: old_id,
+            name: d.name,
+            url: d.url,
+            tab: d.tab,
+            params: d.params,
+            fragment,
         }
-        let mut out = r.clone();
-        let old = out.tabs[index]
-            .stack
-            .last()
-            .ok_or_else(|| refusal("router has no top"))?;
-        let same_entity = same_entity(old, &d, identity_queries);
-        let fragment = fragment_of(location);
-        let replacement = if same_entity {
-            Entry {
-                id: old.id,
-                name: d.name,
-                url: d.url,
-                tab: d.tab,
-                params: d.params,
-                fragment,
-            }
-        } else {
-            let mut minted = mint(&mut out.next, d)?;
-            minted.fragment = fragment;
-            minted
+    } else {
+        let mut minted = match mint(&mut r.next, d) {
+            Ok(entry) => entry,
+            Err(err) => return (r, Some(err)),
         };
-        if let Some(slot) = out.tabs[index].stack.last_mut() {
-            *slot = replacement;
-        }
-        Ok(out)
-    })();
-    commit(r, result)
+        minted.fragment = fragment;
+        minted
+    };
+    if let Some(slot) = r.tabs[index].stack.last_mut() {
+        *slot = replacement;
+    }
+    (r, None)
 }
 
 /// Atomically discard every retained tab stack and open `location` with fresh
@@ -658,17 +760,17 @@ pub fn dismiss(
 /// Show a retained tab; reselecting the current tab pops it to its root position.
 /// A declared tab a rooted launch left out is seeded at its root.
 /// An unknown tab leaves the entire value unchanged and reports one refusal.
-pub fn select(table: &Table, r: Router, name: &str) -> (Router, Option<Refusal>) {
-    let mut out = r.clone();
-    let index = match seated(table, &mut out, name) {
+pub fn select(table: &Table, mut r: Router, name: &str) -> (Router, Option<Refusal>) {
+    let index = match seated(table, &mut r, name) {
         Ok(index) => index,
         Err(refusal) => return (r, Some(refusal)),
     };
-    let mut r = out;
     if r.tab == name {
         r.tabs[index].stack.truncate(1);
+    } else {
+        r.tab.clear();
+        r.tab.push_str(name);
     }
-    r.tab = name.to_owned();
     (r, None)
 }
 
@@ -677,25 +779,29 @@ pub fn select(table: &Table, r: Router, name: &str) -> (Router, Option<Refusal>)
 /// top takes the location's fragment; a visit popped to or selected takes
 /// it only when the location has one.
 pub fn go(table: &Table, mut r: Router, location: &str) -> (Router, Option<Refusal>) {
-    let url = canonical(location);
-    if table.match_index(&url).is_none() {
+    let url = crate::location::canonical_cow(location);
+    if !table.matches_any_canonical(&url) {
         return (r, Some(no_match(location)));
     }
     let fragment = fragment_of(location);
-    if let Some(position) = stack(&r).iter().rposition(|entry| entry.url == url) {
-        if let Ok(index) = selected(&r) {
+    if let Ok(index) = selected(&r) {
+        if let Some(position) = r.tabs[index]
+            .stack
+            .iter()
+            .rposition(|entry| entry.url == url.as_ref())
+        {
             let stack = &mut r.tabs[index].stack;
             if position + 1 == stack.len() || !fragment.is_empty() {
                 stack[position].fragment = fragment;
             }
             stack.truncate(position + 1);
+            return (r, None);
         }
-        return (r, None);
     }
     if let Some(index) = r
         .tabs
         .iter()
-        .position(|t| t.name != r.tab && t.stack.last().is_some_and(|e| e.url == url))
+        .position(|t| t.name != r.tab && t.stack.last().is_some_and(|e| e.url == url.as_ref()))
     {
         if let Some(top) = r.tabs[index]
             .stack
@@ -704,19 +810,36 @@ pub fn go(table: &Table, mut r: Router, location: &str) -> (Router, Option<Refus
         {
             top.fragment = fragment;
         }
-        let name = r.tabs[index].name.clone();
-        return select(table, r, &name);
+        r.tab.clear();
+        r.tab.push_str(&r.tabs[index].name);
+        return (r, None);
     }
-    push(table, r, location)
+    if r.tabs.is_empty() {
+        return open(table, r, location);
+    }
+    let index = match selected(&r) {
+        Ok(index) => index,
+        Err(err) => return (r, Some(err)),
+    };
+    let Some((route_idx, params)) = table.match_index(&url) else {
+        return (r, Some(no_match(location)));
+    };
+    let d = Destination {
+        name: table.routes[route_idx].name.clone(),
+        params,
+        url: url.into_owned(),
+        tab: r.tab.clone(),
+    };
+    push_resolved(r, index, d, fragment)
 }
 
 fn destination(table: &Table, r: &Router, location: &str) -> Result<Destination, Refusal> {
-    let url = canonical(location);
+    let url = crate::location::canonical_cow(location);
     let (index, params) = table.match_index(&url).ok_or_else(|| no_match(location))?;
     Ok(Destination {
         name: table.routes[index].name.clone(),
         params,
-        url,
+        url: url.into_owned(),
         tab: r.tab.clone(),
     })
 }
@@ -758,8 +881,7 @@ pub fn validate_restored(table: &Table, router: &Router) -> Result<(), Refusal> 
             if !seen_ids.insert(entry.id) {
                 return Err(refusal("restored router contains duplicate visit ids"));
             }
-            let canon = canonical(&entry.url);
-            if canon != entry.url {
+            if !crate::location::is_canonical(&entry.url) {
                 return Err(refusal("restored visit url is not canonical"));
             }
             let (idx, matched_params) = table

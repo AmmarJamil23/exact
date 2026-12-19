@@ -101,12 +101,11 @@ impl Volume {
             flags: r.flags | SELECTED,
             ..r
         };
-        let layout = self.layout.clone();
         #[cfg(any(test, feature = "observe"))]
         if self.seeded("UnsyncedCertification") {
-            return self.write_root_unsynced(root, &layout);
+            return self.write_root_inner(root, None, false, false);
         }
-        self.write_root_then(root, &layout, sync_head)
+        self.write_root_inner(root, None, true, sync_head)
     }
     /// A zero-tailed chain whose end the newer head certifies under the selected root.
     /// No segment lost a record during engine validation.
@@ -395,7 +394,6 @@ impl Volume {
             ..Slot::default()
         };
         let new = self.naming(new, self.engine_logs())?;
-        let layout = self.layout.clone();
         if self.seeded("RewriteInPlace") {
             // The seed names the old file by its number and leaves it in place.
             let mut new = new;
@@ -411,11 +409,11 @@ impl Volume {
             for s in self.segs.values_mut().filter(|s| s.file == k) {
                 s.file = live;
             }
-            self.write_root(new, &layout)?;
+            self.write_root(new, None)?;
             self.names.unlink(&self.dir.join(format!("l{k}")))?;
             return self.sync_directory(self.dir.clone());
         }
-        self.write_root(new, &layout)?;
+        self.write_root(new, None)?;
         if !self.seeded("RetireEarly") {
             self.names.unlink(&old.path)?;
         }
