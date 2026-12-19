@@ -113,7 +113,7 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
-        mac_selection: true,
+        selection_events: true,
         mac_replacements: false,
         mac_markdown: true,
         geometry_observers: true,
@@ -393,7 +393,7 @@ pub(crate) fn select_with_modules(
     s.field_keys = s.key_capture || handles(&[Key, Focus, Blur, Focusin, Focusout]);
     let text_input_has = |prop| node_has(plan, NodeType::TextInput, prop);
     let markdown_reader = node_has(plan, NodeType::Text, PropId::Markup);
-    s.markdown_editor = text_input_has(PropId::Markup);
+    s.markdown_editor = selection::markdown_editor(plan);
     s.focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     s.growing_textarea = selection::growing_textarea(plan);
     s.image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
@@ -494,7 +494,7 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_markdown: markdown_reader,
-        mac_selection: selection_input,
+        selection_events: selection_input,
         geometry_observers,
         host_requires_std: selection_input
             || s.webview

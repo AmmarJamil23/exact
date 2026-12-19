@@ -111,7 +111,8 @@ impl Build<'_, '_, '_> {
         let style = &self.styles[index];
         // independent_text already limits measurements in the body and
         // its inline containers to geometry unaffected by line placement.
-        if node.name == "body"
+        if (self.doc.quirks && self.independent_text.contains(&index))
+            || node.name == "body"
             || (inline(style.display)
                 && node
                     .parent

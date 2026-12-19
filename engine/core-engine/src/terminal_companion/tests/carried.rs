@@ -191,3 +191,51 @@ fn a_new_window_reads_each_repeated_declaration_once() {
     }
     assert_eq!(engine.view.sites.repeated_reads.get(), 2);
 }
+
+#[test]
+fn list_controls_keep_their_own_menu_target() {
+    let plan = contract::compile(
+        r#"component App:
+  view:
+    column:
+      for i in range(2) key=i:
+        button(testId=`open-${i}`, popovertarget=`menu-${i}`, popovertargetaction="hide"):
+          text(`Open ${i}`)
+        column(id=`menu-${i}`, popover="auto", testId=`panel-${i}`):
+          text("Menu")
+        button(testId=`plain-${i}`):
+          text("Other")
+"#,
+    )
+    .unwrap();
+    let mut engine: CoreEngine = CoreEngine::open_terminal(
+        plan,
+        1,
+        Box::new(Cell),
+        Viewport {
+            width: 300.,
+            height: 240.,
+            font: 16.,
+        },
+        exact_core_link::terminal(),
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let (_, display) = engine.take_revision_with_display(None).unwrap().unwrap();
+    let menu = |name: String| {
+        display
+            .nodes
+            .values()
+            .find(|m| m.test_id.as_ref() == Some(&name))
+            .unwrap()
+            .popover
+            .as_deref()
+    };
+    for i in 0..2 {
+        let action = menu(format!("open-{i}")).unwrap();
+        assert!(action.hide);
+        assert_eq!(action.target.as_ref(), Some(&format!("menu-{i}")));
+        assert!(menu(format!("panel-{i}")).is_some());
+        assert!(menu(format!("plain-{i}")).is_none());
+    }
+}

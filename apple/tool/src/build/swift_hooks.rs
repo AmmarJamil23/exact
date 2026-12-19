@@ -4,6 +4,7 @@ pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
 pub use control_hooks::standalone_search_hooks;
+pub(super) use control_hooks::{link_markdown, markdown_source};
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
@@ -210,6 +211,7 @@ pub(super) struct SwiftHooks {
     pub field_input: bool,
     pub field_keys: bool,
     pub textarea: bool,
+    pub textarea_selection: bool,
     pub growing_textarea: bool,
     pub native_hints: bool,
     pub vectors: bool,
@@ -1023,6 +1025,9 @@ impl SwiftHooks {
                 "@inline(__always) func drawsItsOwnText(_ view: UIView) -> Bool {{ {} }}",
                 owners.join(" || ")
             );
+        }
+        if self.field && !self.textarea_selection {
+            out.push_str("struct TextAreaSelections { @inline(__always) func observe(_ area: TextInputView) {} }\n");
         }
         if self.field && self.textarea {
             out.push_str(

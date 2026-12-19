@@ -177,3 +177,87 @@ fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() 
     assert!(styled_s.contains("exact_session_create_styled_in_app"));
     assert!(styled_h.contains("exact_clock_shown_create_styled_in_app("));
 }
+
+#[test]
+fn dialog_products_select_their_constructor_and_acknowledgement_together() {
+    let compile = |path| contract::compile_path(&crate::root().join(path)).unwrap();
+    let ordinary = compile("apple/tool/tests/navigation_forms/dialog_commands.contract");
+    let forms = compile("apps/navigation-forms/app.contract");
+    let hello = compile("apps/hello/app.contract");
+    assert!(DialogEntries::for_plan(&hello, false, false, false).is_none());
+    assert!(DialogEntries::for_plan(&forms, true, false, false).is_none());
+    assert!(crate::selection::native(&forms, "Image"));
+    assert!(!crate::selection::native(&ordinary, "Image"));
+    for (plan, companion, prefix) in [
+        (&ordinary, false, "exact_clock_shown_"),
+        (&forms, true, "exact_images_clock_shown_"),
+    ] {
+        let dialogs = DialogEntries::for_plan(plan, false, false, companion)
+            .expect("each publication selects its own dialog acknowledgement");
+        let mut create = format!("{prefix}create_styled_inputs");
+        let mut header = String::new();
+        let mut swift = String::new();
+        dialogs.emit(&mut create, &mut header, &mut swift);
+        assert_eq!(create, format!("{prefix}create_styled_inputs_dialogs"));
+        assert!(header.contains(&format!("{prefix}acknowledge_dialogs")));
+        assert!(header.contains(&format!("{prefix}set_presented_dialogs")));
+        assert_eq!(
+            swift,
+            format!(
+                "let takeDialogCommands = {prefix}acknowledge_dialogs\n\
+                     let publishDialogStack = {prefix}set_presented_dialogs\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn back_guard_products_use_the_ordinary_acknowledgement() {
+    let plan = contract::compile(include_str!(
+        "../../tests/navigation_forms/guard_only.contract"
+    ))
+    .unwrap();
+    for (companion, prefix) in [
+        (false, "exact_clock_shown_"),
+        (true, "exact_images_clock_shown_"),
+    ] {
+        let selected = DialogEntries::for_plan(&plan, false, false, companion).unwrap();
+        assert!(selected.guards && !selected.commands);
+        for kind in [
+            "create",
+            "create_styled",
+            "create_inputs",
+            "create_styled_inputs",
+        ] {
+            let mut constructor = format!("{prefix}{kind}");
+            let mut header = String::new();
+            let mut swift = String::new();
+            selected.emit(&mut constructor, &mut header, &mut swift);
+            assert_eq!(constructor, format!("{prefix}{kind}_back_guards"));
+            assert!(header.is_empty() && swift.is_empty());
+        }
+    }
+}
+
+#[test]
+fn compile_clock_check_refuses_divergent_flags_and_archives() {
+    let flags = crate::strings(&["-D", "CLOCK", "-D", "CAPTURED_CLOCK"]);
+    let inputs = Some(CapturedInputs {
+        clock: true,
+        shown: true,
+    });
+    assert!(check_clock(true, inputs, "inputs", &flags).is_ok());
+    let wrong_swift = check_clock(true, inputs, "inputs", &flags[..2]).unwrap_err();
+    assert!(wrong_swift
+        .to_string()
+        .contains("disagree with the plan clock selection"));
+    let wrong_archive = check_clock(true, inputs, "shown", &flags).unwrap_err();
+    assert!(wrong_archive
+        .to_string()
+        .contains("disagree with the plan clock selection"));
+    assert!(check_clock(false, None, "images_shown", &[]).is_ok());
+    assert!(check_clock(false, None, "vectors", &[])
+        .unwrap_err()
+        .to_string()
+        .contains("disagree with the plan clock selection"));
+}

@@ -47,7 +47,7 @@ MainActor.assumeIsolated {
   scroll.additionalSafeAreaInsets.top = 3
   for factor in [2.0, 0.5, 1.0] {
     zoom(factor)
-    let expected = host.safeAreaInsets.top / factor - 8 + 3
+    let expected = host.windowInsets.top / factor - 8 + 3
     precondition(scroll.contentView.contentInsets.top == expected)
   }
   scroll.additionalSafeAreaInsets.top = 0
@@ -62,7 +62,7 @@ MainActor.assumeIsolated {
   host.layoutSubtreeIfNeeded()
   let clip = scroll.contentView
   let edges = clip.contentInsets
-  let top = host.safeAreaInsets.top / 2 - 6
+  let top = host.windowInsets.top / 2 - 6
   precondition(edges.top == top && edges.left == 12 && edges.bottom == 9 && edges.right == 8)
   let credit = NSEdgeInsets(top: 4, left: 5, bottom: 6, right: 7)
   scroll.setNavigationInsets(primary: true, creditLimit: credit, padding: credit)
@@ -83,6 +83,9 @@ MainActor.assumeIsolated {
   native.automaticallyAdjustsContentInsets = true
   host.addSubview(native)
   host.layoutSubtreeIfNeeded()
+  precondition(
+    NSEdgeInsetsEqual(native.contentView.contentInsets, edges),
+    "native child received \(native.contentView.contentInsets), expected \(edges)")
   native.insetWrites = 0
   scroll.insetWrites = 0
   native.needsLayout = true
@@ -111,9 +114,83 @@ MainActor.assumeIsolated {
   scroll.frame = column.bounds.insetBy(dx: -24, dy: -14)
   host.layoutSubtreeIfNeeded()
   precondition(
-    NSEdgeInsetsEqual(clip.contentInsets, host.pageZoom.insets(host.safeAreaInsets)),
+    NSEdgeInsetsEqual(clip.contentInsets, host.pageZoom.insets(host.windowInsets)),
     "overhang \(clip.contentInsets)")
 
+  // The two scrolls occupy the same rectangle in page points. Only one
+  // inherits through the inset column. A direct child misses that boundary.
+  let reference = NSWindow(
+    contentRect: host.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+  let root = NSView(frame: host.bounds)
+  reference.contentView = root
+  let parent = NSView(frame: root.bounds)
+  root.addSubview(parent)
+  let nestedScroll = NSScrollView(frame: parent.bounds)
+  let direct = NSScrollView(frame: root.bounds)
+  parent.addSubview(nestedScroll)
+  root.addSubview(direct)
+  func matches(_ a: NSEdgeInsets, _ b: NSEdgeInsets) -> Bool {
+    abs(a.top - b.top) < 1e-9 && abs(a.left - b.left) < 1e-9
+      && abs(a.bottom - b.bottom) < 1e-9 && abs(a.right - b.right) < 1e-9
+  }
+  for factor in [2.0, 0.5, 1.25, 1.0] {
+    zoom(factor)
+    reference.setContentSize(host.bounds.size)
+    root.additionalSafeAreaInsets = host.pageZoom.insets(host.windowInsets)
+    direct.frame = root.bounds
+    for gap: CGFloat in [12, 48, 0] {
+      column.frame = host.bounds.insetBy(dx: gap, dy: gap)
+      parent.frame = root.bounds.insetBy(dx: gap, dy: gap)
+      for offset in [CGPoint.zero, CGPoint(x: 5, y: -3)] {
+        let bounds = column.bounds.insetBy(dx: -gap, dy: -gap)
+        scroll.frame = bounds.offsetBy(dx: offset.x, dy: offset.y)
+        nestedScroll.frame = scroll.frame
+        root.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        precondition(matches(column.safeAreaInsets, parent.safeAreaInsets))
+        let expected = nestedScroll.contentView.contentInsets
+        if offset == .zero {
+          precondition(
+            matches(direct.contentView.contentInsets, expected) == (gap == 0),
+            "an inset parent must change the native comparison")
+        }
+        precondition(
+          matches(clip.contentInsets, expected),
+          "zoom \(factor), gap \(gap), offset \(offset), got \(clip.contentInsets), expected \(expected)"
+        )
+      }
+    }
+  }
+
+  // The child keeps its frame as the parent moves inside the zoomed band.
+  zoom(0.5)
+  column.frame = host.bounds
+  scroll.frame = NSMakeRect(0, 0, 300, 200)
+  column.frame.size = scroll.frame.size
+  host.layoutSubtreeIfNeeded()
+  let nativeTop = host.windowInsets.top
+  for y in [nativeTop + 5, nativeTop + 20, nativeTop + 5] {
+    column.frame.origin.y = y
+    host.layoutSubtreeIfNeeded()
+    let expected = nativeTop * 2 - y
+    precondition(
+      abs(clip.contentInsets.top - expected) < 1e-9,
+      "parent at \(y) left \(clip.contentInsets.top), expected \(expected), safe \(scroll.safeAreaInsets.top)"
+    )
+  }
+
+  scroll.setNavigationInsets(primary: true, creditLimit: credit, padding: credit)
+  for remaining: CGFloat in [2, 0, 10] {
+    column.frame.origin.y = nativeTop * 2 - remaining
+    host.layoutSubtreeIfNeeded()
+    precondition(
+      scroll.documentCredit.top == min(credit.top, remaining)
+        && clip.contentInsets.top == max(0, remaining - credit.top),
+      "remaining \(remaining), credit \(scroll.documentCredit.top), clip \(clip.contentInsets.top)")
+  }
+  scroll.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
+
+  zoom(2)
   let sheet = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
   let pane = NSView(frame: frame)
   sheet.contentView = pane

@@ -69,6 +69,7 @@ pub(super) struct Selected {
     pub(super) bar_menus: bool,
     pub(super) arrangement: bool,
     pub(super) key_routes: bool,
+    pub(super) selection_events: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
@@ -325,11 +326,12 @@ impl Selected {
         plan: Option<&exact_plan::Plan>,
         dedicated_base: bool,
         ibex_carrier: bool,
-    ) -> (bool, Option<super::session_archive::SessionArchive>) {
+        development_app: Option<&Path>,
+    ) -> (bool, Option<SessionArchive>) {
         let dedicated = self.is_some() || dedicated_base;
         let archive = plan
             .filter(|_| !dedicated)
-            .and_then(|plan| super::session_archive::SessionArchive::for_plan(plan, ibex_carrier));
+            .and_then(|plan| SessionArchive::for_plan(plan, ibex_carrier, development_app));
         (dedicated, archive)
     }
 
@@ -632,6 +634,7 @@ impl Selected {
             arrangement: self.arrangement,
             hatches: self.packages.has_hatches(),
             key_routes: self.key_routes,
+            selection_events: self.selection_events,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
@@ -897,6 +900,7 @@ fn dynamic_recipe(
     for cfg in [
         SELECTS,
         DYNAMIC,
+        "exact_selection_events",
         "exact_bar_menus",
         "exact_arrangement",
         "exact_date_input",
@@ -908,7 +912,7 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_bound_path"]);
     }
     if !extra_cfgs.contains(&"exact_host_appkit") {
-        flags.extend(["--cfg", "exact_key_routes"]);
+        flags.extend(["--cfg", IOS_DEVELOPMENT, "--cfg", "exact_key_routes"]);
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_switch_control"]);
         flags.extend(["--cfg", "exact_grouped_rows"]);
@@ -1002,7 +1006,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
-    pub mac_selection: bool,
+    pub selection_events: bool,
     pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
@@ -1088,6 +1092,7 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
     let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some());
     let mac = plan.appkit_host;
     [
+        (!mac && plan.development, IOS_DEVELOPMENT),
         (plan.mac_store.is_some(), "exact_mac_store"),
         (plan.literal_colours, "exact_no_scene_colours"),
         (mac, "exact_host_appkit"),
@@ -1095,7 +1100,8 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
         (mac && dynamic, DYNAMIC),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
         (mac && plan.mac_markdown, "exact_mac_markdown"),
-        (mac && plan.mac_selection, "exact_mac_selection"),
+        (plan.selection_events, "exact_selection_events"),
+        (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_reader, "exact_mac_reader"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),

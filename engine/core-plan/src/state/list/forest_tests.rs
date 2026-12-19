@@ -51,13 +51,17 @@ impl Windows {
         (self.budget.outer, self.budget.windows)
     }
 
-    pub(in crate::state::list) fn index_entries(&self, id: SlotId, cell: usize) -> [*const (); 3] {
+    pub(in crate::state::list) fn index_entries(
+        &self,
+        id: SlotId,
+        cell: usize,
+    ) -> ([*const (); 2], Directory<()>) {
         let window = self.registry.mounted.get(slot_key(id)).unwrap();
         let path = self.registry.paths.get_key_value(&*window.list.site.node);
-        [
+        let entries = [
             core::ptr::from_ref(window).cast(),
             Rc::as_ptr(path.unwrap().0).cast(),
-            core::ptr::from_ref(self.readers[cell].get(slot_key(id)).unwrap()).cast(),
-        ]
+        ];
+        (entries, self.readers[cell].clone())
     }
 }

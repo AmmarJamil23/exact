@@ -494,7 +494,7 @@ pub(crate) fn evaluate(
 
 // A pattern document knows its route name even when its parameters and query
 // are supplied by the URL that opens it.
-fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
+pub(crate) fn only_route_names(plan: &Plan, code: Code, router: u64) -> bool {
     let is_top = |op: exact_plan::bytecode::Instruction| {
         op.op == Opcode::Call && op.args[0] == Stdlib::Top as u64
     };
@@ -503,7 +503,7 @@ fn only_route_names(plan: &Plan, gate: Code, router: u64) -> bool {
     let is_name = |op: exact_plan::bytecode::Instruction| op.op == Opcode::Field && op.args[0] == 1;
     let instructions =
         |code| exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap);
-    let mut pending = vec![gate];
+    let mut pending = vec![code];
     let mut seen = BTreeSet::new();
     while let Some(body) = pending.pop() {
         if !seen.insert((body.offset, body.len)) {
@@ -678,6 +678,16 @@ pub(crate) fn handler_count(plan: &Plan) -> usize {
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
     codes_for(plan, plan.facts.cold_region.is_some(), &BTreeSet::new())
+}
+
+pub(crate) fn codes_with_timer_actions(plan: &Plan) -> Vec<Code> {
+    let mut bodies = codes(plan);
+    bodies.extend(
+        plan.timers
+            .iter()
+            .map(|timer| plan.action(timer.action).body),
+    );
+    bodies
 }
 
 fn codes_for(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Code> {

@@ -381,6 +381,7 @@ grow = [
   [10, "Observe the CSS bottom band for selected viewport reads without a window resize (LLP 1263.000 D2)."],
   [34, "Share one observer across selected document edges and preserve fractional CSS insets (LLP 1263.000 D2)."],
   [99, "Clip covered route panes and restore focus and pointer input on traversal (LLP 1172.007.000 D6)."],
+  [-169, "Share activation flags, input checks and route emitters. Retain 150 of the 319 lines saved (LLP 1177.010 W5)."],
 ]
 
 [[piece]]
@@ -1429,6 +1430,10 @@ grow = [
   [15, "Resolve iOS background task slot prefixes against Info.plist BGTaskSchedulerPermittedIdentifiers at launch (LLP 1266.003)."],
   [537, "Wire local/* async modules into iOS background tasks via wake-scoped LocalBridge FFI, BackgroundModules.swift, and P9 background_calls selection (LLP 1266.003)."],
   [880, "Add opt-in UIKit element hatches (HatchHost.swift, ExactHatchProvider.swift, Hatch table selection, retained editor/prompt restoration, and TestIdentifiers cursor lifetime fix; LLP 1075.003.000)."],
+  [19, "Read the local list margin with the UIKit cell inset (LLP 1263.004 D6)."],
+  [6, "Distinguish active bar motion from previous geometry during display changes (LLP 1245.000 S3)."],
+  [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
+  [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
 ]
 
 [[piece]]
@@ -2228,6 +2233,7 @@ grow = [
   [85, "Preserve the cutoff and fire count across replies in an authored clock advance (LLP 1172.025.000 §1.1)."],
   [470, "Resolve committed orientation requests and share route visibility with wake (LLP 1172.008.001 D3)."],
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
+  [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
 ]
 
 [[piece]]
@@ -3310,6 +3316,7 @@ grow = [
   [5, "Inspect pending scene work without discarding unobserved geometry changes (LLP 1263.000 D6)."],
   [37, "Carry the view reader edge mask and generation through the layout driver (LLP 1263.000 D2)."],
   [12, "Track changes to the reporting axis in the existing layout flags (LLP 1172.002 E7)."],
+  [2, "Carry the host’s local list margin with the controller allocation (LLP 1263.004 D6)."],
 ]
 
 [[piece]]
@@ -4102,6 +4109,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [-32, "Let AppKit inherit safe areas from the zoomed session and remove the per-scroll projection and duplicate pane reading (LLP 1252 D3)."],
   [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],
   [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],
   [11, "Track the native height of the immediate AppKit route presenter until a manual resize or dismissal (LLP 1252 D3)."],
@@ -4110,6 +4118,7 @@ grow = [
   [76, "Share native pane measurements and worker retries with ordinary AppKit dialog sheets (LLP 1252 D3)."],
   [1, "Keep the UIKit sheet entry points out of the AppKit link selection (LLP 1245.000 S3)."],
   [37, "Share zoomed window and local clearance between AppKit columns and lists and follow the acknowledged split frame (LLP 1252 D3)."],
+  [-6, "Resolve zoomed AppKit clearance in each parent’s coordinates without searching for an ancestor with extra insets (LLP 1252 D3)."],
   [23, "Convert primary scroll clearance to page coordinates before AppKit adjusts the clip (LLP 1252 D3)."],
   [63, "Restore a horizontal strip after AppKit clamps its reading position during a pane or safe area resize (LLP 1252 D3)."],
   [2, "Include the focused AppKit segmented control in window Tab traversal (LLP 1252 D3)."],

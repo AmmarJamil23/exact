@@ -23,9 +23,15 @@ where
             return Verdict::Dropped;
         };
         let session = self.session.as_ref().expect("mounted selection");
+        // AppKit also posts measurements without a handler and replacement inputs.
+        if !cfg!(exact_host_appkit)
+            && (kind != EventKind::Selectionchange || session.handler(slot, kind).is_none())
+        {
+            return Verdict::Dropped;
+        }
         let (field, secure) = match self.view.sites.site(session.core(), slot) {
             Some((Kind::Field, site)) => (true, self.is_secure_slot(session, slot, site)),
-            Some((Kind::Text, _)) => (false, false),
+            Some((Kind::Text, _)) if cfg!(exact_host_appkit) => (false, false),
             _ => return Verdict::Dropped,
         };
         let Some(sample) =

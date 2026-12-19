@@ -147,35 +147,30 @@ impl Worker {
     }
 
     fn collect(&mut self, current: Option<&Request>) -> Result<()> {
-        let mut spare = false;
+        let mut spare = true;
         let mut keep = |job: &mut Request, can_spare: bool| {
             let Some(current) = current else {
                 return false;
             };
-            let (key, number) = (current.key, current.number);
-            if job.key == key {
+            if job.key == current.key {
                 return true;
             }
-            let same_view = Key {
-                revision: key.revision,
-                ..job.key
-            };
-            if same_view != key {
+            let mut view = job.key;
+            view.revision = current.key.revision;
+            if view != current.key {
                 return false;
             }
             if job.matches(current) {
-                job.key = key;
-                job.number = number;
+                job.key = current.key;
+                job.number = current.number;
                 return true;
             }
             // We visit the caret first. The paragraph number can suggest
             // a neighbor to keep, but only identical text can use it.
-            if can_spare && !spare && job.number != number && job.text.len_utf16_cu() <= SAVED_UNITS
-            {
-                spare = true;
-                return true;
-            }
-            false
+            can_spare
+                && job.number != current.number
+                && job.text.len_utf16_cu() <= SAVED_UNITS
+                && std::mem::take(&mut spare)
         };
         self.ready.retain_mut(|(job, ..)| keep(job, true));
         if let Some((mut job, stop)) = self.busy.take() {
@@ -231,7 +226,7 @@ impl Preparation {
         &self,
         job: Request,
         factory: &IDWriteFactory,
-        queued_span: Option<usize>,
+        queued: Option<(usize, &Rope)>,
     ) -> Result<Shape> {
         let key = job.key;
         let mut slot = self.worker.borrow_mut();
@@ -240,30 +235,36 @@ impl Preparation {
             if let Some((_, shape)) = worker.ready.iter().find(|(ready, _)| ready.matches(&job)) {
                 return Ok(shape.clone());
             }
-            // A jump can change the destination without changing the revision.
-            // Leave finished replies and possible neighbors available.
-            if let (Some(span), Some((pending, stop))) = (queued_span, &worker.busy) {
-                if pending.key == key
-                    && pending.number.abs_diff(job.number) > span
-                    && !pending.matches(&job)
-                {
+            if let (Some((span, source)), Some((pending, stop))) = (queued, &worker.busy) {
+                // Edits can move a paragraph. Keep it if it could still fit
+                // among the neighbors, even on the other side of the caret.
+                let n = job.number;
+                let obsolete = if pending.key == key {
+                    pending.number.abs_diff(n) > span && !pending.matches(&job)
+                } else {
+                    let first = n.saturating_sub(span);
+                    let end = (n + 1).saturating_add(span).min(source.len_lines());
+                    let bytes = source.line_to_byte(end) - source.line_to_byte(first);
+                    pending.text.len_bytes() > bytes - job.text.len_bytes()
+                };
+                if obsolete {
                     stop.store(true, Relaxed);
                 }
             }
         }
+        if queued.is_none() {
+            drop(slot);
+            return job.shape(factory, None);
+        }
         // A paste and the next keystroke can arrive in one input burst.
         // Let the update region collect them before submitting the job.
-        if queued_span.is_some() && self.requested.replace(Some(key)) != Some(key) {
+        if self.requested.replace(Some(key)) != Some(key) {
             drop(slot);
             // Windows can leave the caret pixels in an invalid region.
             // Remove them while the previous text is still valid.
             caret::clear(self.hwnd)?;
             unsafe { InvalidateRect(Some(self.hwnd), None, false).ok()? };
             return Err(TS_E_NOLAYOUT.into());
-        }
-        if queued_span.is_none() {
-            drop(slot);
-            return job.shape(factory, None);
         }
         // The next paint reads the latest edit. Never queue obsolete copies.
         let worker = match slot.as_mut() {

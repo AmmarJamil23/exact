@@ -944,14 +944,14 @@ extension SessionView {
 
   func scheduleViewportUpdate() {
     #if SCROLL
-      // UIKit can move an automatic scroll view before the settled window
-      // sample arrives. Keep the first position of each padded document.
+      // UIKit can move any port with native adjustment before the window
+      // sample settles. Keep the first position of each padded document.
       if usesScrollPadding(self), !scrollInsets.applied.isEmpty,
         scrollInsets.beforeWindowChange.isEmpty, safeAreaInsets != viewportInsets
       {
         for (id, value) in scrollInsets.applied where value.padding != .zero {
           guard let scroll = views[id] as? UIScrollView,
-            scroll.contentInsetAdjustmentBehavior == .automatic
+            scroll.contentInsetAdjustmentBehavior != .never
           else { continue }
           scrollInsets.beforeWindowChange[id] = .init(scroll)
         }
@@ -1001,10 +1001,14 @@ extension SessionView {
     }
     guard let result = send() else { return nil }
     guard result >= 0 else { return sessionError() }
+    let previous = viewport
     viewport = size
     self.font = font
     viewportInsets = insets
     if publish && result > 0 { take() }
+    if publish && previous != size && rotatingFrom == nil && acknowledgement == nil {
+      settleWindowPlacement(self, from: previous)
+    }
     if publish { refreshScrollTerms(self) }
     return nil
   }
@@ -1013,6 +1017,7 @@ extension SessionView {
 // Default zero-cost viewport sample hooks when `FoldHost.swift` is not linked (`P9`).
 // Plans that select fold/env/regions emit concrete `SessionView` overrides in `Links.swift`.
 private func prepareFoldHost(_: some UIView) {}
+private func settleWindowPlacement(_: some UIView, from _: CGSize) {}
 
 @inline(__always)
 private func sendViewportSample<T: UIView>(

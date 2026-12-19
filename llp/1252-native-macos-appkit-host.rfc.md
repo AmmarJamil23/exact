@@ -1280,13 +1280,13 @@ Select `setPageZoom` through the window command drain (LLP 1021, LLP 1047.001). 
 
 Keep window chrome and separate sheets in window points. Divide the content frame and safe edges by the factor to report one logical viewport (LLP 1123). Use the same bounds transform for hit testing, accessibility, native children and overlays. Give a page popover its own matching transform and keep its content in logical points during native resize. Leave menu bar popovers in window points. Keep the clip origin in document coordinates, subject to backing pixel alignment (LLP 1057.001.000). Multiply the display scale by the factor for text and raster placement without changing the window backing scale. Refresh that scale even when a simultaneous window resize preserves the logical viewport.
 
-For a primary scroll view on a zoomed page, divide the session’s safe edges by the zoom factor before subtracting the distance from each page edge to the list. Then include the list’s own additional insets. At 200% a 32-point title bar covers 16 page points. A list starting 8 page points down needs 8 more. Give that local inset to AppKit for automatic adjustment and to the same credit calculation when document padding pays part of the inset (LLP 1263.000 D5.1). Keep AppKit’s own safe area at actual size and in a separate window.
+The session view exposes its safe area to AppKit in page points. Divide the window insets once at that boundary. AppKit propagates them through the split, inspector and ordinary native children, including each view’s own additional insets. At 200% a 32-point title bar covers 16 page points. A list starting 8 page points down needs 8 more. Use the same local reading for automatic adjustment and for credit when document padding pays part of the inset (LLP 1263.000 D5.1). A sheet in its own window inherits from that window.
 
-A split and its inspector use the same page coordinates. Apply each container’s additional insets after intersecting its frame with the inherited band. Extending past a parent cannot add to that band. Read the scroll view’s native safe area on every request so AppKit can invalidate the clip when the parent’s insets change at fixed size.
+A view extending past its parent cannot recover an edge the parent already cleared. Compare a nested list with a separate AppKit window at actual size using the same logical clearance (LLP 1263 R92). Also compare a native scroll view in the same frame and check the parent itself (R93). Observe the session’s safe area so that window changes at fixed size reach both the engine and native children.
 
 A zoom command can change the session bounds before the next scene supplies a new column rectangle. Compare the acknowledged rectangle with the mounted split even when the bounds have already settled. In `zoomed_inspector`, a 1440-point window at 125% has 1152 page points. The inspector ends at 1152. A 52-point toolbar and 12 points of local clearance put the first row at 67 window points. Check both delivery paths, a change to local clearance, 50% and reset.
 
-Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The raw hierarchy in LLP 1263.000 D6 reports window points independently of the logical viewport.
+Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The native hierarchy keeps window and session insets in window points and reads each embedded view’s own insets from AppKit (LLP 1263.000 D6).
 
 Before mounting a replacement native child, compare the container’s frame with the rectangle snapped on that grid in the target parent’s coordinates. On 1× and 2× sheets, `page_zoom` checks that a matching container stays attached in a document shifted by 8 points and that one with the page’s zero-width frame detaches.
 
@@ -1989,6 +1989,11 @@ last enabled item goes away while hidden. Without a way back, Close ends
 the session and `hideWindow()` is refused even with `keepRunning`. The
 accessory window tests exercise both initial states and both engines.
 
+When a status button opens a popover, request activation only for an
+accessory app that links the clipboard writer and has a hidden primary
+window. A visible popover alone cannot authorize a clipboard write.
+The app must be active (LLP 1172.008).
+
 `choosing_a_pickup_location` checks two close and reopen cycles and Quit.
 The list window tests check that the scrolled inbox and a second window
 keep their state when the primary is hidden and a third window closes.
@@ -2297,6 +2302,16 @@ used end of the list. Evict from the opposite end until the next bitmap
 fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
 in the number of images. The image test fills a two-image cache, reuses
 one image and checks which survives a third insertion on both paths.
+
+An `app:/` image names a file the app can replace. Under the user's
+Library, read `data` from `Application Support/<bundle id>/data/` and
+`cache` from `Caches/<bundle id>/cache/`. Read `tmp` from the folder
+named by the bundle identifier in the system temporary directory.
+Use the window's serial disk queue. Give each request a separate read
+even when another request for that path is pending. Skip the decoded
+cache and discard the bitmap on row reuse. The AppKit image test
+replaces a 40 by 20 image with a 30 by 10 image before the first
+result arrives and checks both sizes.
 
 Bundled images and system symbols need no network session or disk cache.
 For a remote image, the window's serial disk queue resolves the cache

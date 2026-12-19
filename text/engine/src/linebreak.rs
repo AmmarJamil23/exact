@@ -148,7 +148,28 @@ pub struct BreakState {
     numeric_close: bool,
     ri_odd: bool,
 }
+#[inline(always)]
+fn ascii_token(b: u8) -> Token {
+    Token {
+        class: ASCII_LINE_BREAK[b as usize],
+        ch: b as char,
+        zwj_end: false,
+    }
+}
+
+// LB9 can attach an ASCII control to the preceding token.
+async fn is_plain_ascii_tokens(bytes: &[u8], work: &mut crate::work::Work) -> bool {
+    for chunk in bytes.chunks(256) {
+        charge_chunk!(work, chunk.len());
+        if chunk.iter().any(|&b| ASCII_LINE_BREAK[b as usize] == CM) {
+            return false;
+        }
+    }
+    true
+}
+
 impl BreakState {
+    #[inline]
     fn push(&mut self, t: Token) {
         let c = t.class;
         if c != SP {
@@ -164,6 +185,7 @@ impl BreakState {
         self.before = self.last;
         self.last = Some(t);
     }
+    #[inline]
     fn allows(self, right: Token, next: Option<Token>, after_next: Option<Token>) -> bool {
         let Some(left) = self.last else { return false };
         let (a, b) = (left.class, right.class);

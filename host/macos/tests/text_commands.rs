@@ -184,6 +184,7 @@ fn check_worker(source: &str, selection: bool, replacements: bool) {
     );
     assert_eq!(links.contains("exact_worker_hold_revisions"), replacements);
     let enabled = |cfg: &str| args.iter().any(|arg| arg.contains(cfg));
+    assert_eq!(enabled("exact_selection_events"), selection);
     assert_eq!(enabled("exact_mac_selection"), selection);
     assert_eq!(enabled("exact_mac_replacements"), replacements);
 }

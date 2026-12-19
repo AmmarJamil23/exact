@@ -85,6 +85,25 @@ fn seeded_numeric_steps_do_not_establish_selection_order() {
     }
 }
 
+#[test]
+fn seeded_syllable_steps_require_one_precomposed_character() {
+    for c in ['가', '각', '서', '울', '힣'] {
+        assert_eq!(edge::step_rtl([c].into_iter()), Some(false));
+        assert!(edge::outer_grapheme([c].into_iter()));
+    }
+    for cluster in [
+        "\u{1100}\u{1161}",
+        "가\u{11a8}",
+        "각\u{11a8}",
+        "가\u{302e}",
+        "한\u{301}",
+        "한\u{200d}",
+    ] {
+        assert_eq!(edge::step_rtl(cluster.chars()), None, "{cluster}");
+        assert!(!edge::outer_grapheme(cluster.chars()), "{cluster}");
+    }
+}
+
 fn field() -> Document {
     Document::new(
         Field {

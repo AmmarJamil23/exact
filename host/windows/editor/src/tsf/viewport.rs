@@ -253,9 +253,8 @@ impl<'a> Builder<'a> {
             std::iter::once(number)
                 .chain(suffix)
                 .filter_map(move |index| {
-                    let p = view
-                        .paragraphs
-                        .get(index.checked_sub(view.paragraphs[0].number)?)?;
+                    let offset = index.checked_sub(view.paragraphs[0].number)?;
+                    let p = view.paragraphs.get(offset)?;
                     Some((p, view.revision == revision && index == number))
                 })
         });
@@ -334,9 +333,9 @@ impl<'a> Builder<'a> {
                         format: self.format.clone(),
                         effects,
                     };
-                    prepare
-                        .ok_or(E_UNEXPECTED)?
-                        .paragraph(request, factory, self.queued_span)?
+                    let worker = prepare.ok_or(E_UNEXPECTED)?;
+                    let queued = self.queued_span.map(|span| (span, &self.source));
+                    worker.paragraph(request, factory, queued)?
                 }
                 Text::Local(units) => prepare::layout(
                     factory,

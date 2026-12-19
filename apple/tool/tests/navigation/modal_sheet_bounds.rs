@@ -699,6 +699,10 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             "$0.repeatDuration >= .greatestFiniteMagnitude",
         ],
     )?;
+    let bars_motion_seed = bar_seed(
+        "bars-motion-seed",
+        &["!keys.isEmpty || nav.transitionCoordinator != nil"],
+    )?;
     let bars_push_seed = bar_seed(
         "bars-push-seed",
         &["ignoringPushes && isPushing(nav.topViewController)"],
@@ -940,6 +944,7 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
             (&bars_view_seed, spinner),
             (&bars_repeat_seed, spinner),
             (&bars_push_seed, "push held the next scene for the bar"),
+            (&bars_motion_seed, "a moving bar released the next scene"),
         ] {
             let failures = run_probe(&mut device, seed_app, &["--only=bar_refresh"])?;
             assert!(

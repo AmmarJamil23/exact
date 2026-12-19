@@ -9,7 +9,7 @@ internal const val EXACT_GRADIENTS_ENABLED: Boolean = true
 
 /** A scene keeps one shader per gradient at its last painted size. */
 internal class ExactGradients {
-    private class Entry(
+    internal class Entry(
         val startX: Float,
         val startY: Float,
         val endX: Float,
@@ -66,6 +66,8 @@ internal class ExactGradients {
     }
 
     fun hasGradient(id: Int): Boolean = entries.containsKey(id)
+
+    fun backdrop(id: Int): BackdropGradient? = entries[id]?.takeIf { it.painted }
 
     fun isOpaque(id: Int): Boolean = entries[id]?.isOpaque == true
 
@@ -129,9 +131,11 @@ internal class ExactGradients {
         }
 
         val next = if (whole) HashMap<Int, Entry>(upsertCount) else entries
+        var changed = false
         var coverageChanged = false
         for (id in removed) {
             val prev = next.remove(id) ?: continue
+            changed = true
             scene.markEnclosingRowDirty(id)
             if (prev.painted) coverageChanged = true
         }
@@ -142,6 +146,7 @@ internal class ExactGradients {
             if (prev != null && prev.sameSpec(incoming)) {
                 if (whole) next[id] = prev
             } else {
+                changed = true
                 next[id] = incoming
                 scene.markEnclosingRowDirty(id)
                 if (incoming.changesCoverage(prev)) coverageChanged = true
@@ -151,7 +156,8 @@ internal class ExactGradients {
         if (coverageChanged && scene.trackAccessibilityChanges) {
             scene.axTopologyChanged = true
         }
-        return coverageChanged
+        // A stop change can repaint a native backdrop without changing accessibility.
+        return changed
     }
 
     private companion object {
@@ -164,5 +170,17 @@ internal class ExactGradients {
             check(v.isFinite()) { "non-finite EXGR gradient value" }
             return v
         }
+    }
+}
+
+internal typealias BackdropGradient = ExactGradients.Entry
+
+internal inline fun BackdropGradient.withPaint(paint: Paint, w: Float, h: Float, draw: () -> Unit) {
+    paint.color = android.graphics.Color.WHITE
+    paint.shader = shaderFor(w, h)
+    try {
+        draw()
+    } finally {
+        paint.shader = null
     }
 }

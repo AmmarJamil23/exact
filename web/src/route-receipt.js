@@ -24,18 +24,18 @@ else if(changed)routeBlur.restore=null;
       /*gate-sweep{*/if(moved)changed=true;/*}else{*//*}gate-sweep*/
       continue;
     }/*}else{*//*}page-gates*/
-    if(forced.has(index))row.force=true;
+    /*refresh{*/if(forced.has(index))row.force=true;/*}else{*//*}refresh*/
     const enabled=row.gate(),identity=enabled?JSON.stringify(row.request()):null;
-    /*gate-sweep{*/if(enabled!==row.enabled||enabled&&(identity!==row.identity||row.force))changed=true;/*}else{*//*}gate-sweep*/
+    /*gate-sweep{*/if(enabled!==row.enabled||enabled&&(identity!==row.identity/*refresh{*/||row.force/*}else{*//*}refresh*/))changed=true;/*}else{*//*}gate-sweep*/
     if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}
-    else if(identity!==row.identity||row.force){
+    else if(identity!==row.identity/*refresh{*/||row.force/*}else{*//*}refresh*/){
       row.pending=true;row.failed=false;row.failure=null;
-      row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};
-      row.force=false;
+      row.active={resource:index,request:row.request(),forced:/*refresh{*/!!row.force||/*}else{*//*}refresh*/row.enabled===false};
+      /*refresh{*/row.force=false;/*}else{*//*}refresh*/
     }
     row.identity=identity;row.enabled=enabled;
   }
-  forced.clear();
+  /*refresh{*/forced.clear();/*}else{*//*}refresh*/
   /*gate-sweep{*/if(changed&&++passes>resources.length)throw Error('resource gate cycle');}while(changed);/*}else{*//*}gate-sweep*/
 }/*}else{*/function routeGates(){forced.clear();}/*}route-gates*//*}else{*//*}route-delivery*/
 /*native-pop{*/function routePop({key}){

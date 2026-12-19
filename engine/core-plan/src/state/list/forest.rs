@@ -983,7 +983,7 @@ pub(super) struct Window {
     pub(super) live: Instances<Value>,
 }
 
-use generations::slot_key;
+pub(super) use generations::slot_key;
 
 fn slot(key: u64) -> SlotId {
     SlotId {

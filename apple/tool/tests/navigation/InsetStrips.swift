@@ -1032,6 +1032,7 @@ extension FoldHostProbeMain {
     }
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
     check(probe_owner_calls() == prior + 1, "rotation submitted a second owner report")
+    displayOwner(host, page)
   }
 
   static func movingScrollGroup() {
