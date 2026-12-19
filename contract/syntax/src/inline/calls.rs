@@ -295,18 +295,10 @@ pub fn hygiene(actions: &mut [Action], records: &BTreeSet<String>) {
         let mut map = BTreeMap::new();
         for p in action.params.iter_mut().filter(|p| !p.name.contains('@')) {
             let renamed = format!("{}@c{k}", p.name);
-            map.insert(p.name.clone(), Expr::Ident(renamed.clone(), p.span));
-            p.name = renamed;
+            map.insert(std::mem::replace(&mut p.name, renamed.clone()), renamed);
         }
-        if !map.is_empty() {
-            action.body = subst_stmts(
-                &action.body,
-                &mut Subst::values(&map, records),
-                &BTreeMap::new(),
-            );
-        }
-        if locals != 0 {
-            apart(&mut action.body, 'b', records, &mut fresh, BTreeMap::new());
+        if locals != 0 || !map.is_empty() {
+            apart(&mut action.body, 'b', records, &mut fresh, map);
         }
         fresh += calls;
     }
@@ -902,10 +894,10 @@ impl<'a> Cx<'a> {
         let k = self.fresh;
         let tag = self.tags.0;
         let renamed = |p: &str| format!("{p}@{tag}{k}");
-        let map: BTreeMap<String, Expr> = callee
+        let map: BTreeMap<_, _> = callee
             .params
             .iter()
-            .map(|p| (p.name.clone(), Expr::Ident(renamed(&p.name), p.span)))
+            .map(|p| (p.name.clone(), renamed(&p.name)))
             .collect();
         let mut own = subst_stmts(
             &callee.body,
@@ -920,7 +912,7 @@ impl<'a> Cx<'a> {
             BTreeMap::new(),
         );
         self.block(&mut own);
-        let mut body: Vec<Stmt> = callee
+        callee
             .params
             .iter()
             .zip(args)
@@ -937,9 +929,8 @@ impl<'a> Cx<'a> {
                 },
                 span,
             })
-            .collect();
-        body.extend(own);
-        body
+            .chain(own)
+            .collect()
     }
 }
 

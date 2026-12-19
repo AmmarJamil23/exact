@@ -538,9 +538,9 @@ fn subst_pattern<T: SubstitutionValue>(
 /// and actions, derives as expressions). A `let` binds for the rest of its
 /// block (LLP 1035.005.000 D2) and is renamed apart, as a `match` binding
 /// is, when a replacement mentions its name.
-pub(super) fn subst_stmts(
+pub(super) fn subst_stmts<T: SubstitutionValue>(
     stmts: &[Stmt],
-    s: &mut Subst<'_, Expr>,
+    s: &mut Subst<'_, T>,
     names: &BTreeMap<String, String>,
 ) -> Vec<Stmt> {
     let mut lets = 0;
