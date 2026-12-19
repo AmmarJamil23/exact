@@ -1085,22 +1085,14 @@ fn apply_transform_event(
                     }
                     let ratio = (scale / a.last_pinch_scale.max(1e-6)).max(1e-6);
                     a.last_pinch_scale = scale;
+                    let (min, max) = (program.min_scale, program.max_scale);
                     let (next_scale, k) = if rotate_id.is_none() {
-                        let next =
-                            (a.cur_scale * ratio).clamp(program.min_scale, program.max_scale);
+                        let next = (a.cur_scale * ratio).clamp(min, max);
                         (next, next / a.cur_scale)
                     } else {
-                        let next = scale_rubber_band(
-                            scale_rubber_band_inv(
-                                a.cur_scale,
-                                program.min_scale,
-                                program.max_scale,
-                                program.scale_resistance,
-                            ) * ratio,
-                            program.min_scale,
-                            program.max_scale,
-                            program.scale_resistance,
-                        );
+                        let resistance = program.scale_resistance;
+                        let raw = scale_rubber_band_inv(a.cur_scale, min, max, resistance);
+                        let next = scale_rubber_band(raw * ratio, min, max, resistance);
                         (next, next / a.cur_scale.max(1e-6))
                     };
                     a.cur_translate = a.around(program.center, focal, k);
@@ -1115,8 +1107,14 @@ fn apply_transform_event(
                     let d_rad = rotation_rad - a.last_rotate_rad;
                     a.last_rotate_rad = rotation_rad;
                     a.cur_rotate_deg += d_rad.to_degrees();
-                    let fx = focal[0] - program.center[0];
-                    let fy = focal[1] - program.center[1];
+                    // Before the first pinch update, only the pan has moved the photo.
+                    let pivot = if a.pinch_active {
+                        focal
+                    } else {
+                        arena.pinch_anchor(pinch_id, pan_id).unwrap_or(focal)
+                    };
+                    let fx = pivot[0] - program.center[0];
+                    let fy = pivot[1] - program.center[1];
                     let (sin_r, cos_r) = d_rad.sin_cos();
                     let vx = a.cur_translate[0] - fx;
                     let vy = a.cur_translate[1] - fy;
@@ -1148,18 +1146,14 @@ fn apply_transform_event(
             } else if !starting {
                 return Ok(());
             }
-            out.push(GestureProgramEvent::Present {
-                program_id: pid,
-                node: program.node,
-                property: Property::Translate,
-                value: t_val,
-            });
-            out.push(GestureProgramEvent::Present {
-                program_id: pid,
-                node: program.node,
-                property: Property::Scale,
-                value: s_val,
-            });
+            for (property, value) in [(Property::Translate, t_val), (Property::Scale, s_val)] {
+                out.push(GestureProgramEvent::Present {
+                    program_id: pid,
+                    node: program.node,
+                    property,
+                    value,
+                });
+            }
         }
         GestureEventKind::Ended => {
             let Some(a) = active.as_mut() else {

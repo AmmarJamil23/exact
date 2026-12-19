@@ -806,16 +806,19 @@ fn seeded_multi_owner_recipes_and_transform_pair() {
 
 #[test]
 fn pinch_midpoint_survives_crossing_pan_slop_on_the_first_sample() {
-    for (offset, radius, steps) in [
-        (100., 80., 8),
-        (0., 88., 1),
-        (100., 240., 12),
-        (-50., 20., 12),
+    for (offset, radius, angle, steps) in [
+        (100., 80., 0., 8),
+        (0., 88., 0., 1),
+        // The twist starts before the span crosses the pinch threshold.
+        (0., 42., std::f64::consts::FRAC_PI_4, 3),
+        (100., 240., 0., 12),
+        (-50., 20., 0., 12),
     ] {
         let mut engine = Engine::new();
         let translate = Value::four(0., 0., 5., -5.);
         observe_val(&mut engine, 30, Property::Translate, translate, 0.);
         observe_val(&mut engine, 30, Property::Scale, Value::scalar(1.), 0.);
+        observe_val(&mut engine, 30, Property::Rotate, Value::ZERO, 0.);
         let mut rt = GestureRuntime::new();
         rt.register(GestureProgram::photo_transform(30, [200.; 2], 1., 4.))
             .unwrap();
@@ -829,7 +832,7 @@ fn pinch_midpoint_survives_crossing_pan_slop_on_the_first_sample() {
                 40.,
                 radius,
                 0.,
-                0.,
+                angle,
                 0.,
                 0.16,
                 steps,
