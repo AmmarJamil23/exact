@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { inspect } from './inspect.mjs';
-import { cargoEnv, checkCargo, engineState, holds, readGame, Refusal, resolvedPackages, sourced } from './line.mjs';
+import { cargoEnv, checkCargo, engineState, holds, parseDevArgs, readGame, Refusal, resolvedPackages, sourced } from './line.mjs';
 import { movedManifest, relink, scaffold, seedLock } from './new.mjs';
 
 /** The engine checkout this tool is in. */
@@ -73,10 +73,7 @@ async function engine(game, [first, path], seams) {
   console.log(`engine: the game is at ${first}`);
 }
 
-const dev = async (game, args, seams) => {
-  const { dev: runDev } = await import('./loop.mjs');
-  return runDev(game, args, seams);
-};
+const dev = async (...args) => (await import('./loop.mjs')).dev(...args);
 // A reader that closes early (a pager, `head`) ends the print.
 export const stripPublishedBanner = text =>
   text.replace(/^(?:<!--\s*Published on exact\.expo\.dev\b[^\r\n]*?-->[ \t]*(?:\r?\n)+)+/, '');
@@ -113,9 +110,7 @@ export async function main(argv, { cwd = process.cwd(), state = engineState, hel
   if (!NAMES.includes(command ?? '')) throw new Refusal(command ? `game has no command ${JSON.stringify(command)}` : 'no command given', USAGE);
   const game = readGame(dir);
   if (command !== 'engine') held(game, state, { env, home });
-  if (command === 'dev' && rest.some(a => a.startsWith('-') && !['--window', '--port', '--once'].includes(a))) {
-    throw new Refusal(`game dev has no option ${JSON.stringify(rest.find(a => a.startsWith('-') && !['--window', '--port', '--once'].includes(a)))}`, 'game dev [--window] [--port N] [--once]');
-  }
+  if (command === 'dev') parseDevArgs(rest);
   if (command === 'ship' && rest.length && !(rest.length === 1 && rest[0] === '--mac') &&
       (rest.length !== 2 || rest[0] !== '--webgpu' || !['hardware', 'software'].includes(rest[1]))) {
     throw new Refusal('invalid ship options', './game ship [--mac | --webgpu hardware|software]');

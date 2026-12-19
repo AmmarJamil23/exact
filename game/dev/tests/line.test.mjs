@@ -791,7 +791,7 @@ describe('the launcher and the engine command', () => {
     }
     const dev = launch(game, 'dev', '--unknown-flag');
     assert.equal(dev.code, 2);
-    assert.match(dev.err, /^refused: game dev has no option "--unknown-flag"; fix: game dev \[--window\] \[--port N\] \[--once\]\n$/);
+    assert.match(dev.err, /^refused: game dev has no option "--unknown-flag"; fix: game dev \[--window\] \[--port N\] \[--once\] \[--stdin\]\n$/);
     appendFileSync(join(engine, 'package.json'), '\n');
     for (const command of RAN) {
       const refused = launch(game, command);

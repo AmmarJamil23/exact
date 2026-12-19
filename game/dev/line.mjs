@@ -19,6 +19,26 @@ export class Refusal extends Error {
   }
 }
 
+const DEV_USAGE = 'game dev [--window] [--port N] [--once] [--stdin]';
+
+export function parseDevArgs(args = []) {
+  const opts = { window: false, port: 8000, once: false };
+  for (let i = 0; i < args.length; i += 1) {
+    const flag = args[i];
+    if (['--window', '--once', '--stdin'].includes(flag)) opts[flag.slice(2)] = true;
+    else if (flag !== '--port') throw new Refusal(`game dev has no option ${JSON.stringify(flag)}`, DEV_USAGE);
+    else {
+      const next = Number(args[++i]);
+      if (!Number.isInteger(next) || next < 0 || next > 65535) {
+        throw new Refusal(`--port requires an integer 0..65535`, DEV_USAGE);
+      }
+      opts.port = next;
+    }
+  }
+  if (opts.stdin && (opts.once || opts.window)) throw new Refusal('--stdin needs a running web page', DEV_USAGE);
+  return opts;
+}
+
 /** What Git says of an engine checkout: its commit, and the inputs that differ from it, a file
  * an ignore rule hides among them. */
 export function engineState(engine) {

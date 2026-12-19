@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
@@ -1026,6 +1027,174 @@ for await (const chunk of Bun.stdin.stream()) {
       expect(result.ok).toBe(edit === 'fixed');
       expect(events).toEqual(edit === 'fixed' ? ['generation'] : ['diagnostic']);
       expect(loop.idle()).toBeNull();
+    }
+  });
+
+  test('window dev accepts a command split over writes and closes its input on quit', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-commands-') };
+    const input = new PassThrough();
+    const starts = [];
+    const stop = setTimeout(() => input.end('restart\n'), 2000);
+    try {
+      input.write('res');
+      await dev(game, ['--window'], {
+        env, input,
+        compileNative: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+        spawnInstance: makeDoubleFactory(({ gen }) => {
+          starts.push(gen);
+          if (starts.length === 1) setImmediate(() => input.write('tart\nquit\nrestart\n'));
+        }),
+      });
+      expect(starts).toEqual([1, 1]);
+      expect(input.listenerCount('data')).toBe(0);
+      expect(input.writableEnded).toBe(false);
+    } finally {
+      clearTimeout(stop);
+      input.destroy();
+    }
+  });
+
+  test('a busy window stops reading ahead of the current command', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-pressure-') };
+    const input = new PassThrough({ highWaterMark: 64 });
+    let blocked = false;
+    try {
+      await dev(game, ['--window'], {
+        env, input,
+        compileNative: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+        spawnInstance: makeDoubleFactory((_, id) => {
+          if (id === 1) setImmediate(() => input.write('restart\n'));
+          if (id === 2) {
+            input.write('quit\n');
+            for (let i = 0; i < 128 && !blocked; i++) blocked = !input.write('restart\n');
+            input.end();
+          }
+        }),
+      });
+      expect(blocked).toBe(true);
+      expect(input.listenerCount('data')).toBe(0);
+    } finally {
+      input.destroy();
+    }
+  });
+
+  test('window dev drains complete commands and discards the final fragment at EOF', async () => {
+    for (const batch of ['restart', 'restart\nrestart']) {
+      const game = makeFakeGame();
+      const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-eof-') };
+      const input = new PassThrough();
+      const starts = [];
+      await dev(game, ['--window'], {
+        env, input,
+        compileNative: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+        spawnInstance: makeDoubleFactory(({ gen }) => {
+          starts.push(gen);
+          if (starts.length === 1) setImmediate(() => input.end(batch));
+        }),
+      });
+      expect(starts).toEqual(batch.includes('\n') ? [1, 1] : [1]);
+      expect(input.listenerCount('data')).toBe(0);
+    }
+  });
+
+  test('web dev --stdin ignores an unfinished request on EOF and drains a build on input error', async () => {
+    for (const fail of [true, false]) {
+      const game = makeFakeGame();
+      const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-web-command-eof-') };
+      const input = new PassThrough();
+      let builds = 0;
+      let drained = false;
+      const session = dev(game, ['--stdin', '--port', '0'], {
+        env, input,
+        compileWasm: async ({ snapshotDir }) => {
+          if (++builds === 1) {
+            writeFileSync(join(game.dir, 'src/lib.rs'), 'partial');
+            if (fail) input.destroy(new Error('read failed'));
+            else input.end('reload');
+            await new Promise(resolve => setImmediate(resolve));
+            drained = true;
+          }
+          return { ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') };
+        },
+        generateSchema: async () => ({ ok: true, schemaSource: 'export const seed = 1n;' }),
+      });
+      if (fail) await expect(session).rejects.toThrow('read failed');
+      else await session;
+      expect(drained).toBe(true);
+      expect(builds).toBe(1);
+      expect(input.listenerCount('data')).toBe(0);
+      expect(existsSync(join(devCacheRoot(game.dir, env), 'active-0'))).toBe(false);
+    }
+  });
+
+  test('web dev --stdin exits on interrupt with an open command stream', async () => {
+    const game = makeFakeGame();
+    const before = process.listeners('SIGINT');
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-web-command-stop-') };
+    const input = new PassThrough();
+    const stop = setTimeout(() => input.end(), 2000);
+    try {
+      await dev(game, ['--stdin', '--port', '0'], {
+        env, input,
+        compileWasm: async () => {
+          setImmediate(() => process.listeners('SIGINT').find(fn => !before.includes(fn))('SIGINT'));
+          return { ok: false, stderr: 'broken' };
+        },
+      });
+      expect(input.writableEnded).toBe(false);
+      expect(input.listenerCount('data')).toBe(0);
+      expect(process.listeners('SIGINT')).toEqual(before);
+    } finally {
+      clearTimeout(stop);
+      input.destroy();
+    }
+  });
+
+  test('web dev --stdin takes one snapshot on a complete reload line even without a watch event', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-web-commands-') };
+    const cache = devCacheRoot(game.dir, env);
+    const source = join(game.dir, 'src/lib.rs');
+    const input = new PassThrough();
+    const first = readFileSync(source, 'utf8');
+    const seen = [];
+    const warnings = [];
+    const stop = setTimeout(() => input.end(), 3000);
+    try {
+      await dev(game, ['--stdin', '--port', '0'], {
+        env, input, warn: message => warnings.push(message),
+        compileWasm: async ({ snapshotDir }) => {
+          const artifactPath = join(snapshotDir, 'src/lib.rs');
+          seen.push(readFileSync(artifactPath, 'utf8'));
+          if (seen.length === 1) {
+            writeFileSync(source, 'incomplete');
+            input.write('unknown\nre');
+            setImmediate(() => {
+              writeFileSync(source, 'finished');
+              input.write('load\nreload\r');
+            });
+            return { ok: false, stderr: 'bad first build' };
+          }
+          return { ok: true, artifactPath };
+        },
+        generateSchema: async () => {
+          setTimeout(() => input.end('\n'), 200);
+          return { ok: true, schemaSource: 'export const seed = 1n;' };
+        },
+      });
+      expect(seen).toEqual([first, 'finished']);
+      expect(warnings).toEqual(['game dev: send reload on its own line']);
+      expect(readFileSync(join(cache, 'gen/1/fixture.wasm'), 'utf8')).toBe('finished');
+      expect(existsSync(join(cache, 'active-0'))).toBe(false);
+      expect(input.listenerCount('data')).toBe(0);
+      for (const option of ['--once', '--window']) {
+        expect(() => parseDevArgs(['--stdin', option])).toThrow(/--stdin/);
+      }
+    } finally {
+      clearTimeout(stop);
+      input.destroy();
     }
   });
 

@@ -3,37 +3,18 @@
 // post-commit O9 witness diffing, `restart`/`back`/`quit`, and loopback web+tune server
 // (LLP 1183.009 O6–O17, LLP 1229 D4 Slice 4).
 import { existsSync, mkdirSync, readFileSync, rmdirSync, watch as fsWatch, writeFileSync } from 'node:fs';
-import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { on, once } from 'node:events';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { scanPaths } from '../scripts/determinism.mjs';
 import * as builds from './build-cache.mjs';
-import { Refusal } from './line.mjs';
+import { parseDevArgs, Refusal } from './line.mjs';
 import { pageHeaders } from './place.mjs';
 import { captureSnapshot, copyGenerationArtifacts } from './snapshot.mjs';
 
 const IGNORE_WATCH = /(?:^|\/)(?:target|dist|dist-kept|node_modules|\.git|engine)(?:\/|$)|\.DS_Store$/;
-const DEV_USAGE = 'game dev [--window] [--port N] [--once]';
-
-/** Parses `game dev` CLI arguments; refuses unknown flags with usage. */
-export function parseDevArgs(args = []) {
-  const opts = { window: false, port: 8000, once: false };
-  for (let i = 0; i < args.length; i += 1) {
-    const flag = args[i];
-    if (flag === '--window') opts.window = true;
-    else if (flag === '--once') opts.once = true;
-    else if (flag === '--port') {
-      const next = Number(args[++i]);
-      if (!Number.isInteger(next) || next < 0 || next > 65535) {
-        throw new Refusal(`--port requires an integer 0..65535`, DEV_USAGE);
-      }
-      opts.port = next;
-    } else {
-      throw new Refusal(`game dev has no option "${flag}"`, DEV_USAGE);
-    }
-  }
-  return opts;
-}
+export { parseDevArgs };
 
 /**
  * Spawns a compiled desktop binary with `--reload-stdio` and exposes an async JSONL `O14` client.
@@ -818,13 +799,14 @@ export function createWebBuildLoop({
   generateSchema,
   signal,
   singleBuild = false,
+  manual = false,
   env = process.env,
 }) {
   const jobs = Number(env.CARGO_BUILD_JOBS ?? builds.DEFAULT_BUILD_JOBS);
   let currentRun = null;
   let pending = false;
   let published = null;
-  let firstCompile = !singleBuild;
+  let firstCompile = !singleBuild && !manual;
   const capture = () => captureSnapshot(game, snapshotDir, { engineCommit, env, pageFiles: webServer.pageFiles });
 
   async function runOnce() {
@@ -849,6 +831,7 @@ export function createWebBuildLoop({
       const { digest, snapshotMs, page, pageDigest } = capture();
       if (page && !published) webServer.setPage(page, pageDigest);
       if (digest === published?.digest) {
+        if (manual) console.log(`game dev: gen ${published.result.gen} unchanged`);
         webServer.broadcast('retry');
         if (published.failedEdit) webServer.broadcast('diagnostic', { message: null });
         published.failedEdit = false;
@@ -913,7 +896,7 @@ export function createWebBuildLoop({
       const ms = stage === 'build' ? timings.compileMs : stage === 'schema' ? timings.schemaMs : undefined;
       const problem = `${stage} failed${ms == null ? '' : ` (${ms} ms)`}: ${detail}`;
       if (singleBuild) throw new Refusal(problem, 'correct the error and run ./game dev --once again');
-      const message = `${problem}\nfix: correct the error and save again to retry`;
+      const message = `${problem}\nfix: correct the error and ${manual ? 'send reload' : 'save again'} to retry`;
       console.error(`game dev: ${message}`);
       webServer.broadcast('diagnostic', { stage, message, ...timings });
       return { ok: false, stage, message, ...timings };
@@ -991,8 +974,11 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
     return inputs => compile({ ...inputs, targetDir });
   };
 
+  const commands = () => createInterface({ input: seams.input ?? process.stdin, terminal: false, crlfDelay: Infinity, signal }).on('line', function (line) {
+    if (!this.input.readableEnded) this.emit('command', line.trim());
+  });
   if (opts.window) {
-    const compile = forTarget('host', builds.compileNativeCandidate);
+    const compile = seams.compileNative ?? forTarget('host', builds.compileNativeCandidate);
     const loop = createLoopController({
       ...shared,
       build: async ({ snapshotDir, genDir }) => {
@@ -1001,7 +987,7 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
         const copied = copyGenerationArtifacts([{ from: res.artifactPath, to: basename(res.artifactPath) }], genDir);
         return { ok: true, compileMs: res.compileMs, artifact: copied.files[0] };
       },
-      spawnInstance: ({ artifact }) => spawnNativeInstance(artifact, { env }),
+      spawnInstance: seams.spawnInstance ?? (({ artifact }) => spawnNativeInstance(artifact, { env })),
       onRecord: rec => console.log(JSON.stringify(rec)),
     });
     let input;
@@ -1013,21 +999,15 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
       if (opts.once) return first;
       loop.startWatching();
       console.log('game dev: watching (commands: restart | back | quit)');
-      const decoder = new TextDecoder();
-      input = Bun.stdin.stream().getReader();
-      signal.addEventListener('abort', () => input.cancel());
-      while (!signal.aborted) {
-        const { value, done } = await input.read();
-        if (done) return;
-        for (const word of decoder.decode(value).split('\n').map(s => s.trim())) {
-          if (word === 'quit' || signal.aborted) return;
-          if (word === 'restart') await loop.restart();
-          else if (word === 'back') await loop.back();
-        }
+      input = commands();
+      for await (const [word] of on(input, 'command', { close: ['close'], highWaterMark: 8, lowWaterMark: 2 })) {
+        if (word === 'quit' || signal.aborted) return;
+        if (word === 'restart') await loop.restart();
+        else if (word === 'back') await loop.back();
       }
     } finally {
+      input?.close();
       await loop.close();
-      input?.releaseLock();
     }
     return;
   }
@@ -1039,6 +1019,7 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
     signal,
     webServer,
     singleBuild: opts.once,
+    manual: opts.stdin,
     compileWasm: seams.compileWasm ?? forTarget('wasm32', builds.compileWasmCandidate),
     compileSchema: seams.compileSchema ?? forTarget('host', builds.compileSchemaCandidate),
     generateSchema: seams.generateSchema ?? forTarget('host', builds.generateSchemaSource),
@@ -1046,13 +1027,18 @@ async function runDev(game, opts, seams, env, cacheRoot, buildRoot, signal) {
 
   let watcher;
   try {
-    if (opts.once) return await buildLoop.trigger();
-    watcher = fsWatch(game.dir, { recursive: true }, (_ev, filename) => {
+    if (opts.once || signal.aborted) return await buildLoop.trigger();
+    if (opts.stdin) {
+      watcher = commands().on('command', word => {
+        if (word === 'reload') buildLoop.trigger();
+        else (seams.warn ?? console.error)('game dev: send reload on its own line');
+      });
+    } else watcher = fsWatch(game.dir, { recursive: true }, (_ev, filename) => {
       if (!filename || !IGNORE_WATCH.test(String(filename).replace(/\\/g, '/'))) buildLoop.trigger();
     });
+    const stopped = opts.stdin ? once(watcher, 'close') : seams.stopped ?? once(signal, 'abort');
     console.log(`game dev: serving ${webServer.url}`);
-    await buildLoop.trigger();
-    if (!signal.aborted) await (seams.stopped ?? once(signal, 'abort'));
+    await Promise.all([buildLoop.trigger(), stopped]);
   } finally {
     watcher?.close();
     webServer.stop();
