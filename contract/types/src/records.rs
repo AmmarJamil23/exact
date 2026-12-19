@@ -565,4 +565,24 @@ mod tests {
             "missing fields must stay in declaration order: {err}"
         );
     }
+
+    #[test]
+    fn record_defaults_reach_task_and_sequence_expressions() {
+        let file = contract_syntax::parse(
+            r#"type Cue = { id: string, on: bool = true, ms: number = 120 }
+component App:
+  state fired = false
+  action fire:
+    fired = true
+  task later when Cue(id="a").on key=Cue(id="b").id:
+    after(Cue(id="c").ms, fire)
+  sequence music when Cue(id="d", on=false).on key=Cue(id="e").id:
+    play([], bpm=Cue(id="f").ms)
+  view:
+    text "ok"
+"#,
+        )
+        .unwrap();
+        crate::check(&file, |_| false).unwrap();
+    }
 }
