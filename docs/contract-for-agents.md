@@ -2943,8 +2943,8 @@ if (!res.ok) throw new Error((await res.json()).message);
   looks for a `WebSocket` constructor the data module lacks and fails before
   `getSession()`. Use the three clients in the recipe.
 - **`@supabase/auth-js` 2.119.2** can refresh a kept session on the web.
-  Give each answer a new `AuthClient` with a Store adapter and `autoRefreshToken: false`.
-  Hold `store.exclusive` across `getSession()` so only one answer rotates the token.
+  Inside `store.exclusive`, create an `AuthClient` for this answer with a Store
+  adapter and `autoRefreshToken: false`, then await `getSession()`. The constructor starts reading storage.
 
 ### Child processes (`@exact/child-process`)
 
