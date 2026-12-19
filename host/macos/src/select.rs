@@ -113,7 +113,7 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
-        mac_selection: true,
+        selection_events: true,
         mac_replacements: false,
         mac_markdown: true,
         geometry_observers: true,
@@ -494,7 +494,7 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_markdown: markdown_reader,
-        mac_selection: selection_input,
+        selection_events: selection_input,
         geometry_observers,
         host_requires_std: selection_input
             || s.webview

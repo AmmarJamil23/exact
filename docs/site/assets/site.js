@@ -489,6 +489,10 @@
         await copyText(source.textContent);
         flashButton(promptCopyBtn, 'Copied');
       } catch {
+        if (getComputedStyle(source).display === 'none') {
+          source.style.display = 'block';
+          source.scrollIntoView({ block: 'nearest' });
+        }
         const range = document.createRange();
         range.selectNodeContents(source);
         const selection = window.getSelection();

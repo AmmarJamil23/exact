@@ -403,6 +403,23 @@ pub(super) fn attrs(c: &Control) -> pango::AttrList {
     attrs
 }
 
+pub(super) fn draw_caption(
+    snapshot: &gtk4::Snapshot,
+    rect: crate::Rect,
+    layout: &pango::Layout,
+    ink: &gdk::RGBA,
+) {
+    layout.set_width(rect.w.saturating_mul(pango::SCALE));
+    let (_, logical) = layout.pixel_extents();
+    // A right-to-left line already has an offset inside its layout.
+    let x = rect.x + (rect.w - logical.width()).div_euclid(2) - logical.x();
+    let y = rect.y + (rect.h - logical.height()).div_euclid(2) - logical.y();
+    snapshot.save();
+    snapshot.translate(&graphene::Point::new(x as f32, y as f32));
+    snapshot.append_layout(layout, ink);
+    snapshot.restore();
+}
+
 pub(super) fn apply(label: &Label, c: &Control) {
     let attrs = attrs(c);
     if label.attributes().as_ref() != Some(&attrs) {

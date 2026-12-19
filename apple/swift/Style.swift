@@ -85,6 +85,12 @@ class SceneBox: UIView {
     sceneHit(self, point, event)
   }
 }
+#if !VISUAL_STYLE
+  @MainActor private func cssCanTraverse(_ view: UIView) -> Bool {
+    view.isUserInteractionEnabled && !view.isHidden && view.alpha > 0.01
+  }
+  func cssCanReceive(_: UIView) -> Bool { true }
+#endif
 @MainActor
 private func sceneHitChild(
   _ view: UIView, _ child: UIView, _ point: CGPoint, _ event: UIEvent?,
@@ -96,9 +102,7 @@ private func sceneHitChild(
       child is SceneControl || child is SessionView || (child.tag != 0 && !(child is UIScrollView))
       ? sceneHit(child, p, event) : child.hitTest(p, with: event)
   else { return nil }
-  #if VISUAL_STYLE
-    guard cssCanReceive(hit) else { return nil }
-  #endif
+  guard cssCanReceive(hit) else { return nil }
   let panSurface = (event?.type ?? .touches) == .touches && isSceneScrollSurface(hit)
   if panSurface && resolvingLocalDrop(hit) { return hit }
   if !panSurface && scrollSurface == nil { return hit }
@@ -110,11 +114,7 @@ private func sceneHitChild(
 }
 @MainActor
 func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
-  #if VISUAL_STYLE
-    guard cssCanTraverse(view) else { return nil }
-  #else
-    guard view.isUserInteractionEnabled, !view.isHidden, view.alpha > 0.01 else { return nil }
-  #endif
+  guard cssCanTraverse(view) else { return nil }
   let inside = view.point(inside: point, with: event)
   if !inside && view.clipsToBounds { return nil }
   let mask = view.layer.mask as? CAShapeLayer
@@ -133,13 +133,7 @@ func sceneHit(_ view: UIView, _ point: CGPoint, _ event: UIEvent?) -> UIView? {
   }
   if let scrollSurface { return scrollSurface }
   if let drop = localDropHit(view, clipped: clipped) { return inside && drop ? view : nil }
-  func hitSelf() -> UIView? {
-    #if VISUAL_STYLE
-      return inside && cssCanReceive(view) ? view : nil
-    #else
-      return inside ? view : nil
-    #endif
-  }
+  func hitSelf() -> UIView? { inside && cssCanReceive(view) ? view : nil }
   #if HOVER
     if let hover = view.gestureRecognizers?.first(where: { $0 is SceneHover }) as? SceneHover,
       let host = hover.host, let node = host.snapshot?.node(UInt32(clamping: view.tag))

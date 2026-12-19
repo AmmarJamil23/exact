@@ -508,6 +508,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
             "{presenter} applies revisions"
         );
     }
+    assert!(NON_APPLIER.contains(&"TextAreaSelection.swift"));
 }
 
 #[test]
