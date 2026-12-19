@@ -296,6 +296,21 @@ fn seeded_opcode_claim_is_refused_by_translation() {
     println!("{reason}");
 }
 
+const APPKIT_WHEEL_KEYS: &str =
+    "prop.navigationHistory handlers.event.wheel handlers.event.historyswipe";
+
+#[test]
+fn appkit_wheel_events_require_native_rows_in_products() {
+    let lookup = DYNAMIC.target_lookup::<UNREAD_ROWS>(AdmissionHost::AppKit);
+    for key in APPKIT_WHEEL_KEYS.split_whitespace() {
+        assert_eq!(
+            lookup(key).is_some(),
+            cfg!(any(not(exact_core_product), exact_native)),
+            "{key}"
+        );
+    }
+}
+
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
     use exact_core::style_ir::StylePropId;
@@ -613,6 +628,7 @@ component App:
     );
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));
+    keys.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
     for host in [
         AdmissionHost::AppKit,
         AdmissionHost::UIKit,
@@ -712,6 +728,9 @@ component App:
             assert!(expected.remove("style.resize"));
             assert!(lookup("style.resize").is_none());
         } else {
+            if cfg!(any(not(exact_core_product), exact_native)) {
+                expected.extend(APPKIT_WHEEL_KEYS.split_whitespace().map(String::from));
+            }
             assert!(matches!(lookup("style.resize"), Some(Lower::Metadata)));
         }
         if host == AdmissionHost::Portable {

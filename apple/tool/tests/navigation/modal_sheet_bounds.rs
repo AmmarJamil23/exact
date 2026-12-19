@@ -435,6 +435,11 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "frames[0].maxX == frames[1].minX",
         "frames[0].maxX <= frames[1].minX",
     )?;
+    let sidebar_seed = collapse_seed(
+        "sidebar-seed",
+        "sidebar = primary\n      primary.willMove(toParent: nil)",
+        "primary.willMove(toParent: nil)\n      sidebar = primary",
+    )?;
     let teardown_seed = collapse_seed(
         "teardown-seed",
         "clear()\n      releaseSidebar()",
@@ -768,6 +773,13 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
                 gap.iter().any(|f| f == "split crossed hinge")
                     && gap.iter().any(|f| f == "empty detail crossed hinge"),
                 "split across a physical gap escaped the inspector check: {gap:?}"
+            );
+            let sidebar = run_probe(&mut device, &sidebar_seed, &["--only=collapse"])?;
+            assert!(
+                sidebar
+                    .iter()
+                    .any(|f| f == "sidebar lost its parent during nested layout"),
+                "{sidebar:?}"
             );
             let teardown = run_probe(&mut device, &teardown_seed, &["--only=collapse"])?;
             assert!(

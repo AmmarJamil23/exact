@@ -750,7 +750,17 @@ Measure the scroll view separately from its accessibility frame (LLP 1263.002 D2
 
 In the open Duo simulator the list now occupied (0, 0, 951, 635) throughout the drag and second search. Content and indicator bottom insets went from 230 to zero and back to 230. The accessible rectangle ended at 405 with the keyboard up and 635 with it down. The reference exposed 635 in both states. Requiring identical accessibility rectangles would reject the matching bottom edge and hide whether the content and indicator cleared the keys.
 
-Repeat R36 with this layout and a four-second pause after each hinge change. Both apps kept the first result 40⅓ points below the list top on folding. The reference accepted the last letter after reopening. On iOS 27.2 the port retained `eu` but lost keyboard focus. The earlier layout also failed to accept the last letter. Keep this handoff open. A preserved query alone does not establish that editing continued.
+Repeat R36 on iOS 27.2 with a four-second pause after each hinge change. On reopening, removing the primary from its parent could reenter placement of the same columns. The split still named the primary, but the primary had no split parent. The field retained `eu` and could not accept the next letter.
+
+Record sidebar ownership before the first removal callback (LLP 1263.001 D1). The port and reference both accepted `eur` without another tap. The first result started 40⅓ points below the list top at all three stops. Its left edge moved from 340 to 20 and back to 340. Repeat with a drag that dismisses the keyboard and require it to stay down (LLP 1263.002 D1).
+
+### R100. Can the split change without moving the inspector?
+
+In `zoomed_inspector` on macOS 27.0.1, add 19 points on the left of the split at 125% zoom. Only the detail touches that edge. Read the split through the inspector’s `exactNativeChain`. Expect 19 on the split and 3 on the list. A stale parent reading fails even if the first row stays put.
+
+Add 7 points above the split’s children, 20 above the inspector’s content and 15 to the window’s 52. The session and window report 67 window points. The split reports 60.6 page points and the inspector 80.6. At 50% they report 141 and 161 page points. Check the local variable, automatic clip insets and displayed row, then remove the additions separately (LLP 1252).
+
+The right edge also depends on the frame. A pane ending at 1151.6 in a 1152-point page cleared 0.4 points before the list began. With 5 points on the split and 8 on the pane, AppKit supplied 12.6 on the right. Adding both insets in full overcounts that edge.
 
 ## Confidence and exit criteria
 

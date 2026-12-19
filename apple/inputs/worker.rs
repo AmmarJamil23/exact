@@ -5,7 +5,7 @@ use exact_apple_session::{
     PlatformStyledMeasure, SessionLoader, StyledMeasure, BODY_CEILING,
 };
 use exact_engine_api::*;
-use exact_engine_worker::{Mailbox, Notification, Worker};
+use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -44,16 +44,10 @@ struct WorkerCapability {
 
 use exact_apple_session::WakeBox;
 
-struct ShownInput {
-    identity: ShownIdentity,
-    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
-    sequence: u64,
-}
-
 /// Metadata published atomically alongside each revision so main never blocks on the worker.
 #[derive(Default)]
 struct PublishedMeta {
-    pending_shown: VecDeque<ShownInput>,
+    pending_shown: VecDeque<(Sequence, ShownIdentity)>,
     #[cfg(target_os = "macos")]
     idle_relief: boot::IdleRelief,
     #[cfg(exact_wakelock)]
@@ -363,13 +357,14 @@ impl WorkerCore {
                 generation,
                 input,
             } => {
-                let Some(shown) = pop_trimmed(&mut self.meta.0.lock().unwrap().pending_shown)
+                let Some((_sequence, identity)) =
+                    pop_trimmed(&mut self.meta.0.lock().unwrap().pending_shown)
                 else {
                     return Verdict::WrongSession;
                 };
                 #[cfg(any(exact_mac_selection, exact_mac_replacements))]
                 {
-                    self.requests.input_through = Some(shown.sequence);
+                    self.requests.input_through = Some(_sequence);
                 }
                 #[cfg(exact_mac_reader)]
                 if !self.reader_event_current(&input) {
@@ -378,7 +373,7 @@ impl WorkerCore {
                 return self
                     .loaded
                     .engine
-                    .post_shown(shown.identity, revision, generation, *input);
+                    .post_shown(identity, revision, generation, *input);
             }
             other => self.loaded.post(other),
         }
@@ -1302,20 +1297,24 @@ impl WorkerSession {
             worker.post_pointer_coalesced(event)
         };
         match post() {
-            Ok((_sequence, replaced)) => {
+            Ok((sequence, replaced)) => {
+                let pending = &mut meta.pending_shown;
                 if replaced {
-                    meta.pending_shown.pop_back();
+                    // Interleaved wheel listeners can replace an earlier slot.
+                    let slot = pending
+                        .iter_mut()
+                        .rev()
+                        .find(|(seq, _)| *seq == sequence)
+                        .expect("a replaced shown input is still queued");
+                    slot.1 = identity;
+                } else {
+                    pending.push_back((sequence, identity));
                 }
-                meta.pending_shown.push_back(ShownInput {
-                    identity,
-                    #[cfg(any(exact_mac_selection, exact_mac_replacements))]
-                    sequence: _sequence,
-                });
                 #[cfg(any(exact_host_appkit, test))]
                 if editing {
                     meta.appkit
                         .edits
-                        .insert(target.node, (target.generation, _sequence));
+                        .insert(target.node, (target.generation, sequence));
                 }
                 if let Some(q) = queued.as_mut() {
                     *q = true

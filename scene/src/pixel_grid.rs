@@ -1,5 +1,6 @@
 //! Place scene boxes on physical pixels without changing layout or scroll offsets.
-use super::{shrink_id_map, IdMap, Snapshot};
+use super::compact_map::CompactMap;
+use super::Snapshot;
 use alloc::vec::Vec;
 
 /// A display's snapped placements. A parent keeps its fractional layout origin so
@@ -7,7 +8,7 @@ use alloc::vec::Vec;
 #[derive(Default)]
 pub struct PixelGrid {
     scale: f64,
-    origins: IdMap<u32, [f64; 2]>,
+    origins: CompactMap<[f64; 2]>,
     stack: Vec<u32>,
     changed: Vec<u32>,
 }
@@ -58,15 +59,7 @@ impl PixelGrid {
         let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
         if whole || scale != self.scale {
             self.scale = scale;
-            self.origins.clear();
-            #[cfg(not(exact_core_no_std))]
-            if self.origins.capacity() > 32
-                && s.items.len().saturating_mul(2).saturating_add(16) < self.origins.capacity()
-            {
-                self.origins.shrink_to(s.items.len().saturating_add(s.items.len() >> 2).max(16));
-            } else {
-                self.origins.reserve(s.items.len());
-            }
+            self.origins.reset_for_whole(s.items.len(), s.items.dense.iter().map(|i| i.node.node));
             self.stack.extend(s.roots());
             while let Some(id) = self.stack.pop() {
                 let xy = self.origin(s, id).expect("validated scene preorder");
@@ -119,7 +112,7 @@ impl PixelGrid {
             }
         }
         if removed_any {
-            shrink_id_map(&mut self.origins);
+            self.origins.maybe_shrink();
             let stack_limit = self.origins.len().saturating_add(32).min(256);
             if self.stack.capacity() > stack_limit {
                 self.stack.shrink_to(stack_limit);

@@ -1,8 +1,9 @@
 # Recipe: porting an app, a release build, splitting the work
 
-**Name the app in `app.json` before the first build:** set `app.id` and `app.name`
-to the target bundle identifier and display name. Changing the bundle id makes the
-next native build cold and leaves the old app installed on simulators or devices.
+Before the first build, set `app.id` and `app.name` in `app.json`.
+To keep existing store listings, set `host.ios.bundleId` and
+`host.android.applicationId` to the registered identifiers. A new identifier
+leaves the old app installed on simulators or devices.
 Check target admission for each platform you ship with `exact check web`,
 `exact check ios`, `exact check macos`, and `exact check android`.
 

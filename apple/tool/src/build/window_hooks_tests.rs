@@ -732,3 +732,31 @@ fn a_strip_shares_the_padding_reader_selection() {
         }
     }
 }
+
+#[test]
+fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
+    use super::super::SwiftHooks;
+
+    let plan = contract::compile(
+        r#"component App
+  view
+    scroll width="100%" height="100%" padding-left="env(-exact-layout-margins-inset-left)" padding-right="env(-exact-layout-margins-inset-right)"
+      column height=900
+"#,
+    )
+    .unwrap();
+    assert!(crate::selection::fold_env(&plan));
+    let mut links = String::new();
+    SwiftHooks {
+        owner: owner_policy(&plan),
+        viewport: true,
+        window_host: true,
+        scroll: true,
+        ..Default::default()
+    }
+    .emit(&mut links);
+    assert!(links.contains("func usesScrollPadding("));
+    assert!(links.contains("exact_session_scroll_clearance("));
+    assert!(!links.contains("func usesOwnerRegions("));
+    assert!(!links.contains("exact_session_next_view_geometry("));
+}

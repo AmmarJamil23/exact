@@ -230,11 +230,20 @@ pub(crate) fn normalize_package(raw: &str) -> Result<String> {
     Ok(folded)
 }
 
+fn valid_package(id: &str) -> bool {
+    id.contains('.')
+        && id.split('.').all(|part| {
+            let mut bytes = part.bytes();
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
 /// Derive expected package ID and expected world non-circularly from `<app-dir>/app.json`,
 /// applying explicit `--package` override to package only without altering world detection.
 /// Uses the canonical fail-closed single-`"world"` parser (`LLP 1225.001` D2).
 pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<HybridExpectation> {
-    let mut app_pkg: Option<String> = None;
+    let mut package = "org.exact.app".to_owned();
     let mut app_world = None;
     if let Some(app_dir) = &options.app_dir {
         if !app_dir.is_dir() {
@@ -256,21 +265,25 @@ pub(crate) fn resolve_expectations(options: &HybridVerifyOptions) -> Result<Hybr
                 .map_err(|e| format!("read {}: {e}", app_json.display()))?;
             let value: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| format!("parse {}: {e}", app_json.display()))?;
-            let id = value
-                .get("app")
-                .and_then(|a| a.get("id"))
-                .and_then(|v| v.as_str())
-                .or_else(|| value.get("id").and_then(|v| v.as_str()));
-            if let Some(id) = id {
-                app_pkg = Some(normalize_package(id)?);
+            let android = &value["host"]["android"];
+            if android.get("id").is_some() {
+                return Err("use host.android.applicationId instead of host.android.id".into());
+            }
+            if let Some(id) = android.get("applicationId") {
+                package = id
+                    .as_str()
+                    .filter(|s| valid_package(s))
+                    .ok_or("invalid host.android.applicationId")?
+                    .to_owned();
+            } else if let Some(id) = value["app"]["id"].as_str().or(value["id"].as_str()) {
+                package = normalize_package(id)?;
             }
             app_world = parse_worlds_value(&value)?;
         }
     }
-    let package = match &options.package_override {
-        Some(raw) => normalize_package(raw)?,
-        None => app_pkg.unwrap_or_else(|| "org.exact.app".into()),
-    };
+    if let Some(raw) = &options.package_override {
+        package = normalize_package(raw)?;
+    }
     let world = match &options.world_override {
         Some(None) => None,
         Some(Some(stem)) if app_world.as_ref().map(|w| &w.stem) != Some(stem) => {
@@ -612,28 +625,12 @@ fn valid_bundled_asset_rel(name: &str) -> Option<&str> {
     Some(rel)
 }
 
-fn is_bundled_image_asset(name: &str) -> bool {
+fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
     let Some(rel) = valid_bundled_asset_rel(name) else {
         return false;
     };
     let lower = rel.to_ascii_lowercase();
-    BUNDLED_IMAGE_EXTS.iter().any(|ext| lower.ends_with(ext))
-}
-
-fn is_bundled_video_asset(name: &str) -> bool {
-    let Some(rel) = valid_bundled_asset_rel(name) else {
-        return false;
-    };
-    let lower = rel.to_ascii_lowercase();
-    BUNDLED_VIDEO_EXTS.iter().any(|ext| lower.ends_with(ext))
-}
-
-fn is_bundled_font_asset(name: &str) -> bool {
-    let Some(rel) = valid_bundled_asset_rel(name) else {
-        return false;
-    };
-    let lower = rel.to_ascii_lowercase();
-    BUNDLED_FONT_EXTS.iter().any(|ext| lower.ends_with(ext))
+    extensions.iter().any(|ext| lower.ends_with(ext))
 }
 
 /// Verify a hybrid or embedded-world APK end to end using live SDK tools.
@@ -919,14 +916,14 @@ pub(crate) fn verify_hybrid_with(
                     expected_asset_path
                 ));
             }
-            name if is_bundled_image_asset(name) => {
+            name if is_bundled_asset(name, &BUNDLED_IMAGE_EXTS) => {
                 if item.data.is_empty() || item.uncompressed_len == 0 {
                     return Err(format!("bundled image asset {name} is empty"));
                 }
                 sizes.resources += len;
                 continue;
             }
-            name if is_bundled_video_asset(name) => {
+            name if is_bundled_asset(name, &BUNDLED_VIDEO_EXTS) => {
                 if item.method != 0 {
                     return Err(format!(
                         "bundled video asset {name} must be stored uncompressed (aapt2 -0 .mp4 -0 .m4v)"
@@ -949,7 +946,7 @@ pub(crate) fn verify_hybrid_with(
                 sizes.resources += len;
                 continue;
             }
-            name if is_bundled_font_asset(name) => {
+            name if is_bundled_asset(name, &BUNDLED_FONT_EXTS) => {
                 if item.method != 0 {
                     return Err(format!(
                         "bundled font asset {name} must be stored uncompressed (aapt2 -0 .ttf -0 .otf)"

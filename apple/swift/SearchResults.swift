@@ -42,6 +42,7 @@ private final class ResultPane: UIViewController {
     view.backgroundColor = .systemBackground
     view.clipsToBounds = true
     view.isHidden = true
+    watchOwnerEdge(view) { [weak self] in self?.report() }
   }
 
   override func viewDidLayoutSubviews() {
@@ -256,7 +257,10 @@ private final class SearchPanes {
         if pane.root != 0 && scene.node(pane.root) != nil { geometry.append(pane.root) }
         pane.root = root
         pane.generation = generation
-        if root != 0 { geometry.append(root) }
+        if root != 0 {
+          _ = applyControllerMinimum(host, root, pane)
+          geometry.append(root)
+        }
       }
       state.panes[entry.visit] = pane
       if root != 0 { state.roots[root] = pane }
@@ -348,10 +352,24 @@ func layoutSearchPanes(_ host: SessionView) {
   for pane in state.panes.values { pane.layout(frames) }
 }
 
+@inline(__always) private func applyControllerMinimum(
+  _: some UIView, _: UInt32, _: UIViewController
+) -> Bool { false }
+
 @MainActor
-func reportSearchOwners(_ host: SessionView) {
+func syncSearchMinimums(_ host: SessionView) {
   guard let state = SearchPanes.installed(host) else { return }
-  for pane in state.roots.values { pane.report() }
+  for (root, pane) in state.roots where applyControllerMinimum(host, root, pane) {
+    pane.report()
+  }
+}
+
+@MainActor
+func reportSearchOwners(_ host: SessionView, in tabs: UITabBarController? = nil) {
+  guard let state = SearchPanes.installed(host) else { return }
+  for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
+    pane.report()
+  }
 }
 
 @MainActor

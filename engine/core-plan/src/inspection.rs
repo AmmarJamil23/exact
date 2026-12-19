@@ -1335,6 +1335,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
             || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
+            || code::conditional_wheel_veto(p, host, key)
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), control_host)
         {
             a.missing.insert(key.clone(), n);

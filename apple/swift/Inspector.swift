@@ -54,10 +54,11 @@ private final class DetailSplit: UISplitViewController, UISplitViewControllerDel
     if sidebar !== primary {
       releaseSidebar()
       preserveSidebarEdit(primary)
+      // Ending an edit can reenter layout while the primary still has its old parent.
+      sidebar = primary
       primary.willMove(toParent: nil)
       primary.view.removeFromSuperview()
       primary.removeFromParent()
-      sidebar = primary
       preferredDisplayMode = .automatic
       displayModeButtonVisibility = .automatic
       presentsWithGesture = true

@@ -181,25 +181,33 @@ fn tab_scrolls_the_focus_into_view() {
     let rows: String = (1..=9)
         .map(|n| format!("      button \"Row {n}\" testId=\"row{n}\" height=30\n"))
         .collect();
-    let source = format!("component App\n  view\n    scroll height=100 testId=\"port\"\n{rows}");
-    let mut host = boot(&source);
-    for _ in 0..9 {
-        tab(&mut host);
+    for border in [
+        "",
+        r#"border-style="solid" border-top-width=4 border-bottom-width=12"#,
+    ] {
+        let source = format!("component App\n  view\n    scroll height=100 {border}\n{rows}");
+        let mut host = boot(&source);
+        for _ in 0..9 {
+            tab(&mut host);
+            let shown = host.presented().unwrap();
+            let row = shown
+                .controls
+                .iter()
+                .find(|c| Some(c.node) == host.focus())
+                .unwrap();
+            assert_eq!(row.rect.intersect(row.clip), row.rect, "{row:?}");
+        }
+        assert_eq!(focused(&host), "row9");
+        let offset = |host: &Host| host.presented().unwrap().scrollers[0].offset;
+        assert_eq!(offset(&host), 170.);
+        strike(&mut host, HOME);
+        assert_eq!(offset(&host), 0.);
+        strike(&mut host, PAGE_DOWN);
+        assert_eq!(offset(&host), 82.);
+        host.wheel(20., 50., 500.).unwrap();
+        host.frame().unwrap();
+        assert_eq!(offset(&host), 170.);
     }
-    assert_eq!(focused(&host), "row9");
-    let shown = host.presented().unwrap();
-    let port = shown.scrollers[0];
-    let row = shown
-        .controls
-        .iter()
-        .find(|c| Some(c.node) == host.focus())
-        .unwrap();
-    assert!(port.offset > 0.0, "the scroller moved: {port:?}");
-    assert_eq!(
-        row.rect.intersect(port.port),
-        row.rect,
-        "the focus is in the port"
-    );
 }
 
 #[test]

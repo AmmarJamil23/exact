@@ -59,9 +59,28 @@ if [ "$origin_set" = "1" ]; then
     fi
 fi
 
+pkg_override=$pkg
 if [ -f "$app_dir/app.json" ]; then
     if [ -z "$pkg" ]; then
-        pkg=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("app",{}).get("id") or d.get("id") or "org.exact.app")' "$app_dir/app.json")
+        pkg=$(python3 - "$app_dir/app.json" <<'PYEOF'
+import json, re, sys
+with open(sys.argv[1]) as source:
+    manifest = json.load(source)
+host = manifest.get("host", {})
+if not isinstance(host, dict) or not isinstance(host.get("android", {}), dict):
+    sys.exit("Use an object for host.android in app.json")
+android = host.get("android", {})
+if "id" in android:
+    sys.exit("Use host.android.applicationId instead of host.android.id")
+if "applicationId" in android:
+    package = android["applicationId"]
+    if not isinstance(package, str) or not re.fullmatch(r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+", package, re.ASCII):
+        sys.exit("Invalid host.android.applicationId")
+    print(package)
+else:
+    print(manifest.get("app", {}).get("id") or manifest.get("id") or "org.exact.app")
+PYEOF
+)
     fi
     if [ -z "$app_name" ]; then
         app_name=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("app",{}).get("name") or d.get("name") or "Exact")' "$app_dir/app.json")
@@ -1380,8 +1399,10 @@ echo "[6/6] Verifying staged APK (exact-android-tool verify-hybrid)..."
 set -- \
     verify-hybrid "$stage/signed.apk" \
     --app-dir "$app_dir" \
-    --package "$pkg" \
     --unstripped-android "$stage/unstripped/libexact_android.so"
+if [ -n "$pkg_override" ]; then
+    set -- "$@" --package "$pkg_override"
+fi
 if [ -n "$world_game" ]; then
     set -- "$@" --unstripped-surface "$stage/unstripped/libexact_surface.so"
 fi
