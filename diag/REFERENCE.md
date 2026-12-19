@@ -2300,6 +2300,8 @@ It has no machine-applicable fix: its fixes are steps to complete.
 The update comparison could not complete. finding, error; emitted by cli.
 
 ```text
+For an iOS plan pair, compare the embedded and proposed plans with the
+same toolchain. Verify changed links on the installed build before release.
 Check the proposed manifest against a signed predecessor and a supplied bootstrap. Stage the same comparison with the signed candidate in a fresh directory (LLP 1209.002.000 D3).
 
 Failing input:

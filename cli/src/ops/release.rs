@@ -1165,81 +1165,78 @@ fn build_macos(
     )
 }
 
+fn push_help(title: &str) -> Fix {
+    Fix::command(title, Applicability::None, ["exact", "help", "push"])
+}
+
 /// Validate a profile and optional recovery pair. Only an explicit preflight
 /// may pass while this CLI lacks a signed OTA publisher (LLP 1209.002 D2).
 fn policy(request: &Request) -> Outcome {
-    let profile_raw = request.string("profile").unwrap_or("app-store");
-    let profile = match DistributionProfile::parse(profile_raw) {
+    let raw = request.string("profile").unwrap_or("app-store");
+    let profile = match DistributionProfile::parse(raw) {
         Ok(p) => p,
-        Err(refusal) => return profile_refusal(profile_raw, refusal),
+        Err(refusal) => return profile_refusal(raw, refusal),
     };
-    if request.path("recovery").is_some() != request.path("candidate").is_some() {
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::CLI_MISSING_ARGUMENT,
-            "Supply both --recovery and --candidate for update admission.",
-        )]);
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Receipt {
+        State(EvolutionManifest),
+        Native(exact_module_schema::local::Release),
+        #[serde(skip)]
+        IosLinks(String),
     }
-    let mut verdict = "admitted-no-evolution-check";
-    if let (Some(rec_path), Some(cand_path)) = (request.path("recovery"), request.path("candidate"))
-    {
-        #[derive(serde::Deserialize)]
-        #[serde(untagged)]
-        enum Receipt {
-            State(EvolutionManifest),
-            Native(exact_module_schema::local::Release),
+    let read = |p: &Path| -> Result<Receipt, String> {
+        let fail = |reason: String| format!("{}: {reason}", p.display());
+        let bytes = std::fs::read(p).map_err(|e| fail(e.to_string()))?;
+        if p.extension().is_some_and(|ext| ext == "plan") {
+            if profile != DistributionProfile::AppStore {
+                return Err("Use --profile app-store for iOS .plan pairs.".into());
+            }
+            let plan = exact_plan::Plan::decode(&bytes).map_err(|e| fail(e.to_string()))?;
+            // Compare static release links under one UIKit configuration.
+            let mut links =
+                exact_core_link::emit_uikit(&plan, true, false, true, true).map_err(fail)?;
+            exact_core_link::enable_plan_updates(&mut links);
+            return Ok(Receipt::IosLinks(links));
         }
-        let read = |p: &std::path::Path| -> Result<Receipt, String> {
-            let bytes = std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?;
-            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", p.display()))
-        };
-        let (rec, cand) = match (read(&rec_path), read(&cand_path)) {
-            (Ok(r), Ok(c)) => (r, c),
+        serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))
+    };
+    let update = ids::PUSH_UPDATE_REFUSED;
+    let changed = "iOS static links differ. Verify expressions and styles on the installed build or ship a new binary.";
+    let state = ids::PUSH_EVOLUTION_REFUSED;
+    let check = match (request.path("recovery"), request.path("candidate")) {
+        (None, None) => Ok("admitted-no-evolution-check"),
+        (Some(a), Some(b)) => match (read(&a), read(&b)) {
+            (Ok(Receipt::State(a)), Ok(Receipt::State(b))) => check_beta_ota_evolution(&a, &b)
+                .map(|_| "rollback-safe")
+                .map_err(|e| (state, format!("{e:?}"))),
+            (Ok(Receipt::Native(a)), Ok(Receipt::Native(b))) => a
+                .check(&b)
+                .map(|_| "native-surface-contained")
+                .map_err(|e| (state, e)),
+            (Ok(Receipt::IosLinks(a)), Ok(Receipt::IosLinks(b))) => (a == b)
+                .then_some("ios-static-links-identical")
+                .ok_or_else(|| (update, changed.into())),
             (Err(e), _) | (_, Err(e)) => {
                 return Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, e)
-                    .fix(Fix::command(
-                        "Show OTA manifest options",
-                        Applicability::None,
-                        ["exact", "help", "push"],
-                    ))]);
+                    .fix(push_help("Show OTA manifest options"))])
             }
-        };
-        let check = match (rec, cand) {
-            (Receipt::State(a), Receipt::State(b)) => check_beta_ota_evolution(&a, &b)
-                .map(|_| "rollback-safe")
-                .map_err(|e| format!("{e:?}")),
-            (Receipt::Native(linked), Receipt::Native(candidate)) => {
-                linked.check(&candidate).map(|_| "native-surface-contained")
+            (Ok(Receipt::IosLinks(_)), _) | (_, Ok(Receipt::IosLinks(_))) => {
+                Err((update, "Compare two compiled iOS .plan files.".into()))
             }
-            _ => Err("Compare two ExactModules.json records or two evolution manifests.".into()),
-        };
-        verdict = match check {
-            Ok(v) => v,
-            Err(refusal) => {
-                let mut out = Outcome::new(
-                    json!({
-                        "profile": profile.as_str(),
-                        "admitted": false,
-                        "published": false,
-                        "verdict": format!("{refusal}"),
-                    }),
-                    format!("push refused: {refusal}"),
-                );
-                out.findings.push(
-                    Diagnostic::new(
-                        ids::PUSH_EVOLUTION_REFUSED,
-                        format!("The candidate failed the compatibility check: {refusal}"),
-                    )
-                    .fix(Fix::command(
-                        "Show OTA check options",
-                        Applicability::None,
-                        ["exact", "help", "push"],
-                    )),
-                );
-                return out;
-            }
-        };
-    }
-    if !request.flag("check") {
+            _ => Err((
+                state,
+                "Compare two ExactModules.json records or two evolution manifests.".into(),
+            )),
+        },
+        _ => {
+            return Outcome::refused(vec![Diagnostic::new(
+                ids::CLI_MISSING_ARGUMENT,
+                "Supply both --recovery and --candidate for update admission.",
+            )])
+        }
+    };
+    if check.is_ok() && !request.flag("check") {
         return Outcome::refused(vec![Diagnostic::new(
             ids::PUSH_UNAVAILABLE,
             "This CLI cannot publish over-the-air updates. No update was uploaded.",
@@ -1250,18 +1247,30 @@ fn policy(request: &Request) -> Outcome {
             ["exact", "push", "--check", "--profile", profile.as_str()],
         ))]);
     }
-    Outcome::new(
-        json!({
-            "profile": profile.as_str(),
-            "admitted": true,
-            "published": false,
-            "verdict": verdict,
+    let mut findings = Vec::new();
+    let verdict = check.map(String::from).unwrap_or_else(|(id, reason)| {
+        let message = format!("The candidate failed the compatibility check: {reason}");
+        findings.push(Diagnostic::new(id, message).fix(push_help("Show OTA check options")));
+        reason
+    });
+    let text = match verdict.as_str() {
+        "ios-static-links-identical" => {
+            "Static links match. Verify the installed build and session before publishing.".into()
+        }
+        _ if findings.is_empty() => {
+            format!("Local check ({raw}) completed with {verdict}. No update was published.")
+        }
+        _ => format!("push refused: {verdict}"),
+    };
+    Outcome {
+        result: json!({
+            "profile": profile.as_str(), "admitted": findings.is_empty(),
+            "published": false, "verdict": verdict,
         }),
-        format!(
-            "Local check ({}) completed with {verdict}. No update was published.",
-            profile.as_str()
-        ),
-    )
+        text,
+        findings,
+        ..Outcome::default()
+    }
 }
 
 /// Compare before signing or stage the signed pair locally (LLP 1209.002.000 D3).
@@ -1269,11 +1278,7 @@ pub fn push(request: &Request) -> Outcome {
     let refuse = |message: String| {
         Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
             .lost("No update was staged or published.")
-            .fix(Fix::command(
-                "Inspect the check and stage inputs",
-                Applicability::None,
-                ["exact", "help", "push"],
-            ))])
+            .fix(push_help("Inspect the check and stage inputs"))])
     };
     if request.path("set").is_some()
         || request.flag("publish")
