@@ -471,14 +471,14 @@ struct Counters {
 }
 
 impl Counters {
-    fn new() -> Box<Self> {
-        Box::new(Self {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
             signals: AtomicUsize::new(0),
             releases: AtomicUsize::new(0),
         })
     }
-    fn context(&self) -> usize {
-        self as *const Counters as usize
+    fn context(self: &Arc<Self>) -> usize {
+        Arc::into_raw(self.clone()) as usize
     }
     fn released(&self) -> bool {
         until(|| (self.releases.load(Ordering::SeqCst) == 1).then_some(())).is_some()
@@ -491,11 +491,18 @@ extern "C" fn on_signal(ctx: usize) {
 }
 
 extern "C" fn on_release(ctx: usize) {
-    let c = unsafe { &*(ctx as *const Counters) };
+    // Each mount owns one strong reference through its last callback, even
+    // if a test assertion unwinds while the frame thread is still closing.
+    let c = unsafe { Arc::from_raw(ctx as *const Counters) };
     c.releases.fetch_add(1, Ordering::SeqCst);
 }
 
-fn mount(name: &[u8], pixels: [u32; 2], scale: f32, counters: &Counters) -> *mut ExactWorldHandle {
+fn mount(
+    name: &[u8],
+    pixels: [u32; 2],
+    scale: f32,
+    counters: &Arc<Counters>,
+) -> *mut ExactWorldHandle {
     mount_kept(name, None, pixels, scale, counters)
 }
 
@@ -504,7 +511,7 @@ fn mount_kept(
     save_dir: Option<&Path>,
     pixels: [u32; 2],
     scale: f32,
-    counters: &Counters,
+    counters: &Arc<Counters>,
 ) -> *mut ExactWorldHandle {
     let dir = save_dir.map(|dir| dir.to_str().unwrap().as_bytes());
     unsafe {
@@ -1368,4 +1375,76 @@ fn panicking_frame_retires_mount_and_keeps_host_alive() {
     );
     assert!(wake_count.load(Ordering::SeqCst) >= 1);
     session.close();
+}
+
+#[test]
+fn completed_turn_survives_foreground_exit() {
+    const DIR: &str = "EXACT_TEST_TURN_DIR";
+    if let Some(path) = std::env::var_os(DIR) {
+        let dir = Path::new(&path);
+        let counters = Counters::new();
+        let handle = mount_kept(b"world", Some(dir), [64, 64], 1.0, &counters);
+        assert!(!handle.is_null());
+        let initial = until(|| take_record(handle)).unwrap();
+        let file = dir.join("world.save");
+        let previous = std::fs::read(&file).unwrap();
+        assert!(initial.contains(r#""messages":1"#), "{initial}");
+        post(handle, "roll");
+        until(|| take_record(handle).filter(|r| r.contains(r#""messages":2"#))).unwrap();
+        until(|| std::fs::read(&file).ok().filter(|bytes| *bytes != previous));
+        std::process::exit(0);
+    }
+
+    let dir = scratch("turn");
+    let start = |n| {
+        let counters = Counters::new();
+        let handle = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
+        assert!(!handle.is_null());
+        let record = until(|| take_record(handle)).unwrap();
+        eprintln!("restored {record}");
+        if n == 0 {
+            post(handle, "roll");
+            until(|| take_record(handle).filter(|r| r.contains(r#""messages":1"#))).unwrap();
+            unsafe { exact_world_set_suspended(handle, true) };
+        }
+        unsafe { exact_world_close(handle) };
+        assert!(counters.released());
+        assert!(record.contains(&format!(r#""messages":{n}"#)), "{record}");
+    };
+    start(0);
+    assert!(std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "completed_turn_survives_foreground_exit",
+            "--nocapture"
+        ])
+        .env(DIR, &dir)
+        .status()
+        .unwrap()
+        .success());
+    start(2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_turn_then_suspension_keeps_the_last_save() {
+    let dir = scratch("turn-failure");
+    let counters = Counters::new();
+    let handle = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
+    assert!(!handle.is_null());
+    until(|| take_record(handle)).unwrap();
+    let file = dir.join("world.save");
+    post(handle, "first");
+    let saved = until(|| std::fs::read(&file).ok()).unwrap();
+    std::fs::create_dir(dir.join("world.save.partial")).unwrap();
+    post(handle, "next");
+    post(handle, "again");
+    until(|| take_record(handle).filter(|r| r.contains(r#""messages":3"#))).unwrap();
+    unsafe { exact_world_set_suspended(handle, true) };
+    let failure = until(|| take_refusal_str(handle)).unwrap();
+    assert!(failure.contains("write a save whole"), "{failure}");
+    unsafe { exact_world_close(handle) };
+    assert!(counters.released());
+    assert_eq!(std::fs::read(file).unwrap(), saved);
+    std::fs::remove_dir_all(dir).unwrap();
 }

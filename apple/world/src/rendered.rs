@@ -26,6 +26,7 @@ use std::sync::atomic::Ordering;
 /// surface records).
 pub struct RenderedWorld {
     inner: GameHostedWorld,
+    revision: Option<u64>,
     sides: Sides,
     surface: Option<Box<dyn WorldSurface>>,
     view_points: [f64; 2],
@@ -85,6 +86,7 @@ impl RenderedWorld {
                 (sides.wake)();
             }
             let mut rendered = Self {
+                revision: inner.save_revision(),
                 inner,
                 sides,
                 surface,
@@ -227,6 +229,18 @@ impl World<AppleDeviceEvent> for RenderedWorld {
 
     fn frame(&mut self, clock: FrameClock, out: &mut Frame) -> Result<FrameAnswer, Failed> {
         let answer = self.inner.frame(clock, out)?;
+        if let Some(old) = self.revision {
+            if let Some(new) = self.inner.save_revision() {
+                if new != old
+                    && self
+                        .sides
+                        .status
+                        .turn(&self.sides.wake, |at| self.inner.capture(at))
+                {
+                    self.revision = Some(new);
+                }
+            }
+        }
         self.refresh_surface();
         Ok(answer)
     }

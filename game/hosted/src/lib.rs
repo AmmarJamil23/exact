@@ -139,9 +139,12 @@ pub struct HostedWorld {
     away: Option<WallTime>,
     returning: Option<u64>,
     last_absence: Option<u64>,
+    // A lifecycle notice queued during a frame can predate its foreground
+    // capture. Only preceding lifecycle saves bound the notice's stamp.
     last_save: Option<WallTime>,
     post: Option<Post>,
     absence: Option<Absence>,
+    revision: Option<fn(&Sim) -> u64>,
     record_fn: Option<RecordFn>,
     pressure_hook: Option<PressureHook>,
     haptics_fn: Option<HapticsFn>,
@@ -196,6 +199,7 @@ impl HostedWorld {
             last_save: None,
             post: None,
             absence: None,
+            revision: None,
             record_fn: None,
             pressure_hook: None,
             haptics_fn: None,
@@ -472,6 +476,40 @@ impl HostedWorld {
             occupancy: self.queue.occupancy(),
             world: Box::new(wrap(self)),
         })
+    }
+
+    /// Let a supporting host save a completed turn when this mark changes.
+    pub fn with_save_revision(mut self, revision: fn(&Sim) -> u64) -> Self {
+        self.revision = Some(revision);
+        self
+    }
+
+    pub fn save_revision(&self) -> Option<u64> {
+        self.revision
+            .zip(self.session.sim())
+            .map(|(mark, sim)| mark(sim))
+    }
+
+    /// Capture a recovery point without releasing live controls. Cold load
+    /// reconciles the saved inputs through Session::resume_live.
+    pub fn capture(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
+        self.healthy()?;
+        if self.last_save.is_some_and(|last| at.0 < last.0) {
+            return Err(refusal(
+                "save predates the last capture; retain the newer envelope",
+            ));
+        }
+        let sim = self.session.save_whole().map_err(session_refusal)?;
+        let queue = self.queue.snapshot()?;
+        let settings = self.session.settings().encode();
+        let record = self.publications.snapshot()?;
+        envelope::write(
+            self.away.unwrap_or(at),
+            self.returning,
+            self.least_origin,
+            self.focused,
+            [&sim, &settings, &queue, &record],
+        )
     }
 
     fn healthy(&self) -> Result<(), Refusal> {
@@ -1055,23 +1093,7 @@ impl World<DeviceEvent> for HostedWorld {
     }
 
     fn save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
-        self.healthy()?;
-        if self.last_save.is_some_and(|last| at.0 < last.0) {
-            return Err(refusal(
-                "save predates the last capture; retain the newer envelope",
-            ));
-        }
-        let sim = self.session.save_whole().map_err(session_refusal)?;
-        let queue = self.queue.snapshot()?;
-        let settings = self.session.settings().encode();
-        let record = self.publications.snapshot()?;
-        let bytes = envelope::write(
-            self.away.unwrap_or(at),
-            self.returning,
-            self.least_origin,
-            self.focused,
-            [&sim, &settings, &queue, &record],
-        )?;
+        let bytes = self.capture(at)?;
         self.release()?;
         self.last_save = Some(at);
         Ok(bytes)

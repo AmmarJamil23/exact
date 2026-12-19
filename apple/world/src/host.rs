@@ -10,7 +10,53 @@ use exact_game_mount::{Closure, FrameHost, Output, Reading};
 use exact_gpu_device::{Presentation, SurfaceId};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::thread::{self, JoinHandle};
+
+type Pending = Arc<Mutex<Option<Arc<Vec<u8>>>>>;
+
+struct Writer {
+    pending: Pending,
+    signal: mpsc::SyncSender<()>,
+    thread: JoinHandle<()>,
+}
+
+impl Writer {
+    fn new(write: impl Fn(&[u8]) + Send + 'static) -> Result<Self, Refusal> {
+        let (signal, receiver) = mpsc::sync_channel(1);
+        let pending = Pending::default();
+        let latest = pending.clone();
+        let thread = thread::Builder::new()
+            .name("world-save".into())
+            .spawn(move || {
+                while receiver.recv().is_ok() {
+                    let next = lock(&latest).take();
+                    if let Some(bytes) = next {
+                        write(&bytes);
+                    }
+                }
+            })
+            .map_err(|e| {
+                Refusal(format!(
+                    "cannot start save writer: {e}; free resources and retry"
+                ))
+            })?;
+        Ok(Self {
+            pending,
+            signal,
+            thread,
+        })
+    }
+
+    fn send(&self, bytes: Arc<Vec<u8>>) -> Result<(), Refusal> {
+        *lock(&self.pending) = Some(bytes);
+        // A full channel already promises a read of the newest capture.
+        if let Err(mpsc::TrySendError::Disconnected(_)) = self.signal.try_send(()) {
+            return Err(Refusal("save writer stopped; reopen the world".into()));
+        }
+        Ok(())
+    }
+}
 
 pub const SURFACE: SurfaceId = SurfaceId(1);
 
@@ -67,7 +113,11 @@ pub(crate) struct Status {
     terminal_fault_reported: AtomicBool,
     refusal: Mutex<Option<Refusal>>,
     untaken: Mutex<VecDeque<Refusal>>,
-    saved: Mutex<Option<Vec<u8>>>,
+    saved: Mutex<Option<Arc<Vec<u8>>>>,
+    store: Mutex<Option<Arc<SaveStore>>>,
+    clocks: OnceLock<AppleClocks>,
+    writer: Mutex<Option<Writer>>,
+    write_failed: AtomicBool,
     aside: Mutex<Option<Vec<u8>>>,
     fault_sink: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     #[cfg(all(target_vendor = "apple", exact_world_snapshot))]
@@ -114,23 +164,86 @@ impl Status {
         lock(&self.untaken).pop_front()
     }
     pub(crate) fn saved(&self) -> Option<Vec<u8>> {
-        lock(&self.saved).clone()
+        lock(&self.saved).as_deref().cloned()
     }
     pub(crate) fn aside(&self) -> Option<Vec<u8>> {
         lock(&self.aside).clone()
     }
+    fn opened(&self, store: Option<SaveStore>, clocks: AppleClocks) {
+        *lock(&self.store) = store.map(Arc::new);
+        self.clocks.get_or_init(|| clocks);
+    }
+
+    fn written(&self, result: Result<(), Refusal>, wake: &dyn Fn()) {
+        let failed = self.write_failed.swap(result.is_err(), Ordering::SeqCst);
+        if let Err(why) = result {
+            if !failed {
+                self.refuse(why);
+                wake();
+            }
+        }
+    }
+
+    /// The frame thread owns the sender. Disconnect and join before a lifecycle
+    /// write so an older turn can never replace it, even after a failed sync.
+    fn flush(&self) {
+        if let Some(writer) = lock(&self.writer).take() {
+            drop(writer.signal);
+            if writer.thread.join().is_err() {
+                self.refuse(Refusal("save writer stopped; retry the save".into()));
+            }
+        }
+    }
+
+    pub(crate) fn finish_saves(&self) {
+        self.flush();
+        lock(&self.store).take();
+    }
+
+    pub(crate) fn turn(
+        self: &Arc<Self>,
+        wake: &Arc<dyn Fn() + Send + Sync>,
+        capture: impl FnOnce(WallTime) -> Result<Vec<u8>, Refusal>,
+    ) -> bool {
+        let Some(clock) = self.clocks.get() else {
+            return false;
+        };
+        if let Err(why) = capture(clock.wall()).and_then(|bytes| self.enqueue(bytes, wake)) {
+            self.written(Err(why), &**wake);
+            return false;
+        }
+        true
+    }
+
+    fn enqueue(
+        self: &Arc<Self>,
+        bytes: Vec<u8>,
+        wake: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), Refusal> {
+        let bytes = Arc::new(bytes);
+        *lock(&self.saved) = Some(bytes.clone());
+        let mut writer = lock(&self.writer);
+        if writer.is_none() {
+            let Some(store) = lock(&self.store).clone() else {
+                return Ok(());
+            };
+            let status = self.clone();
+            let notify = wake.clone();
+            *writer = Some(Writer::new(move |bytes| {
+                status.written(store.keep(bytes), &*notify);
+            })?);
+        }
+        writer.as_ref().unwrap().send(bytes)
+    }
+
     /// Replaces the stored save whole, or keeps each distinct refused envelope
     /// aside, and writes either to the session's store if it has one. If
     /// setting aside fails, the store inhibits replacing `world.save` so the
     /// refused bytes are not overwritten. A write that fails is a refusal; the
     /// save is still kept here.
-    fn envelope(
-        &self,
-        bytes: &[u8],
-        aside: Option<&Refusal>,
-        store: Option<&SaveStore>,
-        wake: &(dyn Fn() + Send + Sync),
-    ) {
+    fn envelope(&self, bytes: &[u8], aside: Option<&Refusal>, wake: &(dyn Fn() + Send + Sync)) {
+        self.flush();
+        let store = lock(&self.store).clone();
         let written = match aside {
             Some(why) => {
                 lock(&self.aside).get_or_insert_with(|| bytes.to_vec());
@@ -139,13 +252,12 @@ impl Status {
                 store.map(|store| store.set_aside(bytes))
             }
             None => {
-                *lock(&self.saved) = Some(bytes.to_vec());
+                *lock(&self.saved) = Some(Arc::new(bytes.to_vec()));
                 store.map(|store| store.keep(bytes))
             }
         };
-        if let Some(Err(why)) = written {
-            self.refuse(why);
-            wake();
+        if let Some(result) = written {
+            self.written(result, wake);
         }
     }
     fn output(&self, value: Output, wake: &(dyn Fn() + Send + Sync)) {
@@ -174,7 +286,6 @@ pub struct AppleMetalHost {
     clocks: AppleClocks,
     status: Arc<Status>,
     wake: Arc<dyn Fn() + Send + Sync>,
-    store: Option<SaveStore>,
 }
 
 #[cfg(target_vendor = "apple")]
@@ -196,12 +307,12 @@ impl AppleMetalHost {
         {
             executor = executor.with_snapshot_sink(status.snapshot_sink.clone());
         }
+        status.opened(store, clocks);
         Self {
             executor,
             clocks,
             status,
             wake,
-            store,
         }
     }
 }
@@ -294,8 +405,7 @@ impl FrameHost<exact_gpu_metal::MetalDevice> for AppleMetalHost {
     }
 
     fn envelope(&mut self, bytes: &[u8], aside: Option<&Refusal>) -> Result<(), Refusal> {
-        self.status
-            .envelope(bytes, aside, self.store.as_ref(), &*self.wake);
+        self.status.envelope(bytes, aside, &*self.wake);
         Ok(())
     }
 
@@ -469,7 +579,6 @@ mod headless {
         clocks: AppleClocks,
         status: Arc<Status>,
         wake: Arc<dyn Fn() + Send + Sync>,
-        store: Option<SaveStore>,
     }
 
     impl HeadlessHost {
@@ -479,6 +588,7 @@ mod headless {
             wake: Arc<dyn Fn() + Send + Sync>,
             store: Option<SaveStore>,
         ) -> Self {
+            status.opened(store, clocks);
             Self {
                 pacer: HeadlessPacer {
                     clocks,
@@ -490,7 +600,6 @@ mod headless {
                 clocks,
                 status,
                 wake,
-                store,
             }
         }
         #[cfg(test)]
@@ -534,8 +643,7 @@ mod headless {
         }
         fn close_lost(&mut self, _device: &mut NullDevice) {}
         fn envelope(&mut self, bytes: &[u8], aside: Option<&Refusal>) -> Result<(), Refusal> {
-            self.status
-                .envelope(bytes, aside, self.store.as_ref(), &*self.wake);
+            self.status.envelope(bytes, aside, &*self.wake);
             Ok(())
         }
         fn output(&mut self, value: Output) {
@@ -631,4 +739,58 @@ mod headless {
             assert!(d.replies.is_empty() && d.replies.capacity() <= 4);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_busy_writer_keeps_only_the_latest_pending_turn() {
+    let (written, read) = mpsc::channel();
+    let (resume, paused) = mpsc::channel();
+    let writer = Writer::new(move |bytes| {
+        written.send(bytes[0]).unwrap();
+        if bytes[0] == 1 {
+            paused.recv().unwrap();
+        }
+    })
+    .unwrap();
+    writer.send(Arc::new(vec![1])).unwrap();
+    assert_eq!(read.recv().unwrap(), 1);
+    for n in 2..=5 {
+        writer.send(Arc::new(vec![n])).unwrap();
+    }
+    drop(writer.signal);
+    resume.send(()).unwrap();
+    writer.thread.join().unwrap();
+    assert_eq!(read.into_iter().collect::<Vec<_>>(), [5]);
+}
+
+#[cfg(test)]
+#[test]
+fn a_persistent_save_error_is_reported_once_until_success() {
+    let dir = std::env::temp_dir().join(format!("world-retry-{}", std::process::id()));
+    let file = dir.join("world.save");
+    let partial = dir.join("world.save.partial");
+    let status = Arc::new(Status::default());
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+    status.opened(
+        Some(SaveStore::open(&dir, "world").unwrap()),
+        AppleClocks::new(),
+    );
+    let flush = |bytes: &[u8]| status.envelope(bytes, None, &*wake);
+    flush(b"one");
+    std::fs::create_dir(&partial).unwrap();
+    status.enqueue(b"two".to_vec(), &wake).unwrap();
+    flush(b"three");
+    assert_eq!(std::fs::read(&file).unwrap(), b"one");
+    assert_eq!(status.saved().unwrap(), b"three");
+    assert!(status.take_refusal().is_some());
+    assert!(status.take_refusal().is_none());
+    std::fs::remove_dir(&partial).unwrap();
+    flush(b"three");
+    assert_eq!(std::fs::read(&file).unwrap(), b"three");
+    std::fs::create_dir(&partial).unwrap();
+    flush(b"four");
+    assert!(status.take_refusal().is_some());
+    status.finish_saves();
+    std::fs::remove_dir_all(dir).unwrap();
 }
