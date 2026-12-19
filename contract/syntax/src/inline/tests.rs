@@ -899,11 +899,15 @@ fn calls_without_locals_keep_later_parameters_and_bindings_numbered() {
     let (mut expanded, errors) = super::calls::expand_file(&file);
     assert!(errors.is_empty(), "{errors:?}");
     let actions = &mut expanded.to_mut().components[0].actions;
+    let storage = actions[3].body.as_ptr();
     super::calls::hygiene(actions, &super::record_constructors(&file));
     // The first two callers draw four and three names, including store's local.
     let later = &actions[3];
+    assert_eq!(later.body.as_ptr(), storage, "rename the caller in place");
     assert_eq!(later.params[0].name, "value@c8");
-    assert!(matches!(&later.body[0], crate::ast::Stmt::Let { name, .. } if name == "copy@b9"));
+    assert!(matches!(&later.body[0],
+        crate::ast::Stmt::Let { name, expr: Expr::Ident(read, _), .. }
+        if name == "copy@b9" && read == "value@c8"));
 }
 
 #[test]
