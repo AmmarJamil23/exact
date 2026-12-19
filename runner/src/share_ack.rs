@@ -61,11 +61,19 @@ impl AckRequest {
 fn parse_ack_id_object(input: &str) -> Option<String> {
     let bytes = input.as_bytes();
     let mut i = 0;
-    let skip_ws = |i: &mut usize| {
+    fn skip_ws(bytes: &[u8], i: &mut usize) {
         while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
             *i += 1;
         }
-    };
+    }
+    fn hex_escape(bytes: &[u8], i: &mut usize) -> Option<u32> {
+        let mut value = 0;
+        for &digit in bytes.get(*i..*i + 4)? {
+            value = 16 * value + char::from(digit).to_digit(16)?;
+        }
+        *i += 4;
+        Some(value)
+    }
     let parse_str = |i: &mut usize| -> Option<String> {
         if *i >= bytes.len() || bytes[*i] != b'"' {
             return None;
@@ -89,20 +97,14 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
                         b'n' => out.push('\n'),
                         b'r' => out.push('\r'),
                         b't' => out.push('\t'),
-                        b'u' => {
-                            let hex = std::str::from_utf8(bytes.get(*i..*i + 4)?).ok()?;
-                            let code = u32::from_str_radix(hex, 16).ok()?;
-                            *i += 4;
-                            out.push(char::from_u32(code)?);
-                        }
+                        b'u' => out.push(char::from_u32(hex_escape(bytes, i)?)?),
                         _ => return None,
                     }
                 }
                 0x00..=0x1f => return None,
                 _ => {
                     let start = *i - 1;
-                    let s = std::str::from_utf8(&bytes[start..]).ok()?;
-                    let ch = s.chars().next()?;
+                    let ch = input.get(start..)?.chars().next()?;
                     *i = start + ch.len_utf8();
                     out.push(ch);
                 }
@@ -114,9 +116,7 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
         if depth > 16 {
             return None;
         }
-        while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-            *i += 1;
-        }
+        skip_ws(bytes, i);
         let b = *bytes.get(*i)?;
         match b {
             b'"' => {
@@ -131,9 +131,7 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
                         let esc = *bytes.get(*i)?;
                         *i += 1;
                         if esc == b'u' {
-                            let hex = std::str::from_utf8(bytes.get(*i..*i + 4)?).ok()?;
-                            u32::from_str_radix(hex, 16).ok()?;
-                            *i += 4;
+                            hex_escape(bytes, i)?;
                         } else if !matches!(
                             esc,
                             b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't'
@@ -148,32 +146,24 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
             }
             b'{' => {
                 *i += 1;
-                while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                    *i += 1;
-                }
+                skip_ws(bytes, i);
                 if bytes.get(*i) == Some(&b'}') {
                     *i += 1;
                     return Some(());
                 }
                 loop {
-                    while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                        *i += 1;
-                    }
+                    skip_ws(bytes, i);
                     if bytes.get(*i) != Some(&b'"') {
                         return None;
                     }
                     skip_value(bytes, i, depth + 1)?;
-                    while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                        *i += 1;
-                    }
+                    skip_ws(bytes, i);
                     if bytes.get(*i) != Some(&b':') {
                         return None;
                     }
                     *i += 1;
                     skip_value(bytes, i, depth + 1)?;
-                    while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                        *i += 1;
-                    }
+                    skip_ws(bytes, i);
                     match bytes.get(*i)? {
                         b',' => *i += 1,
                         b'}' => {
@@ -186,18 +176,14 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
             }
             b'[' => {
                 *i += 1;
-                while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                    *i += 1;
-                }
+                skip_ws(bytes, i);
                 if bytes.get(*i) == Some(&b']') {
                     *i += 1;
                     return Some(());
                 }
                 loop {
                     skip_value(bytes, i, depth + 1)?;
-                    while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                        *i += 1;
-                    }
+                    skip_ws(bytes, i);
                     match bytes.get(*i)? {
                         b',' => *i += 1,
                         b']' => {
@@ -281,40 +267,32 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
         }
     }
 
-    skip_ws(&mut i);
+    skip_ws(bytes, &mut i);
     if bytes.get(i) != Some(&b'{') {
         return None;
     }
     i += 1;
-    skip_ws(&mut i);
-    if bytes.get(i) == Some(&b'}') {
-        i += 1;
-        skip_ws(&mut i);
-        return (i == bytes.len()).then_some(None).flatten();
-    }
     // Match JSON.parse last-key-wins semantics for duplicate `"id"` keys:
     // accept any valid JSON value for `"id"` during scan and validate the final value.
-    let mut found_id: Option<Option<String>> = None;
+    let mut found_id = None;
     loop {
-        skip_ws(&mut i);
+        skip_ws(bytes, &mut i);
         let key = parse_str(&mut i)?;
-        skip_ws(&mut i);
+        skip_ws(bytes, &mut i);
         if bytes.get(i) != Some(&b':') {
             return None;
         }
         i += 1;
-        skip_ws(&mut i);
-        if key == "id" {
-            if bytes.get(i) == Some(&b'"') {
-                found_id = Some(Some(parse_str(&mut i)?));
-            } else {
-                skip_value(bytes, &mut i, 0)?;
-                found_id = Some(None);
-            }
+        skip_ws(bytes, &mut i);
+        if key == "id" && bytes.get(i) == Some(&b'"') {
+            found_id = Some(parse_str(&mut i)?);
         } else {
             skip_value(bytes, &mut i, 0)?;
+            if key == "id" {
+                found_id = None;
+            }
         }
-        skip_ws(&mut i);
+        skip_ws(bytes, &mut i);
         match bytes.get(i)? {
             b',' => i += 1,
             b'}' => {
@@ -324,8 +302,8 @@ fn parse_ack_id_object(input: &str) -> Option<String> {
             _ => return None,
         }
     }
-    skip_ws(&mut i);
-    (i == bytes.len()).then_some(found_id).flatten().flatten()
+    skip_ws(bytes, &mut i);
+    (i == bytes.len()).then_some(found_id).flatten()
 }
 
 /// Live `exact-share-ack:` tickets (paired with their canonical UUID) and settled replies kept by the runner.
@@ -578,6 +556,17 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000/",
         ] {
             assert_eq!(canonical_uuid(bad), None, "expected invalid: {bad}");
+        }
+    }
+
+    #[test]
+    fn ack_requires_four_hex_digits_per_escape() {
+        let id = "550e8400-e29b-41d4-a716-446655440000";
+        let valid = format!(r#"{{"\u0069d":"\u0035{}","extra":["\u0041"]}}"#, &id[1..]);
+        assert_eq!(AckRequest::from_json(&valid).unwrap().id, id);
+        for digits in ["0069", "0035", "0041"] {
+            let malformed = valid.replace(digits, &format!("+{}", &digits[1..]));
+            assert!(AckRequest::from_json(&malformed).is_err(), "{malformed}");
         }
     }
 
