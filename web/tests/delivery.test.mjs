@@ -880,6 +880,44 @@ test('a page kept in the back-forward cache keeps its pin through another tab\'s
   expect(stored(storage).pins['tab-cached']).toBeUndefined();
 });
 
+test('a static origin repeats its root chain, and a client resumes after the root it accepted', async () => {
+  const root2 = makeRoot({ version: 2, targets: [K2] });
+  const root3 = makeRoot({ version: 3, targets: [K1] });
+  const storage = memoryStorage();
+  const first = makeRelease({ seq: 2, targetsKey: K2, rootChain: [root2] });
+  expect((await tab(storage, 'tab-1').applySignedBundle(first)).sequence).toBe(2);
+  // The next page load fetches the same document, and a later release extends its chain.
+  expect((await tab(storage, 'tab-2').applySignedBundle(first)).sequence).toBe(2);
+  const next = makeRelease({ seq: 3, rootChain: [root2, root3] });
+  expect((await tab(storage, 'tab-2').applySignedBundle(next)).sequence).toBe(3);
+  expect((await tab(storage, 'tab-3').applySignedBundle(next)).sequence).toBe(3);
+  expect(stored(storage).rootVersion).toBe(3);
+
+  // Earlier steps still verify from the embedded root, and an unknown root is never skipped.
+  const other2 = makeRoot({ version: 2, targets: [K2], signers: [K1] });
+  await expect(
+    tab(storage, 'tab-3').applySignedBundle(makeRelease({ seq: 4, rootChain: [other2, root3] })),
+  ).rejects.toThrow(/root-old: signature threshold not met/);
+  const other3 = makeRoot({ version: 3, targets: [K2] });
+  await expect(
+    tab(storage, 'tab-3').applySignedBundle(makeRelease({ seq: 4, targetsKey: K2, rootChain: [root2, other3] })),
+  ).rejects.toThrow(/root version jump/);
+  await expect(
+    tab(storage, 'tab-3').applySignedBundle(makeRelease({ seq: 4, rootChain: Array(17).fill(root3) })),
+  ).rejects.toThrow(/root chain exceeds maximum steps/);
+
+  // A publication can start at the stored root even when the embedded root is two versions older.
+  const resumed = makeRelease({ seq: 4, rootChain: [root3] });
+  expect((await tab(storage, 'tab-4').applySignedBundle(resumed)).sequence).toBe(4);
+
+  // A build that embeds a later root meets the same published chain.
+  const bootstrap = bootstrapFor({ root_version: 2, root_text: root2 });
+  const upgraded = memoryStorage();
+  expect((await tab(upgraded, 'tab-1', { bootstrap }).applySignedBundle(first)).sequence).toBe(2);
+  expect((await tab(upgraded, 'tab-1', { bootstrap }).applySignedBundle(next)).sequence).toBe(3);
+  expect((await tab(upgraded, 'tab-2', { bootstrap }).applySignedBundle(next)).sequence).toBe(3);
+});
+
 test('the timestamp floor resets only when the timestamp keys share none with its epoch', async () => {
   // A binary upgrade whose embedded root keeps the timestamp key keeps the floor.
   const storage = memoryStorage();

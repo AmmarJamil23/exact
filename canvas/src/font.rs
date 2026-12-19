@@ -14,6 +14,7 @@
 //! the web; the replayer draws with the same engine, so what was measured is
 //! what is drawn.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// `fontVariantCaps`'s values; the list's `caps` operand is the index.
@@ -91,6 +92,9 @@ pub struct Font {
     pub style: u8,
     /// 1–1000.
     pub weight: u16,
+    /// A fraction visible at Chrome's quarter-step precision keeps 400
+    /// and 700 numeric when the shorthand is read back.
+    pub fractional_weight: bool,
     /// A percentage: 100 is normal.
     pub stretch: f64,
     /// Index into [`CAPS`].
@@ -107,12 +111,46 @@ impl Default for Font {
         Font {
             style: 0,
             weight: 400,
+            fractional_weight: false,
             stretch: 100.0,
             caps: 0,
             size: 10.0,
             families: vec!["sans-serif".into()],
         }
     }
+}
+
+/// Chrome rounds a single-precision number to six significant digits.
+/// Only exponential notation keeps trailing zeros.
+pub(crate) fn push_number(out: &mut String, value: f64) {
+    let mut n = f64::from((value as f32).clamp(-f32::MAX, f32::MAX));
+    if n.fract() == 0.0 && n.abs() < 1e6 {
+        return exact_num::push_js(n, out);
+    }
+    let mut exponent = 5;
+    while n.abs() < 1e5 {
+        n *= 10.0;
+        exponent -= 1;
+    }
+    while n.abs() >= 1e6 {
+        n /= 10.0;
+        exponent += 1;
+    }
+    n = n.round();
+    if n.abs() == 1e6 {
+        n /= 10.0;
+        exponent += 1;
+    }
+    if (-6..6).contains(&exponent) {
+        return exact_num::push_js(n / 10_f64.powi(5 - exponent), out);
+    }
+    let digits = n as i32;
+    let _ = write!(
+        out,
+        "{}.{:05}e{exponent:+}",
+        digits / 100000,
+        digits.abs() % 100000
+    );
 }
 
 impl Font {
@@ -125,8 +163,8 @@ impl Font {
             s.push_str("italic ");
         }
         match self.weight {
-            400 => {}
-            700 => s.push_str("bold "),
+            400 if !self.fractional_weight => {}
+            700 if !self.fractional_weight => s.push_str("bold "),
             w => {
                 let _ = write!(s, "{w} ");
             }
@@ -134,9 +172,14 @@ impl Font {
         if self.caps == 1 {
             s.push_str("small-caps ");
         }
-        let _ = write!(s, "{}px ", exact_num::js(self.size));
-        let families: Vec<String> = self.families.iter().map(|f| quote_family(f)).collect();
-        s.push_str(&families.join(", "));
+        push_number(&mut s, self.size);
+        s.push_str("px ");
+        for (i, f) in self.families.iter().enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            push_quoted_family(&mut s, f);
+        }
         s
     }
 
@@ -147,58 +190,82 @@ impl Font {
     }
 }
 
-fn quote_family(f: &str) -> String {
+fn push_quoted_family(out: &mut String, f: &str) {
     let plain = !f.is_empty()
         && !f.starts_with(|c: char| c.is_ascii_digit())
         && f.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii());
     if plain {
-        f.to_string()
+        out.push_str(f);
     } else {
-        format!("\"{}\"", f.replace('"', "\\\""))
+        out.push('"');
+        for ch in f.chars() {
+            if ch == '"' {
+                out.push_str("\\\"");
+            } else {
+                out.push(ch);
+            }
+        }
+        out.push('"');
     }
 }
 
-fn tokens(s: &str) -> Option<Vec<String>> {
-    // Whitespace-separated, with quoted strings and `/` kept whole.
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
+fn tokens(s: &str) -> Option<Vec<&str>> {
+    // Whitespace-separated slices, with quoted strings and `/` / `,` kept whole.
+    let mut out = Vec::with_capacity(8);
+    let mut chars = s.char_indices();
+    let mut start: Option<usize> = None;
+    while let Some((i, c)) = chars.next() {
         match c {
             '"' | '\'' => {
-                cur.push(c);
+                start.get_or_insert(i);
                 loop {
-                    let d = chars.next()?;
-                    cur.push(d);
+                    let (_, d) = chars.next()?;
                     if d == c {
                         break;
                     }
                 }
             }
             c if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                if let Some(a) = start.take() {
+                    out.push(&s[a..i]);
                 }
             }
             '/' | ',' => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
+                if let Some(a) = start.take() {
+                    out.push(&s[a..i]);
                 }
-                out.push(c.to_string());
+                out.push(&s[i..i + 1]);
             }
-            _ => cur.push(c),
+            _ => {
+                start.get_or_insert(i);
+            }
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+    if let Some(a) = start {
+        out.push(&s[a..]);
     }
     Some(out)
 }
 
+/// Chrome bounds CSS numbers to the float range before applying units.
+/// Keep the precision of ordinary lengths for measurement and drawing.
+pub(crate) fn num(t: &str) -> Option<f64> {
+    if !exact_num::is_css_number(t) {
+        return None;
+    }
+    let value = exact_num::parse_f64(t).ok()?;
+    Some(value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)))
+}
+
+fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let split = s.len().checked_sub(suffix.len())?;
+    let (number, unit) = s.split_at_checked(split)?;
+    unit.eq_ignore_ascii_case(suffix).then_some(number)
+}
+
 /// A CSS length in px, with relative units against [`BASE_SIZE`].
 pub fn length_px(t: &str, allow_percent: bool) -> Option<f64> {
-    let t = t.to_ascii_lowercase();
     let units: [(&str, f64); 11] = [
         ("px", 1.0),
         ("pt", 4.0 / 3.0),
@@ -218,7 +285,7 @@ pub fn length_px(t: &str, allow_percent: bool) -> Option<f64> {
         }
     }
     for (u, per) in units {
-        if let Some(n) = t.strip_suffix(u) {
+        if let Some(n) = strip_suffix_ci(t, u) {
             // `rem` before `em`: the order above.
             return num(n).map(|v| v * per);
         }
@@ -226,47 +293,45 @@ pub fn length_px(t: &str, allow_percent: bool) -> Option<f64> {
     None
 }
 
-fn num(t: &str) -> Option<f64> {
-    let ok = !t.is_empty()
-        && t.bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+' | b'e' | b'E'))
-        && t.bytes().any(|b| b.is_ascii_digit());
-    let v = if ok {
-        exact_num::parse_f64(t).ok()?
-    } else {
-        return None;
-    };
-    v.is_finite().then_some(v)
-}
-
 fn font_size(t: &str) -> Option<f64> {
-    let keyword = match t.to_ascii_lowercase().as_str() {
-        "xx-small" => Some(9.0),
-        "x-small" => Some(10.0),
-        "small" => Some(13.0),
-        "medium" => Some(16.0),
-        "large" => Some(18.0),
-        "x-large" => Some(24.0),
-        "xx-large" => Some(32.0),
-        "xxx-large" => Some(48.0),
-        "larger" => Some(BASE_SIZE * 1.2),
-        "smaller" => Some(BASE_SIZE / 1.2),
-        _ => None,
+    const KEYWORDS: [(&str, f64); 10] = [
+        ("xx-small", 9.0),
+        ("x-small", 10.0),
+        ("small", 13.0),
+        ("medium", 16.0),
+        ("large", 18.0),
+        ("x-large", 24.0),
+        ("xx-large", 32.0),
+        ("xxx-large", 48.0),
+        ("larger", BASE_SIZE * 1.2),
+        ("smaller", BASE_SIZE / 1.2),
+    ];
+    // A zero needs no unit.
+    if num(t) == Some(0.0) {
+        return Some(0.0);
+    }
+    let keyword = if t.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
+        KEYWORDS
+            .iter()
+            .find(|(k, _)| t.eq_ignore_ascii_case(k))
+            .map(|(_, v)| *v)
+    } else {
+        None
     };
     let v = keyword.or_else(|| length_px(t, true))?;
     (v >= 0.0).then_some(v)
 }
 
-fn families(toks: &[String]) -> Option<Vec<String>> {
-    let mut out = Vec::new();
+fn families(toks: &[&str]) -> Option<Vec<String>> {
+    let mut out = Vec::with_capacity(2);
     let mut cur: Vec<&str> = Vec::new();
-    let mut quoted: Option<String> = None;
-    let mut finish = |cur: &mut Vec<&str>, quoted: &mut Option<String>| -> Option<()> {
+    let mut quoted: Option<&str> = None;
+    let mut finish = |cur: &mut Vec<&str>, quoted: &mut Option<&str>| -> Option<()> {
         if let Some(q) = quoted.take() {
             if !cur.is_empty() {
                 return None;
             }
-            out.push(q);
+            out.push(q.to_string());
             return Some(());
         }
         if cur.is_empty() {
@@ -275,22 +340,31 @@ fn families(toks: &[String]) -> Option<Vec<String>> {
         for w in cur.iter() {
             if w.starts_with(|c: char| c.is_ascii_digit())
                 || ["inherit", "initial", "unset", "default", "revert"]
-                    .contains(&w.to_ascii_lowercase().as_str())
+                    .iter()
+                    .any(|kw| w.eq_ignore_ascii_case(kw))
             {
                 return None;
             }
         }
-        let name = cur.join(" ");
-        let lower = name.to_ascii_lowercase();
-        out.push(if GENERIC.contains(&lower.as_str()) {
-            lower
+        if cur.len() == 1 {
+            let word = cur[0];
+            if let Some(&generic) = GENERIC.iter().find(|g| word.eq_ignore_ascii_case(g)) {
+                out.push(generic.to_string());
+            } else {
+                out.push(word.to_string());
+            }
         } else {
-            name
-        });
+            let name = cur.join(" ");
+            if let Some(&generic) = GENERIC.iter().find(|g| name.eq_ignore_ascii_case(g)) {
+                out.push(generic.to_string());
+            } else {
+                out.push(name);
+            }
+        }
         cur.clear();
         Some(())
     };
-    for t in toks {
+    for &t in toks {
         if t == "," {
             finish(&mut cur, &mut quoted)?;
             continue;
@@ -299,7 +373,7 @@ fn families(toks: &[String]) -> Option<Vec<String>> {
             if !cur.is_empty() || quoted.is_some() || t.len() < 2 {
                 return None;
             }
-            quoted = Some(t[1..t.len() - 1].to_string());
+            quoted = Some(t[1..].strip_suffix(&t[..1])?);
             continue;
         }
         if quoted.is_some() || t == "/" {
@@ -316,29 +390,34 @@ fn families(toks: &[String]) -> Option<Vec<String>> {
 pub fn parse(input: &str) -> Option<Font> {
     let toks = tokens(input.trim())?;
     let mut font = Font {
+        style: 0,
+        weight: 400,
+        fractional_weight: false,
+        stretch: 100.0,
+        caps: 0,
+        size: 10.0,
         families: Vec::new(),
-        ..Font::default()
     };
     let (mut style, mut variant, mut weight, mut stretch) = (false, false, false, false);
     let mut i = 0;
     // Up to four optional properties, in any order, each at most once.
     while i < toks.len() && i < 4 {
-        let t = toks[i].to_ascii_lowercase();
-        if t == "normal" {
+        let t = toks[i];
+        if t.eq_ignore_ascii_case("normal") {
             i += 1;
             continue;
         }
-        if !style && (t == "italic" || t == "oblique") {
+        if !style && (t.eq_ignore_ascii_case("italic") || t.eq_ignore_ascii_case("oblique")) {
             style = true;
-            font.style = if t == "italic" { 1 } else { 2 };
+            let is_italic = t.eq_ignore_ascii_case("italic");
+            font.style = if is_italic { 1 } else { 2 };
             i += 1;
             // `oblique <angle>`.
-            if t == "oblique" {
-                if let Some(next) = toks.get(i) {
-                    let n = next.to_ascii_lowercase();
+            if !is_italic {
+                if let Some(&next) = toks.get(i) {
                     if ["deg", "grad", "rad", "turn"]
                         .iter()
-                        .any(|u| n.strip_suffix(u).and_then(num).is_some())
+                        .any(|u| strip_suffix_ci(next, u).and_then(num).is_some())
                     {
                         i += 1;
                     }
@@ -346,29 +425,30 @@ pub fn parse(input: &str) -> Option<Font> {
             }
             continue;
         }
-        if !variant && t == "small-caps" {
+        if !variant && t.eq_ignore_ascii_case("small-caps") {
             variant = true;
             font.caps = 1;
             i += 1;
             continue;
         }
         if !weight {
-            let w = match t.as_str() {
-                "bold" | "bolder" => Some(700),
-                "lighter" => Some(100),
-                _ => num(&t)
-                    .filter(|v| (1.0..=1000.0).contains(v) && !t.contains(['e', 'E']))
-                    .map(|v| v.round() as u16),
+            let w = if t.eq_ignore_ascii_case("bold") || t.eq_ignore_ascii_case("bolder") {
+                Some(700.0)
+            } else if t.eq_ignore_ascii_case("lighter") {
+                Some(100.0)
+            } else {
+                num(t).filter(|v| (1.0..=1000.0).contains(v))
             };
             if let Some(w) = w {
                 weight = true;
-                font.weight = w;
+                font.weight = w as u16;
+                font.fractional_weight = w.fract() >= 0.25;
                 i += 1;
                 continue;
             }
         }
         if !stretch {
-            if let Some((_, pct)) = STRETCH.iter().find(|(k, _)| *k == t) {
+            if let Some((_, pct)) = STRETCH.iter().find(|(k, _)| t.eq_ignore_ascii_case(k)) {
                 stretch = true;
                 font.stretch = *pct;
                 i += 1;
@@ -377,12 +457,11 @@ pub fn parse(input: &str) -> Option<Font> {
         }
         break;
     }
-    font.size = font_size(toks.get(i)?)?;
+    font.size = font_size(*toks.get(i)?)?;
     i += 1;
-    if toks.get(i).map(String::as_str) == Some("/") {
-        let lh = toks.get(i + 1)?;
-        let lower = lh.to_ascii_lowercase();
-        if lower != "normal" && num(&lower).is_none() && length_px(&lower, true).is_none() {
+    if toks.get(i).copied() == Some("/") {
+        let &lh = toks.get(i + 1)?;
+        if !lh.eq_ignore_ascii_case("normal") && num(lh).or_else(|| length_px(lh, true))? < 0.0 {
             return None;
         }
         i += 2;
@@ -583,18 +662,29 @@ pub fn metrics(raw: &RawMetrics, align: u8, baseline: u8, rtl: bool) -> TextMetr
     }
 }
 
+/// The spec's text preparation, borrowing when no ASCII whitespace needs rewriting.
+pub(crate) fn prepare_cow(text: &str) -> Cow<'_, str> {
+    if !text
+        .bytes()
+        .any(|b| matches!(b, b'\t' | b'\n' | 0x0c | b'\r'))
+    {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(prepare(text))
+}
+
 /// The spec's text preparation: every ASCII whitespace character becomes a
 /// space, and nothing collapses.
 pub fn prepare(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if matches!(c, '\t' | '\n' | '\u{c}' | '\r') {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect()
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        out.push(if matches!(c, '\t' | '\n' | '\u{c}' | '\r') {
+            ' '
+        } else {
+            c
+        });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -630,6 +720,8 @@ mod tests {
         );
         assert_eq!(s("12px"), None);
         assert_eq!(s("bad"), None);
+        assert_eq!(s("大 serif"), None);
+        assert_eq!(s("12px 'serif'大"), None);
         assert_eq!(s("100 12px a").as_deref(), Some("100 12px a"));
         assert_eq!(s("x-small serif").as_deref(), Some("10px serif"));
         assert_eq!(s("12.5px a").as_deref(), Some("12.5px a"));
@@ -638,6 +730,36 @@ mod tests {
             Some("italic 12px \"My Font\"")
         );
         assert_eq!(parse("condensed 12px a").unwrap().stretch, 75.0);
+    }
+
+    /// What Chrome 159 reads back. CSS Syntax 3 §4.3.13 gives a number's
+    /// grammar, and a length of zero needs no unit (CSS Values 4 §6).
+    #[test]
+    fn the_shorthand_reads_and_writes_numbers_as_chrome_does() {
+        for (font, want) in [
+            ("0 serif", Some("0px serif")),
+            ("-0 serif", Some("0px serif")),
+            ("5 serif", None),
+            ("1e2 12px a", Some("100 12px a")),
+            ("500.6 12px a", Some("500 12px a")),
+            ("1000.4 12px a", None),
+            ("1.px a", None),
+            ("100. 12px a", None),
+            ("12px/1. a", None),
+            ("oblique 10.deg 12px a", None),
+            // Six significant digits of a float, a tie rounding up.
+            ("10pt a", Some("13.3333px a")),
+            ("smaller a", Some("8.33333px a")),
+            ("100.0625px a", Some("100.063px a")),
+            ("10.00005px a", Some("10px a")),
+            ("9999.995px a", Some("10000px a")),
+            ("0.00001234567px a", Some("0.0000123457px a")),
+        ] {
+            let got = parse(font).map(|f| f.serialize());
+            assert_eq!(got.as_deref(), want, "{font}");
+        }
+        // The font still draws at the size given.
+        assert!((parse("10pt a").unwrap().size - 40.0 / 3.0).abs() < 1e-12);
     }
 
     #[test]

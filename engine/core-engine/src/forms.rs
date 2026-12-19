@@ -14,15 +14,9 @@ where
     ) -> Option<(Value, Value)> {
         let session = self.session.as_ref()?;
         let node_kind = self.view.sites.site(session.core(), id).map(|(k, _)| k);
-        let (payload, raw_str) = crate::input::controls::payload(node_kind, value, || {
+        crate::input::controls::control_args(node_kind, value, || {
             session.reader().get(id).map(|row| row.properties)
-        })?;
-        let record = Value::record(vec![
-            Value::str(&raw_str),
-            Value::str(""),
-            Value::Bool(false),
-        ]);
-        Some((payload, record))
+        })
     }
 }
 

@@ -369,7 +369,6 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub scene_admission: bool,
     pub field_change: bool,
     pub accessibility_hidden: bool,
-    pub image_reports: bool,
     pub field_policy: bool,
     pub field_input: bool,
     pub box_paint: bool,
@@ -385,144 +384,27 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub routed_paint: bool,
     pub session_archive: Option<SessionArchive>,
     pub ibex_carrier: bool,
-    pub input_catalogue: bool,
-    pub request_catalogue: bool,
+    pub catalogue: &'a str,
+    pub piece: &'static str,
 }
 
-// Swift drops the graph when a source or link argument moves. Give the driver
-// stable paths while the workspace is leased. Report errors at the real paths.
-pub(super) struct SimulatorJobs {
-    dir: PathBuf,
-    pub(super) transport: PathBuf,
-    modules: PathBuf,
-    _lease: fs::File,
+pub(super) use exact_native_cache::swift::SimulatorJobs;
+
+fn diagnostic(jobs: &SimulatorJobs, mut error: Failure) -> Failure {
+    if let Failure::Internal(text) = &mut error {
+        jobs.restore_paths(text);
+    }
+    error
 }
 
-impl SimulatorJobs {
-    #[cfg(unix)]
-    pub(super) fn share(
-        cache: &Path,
-        id: &str,
-        modules: &Path,
-        out: &Path,
-    ) -> std::io::Result<Self> {
-        use sha2::{Digest, Sha256};
-        let (dir, _lease) = exact_native_cache::workspace(
-            &cache.join("simulator-jobs"),
-            Sha256::digest(id).into(),
-            4,
-        )?;
-        // The serialized transport module records the path and timestamp of
-        // its bridging header. A new path invalidates every importing job.
-        let transport = dir.join("transport");
-        fs::create_dir_all(&transport)?;
-        let scene = fs::read(out.join("Scene.h"))?;
-        let header = transport.join("Scene.h");
-        if fs::read(&header).as_deref().ok() != Some(&scene) {
-            fs::write(header, scene)?;
-        }
-        let jobs = Self {
-            dir,
-            transport,
-            modules: modules.canonicalize()?,
-            _lease,
-        };
-        for (root, name) in [(out, "product"), (&jobs.modules, "provider")] {
-            let alias = jobs.dir.join(name);
-            if alias.is_symlink() {
-                fs::remove_file(&alias)?;
-            }
-            std::os::unix::fs::symlink(root, &alias)?;
-        }
-        Ok(jobs)
-    }
-
-    fn remap(&self, out: &Path, args: &mut [String]) -> &Path {
-        for arg in args {
-            for (root, name) in [(out, "product"), (&self.modules, "provider")] {
-                if let Ok(relative) = Path::new(arg).strip_prefix(root) {
-                    *arg = self.dir.join(name).join(relative).display().to_string();
-                    break;
-                }
-            }
-        }
-        &self.dir
-    }
-
-    fn diagnostic(&self, out: &Path, mut error: Failure) -> Failure {
-        if let Failure::Internal(text) = &mut error {
-            for (root, name) in [(out, "product"), (&self.modules, "provider")] {
-                let alias = self.dir.join(name);
-                *text = text.replace(alias.to_string_lossy().as_ref(), &root.to_string_lossy());
-            }
-        }
-        error
-    }
-}
-
-impl Drop for SimulatorJobs {
-    fn drop(&mut self) {
-        for alias in ["product", "provider"] {
-            let _ = fs::remove_file(self.dir.join(alias));
-        }
-    }
-}
-
-// Swift owns the dependency graph. Keep one set of objects and retire the
-// graph when a slot would name a different input, including a different app.
 fn incremental_jobs(
     out: &Path,
     product: &Path,
     sources: std::ops::Range<usize>,
     args: &mut Vec<String>,
 ) -> Result<()> {
-    let dir = out.join("swift-jobs");
-    let path = dir.join("outputs.json");
-    let stamps = dir.join("inputs");
-    let previous = fs::read_to_string(&stamps).unwrap_or_default();
-    let mut old = previous.lines();
-    // A generated header can change under the same alias and timestamp.
-    // In that case Swift can skip every importing source.
-    let mut headers = BTreeMap::new();
-    for entry in fs::read_dir(product).map_err(|e| e.to_string())? {
-        let file = entry.map_err(|e| e.to_string())?;
-        if file.path().extension().is_some_and(|e| e == "h") {
-            let bytes = fs::read(file.path()).map_err(|e| e.to_string())?;
-            let name = file.file_name().to_string_lossy().into_owned();
-            headers.insert(name, prebuilt::digest(&bytes));
-        }
-    }
-    let header_stamp = serde_json::to_string(&headers).map_err(|e| e.to_string())?;
-    let changed = old.next() != Some(&header_stamp);
-    let mut hashes = vec![header_stamp];
-    let mut map = serde_json::json!({"": {"swift-dependencies": dir.join("master.swiftdeps")}});
-    for (i, source) in args[sources]
-        .iter()
-        .map(Path::new)
-        .filter(|p| p.extension().is_some_and(|e| e == "swift"))
-        .enumerate()
-    {
-        // Swift can skip hashing a file whose timestamp was restored.
-        let hash = prebuilt::digest(&fs::read(source).map_err(|e| e.to_string())?);
-        let object = dir.join(format!("{i}.o"));
-        if old.next() != Some(hash.as_str()) && object.try_exists().map_err(|e| e.to_string())? {
-            fs::remove_file(&object).map_err(|e| e.to_string())?;
-        }
-        hashes.push(hash);
-        map[source.to_str().ok_or("Swift input requires UTF-8")?] = serde_json::json!({
-            "object": object,
-            "swift-dependencies": dir.join(format!("{i}.swiftdeps")),
-        });
-    }
-    let bytes = map.to_string();
-    if changed || fs::read_to_string(&path).as_ref().ok() != Some(&bytes) {
-        if dir.exists() {
-            fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-        }
-        fs::create_dir(&dir).map_err(|e| e.to_string())?;
-        fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    }
-    fs::write(stamps, hashes.join("\n")).map_err(|e| e.to_string())?;
+    let path = exact_native_cache::swift::output_map(out, product, &args[sources])
+        .map_err(|e| format!("prepare Swift output map: {e}"))?;
     args.retain(|arg| arg != "-whole-module-optimization");
     args.extend(strings(&[
         "-incremental",
@@ -754,7 +636,7 @@ pub(super) fn compile_and_link(
             (ctx.hooks.scroll, "SCROLL"),
             (ctx.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
             (ctx.hooks.row_recycle, "REPORTS"),
-            (ctx.image_reports, "IMAGE_REPORTS"),
+            (ctx.piece == "image_reports", "IMAGE_REPORTS"),
             (ctx.hooks.clock, "CLOCK"),
             (
                 sources.iter().any(|p| p.ends_with("TransportHost.swift")),
@@ -898,9 +780,8 @@ pub(super) fn compile_and_link(
                 .map(|path| path.display().to_string()),
         );
     }
-    let piece = select_piece(ctx);
     if ctx.compile_only && !reference {
-        captured_inputs::check_clock(ctx.hooks.clock, ctx.selected_inputs, piece, &args)?;
+        captured_inputs::check_clock(ctx.hooks.clock, ctx.selected_inputs, ctx.piece, &args)?;
     }
     if ctx.compile_only {
         args.extend(strings(&["-emit-object", "-o"]));
@@ -909,7 +790,7 @@ pub(super) fn compile_and_link(
         return Ok(None);
     }
     let jobs = incremental.then_some(start..args.len());
-    link_and_finalize(ctx, &package_build, piece, &names, args, action, jobs)
+    link_and_finalize(ctx, &package_build, &names, args, action, jobs)
 }
 
 /// Compile the macOS host object and retain its DWARF for dsymutil.
@@ -1026,39 +907,9 @@ fn dsym_path(executable: &Path) -> PathBuf {
     PathBuf::from(path)
 }
 
-fn select_piece(ctx: &SwiftLinkInputs<'_>) -> &'static str {
-    if ctx.image_reports {
-        "image_reports"
-    } else if ctx.hooks.vectors && ctx.hooks.clock && !ctx.own.is_core() {
-        "vectors"
-    } else if ctx.hooks.image_companion {
-        if ctx.hooks.clock {
-            "images"
-        } else {
-            "images_shown"
-        }
-    } else if ctx.input_catalogue {
-        if !ctx.hooks.clock {
-            "shown"
-        } else if ctx.hooks.typography
-            && !ctx.hooks.native_hints
-            && !(ctx.own.is_core() || ctx.own.is_dynamic_core())
-        {
-            "images"
-        } else {
-            "inputs"
-        }
-    } else if ctx.request_catalogue {
-        "transport"
-    } else {
-        "session"
-    }
-}
-
 fn link_and_finalize(
     ctx: &SwiftLinkInputs<'_>,
     package_build: &native_views::local::Build<'_>,
-    piece: &str,
     names: &publication::ProductNames,
     mut args: Vec<String>,
     action: BuildAction<'_>,
@@ -1084,15 +935,9 @@ fn link_and_finalize(
         args.push(archive.display().to_string());
     } else if !reference {
         let target = catalogue::target(simulator);
-        let catalogue = swift_hooks::scene_catalogue(
-            ctx.hooks.vectors,
-            ctx.scene_admission,
-            ctx.hooks.native_hints,
-            ctx.hooks.typography,
-            ctx.hooks.images,
-        );
+        let (catalogue, piece) = (ctx.catalogue, ctx.piece);
         let archive = if let Some(session) = ctx.session_archive {
-            session.build(target, &catalogue, piece)?
+            session.build(target, catalogue, piece)?
         } else if let Some(origin) = ctx.origin {
             if !ctx.app_worlds.is_empty() {
                 return Err("worlds cannot combine with an origin archive".into());
@@ -1100,7 +945,7 @@ fn link_and_finalize(
             let archive = origin_product::product_archive(
                 ctx.out,
                 target,
-                &catalogue,
+                catalogue,
                 piece,
                 (ctx.probe.is_some(), origin, ctx.hooks.clock),
                 ctx.delivery_json.is_some(),
@@ -1113,7 +958,7 @@ fn link_and_finalize(
                 ctx.out,
                 ctx.options,
                 ctx.archive_root,
-                (&catalogue, target, piece),
+                (catalogue, target, piece),
                 ctx.clipboard_writer
                     || ctx.hooks.test_identifiers
                     || ctx.hooks.text_styles
@@ -1210,9 +1055,7 @@ fn link_and_finalize(
         edit(&mut args)?;
     }
     if let Some(sources) = incremental {
-        let dir = ctx
-            .jobs
-            .map_or(ctx.out, |jobs| jobs.remap(ctx.out, &mut args));
+        let dir = ctx.jobs.map_or(ctx.out, |jobs| jobs.remap(&mut args));
         incremental_jobs(dir, ctx.out, sources, &mut args)?;
     }
     world::link_swift_product(
@@ -1222,7 +1065,7 @@ fn link_and_finalize(
         !ctx.app_worlds.is_empty(),
     )
     .map_err(|error| match ctx.jobs {
-        Some(jobs) => jobs.diagnostic(ctx.out, error),
+        Some(jobs) => diagnostic(jobs, error),
         None => error,
     })?;
     entitlements.remove()?;

@@ -23,6 +23,17 @@ pub(crate) fn physical_axis_sides(writing: Writing, s: LayoutSides) -> [[U; 2]; 
     [writing.axis_sides(0), writing.logical_sides(1)].map(|pair| pair.map(|i| edges[i]))
 }
 
+/// Block flow uses inline-low as x and block-start as y, including for RTL.
+pub(crate) fn flow_sides(writing: Writing, s: LayoutSides) -> LayoutSides {
+    let [[left, right], [top, bottom]] = physical_axis_sides(writing, s);
+    physical_sides([top, right, bottom, left])
+}
+
+pub(crate) fn flow_reverse(writing: Writing) -> [bool; 2] {
+    let inline = usize::from(writing.mode.is_vertical());
+    [writing.reversed_physical_axes()[inline], false]
+}
+
 /// Whether `child` has a perpendicular block axis relative to `parent`.
 #[inline]
 pub(crate) fn is_orthogonal(parent: Writing, child: Writing) -> bool {
@@ -104,10 +115,10 @@ pub(crate) fn finalize_vertical_flow(
     }
 }
 
-/// Recompute physical `overflow` and `scroll_content` for a vertical block container after all
-/// children (in-flow + positioned) have been placed in physical coordinates.
+/// Flow bounds include margins and end padding at the unshifted position.
+/// Visual and positioned contributions use the final child placements.
 pub(crate) fn rebuild_vertical_overflow_and_scroll(
-    writing: Writing,
+    flow: Option<ScrollContent>,
     style: &BoxStyle,
     parent_physical: LayoutSize,
     children: &ChildList,
@@ -119,9 +130,9 @@ pub(crate) fn rebuild_vertical_overflow_and_scroll(
         height: parent_physical.height,
         ..Default::default()
     };
-    let mut scroll = style.is_scroll_container().then(ScrollContent::default);
     let port = style.scrollport(parent_physical);
-    let reverse = writing.reversed_physical_axes();
+    let reverse = style.writing.reversed_physical_axes();
+    let mut scroll = flow.map(|s| s.vertical_to_physical(parent_physical.width, reverse[0]));
     for child in children.iter() {
         let (node, f_size, r) = arena.with(child.fragment, |f| {
             let cs = tree.style(f.node);
@@ -133,13 +144,6 @@ pub(crate) fn rebuild_vertical_overflow_and_scroll(
                 sc.include_positioned(r, child.offset, f_size, port, reverse);
             } else {
                 sc.include_in_flow(r, child.offset, port, reverse);
-                sc.include_flow(
-                    child.offset,
-                    f_size,
-                    LayoutSides::default(),
-                    style.border,
-                    reverse,
-                );
             }
         } else if has_scrollable_area(r) {
             super::geometry::extend_overflow(&mut overflow, r, child.offset);

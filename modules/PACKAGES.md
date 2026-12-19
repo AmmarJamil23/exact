@@ -8,11 +8,13 @@ before adding a package to `app.json`.
 
 ## Where packages run
 
-On **iOS, Android, macOS and Linux**, the only standard package call
-available from Contract is `writeText(text=value)` from `@exact/clipboard`
-as a statement. Wider iOS and Android support is planned. For other
-device features, check the [built-ins](BUILTINS.md) or supply an
-[app-owned module](AUTHORING.md) for each target.
+On **iOS, Android, macOS and Linux**, Contract can call
+`writeText(text=value)` from `@exact/clipboard` as a statement. In a
+standalone iOS app without collections, Canvas drawers or `worlds`, it
+can also call `startAudioRecording` and `stopAudioRecording` from
+[`@exact/media`](#exactmedia). Wider iOS and Android support is planned.
+For other device features, check the [built-ins](BUILTINS.md) or supply
+an [app-owned module](AUTHORING.md) for each target.
 
 When `exact check ios` reports `modules.send`, it names each operation
 the host cannot run, even if you imported it under an alias. Adding a
@@ -235,7 +237,10 @@ All five targets refuse the listener operations.
 
 ### `@exact/media`
 
-Web only. Records audio from the microphone and takes photos with the camera.
+Records audio from the microphone and takes photos with the camera. The
+web runs all three operations. A standalone iOS app without collections,
+Canvas drawers or `worlds` runs `startAudioRecording` and
+`stopAudioRecording`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -253,10 +258,11 @@ Declare `requires fs.read` in the provider's `module.contract` and add
 grant `"fs.write app:/tmp"`. Each read returns a fresh copy. The session
 deletes any remaining clips when it ends.
 
-- On iOS, start recording from a foreground user action. In the Swift
-  provider, use `try await self.context.readFile(path, for: call)` for
-  the bytes and `try await self.context.removeFile(path, for: call)` to
-  discard them. Pass the operation's `CallContext` as `call`.
+- On iOS, add `apple.permissions.NSMicrophoneUsageDescription` to
+  `app.json` and start recording from a foreground user action. In the
+  Swift provider, use `try await self.context.readFile(path, for: call)`
+  for the bytes and `try await self.context.removeFile(path, for: call)`
+  to discard them. Pass the operation's `CallContext` as `call`.
 - On the web, use `await storage.fs.readFile(path)` and
   `await storage.fs.rm(path)` in `implementation({storage})`.
 

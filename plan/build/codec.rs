@@ -646,6 +646,8 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         Ok(plan)
     }
 
+    // Keep the selected table reader visible beside the validator in the device link map.
+    #[cfg_attr(exact_text_root, inline(never))]
     fn read_tables<'a, const ADMITTED: u128, const SCHEMA_ONLY: bool>(bytes: &'a [u8], lent: Option<crate::input::Lending>, snapshot: Option<&str>, terminal: bool, compact_code: bool) -> Result<(Plan, Option<&'a [u8]>), PlanError> {
         use crate::input::Lending;
         let (pools, lent) = match lent {

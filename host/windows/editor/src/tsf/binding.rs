@@ -169,11 +169,12 @@ pub fn character(pending: &PendingChar, unit: u16, store: &Store) -> Option<char
     match unit {
         0..=31 | 127 => None,
         0xd800..=0xdbff => {
-            pending.set(Some((unit, store.input_target())));
+            pending.set(Some((unit, store.input_target()?)));
             None
         }
         0xdc00..=0xdfff => {
-            let (first, _) = high.filter(|(_, at)| *at == store.input_target())?;
+            let target = store.input_target()?;
+            let (first, _) = high.filter(|(_, at)| *at == target)?;
             char::decode_utf16([first, unit]).next()?.ok()
         }
         _ => char::from_u32(unit.into()),

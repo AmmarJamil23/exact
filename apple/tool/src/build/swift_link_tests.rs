@@ -839,7 +839,7 @@ fn simulator_worktrees_share_identical_inputs_and_link_into_the_active_product()
             .to_vec();
         fs::write(out.join("Scene.h"), "#pragma once").unwrap();
         let lease = super::SimulatorJobs::share(root, "dev.exact.test", &modules, &out).unwrap();
-        lease.remap(&out, &mut args);
+        lease.remap(&mut args);
         super::incremental_jobs(&lease.dir, &out, 0..2, &mut args).unwrap();
         let map: serde_json::Value =
             serde_json::from_slice(&fs::read(lease.dir.join("swift-jobs/outputs.json")).unwrap())
@@ -899,12 +899,12 @@ fn simulator_provider_retains_file_id_and_line() {
     fs::write(product.join("Scene.h"), "").unwrap();
     let lease =
         super::SimulatorJobs::share(&root, "dev.exact.fixture", &modules, &product).unwrap();
-    lease.remap(&product, &mut args);
+    lease.remap(&mut args);
     crate::run("xcrun", &args).unwrap();
     let actual = crate::run(output.to_str().unwrap(), &[]).unwrap();
     assert_eq!(actual.trim(), "Fixture/Widget.swift 1");
     fs::write(&source, "let value = ?").unwrap();
-    let error = lease.diagnostic(&product, crate::run("xcrun", &args).unwrap_err());
+    let error = super::diagnostic(&lease, crate::run("xcrun", &args).unwrap_err());
     assert!(error
         .to_string()
         .contains(&format!("{}:1:", source.display())));

@@ -1084,6 +1084,18 @@ fn inline_nodes(
     Ok(out)
 }
 
+pub(crate) fn renamed_values(attrs: &[Attr], map: &BTreeMap<String, String>) -> Vec<Attr> {
+    attrs
+        .iter()
+        .map(|a| Attr {
+            name: a.name.clone(),
+            value: renamed_locals(&a.value, map),
+            span: a.span,
+            written: a.written,
+        })
+        .collect()
+}
+
 // View binders must differ from lifted declarations as well as parent names:
 // a substituted derive or provider still reads its component's scope.
 // Borrow renamed strings directly; subst_expr retains each reference's span.
@@ -1130,15 +1142,7 @@ fn rename_nodes(
                 span,
             } => Node::Use {
                 name: name.clone(),
-                args: args
-                    .iter()
-                    .map(|a| Attr {
-                        name: a.name.clone(),
-                        value: renamed_locals(&a.value, map),
-                        span: a.span,
-                        written: a.written,
-                    })
-                    .collect(),
+                args: renamed_values(args, map),
                 // A fill no one renders is not copied; one placeholder keeps the
                 // span `syntax-no-slot` names for a slotless component.
                 children: if discarded_slots.contains(name) {

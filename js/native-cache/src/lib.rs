@@ -9,6 +9,7 @@ use std::{
     time::SystemTime,
 };
 
+pub mod swift;
 mod workspace;
 pub use workspace::{workspace, workspace_with_index};
 

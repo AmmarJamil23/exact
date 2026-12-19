@@ -6,7 +6,10 @@ use crate::{
 use exact_layout::Display;
 use regex::Regex;
 use scraper::{ElementRef, Html};
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 const CHECKER: &str = "/resources/check-layout-th.js";
 pub const AHEM: &str = "/fonts/ahem.css";
@@ -346,7 +349,7 @@ pub fn default_display(name: &str) -> Option<Display> {
         | "aside" | "nav" | "hgroup" | "search" | "figure" | "figcaption" | "form" | "h1"
         | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "fieldset" | "legend" | "hr" => Display::Block,
         _ if crate::replaced::is_replaced_tag(name) => Display::Inline,
-        "span" | "a" | "br" | "code" | "container" | "item" => Display::Inline,
+        "span" | "em" | "a" | "br" | "code" | "container" | "item" => Display::Inline,
         // The script grammar excludes custom element registration and shadow trees.
         _ if hyphenated_name(name) => Display::Inline,
         _ => return None,
@@ -373,7 +376,7 @@ fn desktop_viewport(content: &str) -> bool {
     width && scale
 }
 
-fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), String> {
+fn tag(element: ElementRef<'_>, markers: &mut BTreeSet<String>) -> Result<(), String> {
     let name = element.value().name();
     let ns = &*element.value().name.ns;
     if ns == "http://www.w3.org/2000/svg" {
@@ -475,9 +478,9 @@ fn tag(element: ElementRef<'_>, marker: &mut Option<String>) -> Result<(), Strin
             ("div", key)
                 if value.is_empty()
                     && mutations::guard_name(key)
-                    && marker.as_deref().is_none_or(|old| old == key) =>
+                    && (markers.len() < 3 || markers.contains(key)) =>
             {
-                marker.get_or_insert_with(|| key.to_owned());
+                markers.insert(key.to_owned());
             }
             _ => return Err(format!("attribute {name}.{attribute}")),
         }
@@ -728,13 +731,13 @@ impl<'a> Document<'a> {
         let mut raw_inline_scripts: Vec<(usize, bool, String)> = Vec::new();
         let mut font_sheet = false;
         let mut inline_time = None;
-        let mut marker = None;
+        let mut markers = BTreeSet::new();
         for (index, node) in ordered.into_iter().enumerate() {
             let Some(element) = ElementRef::wrap(node) else {
                 continue;
             };
             let name = element.value().name();
-            tag(element, &mut marker)?;
+            tag(element, &mut markers)?;
             if let Some(value) = element.attr("onload") {
                 script_characters(value)?;
                 match parse_script(value) {
@@ -847,7 +850,7 @@ impl<'a> Document<'a> {
             _ if implied_row_starts(html, source) => (),
             _ => return Err("HTML parse error".into()),
         }
-        // Try parsing bounded declarative mutation scripts when no static checkLayout matched.
+        // An inline mutation may prepare expectations for the body load handler.
         if !raw_inline_scripts.is_empty() {
             if quirks || !calls.is_empty() || raw_inline_scripts.len() != 1 {
                 return Err("script".into());
@@ -855,17 +858,27 @@ impl<'a> Document<'a> {
             result.push(html.root_element(), None);
             let (script_index, in_body, source) = raw_inline_scripts.pop().unwrap();
             let (when, parsed) = if !load_calls.is_empty() {
+                let [(When::Load, found)] = load_calls.as_slice() else {
+                    return Err("script".into());
+                };
                 if !in_body
                     || last_layout_input != Some(script_index)
                     || onload_fn.is_some()
                     || style_change_loaded
                     || setup
-                    || !matches!(load_calls.as_slice(), [(When::Load, _)])
                 {
                     return Err("script".into());
                 }
                 result.inline_call = true;
-                let parsed = mutations::flex::before_load(&source, &result).ok_or("script")?;
+                let parsed = mutations::flex::before_load(&source, &result)
+                    .or_else(|| match found.as_slice() {
+                        [Call {
+                            selectors,
+                            done: true,
+                        }] if !font_sheet => mutations::measured_sizes(&source, &result, selectors),
+                        _ => None,
+                    })
+                    .ok_or("script")?;
                 (When::Load, parsed)
             } else if let Some(handler) = onload_fn {
                 let parsed =
@@ -907,7 +920,7 @@ impl<'a> Document<'a> {
                 }
                 (when, parsed)
             };
-            if marker.is_some() && marker != parsed.guard {
+            if markers.iter().any(|name| !parsed.guards.contains(name)) {
                 return Err("script".into());
             }
             let check_count = parsed
@@ -948,7 +961,7 @@ impl<'a> Document<'a> {
             result.grid_resize = parsed.grid_resize;
             return Ok(result);
         }
-        if let Some(name) = marker {
+        if let Some(name) = markers.first() {
             return Err(format!("attribute div.{name}"));
         }
         if onload_fn.is_some() {

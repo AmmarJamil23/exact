@@ -1070,6 +1070,9 @@ impl Turn<'_> {
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {
+            if cfg!(exact_text_root) && parent.is_some() {
+                return Err(CoreFault::InvalidPlan);
+            }
             let Some(Write::Create(_, text_val)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };

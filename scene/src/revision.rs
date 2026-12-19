@@ -152,7 +152,11 @@ pub fn encode_iter<'a>(
 ) -> Refused<Revision> {
     let mut r = encode_nodes_only(header, roots, items, removals)?;
     let mut feed = sides::Feed(&mut r, sides, Ok(()));
-    each_side(&mut feed);
+    if cfg!(exact_text_root) {
+        feed.side::<Text>();
+    } else {
+        each_side(&mut feed);
+    }
     feed.2?;
     Ok(r)
 }

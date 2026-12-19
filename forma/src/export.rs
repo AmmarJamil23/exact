@@ -44,7 +44,7 @@ const CONVERSIONS: &[&str] = &[
     "a value that is a role: the role's fallback for the context, with `$extensions.exact.role`",
     "a platform colour: its fallback for the context, with `$extensions.exact.platform`",
     "a role override (`AccentColor = …`): a token named for the role's row, with `$extensions.exact.overrides`",
-    "a colour outside DTCG's spaces or ranges: oklab; one past oklab's lightness (HDR) clipped, with its CSS in `$extensions.exact.lossy`",
+    "colours outside DTCG's spaces or ranges use Oklab. When lightness falls below 0 or above 1, Forma clips it and saves the unclipped colour's CSS in `$extensions.exact.lossy`",
     "dials: this header's `dials`, each its source and folded value",
     "icons: not tokens, not exported",
     "a length: `$type: dimension`, px or `rem`; an `em`, a text style, the hairline or a base name the design leaves unset (its neutral column, the web's look) as px at the default root size (16), its source in `$extensions.exact.lossy`",
@@ -184,19 +184,19 @@ fn in_range(w: &Wide) -> bool {
     }
 }
 
-/// A colour as 2025.10's object, and whether it lost anything: its own
-/// space where DTCG has it and its components fit, else Oklab, its
-/// lightness clipped past 1 (an HDR colour).
+/// Return a DTCG colour and whether its Oklab lightness was clipped.
 fn colour_json(h: Half) -> (Value, bool) {
     let hex = h.clip()[..7].to_string();
     let mut w = rendered(h);
     let mut lossy = false;
     if !in_range(&w) {
         let [l, a, b] = exact_color::linear_to_oklab(w.linear_srgb());
-        lossy = l > 1.0;
+        let clipped = l.clamp(0.0, 1.0);
+        // Overflow must still fail the read-back check. serde_json writes NaN as null.
+        lossy = l.is_finite() && l != clipped;
         w = Wide {
             space: Space::Oklab,
-            c: [l.clamp(0.0, 1.0), a, b],
+            c: [clipped, a, b],
             alpha: w.alpha,
             missing: [false; 4],
         };

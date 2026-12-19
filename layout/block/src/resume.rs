@@ -65,8 +65,14 @@ pub(crate) fn scroll_container(
 
 #[inline]
 pub(crate) fn child_style_ok(s: &BoxStyle) -> bool {
+    reusable_row(s, false)
+}
+
+#[inline]
+pub(crate) fn reusable_row(s: &BoxStyle, scroll: bool) -> bool {
     matches!(s.display, Display::Block | Display::Flex | Display::Grid)
-        && s.position == Position::Static
+        && (s.position == Position::Static
+            || scroll && s.position == Position::Relative && s.inset == [LengthValue::Auto; 4])
         && plain_placement(s)
 }
 

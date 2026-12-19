@@ -118,7 +118,12 @@ fn decode_unicode_escape(bytes: &[u8], i: &mut usize) -> Option<char> {
             return Some(ch);
         }
     }
-    let ch = char::from_u32(code)?;
+    // A string may hold a surrogate alone (ECMA-262 §6.1.4), which is no `char`. The
+    // character standing in for it is part of no identifier and of no refused name.
+    let ch = match code {
+        0xD800..=0xDFFF => char::REPLACEMENT_CHARACTER,
+        _ => char::from_u32(code)?,
+    };
     *i = at;
     Some(ch)
 }

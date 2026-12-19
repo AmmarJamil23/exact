@@ -19,6 +19,7 @@ use crate::geom::{self, Matrix, Radius, Seg};
 use crate::list::{Op, Writer, SEAL_BYTES};
 use crate::outline::{self, Outline};
 use crate::COMPOSITE;
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[path = "context/image.rs"]
@@ -137,7 +138,7 @@ pub type DomMatrix = Matrix;
 /// Chrome resolves a font-relative spacing again when the font changes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Spacing {
-    pub(crate) text: String,
+    pub(crate) text: Cow<'static, str>,
     pub(crate) px: f64,
     pub(crate) em: f64,
 }
@@ -145,7 +146,7 @@ pub(crate) struct Spacing {
 impl Default for Spacing {
     fn default() -> Self {
         Spacing {
-            text: "0px".into(),
+            text: Cow::Borrowed("0px"),
             px: 0.0,
             em: 0.0,
         }
@@ -162,7 +163,7 @@ impl Spacing {
 /// The text attributes (LLP 1056 D8): what shapes a run, and where it goes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TextState {
-    pub(crate) font: Font,
+    pub(crate) font: Arc<Font>,
     /// `letterSpacing` and `wordSpacing`.
     pub(crate) letter_spacing: Spacing,
     pub(crate) word_spacing: Spacing,
@@ -177,7 +178,7 @@ pub(crate) struct TextState {
 impl Default for TextState {
     fn default() -> Self {
         TextState {
-            font: Font::default(),
+            font: Arc::new(Font::default()),
             letter_spacing: Spacing::default(),
             word_spacing: Spacing::default(),
             kerning: 0,
@@ -198,7 +199,7 @@ pub(crate) struct State {
     cap: u8,
     join: u8,
     miter: f64,
-    pub(crate) dash: Vec<f64>,
+    pub(crate) dash: Option<Arc<[f64]>>,
     dash_offset: f64,
     alpha: f64,
     composite: u8,
@@ -206,10 +207,12 @@ pub(crate) struct State {
     shadow_blur: f64,
     shadow_offset: (f64, f64),
     pub(crate) smoothing: (bool, u8),
-    pub(crate) text: TextState,
+    pub(crate) text: Arc<TextState>,
     /// The `Font` record the replayer's state holds, which save and restore
     /// carry as the replayer's stack does.
     pub(crate) font_sent: Option<Arc<[f64]>>,
+    /// True whenever a text attribute feeding `Op::Font` changed since `font_sent` was checked.
+    pub(crate) font_dirty: bool,
 }
 
 impl Default for State {
@@ -222,7 +225,7 @@ impl Default for State {
             cap: 0,
             join: 0,
             miter: 10.0,
-            dash: Vec::new(),
+            dash: None,
             dash_offset: 0.0,
             alpha: 1.0,
             composite: 0,
@@ -238,14 +241,17 @@ impl Default for State {
             shadow_blur: 0.0,
             shadow_offset: (0.0, 0.0),
             smoothing: (true, 0),
-            text: TextState::default(),
+            text: Arc::new(TextState::default()),
             font_sent: None,
+            font_dirty: true,
         }
     }
 }
 
 /// How many parsed colour strings a context keeps.
 const COLOR_CACHE: usize = 8;
+/// How many parsed font strings a context keeps.
+const FONT_CACHE: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Inner {
@@ -269,6 +275,10 @@ pub(crate) struct Inner {
     /// colours 3,000 times a frame). `currentColor` is not kept: it follows
     /// the node.
     colors: Vec<(Box<str>, Rgba, Option<Arc<str>>)>,
+    /// The last few parsed font strings, so repeated `font = ...` assignments reuse `Arc<Font>`.
+    fonts: Vec<(Box<str>, Arc<Font>)>,
+    /// Recently emitted `Op::Font` operand buffers, reused when alternating across a font palette.
+    font_records: Vec<Arc<[f64]>>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -278,12 +288,20 @@ impl std::fmt::Debug for Inner {
 }
 
 impl Inner {
-    pub(crate) fn op(&mut self, op: Op, operands: &[f64]) {
-        if self.writer.len() + 8 + operands.len() * 8 > SEAL_BYTES && !self.writer.is_empty() {
+    fn writer_for(&mut self, len: usize) -> &mut Writer {
+        if self.writer.len() + 8 + len * 8 > SEAL_BYTES && !self.writer.is_empty() {
             let full = std::mem::take(&mut self.writer);
             self.sealed.push(full.finish());
         }
-        self.writer.op(op, operands);
+        &mut self.writer
+    }
+
+    pub(crate) fn op(&mut self, op: Op, operands: &[f64]) {
+        self.writer_for(operands.len()).op(op, operands);
+    }
+
+    pub(crate) fn op_iter(&mut self, op: Op, len: usize, operands: impl Iterator<Item = f64>) {
+        self.writer_for(len).op_iter(op, len, operands);
     }
 
     pub(crate) fn paint_op(&mut self, fill: bool, paint: &Paint) {
@@ -417,6 +435,26 @@ impl Inner {
         }
         self.colors.push((v.into(), c, text.clone()));
         Some((c, text))
+    }
+
+    fn close_path(&mut self) {
+        if let Some((start, _)) = self.subpath {
+            self.subpath = Some((start, start));
+            self.outline.close();
+            self.op(Op::ClosePath, &[]);
+        }
+    }
+
+    pub(crate) fn font_parsed(&mut self, v: &str) -> Option<Arc<Font>> {
+        if let Some((_, f)) = self.fonts.iter().find(|(k, _)| &**k == v) {
+            return Some(Arc::clone(f));
+        }
+        let f = Arc::new(crate::font::parse(v)?);
+        if self.fonts.len() == FONT_CACHE {
+            self.fonts.remove(0);
+        }
+        self.fonts.push((v.into(), Arc::clone(&f)));
+        Some(f)
     }
 
     pub(crate) fn note(&mut self, line: String) {
@@ -724,12 +762,7 @@ impl Context2d {
 
     /// `closePath()`.
     pub fn close_path(&self) {
-        let mut g = self.g();
-        if let Some((start, _)) = g.subpath {
-            g.subpath = Some((start, start));
-            g.outline.close();
-            g.op(Op::ClosePath, &[]);
-        }
+        self.g().close_path();
     }
 
     /// `rect(x, y, w, h)`: a closed subpath, then a new one at (x, y).
@@ -744,9 +777,7 @@ impl Context2d {
         g.line_to(x + w, y);
         g.line_to(x + w, y + h);
         g.line_to(x, y + h);
-        drop(g);
-        self.close_path();
-        let mut g = self.g();
+        g.close_path();
         g.move_to(x, y);
         g.outline = before.rect(x, y, w, h);
     }
@@ -820,9 +851,10 @@ impl Context2d {
         if !g.state.transform.invertible() {
             return Ok(());
         }
-        let (first, segs) = geom::ellipse(x, y, rx, ry, rotation, start, end, anticlockwise);
+        let (first, segs, len) =
+            geom::ellipse_stack(x, y, rx, ry, rotation, start, end, anticlockwise);
         g.line_to(first.0, first.1);
-        g.segments(&segs);
+        g.segments(&segs[..len]);
         Ok(())
     }
 
@@ -850,11 +882,11 @@ impl Context2d {
         let last = g.subpath.map(|s| s.1).unwrap_or((0.0, 0.0));
         let inv = g.state.transform.invert().unwrap_or_default();
         let p0 = inv.apply(last.0, last.1);
-        match geom::arc_to(p0, (x1, y1), (x2, y2), radius) {
+        match geom::arc_to_stack(p0, (x1, y1), (x2, y2), radius) {
             None => g.line_to(x1, y1),
-            Some((t1, segs)) => {
+            Some((t1, segs, len)) => {
                 g.line_to(t1.0, t1.1);
-                g.segments(&segs);
+                g.segments(&segs[..len]);
             }
         }
         Ok(())
@@ -908,12 +940,11 @@ impl Context2d {
         if !g.state.transform.invertible() {
             return Ok(());
         }
-        let (start, segs) = geom::round_rect(x, y, w, h, radii);
+        let (start, segs) = geom::round_rect_stack(x, y, w, h, radii);
         g.move_to(start.0, start.1);
         g.segments(&segs);
-        drop(g);
-        self.close_path();
-        self.g().move_to(x, y);
+        g.close_path();
+        g.move_to(x, y);
         Ok(())
     }
 
@@ -936,7 +967,7 @@ impl Context2d {
     pub fn stroke(&self) {
         let mut g = self.g();
         if g.paints() {
-            if !g.state.dash.is_empty() && g.outline.rectangle() {
+            if g.state.dash.is_some() && g.outline.rectangle() {
                 g.op(Op::AxisRectangle, &[0.0]);
             }
             g.op(Op::Stroke, &[]);
@@ -1050,19 +1081,28 @@ impl Context2d {
         if segments.iter().any(|v| !v.is_finite() || *v < 0.0) {
             return Ok(());
         }
-        let mut list = segments.to_vec();
-        if list.len() % 2 == 1 {
-            list.extend_from_slice(segments);
-        }
         let mut g = self.g();
+        if segments.is_empty() {
+            g.op(Op::LineDash, &[]);
+            g.state.dash = None;
+            return Ok(());
+        }
+        let list: Arc<[f64]> = if segments.len() % 2 == 1 {
+            let mut doubled = Vec::with_capacity(segments.len() * 2);
+            doubled.extend_from_slice(segments);
+            doubled.extend_from_slice(segments);
+            Arc::from(doubled)
+        } else {
+            Arc::from(segments)
+        };
         g.op(Op::LineDash, &list);
-        g.state.dash = list;
+        g.state.dash = Some(list);
         Ok(())
     }
 
     /// `getLineDash()`.
     pub fn get_line_dash(&self) -> Vec<f64> {
-        self.g().state.dash.clone()
+        self.g().state.dash.as_deref().unwrap_or(&[]).to_vec()
     }
 
     /// `lineDashOffset = v`: ignored unless finite.
@@ -1169,9 +1209,11 @@ impl Context2d {
     fn gradient(&self, op: Op, operands: &[f64]) -> CanvasGradient {
         let mut g = self.g();
         let id = g.next_object();
-        let mut all = vec![id as f64];
-        all.extend_from_slice(operands);
-        g.op(op, &all);
+        let mut all = [0.0f64; 7];
+        let n = 1 + operands.len();
+        all[0] = id as f64;
+        all[1..n].copy_from_slice(operands);
+        g.op(op, &all[..n]);
         CanvasGradient {
             id,
             inner: self.inner.clone(),

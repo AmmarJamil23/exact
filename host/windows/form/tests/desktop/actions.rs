@@ -363,6 +363,19 @@ fn seeded_drag_ends_where_the_button_lifts() -> Result<()> {
     reflow::run(&source, Trial::Drag)
 }
 
+// Use two completed UI Automation requests. Neither changes the text.
+unsafe fn reselect_caret(field: &Control) -> Result<()> {
+    let text = text_provider(field)?;
+    let caret = text.GetCaretRange(&mut Default::default())?;
+    let at = field.store().selection();
+    assert!(at.is_empty());
+    text.DocumentRange()?.Select()?;
+    assert!(!field.store().selection().is_empty());
+    caret.Select()?;
+    assert_eq!(field.store().selection(), at);
+    Ok(())
+}
+
 pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) -> Result<()> {
     for (index, field) in window.children().fields.iter().enumerate() {
         window.activate(index);
@@ -394,6 +407,18 @@ pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) ->
         assert_eq!(pointer(WM_LBUTTONUP, green)?, 6..6);
         assert_eq!(shifted(WM_LBUTTONDOWN, red)?, 1..6);
         assert_eq!(pointer(WM_LBUTTONUP, red)?, 1..6);
+
+        assert_eq!(pointer(WM_LBUTTONDOWN, green)?, 6..6);
+        reselect_caret(field)?;
+        assert_eq!(pointer(WM_LBUTTONUP, red)?, 6..6, "resumed an old drag");
+        assert_ne!(GetCapture(), hwnd);
+        field.transfer_with(window, WM_PASTE, |_| {
+            reselect_caret(field)?;
+            Ok(Some("stale".into()))
+        })?;
+        assert_eq!(store.value()?, "red green blue", "accepted an old paste");
+        assert_eq!(store.selection(), 6..6);
+
         assert_eq!(shifted(WM_LBUTTONDOWN, blue)?, 6..12);
         assert_eq!(pointer(WM_MOUSEMOVE, red)?, 1..6);
         assert_eq!(pointer(WM_LBUTTONUP, blue)?, 6..12);
@@ -520,5 +545,29 @@ pub(super) unsafe fn check_split(window: &Window, events: &Receiver<Event>) -> R
         assert_eq!(last.revision, next.revision + 1);
         assert!(next_edit().is_none());
     }
+
+    // Home needs the wrapped rows. A service takes over before the next paint.
+    let note = &window.children().fields[2];
+    let end = 16_384;
+    reflow::press_key(window, note, VK_A, true, false, 1)?;
+    note.transfer_with(window, WM_PASTE, |_| Ok(Some("W".repeat(end))))?;
+    assert_eq!(next_edit().unwrap().replaced, 0..2);
+    assert!(note.store().preparing());
+    reflow::press_key(window, note, VK_HOME, false, false, 1)?;
+    let type_letter = |ch: char| note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1));
+    type_letter('X')?;
+    assert!(next_edit().is_none());
+    reselect_caret(note)?;
+    settle(note.hwnd)?;
+    assert!(
+        next_edit().is_none(),
+        "typed after the client moved the caret"
+    );
+    assert_eq!(note.store().selection(), end..end);
+    type_letter('Y')?;
+    let fresh = next_edit().unwrap();
+    assert_eq!(fresh.replaced, end..end);
+    assert_eq!(fresh.inserted, "Y");
+    assert!(next_edit().is_none());
     Ok(())
 }

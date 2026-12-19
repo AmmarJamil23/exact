@@ -1,5 +1,28 @@
 import UIKit
 
+#if CLOCK
+  func wakeFieldClock(_ host: SessionView, advance: Bool) throws {
+    guard let session = host.session else {
+      throw NSError(domain: "missing field session", code: 1)
+    }
+    #if CAPTURED_CLOCK
+      // The engine limits a wake to the time sampled from its live clock.
+      // Keep the original clock while the wake drains an earlier edit.
+      if advance {
+        guard exact_session_live_clock(session, { hostNow() + 60_000 }) else {
+          throw NSError(domain: host.sessionError(), code: 1)
+        }
+        host.wake.rearm(host)
+      }
+      guard let arm = host.wake.arm else { throw NSError(domain: "field timer is idle", code: 1) }
+      host.wake.fire(host, arm, now: arm.due)
+    #else
+      if !exact_session_wake(session, hostNow() + 60_000) { host.refuse(host.sessionError()) }
+      host.take()
+    #endif
+  }
+#endif
+
 final class WalkKeyboard {
   private var observers = [NSObjectProtocol]()
   private(set) var shows = 0, hides = 0

@@ -413,6 +413,13 @@ impl StyleValue<'_> {
         if let Some(value) = space::f32_row(self, style) {
             return value;
         }
+        // CSS Text 3 §7.2: `letter-spacing: normal` adds no space.
+        if style == StyleId::LetterSpacing
+            && matches!(self, StyleValue::Text(t)
+                if t.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']).eq_ignore_ascii_case("normal"))
+        {
+            return Ok(0.0);
+        }
         // @ref LLP 1043.000 §3 D1 — shape-margin is a nonnegative CSS length.
         if style == StyleId::ShapeMargin {
             let value = match self {

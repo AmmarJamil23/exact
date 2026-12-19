@@ -26,7 +26,7 @@ struct MacStripReader {
     let clip = scroll.contentView
     let x = clip.scrollPosition.x
     let limit = clip.scrollRange.width
-    let tolerance = 0.5 / macRasterScale(clip, clip.window?.backingScaleFactor ?? 2)
+    let tolerance = clip.scrollPixel / 2
     guard x >= -tolerance, x <= limit + tolerance else { return }
     if x >= limit - tolerance {
       held = saved ?? (x > tolerance ? .end : nil)
