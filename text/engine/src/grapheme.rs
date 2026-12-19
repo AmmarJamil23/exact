@@ -80,6 +80,7 @@ pub fn restart_distance(mut before: impl Iterator<Item = char>) -> usize {
 
 /// Compact grapheme-cluster boundaries. Pure ASCII without `\r` has a boundary
 /// at every byte offset `0..=len` without allocating a `Vec<usize>`.
+#[derive(Clone)]
 pub(crate) enum GraphemeBounds {
     EveryByte(usize),
     Explicit(Vec<usize>),
@@ -92,6 +93,13 @@ impl GraphemeBounds {
             Self::EveryByte(len) => len + 1,
             Self::Explicit(bounds) => bounds.len(),
         }
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        (0..self.len()).map(|i| match self {
+            Self::EveryByte(_) => i,
+            Self::Explicit(bounds) => bounds[i],
+        })
     }
 
     #[inline]
@@ -127,38 +135,23 @@ pub(crate) async fn boundary_steps_compact(
         Some(a) => a,
         None => crate::work::is_ascii(text, work).await,
     };
-    let bytes = text.as_bytes();
+    // CRLF is the only ASCII pair without a boundary. If a CR appears
+    // late, build the explicit table in bounded steps from the beginning.
     if ascii {
-        let mut cr_chunk = None;
-        for (n, chunk) in bytes.chunks(256).enumerate() {
+        let mut has_cr = false;
+        for chunk in text.as_bytes().chunks(256) {
             charge_chunk!(work, chunk.len());
             if chunk.contains(&b'\r') {
-                cr_chunk = Some(n);
+                has_cr = true;
                 break;
             }
         }
-        let Some(first_cr) = cr_chunk else {
-            return GraphemeBounds::EveryByte(bytes.len());
-        };
-        let mut bounds = Vec::with_capacity(bytes.len() + 1);
-        bounds.extend(0..first_cr * 256);
-        for (n, chunk) in bytes.chunks(256).enumerate().skip(first_cr) {
-            if n > first_cr {
-                charge_chunk!(work, chunk.len());
-            }
-            let base = n * 256;
-            for (k, &b) in chunk.iter().enumerate() {
-                let i = base + k;
-                if !(b == b'\n' && i > 0 && bytes[i - 1] == b'\r') {
-                    bounds.push(i);
-                }
-            }
+        if !has_cr {
+            return GraphemeBounds::EveryByte(text.len());
         }
-        bounds.push(bytes.len());
-        return GraphemeBounds::Explicit(bounds);
     }
     let mut state = GraphemeState::default();
-    let mut bounds = Vec::with_capacity(scalars + 1);
+    let mut bounds = Vec::with_capacity(if ascii { text.len() } else { scalars } + 1);
     for (i, c) in text.char_indices() {
         charge!(work);
         if state.advance(c) {

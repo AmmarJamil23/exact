@@ -763,16 +763,10 @@ impl Prepared {
             }
         }
         let edit = break_states.map(|break_states| {
-            let cluster_starts = match cluster_starts {
-                crate::grapheme::GraphemeBounds::EveryByte(n) => (0..=n as u32).collect(),
-                crate::grapheme::GraphemeBounds::Explicit(v) => {
-                    v.into_iter().map(|b| b as u32).collect()
-                }
-            };
             Box::new(EditState {
                 checkpoints: core::mem::take(&mut merged.checkpoints),
                 break_states,
-                cluster_starts,
+                cluster_starts: cluster_starts.iter().map(|b| b as u32).collect(),
             })
         });
         merged.compact(false, bases.is_empty() && resolved_default_base == 0);

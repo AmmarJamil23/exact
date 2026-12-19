@@ -118,6 +118,12 @@ impl ShapeParagraph {
         bytes.text.push(ch);
         bytes.hash = bytes.hash.wrapping_mul(0x100000001b3) ^ u64::from(ch);
     }
+    /// Appends one chunk of a paragraph while keeping the scalar hash current.
+    pub fn push_str(&mut self, text: &str) {
+        let bytes = alloc::rc::Rc::make_mut(&mut self.0);
+        bytes.text.push_str(text);
+        bytes.hash = hash_paragraph_str(bytes.hash, text);
+    }
     /// Whether the two are one allocation: equal without a comparison.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         alloc::rc::Rc::ptr_eq(&self.0, &other.0)
@@ -136,13 +142,13 @@ impl Default for ShapeParagraph {
     }
 }
 #[inline]
-fn hash_paragraph_str(text: &str) -> u64 {
+fn hash_paragraph_str(seed: u64, text: &str) -> u64 {
     if text.is_ascii() {
         text.bytes()
-            .fold(0u64, |h, b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
+            .fold(seed, |h, b| h.wrapping_mul(0x100000001b3) ^ u64::from(b))
     } else {
         text.chars()
-            .fold(0u64, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch))
+            .fold(seed, |h, ch| h.wrapping_mul(0x100000001b3) ^ u64::from(ch))
     }
 }
 impl From<&str> for ShapeParagraph {
@@ -152,7 +158,7 @@ impl From<&str> for ShapeParagraph {
 }
 impl From<String> for ShapeParagraph {
     fn from(text: String) -> Self {
-        let hash = hash_paragraph_str(&text);
+        let hash = hash_paragraph_str(0, &text);
         Self(alloc::rc::Rc::new(ParagraphBytes { text, hash }))
     }
 }

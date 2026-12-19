@@ -424,14 +424,13 @@ impl Built {
             }
         }
         for &(i, node, _) in &self.removed {
-            let id = numbers.id(node).ok_or("a removed number names no node")?;
+            let id = numbers.retire(node).map_err(fault)?;
             debug_assert_eq!(last.rows.index(id), Some(i));
             #[cfg(test)]
             if self.defects.stale_index {
                 continue;
             }
             last.rows.remove(id);
-            numbers.retire(id, node);
         }
         for (node, keyed) in self.keyed {
             last.keyed.put(node, keyed);

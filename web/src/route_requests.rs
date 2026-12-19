@@ -148,9 +148,9 @@ pub(crate) fn document(
         {
             continue;
         }
-        let (source, fetch) = (plan.fetches.iter().enumerate())
-            .find(|(_, f)| plan.str(plan.sources[f.source.0 as usize].name) == row.source)
+        let source = sources::fetch_index(plan, &row.source)
             .ok_or("A launch row names a declared source")?;
+        let fetch = &plan.fetches[source];
         let params = &plan.sources[fetch.source.0 as usize].params;
         let kinds = || {
             params
@@ -440,6 +440,46 @@ fn launch_template(
         .collect())
 }
 
+/// Timers and action props can refresh a read without a direct press handler.
+pub(crate) fn has_refresh(plan: &Plan) -> bool {
+    !plan.resources.is_empty()
+        && plan.actions.iter().any(|action| {
+            exact_plan::bytecode::instructions(plan.code(action.body))
+                .flatten()
+                .any(|step| step.op == exact_plan::Opcode::Refresh)
+        })
+}
+
+/// A scalar route can call its source directly when no host adapter or
+/// shared dispatcher intervenes. It can also omit the refresh set when
+/// no action refreshes a read.
+pub(crate) fn scalar_reads(plan: &Plan) -> bool {
+    sources::read_only(plan)
+        && plan.resource_pages.is_empty()
+        && !sources::keyed(plan)
+        && !crate::app_data::esm::enabled(plan)
+        && !sources::platforms(plan)
+        && !plan.facts.worlds.enabled()
+        && !plan.resources.is_empty()
+        && !plan.fetches.is_empty()
+        && plan.modules.is_empty()
+        && !crate::admission::auth::declared(plan)
+        && !plan.resources.iter().any(|row| row.keep)
+}
+
+pub(crate) fn refreshable(plan: &Plan) -> bool {
+    !scalar_reads(plan) || has_refresh(plan)
+}
+
+/// Only the scalar resource gates can omit the refresh set. The fallback
+/// for a declared source without a resource still clears it on each turn.
+pub(crate) fn omit_refresh(mut runtime: String) -> Result<String, String> {
+    for site in ["forced=new Set(),", "forced=new Set();", "forced.clear();"] {
+        runtime = active::events::replace_once(&runtime, site, "")?;
+    }
+    Ok(runtime)
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Transport {
     pub startup: bool,
@@ -448,6 +488,7 @@ pub(crate) struct Transport {
     pub after_history: bool,
     pub keyed: bool,
     pub mutations: bool,
+    pub direct: bool,
     pub app_mutations: bool,
     pub modules: bool,
 }
@@ -677,6 +718,8 @@ pub(crate) fn wire_transport(
     };
     let prepare = if launch {
         format!("const requestFor=(source,args)=>{{const request={factory};if(launch)request[requestArgs]=args;return request;}};")
+    } else if transport.direct {
+        String::new()
     } else {
         format!("const requestFor=(source,args)=>{factory};")
     };

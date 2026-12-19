@@ -665,7 +665,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             ..Staged::default()
         };
         let mut fresh = exact_scene::Sides::default();
-        let mut stand_in = Vec::with_capacity(1);
+        let mut stand_in = Vec::new();
         for (at, row) in changes {
             let held = &last.tables.items[at];
             let node = held.node.node;

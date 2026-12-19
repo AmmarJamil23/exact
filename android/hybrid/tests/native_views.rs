@@ -1139,6 +1139,22 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             tools::diagnostic(&test_status.stderr)
         );
 
+        std::fs::remove_file(prod_classes.join("exact/android/ExactGradientsStubKt.class"))
+            .unwrap();
+        // D8 keeps field reads even when every backdrop has a null gradient.
+        let plan = jdk
+            .command("javap")
+            .args(["-p", "-c"])
+            .arg(prod_classes.join("exact/android/NativeViewBackdropKt.class"))
+            .output()
+            .expect("inspect the native backdrop without gradients");
+        assert!(plan.status.success(), "{}", tools::diagnostic(&plan.stderr));
+        let code = tools::diagnostic(&plan.stdout);
+        assert!(
+            !code.contains("BackdropLayer.getGradient:")
+                && !code.contains("BackdropLayer.gradient:"),
+            "the solid backdrop must not read a gradient"
+        );
         let cp = std::env::join_paths([
             &test_classes,
             &prod_classes,

@@ -27,7 +27,7 @@ pub(super) struct WordCacheKey {
 
 impl WordCacheKey {
     #[inline]
-    fn from_req(req: &ShapeRequest<'_>) -> Self {
+    pub(super) fn from_req(req: &ShapeRequest<'_>) -> Self {
         Self {
             font: req.font,
             lang: req.lang,
@@ -81,11 +81,15 @@ impl WordCache {
     }
 
     pub(super) fn mark_uncertifiable(&mut self, key: WordCacheKey, word: &str) {
-        if word.is_empty() || word.len() > MAX_CACHED_WORD_BYTES {
+        if self.total_entries >= MAX_WORD_CACHE_ENTRIES
+            || word.is_empty()
+            || word.len() > MAX_CACHED_WORD_BYTES
+        {
             return;
         }
         let set = self.uncertifiable.entry(key).or_default();
-        if set.len() < MAX_WORD_CACHE_ENTRIES && !set.contains(word) {
+        if !set.contains(word) {
+            self.total_entries += 1;
             set.insert(Box::from(word));
         }
     }
@@ -229,9 +233,7 @@ impl CoreTextShaper {
             return None;
         }
         let key = WordCacheKey::from_req(req);
-        if !self.word_cache.buckets.contains_key(&key) {
-            return None;
-        }
+        let bucket = self.word_cache.buckets.get(&key)?;
         let (sp_gid, sp_zero_overhang, sp_self_safe) = {
             let (cert, ct_font) = self.fonts.face_cert(req.font);
             let sp_gid = cert.opentype_safe_space_gid()?;
@@ -243,17 +245,14 @@ impl CoreTextShaper {
             return None;
         }
 
-        // Pass 1: validate edge scalars, bail immediately on known-uncertifiable
-        // words, and capture resolved cached entries inline on the stack so full
-        // cache hits finish in one scan and one hash lookup per word without any
-        // wasted heap allocation on misses or bailouts.
+        // Keep the first 128 parts on the stack. A full hit can reuse these
+        // references until a batch inserts words and invalidates them.
         let (bytes, target_start) = (slice.as_bytes(), req.target.start as u32);
         let (mut inline_parts, mut inline_len, mut inline_fit) =
             ([(0u32, None); 128], 0usize, true);
         let (mut total_glyphs, mut total_clusters, mut hits, mut misses) = (0, 0, 0, 0);
         let (mut has_double_space, mut unseen, mut unseen_set) = (false, Vec::new(), None);
         let all_hit_run: Option<ShapedRun> = {
-            let bucket = self.word_cache.buckets.get(&key)?;
             let bad = self.word_cache.uncertifiable.get(&key);
             let mut i = 0usize;
             while i < bytes.len() {
@@ -338,7 +337,6 @@ impl CoreTextShaper {
 
         let sp_glyph = self.verified_space_glyph(key, sp_gid)?;
 
-        // Shape all unseen unique words together in ONE compact Core Text line.
         if !unseen.is_empty() {
             let batch_cap: usize = unseen.iter().map(|w| w.len() + 1).sum();
             let mut batch_str = String::with_capacity(batch_cap);
@@ -401,7 +399,7 @@ impl CoreTextShaper {
             }
         }
 
-        // Pass 2: resolve each word once after batch-shaping and assemble exact buffers.
+        // A batch or a longer paragraph needs a second pass.
         let bucket = self.word_cache.buckets.get(&key)?;
         let mut parts: Vec<(u32, Option<&CachedWord>)> = Vec::with_capacity((hits + misses) * 2);
         let (mut total_glyphs, mut total_clusters, mut i) = (0usize, 0usize, 0usize);
@@ -947,6 +945,7 @@ impl CoreTextShaper {
                 },
                 lang,
                 features,
+                remaining: overflow_runs.len(),
                 runs: overflow_runs,
                 cursor: 0,
             });

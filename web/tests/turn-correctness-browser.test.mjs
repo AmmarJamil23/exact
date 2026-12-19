@@ -262,7 +262,8 @@ for(const [variant,path,visible] of [['control','/order','menu-card'],['redir','
     get('first').focus();
     click('nav-order');
    }`);
-   await ready("blurs&&!navigation.transition");
+   // A blur redirect can still be loading its page after the link transition ends.
+   await ready("blurs&&!navigation.transition&&!!navigation.currentEntry.getState()?.router");
    return evaluate(`[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
     !!get('${visible}')?.getClientRects().length,blurs,pageErrors]`);
   },undefined,"!!document.querySelector('[data-testid=vip-input]')");

@@ -36,54 +36,46 @@ fn pointer_records_refuse_invalid_edges_and_coordinates() {
 
 #[test]
 fn gesture_commit_core_parser_validates_domains_and_bounds() {
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::TransformGeometry, "320,480,600,800"),
-        Some((
-            exact_plan::EventKind::Transformgeometry,
-            [320., 480., 600., 800.].map(Value::Number).to_vec()
-        ))
-    );
-    for invalid in ["0,-1,2,3", "1,2,3", "1,2,3,NaN", "1,2,3,4,5"] {
-        assert_eq!(
-            parse_core_gesture_commit(NativeEvent::TransformGeometry, invalid),
-            None
+    use exact_plan::EventKind as E;
+    use NativeEvent::*;
+
+    for (kind, payload, event, args) in [
+        (
+            TransformGeometry,
+            "320,480,600,800",
+            E::Transformgeometry,
+            &[320., 480., 600., 800.][..],
+        ),
+        (SwipeRight, "", E::Swiperight, &[]),
+        (
+            DetentRelease,
+            "-220,-12.5",
+            E::Detentrelease,
+            &[-220., -12.5],
+        ),
+        (
+            TransformRelease,
+            "10,20,1.5,1,2,0.1",
+            E::Transformrelease,
+            &[10., 20., 1.5, 1., 2., 0.1],
+        ),
+    ] {
+        assert_eq!(super::super::native_kind(kind), Some(event));
+        let expected = args.iter().copied().map(Value::Number).collect();
+        assert_eq!(parse_core_gesture_commit(kind, payload), Some(expected));
+    }
+    for (kind, payload) in [
+        (TransformGeometry, "0,-1,2,3"),
+        (TransformGeometry, "1,2,3"),
+        (TransformGeometry, "1,2,3,4,5"),
+        (TransformGeometry, "1,2,3,NaN"),
+        (SwipeLeft, "extra"),
+        (HeightRelease, "-1,0"),
+        (TransformRelease, "10,20,0,1,2,0.1"),
+    ] {
+        assert!(
+            parse_core_gesture_commit(kind, payload).is_none(),
+            "{kind:?} {payload}"
         );
     }
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::SwipeRight, ""),
-        Some((exact_plan::EventKind::Swiperight, vec![]))
-    );
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::SwipeLeft, "extra"),
-        None
-    );
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::DetentRelease, "-220,-12.5"),
-        Some((
-            exact_plan::EventKind::Detentrelease,
-            vec![Value::Number(-220.0), Value::Number(-12.5)]
-        ))
-    );
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::HeightRelease, "-1,0"),
-        None
-    );
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::TransformRelease, "10,20,1.5,1,2,0.1"),
-        Some((
-            exact_plan::EventKind::Transformrelease,
-            vec![
-                Value::Number(10.0),
-                Value::Number(20.0),
-                Value::Number(1.5),
-                Value::Number(1.0),
-                Value::Number(2.0),
-                Value::Number(0.1),
-            ]
-        ))
-    );
-    assert_eq!(
-        parse_core_gesture_commit(NativeEvent::TransformRelease, "10,20,0,1,2,0.1"),
-        None
-    );
 }

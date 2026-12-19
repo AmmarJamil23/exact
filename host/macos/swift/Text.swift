@@ -89,8 +89,7 @@ func measureStyledTextMac(
   func runText(_ run: ExactSceneMeasureRun) -> String {
     let start = Int(run.text_offset)
     let end = start + Int(run.text_count)
-    guard end <= arena.count else { return "" }
-    return String(decoding: arena[start..<end], as: UTF8.self)
+    return end <= arena.count ? String(decoding: arena[start..<end], as: UTF8.self) : ""
   }
 
   if runBuf.count == 1 {
@@ -449,7 +448,7 @@ func measureMacLabel(
     case .line(let line):
       let (advance, height, base) = macLineMetrics(line, lineHeight)
       // Check the actual runs for later characters and gaps in a custom face.
-      let fitsUnwrapped = !width.isFinite || advance <= width
+      let fitsUnwrapped = width.isInfinite || advance <= width
       if fitsUnwrapped || (title && CFArrayGetCount(CTLineGetGlyphRuns(line)) == 1) {
         let h = Float(ceil(height))
         return (
@@ -491,9 +490,7 @@ private func measureMacLines(
 ) -> ExactSceneMetrics {
   let rawLines = CTFrameGetLines(frame)
   let lineCount = CFArrayGetCount(rawLines)
-  if lineCount == 0 {
-    return emptyMacMetrics(font, lineHeight)
-  }
+  guard lineCount > 0 else { return emptyMacMetrics(font, lineHeight) }
   let count = clamp > 0 ? min(clamp, lineCount) : lineCount
   var (maxLineW, totalH, firstBaseline): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
   for i in 0..<count {

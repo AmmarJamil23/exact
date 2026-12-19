@@ -21,7 +21,7 @@ pub mod native_tables;
 pub mod presentation;
 /// Fallback in points for linking a grouped row before UIKit supplies
 /// its inset (LLP 1263.004 D5).
-pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
+pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 pub mod remote;
 /// Whether the selected scene catalogue publishes image nodes.
 pub use catalog::IMAGE_NODES;
@@ -557,7 +557,7 @@ impl Links {
                         .then(|| support::LOCALIZED.iter().find(|row| row.0 == key).map(|row| row.1))
                         .flatten()
                 })
-                .or_else(|| metadata(uikit && key == "handlers.event.scrolldragstart"))
+                .or_else(|| metadata(uikit && matches!(key, "handlers.event.scrolldragstart" | "handlers.event.selectionchange")))
                 .or_else(|| metadata(image_errors && key == "handlers.event.error"))
                 .or_else(|| (routes && key == "command.stopPropagation").then_some(Lower::Metadata))
                 .or_else(|| {

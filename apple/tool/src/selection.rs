@@ -336,25 +336,22 @@ enum Registry {
     },
 }
 
+fn border_width(b: &exact_plan::BindingsRow) -> bool {
+    use StyleId::*;
+    b.kind == exact_plan::BindingKind::Style
+        && matches!(
+            StyleId::from_bit(b.id.into()),
+            Some(BorderWidthTop | BorderWidthRight | BorderWidthBottom | BorderWidthLeft)
+        )
+}
+
 fn registry(
     plan: &exact_plan::Plan,
     required: &RequiredLinks,
     registry: Registry,
 ) -> Result<((String, String), bool)> {
-    use exact_schema::StyleId::{
-        BorderWidthBottom, BorderWidthLeft, BorderWidthRight, BorderWidthTop,
-    };
-    let edges = [
-        BorderWidthTop,
-        BorderWidthRight,
-        BorderWidthBottom,
-        BorderWidthLeft,
-    ];
-    let borders = matches!(registry, Registry::Ordinary)
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Style
-                && edges.iter().any(|edge| *edge as u16 == b.id)
-        });
+    let borders =
+        matches!(registry, Registry::Ordinary) && plan.bindings.iter().any(|b| border_width(&b));
     let selected = required_rows(required);
     Ok((
         emit_registry(&selected, accessibility(plan), registry, borders)?,
@@ -476,6 +473,7 @@ pub fn native_hints(plan: &exact_plan::Plan) -> bool {
         .nth(1)
         .is_some()
         || field_insets(plan)
+        || textarea_selection(plan)
         || fields::search_field(plan)
         || exact_core_plan::uses_text_selection(plan)
         || exact_core_link::plan_uses_gradient(plan)
@@ -593,11 +591,15 @@ pub fn native(plan: &exact_plan::Plan, kind: &str) -> bool {
 
 mod fields;
 pub use exact_origin_state::time::reads_wall_clock;
-pub use fields::{date_picker, growing_textarea, search_field, textarea};
+pub use fields::{date_picker, growing_textarea, markdown_editor, search_field, textarea};
 pub(crate) use fields::{
-    field_completion, field_handles, field_insets, field_policy, field_submit, secure_field_text,
-    DatePickers,
+    field_completion, field_handles, field_insets, field_policy, field_submit, markdown_menu,
+    secure_field_text, DatePickers,
 };
+
+pub(crate) fn textarea_selection(plan: &exact_plan::Plan) -> bool {
+    field_handles(plan, exact_plan::EventKind::Selectionchange)
+}
 
 fn has_reorder_handle(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
     node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
@@ -1080,22 +1082,20 @@ pub fn pinned_headers(plan: &exact_plan::Plan) -> bool {
 
 pub fn header_search(plan: &exact_plan::Plan) -> bool {
     plan.router.is_some()
-        && plan.nodes.iter().any(|node| {
-            node.node_type == NodeType::TextInput as u8
-                && node.bindings.iter().any(|id| {
+        && fields::inputs(plan).any(|node| {
+            node.bindings.iter().any(|id| {
+                let b = plan.binding(id);
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == PropId::Type as u16
+                    && literal_string(plan, b.expr).is_none_or(|value| value == "search")
+            }) && ancestor_nodes(plan, node.parent, node.arm).any(|parent| {
+                plan.node(parent).bindings.iter().any(|id| {
                     let b = plan.binding(id);
                     b.kind == exact_plan::BindingKind::Prop
-                        && b.id == PropId::Type as u16
-                        && literal_string(plan, b.expr).is_none_or(|value| value == "search")
+                        && b.id == PropId::SemanticTag as u16
+                        && literal_string(plan, b.expr) == Some("header")
                 })
-                && ancestor_nodes(plan, node.parent, node.arm).any(|parent| {
-                    plan.node(parent).bindings.iter().any(|id| {
-                        let b = plan.binding(id);
-                        b.kind == exact_plan::BindingKind::Prop
-                            && b.id == PropId::SemanticTag as u16
-                            && literal_string(plan, b.expr) == Some("header")
-                    })
-                })
+            })
         })
 }
 

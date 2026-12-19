@@ -56,6 +56,8 @@ pub struct DeliveryFacts {
     pub seq: u64,
     pub embedded_seq: u64,
     pub staged: bool,
+    /// Only a host with a known binary flavor can supply this fact (LLP 1172.014 E8).
+    pub production: Option<bool>,
     pub check_status: u8,
     pub sunset: String,
     pub interpreted: Vec<String>,
@@ -71,6 +73,7 @@ impl Default for DeliveryFacts {
             seq: 0,
             embedded_seq: 0,
             staged: false,
+            production: cfg!(target_os = "ios").then_some(!cfg!(exact_ios_development)),
             check_status: 0,
             sunset: String::new(),
             interpreted: Vec::new(),
@@ -173,18 +176,12 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
 
 fn project_record(plan: &Plan, ty: TypesId, read: impl Fn(&str) -> Option<Value>) -> Option<Value> {
     let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
-        return None;
+    let members = (record.kind == TypeKind::Record).then_some(record.fields)?;
+    let mut fields = Vec::with_capacity(members.len as usize);
+    for index in members.iter() {
+        let field = plan.field(index);
+        fields.push(read(plan.str(field.name)).filter(|v| v.conforms(plan, field.ty))?);
     }
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = read(plan.str(field.name))?;
-            value.conforms(plan, field.ty).then_some(value)
-        })
-        .collect::<Option<Vec<_>>>()?;
     Some(Value::record(fields))
 }
 
@@ -261,6 +258,8 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
     })
 }
 
+pub const PRODUCTION: &str = "production";
+
 fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value> {
     project_record(plan, ty, |name| {
         Some(match name {
@@ -268,6 +267,7 @@ fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value
             "seq" => Value::Number(d.seq as f64),
             "embeddedSeq" => Value::Number(d.embedded_seq as f64),
             "staged" => Value::Bool(d.staged),
+            PRODUCTION => Value::Bool(d.production?),
             #[cfg(any(not(exact_core_product), exact_delivery_check))]
             "checkStatus" => Value::str(DELIVERY_CHECK_STATES.get(d.check_status as usize)?),
             "sunset" => Value::str(&d.sunset),

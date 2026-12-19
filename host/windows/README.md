@@ -628,8 +628,11 @@ cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwri
 In **Message**, type `*future*` on the third line. Enter three backticks
 on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
-Links are text and never open a browser. Markdown uses software drawing
-even with `gpu-fields`.
+Links are text and never open a browser. To try hardware drawing, add
+`gpu-fields` to the feature list in the second command. Strike out a word
+by typing `~~old~~`. Select the word and switch on a Windows contrast
+theme. The line through the word should match the text before and
+after you clear the selection.
 
 Paste a long paragraph ending in `**Monday**`. Type two letters
 immediately. Windows can accept the letters while DirectWrite wraps
@@ -680,19 +683,21 @@ paragraph, at the end of a note and above a line that crosses the
 edited columns. The tests also check each row of the highlight as
 the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
-The third compares software and hardware pixels, selection and
-accessibility geometry. The fourth times local editing through the
-window copy in a single line and a five-line note. The fifth sends
-display and session messages to the form and checks that a selection
-and Undo survive a switch to software and back. All except the first
-require hardware rendering.
+Compare software and hardware pixels, selection and accessibility
+geometry in plain and Markdown fields. Time local editing through the
+window copy in a single line, a five-line note and an italic phrase.
+The last two tests send display and session messages to the form and
+check that selection and Undo survive a switch to software and back.
+All except the first require hardware rendering.
 
 ```powershell
 cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_tail_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::seeded_hardware_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
-cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::seeded_markdown_field_keeps_ink_on_the_device -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --bin exact-windows-form seeded_markdown_restores_the_field_device -- --ignored
 ```
 
 For [wrapped color text](form/tests/desktop/device.rs), scroll down two

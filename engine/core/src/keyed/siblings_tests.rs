@@ -38,6 +38,10 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
     sib2.occurrences(&paths, &items, |a, b| a == b);
     let mut reused_reads = BTreeSet::new();
     for (i, path) in paths.iter().enumerate() {
+        if i == 1 {
+            // A caller can collect the next group of reads separately.
+            reused_reads = BTreeSet::from([17]);
+        }
         assert!(sib2
             .begin(
                 i,
@@ -49,6 +53,9 @@ fn repeated_sibling_rows_share_read_sets_and_preserve_merged_parent_reads() {
                 |_| true,
             )
             .is_some());
+        if i == 1 {
+            assert_eq!(reused_reads, BTreeSet::from([2, 7, 17]));
+        }
     }
-    assert_eq!(reused_reads, BTreeSet::from([2, 7, 99]));
+    assert_eq!(reused_reads, BTreeSet::from([2, 7, 17, 99]));
 }

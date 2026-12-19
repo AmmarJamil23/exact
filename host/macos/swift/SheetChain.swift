@@ -44,7 +44,7 @@ private final class SheetSource {
     func measure(_ view: NSView, in owner: NSWindow) -> (frame: CGRect, safe: SIMD4<Float>) {
       let screen = owner.convertToScreen(view.convert(view.bounds, to: nil))
       let frame = source.topDown(sheet.convertFromScreen(screen), in: sheet)
-      let v = view.safeAreaInsets
+      let v = macSessionInsets(view) ?? view.safeAreaInsets
       return (frame, SIMD4(Float(v.top), Float(v.right), Float(v.bottom), Float(v.left)))
     }
     let measured = measure(container, in: parent)

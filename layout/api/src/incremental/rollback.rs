@@ -79,6 +79,7 @@ impl LayoutJob {
 
     fn drain_turn_releases(&mut self) -> bool {
         self.state.txn.reclaim_marks(&self.state.arena);
+        self.state.trim_post_burst();
         self.drain_releases(RELEASE_PER_CHARGE) == 0
     }
 
@@ -92,6 +93,9 @@ impl LayoutJob {
         let replayed = match self.state.txn.ending {
             Some(TxnEnd::Rollback(count)) => count,
             _ => {
+                // A refused burst can reach its peak before any committed layout sees it.
+                let state = &mut self.state;
+                state.caches_peak = state.caches_peak.max(state.caches.len());
                 self.cancel();
                 self.state.txn.retired.clear();
                 // What an abandoned revalidation kept goes with the turn's releases.

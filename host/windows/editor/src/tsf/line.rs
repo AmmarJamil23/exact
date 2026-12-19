@@ -95,8 +95,8 @@ fn rgba(value: u32) -> D2D1_COLOR_F {
 }
 
 fn color(value: u32) -> D2D1_COLOR_F {
-    let [r, g, b, _] = value.to_le_bytes().map(|n| n as f32 / 255.);
-    D2D1_COLOR_F { r, g, b, a: 1. }
+    // COLORREF stores system colors as 0x00BBGGRR.
+    rgba(value.swap_bytes() | 0xff)
 }
 
 #[cfg(feature = "gpu-fields")]
@@ -475,7 +475,7 @@ impl Line {
             ink.SetColor(&tint.unwrap_or_else(|| color(0)));
             target.BindDC(dc, &local)?;
             target.BeginDraw();
-            let mut visible_only = interactive;
+            let mut can_visit = true;
             let colored = 'paint: loop {
                 // Retained pixels may still contain color glyphs.
                 let mut colored = if local == field { Plain } else { Dense };
@@ -484,38 +484,41 @@ impl Line {
                     if row.y + row.height <= 0. || row.y >= height as f32 {
                         continue;
                     }
+                    // Ink can cross a narrow edit from either side or the row above.
+                    let clipped =
+                        local != field || row.height > height as f32 || row.x < -(width as f32);
+                    let mut visit = interactive && clipped;
                     // DirectWrite gives each span's brush precedence over the
                     // default ink. Restore its authored color on a normal pass.
                     for (span, brush) in row.effects() {
+                        visit = visit || span.strike || target != &self.target;
                         if span.rgba as u8 != 0 {
                             brush.SetColor(&tint.unwrap_or_else(|| rgba(span.rgba)));
                         }
                     }
-                    // Ink can cross a narrow edit from either side or the row above.
-                    if visible_only
-                        && (local != field || row.height > height as f32 || row.x < -(width as f32))
-                    {
+                    if can_visit && visit {
                         match visible::draw(target, ink, row, local) {
                             Ok(color) => colored = colored.max(color),
+                            Err(error) if target != &self.target => {
+                                target.EndDraw(None, None)?;
+                                return Err(error);
+                            }
                             Err(_) => {
                                 // A callback can fail after drawing. Clear
                                 // partial ink before retrying the rectangle.
-                                visible_only = false;
+                                can_visit = false;
                                 continue 'paint;
                             }
                         }
                     } else {
                         // Only the run visitor can rule out color glyphs.
                         colored = Dense;
-                        target.DrawTextLayout(
-                            Vector2 {
-                                X: row.x - local.left as f32,
-                                Y: row.y - local.top as f32,
-                            },
-                            &row.layout,
-                            ink,
-                            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                        );
+                        let origin = Vector2 {
+                            X: row.x - local.left as f32,
+                            Y: row.y - local.top as f32,
+                        };
+                        let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+                        target.DrawTextLayout(origin, &row.layout, ink, options);
                     }
                 }
                 break colored;

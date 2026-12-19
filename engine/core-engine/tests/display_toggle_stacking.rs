@@ -118,7 +118,7 @@ fn display_flex_none_without_child_z_index_uses_in_place_and_matches_fresh() {
       column width=256 height=832 flex-shrink=0 display=(open ? "flex" : "none"):
         text "Sidebar header" font-size=14
         text "Sidebar item" font-size=13
-      column flex-grow=1 flex-basis=0 min-width=0 height=832:
+      column flex-grow=1 flex-basis=0 min-width=0 height=832 z-index=1:
         button "Toggle" press=toggle
         text "Main wrapping body paragraph that changes line count across 1024px and 1280px container widths." font-size=14
         text "Nowrap preview" font-size=12 white-space="nowrap" line-clamp=1
@@ -130,6 +130,11 @@ fn display_flex_none_without_child_z_index_uses_in_place_and_matches_fresh() {
     let (_, fresh_closed) = boot(&contract_for(false));
     let (_, fresh_open) = boot(&contract_for(true));
 
+    // The other pane selects paint order. A whole projection can still
+    // produce a delta on the wire, so also check the work behind it.
+    let tables = snap.tables();
+    assert!(!tables.sides.stacking.is_empty());
+    let before = engine.table_work().unwrap();
     let rev_close = press_label(&mut engine, &mut snap, "Toggle").expect("close rev");
     assert_eq!(rev_close.header.whole, 0, "expected incremental revision");
     assert_tables_eq(snap.tables(), fresh_closed.tables(), "after close");
@@ -137,6 +142,11 @@ fn display_flex_none_without_child_z_index_uses_in_place_and_matches_fresh() {
     let rev_open = press_label(&mut engine, &mut snap, "Toggle").expect("open rev");
     assert_eq!(rev_open.header.whole, 0, "expected incremental revision");
     assert_tables_eq(snap.tables(), fresh_open.tables(), "after reopen");
+    let after = engine.table_work().unwrap();
+    assert_eq!(after.whole_projections, before.whole_projections);
+    // A direct update copies at most the child IDs once per toggle.
+    let edges: usize = tables.items.iter().map(|item| item.children.len()).sum();
+    assert!(after.bytes_copied - before.bytes_copied <= 2 * 4 * edges as u64);
 }
 
 #[test]

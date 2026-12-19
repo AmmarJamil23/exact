@@ -27,30 +27,14 @@ fn an_emptied_scratch_list_keeps_a_recurring_turns_capacity() {
 
 #[test]
 fn release_idle_shrinks_paged_directory_and_scratch_buffers() {
-    type Rows = Paged<[u64; 8]>;
-    let mut rows = Rows::default();
-    for i in 0..512u64 {
-        rows.reserve_one().unwrap();
-        rows.push([i; 8]);
-    }
-    let peak_cap = rows.pages[0].capacity();
-    assert!(peak_cap >= 32);
-    rows.truncate(0);
-    rows.shrink_idle();
-    assert!(
-        rows.pages[0].capacity() < peak_cap,
-        "expected paged directory to shrink from {peak_cap}, got {}",
-        rows.pages[0].capacity()
-    );
-
     let mut scratch = TurnScratch::default();
+    let pages = &mut scratch.journal.layout_preimages;
+    pages.reserve_one().unwrap();
+    pages.pages[0].reserve(128);
     scratch.touched.reserve(4096);
     scratch.release_idle();
-    assert!(
-        scratch.touched.capacity() * core::mem::size_of::<SlotId>() <= IDLE_RETAINED,
-        "kept {} slots",
-        scratch.touched.capacity()
-    );
+    assert!(scratch.journal.layout_preimages.pages[0].capacity() <= 8);
+    assert!(scratch.touched.capacity() * core::mem::size_of::<SlotId>() <= 2 * 1024);
 }
 
 #[test]

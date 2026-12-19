@@ -40,10 +40,20 @@ struct ShapeScratch {
 
 impl ShapeScratch {
     #[inline]
-    pub(super) fn trim_oversized(&mut self) {
-        if self.utf16.units.capacity() > SCRATCH_HIGH_WATER
-            || self.glyphs.capacity() > SCRATCH_HIGH_WATER
-            || self.clusters.capacity() > SCRATCH_HIGH_WATER
+    fn trim_oversized(&mut self) {
+        if [
+            self.utf16.units.capacity(),
+            self.utf16.bytes.capacity(),
+            self.glyphs.capacity(),
+            self.positions.capacity(),
+            self.advances.capacity(),
+            self.indices.capacity(),
+            self.clusters.capacity(),
+            self.overhang_batch.capacity(),
+            self.candidates.capacity(),
+        ]
+        .into_iter()
+        .any(|capacity| capacity > SCRATCH_HIGH_WATER)
         {
             *self = Self::default();
         }
@@ -69,6 +79,7 @@ struct FallbackWindow {
     lang: Lang,
     features: FeatureSetId,
     runs: Vec<CachedFallbackRun>,
+    remaining: usize,
     cursor: usize,
 }
 
@@ -284,7 +295,8 @@ impl CoreTextShaper {
                         g.cluster += target_start;
                     }
                     win.cursor = (r_idx + 1) % n;
-                    if win.runs.iter().all(|r| r.glyphs.is_none()) {
+                    win.remaining -= 1;
+                    if win.remaining == 0 {
                         self.fallback_windows.remove(w_idx);
                     }
                     let safety_bits = if single_clean && glyphs.len() > 1 {
@@ -526,6 +538,7 @@ impl Shaper for CoreTextShaper {
         let rtl = req.level.0 & 1 == 1;
         if is_isolated && single_char != Some(' ') {
             if let Some(reused) = self.try_reuse_fallback(req, rtl) {
+                self.scratch.trim_oversized();
                 return reused;
             }
         }
@@ -670,12 +683,7 @@ impl Shaper for CoreTextShaper {
                     .0
                     .opentype_safe_space_gid();
                 if let Some(sp_gid) = sp_gid {
-                    let key = WordCacheKey {
-                        font: resolved_font,
-                        lang: req.lang,
-                        level: req.level,
-                        features: req.features,
-                    };
+                    let key = WordCacheKey::from_req(req);
                     harvested = self.harvest_ltr_words_from_run(
                         key,
                         sp_gid,
@@ -767,6 +775,7 @@ impl Shaper for CoreTextShaper {
         }
         if out.is_empty() {
             out.push((0..text.len(), requested));
+            self.scratch.trim_oversized();
             return out;
         }
 
@@ -919,6 +928,7 @@ impl Shaper for CoreTextShaper {
                     text: text.to_owned(),
                     lang,
                     features: style.features,
+                    remaining: cached_runs.len(),
                     runs: cached_runs,
                     cursor: 0,
                 });
@@ -957,14 +967,14 @@ impl Shaper for CoreTextShaper {
         out
     }
     fn word_boundaries(&mut self, text: &str, lang: Lang) -> Option<Segmentation> {
-        self.scratch.utf16.fill(text);
-        let cf_str = CfString::new(&self.scratch.utf16.units);
         let empty = self.empty_cf.get_or_insert_with(|| CfString::new(&[]));
         let tokenizer = self.tokenizers.entry(lang).or_insert_with(|| {
             let locale = self.fonts.lang_tag(lang).and_then(CfLocale::new);
             CfTokenizer::new(empty, locale.as_ref())
         });
         let tokenizer = tokenizer.as_mut()?;
+        self.scratch.utf16.fill(text);
+        let cf_str = CfString::new(&self.scratch.utf16.units);
         let tokens = tokenizer.words(&cf_str, empty);
         let mut boundaries = Vec::with_capacity(tokens.len() * 2);
         for token in tokens {

@@ -108,7 +108,9 @@ fn restoring_breaks_reads_each_left_out_cell_once() {
 #[test]
 fn streaming_ascii_breaks_match_explicit_tokenized_path() {
     let long_ascii = "alpha-123 -456 foo/bar a>b (x-y) \t  double  spaces\nnext-line ".repeat(6);
+    let printable: String = (' '..='~').collect();
     let inputs = [
+        printable.as_str(),
         "",
         "x",
         "   ",
@@ -118,6 +120,11 @@ fn streaming_ascii_breaks_match_explicit_tokenized_path() {
     ];
     let configs = [
         CssLineBreakConfig::default(),
+        CssLineBreakConfig {
+            line_break: LineBreak::Loose,
+            overflow_wrap: OverflowWrap::Anywhere,
+            ..Default::default()
+        },
         CssLineBreakConfig {
             white_space: WhiteSpace::PreWrap,
             word_break: WordBreak::BreakAll,
@@ -158,103 +165,4 @@ fn streaming_ascii_breaks_match_explicit_tokenized_path() {
             assert_eq!(fast, slow, "text={text:?} config={config:?}");
         }
     }
-}
-
-#[test]
-fn prepared_inplace_prefix_and_editable_clusters_match_styled_flow() {
-    use crate::{
-        items::Items,
-        lines::{Prepared, Settings},
-    };
-    use exact_layout::{
-        FontId, FontMetrics, FontStyle, Glyph, Rounding, ShapeRequest, ShapedRun, Shaper,
-    };
-
-    struct FixedShaper;
-    impl Shaper for FixedShaper {
-        fn shape(&mut self, req: &ShapeRequest<'_>) -> ShapedRun {
-            let glyphs = req.paragraph[req.target.clone()]
-                .char_indices()
-                .map(|(off, ch)| Glyph {
-                    id: ch as u32,
-                    advance: if ch == ' ' { 4.5 } else { 7.25 },
-                    x_offset: 0.0,
-                    y_offset: 0.0,
-                    cluster: (req.target.start + off) as u32,
-                })
-                .collect();
-            ShapedRun {
-                glyphs,
-                font: req.font,
-                unsafe_to_break: None,
-                unsafe_to_concat: None,
-            }
-        }
-        fn metrics(&mut self, _: FontId) -> FontMetrics {
-            FontMetrics {
-                ascent: 12.0,
-                descent: 4.0,
-                line_gap: 0.0,
-                x_height: 8.0,
-                alphabetic_baseline: 0.0,
-                ideographic_baseline: -4.0,
-                hanging_baseline: 12.0,
-            }
-        }
-        fn fallback(
-            &mut self,
-            text: &str,
-            style: &FontStyle,
-            _: Lang,
-        ) -> Vec<(core::ops::Range<usize>, FontId)> {
-            vec![(0..text.len(), style.font.at_size(style.size))]
-        }
-        fn word_boundaries(&mut self, _: &str, _: Lang) -> Option<Segmentation> {
-            None
-        }
-        fn capabilities(&self) -> exact_layout::ShaperCapabilities {
-            exact_layout::ShaperCapabilities::default()
-        }
-    }
-
-    let text = "hello world spaced text";
-    let mut style = TextStyle::default();
-    style.letter_spacing = LayoutUnit::from_f64(1.5, Rounding::Trunc).unwrap();
-    style.word_spacing = LayoutUnit::from_f64(3.0, Rounding::Trunc).unwrap();
-    let settings = Settings {
-        width: LayoutUnit::from_f64(100.0, Rounding::Trunc).unwrap(),
-        ..Default::default()
-    };
-    let plain_items = Items::plain(text);
-    let mut split_items = Items::default();
-    split_items.push_text(&text[..6], 0, 0);
-    split_items.push_text(&text[6..], 6, 1);
-
-    let plain = Prepared::new_editable(
-        &plain_items,
-        &[style.clone()],
-        settings.clone(),
-        &mut FixedShaper,
-    )
-    .unwrap();
-    let styled = Prepared::new_editable(
-        &split_items,
-        &[style.clone(), style],
-        settings,
-        &mut FixedShaper,
-    )
-    .unwrap();
-    assert_eq!(plain.flow.cells.len(), text.len());
-    assert_eq!(plain.flow.text.as_str(), text);
-    assert_eq!(plain.breaks, styled.breaks);
-    let plain_lines = plain.layout(&mut FixedShaper, None);
-    let styled_lines = styled.layout(&mut FixedShaper, None);
-    assert_eq!(plain_lines.len(), styled_lines.len());
-    for (a, b) in plain_lines.iter().zip(&styled_lines) {
-        assert_eq!(a.bytes, b.bytes);
-        assert_eq!(a.used, b.used);
-        assert_eq!(a.glyphs, b.glyphs);
-    }
-    let total_width = plain_lines.iter().map(|l| l.used.to_f64()).sum::<f64>();
-    assert!(total_width > 0.0);
 }

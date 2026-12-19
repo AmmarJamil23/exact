@@ -55,7 +55,6 @@ pub struct Siblings<V> {
     stack: Vec<Frame<V>>,
     changed: BTreeSet<usize>,
     writes: Vec<String>,
-    last_merged: Option<Rc<BTreeSet<usize>>>,
     disabled: bool,
     reused: bool,
 }
@@ -63,7 +62,6 @@ pub struct Siblings<V> {
 struct Frame<V> {
     parents: Vec<Part<V>>,
     earlier: BTreeSet<usize>,
-    last_merged: Option<Rc<BTreeSet<usize>>>,
     start: (usize, usize, usize),
     volatile: bool,
 }
@@ -104,7 +102,7 @@ impl<V> Part<V> {
         if let Some(own) = &self.reads {
             if reads.is_empty() {
                 reads.clone_from(own);
-            } else {
+            } else if !reads.is_superset(own) {
                 reads.extend(own.iter().copied());
             }
         }
@@ -216,31 +214,17 @@ impl<V: Clone + Default> Siblings<V> {
             && retain(part.outer);
         if part.reuse {
             self.reused = true;
-            Self::merge_part_reads(&mut self.last_merged, part, reads);
+            part.merge_reads(reads);
             return Some(part.bytes);
         }
         let children = part.child_slice().to_vec();
         self.stack.push(Frame {
             parents: core::mem::replace(&mut self.parts, children),
             earlier: core::mem::take(reads),
-            last_merged: self.last_merged.take(),
             start,
             volatile: false,
         });
         None
-    }
-
-    fn merge_part_reads(
-        last_merged: &mut Option<Rc<BTreeSet<usize>>>,
-        part: &Part<V>,
-        reads: &mut BTreeSet<usize>,
-    ) {
-        if let Some(own) = &part.reads {
-            if reads.is_empty() || !last_merged.as_ref().is_some_and(|p| Rc::ptr_eq(p, own)) {
-                part.merge_reads(reads);
-                *last_merged = Some(own.clone());
-            }
-        }
     }
 
     pub fn finish(
@@ -254,7 +238,6 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let children = core::mem::replace(&mut self.parts, frame.parents);
-        self.last_merged = frame.last_merged;
         let own_reads = core::mem::replace(reads, frame.earlier);
         let shared = (!own_reads.is_empty()).then(|| {
             let prior = self.parts[index].reads.as_ref();
@@ -264,7 +247,7 @@ impl<V: Clone + Default> Siblings<V> {
             prior
                 .into_iter()
                 .chain(prev)
-                .find(|r| ***r == own_reads)
+                .find(|r| r.as_ref() == &own_reads)
                 .cloned()
                 .unwrap_or_else(|| Rc::new(own_reads))
         });
@@ -272,7 +255,7 @@ impl<V: Clone + Default> Siblings<V> {
         part.first_else = first_else;
         part.children = (!children.is_empty()).then(|| children.into());
         part.reads = shared;
-        Self::merge_part_reads(&mut self.last_merged, part, reads);
+        part.merge_reads(reads);
         part.rows = if part.is_loop() {
             part.child_slice().iter().map(|row| row.rows).sum()
         } else {

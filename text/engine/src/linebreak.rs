@@ -157,11 +157,15 @@ fn ascii_token(b: u8) -> Token {
     }
 }
 
-#[inline]
-fn is_plain_ascii_tokens(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .all(|&b| b < 128 && ASCII_LINE_BREAK[b as usize] != CM)
+// LB9 can attach an ASCII control to the preceding token.
+async fn is_plain_ascii_tokens(bytes: &[u8], work: &mut crate::work::Work) -> bool {
+    for chunk in bytes.chunks(256) {
+        charge_chunk!(work, chunk.len());
+        if chunk.iter().any(|&b| ASCII_LINE_BREAK[b as usize] == CM) {
+            return false;
+        }
+    }
+    true
 }
 
 impl BreakState {

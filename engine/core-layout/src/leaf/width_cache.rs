@@ -12,12 +12,12 @@ impl CoreLeaf {
         typo: Option<&TypographyRows>,
     ) -> Option<LayoutUnit> {
         let measurer = self.measurer.borrow();
-        let plain = matches!(self.kind, LayoutKind::Text | LayoutKind::AbsentText)
-            && !self.font.field()
-            && !self.font.is_markdown()
-            && self.reservation().is_none()
-            && !measurer.uses_custom_measurer();
-        if !plain {
+        if !matches!(self.kind, LayoutKind::Text | LayoutKind::AbsentText)
+            || self.font.field()
+            || self.font.is_markdown()
+            || self.reservation().is_some()
+            || measurer.uses_custom_measurer()
+        {
             return None;
         }
         // Android wraps pre at a finite offer. Only the grid and AppKit
@@ -25,18 +25,18 @@ impl CoreLeaf {
         let invariant = if measurer.uses_default_grid() {
             typo.is_some_and(|t| matches!(t.whitespace, 2 | 4))
         } else {
-            self.font.is_no_wrap(typo) && (self.font.white_space() == 1 || cfg!(exact_host_appkit))
+            let ws = self.font.white_space();
+            ws == 1 || (cfg!(exact_host_appkit) && ws == 2)
         };
         if invariant {
             return Some(LayoutUnit::ZERO);
         }
-        (!(typo.is_some_and(|t| t.clamp == 1) && !self.text.is_ascii()))
-            .then(|| {
-                self.intrinsic
-                    .get()
-                    .map(|(n, _)| LayoutUnit::from_raw(n.width))
-            })
-            .flatten()
+        if typo.is_some_and(|t| t.clamp == 1) && !self.text.is_ascii() {
+            return None;
+        }
+        self.intrinsic
+            .get()
+            .map(|(n, _)| LayoutUnit::from_raw(n.width))
     }
 
     pub(super) fn cached_at_width(
@@ -53,18 +53,16 @@ impl CoreLeaf {
                 return Some(m);
             }
         }
-        floor.and_then(|_| {
-            self.intrinsic
-                .get()
-                .filter(|(n, _)| w.raw() >= n.width)
-                .map(|(n, _)| n)
-        })
+        floor?;
+        let (natural, _) = self.intrinsic.get()?;
+        (w.raw() >= natural.width).then_some(natural)
     }
 }
 
 pub(super) struct TypographicLeaf {
     pub(super) base: CoreLeaf,
-    pub(super) typography: TypographyRows,
+    pub(super) typography: Option<TypographyRows>,
+    pub(super) runs: Option<alloc::rc::Rc<[OwnedTextRun]>>,
 }
 
 impl MeasureLeaf for TypographicLeaf {
@@ -75,28 +73,13 @@ impl MeasureLeaf for TypographicLeaf {
         self.base.natural_block_is_final()
     }
     fn width_invariant_from(&self) -> Option<LayoutUnit> {
-        self.base.width_invariant_floor(Some(&self.typography))
-    }
-    fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
-        self.base.measure_with(known, Some(&self.typography), None)
-    }
-}
-
-pub(super) struct MultiRunLeaf {
-    pub(super) base: CoreLeaf,
-    pub(super) typography: Option<TypographyRows>,
-    pub(super) runs: alloc::rc::Rc<[OwnedTextRun]>,
-}
-
-impl MeasureLeaf for MultiRunLeaf {
-    fn first_line(&self) -> i32 {
-        self.base.first_line()
-    }
-    fn natural_block_is_final(&self) -> bool {
-        self.base.natural_block_is_final()
+        self.runs
+            .is_none()
+            .then(|| self.base.width_invariant_floor(self.typography.as_ref()))
+            .flatten()
     }
     fn measure(&self, known: [Option<LayoutUnit>; 2]) -> Result<LeafMetrics, LeafFailure> {
         self.base
-            .measure_with(known, self.typography.as_ref(), Some(&self.runs))
+            .measure_with(known, self.typography.as_ref(), self.runs.as_deref())
     }
 }

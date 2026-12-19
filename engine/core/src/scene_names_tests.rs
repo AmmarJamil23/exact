@@ -41,14 +41,15 @@ fn node_numbers_retire_and_walk_prunes_unmounted_reused_slots() {
     let mut direct = numbers.clone();
     for (&id, &num) in reused.iter().zip(&host_nums) {
         assert_eq!(direct.id(num), Some(id));
-        direct.retire(id, num);
+        assert_eq!(direct.retire(num), Ok(id));
+        assert_eq!(direct.retire(num), Err(crate::CoreFault::StaleSlot));
         assert_eq!(direct.id(num), None);
         assert_eq!(direct.held(id), None);
     }
     assert!(direct.reused.is_none());
     assert!(direct.scroll_offsets.is_none());
 
-    // Unmount half of the reused slots; walk must prune dead entries and keep live ones.
+    // A full walk keeps the last 100 slots and their original host numbers.
     drop(reader);
     session
         .turn(|t| {

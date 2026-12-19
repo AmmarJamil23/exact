@@ -1,9 +1,6 @@
 #![cfg(target_os = "macos")]
-//! Differential parity and cache-reuse test compiling the real `WorkerCoreTextMeasurer`
-//! (`apple/worker/CoreTextMeasure.swift`) and macOS CoreText measurer
-//! (`host/macos/swift/Text.swift` + `host/macos/src/links.rs` overrides) and proving
-//! bit-for-bit identical `ExactSceneMetrics` against fresh uncached `measureMacLabel`
-//! across width transitions, wrap boundaries, clamps, whitespace modes, styles, and Unicode.
+//! Compare the worker with fresh Core Text measurements across width changes.
+//! Count misses at the Mac label hook and exercise the default worker when it declines.
 
 use std::{fs, path::PathBuf, process::Command};
 
@@ -45,62 +42,14 @@ fn worker_single_line_cache_matches_uncached_coretext_bit_for_bit() {
         .expect("MacLabelText marker");
     fs::write(dir.join("TextMeasure.swift"), &txt[..cut3]).expect("write TextMeasure.swift");
 
-    let bridge_h = r#"#include <stdint.h>
-#include <stddef.h>
+    fs::write(dir.join("bridge.h"), exact_scene::TYPOGRAPHY_C_HEADER).unwrap();
 
-typedef struct {
-  float width;
-  float height;
-  float baseline;
-} ExactSceneMetrics;
-
-typedef struct {
-  float size;
-  uint32_t weight;
-  uint32_t slant;
-  uint32_t family;
-  uint32_t numeric;
-  float spacing;
-  float line_height;
-  uint32_t line_height_set;
-  uint32_t variations_offset;
-  uint32_t variations_count;
-  uint32_t features_offset;
-  uint32_t features_count;
-} ExactSceneResolvedStyle;
-
-typedef struct {
-  ExactSceneResolvedStyle style;
-  uint32_t text_offset;
-  uint32_t text_count;
-  uint32_t color;
-  uint32_t decorations;
-} ExactSceneMeasureRun;
-
-typedef struct {
-  ExactSceneResolvedStyle strut;
-  uint32_t markup;
-  uint32_t direction;
-  uint32_t alignment;
-  uint32_t clamp;
-  uint32_t overflow;
-  uint32_t wrap;
-  uint32_t whitespace;
-  uint32_t wrap_style;
-  float indent;
-  uint32_t hyphens;
-  uint32_t trim;
-  uint32_t edge;
-} ExactSceneMeasureParagraph;
-"#;
-    fs::write(dir.join("bridge.h"), bridge_h).expect("write bridge.h");
-
+    fs::write(dir.join("Scene.swift"), exact_scene::TYPOGRAPHY_SWIFT).unwrap();
     let harness = r#"import AppKit
 import CoreText
 import Foundation
 
 final class SessionView: NSView {}
-enum SceneKernelWhiteSpace: UInt32 { case normal = 0, prewrap = 1, nowrap = 2, preline = 3, pre = 4 }
 @inline(__always) func macWhitespaceIsPre(_ raw: UInt32) -> Bool {
   raw == SceneKernelWhiteSpace.pre.rawValue || raw == SceneKernelWhiteSpace.prewrap.rawValue
 }
@@ -118,17 +67,18 @@ enum SceneKernelWhiteSpace: UInt32 { case normal = 0, prewrap = 1, nowrap = 2, p
 ) -> NSFont? { nil }
 
 let genericPreview = String(repeating: "a", count: 257)
+let genericTitle = "日本語の見出し"
 var macLabelCalls = 0
 func workerTextAdvance(_: WorkerCoreTextMeasurer, _ width: CGFloat) -> CGFloat { width }
 func workerLabelText(_: WorkerCoreTextMeasurer, _ text: String, _ whitespace: UInt32) -> String? {
-  text == genericPreview ? nil : normalizeMacWhitespace(text, whitespace: whitespace)
+  text == genericPreview || text == genericTitle ? nil : normalizeMacWhitespace(text, whitespace: whitespace)
 }
 func workerSingleLabel(
   _: WorkerCoreTextMeasurer, _ text: String, _ label: CFAttributedString, _ font: CTFont,
   _ spacing: Float, _ width: CGFloat, _ clamp: Int, _ lineHeight: CGFloat?
 ) -> (metrics: ExactSceneMetrics, singleLineAdvance: CGFloat?)? {
   macLabelCalls += 1
-  if text == genericPreview { return nil }
+  if text == genericPreview || text == genericTitle { return nil }
   return measureMacLabel(
     text, label as NSAttributedString, font: font, spacing: spacing, width: width, clamp: clamp,
     lineHeight: lineHeight)
@@ -179,7 +129,7 @@ func runOne(
 
 let texts = [
   "Short label",
-  "Tool call: inspect layout cache and measurement path (#42)",
+  "Inspect the layout cache and measure the sidebar heading",
   "Trailing spaces   ",
   "Line one\nLine two",
   "🚀 Emoji prefix title",
@@ -279,6 +229,47 @@ assert(macLabelCalls == 1, "identical preview offers must hit the generic cache"
 assert(bitsEq(preview, measurePreview(4097)))
 assert(macLabelCalls == 2, "long previews must stay out of the short-label cache")
 
+// The default worker measures the whole line even for a non-ASCII title.
+// When a narrow offer clips its advance it needs a width-specific entry.
+func measureTitle(_ width: Float) -> ExactSceneMetrics {
+  runOne(hitMeasurer, genericTitle, size: 14, weight: 400, family: 0, slant: 0, spacing: 0,
+         lh: nil, ws: 0, clamp: 1, offer: width)
+}
+macLabelCalls = 0
+let title = measureTitle(320)
+assert(bitsEq(title, measureTitle(360)))
+assert(macLabelCalls == 1, "a fitting title should reuse the default worker measurement")
+assert(measureTitle(10).width == 10 && macLabelCalls == 2)
+assert(bitsEq(title, measureTitle(320)) && macLabelCalls == 2)
+
+func measureRange(_ offset: UInt32, _ count: UInt32) -> ExactSceneMetrics {
+  var run = ExactSceneMeasureRun()
+  run.style.size = 14
+  run.text_offset = offset
+  run.text_count = count
+  var paragraph = ExactSceneMeasureParagraph()
+  var metrics = ExactSceneMetrics()
+  let bytes = Array("a.b".utf8)
+  measureStyledTextMac(&run, 1, &paragraph, bytes, bytes.count, 320, &metrics)
+  return metrics
+}
+let empty = measureRange(0, 0)
+assert(empty.width == 0 && measureRange(1, 1).width > 0)
+assert(bitsEq(empty, measureRange(.max, 1)), "an invalid range must remain empty")
+
+// Fitted labels and width-specific labels share the 4,096-entry limit.
+let mixed = WorkerCoreTextMeasurer()
+func fillLabels() {
+  for index in 0...4096 {
+    _ = runOne(mixed, "Label \(index)", size: 14, weight: 400, family: 0, slant: 0, spacing: 0,
+               lh: nil, ws: 0, clamp: 1, offer: index.isMultiple(of: 2) ? 320 : 10)
+  }
+}
+fillLabels()
+macLabelCalls = 0
+fillLabels()
+assert(macLabelCalls > 0, "retained more than 4,096 short labels")
+
 print("Verified \(checked) CoreText width-toggle parity cases + cache hit invariants")
 "#;
     fs::write(dir.join("main.swift"), harness).expect("write main.swift");
@@ -297,6 +288,7 @@ print("Verified \(checked) CoreText width-toggle parity cases + cache hit invari
             "Foundation",
             dir.join("CoreTextMeasure.swift").to_str().unwrap(),
             dir.join("TextMeasure.swift").to_str().unwrap(),
+            dir.join("Scene.swift").to_str().unwrap(),
             dir.join("main.swift").to_str().unwrap(),
             "-o",
             bin.to_str().unwrap(),
@@ -313,8 +305,9 @@ print("Verified \(checked) CoreText width-toggle parity cases + cache hit invari
     let _ = fs::remove_dir_all(&dir);
     assert!(
         run.status.success(),
-        "parity test failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&run.stdout),
+        "parity test failed with {}\n{}",
+        run.status,
         String::from_utf8_lossy(&run.stderr)
     );
+    print!("{}", String::from_utf8_lossy(&run.stdout));
 }

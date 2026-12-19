@@ -88,7 +88,6 @@ fn make_ltr_req<'a>(text: &'a str, font: FontId, features: FeatureSetId) -> Shap
 #[test]
 fn inline_and_spilled_word_cache_assembly_matches_fresh_shaper() {
     let mut shaper = CoreTextShaper::default();
-    let mut fresh = CoreTextShaper::default();
     let style = FontStyle {
         font: FontId(0),
         size: 14.0,
@@ -96,11 +95,9 @@ fn inline_and_spilled_word_cache_assembly_matches_fresh_shaper() {
     };
     let seed = "alpha beta gamma delta epsilon theta lambda sigma omega";
     let font = shaper.fallback(seed, &style, Lang(0))[0].1;
-    let fresh_font = fresh.fallback(seed, &style, Lang(0))[0].1;
     let _ = shaper.shape(&make_ltr_req(seed, font, style.features));
     let _ = shaper.shape(&make_ltr_req(" ", font, style.features));
 
-    // Inline stack assembly (<= 128 parts) and spilled assembly (> 128 parts), including double spaces.
     let small = "omega  alpha gamma beta delta epsilon theta lambda sigma";
     let large = "alpha beta gamma delta epsilon theta lambda sigma omega ".repeat(10);
     let large = large.trim_end();
@@ -112,6 +109,8 @@ fn inline_and_spilled_word_cache_assembly_matches_fresh_shaper() {
             "all-hit paragraph should assemble without calling Core Text: len={}",
             text.len()
         );
+        let mut fresh = CoreTextShaper::default();
+        let fresh_font = fresh.fallback(text, &style, Lang(0))[0].1;
         let oracle_run = fresh.shape(&make_ltr_req(text, fresh_font, style.features));
         assert_eq!(cached_run.glyphs, oracle_run.glyphs);
         assert_eq!(cached_run.unsafe_to_break, oracle_run.unsafe_to_break);
@@ -148,9 +147,17 @@ fn uncertifiable_word_cache_bails_early_and_matches_fresh_shaper() {
         "negative-overhang word should be recorded in uncertifiable cache"
     );
     let text = "lazy dog jumps over brown fox quick";
-    let got = shaper.shape(&make_ltr_req(text, font, style.features));
+    shaper.shape(&make_ltr_req(" ", font, style.features));
+    shaper.scratch.utf16.units.clear();
+    let req = make_ltr_req(text, font, style.features);
+    assert!(shaper.try_shape_ltr_words(&req).is_none());
+    assert!(
+        shaper.scratch.utf16.units.is_empty(),
+        "retried a rejected batch"
+    );
+    let got = shaper.shape(&req);
     let expected = fresh.shape(&make_ltr_req(text, fresh_font, style.features));
-    assert_eq!(got.glyphs, expected.glyphs);
+    assert_eq!(got, expected);
     shaper.reset_session_caches();
     assert!(shaper.word_cache.uncertifiable.is_empty());
 }
@@ -189,70 +196,59 @@ fn cmap_binary_search_matches_linear_oracle_on_faces_and_synthetic_tables() {
             ]))
         };
         let n = u16_be(2)? as usize;
-        let mut best: Option<(u8, usize)> = None;
         for i in 0..n {
             let rec = 4 + i * 8;
             let (pid, eid, off) = (u16_be(rec)?, u16_be(rec + 2)?, u32_be(rec + 4)? as usize);
+            if pid != 0 && !(pid == 3 && matches!(eid, 1 | 10)) {
+                continue;
+            }
             let fmt = u16_be(off)?;
-            let rank = match (pid, eid, fmt) {
-                (3, 10, 12) | (0, 4, 12) => 3,
-                (3, 1, 4) | (0, 3, 4) => 2,
-                (0, _, 4) => 1,
-                _ => 0,
-            };
-            if rank > best.map_or(0, |b| b.0) {
-                best = Some((rank, off));
-            }
-        }
-        let (_, off) = best?;
-        let fmt = u16_be(off)?;
-        if fmt == 4 {
-            let target = u16::try_from(cp).ok()?;
-            let segs = (u16_be(off + 6)? / 2) as usize;
-            let ends = off + 14;
-            let starts = ends + segs * 2 + 2;
-            let deltas = starts + segs * 2;
-            let ranges = deltas + segs * 2;
-            for s in 0..segs {
-                let end = u16_be(ends + s * 2)?;
-                if end < target {
-                    continue;
-                }
-                let start = u16_be(starts + s * 2)?;
-                if start > target {
-                    break;
-                }
-                let ro = u16_be(ranges + s * 2)? as usize;
-                let gid = if ro == 0 {
-                    target.wrapping_add(u16_be(deltas + s * 2)?)
-                } else {
-                    let g = u16_be(ranges + s * 2 + ro + (target - start) as usize * 2)?;
-                    if g == 0 {
-                        0
-                    } else {
-                        g.wrapping_add(u16_be(deltas + s * 2)?)
+            if fmt == 4 && cp <= 0xffff {
+                let target = cp as u16;
+                let segs = (u16_be(off + 6)? / 2) as usize;
+                let ends = off + 14;
+                let starts = ends + segs * 2 + 2;
+                let deltas = starts + segs * 2;
+                let ranges = deltas + segs * 2;
+                for s in 0..segs {
+                    let end = u16_be(ends + s * 2)?;
+                    if end < target {
+                        continue;
                     }
-                };
-                return (gid != 0).then_some(gid);
-            }
-            None
-        } else if fmt == 12 {
-            let groups = u32_be(off + 12)? as usize;
-            for g in 0..groups {
-                let base = off + 16 + g * 12;
-                let (s, e, sg) = (u32_be(base)?, u32_be(base + 4)?, u32_be(base + 8)?);
-                if cp >= s && cp <= e {
-                    let gid = sg.checked_add(cp - s)?;
-                    return (gid != 0 && gid <= u32::from(u16::MAX)).then_some(gid as u16);
+                    let start = u16_be(starts + s * 2)?;
+                    if start > target {
+                        break;
+                    }
+                    let ro = u16_be(ranges + s * 2)? as usize;
+                    let gid = if ro == 0 {
+                        target.wrapping_add(u16_be(deltas + s * 2)?)
+                    } else {
+                        let g = u16_be(ranges + s * 2 + ro + (target - start) as usize * 2)?;
+                        if g == 0 {
+                            0
+                        } else {
+                            g.wrapping_add(u16_be(deltas + s * 2)?)
+                        }
+                    };
+                    if gid != 0 {
+                        return Some(gid);
+                    }
+                }
+            } else if fmt == 12 {
+                let groups = u32_be(off + 12)? as usize;
+                for g in 0..groups {
+                    let base = off + 16 + g * 12;
+                    let (s, e, sg) = (u32_be(base)?, u32_be(base + 4)?, u32_be(base + 8)?);
+                    if cp >= s && cp <= e {
+                        let gid = sg.checked_add(cp - s)?;
+                        return (gid != 0 && gid <= u32::from(u16::MAX)).then_some(gid as u16);
+                    }
                 }
             }
-            None
-        } else {
-            None
         }
+        None
     }
 
-    // Real macOS system/CJK faces (covers both Format 4 and Format 12).
     let mut fonts = Fonts::new();
     let mut face_ids = vec![FontId(0)];
     for name in ["Georgia", "AppleSDGothicNeo-Regular", "HelveticaNeue"] {
@@ -344,19 +340,8 @@ fn post_burst_scratch_trim_exhausted_fallback_drop_and_reset_reclaim_buffers() {
     };
     let font = shaper.fallback("init", &style, Lang(0))[0].1;
 
-    // Oversized burst (> SCRATCH_HIGH_WATER) must trim scratch buffers on return.
     let burst = "const layout = computeGeometry(node); ".repeat(120);
-    let _ = shaper.shape(&ShapeRequest {
-        paragraph: &burst,
-        shared: None,
-        context: 0..burst.len(),
-        target: 0..burst.len(),
-        font,
-        features: style.features,
-        level: BidiLevel(0),
-        script: exact_layout::Script(0),
-        lang: Lang(0),
-    });
+    shaper.shape(&make_ltr_req(&burst, font, style.features));
     assert!(
         shaper.scratch.utf16.units.capacity() <= SCRATCH_HIGH_WATER,
         "utf16 scratch should trim after burst, cap={}",
@@ -368,7 +353,6 @@ fn post_burst_scratch_trim_exhausted_fallback_drop_and_reset_reclaim_buffers() {
         shaper.scratch.glyphs.capacity()
     );
 
-    // Exhausting all runs of a fallback window eagerly drops the window.
     let emoji = "hi 😀";
     let runs = shaper.fallback(emoji, &style, Lang(0));
     assert!(!shaper.fallback_windows.is_empty());
@@ -390,7 +374,6 @@ fn post_burst_scratch_trim_exhausted_fallback_drop_and_reset_reclaim_buffers() {
         "exhausted fallback window should be reclaimed immediately"
     );
 
-    // reset_session_caches releases map & scratch capacity back to 0.
     shaper.reset_session_caches();
     assert_eq!(shaper.single_char_cache.capacity(), 0);
     assert_eq!(shaper.word_cache.len(), 0);
@@ -399,47 +382,56 @@ fn post_burst_scratch_trim_exhausted_fallback_drop_and_reset_reclaim_buffers() {
 }
 
 #[test]
-fn cached_space_advance_matches_measurement_and_resets() {
-    let mut fonts = Fonts::new();
-    let id = FontId(0).at_size(16.0);
-    let mut calls = 0usize;
-    let first = fonts.space_advance(id, |face| {
-        calls += 1;
-        let string = attributed(&[0x20], face, None);
-        CtTypesetter::new(&string, None)
-            .line(
-                CFRange {
-                    location: 0,
-                    length: 1,
-                },
-                0.0,
-            )
-            .expect("space line")
-            .width()
-    });
-    let second = fonts.space_advance(id, |_| {
-        calls += 1;
-        -1.0
-    });
-    assert_eq!(calls, 1);
-    assert_eq!(first, second);
-    assert!(first > 0.0);
+fn rejected_words_share_the_session_limit_with_cached_runs() {
+    let mut cache = WordCache::default();
+    let mut key = WordCacheKey::from_req(&make_ltr_req("j", FontId(0), FeatureSetId(0)));
+    for i in 0..=MAX_WORD_CACHE_ENTRIES {
+        key.lang = Lang((i % 2) as u32);
+        let word = format!("j{i}");
+        cache.mark_uncertifiable(key, &word);
+        cache.mark_uncertifiable(key, &word);
+    }
+    let kept: usize = cache.uncertifiable.values().map(|set| set.len()).sum();
+    assert_eq!(kept, MAX_WORD_CACHE_ENTRIES);
+    assert_eq!(cache.len(), kept);
+    cache.insert(
+        key,
+        "a",
+        CachedWord {
+            glyphs: Box::default(),
+            cluster_count: 0,
+            safe_interior_clusters: Box::default(),
+            concat_safe: false,
+        },
+    );
+    assert_eq!(cache.len(), 1);
+    assert!(cache.uncertifiable.is_empty());
+}
 
-    fonts.clear_environment_caches();
-    let third = fonts.space_advance(id, |face| {
-        calls += 1;
-        let string = attributed(&[0x20], face, None);
-        CtTypesetter::new(&string, None)
-            .line(
-                CFRange {
-                    location: 0,
-                    length: 1,
-                },
-                0.0,
-            )
-            .expect("space line")
-            .width()
-    });
-    assert_eq!(calls, 2);
-    assert_eq!(third, first);
+#[test]
+fn tokenization_releases_the_utf16_offset_table_at_the_limit() {
+    let mut shaper = CoreTextShaper::default();
+    let text = "é".repeat(SCRATCH_HIGH_WATER / 2);
+    shaper.word_boundaries(&text, Lang(0)).unwrap();
+    assert!(shaper.scratch.utf16.bytes.capacity() <= SCRATCH_HIGH_WATER);
+}
+
+#[test]
+fn unavailable_tokenizer_skips_scratch_allocation() {
+    let mut shaper = CoreTextShaper::default();
+    shaper.tokenizers.insert(Lang(0), None);
+    assert!(shaper.word_boundaries(&"a".repeat(4096), Lang(0)).is_none());
+    assert_eq!(shaper.scratch.utf16.units.capacity(), 0);
+}
+
+#[test]
+fn fallback_reuse_releases_large_certification_buffers() {
+    let mut shaper = CoreTextShaper::default();
+    let style = FontStyle::default();
+    let text = "word ".repeat(500) + "😀";
+    let runs = shaper.fallback(&text, &style, Lang(0));
+    let (range, font) = &runs[0];
+    assert!(range.len() > SCRATCH_HIGH_WATER);
+    shaper.shape(&make_ltr_req(&text[range.clone()], *font, style.features));
+    assert!(shaper.scratch.clusters.capacity() <= SCRATCH_HIGH_WATER);
 }

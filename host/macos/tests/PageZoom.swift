@@ -127,7 +127,7 @@ MainActor.assumeIsolated {
   wrapper.frame = NSMakeRect(0, 0, 250, 125)
   precondition(panel.frame.size == NSMakeSize(200, 100))
   precondition(view.bounds.size == NSMakeSize(640, 480))
-  precondition(view.pageZoom.insets(view.safeAreaInsets).top == top / 1.25)
+  precondition(view.safeAreaInsets.top == top / 1.25 && view.windowInsets.top == top)
   precondition(window.backingScaleFactor == backing && macRasterScale(child, 2) == 2.5)
   precondition(child.frame == container.bounds && child.frame.size == NSMakeSize(120, 40))
   let frame = child.convert(child.bounds, to: nil)
@@ -165,10 +165,10 @@ MainActor.assumeIsolated {
       content.addSubview(view)
     }
     let source = WindowSource()
-    let plain = source.sample(view, safe: view.safeAreaInsets, view.pageZoom)
+    let plain = source.sample(view, safe: view.windowInsets, view.pageZoom)
     precondition(plain.content!.x > 0 && plain.screen != nil)
     view.zoom(2)
-    let zoomed = source.sample(view, safe: view.safeAreaInsets, view.pageZoom)
+    let zoomed = source.sample(view, safe: view.windowInsets, view.pageZoom)
     precondition(zoomed.content! == plain.content! / 2 && zoomed.screen! == plain.screen! / 2)
     precondition(zoomed.frames == plain.frames)
   }

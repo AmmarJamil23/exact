@@ -548,7 +548,7 @@ async fn tailored_from(
                        state: BreakState,
                        next: [Option<Token>; 3],
                        ascii: bool| {
-        let config = at(byte - if ascii { 1 } else { before.len_utf8() });
+        let config = at(byte - before.len_utf8());
         let right = next[0];
         let kind = if mandatory(a) {
             BreakKind::Forced
@@ -573,13 +573,11 @@ async fn tailored_from(
                 || config.white_space == WhiteSpace::BreakSpaces && matches!(before, ' ' | '\t')
             {
                 true
-            } else if matches!(after, ' ' | '\t')
-                || (!ascii && before == '\u{ad}' && after == '\u{ad}')
-            {
+            } else if matches!(after, ' ' | '\t') || before == '\u{ad}' && after == '\u{ad}' {
                 false
-            } else if matches!(before, ' ' | '\t') || (!ascii && before == '\u{ad}') {
+            } else if matches!(before, ' ' | '\t' | '\u{ad}') {
                 true
-            } else if !ascii && a == SA && b == SA && config.word_break != WordBreak::BreakAll {
+            } else if a == SA && b == SA && config.word_break != WordBreak::BreakAll {
                 words.binary_search(&byte).is_ok()
             } else if matches!(config.word_break, WordBreak::KeepAll | WordBreak::BreakAll)
                 && word(state.last.unwrap().class)
@@ -602,14 +600,7 @@ async fn tailored_from(
             {
                 false
             } else if before == '-' && after.is_ascii_digit() {
-                if ascii {
-                    byte >= 2 && text.as_bytes()[byte - 2].is_ascii_alphanumeric()
-                } else {
-                    text[..byte - 1]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| c.is_ascii_alphanumeric())
-                }
+                byte >= 2 && text.as_bytes()[byte - 2].is_ascii_alphanumeric()
             } else {
                 right.is_some_and(|t| state.allows(t, next[1], next[2]))
             };
@@ -634,7 +625,7 @@ async fn tailored_from(
     };
     let bytes = text.as_bytes();
     if matches!(clusters, grapheme::GraphemeBounds::EveryByte(n) if *n == bytes.len())
-        && is_plain_ascii_tokens(bytes)
+        && is_plain_ascii_tokens(bytes, work).await
     {
         let mut byte = 1usize;
         while byte <= bytes.len() {
@@ -663,16 +654,8 @@ async fn tailored_from(
         work,
     )
     .await;
-    let owned_bounds;
-    let slice: &[usize] = match clusters {
-        grapheme::GraphemeBounds::EveryByte(len) => {
-            owned_bounds = (1..=*len).collect::<Vec<_>>();
-            &owned_bounds
-        }
-        grapheme::GraphemeBounds::Explicit(bounds) => bounds,
-    };
     let mut i = 0;
-    for byte in slice.iter().copied().filter(|&b| b != 0) {
+    for byte in clusters.iter().skip(1) {
         charge!(work);
         while tokens.get(i).is_some_and(|p| p.0 < byte) {
             charge!(work);

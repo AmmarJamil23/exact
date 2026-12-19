@@ -30,37 +30,59 @@ fn a_burst_releases_idle_shaping_but_keeps_pending_tickets() {
 }
 
 #[test]
-fn transactional_commit_trims_post_burst_work_shaping_and_leaf_memos() {
+fn a_large_memo_table_is_released_in_steps() {
     let mut state = JobState::default();
-    let mut work = Box::<Work>::default();
-    work.dirty_prev.reserve(512);
-    work.stack.reserve(128);
-    work.cold_obs.records.reserve(512);
-    work.cold_obs.bookmarks.reserve(512);
-    state.shaping = Some(Box::new(ShapeTables::default()));
-    let node = NodeKey {
-        index: 0,
-        generation: 0,
-    };
-    state.leaf_memos.insert(
-        node,
-        crate::fragment::LeafMemo::empty(Epoch(1), EnvRevision(1)),
-    );
+    for index in (0..4096).step_by(256) {
+        state.leaf_memos.insert(
+            NodeKey {
+                index,
+                generation: 0,
+            },
+            LeafMemo::empty(Epoch(1), EnvRevision(1)),
+        );
+    }
     state.caches_peak = 512;
-    state.txn.active = true;
-    state.recycle_work(work);
-    // Mid-transaction recycle must not drop caches before commit.
-    assert!(state.shaping.is_some());
-    assert!(state.leaf_memos.get(&node).is_some());
+    state.recycle_work(Box::default());
+    assert!(state.leaf_memos.is_empty());
+    assert_eq!(state.drain_releases(1), 1);
+    assert!(state.drain_releases(32) > 0);
+}
 
-    // Ending the transaction triggers post-burst reclamation.
-    state.txn.active = false;
-    state.trim_post_burst();
-    let spare = state.spare_work.as_ref().unwrap();
-    assert!(spare.dirty_prev.capacity() <= 32);
-    assert!(spare.stack.capacity() <= 16);
-    assert!(spare.cold_obs.records.capacity() <= 64);
-    assert!(spare.cold_obs.bookmarks.capacity() <= 32);
-    assert!(state.shaping.is_none());
-    assert!(state.leaf_memos.get(&node).is_none());
+#[test]
+fn a_transactional_burst_trims_idle_work_after_commit_or_rollback() {
+    for rollback in [false, true] {
+        let mut job = LayoutReleases::default().into_job(
+            1,
+            1,
+            SimpleTree::default(),
+            SolverRegistry::new(|_, _| unreachable!()),
+        );
+        job.begin_txn();
+        let arena = job.state.arena.clone();
+        let mut keys = Vec::new();
+        for _ in 0..160 {
+            let key = job.txn_insert(None, BoxStyle::default());
+            job.state.caches.cache_for(&arena, key);
+            keys.push(key);
+        }
+        let mut work = job.state.work();
+        work.stack.reserve(128);
+        job.state.shaping = Some(Box::new(ShapeTables::default()));
+        job.state.recycle_work(work);
+        assert!(job.state.shaping.is_some());
+        if rollback {
+            while job.rollback_txn(&mut Budget::new(1)).is_none() {}
+        } else {
+            while !job.commit_txn(&mut Budget::new(1)) {}
+            assert!(job.state.shaping.is_some());
+            job.begin_txn();
+            for key in keys {
+                job.txn_remove_begin(key);
+                while !job.txn_remove_step() {}
+            }
+            while !job.commit_txn(&mut Budget::new(1)) {}
+        }
+        assert!(job.state.shaping.is_none(), "rollback={rollback}");
+        assert!(job.state.spare_work.as_ref().unwrap().stack.capacity() <= 16);
+    }
 }

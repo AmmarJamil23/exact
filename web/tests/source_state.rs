@@ -805,8 +805,9 @@ fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
     let mut steps = mounted_steps(1, 2);
     let session = json!({"reply":0,"headers":{"Exact-Login":"none","Cache-Control":"no-store"},"body":{"state":"signed-out","subject":"","error":""}});
     steps.as_array_mut().unwrap().insert(0, session);
+    let page = |html: &str| json!({"html":html,"steps":steps,"ids":MOUNTED_IDS});
     let run = |html: &str| {
-        let mut seen = hostless(&json!({"html":html,"steps":steps,"ids":MOUNTED_IDS})).unwrap();
+        let mut seen = hostless(&page(html)).unwrap();
         assert_eq!(seen["requests"][0], "https://app.example/auth/session");
         assert_eq!(seen["requests"][1], "https://cards.example/a");
         seen["frames"].as_array_mut().unwrap().remove(0);
@@ -818,6 +819,15 @@ fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
         assert_eq!(html.matches(ACCOUNT_GATE).count(), 1, "{development}");
         assert_eq!(html.matches(STAND_IN_BACK).count(), 1, "{development}");
         assert_eq!(run(&html), Vec::<String>::new(), "{development}");
+        // Account reset reads the mutation table even when the page never sends.
+        assert_eq!(html.matches(",mutations=[]").count(), 1, "{development}");
+        let seeded = html.replacen(",mutations=[]", "", 1);
+        let error = hostless(&page(&seeded)).unwrap_err();
+        assert!(
+            error.contains("ReferenceError") && error.contains("mutations"),
+            "{error}"
+        );
+
         // Seed a wrapper that loses the row when calling its gate.
         let found = run(&html.replace(ACCOUNT_GATE, "gate(item)"));
         assert!(kept_the_old_answer(&found), "{development}: {found:?}");

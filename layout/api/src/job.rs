@@ -1397,7 +1397,9 @@ impl JobState {
         work.requested = 0;
         work.received = 0;
         self.spare_work = Some(work);
-        self.trim_post_burst();
+        if !self.txn.active {
+            self.trim_post_burst();
+        }
     }
     pub(crate) fn retire(&self, mut work: Box<Work>) {
         work.release = None;

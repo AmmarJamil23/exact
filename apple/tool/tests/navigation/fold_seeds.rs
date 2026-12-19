@@ -11,8 +11,20 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 43] {
+) -> [(PathBuf, &'static str, bool); 45] {
     [
+        (
+            "window_adjustment",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "scroll.contentInsetAdjustmentBehavior == .automatic",
+            "window padding moved an adjusted reader",
+        ),
+        (
+            "window_manual",
+            "scroll.contentInsetAdjustmentBehavior != .never",
+            "true",
+            "window padding undid a manual scroll",
+        ),
         (
             "unchanged_outlet",
             "settleWindowPlacement(self, from: previous)",

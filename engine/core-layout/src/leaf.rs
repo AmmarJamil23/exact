@@ -22,7 +22,7 @@ mod reservation;
 #[cfg(exact_select_control)]
 mod select;
 mod width_cache;
-use width_cache::{MultiRunLeaf, TypographicLeaf};
+use width_cache::TypographicLeaf;
 
 pub(crate) struct CoreLeaf {
     kind: LayoutKind,
@@ -145,11 +145,6 @@ impl CoreLeaf {
         match self.kind {
             LayoutKind::Button => {
                 let [def_w, def_h] = native_button_size();
-                let button = |w, h| {
-                    let mut metrics = control(w, h);
-                    metrics.contributions[0].min_content = u(w.min(def_w));
-                    metrics
-                };
                 // A symbol caption has no independent box. The platform measures
                 // the whole face, including spacing between the symbol and title.
                 let points = |p: f32| {
@@ -159,6 +154,8 @@ impl CoreLeaf {
                     .natural()
                     .map(|(w, h)| (points(w), points(h)))
                     .unwrap_or_default();
+                let mut w = def_w.max(face_w);
+                let mut h = def_h.max(face_h);
                 if let Some(chrome) = self.button_chrome() {
                     let label = self.text.trim();
                     if !label.is_empty() {
@@ -168,18 +165,10 @@ impl CoreLeaf {
                             let mut text_h = measured.height.max(0);
                             if let Some(p) = pts {
                                 if p[0] >= 0.0 {
-                                    if let Ok(rw) =
-                                        LayoutUnit::from_f64(f64::from(p[0]), Rounding::Ceil)
-                                    {
-                                        text_w = text_w.max(rw.raw());
-                                    }
+                                    text_w = text_w.max(points(p[0]));
                                 }
                                 if p[1] >= 0.0 {
-                                    if let Ok(rh) =
-                                        LayoutUnit::from_f64(f64::from(p[1]), Rounding::Ceil)
-                                    {
-                                        text_h = text_h.max(rh.raw());
-                                    }
+                                    text_h = text_h.max(points(p[1]));
                                 }
                             }
                             // Native titles round outward. A fractional button can round
@@ -188,13 +177,14 @@ impl CoreLeaf {
                             if chrome.standard && pts.is_some() {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            let max_w = text_w.saturating_add(chrome_x).max(face_w);
-                            let h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
-                            return Ok(button(max_w, h));
+                            w = text_w.saturating_add(chrome_x).max(face_w);
+                            h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
                         }
                     }
                 }
-                return Ok(button(def_w.max(face_w), def_h.max(face_h)));
+                let mut m = control(w, h);
+                m.contributions[0].min_content = u(w.min(def_w));
+                return Ok(m);
             }
             k if k.is_form_control() => {
                 let [w, h] = form_control_size(k).unwrap_or([0, 0]);
@@ -288,19 +278,14 @@ impl CoreLeaf {
                     }
                     m
                 };
-                let nat_h = if multiline {
-                    if let Some((rows, _)) = self.natural() {
-                        if rows.is_finite() && rows >= 1.0 && (rows - 2.0).abs() > f32::EPSILON {
-                            ((f64::from(nat.height) * f64::from(rows) / 2.0) + 0.5) as i32
-                        } else {
-                            nat.height
-                        }
-                    } else {
-                        nat.height
-                    }
-                } else {
-                    nat.height
-                };
+                let nat_h = self
+                    .natural()
+                    .filter(|&(r, _)| {
+                        multiline && r.is_finite() && r >= 1.0 && (r - 2.0).abs() > f32::EPSILON
+                    })
+                    .map_or(nat.height, |(r, _)| {
+                        ((f64::from(nat.height) * f64::from(r) / 2.0) + 0.5) as i32
+                    });
                 self.first_line.set(nat.baseline);
                 return Ok(with_baseline(u(nat.width), u(nat_h), u(nat.baseline)));
             }
@@ -517,8 +502,9 @@ impl super::CoreLayoutDriver {
         let label = matches!(kind, LayoutKind::Text | LayoutKind::AbsentText);
         let transform = style.text_transform();
         let text = if label && transform != 0 {
-            let transformed = exact_core::style_ir::apply_text_transform(text, transform);
-            DriverText::from_owned(transformed.into_owned())
+            DriverText::from_owned(
+                exact_core::style_ir::apply_text_transform(text, transform).into_owned(),
+            )
         } else {
             text.clone()
         };
@@ -552,20 +538,12 @@ impl super::CoreLayoutDriver {
             self.measurer.clone(),
             self.asked.clone(),
         );
-        if let Some(runs) = self
-            .text_runs
-            .get(&id)
-            .filter(|_| matches!(kind, LayoutKind::Text | LayoutKind::AbsentText))
-        {
-            let typography = self
-                .typography
-                .is_some()
-                .then(|| style.measurement_typography())
-                .flatten();
-            Rc::new(MultiRunLeaf {
+        if let Some(runs) = self.text_runs.get(&id).filter(|_| label) {
+            let typography = self.typography.and_then(|_| style.measurement_typography());
+            Rc::new(TypographicLeaf {
                 base: leaf,
                 typography,
-                runs: runs.clone(),
+                runs: Some(runs.clone()),
             })
         } else {
             match self.typography {
@@ -636,25 +614,22 @@ impl super::CoreLayoutDriver {
         if !matches!(kind, LayoutKind::Text | LayoutKind::AbsentText) {
             return Err(CoreFault::TypeMismatch);
         }
-        let next: Option<Rc<[OwnedTextRun]>> = match runs {
-            Some(boxed) => {
-                if boxed.is_empty() {
-                    None
-                } else {
-                    for run in boxed.iter() {
-                        if !run.size.is_finite()
-                            || run.size <= 0.
-                            || run.leading.is_some_and(|l| !l.is_finite() || l < 0.)
-                            || !run.letter_spacing.is_finite()
-                        {
-                            return Err(CoreFault::MalformedStyle);
-                        }
-                    }
-                    Some(Rc::from(boxed))
-                }
-            }
-            None => None,
-        };
+        let next: Option<Rc<[OwnedTextRun]>> = runs
+            .filter(|b| !b.is_empty())
+            .map(|boxed| {
+                let valid = |r: &OwnedTextRun| {
+                    r.size.is_finite()
+                        && r.size > 0.
+                        && r.leading.is_none_or(|l| l.is_finite() && l >= 0.)
+                        && r.letter_spacing.is_finite()
+                };
+                boxed
+                    .iter()
+                    .all(valid)
+                    .then(|| Rc::from(boxed))
+                    .ok_or(CoreFault::MalformedStyle)
+            })
+            .transpose()?;
         if self.text_runs.get(&id).map(|r| r.as_ref()) == next.as_deref() {
             return Ok(());
         }
@@ -662,13 +637,10 @@ impl super::CoreLayoutDriver {
         if self.txn_active && self.text_runs_before.is_none() {
             self.text_runs_before = Some(self.text_runs.clone());
         }
-        match next {
-            Some(runs) => {
-                self.text_runs.insert(id, runs);
-            }
-            None => {
-                self.text_runs.remove(&id);
-            }
+        if let Some(runs) = next {
+            self.text_runs.insert(id, runs);
+        } else {
+            self.text_runs.remove(&id);
         }
         if let Some(key) = key {
             if self.is_tier2_text(kind, &meta.style) {
@@ -709,10 +681,8 @@ impl super::CoreLayoutDriver {
         ) {
             return Err(CoreFault::TypeMismatch);
         }
-        if let Some((w, h)) = size {
-            if !(w.is_finite() && h.is_finite() && w > 0. && h > 0.) {
-                return Err(CoreFault::MalformedStyle);
-            }
+        if size.is_some_and(|(w, h)| !(w.is_finite() && h.is_finite() && w > 0. && h > 0.)) {
+            return Err(CoreFault::MalformedStyle);
         }
         if self.intrinsic.get(&id).copied() == size {
             return Ok(());
@@ -739,7 +709,11 @@ pub(crate) type Typography = fn(CoreLeaf, &ComputedStyle) -> Rc<dyn MeasureLeaf>
 
 pub(crate) fn enable_typography(driver: &mut super::CoreLayoutDriver) {
     driver.typography = Some(|base, style| match style.measurement_typography() {
-        Some(typography) => Rc::new(TypographicLeaf { base, typography }),
+        Some(t) => Rc::new(TypographicLeaf {
+            base,
+            typography: Some(t),
+            runs: None,
+        }),
         None => Rc::new(base),
     });
 }
@@ -846,7 +820,11 @@ pub fn with_typography(driver: Box<dyn LayoutDriver>) -> Result<Box<dyn LayoutDr
 /// The leaf a node with these measurement typography rows is given.
 #[cfg(test)]
 pub(crate) fn styled(base: CoreLeaf, typography: TypographyRows) -> Rc<dyn MeasureLeaf> {
-    Rc::new(TypographicLeaf { base, typography })
+    Rc::new(TypographicLeaf {
+        base,
+        typography: Some(typography),
+        runs: None,
+    })
 }
 
 #[cfg(test)]

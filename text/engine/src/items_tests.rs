@@ -30,3 +30,17 @@ fn reading_items_between_appends_keeps_the_contiguous_view() {
         );
     }
 }
+
+#[test]
+fn plain_text_chunks_preserve_scalar_offsets_and_the_paragraph_hash() {
+    for text in ["a".repeat(1024), "a".repeat(255) + "🚀é" + &"b".repeat(600)] {
+        let mut work = crate::work::Work::scheduled(Default::default());
+        let flow = crate::work::finish(Flow::from_plain_text_steps(&text, &mut work));
+        assert_eq!(flow.text, exact_layout::ShapeParagraph::from(text.as_str()));
+        assert!(flow
+            .cells
+            .iter()
+            .map(|cell| (cell.byte(), cell.ch()))
+            .eq(text.char_indices()));
+    }
+}

@@ -79,8 +79,6 @@ pub struct Fonts {
     attrs_cache: FastHashMap<(FontId, Lang), CfDictionary>,
     /// Cached metrics per sized `FontId`.
     metrics_cache: FastHashMap<FontId, FontMetrics>,
-    /// Cached ASCII space advances per sized `FontId` for tab-stop intervals.
-    space_advances: FastHashMap<FontId, f64>,
     /// The fonts Core Text has reported for runs, by address.
     met: FastHashMap<usize, (CtFont, FontId)>,
     langs: Vec<(String, CfString)>,
@@ -108,7 +106,6 @@ impl Fonts {
             sized: FastHashMap::default(),
             attrs_cache: FastHashMap::default(),
             metrics_cache: FastHashMap::default(),
-            space_advances: FastHashMap::default(),
             met: FastHashMap::default(),
             langs: vec![],
         }
@@ -340,7 +337,6 @@ impl Fonts {
         self.sized = FastHashMap::default();
         self.attrs_cache = FastHashMap::default();
         self.metrics_cache = FastHashMap::default();
-        self.space_advances = FastHashMap::default();
         self.met = FastHashMap::default();
         self.generic_faces = [None; 16];
         self.custom_resolved = FastHashMap::default();
@@ -350,19 +346,6 @@ impl Fonts {
             self.faces[idx as usize] = Face::new(font.postscript_name(), font);
         }
         self.faces[0] = Face::new(sys.postscript_name(), sys);
-    }
-    pub(crate) fn space_advance(
-        &mut self,
-        id: FontId,
-        measure: impl FnOnce(&CtFont) -> f64,
-    ) -> f64 {
-        let id = self.concrete_id(id);
-        if let Some(&width) = self.space_advances.get(&id) {
-            return width;
-        }
-        let width = measure(self.font(id));
-        self.space_advances.insert(id, width);
-        width
     }
     /// Resolves a generic or custom-stack font handle to its concrete
     /// catalogue `FontId` when callers query `metrics` or `font` directly before `fallback`.

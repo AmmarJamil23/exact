@@ -476,6 +476,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
         "DeleteDismissal.swift",
         "LinkOffer.swift",
         "FieldKeys.swift",
+        "MarkdownMenu.swift",
         "SessionChain.swift",
         "NativeChain.swift",
         "ViewGeometry.swift",
@@ -507,6 +508,7 @@ fn swift_observers_count_toward_the_host_and_presenters_count_toward_both_limits
             "{presenter} applies revisions"
         );
     }
+    assert!(NON_APPLIER.contains(&"TextAreaSelection.swift"));
 }
 
 #[test]

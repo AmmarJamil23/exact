@@ -4110,6 +4110,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [-32, "Let AppKit inherit safe areas from the zoomed session and remove the per-scroll projection and duplicate pane reading (LLP 1252 D3)."],
   [1, "Exclude the UIKit grouped cell reading from the AppKit archive (LLP 1263.004 D5)."],
   [6, "Share the AppKit presenter height observation between dialog and route sheets (LLP 1252 D3)."],
   [11, "Track the native height of the immediate AppKit route presenter until a manual resize or dismissal (LLP 1252 D3)."],

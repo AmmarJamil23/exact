@@ -1,6 +1,7 @@
 //! Apple timings are resolved once per plan and gated per mounted row. Rotation, scale,
 //! opacity and dimensions come from the mounted row, including in keyed lists.
 pub use crate::paint::rotates;
+pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
 pub mod literals;
 use crate::sites::{enclosing, literal_prop};
@@ -12,8 +13,6 @@ use exact_plan::{
 pub use exact_scene::TransitionTiming;
 use exact_schema::{PropId, StyleId};
 use std::{borrow::Cow, collections::BTreeMap};
-
-pub use crate::UIKIT_GROUPED_ROW_INSET;
 
 /// Active policies, sorted by declaration, including drag handles and their targets.
 pub type Policies = Box<[(u32, Presentation)]>;

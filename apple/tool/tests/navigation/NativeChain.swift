@@ -338,7 +338,43 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func windowPadding() {
+    for mode in [
+      UIScrollView.ContentInsetAdjustmentBehavior.automatic, .always, .scrollableAxes, .never,
+    ] {
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+      host.snapshot?.header.revision = 9
+      let list = UIScrollView(frame: host.bounds)
+      list.contentSize = CGSize(width: 375, height: 1600)
+      host.addSubview(list)
+      host.views[11] = list
+      host.locateScrollInset(11, under: host)
+      host.policy = .init(mode: mode)
+      host.used = ExactSafeAreaInsets(top: 140, right: 0, bottom: 90, left: 0)
+      host.terms.overlap.top = 86
+      host.padding.top = 28
+      host.applyReportedInsets()
+      list.contentOffset.y = 220
+
+      // The window loses its top band before the next sample. With native
+      // adjustment off, the same movement belongs to the reader.
+      host.viewportInsets.top = 28
+      host.scheduleViewportUpdate()
+      list.contentOffset.y = 224
+      host.terms.overlap.top = 82
+      host.padding.top = 0
+      host.applyReportedInsets()
+      if mode == .never {
+        check(list.contentOffset.y == 224, "window padding undid a manual scroll")
+      } else {
+        check(list.contentOffset.y == 220, "window padding moved an adjusted reader")
+      }
+      drainOwnerReports()
+    }
+  }
+
   static func unchangedPlacement() {
+    windowPadding()
     let old = CGSize(width: 466, height: 678)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
     let host = SessionView(frame: window.bounds)

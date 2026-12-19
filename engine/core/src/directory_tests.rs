@@ -180,3 +180,12 @@ fn heap_owning_values_preserve_stationary_sibling_pointer_identity_on_cow() {
     assert_eq!(dir.get(2).unwrap().as_slice(), &[50, 60]);
     assert_eq!(snap.get(2).unwrap().as_slice(), &[30, 40]);
 }
+
+#[test]
+fn a_vector_entry_fits_in_the_space_of_a_branch() {
+    use core::mem::size_of;
+    assert_eq!(
+        size_of::<super::Node<Vec<u8>>>(),
+        size_of::<super::Node<()>>()
+    );
+}

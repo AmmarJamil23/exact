@@ -3,8 +3,10 @@
 use crate::no_std_prelude::*;
 use crate::{
     bidi::Paragraph,
+    grapheme::{boundary_steps_compact, GraphemeBounds},
     items::{Cell, Flow, ItemKind},
 };
+use alloc::borrow::Cow;
 use core::ops::Range;
 use exact_layout::{
     BidiLevel, Direction, FontId, LayoutUnit, NodeKey, Shaper, TextStyle, VerticalAlign,
@@ -364,13 +366,8 @@ pub fn itemize(
 ) -> Result<Itemization, exact_layout::LayoutRefusal> {
     crate::work::finish(async {
         let work = &mut Default::default();
-        let bounds = crate::grapheme::boundary_steps_compact(
-            &flow.text,
-            flow.cells.len(),
-            Some(flow.is_ascii()),
-            work,
-        )
-        .await;
+        let bounds =
+            boundary_steps_compact(&flow.text, flow.cells.len(), Some(flow.is_ascii()), work).await;
         itemize_steps(flow, styles, bidi, &bounds, shaper, work).await
     })
 }
@@ -378,7 +375,7 @@ pub(crate) async fn itemize_steps(
     flow: &Flow,
     styles: &[TextStyle],
     bidi: &Paragraph,
-    bounds: &crate::grapheme::GraphemeBounds,
+    bounds: &GraphemeBounds,
     shaper: &mut dyn Shaper,
     work: &mut crate::work::Work,
 ) -> Result<Itemization, exact_layout::LayoutRefusal> {
@@ -544,7 +541,7 @@ async fn fallback_runs(
     flow: &Flow,
     scripts: &Scripts,
     cells: Range<usize>,
-    paragraph_bounds: &crate::grapheme::GraphemeBounds,
+    paragraph_bounds: &GraphemeBounds,
     run: Run,
     style: &TextStyle,
     shaper: &mut dyn Shaper,
@@ -565,18 +562,13 @@ async fn fallback_runs(
     let mut at = 0;
     while at < text.len() {
         let (target_end, next) = if text.len() - at > limit {
-            let (bounds, origin) = match bounds.as_ref().unwrap() {
-                RunBounds::Borrowed(b, o) => (*b, *o),
-                RunBounds::Owned(b) => (b, 0),
-            };
-            let (last, after) = match bounds {
-                crate::grapheme::GraphemeBounds::EveryByte(len) => {
-                    let end = (origin + at + limit).min(*len);
-                    (end, end + 1)
-                }
-                crate::grapheme::GraphemeBounds::Explicit(v) => {
-                    let i = v.partition_point(|&byte| byte <= origin + at + limit);
-                    (v[i - 1], *v.get(i).unwrap_or(&v[i - 1]))
+            let (bounds, origin) = bounds.as_ref().unwrap();
+            let cut = origin + at + limit;
+            let (last, after) = match &**bounds {
+                GraphemeBounds::EveryByte(_) => (cut, cut + 1),
+                GraphemeBounds::Explicit(v) => {
+                    let i = v.partition_point(|&byte| byte <= cut);
+                    (v[i - 1], v[i])
                 }
             };
             let end = last - origin;
@@ -620,39 +612,35 @@ async fn fallback_runs(
             assert!(
                 end == text.len()
                     || (end == target_end && end != next)
-                    || bounds.as_ref().is_some_and(|b| match b {
-                        RunBounds::Borrowed(bounds, origin) => bounds.contains(origin + end),
-                        RunBounds::Owned(bounds) => bounds.contains(end),
-                    }),
+                    || bounds
+                        .as_ref()
+                        .is_some_and(|(bounds, origin)| bounds.contains(origin + end)),
                 "fallback split a grapheme"
             );
             consumed = range.end;
             let end = if end == target_end { next } else { end };
             let abs_start = run.bytes.start + start;
             let abs_end = run.bytes.start + end;
-            let stitch_first = at != 0 && range.start == 0;
-            let mut push_seg = |s: usize, e: usize, script: Script, first: &mut bool| {
-                if *first && stitch_first {
+            let mut stitch_first = at != 0 && range.start == 0;
+            let mut push_segment = |bytes: Range<usize>, script: Script| {
+                if core::mem::take(&mut stitch_first) {
                     if let Some(prev) = runs
                         .last_mut()
                         .filter(|p| p.font == font && p.script == script)
                     {
-                        prev.bytes.end = e;
-                        *first = false;
+                        prev.bytes.end = bytes.end;
                         return;
                     }
                 }
                 runs.push(Run {
-                    bytes: s..e,
+                    bytes,
                     font,
                     script,
                     ..run
                 });
-                *first = false;
             };
             let mut seg_start = abs_start;
             let mut seg_script;
-            let mut first_piece = true;
             if let Scripts::Uniform(s) = *scripts {
                 seg_script = s;
             } else {
@@ -670,7 +658,7 @@ async fn fallback_runs(
                     let c_byte = flow.cells[cell_cursor].byte();
                     let c_script = scripts.get(cell_cursor);
                     if c_script != seg_script && c_byte > seg_start {
-                        push_seg(seg_start, c_byte, seg_script, &mut first_piece);
+                        push_segment(seg_start..c_byte, seg_script);
                         seg_start = c_byte;
                         seg_script = c_script;
                     } else if c_byte == seg_start {
@@ -680,7 +668,7 @@ async fn fallback_runs(
                 }
             }
             if seg_start < abs_end {
-                push_seg(seg_start, abs_end, seg_script, &mut first_piece);
+                push_segment(seg_start..abs_end, seg_script);
             }
         }
         assert_eq!(
@@ -693,24 +681,22 @@ async fn fallback_runs(
     Ok(())
 }
 
-enum RunBounds<'a> {
-    Borrowed(&'a crate::grapheme::GraphemeBounds, usize),
-    Owned(crate::grapheme::GraphemeBounds),
-}
-
 /// A style or bidi split inside a grapheme starts a run with its own initial
 /// segmentation state. Other runs can use the paragraph's boundary table.
 async fn run_boundaries<'a>(
-    paragraph: &'a crate::grapheme::GraphemeBounds,
+    paragraph: &'a GraphemeBounds,
     start: usize,
     text: &str,
     scalars: usize,
     work: &mut crate::work::Work,
-) -> RunBounds<'a> {
+) -> (Cow<'a, GraphemeBounds>, usize) {
     if paragraph.contains(start) {
-        RunBounds::Borrowed(paragraph, start)
+        (Cow::Borrowed(paragraph), start)
     } else {
-        RunBounds::Owned(crate::grapheme::boundary_steps_compact(text, scalars, None, work).await)
+        (
+            Cow::Owned(boundary_steps_compact(text, scalars, None, work).await),
+            0,
+        )
     }
 }
 

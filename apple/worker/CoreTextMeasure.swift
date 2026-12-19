@@ -210,29 +210,29 @@ final class WorkerCoreTextMeasurer {
       let fontKey = FontKey(
         size: run.style.size.bitPattern, weight: run.style.weight, slant: run.style.slant,
         family: run.style.family, numeric: run.style.numeric)
-      var singleKey: SingleLineKey? = nil
-      var cacheKey: CacheKey? = nil
+      let cacheKey: CacheKey?
       if text.utf8.count <= Self.previewLimit {
         let base = SingleLineKey(
           text: TextBytes(value: text), font: fontKey,
           lineHeightBits: Float(fixedLH ?? -1).bitPattern, clamp: UInt32(clamp),
           spacingBits: run.style.spacing.bitPattern, whitespace: paragraph.whitespace,
           alignment: paragraph.alignment, direction: paragraph.direction)
-        if let entry = singleLine[base],
-          labelWidth.isInfinite || (labelWidth > 0 && entry.advance <= CGFloat(labelWidth)),
-          hostText != nil || width.isInfinite || (width > 0 && entry.advance <= CGFloat(width)),
-          !(clamp == 1 && labelWidth.isFinite && labelWidth > 0 && Self.hasNonAsciiPrefix64(text))
-        {
-          return entry.metrics
-        }
         let key = CacheKey(base: base, widthBits: cacheWidth.bitPattern)
-        if let hit = base.text.value.utf8.count <= Self.labelLimit
-          ? labels[key] : (previews[key] ?? previousPreviews[key])
-        {
+        if text.utf8.count <= Self.labelLimit {
+          // Only the Mac hook can switch to a frame for fallback glyphs in a title.
+          if let entry = singleLine[base], cacheWidth > 0, entry.advance <= CGFloat(cacheWidth),
+            !(hostText != nil && clamp == 1 && cacheWidth.isFinite
+              && Self.hasNonAsciiPrefix64(text))
+          {
+            return entry.metrics
+          }
+          if let hit = labels[key] { return hit }
+        } else if let hit = previews[key] ?? previousPreviews[key] {
           return hit
         }
-        singleKey = base
         cacheKey = key
+      } else {
+        cacheKey = nil
       }
 
       let ctFont = resolveFont(run.style)
@@ -240,10 +240,7 @@ final class WorkerCoreTextMeasurer {
       if let measured = workerSingleLabel(
         self, text, label, ctFont, run.style.spacing, CGFloat(labelWidth), clamp, fixedLH)
       {
-        if let adv = measured.singleLineAdvance, storeSingleLine(singleKey, adv, measured.metrics) {
-          return measured.metrics
-        }
-        storeCache(cacheKey, measured.metrics)
+        storeCache(cacheKey, measured.metrics, advance: measured.singleLineAdvance)
         return measured.metrics
       }
       let (naturalLH, baseAscender) = Self.fontMetrics(ctFont, fixedLH)
@@ -259,12 +256,7 @@ final class WorkerCoreTextMeasurer {
             workerTextAdvance(self, width.isFinite ? min(lineW, CGFloat(width)) : lineW))
           let result = ExactSceneMetrics(
             width: w, height: h, baseline: clampBaseline(baseAscender, height: h))
-          if fitsUnwrapped && (width.isInfinite || advance <= CGFloat(width)),
-            storeSingleLine(singleKey, advance, result)
-          {
-            return result
-          }
-          storeCache(cacheKey, result)
+          storeCache(cacheKey, result, advance: advance <= CGFloat(width) ? advance : nil)
           return result
         }
       }
@@ -375,21 +367,19 @@ final class WorkerCoreTextMeasurer {
       ?? text.utf8.prefix(64).contains { $0 >= 128 }
   }
 
-  private func storeSingleLine(
-    _ key: SingleLineKey?, _ advance: CGFloat, _ val: ExactSceneMetrics
-  ) -> Bool {
-    guard let key, key.text.value.utf8.count <= Self.labelLimit else { return false }
-    if singleLine.count >= 4_096 { singleLine.removeAll(keepingCapacity: true) }
-    singleLine[key] = (advance, val)
-    return true
-  }
-
-  private func storeCache(_ key: CacheKey?, _ val: ExactSceneMetrics) {
+  private func storeCache(_ key: CacheKey?, _ val: ExactSceneMetrics, advance: CGFloat? = nil) {
     guard let key else { return }
     let bytes = key.base.text.value.utf8.count
     if bytes <= Self.labelLimit {
-      if labels.count >= 4_096 { labels.removeAll(keepingCapacity: true) }
-      labels[key] = val
+      if labels.count + singleLine.count >= 4_096 {
+        labels.removeAll(keepingCapacity: true)
+        singleLine.removeAll(keepingCapacity: true)
+      }
+      if let advance {
+        singleLine[key.base] = (advance, val)
+      } else {
+        labels[key] = val
+      }
       return
     }
     // Keep recent rows across a rotation so a small scroll back can reuse them.
@@ -427,6 +417,7 @@ final class WorkerSessionHost {
         let retained = Unmanaged<WorkerWakeTarget>.fromOpaque(rawCtx).retain()
         DispatchQueue.main.async {
           let target = retained.takeRetainedValue()
+          // The same view can acquire a different session before this wake runs.
           guard target.host != nil else { return }
           target.view?.take()
         }

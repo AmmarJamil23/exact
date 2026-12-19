@@ -38,7 +38,7 @@ extension ExactMacAppDelegate {
           let clip = port.contentView.contentInsets
           let raw = find("reported").flatMap { host.snapshot?.text($0) } ?? ""
           let local = find("local").flatMap { host.snapshot?.node($0)?.height } ?? -1
-          let native = [pane.safeAreaInsets.top, window.contentView!.safeAreaInsets.top].map {
+          let native = [pane.safeAreaInsets.top, top].map {
             String(Int($0.rounded()))
           }.joined(separator: ",")
           let expected = top / factor + pane.additionalSafeAreaInsets.top
@@ -49,6 +49,7 @@ extension ExactMacAppDelegate {
           return host.pageZoom.factor == factor && top > 0 && port.window === window
             && abs(row - expected * factor) < 1 && abs(CGFloat(local) - expected) < 1
             && port.automaticallyAdjustsContentInsets && abs(clip.top - expected) < 0.01
+            && abs(pane.safeAreaInsets.top - expected) < 0.01
             && raw == native && abs(frame.maxX - host.bounds.maxX) < 1
             && clip.left == pane.additionalSafeAreaInsets.left
             && clip.right == pane.additionalSafeAreaInsets.right

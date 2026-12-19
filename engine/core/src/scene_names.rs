@@ -341,7 +341,7 @@ impl NodeNumbers {
         let (held, number) = self.rebound(id.slot)?;
         (held == id).then_some(number)
     }
-    /// The identity a host number was issued to, mounted or not.
+    /// The original slot for an initial number, or the recorded slot for a reused number.
     pub fn id(&self, number: u32) -> Option<SlotId> {
         if number <= crate::slot::SLOT_LIMIT {
             return Some(SlotId {
@@ -387,18 +387,19 @@ impl NodeNumbers {
         }
         Ok(())
     }
-    /// Release tracking for a node whose removal has been installed in the published projection.
-    pub fn retire(&mut self, id: SlotId, number: u32) {
+    /// Retire both number mappings and the scroll offset when a removal is installed.
+    pub fn retire(&mut self, number: u32) -> Result<SlotId, crate::CoreFault> {
+        let id = self.id(number).ok_or(crate::CoreFault::StaleSlot)?;
         self.remember_offset(id, 0.);
-        if id.generation == 0 || self.rebound(id.slot) != Some((id, number)) {
-            return;
+        if id.generation != 0 {
+            let reused = Arc::make_mut(self.reused.as_mut().expect("recorded host number"));
+            reused.rebound.remove(id.slot);
+            reused.by_number.remove(number);
+            if reused.rebound.0.is_empty() {
+                self.reused = None;
+            }
         }
-        let reused = Arc::make_mut(self.reused.as_mut().unwrap());
-        reused.rebound.remove(id.slot);
-        reused.by_number.remove(number);
-        if reused.rebound.0.is_empty() && reused.by_number.0.is_empty() {
-            self.reused = None;
-        }
+        Ok(id)
     }
     pub fn resolve(
         &self,
@@ -481,17 +482,18 @@ impl NodeNumbers {
         Ok(out)
     }
     fn prune_unmounted(&mut self, reader: &crate::scene_delta::ReaderProjection) {
+        let live = |id: SlotId| reader.current(id.slot) == Some(id);
         if let Some(reused) = &self.reused {
             let any_dead = reused
                 .rebound
                 .0
                 .iter()
                 .flat_map(|p| p.iter())
-                .any(|&(_, (id, _))| reader.get(id).is_none());
+                .any(|&(_, (id, _))| !live(id));
             if any_dead {
                 let mut next = ReusedNumbers::default();
                 for &(slot, (id, number)) in reused.rebound.0.iter().flat_map(|p| p.iter()) {
-                    if reader.get(id).is_some() {
+                    if live(id) {
                         next.rebound.insert(slot, (id, number));
                         next.by_number.insert(number, id);
                     }
@@ -500,9 +502,9 @@ impl NodeNumbers {
             }
         }
         if let Some(offsets) = &mut self.scroll_offsets {
-            if offsets.keys().any(|&id| reader.get(id).is_none()) {
+            if offsets.keys().any(|&id| !live(id)) {
                 let map = Arc::make_mut(offsets);
-                map.retain(|&id, _| reader.get(id).is_some());
+                map.retain(|&id, _| live(id));
                 if map.is_empty() {
                     self.scroll_offsets = None;
                 }

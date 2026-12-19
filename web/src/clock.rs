@@ -71,7 +71,7 @@ pub(crate) fn handoff(indices: &[usize]) -> String {
 pub(crate) fn wire(
     plan: &Plan,
     runtime: String,
-    delivery: bool,
+    writes: bool,
     handoff: bool,
     after_history: bool,
 ) -> Result<String, String> {
@@ -83,7 +83,7 @@ pub(crate) fn wire(
             .replace(HOOKS[2], "")
             .replace(HOOKS[3], ""));
     }
-    for &anchor in &HOOKS[usize::from(!delivery)..] {
+    for &anchor in &HOOKS[usize::from(!writes)..] {
         let count = runtime.matches(anchor).count();
         if count != 1 {
             return Err(format!(
@@ -132,7 +132,7 @@ pub(crate) fn wire(
             format!("({gate})||null")
         });
     }
-    let runtime = if delivery {
+    let runtime = if writes {
         runtime.replace(HOOKS[0], "c.now")
     } else {
         runtime

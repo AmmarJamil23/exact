@@ -16,3 +16,8 @@ internal class ExactGradients {
     inline fun isPainted(id: Int): Boolean = false
     inline fun paintFor(id: Int, wPx: Float, hPx: Float): Paint? = null
 }
+
+internal typealias BackdropGradient = Unit
+internal inline fun ExactGradients.backdrop(id: Int): BackdropGradient? = null
+internal inline val BackdropGradient.isOpaque: Boolean get() = false
+internal inline fun BackdropGradient.withPaint(paint: Paint, w: Float, h: Float, draw: () -> Unit) {}

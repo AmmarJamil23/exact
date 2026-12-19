@@ -181,6 +181,15 @@ fn unmount_reclaims_engine_and_publisher_heap_with_remount_parity() {
         "retained allocs crept across cycles: {idle_retained:?}"
     );
 
+    // Only reused slots need a host number index. Keeping those pages after
+    // unmount would add two sets of page allocations to the initial cycle.
+    for &(_, allocations) in &idle_retained[1..] {
+        assert!(
+            allocations <= idle_retained[0].1 + 32,
+            "reused slots retained their indexes: {idle_retained:?}"
+        );
+    }
+
     // The control reaches the same generation without ever mounting the earlier rows.
     press(&mut engine, &mut snapshot, "open");
     let mut fresh = CoreEngine::new(&plan, 1, host_inputs()).expect("fresh engine");
