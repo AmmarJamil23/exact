@@ -110,6 +110,11 @@ test('metadata refusals reserve specific advice for proven grants', () => {
   assert.match(refusal('ios', 'infoPlist', 'vendor.key'), /feedback note.*vendor.key/);
 });
 
+test('the painted benchmark refuses every Mac distribution build before compilation', () => {
+  for (const args of [['--distribution'], ['--appstore'], ['--appstore', '--ad-hoc']])
+    assert.throws(() => buildPainted({}, args, {}), /distribution requires the LLP 1149 accessibility gate/);
+});
+
 test.skipIf(process.platform !== 'darwin')('the painted Café bundle agrees with its plist and verifies after signing', () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-painted-sign-'));
   const name = dir.split('/').at(-1), root = resolve(import.meta.dir, '../..');
