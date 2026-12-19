@@ -89,3 +89,28 @@ fn give_back_reclaims_empty_pages_with_live_entries_and_reuses_holes_atomically(
     assert_eq!(pool.allocated_slots(), 0);
     assert!(pool.0.borrow().pages.pages.is_empty());
 }
+
+#[test]
+fn lowest_page_allocation_prevents_high_slab_pinning() {
+    let pool = Pool::default();
+    let mut burst: alloc::vec::Vec<_> = (0..512u32)
+        .map(|i| pool.put([u64::from(i); 16]).unwrap())
+        .collect();
+    // Keep one low slot and free both a low hole (page 0) and high burst pages (pages 16..32).
+    let keep_low = burst[0].clone();
+    burst.drain(256..);
+    burst.remove(1);
+    // Persistent allocation during a burst must land in the lowest free hole, not pin a high page.
+    let persistent = pool.put([999; 16]).unwrap();
+    assert_eq!(persistent.slot, 1);
+    burst.clear();
+    assert!(pool.give_back());
+    {
+        let s = pool.0.borrow();
+        assert_eq!(s.pages.pages.len(), 1);
+        assert_eq!(s.pages.pages.iter().flatten().count(), 1);
+        assert_eq!(s.live, 2);
+    }
+    assert_eq!(keep_low.read(|v| v[0]), 0);
+    assert_eq!(persistent.read(|v| v[0]), 999);
+}

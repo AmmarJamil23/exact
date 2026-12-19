@@ -79,7 +79,9 @@ impl LayoutJob {
 
     fn drain_turn_releases(&mut self) -> bool {
         self.state.txn.reclaim_marks(&self.state.arena);
-        self.state.trim_post_burst();
+        if self.state.trim_post_burst() {
+            self.tree.trim_post_burst();
+        }
         self.drain_releases(RELEASE_PER_CHARGE) == 0
     }
 

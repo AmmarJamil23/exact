@@ -1004,6 +1004,7 @@ pub struct SimpleTree {
     /// A node is held apart from the table, whose spare room is then a pointer wide.
     slots: Vec<(u32, Option<Box<TreeNode>>)>,
     free: Vec<u32>,
+    min_generation: u32,
     pub(crate) removed: Option<Vec<NodeKey>>,
     turn: Epoch,
     natural_gen: u64,

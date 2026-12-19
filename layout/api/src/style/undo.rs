@@ -327,7 +327,7 @@ impl SimpleTree {
         };
         let index = self.free.pop().unwrap_or_else(|| {
             let i = self.slots.len().try_into().expect("node table exhausted");
-            self.slots.push((0, None));
+            self.slots.push((self.min_generation, None));
             i
         });
         let slot = &mut self.slots[index as usize];
@@ -918,6 +918,29 @@ impl SimpleTree {
     }
     pub(crate) fn will_grow_slots(&self) -> bool {
         self.free.is_empty()
+    }
+    /// Shrink trailing empty slots after a burst drops and sort `free` so persistent
+    /// allocations reuse low indices instead of pinning high pages.
+    pub(crate) fn trim_post_burst(&mut self) {
+        let mut popped = false;
+        while self.slots.last().is_some_and(|(_, node)| node.is_none()) {
+            let (gen, _) = self.slots.pop().unwrap();
+            self.min_generation = self.min_generation.max(gen);
+            popped = true;
+        }
+        if popped {
+            let len = self.slots.len() as u32;
+            self.free.retain(|&i| i < len);
+        }
+        self.free.sort_unstable_by(|a, b| b.cmp(a));
+        let keep = (self.slots.len() + 32).max(64);
+        if self.slots.capacity() > keep * 2 {
+            self.slots.shrink_to(keep);
+        }
+        let free_keep = (self.free.len() + 32).max(64);
+        if self.free.capacity() > free_keep * 2 {
+            self.free.shrink_to(free_keep);
+        }
     }
     /// Remove a single node while capturing everything needed for exact O(1) rollback.
     /// Its children are orphaned after, by `orphan_children`.
