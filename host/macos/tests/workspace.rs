@@ -188,6 +188,11 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/BoxShadow.swift"),
             exact_scene::SHADOW_SWIFT,
             &format!("let shadowWire = {wire:?}"),
+            &format!(
+                "let macDisplayNoneMask: UInt32 = {}",
+                exact_scene::state::DISPLAYNONE
+            ),
+            include_str!("HiddenViews.swift"),
             include_str!("HotPathParity.swift"),
             include_str!("HotPathVisibility.swift"),
         ]

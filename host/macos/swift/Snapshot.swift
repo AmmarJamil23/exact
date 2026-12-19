@@ -47,7 +47,7 @@ extension Snapshot {
     }
     let isBox = n.kind == SceneKind.box.rawValue
     if isBox && MacHeaderFace.pins(n) || n.tier == .view { return .view }
-    let live = sceneLiveTables(exact_snapshot_header(raw)!)
+    let live = sceneLiveTables(exact_snapshot_header(raw))
     let base = n.tier(activeTables: live) { exact_snapshot_row(raw, $0.rawValue, UInt64(n.node)) }
     if base != .view && isBox {
       if live & SceneTable.authoredBit != 0 {

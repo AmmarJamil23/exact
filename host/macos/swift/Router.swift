@@ -40,9 +40,7 @@ final class AppRouteRoots {
 
   func contains(_ node: UInt32) -> Bool { nodes.contains(node) }
 
-  func hides(_ node: UInt32, in snapshot: Snapshot) -> Bool {
-    nodes.contains(node) && (!visible.contains(node) || macRouteCollapsed(snapshot, node))
-  }
+  func hides(_ node: UInt32) -> Bool { nodes.contains(node) && !visible.contains(node) }
 
   @MainActor func update(
     _ host: SessionView, _ snapshot: Snapshot, _ revision: Revision

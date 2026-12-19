@@ -88,9 +88,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     if !macosUsesOrigin {
       guard let bundledPlan else {
         launchParts.stop()
-        if Bundle.main.url(forResource: "plan", withExtension: "bin") == nil {
-          fputs("exact-macos: missing Resources/plan.bin\n", stderr)
-        }
+        fputs("exact-macos: cannot read Resources/plan.bin. Rebuild the app.\n", stderr)
         NSApp.terminate(nil)
         return
       }

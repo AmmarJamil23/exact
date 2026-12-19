@@ -58,19 +58,34 @@
       note.layoutIfNeeded()
       check(!caretVisible(), "the last line must start below the keyboard")
       let before = list.contentOffset
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == before, "an uncovered list followed an edit")
       body.scrollInsets.applied[8] = .init()
       body.views[9] = nil
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == before, "a retired editor moved the list")
       body.views[9] = note
       phone.current = false
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == before, "an inactive window followed an edit")
       phone.current = true
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(caretVisible(), "typing below the keyboard left the last line covered")
+      // Tapping a partly visible line changes only the selection. The
+      // enclosing list can still expose the full caret above the keyboard.
+      note.selectedRange = NSRange(location: 9, length: 0)
+      let third = note.convert(note.caretRect(for: note.selectedTextRange!.end), to: list)
+      list.contentOffset.y = third.midY + 2 - clip.height - list.adjustedContentInset.top
+      let manual = list.contentOffset
+      check(!caretVisible(), "the third line must start clipped")
+      list.simulatedDrag = true
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(list.contentOffset == manual, "a selection interrupted the reader's drag")
+      list.simulatedDrag = false
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(caretVisible(), "a selection stayed behind the docked keyboard until typing")
+      check(note.selectedRange == NSRange(location: 9, length: 0), "reveal moved the selection")
+      note.selectedRange = NSRange(location: note.text.utf16.count, length: 0)
       list.contentOffset = .zero
       panel.setNeedsLayout()
       panel.layoutIfNeeded()
@@ -78,15 +93,27 @@
       postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: openRect)
       KeyboardHost.revealCaret(in: list, owner: body, previous: 662, clearance: 662)
       check(list.contentOffset == .zero, "unchanged keyboard reclaimed a manual scroll")
+      // Document padding can pay part of the obstruction. The adjusted
+      // inset then describes more travel than the keyboard leaves visible.
+      list.contentInset.bottom -= 40
+      list.contentOffset.y = clip.minY - list.adjustedContentInset.top
+      body.scrollInsets.applied[8]?.credit.bottom = 40
+      check(caretVisible(), "the native inset alone must allow the last line")
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      let last = note.convert(note.caretRect(for: note.selectedTextRange!.end), to: list)
+      check(
+        list.bounds.inset(by: list.adjustedContentInset).maxY - 40 >= last.maxY,
+        "credited padding left the caret under the keyboard")
+      check(list.contentInset.bottom == 622, "revealing the caret rewrote the signed range")
       // A content resize spends the keyboard clearance in the frame.
       body.scrollInsets.applied.removeAll()
       list.contentInset = .zero
       list.frame = CGRect(x: 0, y: 404, width: 390, height: 100)
       list.contentOffset = .zero
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == .zero, "an unrelated port followed the keyboard")
       list.frame.size.height = 104
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(caretVisible(), "an edit stayed below the resized viewport")
       list.contentOffset = .zero
       revealResizedEditor(list, in: body)
@@ -135,13 +162,13 @@
         x: 0, y: keys.minY, width: panel.bounds.width, height: keys.height)
       floatKeys(bottomLine)
       check(list.contentOffset == .zero, "a width-only guide change moved the editor")
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(abs(cursor().maxY - keys.minY) < 1, "the editor forgot the floating guide")
       panel.fakeKeyboard.overrideFrame = keys
       list.contentOffset = .zero
       postKeyboard(UIResponder.keyboardWillHideNotification, screenRect: nil)
       postKeyboard(UIResponder.keyboardDidChangeFrameNotification, screenRect: bottomLine)
-      revealEditedCaret(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(list.contentOffset == .zero, "a stale guide reclaimed the editor after dismissal")
       panel.fakeKeyboard.overrideFrame = .zero
       floatKeys(keys.offsetBy(dx: 90, dy: 0))
@@ -157,7 +184,31 @@
       list.contentOffset = .zero
       floatKeys(keys)
       check(list.contentOffset == .zero, "duplicate floating frame reclaimed a manual scroll")
-      revealEditedCaret(note, in: body)
+      // A keyboard that starts out floating can report its original
+      // rectangle throughout a drag away from the caret and back.
+      panel.fakeKeyboard.overrideFrame = keys.offsetBy(dx: 90, dy: 0)
+      floatKeys(keys)
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(cursor() == initialCursor, "a stale floating report overruled the guide")
+      panel.fakeKeyboard.overrideFrame = keys
+      floatKeys(keys)
+      check(abs(cursor().maxY - keys.minY) < 1, "the return drag left the caret covered")
+      list.contentOffset = .zero
+      floatKeys(keys)
+      check(list.contentOffset == .zero, "a repeated drag reclaimed a manual scroll")
+      let beside = keys.offsetBy(dx: 90, dy: 0)
+      panel.fakeKeyboard.overrideFrame = beside
+      floatKeys(beside)
+      panel.fakeKeyboard.overrideFrame = keys
+      floatKeys(beside)
+      check(abs(cursor().maxY - keys.minY) < 1, "the guide lost the drag onto the caret")
+      list.contentOffset = .zero
+      floatKeys(beside)
+      check(list.contentOffset == .zero, "a stale report replayed a completed drag")
+      floatKeys(keys)
+      check(list.contentOffset == .zero, "a late report replayed a completed drag")
+      panel.fakeKeyboard.overrideFrame = .zero
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(
         cursor().intersection(keys).isEmpty && caretVisible(), "an edit stayed under floating keys")
       list.contentOffset.y = 160
@@ -166,7 +217,7 @@
       floatKeys(below)
       check(list.contentOffset.y == 160, "a floating keyboard interrupted a drag")
       list.simulatedDrag = false
-      KeyboardHost.revealFloating(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(abs(cursor().minY - below.maxY) < 1, "the closer opening below the keys was ignored")
       // A horizontal port can expose the caret to the left without moving vertically.
       list.contentSize = CGSize(width: 900, height: list.bounds.height - 26)
@@ -213,6 +264,20 @@
         outer.contentOffset == anchor && outer.contentInset.top == top,
         "the outer reader moved when the inner editor had room")
 
+      // The same edge can move into the parent document without
+      // moving the controller or increasing native scroll travel.
+      outer.contentInset.top = 0
+      outer.contentOffset = anchor
+      body.scrollInsets.applied[10] = .init(keyboard: false)
+      body.scrollInsets.applied[10]?.credit.top = top
+      list.contentOffset = rest
+      KeyboardHost.revealInsertionPoint(note, in: body)
+      check(
+        cursor().minY >= across.maxY && outer.contentOffset == anchor,
+        "a floating keyboard pushed the caret under a credited header")
+      body.scrollInsets.applied[10] = nil
+      outer.contentInset.top = top
+      outer.contentOffset = anchor
       list.contentOffset = rest
       outer.simulatedDrag = true
       floatKeys(across.offsetBy(dx: 0, dy: 1))
@@ -236,13 +301,13 @@
       outer.addSubview(mask)
       list.frame.origin = CGPoint(x: 0, y: -top)
       mask.addSubview(list)
-      KeyboardHost.revealFloating(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(
         cursor().minY >= across.maxY && mask.convert(mask.bounds, to: panel).contains(cursor()),
         "the nearest opening put the caret outside a clipping view")
       list.contentOffset = rest
       list.isScrollEnabled = false
-      KeyboardHost.revealFloating(note, in: body)
+      KeyboardHost.revealInsertionPoint(note, in: body)
       check(
         cursor().maxY <= across.minY && outerOpening().contains(cursor())
           && list.contentOffset == rest && outer.contentOffset != anchor,

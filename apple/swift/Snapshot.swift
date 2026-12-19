@@ -11,7 +11,7 @@ extension Snapshot {
   #if APPEARANCE
     func tier(_ n: ExactSceneNode) -> SceneTier {
       if n.flags & SceneFlag.stickyTopHeader != 0 || n.tier == .view { return .view }
-      let base = n.tier(activeTables: sceneLiveTables(exact_snapshot_header(raw)!)) {
+      let base = n.tier(activeTables: sceneLiveTables(exact_snapshot_header(raw))) {
         exact_snapshot_row(raw, $0.rawValue, UInt64(n.node))
       }
       guard base != .view, n.kind == SceneKind.box.rawValue, let c = node(parent(n.node)) else {

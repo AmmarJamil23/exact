@@ -72,19 +72,16 @@ fn input(target: Target, kind: NativeEvent) -> Event {
 }
 
 fn request(target: Target, kind: NativeEvent, request: u64) -> Event {
-    let Target {
-        revision,
-        node,
-        generation,
-    } = target;
+    let value = match kind {
+        NativeEvent::Activate => "1,2,0,1",
+        NativeEvent::Navigate => "/",
+        _ => "",
+    };
     Event::Native {
-        target: Target::new(revision, node, generation),
+        target,
         kind,
         request,
-        value: match kind {
-            NativeEvent::Activate => "1,2,0,1".into(),
-            _ => "/".into(),
-        },
+        value: value.into(),
     }
 }
 #[test]

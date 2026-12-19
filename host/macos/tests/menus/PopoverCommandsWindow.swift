@@ -43,15 +43,27 @@ extension ExactMacAppDelegate {
     _ = NSApp.sendAction(action, to: target, from: item)
     window.becomeKey()
     let generation = scene.node(popover)!.generation
-    let sourceGeneration = scene.node(anchor)!.generation
-    for staleTarget in [true, false] {
+    func expectRefusal(_ source: UInt32, staleTarget: UInt32 = 0, staleSource: UInt32 = 0) {
       dialogs.applyDialogCommands([
         MacDialogCommand(
-          target: popover, action: 4, generation: generation + (staleTarget ? 1 : 0),
-          source: anchor, sourceGeneration: sourceGeneration + (staleTarget ? 0 : 1))
+          target: popover, action: 4, generation: generation + staleTarget,
+          source: source, sourceGeneration: scene.node(source)!.generation + staleSource)
       ])
-      precondition(dialogs.openDialogIds.isEmpty)
+      precondition(dialogs.openDialogIds.isEmpty && dialogs.presentedCount == 0)
     }
+    expectRefusal(anchor, staleTarget: 1)
+    expectRefusal(anchor, staleSource: 1)
+    expectRefusal(find("inert"))
+    expectRefusal(find("sheet"))
+    let view = host.views[anchor]!
+    let parentView = view.superview!
+    let size = view.frame.size
+    view.setFrameSize(.zero)
+    expectRefusal(anchor)
+    view.setFrameSize(size)
+    view.removeFromSuperview()
+    expectRefusal(anchor)
+    parentView.addSubview(view)
     guard let current = menu(), let command = current.action,
       NSApp.sendAction(command, to: current.target, from: current)
     else { fatalError("key window menu command") }

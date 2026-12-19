@@ -530,7 +530,7 @@ fn split_top<'a>(raw: &'a str, sep: impl Fn(char) -> bool + 'a) -> impl Iterator
     })
 }
 
-/// Up to eight layers of `[inset] <x> <y> [<blur> [<spread>]] [<colour>]`, in any order.
+/// As in the kernel, each layer needs a colour and two to four consecutive lengths.
 fn parse_shadows_open(plan: &Plan, raw: &str) -> Option<Declaration> {
     use crate::paint::{ShadowColour, ShadowLayer, ShadowList};
     let raw = raw.trim();
@@ -540,12 +540,19 @@ fn parse_shadows_open(plan: &Plan, raw: &str) -> Option<Declaration> {
     let mut layers = Vec::new();
     for part in split_top(raw, |c| c == ',') {
         let (mut inset, mut lengths, mut n, mut colour) = (false, [0f32; 4], 0, None);
+        let mut closed = false;
         for token in split_top(part, |c| c.is_ascii_whitespace()).filter(|s| !s.is_empty()) {
+            if let Some(px) = parse_pixel_length_open(token) {
+                if closed {
+                    return None;
+                }
+                *lengths.get_mut(n)? = px;
+                n += 1;
+                continue;
+            }
+            closed = n != 0;
             if token.eq_ignore_ascii_case("inset") && !inset {
                 inset = true;
-            } else if let Some(px) = parse_pixel_length_open(token).filter(|_| n < 4) {
-                lengths[n] = px;
-                n += 1;
             } else if colour.is_none() {
                 colour = Some(match literal_colour(plan, token)? {
                     StyleValue::Color(c) => ShadowColour::Fixed(c),
@@ -560,7 +567,7 @@ fn parse_shadows_open(plan: &Plan, raw: &str) -> Option<Declaration> {
             return None;
         }
         layers.push(ShadowLayer {
-            colour: colour.unwrap_or(ShadowColour::Fixed(0x0000_00ff)),
+            colour: colour?,
             geometry: lengths.map(f32::to_bits),
             inset,
         });
@@ -644,13 +651,14 @@ fn parse_scalar(
                 }
                 F::Shadows => return parse_shadows_open(p, value.as_str()?),
                 F::ColorScheme => {
-                    let scheme = match text()?.to_ascii_lowercase().as_str() {
-                        "" | "unset" | "inherit" | "normal" | "light dark" | "dark light" => 0,
-                        "light" => 1,
-                        "dark" => 2,
-                        _ => return None,
-                    };
-                    return paint(PaintOp::color_scheme(scheme));
+                    let raw = text()?;
+                    if css_wide(raw, &["normal"]) {
+                        return Some(Clear);
+                    }
+                    let scheme = exact_schema::ColorScheme::ALL
+                        .into_iter()
+                        .find(|s| raw.eq_ignore_ascii_case(s.name()))?;
+                    return paint(PaintOp::color_scheme(scheme as u32));
                 }
                 F::ScrollEdgeEffect | F::ScrollEdgeHidden => {
                     let raw = text()?;

@@ -73,16 +73,36 @@ pub fn pixel_line_height(px: f32) -> Option<V> {
     length(P::LINE_HEIGHT, f64::from(px), false)
 }
 
-/// A line height in rem, before the host supplies its body size.
-pub fn rem_line_height(number: &str) -> Option<V> {
+fn text_number(number: &str) -> Option<f32> {
     // Rust accepts a trailing decimal point, including before an exponent. CSS requires a digit.
     if number.split(['e', 'E']).next()?.ends_with('.') {
         return None;
     }
-    let n: f64 = number.parse().ok()?;
+    let n = number.parse::<f64>().ok()?;
+    (n.abs() <= f64::from(f32::MAX)).then_some(n as f32)
+}
+
+/// A line height in rem, before the host supplies its body size.
+pub fn rem_line_height(number: &str) -> Option<V> {
+    let n = text_number(number)?;
     // The kernel first resolves relative lengths at the initial CSS font size.
-    let n = n as f32;
     (n >= 0. && (n * 16.).is_finite()).then_some(V::Rem(n.to_bits()))
+}
+
+fn letter_spacing(text: &str) -> Option<V> {
+    let css = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
+    if css.eq_ignore_ascii_case("normal") {
+        return Some(V::Factor(0));
+    }
+    let units: [(&str, fn(u32) -> V); 3] = [("rem", V::Rem), ("em", V::Em), ("px", V::Factor)];
+    for (unit, make) in units {
+        if let Some((number, suffix)) = css.split_at_checked(css.len().saturating_sub(unit.len())) {
+            if suffix.eq_ignore_ascii_case(unit) {
+                return Some(make(text_number(number)?.to_bits()));
+            }
+        }
+    }
+    None
 }
 
 fn literal_colour(s: &str) -> Option<u32> {
@@ -244,9 +264,7 @@ pub fn value_in(
         {
             Some(V::Factor((n as f32).to_bits()))
         }
-        (P::LINE_HEIGHT, Literal::Str(s)) if s.ends_with("rem") => {
-            (names?.rem_line_height)(s.strip_suffix("rem")?)
-        }
+        (P::LINE_HEIGHT, Literal::Str(s)) => (names?.rem_line_height)(s.strip_suffix("rem")?),
         (
             P::WIDTH
             | P::HEIGHT
@@ -350,32 +368,10 @@ pub fn value_in(
             | P::BORDER,
             Literal::Str(s),
         ) => length(property, s.strip_suffix("px")?.parse().ok()?, false),
-        (P::LINE_HEIGHT, Literal::Str("normal")) => Some(V::Auto),
-        (P::LINE_HEIGHT, Literal::Number(n)) if (n as f32).is_finite() && n >= 0. => {
-            Some(V::Factor((n as f32).to_bits()))
-        }
-        (P::LINE_HEIGHT, Literal::Str(s)) => {
-            if let Some(px) = s.strip_suffix("px") {
-                return pixel_line_height(px.parse().ok()?);
-            }
-            let factor = s.strip_suffix("em").unwrap_or(s).parse::<f32>().ok()?;
-            (factor.is_finite() && factor >= 0.).then(|| V::Factor(factor.to_bits()))
-        }
-        (P::LETTER_SPACING, Literal::Str("normal")) => Some(V::Factor(0.0f32.to_bits())),
         (P::LETTER_SPACING, Literal::Number(n)) if (n as f32).is_finite() => {
             Some(V::Factor((n as f32).to_bits()))
         }
-        (P::LETTER_SPACING, Literal::Str(s)) => {
-            let (n, unit): (_, fn(u32) -> V) = match s.strip_suffix("rem") {
-                Some(n) => (n, V::Rem),
-                None => match s.strip_suffix("em") {
-                    Some(n) => (n, V::Em),
-                    None => (s.strip_suffix("px")?, V::Factor),
-                },
-            };
-            let n: f32 = n.parse().ok()?;
-            n.is_finite().then(|| unit(n.to_bits()))
-        }
+        (P::LETTER_SPACING, Literal::Str(s)) => letter_spacing(s),
         (P::COLOR, Literal::Str(s)) => {
             if let Some(c) = literal_colour(s) {
                 return Some(V::Color(c));

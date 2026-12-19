@@ -25,13 +25,14 @@ pub(crate) use swift_link;
 
 /// Emit `Links.h` and `Links.swift` matching `selected`'s exact single archive and ABI prefix.
 pub fn emit_links(selected: &SelectedPlan) -> (String, String) {
-    emit_with_updates(selected, false, selected.archive_plan.ibex_carrier)
+    emit_with_updates(selected, false, selected.archive_plan.ibex_carrier, true)
 }
 
 pub(crate) fn emit_with_updates(
     selected: &SelectedPlan,
     delivery: bool,
     ibex: bool,
+    framed: bool,
 ) -> (String, String) {
     let mut header = String::from("#pragma once\n#include \"Session.h\"\n");
     let mut swift = String::from(
@@ -74,7 +75,7 @@ func workerTextFrame(
         header.push_str("int32_t exact_mac_text_scale(void *, float);\n");
         swift.push_str("exact_mac_text_scale\n");
     }
-    swift.push_str(&updates::hooks(delivery, ibex));
+    swift.push_str(&updates::hooks(delivery, ibex, framed));
     crate::launch::emit(&selected.launch, &mut swift);
     if selected.archive_plan.root_settings && !selected.origin {
         header.push_str("void exact_mac_prepare_probe_settings(void);\n");
@@ -336,8 +337,8 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
     };
     if let Some(captured) = selected.captured {
         let prefix = captured.prefix();
-        let dialogs = selected.dialog_commands && selected.archive_plan.piece == "inputs";
-        let create_suffix = if dialogs { "_dialogs" } else { "" };
+        let commands = selected.dialog_commands && selected.archive_plan.piece == "inputs";
+        let create_suffix = if commands { "_dialogs" } else { "" };
         if selected.worker_engine {
             header.push_str(exact_apple_tool::build::WORKER_ENGINE_C_HEADER);
             let mut alias = |name: &str| {
@@ -366,8 +367,11 @@ func createAppSession(_ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: F
             ));
         }
         if selected.worker_engine && selected.dialogs {
-            crate::links_optional::emit_worker_dialogs(header, swift);
-        } else if dialogs {
+            header.push_str(
+                "int32_t exact_worker_set_presented_dialogs(void *, const uint32_t *, size_t);\n",
+            );
+            swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
+        } else if commands {
             emit_dialog_ack(header, swift, prefix);
         } else {
             swift.push_str(PLAIN_ACK);

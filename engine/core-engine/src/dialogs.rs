@@ -1,6 +1,7 @@
 //! Native dialog and popover commands on [`CoreEngine`].
 //! Compiled only under `#[cfg(all(exact_native, not(exact_core_no_std)))]`.
 use super::*;
+
 #[derive(Default)]
 pub(super) struct DialogState {
     pub(super) selected: bool,
@@ -46,9 +47,8 @@ where
     }
 
     pub(super) fn select_declared_back_guards(&mut self) {
-        if !self.view.sites.back_guards {
-            self.view.sites.back_guards = exact_core_plan::back_guards_required(&self.plan);
-        }
+        self.view.sites.back_guards =
+            self.view.sites.back_guards || exact_core_plan::back_guards_required(&self.plan);
     }
 
     pub(super) fn sync_dialog_open(&mut self) {
@@ -59,20 +59,18 @@ where
     }
 
     pub(super) fn collect_dialog_commands(&mut self) {
-        let commands = match self.session.as_mut().filter(|_| self.view.dialogs.selected) {
-            Some(session) => session.drain_command_overloads(|name, argc| {
-                matches!(name, "showModal" | "showPopover" | "hidePopover")
-                    || (name == "close" && argc != 0)
-            }),
-            None => return,
+        let Some(session) = self.session.as_mut().filter(|_| self.view.dialogs.selected) else {
+            return;
         };
+        let commands = session.drain_command_overloads(|name, argc| {
+            matches!(name, "showModal" | "showPopover" | "hidePopover")
+                || (name == "close" && argc != 0)
+        });
         if commands.is_empty() {
             return;
         }
-        let Some(session) = self.session.as_ref() else {
-            return;
-        };
         // Pin both mounts before a later input can reuse an authored name.
+        let session = self.session.as_ref().expect("mounted dialog target");
         let (reader, style) = (session.reader(), session.style_reader());
         let mut by_id = std::collections::BTreeMap::new();
         for (name, node, slot) in self.command_targets(&reader, &self.view.numbers) {
@@ -84,29 +82,26 @@ where
             Some((node, style.list_generation(slot).or_else(row)?))
         };
         use DialogAction::{Close, Hide, Show, ShowModal};
-        let parsed: Vec<_> = commands
-            .into_iter()
-            .filter_map(|(name, args)| {
-                let (target, generation) = resolve(args.first()?)?;
-                let action = match name.as_str() {
-                    "showModal" => ShowModal,
-                    "showPopover" => Show,
-                    "hidePopover" => Hide,
-                    _ => Close,
-                };
-                let source = match (action, args.get(1)) {
-                    (Show, Some(arg)) if arg.as_str().is_some() => Some(resolve(arg)?),
-                    _ => None,
-                };
-                let popover =
-                    matches!(action, Show | Hide).then_some(PopoverTarget { generation, source });
-                Some(DialogCommand {
-                    target,
-                    action,
-                    popover,
-                })
+        let parsed = commands.into_iter().filter_map(|(name, args)| {
+            let (target, generation) = resolve(args.first()?)?;
+            let action = match name.as_str() {
+                "showModal" => ShowModal,
+                "showPopover" => Show,
+                "hidePopover" => Hide,
+                _ => Close,
+            };
+            let source = match (action, args.get(1)) {
+                (Show, Some(arg)) if arg.as_str().is_some() => Some(resolve(arg)?),
+                _ => None,
+            };
+            let popover =
+                matches!(action, Show | Hide).then_some(PopoverTarget { generation, source });
+            Some(DialogCommand {
+                target,
+                action,
+                popover,
             })
-            .collect();
+        });
         self.view.dialogs.pending.extend(parsed);
     }
 
@@ -129,10 +124,8 @@ where
         let mut open: Vec<_> = dialogs.presented.iter().map(|&id| (id, None)).collect();
         dialogs.pending.retain(|command| {
             let id = command.target;
-            if command
-                .popover
-                .is_some_and(|p| !live((id, p.generation)) || !p.source.is_none_or(live))
-            {
+            let dead = |p: PopoverTarget| !live((id, p.generation)) || !p.source.is_none_or(live);
+            if command.popover.is_some_and(dead) {
                 return false;
             }
             let source = command.popover.and_then(|p| p.source);
@@ -166,8 +159,10 @@ where
     }
 
     pub(super) fn bind_dialog_revision(&mut self, revision: Option<&Revision>) {
-        if let Some(rev) = revision.filter(|_| self.view.dialogs.selected) {
-            let h = rev.header;
+        if let Some(h) = revision
+            .filter(|_| self.view.dialogs.selected)
+            .map(|r| r.header)
+        {
             let ack = Acknowledgement::new(h.session, h.revision, h.generation);
             let commands = core::mem::take(&mut self.view.dialogs.pending);
             self.view.dialogs.in_flight = Some((ack, commands));

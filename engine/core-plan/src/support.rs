@@ -126,7 +126,8 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 /// Both Apple hosts read property transitions. Android canvas also presents
 /// layout transitions, planar rotations on painted leaves, and content-sized textareas.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
-    let apple = uikit || host == crate::AdmissionHost::AppKit;
+    let appkit = host == crate::AdmissionHost::AppKit;
+    let apple = uikit || appkit;
     let canvas = host == crate::AdmissionHost::AndroidCanvas;
     let apple_canvas = apple || canvas;
     match key {
@@ -136,18 +137,10 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         )),
         "style.transition" if !apple => Some(Metadata),
         "style.background_image" if !apple => None,
-        "handlers.event.toggle" | "command.showPopover" | "command.hidePopover"
-            if host != crate::AdmissionHost::AppKit =>
-        {
-            None
-        }
+        "handlers.event.toggle" | "command.showPopover" | "command.hidePopover" if !appkit => None,
         #[cfg(any(not(exact_core_product), exact_geometry_observers))]
-        "handlers.event.resize" | "handlers.event.intersect"
-            if host != crate::AdmissionHost::AppKit =>
-        {
-            None
-        }
-        "style.resize" if host != crate::AdmissionHost::AppKit => None,
+        "handlers.event.resize" | "handlers.event.intersect" if !appkit => None,
+        "style.resize" if !appkit => None,
         #[cfg(any(not(exact_core_product), exact_vectors))]
         "style.transform" if !canvas => None,
         "style.field_sizing" if !apple_canvas => None,

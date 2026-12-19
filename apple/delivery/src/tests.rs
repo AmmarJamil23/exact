@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(target_os = "macos")]
 #[test]
 fn first_pixel_releases_the_launch_reply_even_on_refusal() {
     let mut host = AppleDeliveryHost {

@@ -258,64 +258,37 @@ fn swift_reuses_unchanged_inputs_and_reads_changed_bindings() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn bundle_plan_round_trip() {
-    #[link(name = "compression")]
-    unsafe extern "C" {
-        fn compression_decode_buffer(
-            dst: *mut u8,
-            capacity: usize,
-            src: *const u8,
-            size: usize,
-            scratch: *mut std::ffi::c_void,
-            algorithm: u32,
-        ) -> usize;
-    }
-    let (raw, frame) = compiled_plan();
-    assert!(frame.len() < raw.len());
+fn bundle_plan_keeps_source_and_delivery_digests_distinct() {
+    use sha2::{Digest, Sha256};
+
+    let source = format!(
+        "component App:\n  view:\n    text \"{}\"\n",
+        "repeated text ".repeat(4096)
+    );
+    let plan = contract::compile(&source).unwrap();
+    let raw = plan.encode();
+    let (frame, digest) = crate::bundle_plan::encode(&plan, None);
+    assert_eq!(digest, format!("{:x}", Sha256::digest(&raw)));
+    assert!(raw.len() - frame.len() >= 32 * 1024);
     assert_eq!(&frame[..8], b"EXACTZ1\0");
     assert_eq!(&frame[8..16], &(raw.len() as u64).to_le_bytes());
-    let payload = &frame[16..];
-    let mut decoded = vec![0; raw.len() + 1];
-    // SAFETY: Both buffers are live, disjoint and sized as passed.
-    let n = unsafe {
-        compression_decode_buffer(
-            decoded.as_mut_ptr(),
-            decoded.len(),
-            payload.as_ptr(),
-            payload.len(),
-            std::ptr::null_mut(),
-            0x801,
-        )
-    };
-    assert_eq!(&decoded[..n], raw);
-}
 
-#[cfg(target_os = "macos")]
-fn compiled_plan() -> (Vec<u8>, Vec<u8>) {
-    use sha2::{Digest, Sha256};
-    let text = "repeated text ".repeat(1024);
-    let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        format!("component App:\n  view:\n    text \"{text}\"\n"),
-    )
-    .unwrap();
-    let compiled = super::compile_presented_app(app.path(), None).unwrap();
-    let raw = compiled.plan.encode();
-    assert!(raw.starts_with(b"EXPL"));
-    assert_eq!(compiled.plan_digest, format!("{:x}", Sha256::digest(&raw)));
-    let config = super::MacosAppConfig::defaults_for("reader");
-    let dedicated = super::select_for_plan(&compiled.plan, &config, true);
-    for host in [dedicated, dynamic_dev_selection(&config.minimum_os)] {
-        let (_, links) = super::emit_links(&host);
-        assert_eq!(
-            links
-                .matches(exact_apple_tool::build::delivery::MACOS_PLAN_READER)
-                .count(),
-            1
-        );
-    }
-    (raw, compiled.plan_bytes)
+    let dir = tempfile::tempdir().unwrap();
+    super::delivery::record(dir.path(), Some(b"{}"), "plan.bin", &frame, None, None).unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.path().join("delivery-assets.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["plan.bin"]["bytes"], frame.len());
+    assert_eq!(
+        manifest["plan.bin"]["sha256"],
+        serde_json::json!(Sha256::digest(&frame).as_slice())
+    );
+
+    let envelope = b"origin";
+    assert_eq!(
+        crate::bundle_plan::encode(&plan, Some(envelope)),
+        (Vec::new(), format!("{:x}", Sha256::digest(envelope)))
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -324,14 +297,41 @@ fn seeded_swift_bundle_plan_decoder() {
     use std::process::Command;
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("decoder");
-    let (raw, frame) = compiled_plan();
-    fs::write(dir.path().join("plain"), &raw).unwrap();
-    fs::write(dir.path().join("plan.bin"), frame).unwrap();
+    let source = include_str!("../tests/bound_vectors.contract");
+    fs::write(
+        dir.path().join("app.contract"),
+        source.replace("Dynamic icon", &"repeated text ".repeat(4096)),
+    )
+    .unwrap();
+    let compiled = super::compile_presented_app(dir.path(), None).unwrap();
+    let raw = compiled.plan.encode();
+    let config = super::MacosAppConfig::defaults_for("reader");
+    let dedicated = super::select_for_plan(&compiled.plan, &config, true);
+    let (_, fixed) = crate::links::emit_with_updates(&dedicated, false, false, compiled.framed());
+    let (_, reusable) = super::emit_links(&dynamic_dev_selection(&config.minimum_os));
+    for links in [fixed, reusable] {
+        assert_eq!(links.matches(crate::bundle_plan::READER).count(), 1);
+    }
+    let resources = dir.path().join("Resources");
+    fs::create_dir(&resources).unwrap();
+    compiled
+        .stage(dir.path(), dir.path(), &config, dedicated.vectors)
+        .unwrap();
+    assert_eq!(
+        fs::read(resources.join("vectors.bin")).unwrap(),
+        exact_vector::bake_uikit(&compiled.plan).unwrap()
+    );
+    let plist = fs::read_to_string(dir.path().join("Info.plist")).unwrap();
+    assert!(plist.contains(&format!(
+        "<key>ExactPlanSHA256</key><string>{}</string>",
+        compiled.plan_digest
+    )));
+    fs::write(resources.join("plain"), &raw).unwrap();
     assert!(Command::new("xcrun")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "swiftc",
-            "../../apple/delivery/swift/BundlePlan.swift",
+            "swift/BundlePlan.swift",
             "tests/BundlePlanTests.swift",
             "-o"
         ])
@@ -340,16 +340,13 @@ fn seeded_swift_bundle_plan_decoder() {
         .unwrap()
         .success());
     assert!(Command::new(bin)
-        .current_dir(dir.path())
+        .current_dir(&resources)
         .status()
         .unwrap()
         .success());
-    let cached: Vec<_> = fs::read_dir(dir.path().join("plan-cache"))
+    let cached_bytes: &'static [u8] = fs::read(resources.join("plan-cache/exact-plan.expl"))
         .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(cached.len(), 1);
-    let cached_bytes: &'static [u8] = fs::read(&cached[0]).unwrap().leak();
+        .leak();
     assert_eq!(cached_bytes, raw.as_slice());
     let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
         cached_bytes,
@@ -373,8 +370,19 @@ fn seeded_swift_bundle_plan_decoder() {
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_keeps_the_raw_plan_when_framing_would_grow_it() {
-    let tiny: Vec<u8> = (0..32).collect();
-    assert_eq!(super::delivery::bundle_plan(tiny.clone()), tiny);
+    let plan = contract::compile("component Hello:\n  view:\n    text \"Hello world\"\n").unwrap();
+    let (bytes, _) = crate::bundle_plan::encode(&plan, None);
+    assert_eq!(bytes, plan.encode());
+    let selected =
+        super::select_for_plan(&plan, &super::MacosAppConfig::defaults_for("hello"), true);
+    let (_, raw) = crate::links::emit_with_updates(&selected, false, false, false);
+    assert!(!raw.contains("import Compression"));
+    let (_, updated) = crate::links::emit_with_updates(&selected, true, false, false);
+    assert!(updated.contains("import Compression"));
+
+    // The header and savings allowance leave only one byte for LZFSE.
+    let tight = vec![0x41; 32 * 1024 + 17];
+    assert_eq!(crate::bundle_plan::compress(tight.clone()), tight);
 }
 
 #[test]

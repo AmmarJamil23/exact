@@ -226,3 +226,37 @@ export const grants = "net.fetch https://api.example.test";"#;
     let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
 }
+
+#[test]
+fn ios_drag_handle_refusals_locate_the_authored_properties() {
+    let source = b"component App:\n  view:\n    column:\n      button transformDragFor=\"missing\":\n        text \"Photo\"\n      button heightDragFor=\"missing\":\n        text \"Sheet\"\n";
+    let (check, _) = run(
+        "exact check ios app.contract",
+        &[
+            ("app.contract", source),
+            (
+                "app.json",
+                br#"{"name":"Handles","app":{"id":"dev.example.handles","name":"Handles"}}"#,
+            ),
+        ],
+    );
+    let reported: Vec<_> = check
+        .findings
+        .iter()
+        .map(|finding| {
+            let range = finding.range.as_ref().expect("refused handle has a range");
+            assert_eq!(range.file, "app.contract");
+            (
+                range.line,
+                &source[range.start as usize..range.end as usize],
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [
+            (4, b"transformDragFor".as_slice()),
+            (6, b"heightDragFor".as_slice())
+        ]
+    );
+}

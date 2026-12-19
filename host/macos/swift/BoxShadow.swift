@@ -187,8 +187,9 @@ final class MacBoxShadowHost {
     if var existing = entries[id], let prev = existing.lastKey {
       let outerMounted =
         isHidden
-        ? existing.outer.allSatisfy { $0.superview == nil }
-        : (parentView == nil || existing.outer.allSatisfy { $0.superview === parentView })
+        ? existing.outer.isEmpty
+        : (existing.outer.count == existing.outerSpecs.count
+          && (parentView == nil || existing.outer.allSatisfy { $0.superview === parentView }))
       let insetMounted =
         targetLayer == nil || existing.inset.allSatisfy { $0.superlayer === targetLayer }
       if prev == key && outerMounted && insetMounted { return }
@@ -196,7 +197,7 @@ final class MacBoxShadowHost {
         && prev.frame.size == key.frame.size
         && prev.boundsSize == key.boundsSize && prev.baseCorner == key.baseCorner
         && prev.parentId == key.parentId && prev.layerId == key.layerId
-        && outerMounted && insetMounted && existing.outer.count == existing.outerSpecs.count
+        && outerMounted && insetMounted
       {
         let (dx, dy) = (frame.minX - prev.frame.minX, frame.minY - prev.frame.minY)
         for carrier in existing.outer {
@@ -229,10 +230,11 @@ final class MacBoxShadowHost {
       entry.insetSpecs = insetSpecs
     }
 
-    while entry.outer.count > outerSpecs.count {
+    let activeOuterSpecs: [ShadowLayer] = isHidden ? [] : outerSpecs
+    while entry.outer.count > activeOuterSpecs.count {
       entry.outer.removeLast().removeFromSuperview()
     }
-    while entry.outer.count < outerSpecs.count {
+    while entry.outer.count < activeOuterSpecs.count {
       let carrier = MacOuterShadowView(frame: .zero)
       carrier.shadowHost = self
       entry.outer.append(carrier)
@@ -246,8 +248,8 @@ final class MacBoxShadowHost {
 
     // Outer shadow carriers live as sibling `NSView`s directly behind `view` inside `parentView`
     // so `overflow="hidden"` (`masksToBounds = true`) on `view` never clips outer shadows.
-    if !view.isHidden, let targetLayer, let parentView, !outerSpecs.isEmpty {
-      for (idx, spec) in outerSpecs.reversed().enumerated() {
+    if let targetLayer, let parentView, !activeOuterSpecs.isEmpty {
+      for (idx, spec) in activeOuterSpecs.reversed().enumerated() {
         let carrier = entry.outer[idx]
         if carrier.alphaValue != alpha { carrier.alphaValue = alpha }
         let (spread, blur, ox, oy) = (

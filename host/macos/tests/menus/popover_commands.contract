@@ -50,7 +50,7 @@ component App:
         text "Cycle"
       button press=remove testId="remove":
         text "Remove"
-      row id="inert" width=40 height=12 inert=true
+      row id="inert" width=40 height=12 inert=true testId="inert"
       row id="anchor" testId="layoutBox" width=80 height=38
       button press=layout testId="layout":
         text "Anchor to row"

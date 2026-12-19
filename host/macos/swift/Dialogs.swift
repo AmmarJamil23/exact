@@ -224,19 +224,15 @@ final class MacDialogHost {
         let source = command.action == 4 && command.source != 0 ? command.source : nil
         if let source, snapshot.node(source)?.generation != command.sourceGeneration { continue }
         showDialog(id, invoker: source, explicit: true)
-      case 2, 5:
-        dismissDialog(id, notifyClose: true)
-      default:
-        break
+      case 2, 5: dismissDialog(id, notifyClose: true)
+      default: break
       }
     }
   }
 
   func retirePopovers() {
     toggles.removeAll()
-    for id in Array(openPopovers.keys) {
-      dismissDialog(id, notifyClose: false, retiring: true)
-    }
+    for id in Array(openPopovers.keys) { dismissDialog(id, notifyClose: false, retiring: true) }
     lastDismissal = nil
   }
 
@@ -435,7 +431,8 @@ final class MacDialogHost {
         return node.flags & (SceneFlag.autofocus | SceneFlag.disabled) == SceneFlag.autofocus
           && !snapshot.inert(id)
       }) {
-        host.focusMacNodeById(initial, notifyEngine: false)
+        // An offscreen popover can accept focus without a field delegate callback.
+        host.focusMacNodeById(initial, notifyEngine: spec.kind == 3)
       }
     }
 

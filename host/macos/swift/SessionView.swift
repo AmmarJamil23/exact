@@ -44,7 +44,7 @@ final class SessionView: SessionViewBase, MacTextImageCacheOwner {
   var openingKeys = AppOpeningKeys(), shortcutInput = AppShortcutInput()
   var deferredWrites = MacDeferredWrites(), externalLinks = AppExternalLinks()
   var installedColourScopes: Set<UInt32> = []
-  var displayNoneHidden: Set<UInt32> = []
+  var hiddenByScene: Set<UInt32> = []
   var lastContextMenuItems:
     [(title: String, nodeId: UInt32, enabled: Bool, destructive: Bool, checked: Bool)] = []
   let appHandle: UnsafeMutableRawPointer?
@@ -567,6 +567,9 @@ final class SessionView: SessionViewBase, MacTextImageCacheOwner {
     }
     if node.kind == SceneKind.field.rawValue, activeFocusedMacNodeId() == nodeId { return true }
     let ok = owner.makeFirstResponder(responderView)
+    if ok, node.kind == SceneKind.field.rawValue {
+      revealMacKeyView(self, expecting: v)
+    }
     if notifyEngine && (ok || ProcessInfo.processInfo.arguments.contains("--exact-background")) {
       deliverMacNodeFocus(nodeId, focused: true)
     }

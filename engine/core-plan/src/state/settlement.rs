@@ -204,7 +204,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 state
                     .data
                     .as_ref()
-                    .map(|data| data.mutations(&self.plan, sends, &writes, head, mutation_reply))
+                    .map(|data| {
+                        data.mutations(&self.plan, sends, &mut writes, head, mutation_reply)
+                    })
                     .transpose()?
                     .flatten()
             } else {
@@ -812,27 +814,27 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             before_settlement(turn, state)?;
             if state.validate_dialog_commands {
                 use exact_core::DialogTarget::{Anchor, Modal, Popover};
-                let valid = |value: &Value, kind| {
-                    value.as_str().is_some_and(|id| {
-                        turn.has_dialog_target(id, crate::vocab::PropId::Popover as u16, kind)
-                    })
+                let prop = crate::vocab::PropId::Popover as u16;
+                let ok = |v: &Value, k| {
+                    v.as_str()
+                        .is_some_and(|id| turn.has_dialog_target(id, prop, k))
                 };
-                for (name, args) in &commands {
-                    let accepted = match (name.as_str(), args.as_slice()) {
+                if !commands
+                    .iter()
+                    .all(|(name, args)| match (name.as_str(), args.as_slice()) {
                         ("close", []) => true,
-                        ("showModal" | "close", [id, ..]) => valid(id, Modal),
+                        ("showModal" | "close", [id, ..]) => ok(id, Modal),
                         ("showPopover", [id, Value::Option(None)]) | ("hidePopover", [id]) => {
-                            valid(id, Popover)
+                            ok(id, Popover)
                         }
-                        ("showPopover", [id, source]) => {
-                            id != source && valid(id, Popover) && valid(source, Anchor)
+                        ("showPopover", [id, src]) => {
+                            id != src && ok(id, Popover) && ok(src, Anchor)
                         }
                         ("showModal" | "showPopover" | "hidePopover", _) => false,
                         _ => true,
-                    };
-                    if !accepted {
-                        return Err(CoreFault::InvalidPlan);
-                    }
+                    })
+                {
+                    return Err(CoreFault::InvalidPlan);
                 }
             }
             if let Some(link) = state.router {

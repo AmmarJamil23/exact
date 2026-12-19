@@ -407,7 +407,7 @@ final class Snapshot {
 // Host shims for isolated production Applier/Controls/Borders/Scroll/WorkspaceRules testing.
 let macosHasScroll = true
 let macosHasRouter = true
-let macosHasDialogs = false
+let macosHasDialogs = true
 func appOpenDialogsCount(_ host: SessionView) -> Int { 0 }
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
 let macosHasTestIdentifiers = false
@@ -420,7 +420,6 @@ let macCoreOffMain = false
 let macHasTabRanks = false
 let macGroupedLineInset: CGFloat = 10
 let macValuedMask: UInt32 = 1
-let macDisplayNoneMask: UInt32 = 2
 
 struct MacBackground {
   var active = false
@@ -582,7 +581,7 @@ final class SessionView: NSView {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   var views: [UInt32: NSView] = [:]
-  var displayNoneHidden: Set<UInt32> = []
+  var hiddenByScene: Set<UInt32> = []
   var hoveredNode: UInt32?
   var fieldFocus: (node: UInt32, generation: UInt32)?
   var placementScale: CGFloat = 2.0
@@ -749,7 +748,9 @@ func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: Int?, host: SessionV
   s.host = host
   return s
 }
-func isClosedAppDialog(_ h: SessionView, _ id: UInt32, _ s: Snapshot) -> Bool { false }
+func isClosedAppDialog(_ h: SessionView, _ id: UInt32, _ s: Snapshot) -> Bool {
+  s.dialogs[id]?.commanded == 1
+}
 func snapshotEffectRow(_ s: Snapshot, _ id: UInt32) -> ExactSceneEffect? { nil }
 func configureMacGlyphTextView(
   _ v: NSView, _ id: UInt32, _ s: Snapshot, _ h: SessionView, _ i: String?
@@ -1445,6 +1446,9 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
 MainActor.assumeIsolated {
   let app = NSApplication.shared
   app.setActivationPolicy(.prohibited)
+  checkDisplayNoneOwnership()
+  checkHiddenContainer()
+  checkRouteVisibility()
   checkBoxLayerPixelParity()
   checkKeyListenersFocusPlacementAndScrollExtent()
 }

@@ -502,6 +502,29 @@ struct MacSectionHeaders {
         swift.push_str(
             r#"@MainActor func macScrollIsLive(_ view: NSView) -> Bool { (view as? SceneScrollView)?.isLiveScrolling == true }
 func isMacScrollView(_ view: NSView) -> Bool { view is SceneScrollView }
+@MainActor func revealMacKeyView(
+  _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
+) {
+  guard let host, let id = host.activeFocusedMacNodeId(), let target = host.views[id],
+    field == nil || field === target, origin?.isDescendant(of: target) != true,
+    !target.isHiddenOrHasHiddenAncestor,
+    let window = target.window, window === macInputWindow(host)
+  else { return }
+  var parent = target.enclosingScrollView
+  while let scroll = parent as? SceneScrollView {
+    guard !scroll.isLiveScrolling else { return }
+    // AppKit counts the clip insets. Only the document's share scrolls away.
+    let credit = scroll.documentCredit
+    let doc = scroll.flippedDoc
+    var rect = doc.convert(target.bounds, from: target)
+    rect.origin.x -= credit.left
+    rect.origin.y -= credit.top
+    rect.size.width += credit.left + credit.right
+    rect.size.height += credit.top + credit.bottom
+    _ = doc.scrollToVisible(rect)
+    parent = scroll.enclosingScrollView
+  }
+}
 @MainActor func appDefersRestingPointer(_ hit: NSView?) -> Bool {
   (hit?.enclosingScrollView as? SceneScrollView)?.isLiveScrolling == true
 }
@@ -624,6 +647,9 @@ func adoptAppRecycledViews(_ host: SessionView, _ detached: MacRecycledViews) {
     } else {
         swift.push_str(
             r#"@inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
+@inline(__always) func revealMacKeyView(
+  _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
+) {}
 @inline(__always) func isMacScrollView(_ view: NSView) -> Bool { false }
 @inline(__always) func appDefersRestingPointer(_ hit: NSView?) -> Bool { false }
 @inline(__always) func makeMacScrollView(_ id: UInt32, host: SessionView) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
@@ -710,7 +736,7 @@ struct AppRouteOwners {
   var backAllowed: Bool { false }
   var backRoute: UInt32? { nil }
   @inline(__always) func contains(_ node: UInt32) -> Bool { false }
-  @inline(__always) func hides(_ node: UInt32, in snapshot: Snapshot) -> Bool { false }
+  @inline(__always) func hides(_ node: UInt32) -> Bool { false }
   @inline(__always) func update(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) -> Set<UInt32> { [] }
 }
 extension SessionView {
@@ -792,14 +818,6 @@ func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> B
     } else {
         "@inline(__always) func followAppHref(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool { false }\n"
     });
-}
-
-pub(crate) fn emit_worker_dialogs(header: &mut String, swift: &mut String) {
-    header.push_str(
-        r#"int32_t exact_worker_set_presented_dialogs(void *, const uint32_t *, size_t);
-"#,
-    );
-    swift.push_str(include_str!("../swift/WorkerDialogs.swift"));
 }
 
 fn emit_dialog_and_menu_links(selected: &SelectedPlan, swift: &mut String) {

@@ -47,6 +47,9 @@ fn open_paint_and_text_bindings_parse_runtime_values() {
     let nine = ["0 0 #ff0000"; 9].join(",");
     for raw in [
         "1px",
+        "0 2px",
+        "0 inset 2px #ff0000",
+        "0 #ff0000 2px",
         "1px 2px -3px #ff0000",
         "1px 2px #ff0000 #0000ff",
         &nine,

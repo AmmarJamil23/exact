@@ -41,10 +41,10 @@ final class KeyboardHost: NSObject {
   #if FIELD && SCROLL
     private var undockedFrame: CGRect?
 
-    // On iPad a drag can deliver the same zero-height notification at
-    // both ends. Read the moving guide after UIKit updates its frame.
+    // A drag can keep reporting the original floating rectangle or a
+    // zero-height line. UIKit moves the guide in both cases.
     @objc private func guideChanged(_ note: NSNotification) {
-      guard let reported = observedFrame, reported.isEmpty, reported != .zero,
+      guard let reported = observedFrame, reported != .zero, laidOutMinY == nil,
         let root = controller?.viewIfLoaded, let window = root.window,
         Self.belongs(note, to: window)
       else { return }
@@ -57,7 +57,7 @@ final class KeyboardHost: NSObject {
       // the window. Keep the last measured horizontal position until it moves.
       guard guide.width < root.bounds.width else { return }
       let frame = root.convert(guide, to: window.screen.coordinateSpace)
-      guard frame != undockedFrame else { return }
+      guard frame != (undockedFrame ?? reported) else { return }
       undockedFrame = frame
       revealActive(in: window)
     }
@@ -68,7 +68,7 @@ final class KeyboardHost: NSObject {
         let id = UInt32(exactly: input.tag),
         let session = controller?.sessions.first(where: { $0.views[id] === input })
       else { return }
-      Self.revealFloating(input, in: session)
+      Self.revealInsertionPoint(input, in: session)
     }
 
     static func revealCaret(
@@ -84,18 +84,26 @@ final class KeyboardHost: NSObject {
         let input = attached(to: screen)?.activeEditor(in: window) as? (UIView & UITextInput),
         input.isDescendant(of: scroll), owns(input, in: owner), !nativeSearchField(input)
       else { return }
-      reveal(input, in: scroll)
+      reveal(input, in: scroll, owner: owner)
     }
 
-    // Leave the surrounding page in place. The innermost scroll view with
-    // room to uncover the caret takes the shortest available path.
-    static func revealFloating(_ input: UIView & UITextInput, in owner: SessionView) {
+    static func revealInsertionPoint(_ input: UIView & UITextInput, in owner: SessionView) {
       guard input.isFirstResponder, let window = input.window, window.isKeyWindow, !window.isHidden,
         let screen = window.rootViewController as? ScreenController,
-        let host = attached(to: screen), host.laidOutMinY == nil,
-        let rect = host.undockedFrame ?? host.observedFrame, !rect.isEmpty,
-        let id = UInt32(exactly: input.tag), owner.views[id] === input,
-        !nativeSearchField(input), let end = input.selectedTextRange?.end
+        let host = attached(to: screen),
+        let id = UInt32(exactly: input.tag), owner.views[id] === input, !nativeSearchField(input)
+      else { return }
+      if host.laidOutMinY != nil {
+        #if VIEWPORT
+          revealDockedCaret(input, in: owner)
+        #endif
+        return
+      }
+
+      // A floating keyboard leaves the viewport intact. Move only the
+      // innermost scroll view with room to uncover the insertion point.
+      guard let rect = host.undockedFrame ?? host.observedFrame, !rect.isEmpty,
+        let end = input.selectedTextRange?.end
       else { return }
       let caret = input.convert(input.caretRect(for: end), to: window)
       let keyboard = window.convert(rect, from: window.screen.coordinateSpace)
@@ -110,8 +118,9 @@ final class KeyboardHost: NSObject {
         let port = view as? UIScrollView
         guard port != nil || view.clipsToBounds else { continue }
         let visible = view.bounds.inset(by: port?.adjustedContentInset ?? .zero)
+        let clear = visible.inset(by: credit(view, in: owner))
         let clip = view.convert(
-          view.clipsToBounds ? visible.intersection(view.bounds) : visible, to: window)
+          view.clipsToBounds ? clear.intersection(view.bounds) : clear, to: window)
         // Moving a parent carries this clip along with the caret.
         if !clip.contains(caret) { choice = nil }
         opening = opening.intersection(clip)
@@ -150,11 +159,19 @@ final class KeyboardHost: NSObject {
       if let (port, offset) = choice { port.setContentOffset(offset, animated: false) }
     }
 
-    fileprivate static func reveal(_ input: UIView & UITextInput, in scroll: UIScrollView) {
+    private static func credit(_ view: UIView, in owner: SessionView) -> UIEdgeInsets {
+      guard let id = UInt32(exactly: view.tag), owner.views[id] === view else { return .zero }
+      return reorderCredit(owner, id)
+    }
+
+    fileprivate static func reveal(
+      _ input: UIView & UITextInput, in scroll: UIScrollView, owner: SessionView
+    ) {
       guard scroll.isScrollEnabled, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
         let end = input.selectedTextRange?.end
       else { return }
-      let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+      let paid = credit(scroll, in: owner)
+      let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).inset(by: paid)
       let caret = input.convert(input.caretRect(for: end), to: scroll)
       guard !visible.isEmpty, !caret.isEmpty, !visible.contains(caret) else { return }
       // Show as much of the editor as fits around the live insertion point.
@@ -162,7 +179,11 @@ final class KeyboardHost: NSObject {
       let field = input.convert(input.bounds, to: scroll)
       let height = min(visible.height, field.height)
       let top = min(max(field.minY, caret.midY - height / 2), field.maxY - height)
-      let target = CGRect(x: caret.minX, y: top, width: caret.width, height: height)
+      // The document already pays these edges. Extend the request so UIKit
+      // clears them without changing the native scroll range.
+      let target = CGRect(
+        x: caret.minX - paid.left, y: top - paid.top,
+        width: caret.width + paid.left + paid.right, height: height + paid.top + paid.bottom)
       scroll.scrollRectToVisible(target, animated: false)
     }
   #endif
@@ -225,8 +246,8 @@ final class KeyboardHost: NSObject {
     }
     if onRest != nil { cancelPending() }
     #if FIELD && SCROLL
-      let moved = observedFrame != rect
-      if !rect.isEmpty || rect == .zero { undockedFrame = nil }
+      let moved = observedFrame != rect && undockedFrame != rect
+      if rect == .zero || (moved && !rect.isEmpty) { undockedFrame = nil }
     #endif
     observedFrame = rect
     guard let controller, let root = controller.viewIfLoaded else { return }
@@ -409,20 +430,16 @@ final class KeyboardHost: NSObject {
     KeyboardHost.revealCaret(in: scroll, owner: owner)
   }
 
-  // The text view can scroll its caret into its own bounds while the keyboard
-  // still covers that part of the enclosing scroll view.
-  @MainActor func revealEditedCaret(_ area: UITextView, in owner: SessionView) {
-    guard area.isFirstResponder, let window = area.window, window.isKeyWindow, !window.isHidden,
-      let id = UInt32(exactly: area.tag), owner.views[id] === area
-    else { return }
-    KeyboardHost.revealFloating(area, in: owner)
-    var parent = area.superview
+  // The editor can expose its caret inside its own bounds while an enclosing
+  // scroll view still clips the selected line at the keyboard edge.
+  @MainActor private func revealDockedCaret(_ input: UIView & UITextInput, in owner: SessionView) {
+    var parent = input.superview
     while let view = parent, view !== owner {
       if let scroll = view as? UIScrollView, let id = UInt32(exactly: view.tag),
         owner.views[id] === scroll,
         owner.scrollInsets.applied[id]?.keyboard == true || endsAtKeyboard(scroll)
       {
-        KeyboardHost.reveal(area, in: scroll)
+        KeyboardHost.reveal(input, in: scroll, owner: owner)
       }
       parent = view.superview
     }

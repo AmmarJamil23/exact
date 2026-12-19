@@ -156,6 +156,7 @@ pub fn never_wakes(plan: &Plan) -> bool {
         ok
     });
     plan.timers.is_empty()
+        && plan.mutation_failures.is_empty()
         && plan
             .mutations
             .iter()
