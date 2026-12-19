@@ -103,7 +103,7 @@ impl Host {
         clock => "Wake the view for session deadlines.",
         alerts => "Use native alerts.",
         gestures => "Compile GestureBridge.swift with [native hints](Self::native_hints). Custom haptic resources require the product builder.",
-        layout_pan => "Sample pans in layout space. Requires [transforms](Self::transform).",
+        layout_pan => "Compile LayoutPan.swift and NativeInput.swift with [transforms](Self::transform) and [native hints](Self::native_hints).",
         gesture_commits => "Deliver commits through the [gesture bridge](Self::gestures).",
     }
 
@@ -111,12 +111,24 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Gestures need the bridge and native hints. A plan with commit handlers
-    /// also needs the commit receiver. Editors that select or replace text
-    /// need native fields and a command drain.
+    /// Gesture programs need the bridge and native hints. Layout pans use
+    /// transforms and native hints directly. Editors that select or replace
+    /// text need native fields and a command drain.
     pub fn emit(mut self, plan: &Plan) -> Result<Bindings> {
         let hooks = &mut self.hooks;
-        if !hooks.gestures && (hooks.gesture_commits || swift_hooks::needs_gesture_bridge(plan)) {
+        let bridge = swift_hooks::needs_gesture_bridge(plan);
+        let pan = exact_core_plan::presentation::hears_pan(plan);
+        if pan && !hooks.layout_pan {
+            return Err(Failure::check(
+                "Link LayoutPan.swift and declare layout_pan() to handle pan events.",
+            ));
+        }
+        if hooks.layout_pan && !(hooks.transform && hooks.native_hints) {
+            return Err(Failure::check(
+                "Layout pans require transform() and native_hints().",
+            ));
+        }
+        if !hooks.gestures && (hooks.gesture_commits || bridge) {
             return Err(Failure::check(
                 "Link GestureBridge.swift and declare gestures() to receive gestures.",
             ));
@@ -126,7 +138,9 @@ impl Host {
                 "The gesture bridge requires NATIVE_HINTS. Declare native_hints().",
             ));
         }
-        if !hooks.gesture_commits && swift_hooks::plan_uses_gesture_commits(plan) {
+        // LayoutPan sends native input directly. A gesture program also needs a Swift dispatcher.
+        let gesture_receiver = hooks.gesture_commits || (pan && !bridge);
+        if !gesture_receiver && swift_hooks::plan_uses_gesture_commits(plan) {
             return Err(Failure::check(
                 "The plan handles gesture commits. Declare gesture_commits() to deliver them.",
             ));
@@ -167,7 +181,7 @@ impl Host {
             submit,
             keys,
             hooks.hover,
-            hooks.gesture_commits,
+            gesture_receiver,
         ];
         captured_inputs::emit_installers(header, swift, false, false, receivers);
         if hooks.test_identifiers {
