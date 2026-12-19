@@ -109,9 +109,9 @@ async function visitHints(build, visit, name, contract, run, policy = {}) {
   expect(result.exitCode, result.stdout.toString()).toBe(0);
   await visit(readFileSync(join(out,'index.html'),'utf8'), async (page, url) => {
     await page.setViewportSize({width:800,height:600});
-    await page.goto(url.href);
     await page.clock.install();
     await page.clock.pauseAt(new Date(Date.now()+1000));
+    await page.goto(url.href);
     const tip = page.locator('[role=tooltip]:popover-open');
     const center = async (anchor, offset) => {
       expect(await tip.count()).toBe(1);
