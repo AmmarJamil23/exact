@@ -99,7 +99,7 @@ impl Effect for AmbientOcclusion {
         single: "ao_single",
         steps: &AO_STEPS,
     });
-    const WGSL: &'static str = include_str!("ao.wgsl");
+    const WGSL: &'static str = crate::text::shader!("ao.wgsl");
     const FIELDS: &'static [SnippetField] = &[
         SnippetField {
             name: "intensity",

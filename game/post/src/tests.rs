@@ -229,3 +229,23 @@ fn seeded_scene_coverage_leaves_other_clears_opaque() {
     assert_eq!(alpha(false, true), 1.);
     assert_eq!(alpha(true, true), 0.);
 }
+
+#[test]
+fn built_in_effects_keep_the_code_without_the_line_comments() {
+    for (source, shader) in [
+        (include_str!("ao.wgsl"), AmbientOcclusion::WGSL),
+        (include_str!("contact_shadows.wgsl"), ContactShadows::WGSL),
+        (include_str!("bloom.wgsl"), Bloom::WGSL),
+        (include_str!("aerial.wgsl"), AerialPerspective::WGSL),
+    ] {
+        let mut expected = String::new();
+        for line in source.lines() {
+            let code = line.split("//").next().unwrap().trim();
+            if !code.is_empty() {
+                expected.push_str(code);
+                expected.push('\n');
+            }
+        }
+        assert_eq!(shader, expected);
+    }
+}

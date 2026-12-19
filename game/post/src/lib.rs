@@ -27,6 +27,8 @@ mod presets;
 mod scale;
 mod schedule;
 mod steps;
+#[path = "../../3d/src/text.rs"]
+mod text;
 pub use aerial::{aerial_list, AerialPerspective};
 pub use agx::{agx_list, AgX};
 pub use ao::{ao_list, AmbientOcclusion};
@@ -675,7 +677,7 @@ impl Post {
         r.payload(PAYLOAD_BYTES);
         self.geometry = Some(r.geometry(&[VertexFormat::Float32], vec![0; 12], None));
         #[cfg(not(exact_baked_shaders))]
-        let mut source = String::from(include_str!("post.wgsl"));
+        let mut source = String::from(crate::text::shader!("post.wgsl"));
         #[cfg(not(exact_baked_shaders))]
         if MULTI {
             source.push_str("@group(2) @binding(2) var post_extra_0: texture_2d<f32>;\n");

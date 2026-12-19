@@ -111,7 +111,7 @@ impl Effect for ContactShadows {
         single: "cs_single",
         steps: &CS_STEPS,
     });
-    const WGSL: &'static str = include_str!("contact_shadows.wgsl");
+    const WGSL: &'static str = crate::text::shader!("contact_shadows.wgsl");
     const FIELDS: &'static [SnippetField] = &[
         SnippetField {
             name: "sun_direction",

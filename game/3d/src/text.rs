@@ -3,7 +3,6 @@
 //! comments; a page pays for none of them.
 
 /// Copies `text` as kept into `out` while it fits; the bytes kept.
-#[cfg(any(not(exact_baked_shaders), test))]
 pub(crate) const fn keep(text: &str, out: &mut [u8]) -> usize {
     let text = text.as_bytes();
     let (mut at, mut n) = (0, 0);
@@ -41,32 +40,26 @@ pub(crate) const fn keep(text: &str, out: &mut [u8]) -> usize {
 }
 
 /// `text` as kept, in its exact number of bytes.
-#[cfg(any(not(exact_baked_shaders), test))]
 pub(crate) const fn kept<const N: usize>(text: &str) -> [u8; N] {
     let mut out = [0; N];
     keep(text, &mut out);
     out
 }
 
-/// A shader source file of this directory as kept, as a constant `&str`.
-#[cfg(not(exact_baked_shaders))]
+/// A built-in file with line comments as a constant `&str`.
 macro_rules! shader {
     ($path:literal) => {{
         const SOURCE: &str = include_str!($path);
         const BYTES: [u8; crate::text::keep(SOURCE, &mut [])] = crate::text::kept(SOURCE);
-        match core::str::from_utf8(&BYTES) {
+        const TEXT: &str = match core::str::from_utf8(&BYTES) {
             Ok(text) => text,
             Err(_) => panic!("a shader's text is UTF-8"),
-        }
+        };
+        TEXT
     }};
-}
-#[cfg(exact_baked_shaders)]
-macro_rules! shader {
-    ($path:literal) => {
-        ""
-    };
 }
 pub(crate) use shader;
 
 #[cfg(test)]
+#[path = "text/tests.rs"]
 mod tests;
