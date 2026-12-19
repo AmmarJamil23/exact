@@ -58,6 +58,7 @@ pub struct JsonlCompiler {
     nodes: Vec<WireNode>,
     node_index: BTreeMap<String, u16>,
     style_presets: StylePresetTable,
+    total_table_rows: usize,
     degraded_calcs: usize,
     line_no: usize,
     version: u32,
@@ -80,6 +81,7 @@ impl Default for JsonlCompiler {
             nodes: Vec::new(),
             node_index: BTreeMap::new(),
             style_presets: StylePresetTable::new(),
+            total_table_rows: 0,
             degraded_calcs: 0,
             line_no: 0,
             version: 1,
@@ -311,8 +313,7 @@ impl JsonlCompiler {
                 Ok(Vec::new())
             }
             "row" => {
-                let total_rows: usize = self.tables.iter().map(|t| t.rows.len()).sum();
-                if total_rows >= MAX_TABLE_ROWS_TOTAL {
+                if self.total_table_rows >= MAX_TABLE_ROWS_TOTAL {
                     return Err(JsonlDiagnostic::new(
                         line_no,
                         op,
@@ -369,6 +370,7 @@ impl JsonlCompiler {
                     )
                 })?;
                 self.tables[usize::from(tbl_idx)].rows.push(row);
+                self.total_table_rows += 1;
                 Ok(vec![StreamFrame {
                     bytes,
                     degraded_calcs: self.degraded_calcs,
@@ -554,40 +556,45 @@ impl JsonlCompiler {
         line_no: usize,
         op: &'static str,
     ) -> Result<(Vec<u8>, Vec<u8>), JsonlDiagnostic> {
-        WidgetCellGraph::build(
-            self.cells.clone(),
-            self.tables.clone(),
-            self.calcs.clone(),
-            self.series.clone(),
-        )
-        .map_err(|e| match e {
-            WireError::CyclicFormula => JsonlDiagnostic::new(
-                line_no,
-                op,
-                "calcs",
-                "CYCLE_DETECTED",
-                format!("{op} introduced a cyclic or forward calc dependency"),
-                Some("ensure each calc only references earlier calcs or cells".into()),
-            ),
-            WireError::BudgetExceeded | WireError::NestedTableScan => JsonlDiagnostic::new(
-                line_no,
-                op,
-                "",
-                "BUDGET_EXCEEDED",
-                format!("{op} exceeded widget cell graph budget: {e:?}"),
-                None,
-            ),
-            other => JsonlDiagnostic::new(
-                line_no,
-                op,
-                "",
-                "GRAPH_INVALID",
-                format!("{op} failed WidgetCellGraph validation: {other:?}"),
-                None,
-            ),
-        })?;
+        WidgetCellGraph::validate_defs(&self.cells, &self.tables, &self.calcs, &self.series)
+            .map_err(|e| match e {
+                WireError::CyclicFormula => JsonlDiagnostic::new(
+                    line_no,
+                    op,
+                    "calcs",
+                    "CYCLE_DETECTED",
+                    format!("{op} introduced a cyclic or forward calc dependency"),
+                    Some("ensure each calc only references earlier calcs or cells".into()),
+                ),
+                WireError::BudgetExceeded | WireError::NestedTableScan => JsonlDiagnostic::new(
+                    line_no,
+                    op,
+                    "",
+                    "BUDGET_EXCEEDED",
+                    format!("{op} exceeded widget cell graph budget: {e:?}"),
+                    None,
+                ),
+                other => JsonlDiagnostic::new(
+                    line_no,
+                    op,
+                    "",
+                    "GRAPH_INVALID",
+                    format!("{op} failed WidgetCellGraph validation: {other:?}"),
+                    None,
+                ),
+            })?;
 
         let style_ir = self.style_presets.encode();
+        StylePresetTable::decode(&style_ir).map_err(|e| {
+            JsonlDiagnostic::new(
+                line_no,
+                op,
+                "style",
+                "UNKNOWN_STYLE",
+                format!("sealed SPT1 style table invalid: {e:?}"),
+                None,
+            )
+        })?;
         let provisional = Frame::Skeleton {
             skeleton_id: 0,
             version: self.version,
@@ -596,7 +603,7 @@ impl JsonlCompiler {
             calcs: self.calcs.clone(),
             series: self.series.clone(),
             nodes: self.nodes.clone(),
-            style_ir: style_ir.clone(),
+            style_ir,
         };
         let map_enc = |e: WireError| {
             let code = match e {
@@ -613,19 +620,12 @@ impl JsonlCompiler {
                 None,
             )
         };
-        let raw = try_encode_frame(Profile::Sandboxed, &provisional).map_err(map_enc)?;
-        let skeleton_id = compute_skeleton_id(&raw);
-        let sealed = Frame::Skeleton {
-            skeleton_id,
-            version: self.version,
-            cells: self.cells.clone(),
-            tables: self.tables.clone(),
-            calcs: self.calcs.clone(),
-            series: self.series.clone(),
-            nodes: self.nodes.clone(),
-            style_ir: style_ir.clone(),
-        };
-        let skel_bytes = try_encode_frame(Profile::Sandboxed, &sealed).map_err(map_enc)?;
+        let mut skel_bytes = try_encode_frame(Profile::Sandboxed, &provisional).map_err(map_enc)?;
+        let skeleton_id = compute_skeleton_id(&skel_bytes);
+        // Header layout in X3WD Skeleton frame: 4-byte magic + 1-byte version + 1-byte tag (2)
+        // followed immediately by the 8-byte little-endian `skeleton_id`.
+        debug_assert!(skel_bytes.len() >= 14 && skel_bytes[5] == 2);
+        skel_bytes[6..14].copy_from_slice(&skeleton_id.to_le_bytes());
         let done_bytes =
             try_encode_frame(Profile::Sandboxed, &Frame::Done { skeleton_id }).map_err(map_enc)?;
         let mut budget = DecodeBudget::sandboxed_widget().track();
@@ -641,16 +641,6 @@ impl JsonlCompiler {
                 "",
                 code,
                 format!("sealed skeleton failed decode_x3wd: {e:?}"),
-                None,
-            )
-        })?;
-        StylePresetTable::decode(&style_ir).map_err(|e| {
-            JsonlDiagnostic::new(
-                line_no,
-                op,
-                "style",
-                "UNKNOWN_STYLE",
-                format!("sealed SPT1 style table invalid: {e:?}"),
                 None,
             )
         })?;
