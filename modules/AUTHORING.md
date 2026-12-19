@@ -2,26 +2,12 @@
 
 # Build an app-owned module
 
-Check the [standard packages](PACKAGES.md) and the [built-in
-features](BUILTINS.md) first. Build an app-owned module for a platform
-feature that they do not cover.
+For a feature outside the [standard packages](PACKAGES.md) and [built-ins](BUILTINS.md),
+run `exact module new meter` once beside `app.json` and `app.contract`. It adds
+`local/meter` to `packages` and writes providers under `modules/meter/`, including
+`web/index.mjs`. Use a lowercase, hyphenated slug and regular files inside the app.
 
-Start in an app directory with an `app.json` and an `app.contract`. Run
-`exact module new meter`. This adds `local/meter` to `packages` and writes
-a small provider for each of web, iOS, Android and macOS. Run the command
-once. Edit the files it created directly.
-
-```text
-modules/meter/
-  module.contract
-  web/index.mjs
-  ios/Meter.swift
-  android/Meter.kt
-  macos/Meter.swift
-```
-
-The generated declaration exports `async read() -> string`. The starter
-returns `"ready"`. To see it on screen, use this component in a test app.
+The generated `module.contract` exports `async read() -> string`. Try it in a test app.
 
 ```text
 use read from "local/meter"
@@ -43,14 +29,27 @@ component App:
       text (failed(answer) ? "Read failed" : status)
 ```
 
-From the app directory, run `exact check app.contract`, then
-`exact module inspect ios`. Use `android`, `macos` or `web` to inspect
-the corresponding target. Press Read to see the result. A missing implementation on a selected host
-is a build error. Check `failed(answer)` to display a refused request.
-The mutation's `then` action runs on a successful reply.
+Run `exact check app.contract`, then `exact module inspect ios` (or `android`,
+`macos`, `web`). A missing provider on a selected host fails the build.
+Press Read to see `ready`. Success runs `then`. A refusal sets `failed(answer)`.
 
-Use lowercase words separated by hyphens for the slug.
-Keep the directory under the app root. Provider files must be regular files.
+## Distinguish a refresh from a new native process
+
+A variable in `app.ts` can reset between calls. For a process token, replace `"ready"`
+with `processToken` in the native provider and add a constant after the imports.
+
+- In `ios/Meter.swift` or `macos/Meter.swift`, add `import Foundation` and
+  `private let processToken = UUID().uuidString`.
+- In `android/Meter.kt`, add `private val processToken = java.util.UUID.randomUUID().toString()`.
+
+In `app.ts`, use `import { read } from "local/meter"` and
+`export async function readHost() { return await read() }`. Compare only successful
+reads. A changed token tells you the process changed, without telling you why.
+
+Press Read twice in the native app. Check that the token stays the same in a second
+session in that process, after refresh and after runtime replacement. Terminate the
+process, relaunch and check that Read gives a different token. Closing a window alone
+can leave the process alive.
 
 ## Choose the public interface
 
