@@ -1353,7 +1353,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Check
     }
     js.push_str("function scalar(v,t){if(typeof v!==t||(t==='number'&&!Number.isFinite(v)))throw Error('shape');return v}function array(v){if(!Array.isArray(v))throw Error('shape');return v}");
     if !extended && sources::has_record(plan) {
-        js.push_str("function record(v,f){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('shape');return f.map(([n,d,def])=>{if(!Object.hasOwn(v,n)){if(def)return def();throw Error('shape')}return d(v[n])})}");
+        js.push_str("function record(v,f){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('shape');return f.map(([n,d])=>{if(!Object.hasOwn(v,n))throw Error('shape');return d(v[n])})}");
     }
     js.push_str("const resources=[");
     for (id, r) in plan.resources.iter().enumerate() {
