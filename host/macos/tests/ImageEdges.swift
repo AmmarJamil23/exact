@@ -1,5 +1,3 @@
-func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
-
 extension MacImageLoader {
   static func checkCancelledStart() {
     let session = URLSession(configuration: .ephemeral)

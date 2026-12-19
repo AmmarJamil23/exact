@@ -570,6 +570,10 @@ fn image_results_link_only_the_events_the_image_reads() {
             let selected = select_for_plan(&plan, &config, release);
             let (_, swift) = emit_links(&selected);
             assert_eq!(swift.contains("class ImageLoadHost"), !handlers.is_empty());
+            assert_eq!(
+                swift.contains("scene.sideText(id, .imagesource)"),
+                !handlers.is_empty()
+            );
             assert_eq!(swift.contains("event: .load)"), handlers.contains("load="));
             assert_eq!(
                 swift.contains("event: .imageerror)"),
