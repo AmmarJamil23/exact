@@ -2,6 +2,7 @@
 
 use exact_core_plan::AdmissionSite;
 use exact_diag::{ids, Applicability, Diagnostic, Fix, Range};
+use exact_op::Outcome;
 use exact_plan::{bytecode::Instruction, ActionsId, BindingKind, Opcode, Plan};
 use exact_schema::{NodeType, PropId, StyleId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +16,16 @@ pub(super) struct AdmissionContext<'a> {
 }
 
 pub(super) type Sites = BTreeMap<String, BTreeSet<AdmissionSite>>;
+
+pub(super) fn read_entry(root: &Path) -> std::io::Result<String> {
+    let path = root.join("app.ts").canonicalize()?;
+    if !path.starts_with(root) || !path.is_file() {
+        return Err(std::io::Error::other(
+            "keep app.ts inside the app directory",
+        ));
+    }
+    std::fs::read_to_string(path)
+}
 
 /// Desktop checks already compile the module. Mobile and preview checks need
 /// only the entry declaration, even on a machine without TypeScript tools.
@@ -30,14 +41,7 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
         return None;
     }
     let file = rel_display(ctx.cwd, &entry.to_string_lossy());
-    let source = match entry.canonicalize().and_then(|path| {
-        if !path.starts_with(root) {
-            return Err(std::io::Error::other(
-                "keep app.ts inside the app directory",
-            ));
-        }
-        std::fs::read_to_string(path)
-    }) {
+    let source = match read_entry(root) {
         Ok(source) => source,
         Err(e) => return Some(Diagnostic::new(ids::CHECK_FINDING, format!("{file}: {e}"))),
     };
@@ -48,6 +52,20 @@ pub(super) fn app_grants(ctx: &AdmissionContext<'_>) -> Option<Diagnostic> {
             .actual("contract-ts-grants")
             .range(range),
     )
+}
+
+pub(super) fn check_source_fix(host: &str) -> Fix {
+    Fix::command(
+        "Check the source for this host",
+        Applicability::None,
+        ["exact", "check", host, "--json"],
+    )
+}
+
+pub(super) fn source_finding(host: &str, message: String) -> Outcome {
+    Outcome::refused(vec![
+        Diagnostic::new(ids::CHECK_FINDING, message).fix(check_source_fix(host))
+    ])
 }
 
 /// A target may supply a more specific repair for the same binding.
