@@ -62,6 +62,12 @@ pub trait WorldSurface: Send + 'static {
     /// the surface record changed since the previous frame, or `None`.
     fn record(&mut self, sim: &Sim) -> Option<String>;
 
+    /// Change this mark in either direction after a completed turn. The
+    /// host compares it with the previous frame, starting at mount.
+    fn save_revision(&self, _sim: &Sim) -> Option<u64> {
+        None
+    }
+
     /// Projects world-space callout anchors into logical UIKit view points.
     /// Updating anchors never triggers an `exactSurface` JSON commit.
     fn anchors(&mut self, _sim: &Sim, _view_points: [f64; 2]) -> Vec<WorldAnchor> {
@@ -653,6 +659,7 @@ impl WorldSession {
                 ending.0.refuse(Refusal(msg.clone()));
                 ending.0.report_terminal_fault(&msg);
             }
+            ending.0.finish_saves();
             ending.0.ended.store(marks, Ordering::SeqCst);
             (ending.1)();
         };

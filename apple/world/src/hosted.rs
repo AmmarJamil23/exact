@@ -69,6 +69,8 @@ pub enum AppleDeviceEvent {
 pub struct HostedWorld<S: WorldSurface> {
     sim: Sim,
     surface: S,
+    revision: Option<u64>,
+    status: Arc<crate::host::Status>,
     queue: InputQueue<AppleDeviceEvent>,
     format: Format,
     generation: u32,
@@ -255,21 +257,21 @@ impl<S: WorldSurface> HostedWorld<S> {
     where
         G: Game,
     {
+        let mut sides = Sides::new(wake);
+        sides.anchors = anchors_slot;
+        sides.haptics = haptics_queue;
+        Self::fresh::<G>(args, seed, identity, surface, sides)
+    }
+
+    fn fresh<G: Game>(
+        args: G::Args,
+        seed: u64,
+        identity: Identity,
+        surface: S,
+        sides: Sides,
+    ) -> Result<Self, Refusal> {
         let sim = Sim::new::<G>(args, seed, identity)
             .map_err(|err| Refusal(format!("world boot refused: {err:?}")))?;
-        let sides = Sides {
-            status: Arc::default(),
-            anchors: anchors_slot,
-            haptics: haptics_queue,
-            audio: Arc::default(),
-            wake,
-            fault_sink: None,
-            shaders: None,
-            assets: None,
-            capabilities: exact_gpu_device::Capabilities::default(),
-            #[cfg(test)]
-            seed: tests::Seed::None,
-        };
         Ok(Self::assemble(
             sim,
             InputQueue::default(),
@@ -303,25 +305,7 @@ impl<S: WorldSurface> HostedWorld<S> {
         let any_identity = sides.seed == tests::Seed::AnyIdentity;
         #[cfg(not(test))]
         let any_identity = false;
-        let fresh = |surface, sides: Sides| {
-            #[cfg(test)]
-            let broken = sides.seed;
-            let world = Self::new::<G>(
-                args,
-                seed,
-                identity,
-                surface,
-                sides.anchors,
-                sides.haptics,
-                sides.wake,
-            )?;
-            #[cfg(test)]
-            let world = Self {
-                seed: broken,
-                ..world
-            };
-            Ok::<_, Refusal>(world)
-        };
+        let fresh = |surface, sides| Self::fresh::<G>(args, seed, identity, surface, sides);
         match kept.map(|bytes| Envelope::read::<G>(bytes, identity, any_identity)) {
             None => Ok(Made::Ready {
                 world: Box::new(fresh(surface, sides)?),
@@ -365,6 +349,8 @@ impl<S: WorldSurface> HostedWorld<S> {
         sides: Sides,
     ) -> Self {
         Self {
+            revision: surface.save_revision(&sim),
+            status: sides.status,
             sim,
             surface,
             queue,
@@ -479,17 +465,52 @@ impl<S: WorldSurface> HostedWorld<S> {
         if self.seed == tests::Seed::KeepHeld {
             return;
         }
-        for name in std::mem::take(&mut self.held) {
-            self.give(InputKind::Released(name));
+        for event in self.releases() {
+            self.give(event);
         }
+        self.held.clear();
+        self.contact = None;
+    }
+
+    fn releases(&self) -> Vec<InputKind> {
+        let mut events: Vec<_> = self.held.iter().cloned().map(InputKind::Released).collect();
         #[cfg(exact_game_two_contacts)]
-        for event in self.sim.contact_cancellations() {
-            self.give(event.kind);
+        events.extend(self.sim.contact_cancellations().into_iter().map(|e| e.kind));
+        if let Some(at) = self.contact {
+            events.push(InputKind::Pointer(self.pointer(PointerPhase::Cancel, at)));
         }
-        if let Some(at) = self.contact.take() {
-            let cancel = self.pointer(PointerPhase::Cancel, at);
-            self.give(InputKind::Pointer(cancel));
-        }
+        events
+    }
+
+    /// Queue releases only in the saved copy. A live drag continues across a turn.
+    fn turn_save(&mut self, at: WallTime) -> Result<Vec<u8>, Refusal> {
+        let queue = self.queue.snapshot()?;
+        let events = self.releases();
+        let bytes = if events.is_empty() {
+            self.sim.save()
+        } else {
+            let mut cold = self.sim.checkpoint().open();
+            for kind in events {
+                cold.input(InputEvent {
+                    at: cold.tick(),
+                    player: Player(0),
+                    kind,
+                })
+                .map_err(|why| {
+                    Refusal(format!(
+                        "cannot release saved input: {why:?}; retry after release"
+                    ))
+                })?;
+            }
+            cold.save()
+        };
+        Ok(Envelope::write(
+            &bytes,
+            &queue,
+            self.absent_since.or(Some(at)),
+            self.away,
+            self.origin,
+        ))
     }
 
     /// Tells the game the absence not yet told, in whole milliseconds, on the
@@ -785,6 +806,18 @@ impl<S: WorldSurface> World<AppleDeviceEvent> for HostedWorld<S> {
             for batch in batches {
                 self.apply_batch(&batch);
             }
+            if let Some(old) = self.revision {
+                if let Some(new) = self.surface.save_revision(&self.sim) {
+                    if new != old
+                        && self
+                            .status
+                            .clone()
+                            .turn(&self.wake.clone(), |at| self.turn_save(at))
+                    {
+                        self.revision = Some(new);
+                    }
+                }
+            }
         }
         let drew = !self.initial_done || k > 0 || self.dirty;
         let picture = if drew && self.visible && self.active {
@@ -1003,6 +1036,10 @@ mod fixture {
     }
 
     impl WorldSurface for Taps {
+        fn save_revision(&self, sim: &Sim) -> Option<u64> {
+            Some(count(sim).messages.into())
+        }
+
         fn command_topic(&self) -> &str {
             "world.say"
         }
