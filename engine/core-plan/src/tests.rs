@@ -668,7 +668,11 @@ component App:
                 lookup("style.press_haptic"),
                 Some(Lower::Metadata)
             ));
-            for key in ["style.filter", "style.control_size"] {
+            for key in [
+                "style.filter",
+                "style.control_size",
+                "style.scroll_snap_stop",
+            ] {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
