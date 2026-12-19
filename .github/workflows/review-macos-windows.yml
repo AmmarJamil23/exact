@@ -1,0 +1,80 @@
+# One-off verification for #4492. Leave this file out of the merge.
+name: Check Mac window sizes
+
+on:
+  push:
+    branches: [review/macos-window-regressions]
+    paths: [.github/workflows/review-macos-windows.yml]
+
+permissions: {}
+
+jobs:
+  windows:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      REVISION: 1783047a77e8e0b640e0f83e852521c6c12ef3be
+      WINDOW_TEST: menus::settings_link_opens_and_reuses_its_own_window
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Check out the window fix
+        run: |
+          git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
+            https://github.com/expo/exact.git .
+          git fetch --quiet origin "$REVISION"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          git log -1 --format='%H %T %s'
+      - name: Record the host and prepare the pinned tools
+        run: |
+          sw_vers
+          uname -m
+          df -h .
+          xcodebuild -version
+          xcrun swiftc --version
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustc +1.100.1 -Vv
+          cargo +1.100.1 fetch --locked
+      - name: Open Settings, check its bounds and reopen it
+        run: |
+          log="$(mktemp)"
+          check_windows() {
+            cargo +1.100.1 test --locked -p exact-macos --test appkit_hardware -- \
+              --ignored --exact "$WINDOW_TEST" --show-output --color never | tee "$log"
+            grep -Fx "test $WINDOW_TEST ... ok" "$log"
+            grep '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"
+          }
+          check_windows
+          git diff --exit-code HEAD
+
+          # NSApp.terminate can exit zero before the first window opens.
+          # Repeat with a receipt written after the final assertion.
+          fixture=host/macos/tests/menus/links/LinkWindow.swift
+          trap 'git restore -- "$fixture"' EXIT
+          python3 - "$fixture" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          line = '    choose(beforeClose, pinned: true)\n'
+          original = p.read_text()
+          if original.count(line) != 1:
+              sys.exit("Can't locate the last window assertion")
+          receipt = """
+              try! "Completed Links".write(
+                toFile: ProcessInfo.processInfo.environment["LINK_REPORT"]!,
+                atomically: false, encoding: .utf8)
+          """
+          p.write_text(original.replace(line, line + receipt))
+          PY
+          folder="$(mktemp -d)"
+          export LINK_REPORT="$folder/done"
+          git diff
+          check_windows
+          grep -Fx "Completed Links" "$LINK_REPORT"
