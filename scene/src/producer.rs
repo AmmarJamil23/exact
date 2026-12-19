@@ -365,25 +365,11 @@ impl Producer {
             }
         };
         // Preserve removal order on the wire. Only the membership index needs sorting.
-        let wiped_runs = if rev.removals.is_empty() {
-            Vec::new()
-        } else {
-            let mut wiped = Vec::with_capacity(rev.removals.len());
-            let mut sorted = true;
-            let mut prev = 0u32;
-            for r in &rev.removals {
-                let id = r.key as u32;
-                if !wiped.is_empty() && id < prev {
-                    sorted = false;
-                }
-                prev = id;
-                wiped.push(id);
-            }
-            if !sorted {
-                wiped.sort_unstable();
-            }
-            sides::collect_runs(&wiped)
-        };
+        let mut wiped: Vec<u32> = rev.removals.iter().map(|r| r.key as u32).collect();
+        if !wiped.is_sorted() {
+            wiped.sort_unstable();
+        }
+        let wiped_runs = sides::collect_runs(&wiped);
         let mut diff = DiffEncode {
             old: &last.sides,
             new: &tables.sides,
@@ -404,152 +390,84 @@ impl Producer {
     }
 }
 
-/// Fast single-pass tree diff returning `None` when roots and items are identical.
-fn diff_items_fast<'a>(
-    last: &'a Tables,
-    tables: &'a Tables,
-) -> Option<(Vec<&'a Item>, Vec<Removal>)> {
-    let old = last.items.as_slice();
-    let new = tables.items.as_slice();
-    let roots_same = last.roots == tables.roots;
-    let min_len = old.len().min(new.len());
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    if roots_same && prefix == old.len() && prefix == new.len() {
+type ItemDiff<'a> = (Vec<&'a Item>, Vec<Removal>);
+
+/// Omit the tree only when both the roots and the walk are unchanged.
+fn diff_items_fast<'a>(last: &Tables, tables: &'a Tables) -> Option<ItemDiff<'a>> {
+    let (old, new) = (&last.items, &tables.items);
+    if last.roots == tables.roots {
+        let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        if prefix == old.len() && prefix == new.len() {
+            return None;
+        }
+        if let Some(diff) = local_edits(old, new, prefix) {
+            return Some(diff);
+        }
+    }
+    Some(diff_items(last, tables))
+}
+
+/// Avoid both indexes for field edits and a single insertion or deletion in
+/// preorder. A changed edge to a retained child can be a move. Let the indexed
+/// diff find its old and new parents, even if the child's own record is equal.
+fn local_edits<'a>(old: &[Item], new: &'a [Item], prefix: usize) -> Option<ItemDiff<'a>> {
+    const LIMIT: usize = 16;
+    if old.len().abs_diff(new.len()) > LIMIT {
         return None;
     }
-
-    // Fast path 1: identical tree topology (same ids, generations, children), only node fields changed.
-    if roots_same && old.len() == new.len() {
-        let mut changed: Vec<&'a Item> = Vec::new();
-        let mut same_topology = true;
-        for (o, n) in old[prefix..].iter().zip(&new[prefix..]) {
-            if o.node.node != n.node.node
-                || o.node.generation != n.node.generation
-                || o.children != n.children
-            {
-                same_topology = false;
-                break;
-            }
-            if o.node != n.node {
-                changed.push(n);
-            }
+    let (a, b) = (&old[prefix..], &new[prefix..]);
+    let suffix = if a.len() == b.len() {
+        0
+    } else {
+        a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count()
+    };
+    let common = a.len().min(b.len()) - suffix;
+    let removed = &a[common..a.len() - suffix];
+    let inserted = &b[common..b.len() - suffix];
+    let extra = if removed.is_empty() { inserted } else { removed };
+    let mut ids = [0; LIMIT];
+    let mut count = 0;
+    let mut record = |id| {
+        if count == LIMIT || ids[..count].contains(&id) {
+            return None;
         }
-        if same_topology && changed.len() <= 16 {
-            let mut ids = [0u32; 16];
-            let mut counts = [0u8; 16];
-            for (k, item) in changed.iter().enumerate() {
-                ids[k] = item.node.node;
-            }
-            let len = changed.len();
-            let mut unique = true;
-            for item in new {
-                let id = item.node.node;
-                for k in 0..len {
-                    if ids[k] == id {
-                        counts[k] = counts[k].saturating_add(1);
-                        if counts[k] > 1 {
-                            unique = false;
-                        }
-                    }
-                }
-            }
-            if unique {
-                return Some((changed, Vec::new()));
-            }
+        ids[count] = id;
+        count += 1;
+        Some(())
+    };
+    let retained = |id: &u32| !extra.iter().any(|i| i.node.node == *id);
+    for item in extra {
+        record(item.node.node)?;
+        if item.children.iter().any(retained) {
+            return None;
         }
     }
-
-    // Fast path 2: small localized edit in a large tree (e.g. tooltip/badge/popover toggle).
-    if old.len() + new.len() > 64 {
-        let old_tail = &old[prefix..];
-        let new_tail = &new[prefix..];
-        let suffix =
-            old_tail.iter().rev().zip(new_tail.iter().rev()).take_while(|(a, b)| a == b).count();
-        let old_mid = &old_tail[..old_tail.len() - suffix];
-        let new_mid = &new_tail[..new_tail.len() - suffix];
-        let mid_min = old_mid.len().min(new_mid.len());
-        let mut diff_old: Vec<&'a Item> = Vec::new();
-        let mut diff_new: Vec<&'a Item> = Vec::new();
-        let mut diff_idx: Vec<usize> = Vec::new();
-        let mut too_big = false;
-        for i in 0..mid_min {
-            if old_mid[i] != new_mid[i] {
-                diff_old.push(&old_mid[i]);
-                diff_new.push(&new_mid[i]);
-                diff_idx.push(i);
-                if diff_old.len() + diff_new.len() > 32 {
-                    too_big = true;
-                    break;
-                }
+    let mut upserts = Vec::new();
+    for (before, after) in a[..common].iter().zip(&b[..common]) {
+        if before == after {
+            continue;
+        }
+        if before.node.key() != after.node.key() {
+            return None;
+        }
+        record(after.node.node)?;
+        if before.children != after.children {
+            let (left, right) = stripped_diff_slices(&before.children, &after.children);
+            if left.iter().chain(right).any(retained) {
+                return None;
             }
         }
-        if !too_big && diff_old.len() + diff_new.len() + old_mid.len().abs_diff(new_mid.len()) <= 32
-        {
-            for item in &old_mid[mid_min..] {
-                diff_old.push(item);
-            }
-            for item in &new_mid[mid_min..] {
-                diff_new.push(item);
-            }
-            let mut touched: Vec<u32> = Vec::with_capacity(32);
-            let mut add_id = |id: u32| {
-                if !touched.contains(&id) {
-                    touched.push(id);
-                }
-            };
-            for item in &diff_old {
-                add_id(item.node.node);
-            }
-            for item in &diff_new {
-                add_id(item.node.node);
-            }
-            // Collect child ids whose parent listing changed across diff_old / diff_new.
-            for item in &diff_old {
-                let id = item.node.node;
-                match diff_new
-                    .iter()
-                    .find(|n| n.node.node == id && n.node.generation == item.node.generation)
-                {
-                    Some(n) => {
-                        let (oc, nc) = stripped_diff_slices(&item.children, &n.children);
-                        for &c in oc.iter().chain(nc) {
-                            add_id(c);
-                        }
-                    }
-                    None => {
-                        for &c in &item.children {
-                            add_id(c);
-                        }
-                    }
-                }
-            }
-            for item in &diff_new {
-                let id = item.node.node;
-                if !diff_old
-                    .iter()
-                    .any(|o| o.node.node == id && o.node.generation == item.node.generation)
-                {
-                    for &c in &item.children {
-                        add_id(c);
-                    }
-                }
-            }
-            if touched.len() <= 32 {
-                let touches_matched = old[..prefix]
-                    .iter()
-                    .any(|it| touched.contains(&it.node.node))
-                    || old[old.len() - suffix..].iter().any(|it| touched.contains(&it.node.node))
-                    || (0..mid_min)
-                        .any(|i| touched.contains(&old_mid[i].node.node) && !diff_idx.contains(&i));
-                if !touches_matched {
-                    return Some(diff_items_slices(&diff_old, &diff_new, last, tables));
-                }
-            }
-        }
+        upserts.push(after);
     }
-
-    let _ = min_len;
-    Some(diff_items(last, tables))
+    // The longer walk includes every touched id. An extra occurrence outside
+    // the edit needs the same duplicate handling as a whole comparison.
+    let longer = if old.len() > new.len() { old } else { new };
+    if longer.iter().filter(|i| ids[..count].contains(&i.node.node)).count() != count {
+        return None;
+    }
+    upserts.extend(inserted);
+    let removals = removed.iter().map(|i| Removal::new(i.node.key(), Table::Node as u32)).collect();
+    Some((upserts, removals))
 }
 
 #[inline]
@@ -561,86 +479,8 @@ fn stripped_diff_slices<'a>(old: &'a [u32], new: &'a [u32]) -> (&'a [u32], &'a [
     (&old[..old.len() - suffix], &new[..new.len() - suffix])
 }
 
-fn diff_items_slices<'a>(
-    old_items: &[&'a Item],
-    new_items: &[&'a Item],
-    last: &'a Tables,
-    tables: &'a Tables,
-) -> (Vec<&'a Item>, Vec<Removal>) {
-    let mut old_idx = IdMap::<u32, u32>::default();
-    let mut new_idx = IdMap::<u32, u32>::default();
-    let mut duplicate = false;
-    for (idx, item) in old_items.iter().enumerate() {
-        duplicate |= old_idx.insert(item.node.node, idx as u32).is_some();
-    }
-    for (idx, item) in new_items.iter().enumerate() {
-        duplicate |= new_idx.insert(item.node.node, idx as u32).is_some();
-    }
-    if duplicate {
-        return diff_items_placed(last, tables);
-    }
-    let mut removals = Vec::new();
-    let mut parent_diff = IdMap::<u32, (Option<u32>, Option<u32>)>::default();
-    for &old_item in old_items {
-        let id = old_item.node.node;
-        match new_idx.get(&id) {
-            Some(&ni) if new_items[ni as usize].node.generation == old_item.node.generation => {
-                let new_item = new_items[ni as usize];
-                if old_item.children != new_item.children {
-                    let (old_c, new_c) =
-                        stripped_diff_slices(&old_item.children, &new_item.children);
-                    for &c in old_c {
-                        if new_idx.contains_key(&c) {
-                            parent_diff.entry(c).or_default().0 = Some(id);
-                        }
-                    }
-                    for &c in new_c {
-                        parent_diff.entry(c).or_default().1 = Some(id);
-                    }
-                }
-            }
-            _ => {
-                removals.push(Removal { key: old_item.node.key(), table: Table::Node as u32 });
-                for &c in &old_item.children {
-                    if new_idx.contains_key(&c) {
-                        parent_diff.entry(c).or_default().0 = Some(id);
-                    }
-                }
-            }
-        }
-    }
-    for &new_item in new_items {
-        let id = new_item.node.node;
-        let is_fresh = old_idx
-            .get(&id)
-            .is_none_or(|&oi| old_items[oi as usize].node.generation != new_item.node.generation);
-        if is_fresh {
-            for &c in &new_item.children {
-                if old_idx.contains_key(&c) {
-                    parent_diff.entry(c).or_default().1 = Some(id);
-                }
-            }
-        }
-    }
-    let mut upserts = Vec::with_capacity(new_items.len());
-    for &new_item in new_items {
-        let id = new_item.node.node;
-        let changed = match old_idx.get(&id) {
-            None => true,
-            Some(&oi) => {
-                old_items[oi as usize] != new_item
-                    || parent_diff.get(&id).is_some_and(|&(op, np)| op != np)
-            }
-        };
-        if changed {
-            upserts.push(new_item);
-        }
-    }
-    (upserts, removals)
-}
-
 /// Compute node upserts and removals in walk order.
-fn diff_items<'a>(last: &'a Tables, tables: &'a Tables) -> (Vec<&'a Item>, Vec<Removal>) {
+fn diff_items<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
     let mut old_idx = IdMap::<u32, u32>::default();
     let mut new_idx = IdMap::<u32, u32>::default();
     #[cfg(not(exact_core_no_std))]
@@ -721,7 +561,7 @@ fn diff_items<'a>(last: &'a Tables, tables: &'a Tables) -> (Vec<&'a Item>, Vec<R
 }
 
 #[cold]
-fn diff_items_placed<'a>(last: &'a Tables, tables: &'a Tables) -> (Vec<&'a Item>, Vec<Removal>) {
+fn diff_items_placed<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
     let (old, new) = (placed(last), placed(tables));
     let removals = last
         .items

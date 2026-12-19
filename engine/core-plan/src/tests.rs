@@ -1409,7 +1409,8 @@ fn display_sources_follow_a_single_fill_but_refuse_ambiguous_callers() {
     let mut p = framed_calls();
     let fill = p.component_use_frames[0].slot_arm;
     let arm = p.component_uses[0].arm.unwrap();
-    let source = |p: &Plan, arm| display_scope::guard_source::<true>(p, arm, 0, Opcode::LoadItem);
+    let source =
+        |p: &Plan, arm| display_scope::guard_source::<true>(p, arm, 0, Opcode::LoadItem).cloned();
     let expected = Some(p.region(p.arm(arm).region).clone());
     assert_eq!(source(&p, Some(arm)), expected);
     assert_eq!(source(&p, fill), expected);
@@ -1430,7 +1431,7 @@ fn component_frame_arity_uses_the_first_definition_frame() {
     };
     let mut one = empty.clone();
     one.action_props.len = 1;
-    p.component_def_frames = vec![empty, one].into();
+    p.component_def_frames = vec![empty, one];
     p.validate().unwrap();
     p.component_def_frames.reverse();
     assert!(matches!(

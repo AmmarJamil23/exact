@@ -160,7 +160,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let account_landed = match (target, &reply) {
             (Some(crate::WorkTarget::Resource(resource)), Some((_, Ok(value))))
                 if DATA
-                    && self.plan.str(self.plan.resources.at(resource).source) == "exactAccount" =>
+                    && self.plan.str(self.plan.resources[resource].source) == "exactAccount" =>
             {
                 Some((resource, value.clone()))
             }
@@ -985,7 +985,7 @@ pub(super) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
             } else {
                 exact_core_eval::ValueError::Type
             };
-            ActionError::write(cause, plan.str(plan.slots.at(slot).name))
+            ActionError::write(cause, plan.str(plan.slots[slot].name))
         }
         e => ActionError::Trap(e),
     }

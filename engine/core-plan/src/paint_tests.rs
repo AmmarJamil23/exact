@@ -357,3 +357,106 @@ component App:
     assert_eq!(alternatives("fill(tone)", fixed).unwrap(), expected);
     assert_eq!(alternatives(choice, "tone"), None);
 }
+
+#[test]
+fn fixed_scale_read_does_not_shift_dynamic_opacity_choice_index() {
+    let p = plan(
+        r##"component App
+  state dim = false
+  state x = 1
+  view
+    view
+      view scale=1.5 background-color="#112233"
+      view scale=2 opacity=(x / 2)
+      view background-color=(dim ? "#445566" : "#778899") opacity=(x / 2)
+"##,
+    );
+    let field = StyleId::Opacity as u16;
+    let run = |read_fixed_first: bool| {
+        let paint = rows(&p).unwrap();
+        let mut core = CoreSession::new(1);
+        let site = core.turn(|turn| turn.create_text("")).unwrap();
+        if read_fixed_first {
+            let empty = core.reader().get(site).unwrap();
+            let first = reader(&paint, &core).paint(1, &empty, [0.; 2]).unwrap();
+            assert_eq!(first.scale.map(f32::to_bits), Some(1.5f32.to_bits()));
+            assert_eq!(first.background, [0x112233ff; 2]);
+            let third = reader(&paint, &core).paint(3, &empty, [0.; 2]).unwrap();
+            assert_eq!(third.opacity, None);
+        }
+        assert_eq!(
+            paint.choice_index(&p, 2, field, &Value::Number(0.375)),
+            Some(0)
+        );
+        assert_eq!(
+            paint.choice_index(&p, 3, field, &Value::Number(0.625)),
+            Some(1)
+        );
+        assert_eq!(
+            paint.choice_index(&p, 2, field, &Value::Number(0.375)),
+            Some(0)
+        );
+        let sites = core
+            .turn(|turn| {
+                let a = turn.create_text("a")?;
+                let b = turn.create_text("b")?;
+                paint.publish_host_style(&p, 2, field, &Value::Number(0.375), turn, a)?;
+                paint.publish_host_style(&p, 3, field, &Value::Number(0.625), turn, b)?;
+                Ok([a, b])
+            })
+            .unwrap();
+        let [a, b] = sites.map(|s| core.reader().get(s).unwrap());
+        assert_eq!(a.properties.style_choice(field), Some(0));
+        assert_eq!(b.properties.style_choice(field), Some(1));
+        let read = reader(&paint, &core);
+        let r1 = read.paint(1, &a, [0.; 2]).unwrap();
+        let r2 = read.paint(2, &a, [0.; 2]).unwrap();
+        let r3 = read.paint(3, &b, [0.; 2]).unwrap();
+        (
+            r1.scale.map(f32::to_bits),
+            r1.background,
+            r2.scale.map(f32::to_bits),
+            r2.opacity.map(f32::to_bits),
+            r3.opacity.map(f32::to_bits),
+        )
+    };
+    let read_first = run(true);
+    let publish_first = run(false);
+    assert_eq!(read_first, publish_first);
+    assert_eq!(
+        read_first,
+        (
+            Some(1.5f32.to_bits()),
+            [0x112233ff; 2],
+            Some(2.0f32.to_bits()),
+            Some(0.375f32.to_bits()),
+            Some(0.625f32.to_bits()),
+        )
+    );
+}
+
+#[test]
+fn corner_literal_scan_borrows_and_repeated_reads_reuse_scratch() {
+    let p = PlanRef::new(plan(&format!(
+        "component App\n  state dim = false\n  view\n    view\n{}",
+        "      view border-radius=\"12px 12px 12px 12px\" opacity=(dim ? 0.25 : 1)\n".repeat(512)
+    )));
+    assert_eq!(
+        state::work_tests::allocations(|| {
+            rows_ref(&p).unwrap();
+        }),
+        0
+    );
+    let paint = rows_ref(&p).unwrap();
+    let mut core = CoreSession::new(1);
+    let site = core.turn(|turn| turn.create_text("")).unwrap();
+    let node = core.reader().get(site).unwrap();
+    let read = reader(&paint, &core);
+    let allocs = state::work_tests::allocations(|| {
+        for id in 1..=512 {
+            let inputs = read.paint(id, &node, [0.; 2]).unwrap();
+            assert_eq!(inputs.corners, [[12.; 2]; 4]);
+        }
+    });
+    assert!(allocs < 64, "repeated reads allocated {allocs} times");
+}

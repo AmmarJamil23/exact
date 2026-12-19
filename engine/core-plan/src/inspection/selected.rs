@@ -150,7 +150,7 @@ pub(super) fn check_window_slots(
 ) {
     let mut filled = alloc::collections::BTreeSet::new();
     let windows = lists::window_arms(p, links, &mut filled);
-    for slot in p.component_slots.rows() {
+    for slot in &p.component_slots {
         if let Some(list) = slot
             .arm
             .and_then(|a| windows.get(a.0 as usize).copied().flatten())

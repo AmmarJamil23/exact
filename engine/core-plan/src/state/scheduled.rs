@@ -75,7 +75,7 @@ pub(super) fn deliver<const SELECT: u32>(
         let crate::WorkTarget::Mutation { index, .. } = target else {
             return None;
         };
-        let row = session.plan.mutations.at(index);
+        let row = &session.plan.mutations[index];
         (row.then.is_some() || session.due().is_some())
             .then(|| (row.slot, session.slot(row.slot).cloned()))
     });

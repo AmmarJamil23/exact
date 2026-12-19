@@ -208,7 +208,7 @@ impl Plan {
 
     fn credentialed_fetches(&self) -> impl Iterator<Item = &str> {
         self.fetches
-            .rows()
+            .iter()
             .filter(|row| {
                 self.fetch_parts(row.headers).any(|(name, value)| {
                     name.eq_ignore_ascii_case("authorization")
@@ -216,14 +216,7 @@ impl Plan {
                         || value.contains("{secret:")
                 })
             })
-            .map(|row| {
-                self.str(
-                    self.sources
-                        .row(row.source.0 as usize)
-                        .expect("source")
-                        .name,
-                )
-            })
+            .map(|row| self.str(self.sources[row.source.0 as usize].name))
     }
 
     fn classify_account_resources(
@@ -232,7 +225,7 @@ impl Plan {
     ) -> Vec<ResourceSource> {
         let mut sources: Vec<_> = self
             .resources
-            .rows()
+            .iter()
             .map(|row| {
                 let name = self.str(row.source);
                 match ResourceSource::unscoped(name) {
@@ -265,7 +258,7 @@ impl Plan {
         let mut dependents = vec![Vec::new(); regions + self.regions.len()];
         let mut scoped_nodes = vec![false; dependents.len() - derives];
         let reply = |m: u32| slots + self.mutation(MutationsId(m)).slot.0 as usize;
-        for (i, row) in self.actions.rows().enumerate() {
+        for (i, row) in self.actions.iter().enumerate() {
             let bytes = self.code_at(row.body);
             let mut reader = Reader::new(&bytes);
             let mut visits = 0;
@@ -324,10 +317,10 @@ impl Plan {
                 dependents[read].push(dependent);
             }
         };
-        for (i, row) in self.regions.rows().enumerate() {
+        for (i, row) in self.regions.iter().enumerate() {
             edges(regions + i, row.subject, row.arm);
         }
-        for (i, row) in self.resources.rows().enumerate() {
+        for (i, row) in self.resources.iter().enumerate() {
             for arg in row
                 .args
                 .iter()
@@ -337,27 +330,24 @@ impl Plan {
                 edges(i, self.arg(arg).expr, None);
             }
         }
-        for pages in self.resource_pages.rows() {
+        for pages in &self.resource_pages {
             let i = pages.resource.0 as usize;
             edges(i, pages.query_key_expr, None);
             edges(i, pages.next_expr, None);
         }
-        for (i, row) in self.derives.rows().enumerate() {
+        for (i, row) in self.derives.iter().enumerate() {
             edges(derives + i, row.body, row.owner);
         }
-        for (i, row) in self.slots.rows().enumerate() {
+        for (i, row) in self.slots.iter().enumerate() {
             edges(slots + i, row.init, row.owner);
         }
-        for (i, row) in self.actions.rows().enumerate() {
+        for (i, row) in self.actions.iter().enumerate() {
             edges(actions + i, row.body, None);
         }
         // A handler's arguments are its action's parameters.
         for node in self.nodes.iter() {
             for handler in node.handlers.iter() {
-                let handler = self
-                    .handlers
-                    .row(handler.0 as usize)
-                    .expect("validated handler");
+                let handler = self.handler(handler);
                 for arg in handler.args.iter() {
                     edges(
                         actions + handler.action.0 as usize,
@@ -378,7 +368,7 @@ impl Plan {
                 edges(action, row.key, None);
             }
         }
-        for row in self.sequences.rows() {
+        for row in self.sequences.iter() {
             let Some(ended) = row.ended else {
                 continue;
             };
@@ -400,19 +390,19 @@ impl Plan {
                 edges(action, code, None);
             }
         }
-        for (i, row) in self.actions.rows().enumerate() {
+        for (i, row) in self.actions.iter().enumerate() {
             dependents[actions + i].extend(
                 row.writes
                     .iter()
                     .map(|write| slots + self.write(write).slot.0 as usize),
             );
         }
-        for row in self.mutations.rows() {
+        for row in self.mutations.iter() {
             if let Some(then) = row.then {
                 dependents[slots + row.slot.0 as usize].push(actions + then.0 as usize);
             }
         }
-        for (i, row) in self.resources.rows().enumerate() {
+        for (i, row) in self.resources.iter().enumerate() {
             if let Some(placeholder) = row.placeholder {
                 dependents[placeholder.0 as usize].push(i);
             }
@@ -436,7 +426,7 @@ impl Plan {
 
     fn account_resource(&self) -> Option<&str> {
         self.resources
-            .rows()
+            .iter()
             .map(|row| self.str(row.source))
             .find(|name| crate::is_account_source(name))
     }

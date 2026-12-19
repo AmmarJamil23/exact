@@ -124,53 +124,41 @@ impl Visit for Tree {
         Json::String(value.to_owned())
     }
     fn array(self, items: &mut Items<'_, '_>) -> Result<Json, Error> {
-        let base = items.json_scratch_len();
-        loop {
-            match items.next(Tree) {
-                Ok(Some(item)) => items.push_json(item),
-                Ok(None) => break,
-                Err(e) => {
-                    items.truncate_json(base);
-                    return Err(e);
-                }
-            }
+        let base = items.parser.json_scratch.len();
+        while let Some(item) = items.next(Tree)? {
+            items.parser.json_scratch.push(item);
         }
-        Ok(Json::Array(items.finish_json_array(base)))
+        Ok(Json::Array(take_tail(&mut items.parser.json_scratch, base)))
     }
     fn object(self, members: &mut Members<'_, '_>) -> Result<Json, Error> {
         let base = members.member_scratch_len();
-        loop {
-            let key = match members.key_shared() {
-                Ok(Some(key)) => key,
-                Ok(None) => break,
-                Err(e) => {
-                    members.truncate_members(base);
-                    return Err(e);
-                }
-            };
-            let value = match members.value(Tree) {
-                Ok(v) => v,
-                Err(e) => {
-                    members.truncate_members(base);
-                    return Err(e);
-                }
-            };
+        while let Some(key) = members.key_shared()? {
+            let value = members.value(Tree)?;
             members.push_member(key, value);
         }
         Ok(Json::Object(members.finish_object(base)))
     }
 }
 
+// Small siblings share scratch space. Give a large outer container its
+// buffer directly so finishing it never needs a second full-size allocation.
+fn take_tail<T>(scratch: &mut Vec<T>, base: usize) -> Vec<T> {
+    if base == 0 && scratch.len() >= 64 {
+        let mut out = std::mem::take(scratch);
+        out.shrink_to_fit();
+        out
+    } else {
+        scratch.drain(base..).collect()
+    }
+}
+
+#[derive(Default)]
 struct KeyInterner {
     slots: Vec<Option<Arc<String>>>,
 }
 
 impl KeyInterner {
     const MASK: usize = 127;
-
-    fn new() -> Self {
-        Self { slots: Vec::new() }
-    }
 
     #[inline]
     fn intern(&mut self, key: &str, enable: bool) -> Arc<String> {
@@ -249,7 +237,7 @@ impl<'a> Parser<'a> {
             json_scratch: Vec::new(),
             member_scratch: Vec::new(),
             value_scratch: Vec::new(),
-            keys: KeyInterner::new(),
+            keys: KeyInterner::default(),
         }
     }
 
@@ -451,9 +439,8 @@ impl<'a> Parser<'a> {
                 significand = u64::from(first - b'0');
                 zero = false;
                 let mut at = self.at;
-                // Up to 18 extra digits after the first fit in u64 without overflow (10^19 - 1 > u64::MAX,
-                // so 18 total digits = first + 17 more never overflows u64).
-                let safe_end = len.min(at + 17);
+                // Any 19 decimal digits fit in a u64, including the first.
+                let safe_end = len.min(at + 18);
                 while at < safe_end {
                     let d = bytes[at].wrapping_sub(b'0');
                     if d >= 10 {
@@ -555,46 +542,6 @@ impl<'a> Parser<'a> {
         match exact_num::parse_f64(text) {
             Ok(value) if value.is_finite() => Ok(Number::Float(value)),
             _ => Err(self.error(Code::NumberOutOfRange)),
-        }
-    }
-
-    /// A string after its opening quote, interned into `self.keys` without re-validating UTF-8.
-    fn string_shared(&mut self, enable: bool) -> Result<Arc<String>, Error> {
-        self.scratch.clear();
-        let mut start = self.at;
-        loop {
-            self.at = scan_plain_string(self.bytes, self.at);
-            match self.peek() {
-                None => return Err(self.error(Code::EofWhileParsingString)),
-                Some(b'"') => {
-                    let at = self.at;
-                    self.at += 1;
-                    let text_bytes: &[u8] = if self.scratch.is_empty() {
-                        &self.bytes[start..at]
-                    } else {
-                        self.scratch.extend_from_slice(&self.bytes[start..at]);
-                        &self.scratch
-                    };
-                    let text = std::str::from_utf8(text_bytes).map_err(|err| {
-                        let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
-                        error.column = error
-                            .column
-                            .saturating_sub(text_bytes.len() - err.valid_up_to());
-                        error
-                    })?;
-                    return Ok(self.keys.intern(text, enable));
-                }
-                Some(b'\\') => {
-                    self.scratch.extend_from_slice(&self.bytes[start..self.at]);
-                    self.at += 1;
-                    self.escape()?;
-                    start = self.at;
-                }
-                Some(_) => {
-                    self.at += 1;
-                    return Err(self.error(Code::ControlCharacterWhileParsingString));
-                }
-            }
         }
     }
 
@@ -763,32 +710,6 @@ fn scan_plain_string(bytes: &[u8], mut at: usize) -> usize {
 
 impl Items<'_, '_> {
     #[inline]
-    pub(crate) fn json_scratch_len(&self) -> usize {
-        self.parser.json_scratch.len()
-    }
-
-    #[inline]
-    pub(crate) fn push_json(&mut self, item: Json) {
-        self.parser.json_scratch.push(item);
-    }
-
-    #[inline]
-    pub(crate) fn truncate_json(&mut self, base: usize) {
-        self.parser.json_scratch.truncate(base);
-    }
-
-    #[inline]
-    pub(crate) fn finish_json_array(&mut self, base: usize) -> Vec<Json> {
-        let count = self.parser.json_scratch.len() - base;
-        if count == 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(count);
-        out.extend(self.parser.json_scratch.drain(base..));
-        out
-    }
-
-    #[inline]
     pub(crate) fn value_scratch_len(&self) -> usize {
         self.parser.value_scratch.len()
     }
@@ -805,13 +726,7 @@ impl Items<'_, '_> {
 
     #[inline]
     pub(crate) fn finish_value_array(&mut self, base: usize) -> Vec<Value> {
-        let count = self.parser.value_scratch.len() - base;
-        if count == 0 {
-            return Vec::new();
-        }
-        let mut out = Vec::with_capacity(count);
-        out.extend(self.parser.value_scratch.drain(base..));
-        out
+        take_tail(&mut self.parser.value_scratch, base)
     }
 
     /// The next element, visited; `None` at the closing bracket.
@@ -886,52 +801,17 @@ impl Members<'_, '_> {
         self.parser.member_scratch.push((key, value));
     }
 
-    #[inline]
-    pub(crate) fn truncate_members(&mut self, base: usize) {
-        self.parser.member_scratch.truncate(base);
-    }
-
-    #[inline]
     pub(crate) fn finish_object(&mut self, base: usize) -> Object {
-        Object::sort_dedup_tail(&mut self.parser.member_scratch, base);
-        let count = self.parser.member_scratch.len() - base;
-        if count == 0 {
-            return Object::new();
-        }
-        let mut out = Vec::with_capacity(count);
-        out.extend(self.parser.member_scratch.drain(base..));
-        Object::from_sorted_unique(out)
+        Object::of(take_tail(&mut self.parser.member_scratch, base))
     }
 
-    /// The next member's key as a shared string (interned per parse for larger inputs);
-    /// `None` at the closing brace.
-    pub(crate) fn key_shared(&mut self) -> Result<Option<Arc<String>>, Error> {
-        let parser = &mut *self.parser;
-        let enable = parser.bytes.len() >= 128;
-        let Some(peek) = parser.whitespace() else {
-            return Err(parser.peek_error(Code::EofWhileParsingObject));
-        };
-        if peek == b'}' {
-            return Ok(None);
-        }
-        if self.first {
-            self.first = false;
-            if peek != b'"' {
-                return Err(parser.peek_error(Code::KeyMustBeAString));
-            }
-        } else if peek == b',' {
-            parser.at += 1;
-            match parser.whitespace() {
-                Some(b'"') => {}
-                Some(b'}') => return Err(parser.peek_error(Code::TrailingComma)),
-                Some(_) => return Err(parser.peek_error(Code::KeyMustBeAString)),
-                None => return Err(parser.peek_error(Code::EofWhileParsingValue)),
-            }
-        } else {
-            return Err(parser.peek_error(Code::ExpectedObjectCommaOrEnd));
-        }
-        parser.at += 1;
-        parser.string_shared(enable).map(Some)
+    fn key_shared(&mut self) -> Result<Option<Arc<String>>, Error> {
+        // An escaped key borrows the parser's string buffer during interning.
+        let enable = self.parser.bytes.len() >= 128;
+        let mut keys = std::mem::take(&mut self.parser.keys);
+        let key = self.key()?.map(|key| keys.intern(key, enable));
+        self.parser.keys = keys;
+        Ok(key)
     }
 
     /// The next member's key; `None` at the closing brace.

@@ -433,7 +433,9 @@ fn observes_geometry(p: &Plan) -> bool {
 
 fn eligible(p: &Plan) -> Option<()> {
     use StyleId::*;
-    let region = (p.regions.len() == 1).then(|| p.regions.at(0))?;
+    let [region] = p.regions.as_slice() else {
+        return None;
+    };
     if region.kind != RegionKind::Each
         || region.arm.is_some()
         || region.arms.len != 1

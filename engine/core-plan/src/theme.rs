@@ -14,8 +14,8 @@ fn is_hex(s: &str) -> bool {
 /// literal or a `light-dark(#hex, #hex)` pair, as the current engine's row setter reads
 /// the name with the plan's theme bound.
 pub fn colour<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
-    let row = p.theme.rows().find(|r| p.str(r.name) == name)?;
-    fixed_colour(p, &row)
+    let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
+    fixed_colour(p, row)
 }
 
 fn fixed_colour<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option<&'p str> {
@@ -32,7 +32,7 @@ fn fixed_colour<'p>(p: &'p Plan, row: &exact_plan::ThemeRow) -> Option<&'p str> 
 /// A fixed `family` theme entry (`kind == 6`): its raw stack string when it varies by no axis
 /// and resolves to a declared stack in `plan.stacks`.
 pub fn family<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
-    let row = p.theme.rows().find(|r| p.str(r.name) == name)?;
+    let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
     if row.kind != 6 || row.slices.len != 0 || !p.str(row.role).is_empty() {
         return None;
     }
@@ -42,9 +42,9 @@ pub fn family<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
 
 /// A number or length literal, including a single base name for the column reader.
 pub fn fixed_scalar<'p>(p: &'p Plan, name: &str) -> Option<(u8, &'p str)> {
-    let row = p.theme.rows().find(|r| p.str(r.name) == name)?;
+    let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
     match row.kind {
-        1 | 2 => Some((row.kind, fixed_style(p, &row, true)?)),
+        1 | 2 => Some((row.kind, fixed_style(p, row, true)?)),
         _ => None,
     }
 }
@@ -79,11 +79,11 @@ pub(crate) fn fixed_style<'p>(
 
 /// A fixed colour, length, number or box shadow.
 pub fn fixed_literal<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
-    let row = p.theme.rows().find(|r| p.str(r.name) == name)?;
+    let row = p.theme.iter().find(|r| p.str(r.name) == name)?;
     if row.kind == 0 {
-        fixed_colour(p, &row)
+        fixed_colour(p, row)
     } else {
-        fixed_style(p, &row, true)
+        fixed_style(p, row, true)
     }
 }
 
@@ -129,7 +129,7 @@ pub fn rows<const FULL: bool>(p: &Plan, rows: &mut [exact_core::keyed::tree::Nod
 /// Any theme entry's default value by name (colours, lengths, numbers, font families).
 pub fn any_token<'p>(p: &'p Plan, name: &str) -> Option<&'p str> {
     p.theme
-        .rows()
+        .iter()
         .find(|r| p.str(r.name) == name)
         .map(|r| p.str(r.value))
 }
@@ -264,7 +264,7 @@ pub(crate) fn font_family_stack(plan: &Plan, text: &str) -> Option<u16> {
         return None;
     }
     // 1. Exact ordered stack match in `plan.stacks` (handles `"CustomHeavy", sans-serif`).
-    if let Some(exact_idx) = plan.stacks.rows().enumerate().find_map(|(i, stack)| {
+    if let Some(exact_idx) = plan.stacks.iter().enumerate().find_map(|(i, stack)| {
         if stack.members.len as usize != parsed.len() {
             return None;
         }
@@ -312,7 +312,7 @@ pub(crate) fn font_family_stack(plan: &Plan, text: &str) -> Option<u16> {
             .position(|f| plan.str(f.name).eq_ignore_ascii_case(name))
         {
             let target = Some(exact_plan::FamiliesId(family_idx as u32));
-            let first_match = plan.stacks.rows().enumerate().find_map(|(i, stack)| {
+            let first_match = plan.stacks.iter().enumerate().find_map(|(i, stack)| {
                 stack
                     .members
                     .iter()
@@ -321,7 +321,7 @@ pub(crate) fn font_family_stack(plan: &Plan, text: &str) -> Option<u16> {
                     .then_some(i as u16)
             });
             let any_match = first_match.or_else(|| {
-                plan.stacks.rows().enumerate().find_map(|(i, stack)| {
+                plan.stacks.iter().enumerate().find_map(|(i, stack)| {
                     stack
                         .members
                         .iter()

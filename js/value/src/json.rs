@@ -65,7 +65,7 @@ pub fn encode(v: &Value, shape: &Shape) -> Result<Json, String> {
             }
             let mut members = Vec::with_capacity(fields.len());
             for ((name, shape), value) in fields.iter().zip(values.iter()) {
-                members.push((name.clone(), encode(value, shape)?));
+                members.push((Arc::new(name.clone()), encode(value, shape)?));
             }
             Json::Object(Object::of(members))
         }
@@ -109,21 +109,8 @@ pub enum Number {
 }
 
 /// An object: members sorted by key, each key once.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Object(Vec<(Arc<String>, Json)>);
-
-impl PartialEq for Object {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len()
-            && self
-                .0
-                .iter()
-                .zip(other.0.iter())
-                .all(|((ka, va), (kb, vb))| {
-                    (Arc::ptr_eq(ka, kb) || ka.as_str() == kb.as_str()) && va == vb
-                })
-    }
-}
 
 static NULL: Json = Json::Null;
 
@@ -134,10 +121,6 @@ impl Object {
     /// No members.
     pub const fn new() -> Self {
         Object(Vec::new())
-    }
-
-    pub(crate) fn from_sorted_unique(members: Vec<(Arc<String>, Json)>) -> Self {
-        Object(members)
     }
 
     fn find(&self, key: &str) -> Result<usize, usize> {
@@ -162,75 +145,18 @@ impl Object {
         }
     }
 
-    /// Sort and deduplicate `members[base..]` in place (last value wins for equal keys).
-    pub(crate) fn sort_dedup_tail(members: &mut Vec<(Arc<String>, Json)>, base: usize) {
-        let slice = &mut members[base..];
-        let len = slice.len();
-        if len <= 1 {
-            return;
-        }
-        let mut sorted = true;
-        let mut has_dup = false;
-        for i in 1..len {
-            match slice[i - 1].0.as_str().cmp(slice[i].0.as_str()) {
-                std::cmp::Ordering::Less => {}
-                std::cmp::Ordering::Equal => has_dup = true,
-                std::cmp::Ordering::Greater => {
-                    sorted = false;
-                    break;
+    /// A stable sort keeps equal keys in arrival order. Keep their last
+    /// value without shifting later members on each insertion.
+    pub(crate) fn of(mut members: Vec<(Arc<String>, Json)>) -> Self {
+        if !members.is_sorted_by(|a, b| a.0 < b.0) {
+            members.sort_by(|a, b| a.0.cmp(&b.0));
+            members.dedup_by(|later, kept| {
+                if later.0 != kept.0 {
+                    return false;
                 }
-            }
-        }
-        if !sorted {
-            if len <= 16 {
-                // Stable insertion sort: zero heap scratch for typical small objects.
-                for i in 1..len {
-                    let mut j = i;
-                    while j > 0 && slice[j - 1].0.as_str() > slice[j].0.as_str() {
-                        slice.swap(j - 1, j);
-                        j -= 1;
-                    }
-                }
-            } else {
-                // Stable, so equal keys keep their arrival order and the last of a
-                // run is the value that stays.
-                slice.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
-            }
-            has_dup = slice.windows(2).any(|w| w[0].0.as_str() == w[1].0.as_str());
-        }
-        if has_dup {
-            let mut write = base;
-            let end = members.len();
-            let mut read = base + 1;
-            while read < end {
-                if members[write].0.as_str() == members[read].0.as_str() {
-                    members.swap(write, read);
-                } else {
-                    write += 1;
-                    if write != read {
-                        members.swap(write, read);
-                    }
-                }
-                read += 1;
-            }
-            members.truncate(write + 1);
-        }
-    }
-
-    /// An object of `members` in any order; of equal keys, the last value
-    /// stays. One sort, where an insert per member would move every later
-    /// member and make keys arriving in descending order quadratic.
-    pub(crate) fn of(members: Vec<(String, Json)>) -> Self {
-        let mut shared: Vec<(Arc<String>, Json)> = Vec::with_capacity(members.len());
-        for (k, v) in members {
-            shared.push((Arc::new(k), v));
-        }
-        Self::of_shared(shared)
-    }
-
-    pub(crate) fn of_shared(mut members: Vec<(Arc<String>, Json)>) -> Self {
-        Self::sort_dedup_tail(&mut members, 0);
-        if members.capacity() > members.len() {
+                std::mem::swap(&mut later.1, &mut kept.1);
+                true
+            });
             members.shrink_to_fit();
         }
         Object(members)
@@ -265,7 +191,11 @@ impl Object {
 impl FromIterator<(String, Json)> for Object {
     /// Of equal keys, the last value stays.
     fn from_iter<I: IntoIterator<Item = (String, Json)>>(iter: I) -> Self {
-        Object::of(iter.into_iter().collect())
+        Object::of(
+            iter.into_iter()
+                .map(|(key, value)| (Arc::new(key), value))
+                .collect(),
+        )
     }
 }
 
@@ -280,7 +210,7 @@ fn object_of(members: &mut [(&str, Json)]) -> Json {
     Json::Object(Object::of(
         members
             .iter_mut()
-            .map(|(key, value)| ((*key).to_owned(), std::mem::take(value)))
+            .map(|(key, value)| (Arc::new((*key).to_owned()), std::mem::take(value)))
             .collect(),
     ))
 }

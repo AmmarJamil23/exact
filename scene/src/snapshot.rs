@@ -297,8 +297,8 @@ impl Snapshot {
             (Some(roots), items)
         };
         let (present_mask, entries, utf8_str) = validate_sides(r)?;
-        let gone = self.removed_gone(&r.removals)?;
-        self.generations_check(&items, |n| gone.contains(n), whole)?;
+        let gone = self.removed_nodes(&r.removals)?;
+        let insertions = self.generations_check(&items, |n| gone.contains(n), whole)?;
         // A whole snapshot is checked and installed against an empty scene; a refusal puts the
         // held one back.
         let held = whole.then(|| core::mem::take(self));
@@ -309,7 +309,7 @@ impl Snapshot {
         }
         let result = self.change(
             r,
-            (roots, items, present_mask, entries, utf8_str),
+            (roots, items, present_mask, entries, utf8_str, insertions),
             &gone,
             removal_mask,
             #[cfg(test)]
@@ -326,12 +326,13 @@ impl Snapshot {
     fn change(
         &mut self,
         r: &Revision,
-        (new_roots, items, present_mask, entries, utf8_str): (
+        (new_roots, items, present_mask, entries, utf8_str, insertions): (
             Option<Vec<u32>>,
             Vec<Item>,
             u64,
             Rows<Entry>,
             Option<&str>,
+            usize,
         ),
         gone: &GoneSet,
         removal_mask: u64,
@@ -462,8 +463,8 @@ impl Snapshot {
                     as u32;
             self.items.replace_whole(items);
         } else {
-            if items.len() > 16 {
-                self.items.reserve(items.len());
+            if insertions > 16 {
+                self.items.reserve(insertions);
             }
             for item in items {
                 self.put_item(item);
@@ -472,8 +473,8 @@ impl Snapshot {
         #[cfg(test)]
         self.work.count(|work| work.parent_writes += parents.len());
         #[cfg(not(exact_core_no_std))]
-        if parents.len() > 16 {
-            self.parents.reserve(parents.len());
+        if insertions > 16 {
+            self.parents.reserve(parents.len().min(insertions));
         }
         for (node, parent) in parents {
             if let Some(parent) = parent {
@@ -577,16 +578,18 @@ impl Snapshot {
         }
         // Portable Entry rows are also accepted in the core iOS / no_std catalogue.
         #[cfg(any(exact_core_no_std, all(target_os = "ios", not(exact_native))))]
-        if let Some(visit) = self.held_unbound_by(|n| gone.contains(n), ids, kept) {
+        if let Some(visit) = self.held_unbound(gone, ids, kept) {
             note(visit);
         }
         first
     }
 
-    #[cfg(any(exact_core_no_std, all(target_os = "ios", not(exact_native))))]
-    fn held_unbound_by(
+    /// The core iOS / no_std catalogue keeps no entry index, so it finds a held entry that names a
+    /// removed node, and is neither removed nor sent again, by reading every held entry.
+    #[cfg(any(test, exact_core_no_std, all(target_os = "ios", not(exact_native))))]
+    fn held_unbound(
         &self,
-        is_gone: impl Fn(u32) -> bool,
+        gone: &GoneSet,
         ids: &Upserts,
         kept: impl Fn(&u64) -> bool,
     ) -> Option<u64> {
@@ -595,21 +598,7 @@ impl Snapshot {
             self.work.count(|work| work.entry_reads += 1);
             [entry.node, entry.outlet]
                 .iter()
-                .any(|&n| n != 0 && is_gone(n) && !ids.contains_key(&n))
-                && kept(visit)
-        })?;
-        Some(visit)
-    }
-
-    /// The core iOS / no_std catalogue keeps no entry index, so it finds a held entry that names a
-    /// removed node, and is neither removed nor sent again, by reading every held entry.
-    #[cfg(test)]
-    fn held_unbound(&self, gone: &Ids, ids: &Upserts, kept: impl Fn(&u64) -> bool) -> Option<u64> {
-        let (&visit, _) = self.sides.entries.iter().find(|&(visit, (entry, _))| {
-            self.work.count(|work| work.entry_reads += 1);
-            [entry.node, entry.outlet]
-                .iter()
-                .any(|n| *n != 0 && gone.contains(n) && !ids.contains_key(n))
+                .any(|n| *n != 0 && gone.contains(*n) && !ids.contains_key(n))
                 && kept(visit)
         })?;
         Some(visit)
@@ -716,47 +705,30 @@ impl Snapshot {
     }
 
     /// The nodes a change removes, each held at the generation it names.
-    fn removed_gone(&self, removals: &[Removal]) -> Refused<GoneSet> {
-        if removals.is_empty() {
-            return Ok(GoneSet::from_sorted(Vec::new()));
-        }
-        let mut sorted = Vec::with_capacity(removals.len());
-        let mut prev: Option<u32> = None;
+    fn removed_nodes(&self, removals: &[Removal]) -> Refused<GoneSet> {
+        let mut nodes = Vec::with_capacity(removals.len());
         let mut seen: Option<IdMap<u32, ()>> = None;
         for r in removals.iter().filter(|r| r.table == Table::Node as u32) {
             let (node, generation) = (r.key as u32, (r.key >> 32) as u32);
+            // Preserve wire order for the first refusal. Only an out-of-order
+            // removal needs an index to detect nonadjacent duplicates.
+            if seen.is_none() && nodes.last().is_some_and(|&last| node < last) {
+                seen = Some(nodes.iter().map(|&id| (id, ())).collect());
+            }
+            let duplicate = match &mut seen {
+                Some(set) => set.insert(node, ()).is_some(),
+                None => nodes.last() == Some(&node),
+            };
             let held = self.items.get(&node).is_some_and(|i| i.node.generation == generation);
-            if !held {
+            if !held || duplicate {
                 return Err(format!("removes node {node} generation {generation}, which is not held; republish whole"));
             }
-            if let Some(set) = seen.as_mut() {
-                if set.insert(node, ()).is_some() {
-                    return Err(format!("removes node {node} generation {generation}, which is not held; republish whole"));
-                }
-            } else if let Some(p) = prev {
-                if node == p {
-                    return Err(format!("removes node {node} generation {generation}, which is not held; republish whole"));
-                }
-                if node < p {
-                    let mut set = IdMap::default();
-                    #[cfg(not(exact_core_no_std))]
-                    set.reserve(removals.len());
-                    for &old in &sorted {
-                        set.insert(old, ());
-                    }
-                    if set.insert(node, ()).is_some() {
-                        return Err(format!("removes node {node} generation {generation}, which is not held; republish whole"));
-                    }
-                    seen = Some(set);
-                }
-            }
-            prev = Some(node);
-            sorted.push(node);
+            nodes.push(node);
         }
         if seen.is_some() {
-            sorted.sort_unstable();
+            nodes.sort_unstable();
         }
-        Ok(GoneSet::from_sorted(sorted))
+        Ok(GoneSet::from_sorted(nodes))
     }
 
     #[cfg(test)]
@@ -779,10 +751,15 @@ impl Snapshot {
         items: &[Item],
         is_gone: impl Fn(u32) -> bool,
         whole: bool,
-    ) -> Refusal {
-        let holds = |n: &Node| Some((*n, self.items.get(&n.node)?.node.generation));
-        for (n, held) in items.iter().filter_map(|i| holds(&i.node)) {
+    ) -> Refused<usize> {
+        let mut insertions = items.len();
+        for item in items {
+            let n = &item.node;
+            let Some(held) = self.items.get(&n.node).map(|i| i.node.generation) else {
+                continue;
+            };
             let (at, removed) = (n.generation, is_gone(n.node));
+            insertions -= usize::from(!removed);
             if at < held || (removed && at == held) {
                 return Err(format!("node {} generation {at} is stale against the held {held}; publish from the settled kernel", n.node));
             }
@@ -790,12 +767,12 @@ impl Snapshot {
                 return Err(format!("node {} generation {at} replaces the held {held} without removing it; remove the old node in the same change", n.node));
             }
         }
-        Ok(())
+        Ok(insertions)
     }
 
     #[cfg(test)]
     fn generations(&self, items: &[Item], gone: &Ids, whole: bool) -> Refusal {
-        self.generations_check(items, |n| gone.contains(&n), whole)
+        self.generations_check(items, |n| gone.contains(&n), whole).map(|_| ())
     }
 
     /// Covered content roots for a proposed set of retained entries. Predictive Back

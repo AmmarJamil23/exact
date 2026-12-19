@@ -194,8 +194,7 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
 
 #[test]
 fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
-    // Build a 160-node scene with persistent dividers interleaved across card blocks so
-    // removals form multiple disjoint runs, and verify both producer diffing and snapshot apply.
+    // Persistent dividers separate the cards into disjoint runs of retiring ids.
     let build = |base_id: u32, variant: u32| {
         let mut t = Tables { roots: vec![1], ..Tables::default() };
         let mut kids = Vec::new();
@@ -250,7 +249,7 @@ fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
     prod.acknowledge(&Acknowledgement::new(9, r1.header.revision, 1)).unwrap();
     assert_eq!(snap.tables(), s1);
 
-    // 1. Topology-preserving geometry + text edit (fast path 1).
+    // Change the footer without moving it.
     let mut geom = s1.clone();
     geom.items.last_mut().unwrap().node.height = 48.0;
     geom.sides.texts.get_mut(&3).unwrap().1 = "footer-edited".into();
@@ -262,7 +261,7 @@ fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
     prod.acknowledge(&Acknowledgement::new(9, r2.header.revision, 1)).unwrap();
     assert_eq!(snap.tables(), geom);
 
-    // 2. Localized popover add + remove (fast path 2).
+    // Add and remove a popover while keeping the list.
     let mut pop = geom.clone();
     pop.items[0].children.push(9001);
     pop.items.push(make_item(9001, 1, Kind::Text, 0, vec![]));
@@ -281,7 +280,7 @@ fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
     prod.acknowledge(&Acknowledgement::new(9, r4.header.revision, 1)).unwrap();
     assert_eq!(snap.tables(), geom);
 
-    // 3. Forward and reverse multi-run gapped switches.
+    // Replace the cards in both directions.
     let r5 = prod.walk_projection(Some(&geom), Cow::Borrowed(&s2)).unwrap().unwrap();
     snap.apply(&r5).unwrap();
     prod.acknowledge(&Acknowledgement::new(9, r5.header.revision, 1)).unwrap();
@@ -291,4 +290,30 @@ fn gapped_multi_run_retirement_and_small_localized_diffs_match_fresh_tables() {
     snap.apply(&r6).unwrap();
     prod.acknowledge(&Acknowledgement::new(9, r6.header.revision, 1)).unwrap();
     assert_eq!(snap.tables(), s1);
+}
+
+#[test]
+fn shared_chunks_resend_text_at_replaced_generations() {
+    let mut before = Tables::default();
+    for node in 1..=192 {
+        before.roots.push(node);
+        before.items.push(make_item(node, 1, Kind::Text, 0, vec![]));
+        before
+            .sides
+            .texts
+            .insert(node.into(), (Text { node, ..Default::default() }, format!("row {node}")));
+    }
+    let mut after = before.clone();
+    // The producer shares every chunk. Apply must merge the replacement
+    // generations back between the surviving rows.
+    let replaced = std::iter::once(64).chain((65..=191).step_by(2));
+    for node in replaced.clone() {
+        after.items[node as usize - 1].node.generation += 1;
+    }
+    let mut producer = Producer::new(1, 1).unwrap();
+    producer.walk_projection(None, Cow::Borrowed(&before)).unwrap();
+    producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();
+    let delta = producer.walk_projection(Some(&before), Cow::Borrowed(&after)).unwrap().unwrap();
+    assert!(delta.texts.iter().map(|t| t.node).eq(replaced));
+    assert_eq!(producer.snapshot().tables(), after);
 }

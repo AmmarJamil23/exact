@@ -373,9 +373,7 @@ fn collect_inner(
         // Build preorder shapes into the flat arena for each eligible leaving and entering row.
         shape_arena.clear();
         let est_nodes = leaving_roots.len().saturating_add(entering_roots.len()).saturating_mul(8);
-        if shape_arena.capacity() < est_nodes {
-            shape_arena.reserve(est_nodes - shape_arena.capacity());
-        }
+        shape_arena.reserve(est_nodes);
         let mut leaving: Vec<RowSlot> = Vec::with_capacity(leaving_roots.len());
         for root in leaving_roots {
             let Some(start) = lookup_held(root) else {

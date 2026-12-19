@@ -35,7 +35,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     let mutation_slots: BTreeSet<_> = if DATA {
         resources::inspect::<SELECT>(p, &links, &mut site, &mut record);
-        p.mutations.rows().map(|m| m.slot).collect()
+        p.mutations.iter().map(|m| m.slot).collect()
     } else {
         Default::default()
     };
@@ -56,7 +56,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                             || theme::family(p, name).is_none()
                                 && theme::fixed_style(p, r, scale).is_none())
             };
-            if !p.axes.is_empty() || p.theme.rows().any(|r| contextual(&r)) {
+            if !p.axes.is_empty() || p.theme.iter().any(contextual) {
                 record("theme.contextual", 1);
             }
         }
@@ -88,7 +88,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             let key = catalog::qualified(prefix, value);
             site(
-                AdmissionSite::ModuleSource(p.sources.at(row.source.0 as usize).name),
+                AdmissionSite::ModuleSource(p.sources[row.source.0 as usize].name),
                 &key,
             );
             record(&key, 1);
@@ -169,9 +169,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     record("send.operand-range", count);
                 }
                 let kind = sources.kind(p.str(name));
-                let mutation = p.mutations.row(i.operand as usize);
+                let mutation = p.mutations.get(i.operand as usize);
                 if matches!(kind, "sources" | "fetches") {
-                    let signature = p.sources.rows().find(|s| Some(s.name) == i.string);
+                    let signature = p.sources.iter().find(|s| Some(s.name) == i.string);
                     if signature.is_none_or(|s| {
                         u64::from(s.params.len) != i.third || mutation.is_none_or(|m| m.ty != s.ty)
                     }) {
@@ -222,7 +222,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // Custom font stacks and members (`plan.stacks`, `plan.stack_members`, `plan.families`,
     // `plan.faces`) are carried directly to hosts by stack ordinal (`LLP 1019`).
     if let (true, Some(sources)) = (DATA, sources.as_ref()) {
-        for (index, r) in p.resources.rows().enumerate() {
+        for (index, r) in p.resources.iter().enumerate() {
             let res_id = exact_plan::ResourcesId(index as u32);
             let kind = sources.kind(p.str(r.source));
             for prefix in ["resource", "completion"] {
@@ -252,15 +252,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     }
     record("completion.module_events", p.module_events.len());
     if !theme::contextual(links) {
-        let ended = p.sequences.rows().filter(|r| r.ended.is_some()).count();
+        let ended = p.sequences.iter().filter(|r| r.ended.is_some()).count();
         record("completion.sequences.ended", ended);
     }
     if let Some(router) = p.router {
         record("routes.unlinked", usize::from(links.routes.is_none()));
-        let writes = p.writes.rows().filter(|r| r.slot == router).count();
+        let writes = p.writes.iter().filter(|r| r.slot == router).count();
         record("routes.navigation-effect", writes);
     }
-    for r in p.routes.rows() {
+    for r in &p.routes {
         let pattern = p.str(r.pattern);
         record("routes.pattern.root", usize::from(pattern == "/"));
         for seg in pattern.split('/').filter(|s| !s.is_empty()) {
@@ -276,7 +276,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let limit = exact_core::vm::VmBudget::default().mount_limit();
     record("nodes.empty-revision", usize::from(nodes == 0));
     record("nodes.boot-budget", nodes.saturating_sub(limit));
-    for row in p.derives.rows() {
+    for row in &p.derives {
         let body = code_at(row.body);
         let alias = state::direct(body, Opcode::LoadSlot).map(SlotsId);
         if row.unsettled && row.owner.is_none() {
@@ -303,7 +303,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     if !p.regions.is_empty() || !p.component_uses.is_empty() {
         if links.regions.is_some_and(|r| r.kept.is_none())
             && p.regions
-                .rows()
+                .iter()
                 .zip(p.component_regions())
                 .any(|(r, skip)| !skip && r.kind == exact_plan::RegionKind::Each)
         {
@@ -504,7 +504,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     use translate::Binding::Linked;
                     if matches!(rule, Lower::Style(P::COLOR | P::FONT_FAMILY))
                         && links.theme.is_none()
-                        && word.is_some_and(|s| p.theme.rows().any(|t| p.str(t.name) == s))
+                        && word.is_some_and(|s| p.theme.iter().any(|t| p.str(t.name) == s))
                     {
                         // The token takes its colour or family from the missing theme.
                     } else if matches!(c.literal, Some(Linked(_, StyleValue::LengthRamp(id)))
@@ -613,7 +613,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                                     "none" => none = true,
                                     _ => other_display = true,
                                 }
-                                for token in p.theme.rows().filter(|t| p.str(t.name) == word) {
+                                for token in p.theme.iter().filter(|t| p.str(t.name) == word) {
                                     // The style parser expands lengths before decoding the keyword.
                                     if token.kind == 1 {
                                         return None;
@@ -800,10 +800,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // Region arms, component bodies and slot fills mount children outside the direct node table.
     let mount_parents = core::cell::LazyCell::new(|| {
         p.regions
-            .rows()
+            .iter()
             .filter_map(|r| r.parent)
-            .chain(p.component_uses.rows().filter_map(|u| u.parent))
-            .chain(p.component_slots.rows().filter_map(|s| s.parent))
+            .chain(p.component_uses.iter().filter_map(|u| u.parent))
+            .chain(p.component_slots.iter().filter_map(|s| s.parent))
             .collect::<BTreeSet<_>>()
     });
     let fixed_children =
@@ -978,7 +978,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             Some("Pressable") => (false, sites::button_box(p, &n)),
             _ => (false, false),
         };
-        for h in n.handlers.iter().map(|id| p.handlers.at(id.0 as usize)) {
+        for h in n.handlers.iter().map(|id| p.handler(id)) {
             use exact_plan::EventKind as E;
             let gap = match h.event {
                 E::Drop
@@ -1325,7 +1325,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         &boxes,
         |i| node(i).parent.map(|n| n.0 as usize),
         p.regions
-            .rows()
+            .iter()
             .filter_map(|r| r.parent.map(|n| n.0 as usize)),
         supports_colour_roles(links.style_column) && links.property_mask & LITERAL_COLOURS == 0,
         |key| a.count_str(key, 1, true),

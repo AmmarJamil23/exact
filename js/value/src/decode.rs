@@ -105,17 +105,11 @@ impl Rows {
     }
 
     fn key(shape: &Shape, bytes: &[u8]) -> (usize, u64) {
-        // Fast 64-bit word hash over the first 64 bytes: a record's leading field (an id) tells most apart.
-        let prefix = &bytes[..bytes.len().min(64)];
-        let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ (prefix.len() as u64);
-        let mut i = 0;
-        while i + 8 <= prefix.len() {
-            let word = u64::from_ne_bytes(prefix[i..i + 8].try_into().unwrap());
+        // A leading id usually distinguishes rows. A hit still compares every byte.
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for word in bytes[..64].chunks_exact(8) {
+            let word = u64::from_ne_bytes(word.try_into().unwrap());
             hash = (hash ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
-            i += 8;
-        }
-        for &b in &prefix[i..] {
-            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
         #[cfg(test)]
         if COLLIDE.with(|c| c.get()) {
@@ -128,6 +122,9 @@ impl Rows {
     /// length. A kept element is a whole JSON value, so input that begins with
     /// its bytes holds exactly that value there.
     fn get(&mut self, shape: &Shape, rest: &[u8]) -> Option<(Value, usize)> {
+        if rest.len() < 64 {
+            return None;
+        }
         let key = Self::key(shape, rest);
         let bucket = self.held.get_mut(&key)?;
         let i = bucket.iter().position(|(kept, _)| rest.starts_with(kept))?;
@@ -156,12 +153,20 @@ impl Rows {
     /// The reply decoded: what it kept replaces the last reply's (a failed
     /// decode keeps nothing of its own and drops the last reply's too).
     fn settle(&mut self, ok: bool) {
-        if ok {
-            std::mem::swap(&mut self.held, &mut self.next);
-            self.next.clear();
-        } else {
-            self.held.clear();
-            self.next.clear();
+        if !ok || self.next.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        std::mem::swap(&mut self.held, &mut self.next);
+        self.next.clear();
+        // Keep both tables warm for similar replies, but release a burst's
+        // extra space when the window shrinks.
+        let limit = self.held.len().saturating_mul(4);
+        if self.next.capacity() > limit {
+            self.next = Kept::new();
+        }
+        if self.held.capacity() > limit {
+            self.held.shrink_to_fit();
         }
     }
 }
@@ -356,13 +361,8 @@ impl Visit for Node<'_> {
         };
         loop {
             let item = if let Some((rows, shape)) = rows {
-                let start = match items.next_start() {
-                    Ok(Some(start)) => start,
-                    Ok(None) => break,
-                    Err(e) => {
-                        items.truncate_values(base);
-                        return Err(e);
-                    }
+                let Some(start) = items.next_start()? else {
+                    break;
                 };
                 let hit = rows.borrow_mut().get(shape, items.rest(start));
                 match hit {
@@ -371,13 +371,7 @@ impl Visit for Node<'_> {
                         Ok(value)
                     }
                     None => {
-                        let item = match items.visit_at(start, node) {
-                            Ok(item) => item,
-                            Err(e) => {
-                                items.truncate_values(base);
-                                return Err(e);
-                            }
-                        };
+                        let item = items.visit_at(start, node)?;
                         if let Ok(value) = &item {
                             let end = items.at();
                             rows.borrow_mut()
@@ -387,22 +381,14 @@ impl Visit for Node<'_> {
                     }
                 }
             } else if node.needs_tree() {
-                match items.next(Tree) {
-                    Ok(Some(tree)) => from_lean(&tree, node.0.unwrap_or(&Shape::Unit)),
-                    Ok(None) => break,
-                    Err(e) => {
-                        items.truncate_values(base);
-                        return Err(e);
-                    }
+                match items.next(Tree)? {
+                    Some(tree) => from_lean(&tree, node.0.unwrap_or(&Shape::Unit)),
+                    None => break,
                 }
             } else {
-                match items.next(node) {
-                    Ok(Some(item)) => item,
-                    Ok(None) => break,
-                    Err(e) => {
-                        items.truncate_values(base);
-                        return Err(e);
-                    }
+                match items.next(node)? {
+                    Some(item) => item,
+                    None => break,
                 }
             };
             if inner.is_some() && error.is_none() {
@@ -438,18 +424,13 @@ impl Visit for Node<'_> {
         let mut cursor = 0usize;
         while let Some(key) = members.key()? {
             let found = if fields.get(cursor).is_some_and(|(name, _)| name == key) {
-                let i = cursor;
-                cursor += 1;
-                Some(i)
+                Some(cursor)
             } else {
-                let pos = fields.iter().position(|(name, _)| name == key);
-                if let Some(i) = pos {
-                    cursor = i + 1;
-                }
-                pos
+                fields.iter().position(|(name, _)| name == key)
             };
             match found {
                 Some(i) => {
+                    cursor = i + 1;
                     let node = Node(Some(&fields[i].1), self.1, self.2);
                     slots[i] = Some(node_value(members, node)?);
                 }
@@ -528,24 +509,10 @@ impl Visit for Envelope<'_> {
         let mut value = None;
         while let Some(key) = members.key()? {
             if key == "value" {
-                value = Some(
-                    match node_value(members, Node(Some(self.0), self.1, self.2)) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            members.truncate_members(base);
-                            return Err(e);
-                        }
-                    },
-                );
+                value = Some(node_value(members, Node(Some(self.0), self.1, self.2))?);
             } else {
                 let key = std::sync::Arc::new(key.to_owned());
-                let v = match members.value(Tree) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        members.truncate_members(base);
-                        return Err(e);
-                    }
-                };
+                let v = members.value(Tree)?;
                 members.push_member(key, v);
             }
         }
@@ -559,6 +526,23 @@ impl Visit for Envelope<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_or_invalid_reply_releases_both_row_tables() {
+        let shape = Shape::list(Shape::record(vec![("name".into(), Shape::String)]));
+        let rows = RefCell::new(Rows::default());
+        let text = format!(r#"{{"value":[{{"name":"{}"}}]}}"#, "a".repeat(64));
+        for (end, valid) in [(r#"{"value":[]}"#, true), (r#"{"value":["#, false)] {
+            for _ in 0..2 {
+                reply_reusing(&text, &shape, &rows).unwrap().value.unwrap();
+            }
+            assert_eq!(rows.borrow().len(), 1);
+            let reply = reply_reusing(end, &shape, &rows);
+            assert_eq!(reply.is_ok(), valid);
+            let cache = rows.borrow();
+            assert_eq!((cache.held.capacity(), cache.next.capacity()), (0, 0));
+        }
+    }
 
     #[test]
     fn a_hash_collision_is_caught_by_comparing_the_bytes() {

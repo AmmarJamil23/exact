@@ -13,35 +13,23 @@ pub(crate) fn range<T>(table: &[T], offset: u32, count: u32) -> Refused<&[T]> {
 }
 
 #[inline]
-fn text_slice(utf8: &[u8], offset: u32, count: u32) -> Refused<&str> {
+fn text_slice<'a>(
+    utf8: &'a [u8],
+    validated: Option<&'a str>,
+    offset: u32,
+    count: u32,
+) -> Refused<&'a str> {
     let bytes = range(utf8, offset, count)?;
     if bytes.is_empty() {
         return Ok("");
     }
-    core::str::from_utf8(bytes).map_err(|_| "a string is not UTF-8".into())
-}
-
-#[inline]
-fn text_slice_fast<'a>(
-    utf8: &'a [u8],
-    utf8_str: Option<&'a str>,
-    offset: u32,
-    count: u32,
-) -> Refused<&'a str> {
     let start = offset as usize;
-    let Some(end) = start.checked_add(count as usize) else {
-        return Err("a record points outside its revision's arena; republish whole".into());
-    };
-    if end > utf8.len() {
-        return Err("a record points outside its revision's arena; republish whole".into());
+    // Unreferenced bytes may be invalid. In that case validate only the slice.
+    match validated {
+        Some(s) => s.get(start..start + bytes.len()),
+        None => core::str::from_utf8(bytes).ok(),
     }
-    if count == 0 {
-        return Ok("");
-    }
-    if let Some(s) = utf8_str {
-        return s.get(start..end).ok_or_else(|| "a string is not UTF-8".into());
-    }
-    core::str::from_utf8(&utf8[start..end]).map_err(|_| "a string is not UTF-8".into())
+    .ok_or_else(|| "a string is not UTF-8".into())
 }
 
 /// Coalesce strictly ascending node IDs into maximal inclusive `(first, last)` runs.
@@ -52,7 +40,7 @@ pub(crate) fn collect_runs(sorted: &[u32]) -> Vec<(u32, u32)> {
     let mut runs = Vec::new();
     let (mut start, mut prev) = (first, first);
     for &id in &sorted[1..] {
-        if id == prev.wrapping_add(1) && prev != u32::MAX {
+        if prev.checked_add(1) == Some(id) {
             prev = id;
         } else if id != prev {
             runs.push((start, prev));
@@ -68,34 +56,34 @@ pub(crate) fn collect_runs(sorted: &[u32]) -> Vec<(u32, u32)> {
 pub(crate) struct GoneSet {
     sorted: Vec<u32>,
     runs: Vec<(u32, u32)>,
-    bit_base: u32,
     bits: Vec<u64>,
 }
 
 impl GoneSet {
     pub(crate) fn from_sorted(sorted: Vec<u32>) -> Self {
         if sorted.is_empty() {
-            return Self { sorted, runs: Vec::new(), bit_base: 0, bits: Vec::new() };
+            return Self { sorted, runs: Vec::new(), bits: Vec::new() };
         }
         let runs = collect_runs(&sorted);
-        let (bit_base, bits) = if runs.len() > 1 {
+        let bits = if runs.len() > 1 {
             let min = runs[0].0;
             let max = runs[runs.len() - 1].1;
             let span = max - min;
-            if span <= 65_536 {
+            // Keep the bitset no larger than the id vector for sparse removals.
+            if span <= 65_536 && (span as usize) < sorted.len().saturating_mul(32) {
                 let mut words = vec![0u64; ((span as usize) >> 6) + 1];
                 for &id in &sorted {
                     let off = (id - min) as usize;
                     words[off >> 6] |= 1u64 << (off & 63);
                 }
-                (min, words)
+                words
             } else {
-                (0, Vec::new())
+                Vec::new()
             }
         } else {
-            (0, Vec::new())
+            Vec::new()
         };
-        Self { sorted, runs, bit_base, bits }
+        Self { sorted, runs, bits }
     }
 
     #[inline]
@@ -133,16 +121,15 @@ impl GoneSet {
             return true;
         }
         if !self.bits.is_empty() {
-            let off = (node - self.bit_base) as usize;
+            let off = (node - first) as usize;
             return (self.bits[off >> 6] & (1u64 << (off & 63))) != 0;
         }
         self.sorted.binary_search(&node).is_ok()
     }
 }
 
-#[cfg(any(test, not(any(test, exact_chunked_rows))))]
 #[inline]
-fn in_runs_cursor(runs: &[(u32, u32)], idx: &mut usize, key: u64) -> bool {
+pub(crate) fn in_runs_cursor(runs: &[(u32, u32)], idx: &mut usize, key: u64) -> bool {
     while *idx < runs.len() && u64::from(runs[*idx].1) < key {
         *idx += 1;
     }
@@ -197,7 +184,7 @@ impl Visit for Decode<'_> {
                 continue;
             }
             let (offset, count) = row.text();
-            let text = text_slice(&self.0.utf8, offset, count).and_then(|t| {
+            let text = text_slice(&self.0.utf8, None, offset, count).and_then(|t| {
                 row.validate_text(t)
                     .map(|()| if t.is_empty() { String::new() } else { t.to_owned() })
             });
@@ -241,7 +228,7 @@ impl Visit for ValidateSides<'_> {
             }
             if check_text {
                 let (offset, count) = row.text();
-                let text = match text_slice_fast(utf8, utf8_str, offset, count) {
+                let text = match text_slice(utf8, utf8_str, offset, count) {
                     Ok(t) => t,
                     Err(e) => {
                         self.result = Err(e);
@@ -278,7 +265,7 @@ impl Visit for ValidateSides<'_> {
                 }
                 if check_text {
                     let (offset, count) = row.text();
-                    let text = match text_slice_fast(utf8, utf8_str, offset, count) {
+                    let text = match text_slice(utf8, utf8_str, offset, count) {
                         Ok(t) => t,
                         Err(e) => {
                             self.result = Err(e);
@@ -368,10 +355,7 @@ impl Visit for DiffEncode<'_> {
         if new.is_empty() {
             let mut wi = 0usize;
             for &key in old.keys() {
-                while wi < wiped.len() && u64::from(wiped[wi].1) < key {
-                    wi += 1;
-                }
-                if !(wi < wiped.len() && key >= u64::from(wiped[wi].0)) {
+                if !in_runs_cursor(wiped, &mut wi, key) {
                     self.revision.removals.push(Removal { key, table });
                     self.revision.header.tables |= table_bit;
                 }
@@ -381,23 +365,25 @@ impl Visit for DiffEncode<'_> {
         #[cfg(any(test, exact_chunked_rows))]
         {
             let rev = &mut *self.revision;
-            if let Err(e) = Rows::diff_chunks(old, new, wiped, R::HAS_TEXT, |change| match change {
-                crate::rows::RowDiff::Reserve(rows, bytes) => {
-                    R::rows_mut(rev).reserve_exact(rows);
-                    if bytes > 0 {
-                        rev.utf8.reserve_exact(bytes);
+            if let Err(e) =
+                Rows::diff_chunks(old, new, wiped, R::HAS_TEXT, &mut |change| match change {
+                    crate::rows::RowDiff::Reserve(rows, bytes) => {
+                        R::rows_mut(rev).reserve(rows);
+                        if bytes > 0 {
+                            rev.utf8.reserve(bytes);
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                }
-                crate::rows::RowDiff::Removed(ok) => {
-                    rev.removals.push(Removal { key: ok, table });
-                    rev.header.tables |= table_bit;
-                    Ok(())
-                }
-                crate::rows::RowDiff::Upsert(nv) => {
-                    push_side_row::<R>(rev, &nv.0, &nv.1, table_bit)
-                }
-            }) {
+                    crate::rows::RowDiff::Removed(ok) => {
+                        rev.removals.push(Removal { key: ok, table });
+                        rev.header.tables |= table_bit;
+                        Ok(())
+                    }
+                    crate::rows::RowDiff::Upsert(nv) => {
+                        push_side_row::<R>(rev, &nv.0, &nv.1, table_bit)
+                    }
+                })
+            {
                 self.result = Err(e);
             }
         }
@@ -538,13 +524,7 @@ impl Sides {
                 let gone_len = self.gone.len();
                 self.reads += held_len.min(gone_len);
                 #[cfg(any(test, exact_chunked_rows))]
-                {
-                    #[cfg(test)]
-                    if held_len < gone_len && self.gone.runs().len() > 1 {
-                        held.count(|w| w.retirement_searches += held_len);
-                    }
-                    held.remove_runs(self.gone.runs());
-                }
+                held.remove_runs(self.gone);
                 #[cfg(not(any(test, exact_chunked_rows)))]
                 if held_len < gone_len {
                     held.retain(|&key, _| !self.gone.contains(key as u32));

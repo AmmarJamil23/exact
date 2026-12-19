@@ -648,8 +648,8 @@ impl<'b, P: Numbers> Reader<'b, P> {
         Ok(value)
     }
 
-    /// The string at the cursor: `false` where it is `held`, compared part by part as it is
-    /// read and copied into `self.text` only from the first part that differs.
+    /// Compare each part to the held string. On a difference, copy the matching
+    /// prefix and the remaining text to `self.text` and return true.
     fn text(&mut self, held: Option<&str>) -> Result<bool, CoreFault> {
         let limit = self.limit;
         let (mut len, mut differed) = (0usize, false);

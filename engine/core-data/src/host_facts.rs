@@ -6,7 +6,7 @@ use super::{zero, Plan, TypeKind, TypesId, Value};
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use alloc::borrow::Cow;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
 
 const MAX_JSON_DEPTH: usize = 32;
@@ -37,13 +37,13 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
         {
             matched = true;
             if plan.type_(row.ty).kind != TypeKind::Record
-                || JsonReader::run(plan, Some(row.ty), text, 0, false, None, false).is_none()
+                || JsonReader::run(plan, Some(row.ty), text, None, false).is_none()
             {
                 return false;
             }
         }
     }
-    matched || JsonReader::run(plan, None, text, 0, false, None, false).is_some()
+    matched || JsonReader::run(plan, None, text, None, false).is_some()
 }
 
 /// Host-supplied delivery metadata observed by `exactDelivery()`.
@@ -306,31 +306,12 @@ fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value
     Some(Value::record(fields))
 }
 
-fn project_activities(plan: &Plan, mut ty: TypesId, facts: &HostFacts) -> Option<Value> {
-    let mut opts = 0usize;
-    while plan.type_(ty).kind == TypeKind::Option {
-        opts += 1;
-        ty = (opts <= MAX_JSON_DEPTH).then(|| plan.type_(ty).elem)??;
-    }
+fn project_activities(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
     let text = facts
         .activities_json
         .as_deref()
         .unwrap_or(r#"{"activities":[],"frequentPushesEnabled":false}"#);
-    let mut val = (plan.type_(ty).kind == TypeKind::Record).then(|| {
-        JsonReader::run(
-            plan,
-            Some(ty),
-            text,
-            opts,
-            true,
-            Some(facts.activities_linked),
-            true,
-        )
-    })??;
-    for _ in 0..opts {
-        val = Value::some(val);
-    }
-    Some(val)
+    JsonReader::run(plan, Some(ty), text, Some(facts.activities_linked), true)
 }
 
 fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value> {
@@ -339,7 +320,7 @@ fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value
     }
     match text {
         None => zero(plan, ty),
-        Some(text) => JsonReader::run(plan, Some(ty), text, 0, false, None, true),
+        Some(text) => JsonReader::run(plan, Some(ty), text, None, true),
     }
 }
 
@@ -347,7 +328,8 @@ struct JsonReader<'a> {
     plan: &'a Plan,
     bytes: &'a [u8],
     at: usize,
-    strict: bool,
+    /// Activity records require every field. Only the host supplies root linkage.
+    linked: Option<bool>,
     build: bool,
     scratch: String,
 }
@@ -357,8 +339,6 @@ impl<'a> JsonReader<'a> {
         plan: &'a Plan,
         ty: Option<TypesId>,
         text: &'a str,
-        td: usize,
-        strict: bool,
         linked: Option<bool>,
         build: bool,
     ) -> Option<Value> {
@@ -366,12 +346,15 @@ impl<'a> JsonReader<'a> {
             plan,
             bytes: text.as_bytes(),
             at: 0,
-            strict,
+            linked,
             build,
             scratch: String::new(),
         };
         r.ws();
-        let val = (r.peek() == Some(b'{')).then(|| r.object(ty, 0, td, linked))??;
+        if r.peek()? != b'{' {
+            return None;
+        }
+        let val = r.value(ty, 0, 0)?;
         r.ws();
         (r.at == r.bytes.len()).then_some(val)
     }
@@ -386,7 +369,11 @@ impl<'a> JsonReader<'a> {
         self.bytes.get(self.at).copied()
     }
     fn lit(&mut self, s: &[u8]) -> Option<()> {
-        (self.bytes.get(self.at..self.at + s.len()) == Some(s)).then(|| self.at += s.len())
+        if !self.bytes[self.at..].starts_with(s) {
+            return None;
+        }
+        self.at += s.len();
+        Some(())
     }
     fn more(&mut self, close: u8) -> Option<bool> {
         self.ws();
@@ -409,8 +396,13 @@ impl<'a> JsonReader<'a> {
             Value::Unit
         }
     }
-    fn value(&mut self, ty: Option<TypesId>, jd: usize, td: usize) -> Option<Value> {
-        if jd > MAX_JSON_DEPTH || td > MAX_JSON_DEPTH {
+    fn value(
+        &mut self,
+        ty: Option<TypesId>,
+        json_depth: usize,
+        type_depth: usize,
+    ) -> Option<Value> {
+        if json_depth > MAX_JSON_DEPTH || type_depth > MAX_JSON_DEPTH {
             return None;
         }
         self.ws();
@@ -418,20 +410,24 @@ impl<'a> JsonReader<'a> {
         match (row.map(|r| r.kind), self.peek()?) {
             (Some(TypeKind::Option), b'n') => self.lit(b"null").map(|()| Value::NONE),
             (Some(TypeKind::Option), _) => self
-                .value(row?.elem, jd, td + 1)
+                .value(Some(row?.elem?), json_depth, type_depth + 1)
                 .map(|v| self.keep(|| Value::some(v))),
-            (None | Some(TypeKind::Record), b'{') => self.object(ty, jd, td, None),
-            (None | Some(TypeKind::List), b'[') => self.array(ty, jd, td),
+            (None | Some(TypeKind::Record), b'{') => self.object(ty, json_depth, type_depth),
+            (None | Some(TypeKind::List), b'[') => self.array(ty, json_depth, type_depth),
             (None | Some(TypeKind::String), b'"') => {
                 let s = self.str_span()?.unwrap_or(self.scratch.as_str());
-                let bad = row.is_some_and(|r| {
-                    !r.fields.is_empty()
-                        && !r
-                            .fields
-                            .iter()
-                            .any(|f| self.plan.str(self.plan.field(f).name) == s)
-                });
-                (!bad).then(|| self.keep(|| Value::str(s)))
+                let Some(row) = row else {
+                    return Some(Value::Unit);
+                };
+                if !row.fields.is_empty()
+                    && !row
+                        .fields
+                        .iter()
+                        .any(|f| self.plan.str(self.plan.field(f).name) == s)
+                {
+                    return None;
+                }
+                Some(self.keep(|| Value::str(s)))
             }
             (None | Some(TypeKind::Number), b'-' | b'0'..=b'9') => self.number().map(Value::Number),
             (None | Some(TypeKind::Bool), b't') => self.lit(b"true").map(|()| Value::Bool(true)),
@@ -440,7 +436,12 @@ impl<'a> JsonReader<'a> {
             _ => None,
         }
     }
-    fn array(&mut self, ty: Option<TypesId>, jd: usize, td: usize) -> Option<Value> {
+    fn array(
+        &mut self,
+        ty: Option<TypesId>,
+        json_depth: usize,
+        type_depth: usize,
+    ) -> Option<Value> {
         let elem = match ty {
             Some(t) => Some(self.plan.type_(t).elem?),
             None => None,
@@ -452,9 +453,9 @@ impl<'a> JsonReader<'a> {
             self.at += 1;
         } else {
             loop {
-                let v = self.value(elem, jd + 1, td + 1)?;
+                let v = self.value(elem, json_depth + 1, type_depth + 1)?;
                 count += 1;
-                if self.build {
+                if self.build && ty.is_some() {
                     items.push(v);
                 }
                 if !self.more(b']')? {
@@ -462,102 +463,104 @@ impl<'a> JsonReader<'a> {
                 }
             }
         }
-        ty.is_none_or(|t| self.plan.list_length_violation(t, count).is_none())
+        let Some(ty) = ty else {
+            return Some(Value::Unit);
+        };
+        self.plan
+            .list_length_violation(ty, count)
+            .is_none()
             .then(|| self.keep(|| Value::list(items)))
     }
     fn object(
         &mut self,
         ty: Option<TypesId>,
-        jd: usize,
-        td: usize,
-        linked: Option<bool>,
+        json_depth: usize,
+        type_depth: usize,
     ) -> Option<Value> {
-        let (fs, flen) = ty.map_or((0, 0), |t| {
-            let r = self.plan.type_(t).fields;
-            (r.start as usize, r.len as usize)
+        let fields = ty.map_or(&[][..], |t| {
+            let range = self.plan.type_(t).fields;
+            &self.plan.fields[range.start as usize..][..range.len as usize]
         });
-        self.at += 1;
-        self.ws();
-        let (mut mask, mut seen) = (0u64, 0usize);
-        let mut slots: Vec<Option<Value>> = if self.build {
-            vec![None; flen]
+        let index = |key: &str| {
+            fields
+                .iter()
+                .position(|field| self.plan.str(field.name) == key)
+        };
+        let mut slots = if self.build {
+            vec![None; fields.len()]
         } else {
             Vec::new()
         };
-        let mut extras: Vec<Cow<'a, str>> = Vec::new();
+        let linked = self
+            .linked
+            .filter(|_| json_depth == 0)
+            .and_then(|val| index("linked").map(|i| (i, val)));
+        if let Some((i, val)) = linked {
+            if self.plan.type_(fields[i].ty).kind != TypeKind::Bool {
+                return None;
+            }
+            if self.build {
+                slots[i] = Some(Value::Bool(val));
+            }
+        }
+        // Most records fit the mask. A tree bounds the cost of out-of-order
+        // keys in wider records and in objects the schema does not read.
+        let mut mask = 0u64;
+        let mut extras = BTreeSet::new();
+        let mut seen = usize::from(linked.is_some());
+        self.at += 1;
+        self.ws();
         if self.peek() == Some(b'}') {
             self.at += 1;
         } else {
             loop {
                 self.ws();
-                let span = (self.peek() == Some(b'"')).then(|| self.str_span())??;
-                self.ws();
-                if self.peek() != Some(b':') {
+                if self.peek()? != b'"' {
                     return None;
                 }
-                self.at += 1;
-                let key = span.unwrap_or(self.scratch.as_str());
-                let matched =
-                    (0..flen).position(|i| self.plan.str(self.plan.fields[fs + i].name) == key);
+                let span = self.str_span()?;
+                self.ws();
+                self.lit(b":")?;
+                let matched = index(span.unwrap_or(&self.scratch));
                 if let Some(i) = matched.filter(|&i| i < 64) {
                     if mask & (1u64 << i) != 0 {
                         return None;
                     }
                     mask |= 1u64 << i;
                 } else {
-                    let k = span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed);
-                    match extras.binary_search(&k) {
-                        Ok(_) => return None,
-                        Err(p) => extras.insert(p, k),
+                    let key = span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed);
+                    if !extras.insert(key) {
+                        return None;
                     }
                 }
-                if let Some(i) = matched {
+                if let Some(i) = matched.filter(|&i| linked.is_none_or(|(slot, _)| slot != i)) {
                     seen += 1;
-                    let ov = linked.is_some() && key == "linked";
-                    let v =
-                        self.value((!ov).then(|| self.plan.fields[fs + i].ty), jd + 1, td + 1)?;
-                    if self.build && !ov {
-                        slots[i] = Some(v);
+                    let value = self.value(Some(fields[i].ty), json_depth + 1, type_depth + 1)?;
+                    if self.build {
+                        slots[i] = Some(value);
                     }
                 } else {
-                    self.value(None, jd + 1, 0)?;
+                    self.value(None, json_depth + 1, 0)?;
                 }
                 if !self.more(b'}')? {
                     break;
                 }
             }
         }
-        let Some(_) = ty else {
-            return Some(Value::Unit);
-        };
-        if let Some((val, i)) = linked.and_then(|val| {
-            (0..flen)
-                .position(|i| self.plan.str(self.plan.fields[fs + i].name) == "linked")
-                .map(|i| (val, i))
-        }) {
-            if self.plan.type_(self.plan.fields[fs + i].ty).kind != TypeKind::Bool {
-                return None;
-            }
-            let absent = (i < 64 && mask & (1u64 << i) == 0)
-                || (i >= 64 && extras.binary_search(&Cow::Borrowed("linked")).is_err());
-            seen += usize::from(absent);
-            if self.build {
-                slots[i] = Some(Value::Bool(val));
-            }
-        }
-        if seen < flen && (self.strict || td + 1 > MAX_JSON_DEPTH) {
+        if seen < fields.len() && (self.linked.is_some() || type_depth == MAX_JSON_DEPTH) {
             return None;
         }
-        if !self.build {
+        if !self.build || ty.is_none() {
             return Some(Value::Unit);
         }
         let out = slots
             .into_iter()
-            .enumerate()
-            .map(|(i, s)| s.or_else(|| zero(self.plan, self.plan.fields[fs + i].ty)))
+            .zip(fields)
+            .map(|(slot, field)| slot.or_else(|| zero(self.plan, field.ty)))
             .collect::<Option<Vec<_>>>()?;
         Some(Value::record(out))
     }
+    /// Borrow plain text directly. Escaped text stays in scratch until the next string.
     fn str_span(&mut self) -> Option<Option<&'a str>> {
         self.at += 1;
         let (bytes, start) = (self.bytes, self.at);
@@ -613,14 +616,14 @@ impl<'a> JsonReader<'a> {
                 }
                 0..=0x1f => return None,
                 _ => {
-                    let rs = self.at;
+                    let start = self.at;
                     while self.at < bytes.len()
                         && !matches!(bytes[self.at], b'"' | b'\\' | 0..=0x1f)
                     {
                         self.at += 1;
                     }
                     self.scratch
-                        .push_str(core::str::from_utf8(&bytes[rs..self.at]).ok()?);
+                        .push_str(core::str::from_utf8(&bytes[start..self.at]).ok()?);
                 }
             }
         }
@@ -629,6 +632,10 @@ impl<'a> JsonReader<'a> {
     fn hex4(&mut self) -> Option<u16> {
         let s = core::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
         self.at += 4;
+        // from_str_radix also accepts a leading plus sign.
+        if s.starts_with('+') {
+            return None;
+        }
         u16::from_str_radix(s, 16).ok()
     }
     fn digits(&mut self) -> Option<()> {
@@ -644,23 +651,23 @@ impl<'a> JsonReader<'a> {
         if neg {
             self.at += 1;
         }
-        let (mut iv, mut digs) = (0u64, 1usize);
+        let (mut integer, mut digits) = (0u64, 1usize);
         match self.peek()? {
             b'0' => self.at += 1,
             d @ b'1'..=b'9' => {
-                iv = u64::from(d - b'0');
+                integer = u64::from(d - b'0');
                 self.at += 1;
                 while let Some(c @ b'0'..=b'9') = self.peek() {
-                    if digs < 15 {
-                        iv = iv * 10 + u64::from(c - b'0');
+                    if digits < 15 {
+                        integer = integer * 10 + u64::from(c - b'0');
                     }
-                    digs += 1;
+                    digits += 1;
                     self.at += 1;
                 }
             }
             _ => return None,
         }
-        let flt = self.peek() == Some(b'.') || matches!(self.peek(), Some(b'e' | b'E'));
+        let float = matches!(self.peek(), Some(b'.' | b'e' | b'E'));
         if self.peek() == Some(b'.') {
             self.at += 1;
             self.digits()?;
@@ -672,13 +679,72 @@ impl<'a> JsonReader<'a> {
             }
             self.digits()?;
         }
-        if !flt && digs <= 15 {
-            return Some(if neg { -(iv as f64) } else { iv as f64 });
+        if !float && digits <= 15 {
+            return Some(if neg {
+                -(integer as f64)
+            } else {
+                integer as f64
+            });
         }
         let n = core::str::from_utf8(&bytes[start..self.at])
             .ok()?
             .parse::<f64>()
             .ok()?;
         n.is_finite().then_some(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_plan::builder::PlanBuilder;
+
+    #[test]
+    fn surface_validation_and_projection_agree_on_nested_and_ignored_fields() {
+        let mut b = PlanBuilder::new(0, 0);
+        let mode = b.string_enum(&["on".into(), "off".into()]);
+        let row = b.record("Row", &[("mode", mode)]);
+        let rows = b.list_with_maximum(row, core::num::NonZeroU32::new(1));
+        let ty = b.record("Hud", &[("rows", rows)]);
+        let name = b.constant(&Value::str("world"));
+        b.resource("hud", "exactSurface", &[name], ty, None);
+        let plan = b.plan();
+        let valid = r#"{"\u0072ows":[{}],"ignored":[{"a":1,"b":"\uD83D\uDE80"}]}"#;
+        assert!(validate_surface_record(plan, "world", valid));
+        let row = Value::record(vec![Value::str("on")]);
+        assert_eq!(
+            project_surface(plan, ty, Some(valid)),
+            Some(Value::record(vec![Value::list(vec![row])]))
+        );
+        for text in [
+            r#"{"rows":[{},{}]}"#,
+            r#"{"rows":[{"mode":"other"}]}"#,
+            r#"{"rows":[],"\u0072ows":[]}"#,
+            r#"{"ignored":{"b":1,"a":2,"\u0062":3}}"#,
+            r#"{"ignored":"\u+041"}"#,
+        ] {
+            assert!(!validate_surface_record(plan, "world", text), "{text}");
+            assert!(project_surface(plan, ty, Some(text)).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn activities_require_the_declared_fields_and_take_linkage_from_the_host() {
+        let mut b = PlanBuilder::new(0, 0);
+        let flag = b.primitive(TypeKind::Bool);
+        let ty = b.record(
+            "Facts",
+            &[("linked", flag), ("frequentPushesEnabled", flag)],
+        );
+        let mut facts = HostFacts {
+            activities_linked: true,
+            ..HostFacts::default()
+        };
+        let expected = Some(Value::record(vec![Value::Bool(true), Value::Bool(false)]));
+        assert_eq!(project_activities(b.plan(), ty, &facts), expected);
+        facts.activities_json = Some(r#"{"frequentPushesEnabled":false,"linked":false}"#.into());
+        assert_eq!(project_activities(b.plan(), ty, &facts), expected);
+        facts.activities_json = Some("{}".into());
+        assert_eq!(project_activities(b.plan(), ty, &facts), None);
     }
 }

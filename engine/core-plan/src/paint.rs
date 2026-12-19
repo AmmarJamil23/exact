@@ -591,6 +591,13 @@ struct OpSlab {
 }
 
 impl OpSlab {
+    const fn new() -> Self {
+        Self {
+            chunks: [const { OnceCell::new() }; 16],
+            len: Cell::new(0),
+        }
+    }
+
     #[inline]
     fn loc(index: u32) -> (usize, usize) {
         let s = index as usize + 64;
@@ -612,6 +619,9 @@ impl OpSlab {
 
     #[inline]
     fn get(&self, index: u32) -> Option<&Op> {
+        if index >= self.len.get() {
+            return None;
+        }
         let (chunk, slot) = Self::loc(index);
         self.chunks.get(chunk)?.get()?.get(slot)?.get()
     }
@@ -629,6 +639,7 @@ struct PaintCache {
     /// Sparse per-declaration entry: `0` unvisited, `1` empty, else `(len << 25) | start`.
     pages: Vec<Option<Box<[u32; PAGE_SIZE]>>>,
     sources: Vec<Source>,
+    winners: Vec<(u16, Source)>,
     fixed: BTreeMap<(u16, bool, u32, u32), Option<u32>>,
     bound: BTreeMap<(u16, bool, u32, u32), Option<u32>>,
     choices: Vec<Choices>,
@@ -670,6 +681,7 @@ pub struct PaintRows {
     mounted: bool,
     dynamic: bool,
     ops: OpSlab,
+    dynamic_ops: OpSlab,
     cache: RefCell<PaintCache>,
     prepare_node: fn(&PaintRows, &mut PaintCache, u32) -> u32,
     read: for<'a> fn(
@@ -709,7 +721,7 @@ impl PaintRows {
             Value::Option(None) => Declaration::Clear,
             _ => (self.parse)(plan, binding, value)?,
         };
-        let idx = self.ops.push(Op::from(decl)?)?;
+        let idx = self.dynamic_ops.push(Op::from(decl)?)?;
         self.cache.borrow_mut().dynamic_keys.insert(lookup, idx);
         Some(idx)
     }
@@ -876,15 +888,20 @@ fn is_corner_style(ordinal: u16) -> bool {
 }
 
 fn may_read_body(p: &Plan, b: BindingsRow) -> bool {
-    is_corner_style(b.id)
-        && crate::literal_value(p, &b).is_none_or(|v| {
-            v.as_str().is_some_and(|s| {
-                s.as_bytes()
-                    .windows(3)
-                    .any(|w| w.eq_ignore_ascii_case(b"rem"))
-                    || crate::theme::any_token(p, s).is_some()
-            })
-        })
+    if !is_corner_style(b.id) {
+        return false;
+    }
+    match crate::code::Scan::scalar(&p.code_at(b.expr)) {
+        None => true,
+        Some(crate::code::Value::Str(id)) => {
+            let s = p.str(id);
+            s.as_bytes()
+                .windows(3)
+                .any(|w| w.eq_ignore_ascii_case(b"rem"))
+                || crate::theme::any_token(p, s).is_some()
+        }
+        Some(_) => false,
+    }
 }
 
 fn is_paint_style<const ROWS: u32>(b: BindingsRow) -> bool {
@@ -923,7 +940,7 @@ fn read<'a, const BOUND: bool>(
                 rows.ops.get(c.ops_start + i)?
             }
             Source::Dynamic(o) if BOUND => {
-                let Some(op) = props.style_choice(o).and_then(|i| rows.ops.get(i)) else {
+                let Some(op) = props.style_choice(o).and_then(|i| rows.dynamic_ops.get(i)) else {
                     continue;
                 };
                 op
@@ -1172,7 +1189,8 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
     if node.bindings.is_empty() {
         return 1;
     }
-    let mut winners = Vec::<(u16, Source)>::new();
+    let mut winners = core::mem::take(&mut cache.winners);
+    winners.clear();
     for b in node
         .bindings
         .iter()
@@ -1180,7 +1198,7 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         .filter(|&b| is_paint_style::<ROWS>(b))
     {
         let key = (b.id, b.written, b.expr.offset, b.expr.len);
-        let source = if let Some(v) = crate::literal_value(p, &b) {
+        let source = if let Some(literal) = crate::code::Scan::scalar(&p.code_at(b.expr)) {
             // A fixed list supersedes earlier choices in the declaration's policy.
             if b.id == crate::vocab::StyleId::Transition as u16 {
                 winners.retain(|(id, _)| *id != b.id);
@@ -1190,15 +1208,18 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
                 .fixed
                 .entry(key)
                 .or_insert_with(|| {
-                    let resolved = v
-                        .as_str()
-                        .and_then(|name| crate::theme::any_token(p, name))
-                        .map(Value::str);
-                    let effective = resolved.as_ref().unwrap_or(&v);
+                    let effective = match literal {
+                        crate::code::Value::Number(n) => Value::Number(n),
+                        crate::code::Value::Bool(v) => Value::Bool(v),
+                        crate::code::Value::Str(id) => {
+                            let raw = p.str(id);
+                            Value::str(crate::theme::any_token(p, raw).unwrap_or(raw))
+                        }
+                    };
                     let op = rows
                         .metric
-                        .and_then(|(m, col)| m(p, &b, effective, col))
-                        .or_else(|| (rows.parse)(p, &b, effective))
+                        .and_then(|(m, col)| m(p, &b, &effective, col))
+                        .or_else(|| (rows.parse)(p, &b, &effective))
                         .and_then(Op::from)?;
                     rows.ops.push(op)
                 })
@@ -1249,14 +1270,17 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
             Source::Fixed(idx) if matches!(rows.ops.get(*idx), Some(Op::Empty | Op::ClearAnims(_)))
         )
     });
-    if winners.is_empty() {
-        return 1;
-    }
-    let start = cache.sources.len();
-    let len = winners.len();
-    debug_assert!(start <= START_MASK as usize && len <= 127);
-    cache.sources.extend(winners.into_iter().map(|(_, s)| s));
-    ((len as u32) << 25) | (start as u32)
+    let tag = if winners.is_empty() {
+        1
+    } else {
+        let start = cache.sources.len();
+        let len = winners.len();
+        debug_assert!(start <= START_MASK as usize && len <= 127);
+        cache.sources.extend(winners.drain(..).map(|(_, s)| s));
+        ((len as u32) << 25) | (start as u32)
+    };
+    cache.winners = winners;
+    tag
 }
 
 /// Each declaration resolves its winning paint operands lazily on first read and shares
@@ -1287,10 +1311,8 @@ fn prepare<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         has_corner,
         mounted: BOUND && !p.regions.is_empty(),
         dynamic: DYNAMIC,
-        ops: OpSlab {
-            chunks: [const { OnceCell::new() }; 16],
-            len: Cell::new(0),
-        },
+        ops: OpSlab::new(),
+        dynamic_ops: OpSlab::new(),
         cache: Default::default(),
         prepare_node: prepare_node::<BOUND, DYNAMIC, ROWS>,
         read: read::<BOUND>,

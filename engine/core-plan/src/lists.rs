@@ -203,7 +203,7 @@ fn estimate_expr(p: &Plan, expr: exact_plan::Code) -> Result<exact_plan::Code, &
     let Some(id) = crate::direct(&p.code_at(expr), exact_plan::Opcode::LoadDerive) else {
         return Ok(expr);
     };
-    let row = p.derives.row(id as usize).ok_or("list.estimate")?;
+    let row = p.derives.get(id as usize).ok_or("list.estimate")?;
     // A component argument can override the body of an at-read derive.
     if row.unsettled || p.type_(row.ty).kind != exact_plan::TypeKind::Number {
         return Err("list.estimate");
@@ -500,7 +500,7 @@ fn indefinite_flex_row(p: &Plan, id: NodesId) -> bool {
 }
 
 fn single_row_template(p: &Plan, port: NodesId) -> Result<(ArmsId, NodesId), &'static str> {
-    let mut content = p.regions.rows().filter(|r| r.parent == Some(port));
+    let mut content = p.regions.iter().filter(|r| r.parent == Some(port));
     let arm = content
         .next()
         .filter(|r| r.kind == RegionKind::Each && r.arms.len == 1)
@@ -517,7 +517,7 @@ fn single_row_template(p: &Plan, port: NodesId) -> Result<(ArmsId, NodesId), &'s
     let (index, _) = roots.next().ok_or("list.row-root")?;
     if roots.next().is_some()
         || p.regions
-            .rows()
+            .iter()
             .any(|r| r.arm == Some(arm) && r.parent.is_none())
     {
         return Err("list.row-root");
@@ -592,8 +592,8 @@ fn keyed_min_width<const COMPONENTS: bool>(p: &Plan, port: NodesId) -> bool {
         parent == Some(port) || parent.is_none() && owner == Some(arm)
     };
     if p.node(row).node_type != NodeType::View as u8
-        || p.component_uses.rows().any(|u| sibling(u.parent, u.arm))
-        || p.component_slots.rows().any(|s| sibling(s.parent, s.arm))
+        || p.component_uses.iter().any(|u| sibling(u.parent, u.arm))
+        || p.component_slots.iter().any(|s| sibling(s.parent, s.arm))
     {
         return false;
     }
@@ -701,9 +701,9 @@ fn positive_flex_width(p: &Plan, port: NodesId) -> bool {
     if root.parent.is_some()
         || root.arm.is_some()
         || root.node_type != NodeType::View as u8
-        || p.regions.rows().any(|r| r.parent == Some(row))
-        || p.component_uses.rows().any(|u| u.parent == Some(row))
-        || p.component_slots.rows().any(|s| s.parent == Some(row))
+        || p.regions.iter().any(|r| r.parent == Some(row))
+        || p.component_uses.iter().any(|u| u.parent == Some(row))
+        || p.component_slots.iter().any(|s| s.parent == Some(row))
     {
         return false;
     }
@@ -766,7 +766,7 @@ fn box_shape<const COMPONENTS: bool>(
     if !window && (horizontal || possibly_zero) && !positive_width(id) {
         // A zero-area child cannot supply a scrollable overflow rectangle. Its
         // height still contributes to the current engine's eager content size.
-        let rows_have_width = if p.regions.rows().any(|r| r.parent == Some(id)) {
+        let rows_have_width = if p.regions.iter().any(|r| r.parent == Some(id)) {
             keyed_min_width::<COMPONENTS>(p, id)
         } else {
             p.nodes
@@ -994,7 +994,7 @@ pub(crate) fn window_regions<'a>(
     links: &'a crate::Links,
 ) -> impl Iterator<Item = (u32, NodesId)> + 'a {
     let contextual = crate::theme::contextual(*links);
-    p.regions.rows().enumerate().filter_map(move |(i, row)| {
+    p.regions.iter().enumerate().filter_map(move |(i, row)| {
         let id = row.parent?;
         (enabled(p, id) && !(contextual && fallback_eager(p, id, links))).then_some((i as u32, id))
     })
@@ -1008,13 +1008,13 @@ pub(super) fn window_arms(
     filled: &mut alloc::collections::BTreeSet<exact_plan::ComponentDefsId>,
 ) -> Vec<Option<NodesId>> {
     let mut pending: Vec<_> = window_regions(p, links)
-        .flat_map(|(i, list)| p.regions.at(i as usize).arms.iter().map(move |a| (a, list)))
+        .flat_map(|(i, list)| p.regions[i as usize].arms.iter().map(move |a| (a, list)))
         .collect();
     if pending.is_empty() {
         return Vec::new();
     }
     let mut children = vec![Vec::new(); p.arms.len()];
-    for r in p.regions.rows() {
+    for r in p.regions.iter() {
         if let Some(parent) = r.arm {
             children[parent.0 as usize].extend(r.arms.iter());
         }
@@ -1061,9 +1061,7 @@ pub(super) fn inspect<const SELECT: u32>(
             }
         }
         use EventKind::{Reachend, Reachstart};
-        let edge = |h: exact_plan::HandlersId| {
-            matches!(p.handlers.at(h.0 as usize).event, Reachstart | Reachend)
-        };
+        let edge = |h| matches!(p.handler(h).event, Reachstart | Reachend);
         if n.handlers.iter().any(edge) {
             count("list.edge-without-window".into(), AdmissionSite::Node(id));
         }

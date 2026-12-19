@@ -260,8 +260,7 @@ fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
     };
     plan.args = [short, long, other, short, long]
         .map(|expr| ArgsRow { expr })
-        .to_vec()
-        .into();
+        .to_vec();
     let mut ranges = BTreeSet::new();
     plan.each_code(&mut |c| {
         if c.len != 0 {

@@ -562,7 +562,6 @@ fn wide_records_encode_identically_in_descending_and_ascending_field_order() {
 
 #[test]
 fn swar_string_boundaries_and_interned_object_keys_match_serde_json() {
-    // Exercise every byte alignment offset (0..16) for quotes, escapes, control chars, and UTF-8.
     for pad in 0..16 {
         let prefix = "a".repeat(pad);
         let ok_cases = [
@@ -576,7 +575,6 @@ fn swar_string_boundaries_and_interned_object_keys_match_serde_json() {
             let want: serde_json::Value = serde_json::from_str(&src).unwrap();
             assert_eq!(serde_json::Value::from(got), want, "{src}");
         }
-        // Raw control byte (0x01 and 0x1f) at every alignment offset must match serde_json's error.
         for ctrl in [0x01u8, 0x1fu8] {
             let mut raw = Vec::new();
             raw.push(b'"');
@@ -591,7 +589,6 @@ fn swar_string_boundaries_and_interned_object_keys_match_serde_json() {
         }
     }
 
-    // Repeated keys across >128-byte payload exercise key interning, dedup, and PartialEq parity.
     let mut rows = String::from("[");
     for i in 0..40 {
         if i > 0 {
@@ -605,6 +602,11 @@ fn swar_string_boundaries_and_interned_object_keys_match_serde_json() {
     let a = json::parse(rows.as_bytes()).unwrap();
     let b = json::parse(rows.as_bytes()).unwrap();
     assert_eq!(a, b);
+    let items = a.as_array().unwrap();
+    let first_key = |i: usize| items[i].as_object().unwrap().keys().next().unwrap();
+    assert!(std::ptr::eq(first_key(0), first_key(1)));
+    assert_eq!(items.len(), items.capacity());
+    assert_ne!(items[0], items[1]);
     let want: serde_json::Value = serde_json::from_str(&rows).unwrap();
     assert_eq!(serde_json::Value::from(a), want);
 }

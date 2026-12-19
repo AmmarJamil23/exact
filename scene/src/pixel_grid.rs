@@ -79,9 +79,7 @@ impl PixelGrid {
             if self.stack.capacity() > 64 {
                 self.stack.shrink_to(64);
             }
-            if self.changed.is_empty() && self.changed.capacity() > 64 {
-                self.changed.shrink_to(0);
-            }
+            self.trim_changed();
             return &self.changed;
         }
         let mut removed_any = false;
@@ -126,15 +124,15 @@ impl PixelGrid {
             if self.stack.capacity() > stack_limit {
                 self.stack.shrink_to(stack_limit);
             }
-            if self.changed.is_empty() && self.changed.capacity() > 64 {
-                self.changed.shrink_to(0);
-            } else if self.changed.capacity() > 64
-                && self.changed.len().saturating_mul(2) < self.changed.capacity()
-            {
-                self.changed.shrink_to(self.changed.len().max(16));
-            }
+            self.trim_changed();
         }
         &self.changed
+    }
+
+    fn trim_changed(&mut self) {
+        if self.changed.capacity() > 64 && self.changed.len() * 2 < self.changed.capacity() {
+            self.changed.shrink_to(self.changed.len().max(16));
+        }
     }
 
     /// The rectangle is relative to the actual mount parent, which may skip

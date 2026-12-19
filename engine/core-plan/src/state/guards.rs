@@ -116,10 +116,10 @@ fn lower_guards(
     lower: crate::BodyLink,
 ) -> Result<BTreeSet<usize>, String> {
     let mut all = BTreeSet::new();
-    for g in p.route_guards.rows() {
+    for g in &p.route_guards {
         let steps = lower(&p.code_at(g.predicate))?;
         let resources: Vec<usize> = p
-            .route_guard_resources(&g)
+            .route_guard_resources(g)
             .into_iter()
             .map(|r| r as usize)
             .collect();
@@ -144,16 +144,16 @@ fn guard_redirect_url(
     orig_fragment: &str,
     target_idx: usize,
 ) -> String {
-    let target = plan.routes.at(target_idx);
+    let target = &plan.routes[target_idx];
     let target_name = plan.str(target.name);
     let mut url = plan.str(target.pattern).to_owned();
     if cur_route == target_name {
         return url;
     }
     let accepts_next =
-        plan.route_params.rows().any(|rp| {
+        plan.route_params.iter().any(|rp| {
             rp.route.0 as usize == target_idx && rp.is_query && plan.str(rp.name) == "next"
-        }) || plan.query_params.rows().any(|q| plan.str(q.name) == "next");
+        }) || plan.query_params.iter().any(|q| plan.str(q.name) == "next");
     if accepts_next && !url.contains("next=") {
         let mut full_orig = orig_url.to_owned();
         if !orig_fragment.is_empty() && !full_orig.contains('#') {

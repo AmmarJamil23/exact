@@ -253,11 +253,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Committed tail cells for a paginated resource in the development snapshot.
     pub fn resource_tail(&self, name: &str) -> Option<[Value; exact_core_data::PAGE_CELLS]> {
         let state = self.state.as_ref()?;
-        let row = self.plan.resource_pages.iter().find(|row| {
-            self.plan
-                .str(self.plan.resources.at(row.resource.0 as usize).name)
-                == name
-        })?;
+        let row = self
+            .plan
+            .resource_pages
+            .iter()
+            .find(|row| self.plan.str(self.plan.resource(row.resource).name) == name)?;
         let start = state
             .data
             .as_ref()?
@@ -288,7 +288,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         use exact_core_eval::ResourcePart::{Current, Failed, Pending};
         let state = self.state.as_ref()?;
         let data = state.data.as_ref()?;
-        self.plan.resources.row(i)?;
+        self.plan.resources.get(i)?;
         let flag = |part| state.resource_flag(i, part);
         let failure = match self.failed_resource(i) {
             Some((FailureTarget::Head(_), message)) => Some(message.to_owned()),
@@ -422,7 +422,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             else {
                 continue;
             };
-            let surface = p.surfaces.at(sid.0 as usize);
+            let surface = p.surface(sid);
             let name = p.str(surface.name);
             if !drawers.contains(name) {
                 continue;
@@ -775,7 +775,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             if let Some(use_id) = parse_num(ident, 'u') {
                 chain.push(use_id);
             } else if let Some(sl) =
-                parse_num(ident, 's').and_then(|idx| self.plan.component_slots.row(idx as usize))
+                parse_num(ident, 's').and_then(|idx| self.plan.component_slots.get(idx as usize))
             {
                 while let Some(top) = chain.pop() {
                     if self
@@ -1025,7 +1025,7 @@ impl<S: Scope> Scope for FailureObserver<'_, S> {
         let row = self
             .plan
             .derives
-            .row(index as usize)
+            .get(index as usize)
             .ok_or(Trap::Malformed { pc })?;
         self.remaining = self
             .remaining
