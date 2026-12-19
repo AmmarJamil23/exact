@@ -1,7 +1,7 @@
 use crate::{config::parse_endpoint, AuthError};
-use serde::de::{Error as _, MapAccess, Visitor};
+use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use std::{fmt, time::Duration};
+use std::{borrow::Cow, fmt, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig};
 use url::Url;
 
@@ -25,30 +25,24 @@ impl TokenResponse {
         if body.len() > BODY_LIMIT as usize {
             return Err(AuthError::InvalidTokenResponse);
         }
-        let response: TokenFields =
+        let r: TokenFields =
             serde_json::from_slice(body).map_err(|_| AuthError::InvalidTokenResponse)?;
-        let bearer = response.access_token.trim_end_matches('=');
-        if !response.token_type.eq_ignore_ascii_case("Bearer")
-            || bearer.is_empty()
-            || !bearer
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(&byte))
-            || response
-                .refresh_token
-                .as_ref()
-                .is_some_and(String::is_empty)
-            || response.subject.is_empty()
-            || response.issuer.is_empty()
-            || contains_credential(
-                &response.issuer,
-                &response.subject,
-                &response.access_token,
-                response.refresh_token.as_deref(),
-            )
-        {
-            return Err(AuthError::InvalidTokenResponse);
-        }
-        Ok(Self(response, None))
+        let b = r.access_token.trim_end_matches('=');
+        let ok = r.token_type.eq_ignore_ascii_case("Bearer")
+            && !b.is_empty()
+            && b.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._~+/".contains(&c))
+            && !r.refresh_token.as_ref().is_some_and(String::is_empty)
+            && !r.subject.is_empty()
+            && !r.issuer.is_empty()
+            && !contains_credential(
+                &r.issuer,
+                &r.subject,
+                &r.access_token,
+                r.refresh_token.as_deref(),
+            );
+        ok.then_some(Self(r, None))
+            .ok_or(AuthError::InvalidTokenResponse)
     }
 
     /// The access token's lifetime in seconds, as the provider gave it.
@@ -69,11 +63,23 @@ impl TokenResponse {
     /// it says.
     pub fn refusal(status: u16, body: &[u8]) -> AuthError {
         let grant = body.len() <= BODY_LIMIT as usize
-            && serde_json::from_slice::<InvalidGrant>(body).is_ok();
+            && std::str::from_utf8(body)
+                .is_ok_and(|text| serde_json::from_str::<InvalidGrant>(text).is_ok());
         match (status, grant) {
             (400 | 401, true) => AuthError::InvalidGrant,
             _ => AuthError::TokenHttp(status),
         }
+    }
+}
+
+/// Deserializes a JSON string borrowing directly from the input when unescaped.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(crate) struct BorrowStr<'a>(#[serde(borrow)] pub Cow<'a, str>);
+
+impl AsRef<str> for BorrowStr<'_> {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 
@@ -96,30 +102,25 @@ impl<'de> Visitor<'de> for InvalidGrant {
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self, A::Error> {
         let mut error = None;
-        while let Some(key) = fields.next_key::<String>()? {
-            if key != "error" {
-                fields.next_value::<serde_json::Value>()?;
-            } else if error.replace(fields.next_value::<String>()?).is_some() {
+        while let Some(key) = fields.next_key::<BorrowStr<'de>>()? {
+            if key.0 != "error" {
+                fields.next_value::<IgnoredAny>()?;
+            } else if error
+                .replace(fields.next_value::<BorrowStr<'de>>()?.0 == "invalid_grant")
+                .is_some()
+            {
                 return Err(A::Error::custom("error named twice"));
             }
         }
-        match error.as_deref() {
-            Some("invalid_grant") => Ok(self),
-            _ => Err(A::Error::custom("not invalid_grant")),
-        }
+        (error == Some(true))
+            .then_some(self)
+            .ok_or_else(|| A::Error::custom("not invalid_grant"))
     }
 }
 
-pub(crate) fn contains_credential(
-    issuer: &str,
-    subject: &str,
-    access: &str,
-    refresh: Option<&str>,
-) -> bool {
-    let contains = |identity: &str| {
-        identity.contains(access) || refresh.is_some_and(|token| identity.contains(token))
-    };
-    contains(subject) || contains(issuer) || contains(&crate::account_key(issuer, subject))
+pub(crate) fn contains_credential(iss: &str, sub: &str, acc: &str, refr: Option<&str>) -> bool {
+    let has = |id: &str| id.contains(acc) || refr.is_some_and(|t| id.contains(t));
+    has(sub) || has(iss) || has(std::str::from_utf8(&crate::account_key_hex(iss, sub)).unwrap())
 }
 
 /// A trusted transport posts a form containing the one-use code and its verifier.
@@ -160,9 +161,6 @@ impl TokenTransport for HttpsTokenTransport {
 }
 
 fn post(endpoint: &Url, form: &str, host: Option<&str>) -> Result<TokenResponse, AuthError> {
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -170,7 +168,11 @@ fn post(endpoint: &Url, form: &str, host: Option<&str>) -> Result<TokenResponse,
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(10)))
         .max_response_header_size(16 * 1024)
-        .tls_config(tls)
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .new_agent();
     let mut request = agent

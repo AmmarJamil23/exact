@@ -94,6 +94,12 @@ impl<'a> Bundle<'a> {
 
     /// Return the bundle manifest flag and the first use that needs a native formatter.
     pub fn intl(&self) -> (bool, Option<&Finding>) {
+        if let Some(locals) = self.locals.get() {
+            return (locals.uses_intl, locals.native_intl.as_ref());
+        }
+        if !locals::might_use_intl(self.src) {
+            return (false, None);
+        }
         let locals = self.locals();
         (locals.uses_intl, locals.native_intl.as_ref())
     }
@@ -170,19 +176,28 @@ fn inspect(
         }
     };
 
-    if src.len() == bundle.src.len()
-        && tokens.iter().any(|t| t.kind == TokKind::Other(':'))
-        && (bundle.locals.get().is_some() || !locals::parses_as_js(src))
-    {
-        let annotations = &bundle.locals().annotations;
-        if !annotations.is_empty() {
-            let mut end = 0;
-            tokens.retain(|tok| {
-                if let Some(&next) = annotations.get(&tok.start) {
-                    end = end.max(next);
-                }
-                tok.start >= end
-            });
+    if src.len() == bundle.src.len() && may_have_ts_type_annotation(&tokens) {
+        if bundle.locals.get().is_none() {
+            if let Some(ts_locals) = locals::parses_as_js_or_analyze_ts(src) {
+                let _ = bundle.locals.set(ts_locals);
+            }
+        }
+        if let Some(locals) = bundle.locals.get() {
+            let annotations = &locals.annotations;
+            if !annotations.is_empty() {
+                let mut cursor = 0usize;
+                let mut end = 0usize;
+                tokens.retain(|tok| {
+                    while cursor < annotations.len() && annotations[cursor].0 < tok.start {
+                        cursor += 1;
+                    }
+                    while cursor < annotations.len() && annotations[cursor].0 == tok.start {
+                        end = end.max(annotations[cursor].1);
+                        cursor += 1;
+                    }
+                    tok.start >= end
+                });
+            }
         }
     }
 
@@ -1024,21 +1039,150 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
     if report.admitted_traps.is_empty() {
         return Cow::Borrowed(src);
     }
-    let mut rewritten = src.to_string();
-    let mut traps = report.admitted_traps.clone();
-    traps.sort_by_key(|b| std::cmp::Reverse(b.byte_start));
-    for trap in traps {
-        let escaped = trap.symbol.replace('\\', "\\\\").replace('"', "\\\"");
-        let trap_expr = format!("(()=>{{throw new ExactForbiddenGlobalError(\"{escaped}\");}})()");
-        let replacement = if trap.shorthand_key {
-            let key = &src[trap.byte_start..trap.byte_end];
-            format!("{key}: {trap_expr}")
-        } else {
-            trap_expr
-        };
-        rewritten.replace_range(trap.byte_start..trap.byte_end, &replacement);
+    let traps = &report.admitted_traps;
+    let is_sorted = traps
+        .windows(2)
+        .all(|pair| pair[0].byte_start <= pair[1].byte_start);
+    let mut order: Vec<usize> = if is_sorted {
+        Vec::new()
+    } else {
+        let mut idx: Vec<usize> = (0..traps.len()).collect();
+        idx.sort_by_key(|&i| traps[i].byte_start);
+        idx
+    };
+    let mut rewritten = String::with_capacity(src.len() + traps.len() * 64);
+    let mut cursor = 0usize;
+    let count = traps.len();
+    for pos in 0..count {
+        let trap = &traps[if is_sorted { pos } else { order[pos] }];
+        rewritten.push_str(&src[cursor..trap.byte_start]);
+        if trap.shorthand_key {
+            rewritten.push_str(&src[trap.byte_start..trap.byte_end]);
+            rewritten.push_str(": ");
+        }
+        rewritten.push_str("(()=>{throw new ExactForbiddenGlobalError(\"");
+        for ch in trap.symbol.chars() {
+            match ch {
+                '\\' => rewritten.push_str("\\\\"),
+                '"' => rewritten.push_str("\\\""),
+                _ => rewritten.push(ch),
+            }
+        }
+        rewritten.push_str("\");})()");
+        cursor = trap.byte_end;
     }
+    let _ = &mut order;
+    rewritten.push_str(&src[cursor..]);
     Cow::Owned(rewritten)
+}
+
+/// Conservative O(N) check for whether `tokens` could contain any TypeScript
+/// `TSTypeAnnotation`. Returns `false` only when no TS type-declaration keywords
+/// appear and every `:` is provably a plain JS object-literal property colon.
+fn may_have_ts_type_annotation(tokens: &[Tok<'_>]) -> bool {
+    const PLAIN_OBJ: u8 = 1;
+    const PAREN: u8 = 2;
+    const BRACKET: u8 = 3;
+    const BLOCK: u8 = 4;
+
+    if !tokens.iter().any(|t| t.kind == TokKind::Other(':')) {
+        return false;
+    }
+    let mut stack: [(u8, bool); 64] = [(0, false); 64];
+    let mut depth = 0usize;
+    let mut root_lt = false;
+    for (i, tok) in tokens.iter().enumerate() {
+        match &tok.kind {
+            TokKind::Ident(id)
+                if matches!(
+                    id.as_ref(),
+                    "interface"
+                        | "type"
+                        | "declare"
+                        | "as"
+                        | "satisfies"
+                        | "class"
+                        | "implements"
+                        | "abstract"
+                        | "namespace"
+                ) =>
+            {
+                return true;
+            }
+            TokKind::Other('<') => {
+                if depth == 0 {
+                    root_lt = true;
+                } else {
+                    stack[depth - 1].1 = true;
+                }
+            }
+            TokKind::Other(';') => {
+                if depth == 0 {
+                    root_lt = false;
+                } else {
+                    stack[depth - 1].1 = false;
+                }
+            }
+            TokKind::LParen | TokKind::LBracket | TokKind::LBrace => {
+                if depth == stack.len() {
+                    return true;
+                }
+                let saw_lt = if depth == 0 {
+                    root_lt
+                } else {
+                    stack[depth - 1].1
+                };
+                let (kind, child_lt) = match tok.kind {
+                    TokKind::LParen => (PAREN, saw_lt),
+                    TokKind::LBracket => (BRACKET, saw_lt),
+                    TokKind::LBrace => {
+                        let plain_obj = !saw_lt
+                            && i > 0
+                            && match &tokens[i - 1].kind {
+                                TokKind::LParen | TokKind::LBracket | TokKind::Other('=' | ':') => {
+                                    true
+                                }
+                                TokKind::Other(',') => depth > 0,
+                                TokKind::Ident(id) => matches!(
+                                    id.as_ref(),
+                                    "return" | "throw" | "yield" | "await" | "default"
+                                ),
+                                _ => false,
+                            };
+                        if plain_obj {
+                            (PLAIN_OBJ, false)
+                        } else {
+                            (BLOCK, false)
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                stack[depth] = (kind, child_lt);
+                depth += 1;
+            }
+            TokKind::RParen | TokKind::ControlRParen | TokKind::RBracket | TokKind::RBrace => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            TokKind::Other(':') => {
+                let in_plain_obj = depth > 0 && stack[depth - 1].0 == PLAIN_OBJ;
+                let prop_key = in_plain_obj
+                    && i >= 2
+                    && matches!(
+                        tokens[i - 1].kind,
+                        TokKind::Ident(_) | TokKind::Str(_) | TokKind::Num
+                    )
+                    && matches!(tokens[i - 2].kind, TokKind::LBrace | TokKind::Other(','));
+                if !prop_key {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1118,6 +1262,9 @@ fn grant_export(
     text: &str,
     grants: &mut GrantedCapabilities,
 ) -> Result<Option<GrantExport>, GrantError> {
+    if !text.contains("grants") && !text.as_bytes().contains(&b'\\') {
+        return Ok(None);
+    }
     use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;
