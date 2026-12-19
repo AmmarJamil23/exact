@@ -742,6 +742,58 @@ To switch servers without editing Contract, add `"env": ["API_BASE_URL"]` to `ap
 
 `Failed(e)` and `failure(items)` give a `Failure` record with `code`, `message` and `reason` strings (`failure(items)` returns `Failure?`). `pending(items)` and `failed(items)` read the same states as booleans, and `current(items)` is true when the answer is for the current arguments. `refresh items` in an action asks again.
 
+### Keep a preview when selecting a row
+
+A child inside a `for` row can't own a request. Keep the child in the loop and declare a resource over the same ordered list in the root. Each unique key identifies a request. The index picks its answer at the row's current position. Removing a key cancels its request and drops its answer.
+
+For example, a calendar loads nearby days. Selecting a day removes it from the list. Save its preview **before** changing the date so the title stays visible while the selected read is pending. On native hosts each TypeScript call starts with fresh module state, so a module variable can't carry the preview.
+
+```contract
+type Day = { account: string, date: string, title: string }
+
+source load(account: string, date: string) -> Day:
+  url "https://calendar.example/{account}/{date}"
+
+component App:
+  state account = "A"
+  state date = "16"
+  state preview: Day? = none
+  derive dates = ["16", "17", "18"].filter(d => d != date)
+  resource near = load(account, d) for d in dates key=`${account}:${d}` as shape Day
+  resource selected = load(account, date)
+  action pick(next: string):
+    preview = near.find(d => d.account == account && d.date == next)
+    date = next
+  action switchAccount:
+    preview = none
+    account = "B"
+  view:
+    column:
+      for d, i in dates key=`${account}:${d}`:
+        button press=pick(d) testId=d:
+          Card(day=near.at(i))
+      button "Switch" press=switchAccount testId="switch"
+      if current(selected):
+        text selected.title testId="day"
+      elif pending(selected):
+        match preview:
+          some(p):
+            if p.account == account && p.date == date:
+              text p.title testId="preview"
+          none:
+            text "Loading"
+      else:
+        text "Could not load day"
+
+component Card:
+  props:
+    day: Day?
+  view:
+    text (match day { case some(d) => d.title, case none => "" })
+```
+
+Include the account in both keys so switching accounts also replaces the neighboring rows. A miss assigns `none`. Clear the preview on sign-out or account change, and use it only for display. Base edits on the current answer from `selected`.
+
 ### Send a mutation
 
 `mutation name as shape Type` holds the reply of a write (the `as shape Type` clause is required on mutations even though top-level record types use `type` instead of `shape`). An action sends it with `send name = source(args)`.
