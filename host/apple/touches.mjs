@@ -623,7 +623,7 @@ function tunnelAddress(udid, run) {
 // no prompt (Apple TN3179). Only the paired Mac and this runner receive both launch tokens.
 export async function touchBridge({ device, udid, appId }, { run = must, openSocket = connect } = {}) {
   if (!device) {
-    const { env, ready, close } = await phoneBridge();
+    const { env, ready, close } = await phoneBridge('127.0.0.1');
     return {
       env: { EXACT_TOUCH_CONNECT: env.EXACT_AGENT_CONNECT, EXACT_TOUCH_TOKEN: env.EXACT_AGENT_TOKEN, EXACT_TOUCH_APP: appId },
       ready, close,

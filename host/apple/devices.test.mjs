@@ -278,13 +278,26 @@ test("a touch runner's xcodebuild ends at its exit or at a failed spawn, not at 
   expect(await failed).toEqual({ error: failure });
 });
 
+test('the simulator starts its touch runner on loopback even with a phone host override', async () => {
+  const { touchBridge } = await import('./touches.mjs');
+  const before = process.env.EXACT_AGENT_HOST;
+  process.env.EXACT_AGENT_HOST = 'localhost';
+  try {
+    const phone = await phoneBridge();
+    phone.close();
+    expect(phone.env.EXACT_AGENT_CONNECT).toMatch(/^localhost:\d+$/);
+    const bridge = await touchBridge({ device: false, appId: 'test.app' });
+    bridge.close();
+    expect(bridge.env.EXACT_TOUCH_CONNECT).toMatch(/^127\.0\.0\.1:\d+$/);
+  } finally {
+    if (before === undefined) delete process.env.EXACT_AGENT_HOST;
+    else process.env.EXACT_AGENT_HOST = before;
+  }
+});
+
 // Native startup retries do not change the per-launch authentication boundary.
 test('a refused phone token cannot admit a command carrier; the right token still can', async () => {
-  const before = process.env.EXACT_AGENT_HOST;
-  process.env.EXACT_AGENT_HOST = '127.0.0.1';
-  let bridge;
-  try { bridge = await phoneBridge(); }
-  finally { if (before === undefined) delete process.env.EXACT_AGENT_HOST; else process.env.EXACT_AGENT_HOST = before; }
+  const bridge = await phoneBridge('127.0.0.1');
   const [host, port] = bridge.env.EXACT_AGENT_CONNECT.split(':');
   const sockets = [];
   try {

@@ -1051,12 +1051,14 @@ export function readPhoneHello(socket, token, accept) {
   socket.on('data', hello);
 }
 
-/** One launch, one phone connection; reject other peers before any agent request.
- * The token crosses via the paired device's launch environment, not a public URL. */
-export async function phoneBridge() {
+function phoneAddress() {
   const interfaces = networkInterfaces();
-  const address = process.env.EXACT_AGENT_HOST ?? [...(interfaces.en0 ?? []), ...Object.values(interfaces).flat()]
-    .find((n) => n.family === 'IPv4' && !n.internal)?.address;
+  return [...(interfaces.en0 ?? []), ...Object.values(interfaces).flat()]
+    .find(n => n.family === 'IPv4' && !n.internal)?.address;
+}
+
+/** The simulator uses loopback. Only the foreground phone app needs a LAN address. */
+export async function phoneBridge(address = process.env.EXACT_AGENT_HOST ?? phoneAddress()) {
   if (!address) throw new Error('phone agent needs a reachable Mac IPv4 address (EXACT_AGENT_HOST)');
   const token = randomBytes(32).toString('hex');
   const sockets = new Set();
