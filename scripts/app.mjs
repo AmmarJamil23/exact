@@ -1012,7 +1012,8 @@ export function completeBuild(app, platform, target, graph, messages, roots, env
   const scripts = messages.filter((m) => m.reason === 'build-script-executed' && graph.roles.has(m.package_id));
   const targetDirs = [app.target, graph.metadata.build_directory].map(dir => resolve(dir, target));
   const roleOf = (path) => targetDirs.some(dir => under(dir, path)) ? target : 'host';
-  const generated = scripts.map((m) => ({ path: resolve(m.out_dir), pkg: graph.packages.get(m.package_id), role: roleOf(m.out_dir) })).sort((a,b) => b.path.length-a.path.length);
+  // The Mac companion can build the same crate with different features. Index the host first for shared outputs.
+  const generated = scripts.map(m => ({ path: resolve(m.out_dir), pkg: graph.packages.get(m.package_id), role: roleOf(m.out_dir) + (m.cargo?.helper ? ':helper' : '') }));
   const rootOutput = generated.find((g) => g.pkg.id === graph.root.id && g.role === target)?.path;
   if (!rootOutput) throw new Error('Cargo did not report the selected target bake output');
   const baked = existsSync(resolve(rootOutput, 'compat.json')) ? rootOutput : env.EXACT_BAKED /* a bake before Cargo keeps the plan and its receipts apart (linked-plan.mjs) */, compat = parseJson(readFileSync(resolve(baked, 'compat.json'), 'utf8'));
@@ -1038,7 +1039,7 @@ export function completeBuild(app, platform, target, graph, messages, roots, env
   // Each installed direct dependency, where it is installed and where its files really are: Bun links each file of a
   // file: package outside the app (a compiler reads the source), and copies one inside it into node_modules.
   const dependencies = directDependencies(app.dir).flatMap(({ name, root }) => [realpathSync(root), dirname(realpathSync(resolve(root, 'package.json')))].map(path => ({ path, name }))).sort((a,b) => b.path.length-a.path.length);
-  const generatedAt = rootsAt(generated), locatedAt = rootsAt(locations), installedAt = rootsAt(dependencies);
+  const generatedAt = rootsAt(generated.toReversed()), locatedAt = rootsAt(locations), installedAt = rootsAt(dependencies);
   const rootOf = (roots, path) => { for (let at = path; ; at = dirname(at)) { const root = roots.get(at); if (root || dirname(at) === at) return root; } };
   // A path outside every root a package's compile or build script names (`../../.env` beside a path dependency's own
   // repository) is named from that package, with `/` on every host.
@@ -1347,7 +1348,7 @@ export function buildBake(app, platform, target, options = {}) {
     if (linked) env.EXACT_BAKED = bakeLinked();
     const android = kind === 'android' && pkg.id === graph.root.id && options.androidPayload;
     if (android && app.manifest.game) generatedInputs = inputProducts(['app.json', 'keys.json', 'surfaces.json'].map(file => resolve(app.dir, '.shells', file)), app.dir, outputs);
-    const cargo = { workspace: at.workspace, metadata: graph.cargoGraphs.get(at.workspace) };
+    const cargo = { workspace: at.workspace, metadata: graph.cargoGraphs.get(at.workspace), helper: platform === 'macos' && unit.kind.includes('bin') };
     const compile = () => {
       const shared = archive && env.EXACT_BAKED && !existsSync(resolve(app.dir,'data/Cargo.toml')) && env.CARGO_TARGET_DIR ? compiledBakeDir(env.EXACT_BAKED, resolve(env.CARGO_TARGET_DIR,'bake-compiled')) : null;
       const built = android ? buildAndroidBake(app,pkg,target,env,at.workspace,outputs,options.androidPayload(),(cargoEnv,recover) => buildCommand('cargo',args,at,cargoEnv,'inherit',recover),profile) :
