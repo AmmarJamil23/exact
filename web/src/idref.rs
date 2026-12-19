@@ -80,18 +80,19 @@ pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
         })
 }
 
-pub(crate) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
-    let depth = arms(plan, site)
-        .iter()
-        .filter(|a| {
-            plan.regions[plan.arms[a.0 as usize].region.0 as usize].kind
-                == exact_plan::RegionKind::Each
-        })
-        .count();
-    format!(
-        "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
-        crate::resource::quote(&format!("{name}@{site}:"))
-    )
+pub(crate) fn instance_id(plan: &Plan, from: usize, site: usize, name: &str) -> String {
+    let context = arms(plan, site);
+    let keys = if from == site || context == arms(plan, from) {
+        "$ids".to_owned()
+    } else {
+        let depth = context
+            .into_iter()
+            .filter(|&a| plan.region(plan.arm(a).region).kind == RegionKind::Each)
+            .count();
+        format!("$ids.slice(0,{depth})")
+    };
+    let prefix = quote(&format!("{name}@{site}:"));
+    format!("{prefix}+encodeURIComponent(JSON.stringify({keys}))")
 }
 fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
     let n = plan.node(exact_plan::NodesId(site as u32));
@@ -624,7 +625,7 @@ pub(super) fn expression(
         for name in text.split_ascii_whitespace() {
             let target = reference_target(plan, site, id, name)?;
             values.push(if repeated_id(plan, target).is_some() {
-                instance_id(plan, target, name)
+                instance_id(plan, site, target, name)
             } else {
                 quote(name)
             });
