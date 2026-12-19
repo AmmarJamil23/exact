@@ -733,6 +733,7 @@ fn android_real_ime_composition_and_seeded_regressions() {
         overwrite_err.contains("marked text overwritten during active IME composition"),
         "unexpected overwrite error: {overwrite_err}"
     );
+    eprintln!();
     eprintln!("seed refused: android-ime-composition :: {overwrite_err}");
 
     let repeat_err = run_e9_composition_journey(CompositionSeed::RepeatCompositionCommit)

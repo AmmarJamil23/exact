@@ -74,6 +74,7 @@ object AndroidHybridRegressionTest {
         testTruncatedExglTailThrowsWithoutMutatingTier2Host()
         testReparentedGesture()
         testCanvasMotion()
+        testPhotoRelease()
         testTranslationHitTargets()
         testParagraphRuns()
         testSingleLineStyleChanges()

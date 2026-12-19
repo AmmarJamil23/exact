@@ -56,6 +56,7 @@ pub(super) struct Selected {
     gestures: bool,
     ibex_carrier: bool,
     worker_haptics: bool,
+    pub(super) delivery_check: bool,
     pub(super) clipboard_writer: bool,
     /// The manifest declares `background_tasks`: the app links `ExactBackgroundAdapter` and
     /// `apple/background/BackgroundHost.swift` (`LLP 1266.003`).
@@ -570,6 +571,7 @@ impl Selected {
             app_modules: self.packages.calls,
             app_module_views: self.packages.local_views(),
             worker_haptics: self.worker_haptics,
+            delivery_check: self.delivery_check,
             clipboard_writer: self.clipboard_writer,
             wakelock: self.wakelock,
             orientationlock: self.orientationlock,
@@ -782,6 +784,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     if let Some(links) = links {
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
+            (plan.delivery_check, "exact_delivery_check"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
@@ -803,6 +806,17 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         args.push("profile.release.panic=\"abort\"".into());
         args.push("--config".into());
         args.push(format!("env.EXACT_CORE_LINKS={links:?}"));
+    }
+    for cfg in host_cfgs(plan, links) {
+        flags.extend(["--cfg", cfg]);
+    }
+    if !plan.development && plan.target.ends_with("-darwin") {
+        // Keep the speed profile for engine, layout and UTF-8 validation.
+        flags.extend([
+            "-Cpasses=mergefunc",
+            "-Cllvm-args=-mergefunc-use-aliases",
+            "-Cllvm-args=-tail-merge-size=2",
+        ]);
     }
     push_rustflags(&mut args, &flags);
     args
@@ -939,6 +953,7 @@ pub struct CoreArchivePlan {
     pub app_modules: bool,
     pub app_module_views: bool,
     pub worker_haptics: bool,
+    pub delivery_check: bool,
     pub clipboard_writer: bool,
     pub wakelock: bool,
     pub orientationlock: bool,
@@ -994,9 +1009,15 @@ pub fn core_archive_recipe(
     }
     let mut args = recipe_for_plan(directory, plan, links_path);
     if plan.debug_info {
-        args.push("--config".into());
-        args.push("profile.release.debug=\"line-tables-only\"".into());
+        args.extend(strings(&[
+            "--config",
+            "profile.release.debug=\"line-tables-only\"",
+        ]));
     }
+    Ok(args)
+}
+
+fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static str> {
     let mut extra_cfgs = Vec::new();
     if plan.mac_store.is_some() {
         extra_cfgs.push("exact_mac_store");
@@ -1026,24 +1047,7 @@ pub fn core_archive_recipe(
             extra_cfgs.push("exact_mac_calls");
         }
     }
-    if !extra_cfgs.is_empty() {
-        let extra = extra_cfgs
-            .iter()
-            .map(|c| format!("'--cfg','{c}'"))
-            .collect::<Vec<_>>()
-            .join(",");
-        if let Some(last) = args
-            .last_mut()
-            .filter(|a| a.starts_with("build.rustflags=["))
-        {
-            let trimmed = last.trim_end_matches(']');
-            *last = format!("{trimmed},{extra}]");
-        } else {
-            args.push("--config".into());
-            args.push(format!("build.rustflags=[{extra}]"));
-        }
-    }
-    Ok(args)
+    extra_cfgs
 }
 
 /// Build a stampable dynamic-core staticlib archive for a target (`aarch64-apple-darwin` on macOS)
@@ -1099,13 +1103,7 @@ fn archive_command(
     let mut cargo = catalogue::device_cargo(&root(), &directory, &mut args)?;
     if let Some(store) = &plan.mac_store {
         if let Some(package) = &plan.mac_store_package {
-            package.link(
-                out,
-                &plan.target,
-                plan.deployment_target.as_deref(),
-                &mut cargo,
-                &mut args,
-            )?;
+            package.link(out, plan, &mut cargo, &mut args)?;
         }
         cargo
             .env("EXACT_MAC_STORE", store)

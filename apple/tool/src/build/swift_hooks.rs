@@ -3,6 +3,7 @@ use std::fmt::Write;
 pub(super) mod background;
 #[path = "control_hooks.rs"]
 mod control_hooks;
+pub use control_hooks::standalone_search_hooks;
 #[path = "row_raster.rs"]
 mod row_raster;
 pub(super) use row_raster::{attach_optional_bridges, worker_engine_enabled};
@@ -29,7 +30,6 @@ func prepareDeliveryHost(_ view: SessionView) {
 func loadDeliveryPlan(_ view: SessionView) -> Data? {
   DeliveryHost.loadPlan(attachedTo: view)
 }
-func markDeliveryFirstPixel(_ view: SessionView) { DeliveryHost.attached(to: view)?.notifyFirstPixelAndScheduleHealth() }
 func closeDeliveryHost(_ view: SessionView) { DeliveryHost.detach(from: view) }
 ";
 
@@ -85,6 +85,8 @@ impl SwiftHooks {
         dynamic_core: bool,
     ) {
         self.window_host = navigation;
+        self.search_field =
+            self.field && (self.resident || dynamic_core || crate::selection::search_field(plan));
         self.keyboard_geometry = self.resident || crate::selection::keyboard_geometry(plan);
         self.in_app_abi = in_app_abi;
         self.in_app_styled = styled;
@@ -179,6 +181,7 @@ pub(super) struct SwiftHooks {
     pub radio_segments: bool,
     pub field: bool,
     pub header_search: bool,
+    pub search_field: bool,
     pub padded_fields: bool,
     pub field_input: bool,
     pub field_keys: bool,
@@ -398,6 +401,10 @@ impl SwiftHooks {
             let _ = writeln!(out, "typealias GeometryScrollBase = {scroll}");
             out.push_str(include_str!("../../../swift/ScrollGeometry.swift"));
             scroll = "GeometryScroll";
+        }
+        if self.snap {
+            let _ = writeln!(out, "typealias SnapScrollBase = {scroll}");
+            scroll = "SnapScroll";
         }
         let _ = writeln!(out, "typealias ReportingScrollBase = {scroll}");
         if self.row_recycle && (self.owner.scroll_completion || universal) {
@@ -698,23 +705,7 @@ impl SwiftHooks {
                 }
             }
             if self.native_hints {
-                out.push_str(
-                    "  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {\n\
-                     \x20   guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }\n\
-                     \x20   let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }\n\
-                     \x20   let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil\n\
-                     \x20   input.textInputSetPlaceholder(value, colour: colour)\n\
-                     \x20   var keyboard = field_keyboard(r.keyboard)\n\
-                     \x20   var correction: UITextAutocorrectionType = r.correction_off != 0 ? .no : .default\n\
-                     \x20   if let field = input as? UITextField { searchKeyboardDefaults(field, &keyboard, &correction) }\n\
-                     \x20   return input.textInputApplyTraits(\n\
-                     \x20     field_capitalization(r.capitalization),\n\
-                     \x20     r.keyboard == 1 ? UIView(frame: .zero) : nil, keyboard,\n\
-                     \x20     field_returnkey(r.returnkey), fieldContent(r.content),\n\
-                     \x20     correction, r.spelling_off != 0 ? .no : .default,\n\
-                     \x20     r.secure != 0)\n\
-                     \x20 }\n",
-                );
+                out.push_str(control_hooks::TEXT_INPUT_HINTS);
             }
             if self.text_styles {
                 out.push_str(

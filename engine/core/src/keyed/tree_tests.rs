@@ -505,3 +505,128 @@ fn nearby_collections_share_a_page_but_keep_their_generations() {
     assert_eq!(s.keyed.items.iter().count(), 2);
     assert!(ids[16..].iter().all(|id| s.collection(*id).is_some()));
 }
+
+#[test]
+fn prepared_width_can_be_cleared_on_one_sibling() {
+    use crate::style_ir::{StyleOperand, StylePropId as P, StyleValue};
+    let mut s = CoreSession::new(1);
+    s.set_layout_driver(Some(Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let p = s
+        .turn(|t| {
+            let parent = t.layout_node(
+                "",
+                None,
+                LayoutKind::Container,
+                Constraints::new(6400, 6400),
+                StyleSite::default(),
+            )?;
+            attach(t, parent)?;
+            Ok(parent)
+        })
+        .unwrap();
+    let node = |key: &str, width: Option<i32>| Node {
+        row: Row {
+            key: key.into(),
+            text: None,
+            test_id: None,
+        },
+        declaration: 3,
+        kind: LayoutKind::Container,
+        fields: vec![(Field::Style(P::WIDTH, true), width)],
+        children: vec![],
+    };
+    let writes = core::cell::Cell::new(0);
+    let publish = |_: Field, t: &mut Turn<'_>, id, value: Option<&i32>| {
+        writes.set(writes.get() + 1);
+        t.set_style_value(
+            id,
+            P::WIDTH,
+            value.map(|x| StyleOperand::Value(StyleValue::Length(*x * 64))),
+        )
+    };
+    let mut live = Instances::default();
+    let ids = s
+        .turn(|t| {
+            place_prepared(
+                t,
+                p,
+                vec![
+                    Placed::Insert {
+                        at: 0,
+                        node: Node {
+                            children: vec![node("child", Some(8))],
+                            ..node("a", Some(12))
+                        },
+                    },
+                    Placed::Insert {
+                        at: 1,
+                        node: node("b", Some(12)),
+                    },
+                ],
+                &Instances::default(),
+                &mut live,
+                |_| "",
+                i32::eq,
+                publish,
+                None::<fn(&str, SlotId) -> bool>,
+                Some(|_, value, _| Some(StyleValue::Length(*value * 64))),
+            )
+        })
+        .unwrap();
+    assert_eq!(writes.get(), 0);
+    let child = s.collection(ids[0]).unwrap().iter().next().unwrap();
+    assert_eq!(
+        s.computed_style(child).unwrap().width,
+        StyleValue::Length(512)
+    );
+    assert_eq!(live.fields(ids[0]), node("a", Some(12)).fields);
+    let third = s
+        .turn(|t| {
+            place_prepared(
+                t,
+                p,
+                vec![Placed::Insert {
+                    at: 0,
+                    node: node("c", Some(18)),
+                }],
+                &live,
+                &mut Instances::default(),
+                |_| "",
+                i32::eq,
+                publish,
+                None::<fn(&str, SlotId) -> bool>,
+                Some(|_, value, _| Some(StyleValue::Length(*value * 64))),
+            )
+        })
+        .unwrap()[0];
+    assert_eq!(writes.get(), 0);
+    assert_eq!(
+        s.computed_style(third).unwrap().width,
+        StyleValue::Length(1152)
+    );
+    let cleared = s.computed_style(p).unwrap().width;
+    s.turn(|t| {
+        place(
+            t,
+            p,
+            vec![Placed::Update {
+                id: ids[0],
+                node: node("a", None),
+            }],
+            &live,
+            &mut Instances::default(),
+            |_| "",
+            i32::eq,
+            publish,
+        )
+    })
+    .unwrap();
+    assert_eq!(writes.get(), 1);
+    assert_eq!(s.computed_style(ids[0]).unwrap().width, cleared);
+    assert_eq!(
+        s.computed_style(ids[1]).unwrap().width,
+        StyleValue::Length(768)
+    );
+}

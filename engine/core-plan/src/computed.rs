@@ -280,6 +280,7 @@ pub fn open_style_supported(p: P) -> bool {
                 | P::POINTER_EVENTS
                 | P::SCROLLBAR_WIDTH
                 | P::SCROLL_SNAP_TYPE
+                | P::SCROLL_SNAP_STOP
                 | P::SCROLL_SNAP_ALIGN
                 | P::ASPECT_RATIO
                 | P::LINE_CLAMP

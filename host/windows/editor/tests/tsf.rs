@@ -1185,6 +1185,28 @@ fn windows_text_services_edit_and_read_the_same_store() -> Result<()> {
 }
 
 #[test]
+fn seeded_text_reads_preserve_punctuation_and_whole_surrogates() -> Result<()> {
+    let rows = "track_1\t3.14,  ".repeat(256);
+    let middle = "🚆 Café ١٢٫٣٤ 3\u{202f}500\u{2009}kg\r\n発車🦊";
+    let text = format!("A{rows}{middle}{rows}B");
+    let units: Vec<_> = text.encode_utf16().collect();
+    let store = Store::multiline(HWND::default(), field().projection(&text).unwrap());
+    let range = 1..units.len() - 1;
+    assert!(store.span_text(range.clone(), -1)? == units[range.clone()]);
+    let mut length = rows.len();
+    for ch in middle.chars() {
+        for extra in 0..ch.len_utf16() {
+            let max = (length + extra) as i32;
+            let read = store.span_text(range.clone(), max)?;
+            assert_eq!(read.len(), length);
+            assert!(read == units[1..1 + length]);
+        }
+        length += ch.len_utf16();
+    }
+    Ok(())
+}
+
+#[test]
 fn seeded_text_search_checks_each_start_once_in_bounded_blocks() -> Result<()> {
     let text = "e\u{301}🦊ab\n".repeat(8192);
     let units: Vec<_> = text.encode_utf16().collect();

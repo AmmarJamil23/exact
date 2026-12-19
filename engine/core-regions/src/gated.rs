@@ -315,7 +315,7 @@ impl<G: Gate> Walk<'_, G> {
             let (value, pc) = match steps {
                 Some(steps) => (
                     run.evaluate(steps, p, scope, self.row_region),
-                    steps.last().map_or(0, |s| s.pc),
+                    steps.return_pc(),
                 ),
                 None => (super::eval_literal(p, expr), expr.len as usize - 1),
             };
@@ -499,10 +499,11 @@ impl<G: Gate> Walk<'_, G> {
                         this.previous,
                         this.writes,
                         this.live,
+                        run,
                     )?;
                     let child = call.frame.context.clone();
                     let next_slots = ScopePath::enter(&call.link);
-                    if let Some(wrapper_id) = (split && call.can_split)
+                    let result = if let Some(wrapper_id) = (split && call.can_split)
                         .then(|| single_node(forest, call.body))
                         .flatten()
                     {
@@ -526,7 +527,12 @@ impl<G: Gate> Walk<'_, G> {
                             run,
                             next_slots,
                         )
+                    };
+                    if let super::super::Props::Lazy { mut cache, .. } = call.frame.props {
+                        cache.clear();
+                        run.props = cache;
                     }
+                    result
                 })?,
                 Site::Slot(slot_idx) => {
                     let sl = &p.component_slots[slot_idx as usize];

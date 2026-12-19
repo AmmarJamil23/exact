@@ -848,10 +848,16 @@ impl List {
                             self.measured_reads.forget(row);
                         }
                     }
-                    if front {
-                        self.staged_pop_front += removed;
+                    let (buf, popped) = if front {
+                        (&mut self.prefix, &mut self.staged_pop_front)
                     } else {
-                        self.staged_pop_back += removed;
+                        (&mut self.suffix, &mut self.staged_pop_back)
+                    };
+                    *popped += removed;
+                    let rem = buf.len() - *popped;
+                    if compact_after_trim(buf.capacity(), rem) {
+                        *buf = Rc::new(buf[..rem].to_vec());
+                        *popped = 0;
                     }
                 } else if front {
                     for (_, row) in found.keyed.into_iter().rev() {
@@ -974,18 +980,14 @@ impl List {
                         .map_err(corrupt)?;
                 }
             }
-        } else {
-            let previous: BTreeMap<_, _> = (0..old_len)
-                .map(|i| self.row(i))
-                .map(|r| (&r.identity, &r.item))
-                .collect();
-            for row in &items {
-                if previous
-                    .get(&row.identity)
-                    .is_some_and(|old| !exact_core_eval::equivalent(old, &row.item))
-                {
-                    self.invalidate_row(&mut index, &row.identity)
-                        .map_err(corrupt)?;
+        } else if !items.is_empty() {
+            for i in 0..old_len {
+                let old = self.row(i);
+                if let Some(new_idx) = index.position(&old.identity) {
+                    if !exact_core_eval::equivalent(&old.item, &items[new_idx].item) {
+                        self.invalidate_row(&mut index, &old.identity)
+                            .map_err(corrupt)?;
+                    }
                 }
             }
         }
@@ -1277,8 +1279,7 @@ impl List {
             edits.push(Placed::Delete(id));
             dropped.extend(walk.subtree(turn, id));
             if let Child::Row(i) = m.child {
-                let key = &old.row(i).identity;
-                removed.push(address(&self.site.path, key));
+                removed.push(address(&self.site.path, &old.row(i).identity));
             }
         }
         let mut mounted = Vec::with_capacity(children.len());
@@ -1332,7 +1333,7 @@ impl List {
             self.body_reads.extend(facts.reads());
             mounted.push(Mounted { child, slot, facts });
         }
-        let inserted = tree::place(
+        let inserted = tree::place_prepared(
             turn,
             parent,
             edits,
@@ -1341,6 +1342,8 @@ impl List {
             Value::text,
             crate::held,
             program.publish,
+            None::<fn(&str, SlotId) -> bool>,
+            Some(crate::baked::scalar),
         )?;
         if !inserted.is_empty() || !dropped.is_empty() || !updated.is_empty() {
             let mounts = Rc::make_mut(&mut self.mounts);

@@ -35,6 +35,11 @@ pub use selection::{direct, needs_session, plain_text_root};
 mod terminal_reload;
 pub use terminal_reload::{is_carryable_root_slot, types_compatible, CarryReport, TerminalCarry};
 
+/// Keep ordinary trims in place. After a burst, stage room for the survivors alone.
+fn compact_after_trim(capacity: usize, len: usize) -> bool {
+    len == 0 || (capacity > 64 && len * 4 < capacity)
+}
+
 pub const MAX_CLOCK: f64 = 9_007_199_254_740_991.;
 #[derive(Clone, Copy)]
 struct Derived {
@@ -207,7 +212,10 @@ pub(crate) mod rows;
 pub(crate) mod scheduled;
 mod settlement;
 mod splits;
-pub use geometry::{geometry_chrome, geometry_keyboard, geometry_view, NativeBand};
+pub use geometry::{
+    geometry_bar, geometry_chrome, geometry_keyboard, geometry_keyboard_guide,
+    geometry_keyboard_tracking, geometry_view, NativeBand,
+};
 pub use splits::OwnerBlock;
 mod timers;
 mod turns;
@@ -245,6 +253,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         crate::paint::Reader {
             windows: self.window_reader(),
             core: &self.core,
+            plan: &self.plan,
             paint: self.styles.as_ref().and_then(|s| s.paint()),
         }
     }

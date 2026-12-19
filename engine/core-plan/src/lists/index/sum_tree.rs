@@ -259,6 +259,11 @@ impl SumTree {
     /// inclusive=true finds the first bottom >= offset (end of a half-open band),
     /// false finds the first bottom > offset (start of that band).
     fn find(&self, offset: f64, inclusive: bool) -> Option<usize> {
+        self.find_with_prefix(offset, inclusive).map(|(i, _)| i)
+    }
+
+    /// Like [`Self::find`], returning the matched row index alongside its exact prefix sum.
+    fn find_with_prefix(&self, offset: f64, inclusive: bool) -> Option<(usize, f64)> {
         if self.len == 0 || self.total() == 0.0 {
             return None;
         }
@@ -286,6 +291,6 @@ impl SumTree {
             }
         }
         let index = (node - self.base).checked_sub(self.head)?;
-        (index < self.len).then_some(index)
+        (index < self.len).then_some((index, before))
     }
 }

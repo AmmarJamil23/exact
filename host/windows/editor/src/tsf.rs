@@ -40,6 +40,18 @@ use windows_core::{
 
 const VIEW: u32 = 1;
 
+fn utf16(line: ropey::RopeSlice<'_>, map: impl Fn(u16) -> u16 + Copy) -> Vec<u16> {
+    let mut text = Vec::with_capacity(line.len_utf16_cu());
+    for chunk in line.chunks() {
+        if chunk.is_ascii() {
+            text.extend(chunk.bytes().map(u16::from).map(map));
+        } else {
+            text.extend(chunk.encode_utf16().map(map));
+        }
+    }
+    text
+}
+
 #[derive(Clone, Copy)]
 pub enum Motion {
     Left,
@@ -611,7 +623,7 @@ impl Store {
             WordLeft | WordRight => self.word_steps(point, matches!(motion, WordRight), steps)?,
             WordAt(p) | ExtendWord(p, _) => {
                 let hit = self.with_layout(|l| l.hit(p, GXFPF_NEAREST))?;
-                let word = self.word_at(hit.at)?;
+                let word = self.word_at(hit)?;
                 let [start, end] = match motion {
                     ExtendWord(_, origin) => origin,
                     _ => [word.start, word.end],
@@ -621,6 +633,7 @@ impl Store {
                     word.start
                 } else {
                     anchor = start;
+                    trailing = true;
                     word.end.max(end)
                 }
             }

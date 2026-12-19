@@ -47,9 +47,60 @@ const UNBOUND: u64 = 7 << 56;
 const MODAL_ENTRY: u64 = 8 << 56;
 #[cfg(not(exact_native))]
 const TAG: u64 = 0xff << 56;
-/// Every key below the all-maximum one, which no relation holds: a walk over a whole set of
-/// `Key(x, 0, 0)` through the range code the index already links.
-const ALL: Range<Key> = Key(0, 0, 0)..Key(u64::MAX, u64::MAX, u64::MAX);
+/// Small inline-first `u64` set for navigation update scratch buffers.
+enum SmallU64Set {
+    Inline { buf: [u64; 8], len: usize },
+    Heap(Vec<u64>),
+}
+
+impl SmallU64Set {
+    fn new() -> Self {
+        Self::Inline { buf: [0; 8], len: 0 }
+    }
+
+    fn insert(&mut self, value: u64) {
+        match self {
+            Self::Inline { buf, len } => {
+                if buf[..*len].contains(&value) {
+                    return;
+                }
+                if *len < buf.len() {
+                    buf[*len] = value;
+                    *len += 1;
+                } else {
+                    let mut v = Vec::with_capacity(16);
+                    v.extend_from_slice(&buf[..]);
+                    v.push(value);
+                    *self = Self::Heap(v);
+                }
+            }
+            Self::Heap(v) => v.push(value),
+        }
+    }
+
+    fn extend(&mut self, iter: impl Iterator<Item = u64>) {
+        for v in iter {
+            self.insert(v);
+        }
+    }
+
+    fn as_sorted_unique(&mut self) -> &[u64] {
+        match self {
+            Self::Inline { buf, len } => {
+                let slice = &mut buf[..*len];
+                if slice.len() > 1 {
+                    slice.sort_unstable();
+                }
+                slice
+            }
+            Self::Heap(v) => {
+                v.sort_unstable();
+                v.dedup();
+                v.as_slice()
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct EntryIndex(BTreeSet<Key>);
@@ -129,7 +180,7 @@ impl EntryIndex {
     }
 
     /// Add or drop an entry's references and places, noting each outlet whose top can change.
-    fn place(&mut self, entry: Entry, present: bool, affected: &mut BTreeSet<Key>) {
+    fn place(&mut self, entry: Entry, present: bool, affected: &mut SmallU64Set) {
         let (order, visit) = order(entry);
         for node in references(entry) {
             self.set(Key(REF | u64::from(node), visit, 0), present);
@@ -140,7 +191,7 @@ impl EntryIndex {
         #[cfg(not(exact_native))]
         {
             // An unplaced visit follows the last placed visit, even across outlets.
-            affected.insert(Key(self.previous_outlet((order, visit)), 0, 0));
+            affected.insert(self.previous_outlet((order, visit)));
             if entry.node == 0 {
                 return self.set(Key(UNBOUND | order, visit, 0), present);
             }
@@ -158,7 +209,7 @@ impl EntryIndex {
             self.set(Key(SELECTED | order, visit, u64::from(entry.outlet)), present);
         }
         let outlet = outlet(entry);
-        affected.insert(Key(outlet, 0, 0));
+        affected.insert(outlet);
         self.set(Key(OUTLET | outlet, order, visit), present);
     }
 
@@ -208,20 +259,26 @@ impl EntryIndex {
         modals: &mut Ids,
         #[cfg(test)] keep_empty_top: bool,
     ) {
-        let previous_mode = self.mode();
-        let mut affected = BTreeSet::<Key>::new();
-        let mut visits = BTreeSet::<Key>::new();
+        let mut previous_mode = None;
+        let mut affected = SmallU64Set::new();
+        let mut visits = SmallU64Set::new();
         for (old, new) in changes {
             for (entry, present) in [(old, false), (new, true)] {
                 if let Some(entry) = entry {
+                    if previous_mode.is_none() {
+                        previous_mode = Some(self.mode());
+                    }
                     self.place(entry, present, &mut affected);
-                    visits.insert(Key(entry.visit, 0, 0));
+                    visits.insert(entry.visit);
                 }
             }
         }
+        let Some(previous_mode) = previous_mode else {
+            return;
+        };
 
         let mode = self.mode();
-        for &Key(outlet, ..) in affected.range(ALL) {
+        for &outlet in affected.as_sorted_unique() {
             let previous = self.first(prefix(TOP | outlet, None)).map(|key| key.1);
             let next = self.top(outlet);
             if previous != next {
@@ -233,7 +290,7 @@ impl EntryIndex {
                         }
                         self.set(Key(TOP | outlet, order, 0), present);
                         let rows = self.0.range(prefix(OUTLET | outlet, Some(order)));
-                        visits.extend(rows.map(|key| Key(key.2, 0, 0)));
+                        visits.extend(rows.map(|key| key.2));
                     }
                 }
             }
@@ -243,23 +300,63 @@ impl EntryIndex {
             // or modal entries take input.
             for &Key(top, order, _) in self.0.range(relation(TOP)) {
                 let rows = self.0.range(prefix(top - TOP + OUTLET, Some(order)));
-                visits.extend(rows.map(|key| Key(key.2, 0, 0)));
+                visits.extend(rows.map(|key| key.2));
             }
-            for (modal_group, order) in [previous_mode.2, mode.2].into_iter().flatten() {
-                let selected_bits =
-                    if mode.0 || previous_mode.0 { [0u64, 1 << 55] } else { [0u64, 0u64] };
-                for bit in selected_bits {
+            let selected_bits: &[u64] =
+                if mode.0 || previous_mode.0 { &[0, 1 << 55] } else { &[0] };
+            let modal_tops = if previous_mode.2 == mode.2 {
+                [previous_mode.2, None]
+            } else {
+                [previous_mode.2, mode.2]
+            };
+            for (modal_group, order) in modal_tops.into_iter().flatten() {
+                for &bit in selected_bits {
                     let rows = self
                         .0
                         .range(prefix(MODAL_ENTRY | bit | u64::from(modal_group), Some(order)));
-                    visits.extend(rows.map(|key| Key(key.2, 0, 0)));
+                    visits.extend(rows.map(|key| key.2));
                 }
             }
         }
 
         let (tabbed, pending, modal_top) = mode;
-        for &Key(visit, ..) in visits.range(ALL) {
-            if let Some(effect) = self.first(prefix(EFFECT, Some(visit))) {
+        let mut cached_top: Option<(u64, Option<u64>)> = None;
+        for &visit in visits.as_sorted_unique() {
+            #[cfg(test)]
+            entries.count(|sample| sample.entry_reads += 1);
+            let next_effect =
+                entries.get(&visit).filter(|(entry, _)| entry.node != 0).and_then(|&(entry, _)| {
+                    let outlet = outlet(entry);
+                    let order = u64::from(entry.stack_order());
+                    let covered_entry = if pending || (tabbed && outlet & 1 == 0) {
+                        true
+                    } else if let Some((top_group, top_order)) = modal_top {
+                        !(entry.modal_group == top_group && order == top_order)
+                    } else {
+                        let top_order = match cached_top {
+                            Some((o, t)) if o == outlet => t,
+                            _ => {
+                                let t = self.first(prefix(TOP | outlet, None)).map(|key| key.1);
+                                cached_top = Some((outlet, t));
+                                t
+                            }
+                        };
+                        top_order != Some(order)
+                    };
+                    let sheet = if covered_entry {
+                        false
+                    } else if is_modal(entry) {
+                        true
+                    } else {
+                        return None;
+                    };
+                    Some((entry.node, sheet, u64::from(entry.node) << 1 | u64::from(sheet)))
+                });
+            let existing = self.first(prefix(EFFECT, Some(visit)));
+            if existing.map(|k| k.2) == next_effect.map(|(_, _, payload)| payload) {
+                continue;
+            }
+            if let Some(effect) = existing {
                 self.0.remove(&effect);
                 let (node, sheet) = (effect.2 >> 1, effect.2 & 1 != 0);
                 let (tag, ids) =
@@ -269,32 +366,14 @@ impl EntryIndex {
                     ids.remove(&(node as u32));
                 }
             }
-            #[cfg(test)]
-            entries.count(|sample| sample.entry_reads += 1);
-            let Some(&(entry, _)) = entries.get(&visit).filter(|(entry, _)| entry.node != 0) else {
-                continue;
-            };
-            let outlet = outlet(entry);
-            let order = u64::from(entry.stack_order());
-            let covered_entry = if pending || (tabbed && outlet & 1 == 0) {
-                true
-            } else if let Some((top_group, top_order)) = modal_top {
-                !(entry.modal_group == top_group && order == top_order)
-            } else {
-                self.first(prefix(TOP | outlet, None)).map(|key| key.1) != Some(order)
-            };
-            let sheet = if covered_entry {
-                false
-            } else if is_modal(entry) {
-                true
-            } else {
-                continue;
-            };
-            let node = u64::from(entry.node);
-            self.0.insert(Key(EFFECT, visit, node << 1 | u64::from(sheet)));
-            let (tag, ids) = if sheet { (MODAL, &mut *modals) } else { (COVERED, &mut *covered) };
-            self.0.insert(Key(tag | node, visit, 0));
-            ids.insert(entry.node);
+            if let Some((node_u32, sheet, payload)) = next_effect {
+                let node = u64::from(node_u32);
+                self.0.insert(Key(EFFECT, visit, payload));
+                let (tag, ids) =
+                    if sheet { (MODAL, &mut *modals) } else { (COVERED, &mut *covered) };
+                self.0.insert(Key(tag | node, visit, 0));
+                ids.insert(node_u32);
+            }
         }
     }
 

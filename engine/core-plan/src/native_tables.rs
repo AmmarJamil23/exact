@@ -303,7 +303,8 @@ fn binding_for(b: &exact_plan::BindingsRow, reader: impl FnOnce(u16) -> u8) -> u
         }
         BindingKind::Style
             if b.id == StyleId::ScrollSnapType as u16
-                || b.id == StyleId::ScrollSnapAlign as u16 =>
+                || b.id == StyleId::ScrollSnapAlign as u16
+                || b.id == StyleId::ScrollSnapStop as u16 =>
         {
             SNAP
         }
@@ -1004,7 +1005,7 @@ mod rows {
         port: Option<(u32, u8, [f32; 2])>,
         sides: &mut Sides,
     ) {
-        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap & 0x0f);
+        let (x, y, mandatory) = exact_core::style_ir::literal::scroll_snap_type_axes(snap);
         if x || y {
             let [top, right, bottom, left] =
                 super::scroll_edges(core, slot, false).map(|v| v as f32 / 64.);
@@ -1043,6 +1044,7 @@ mod rows {
             let row = exact_scene::SnapArea::new(
                 node,
                 owner,
+                u32::from(snap & exact_core::style_ir::literal::SNAP_STOP_ALWAYS != 0),
                 x_align,
                 y_align,
                 dx - left,

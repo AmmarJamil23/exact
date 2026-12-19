@@ -577,19 +577,16 @@ macro_rules! host_entries {
         }
         /// # Safety
         /// Supply the live, exclusive session for this constructor family
-        /// and a null or writable pointer for each placement output.
+        /// and a null or writable end tolerance.
         #[cfg(exact_host_appkit)]
-        #[export_name = concat!($prefix, "list_placement_v2")]
-        pub unsafe extern "C" fn list_placement(raw: *mut c_void, node: u32, shift: *mut f64, end_slack: *mut f64) -> usize {
+        #[export_name = concat!($prefix, "list_rows")]
+        pub unsafe extern "C" fn list_rows(raw: *mut c_void, node: u32, end_slack: *mut f64) -> usize {
             let s = &mut *raw.cast::<Session<$e>>();
-            let placement = s.engine().ok().and_then(|e| e.engine.list_placement(node)).unwrap_or_default();
-            if !shift.is_null() {
-                *shift = placement.shift;
-            }
+            let rows = s.engine().ok().and_then(|e| e.engine.list_rows(node)).unwrap_or_default();
             if !end_slack.is_null() {
-                *end_slack = placement.end_slack;
+                *end_slack = rows.end_slack;
             }
-            placement.count
+            rows.count
         }
         /// # Safety
         /// Session is live and exclusive.
@@ -632,50 +629,17 @@ macro_rules! host_entries {
             if n == 0 {
                 return true;
             }
-            if records.is_null() || (arena.is_null() && len != 0) {
-                return s.record(Err(
-                    "image size records and source arena must be present; report the shown source"
-                        .into(),
-                ));
-            }
-            let recs = slice::from_raw_parts(records, n);
-            let bytes = if len == 0 {
-                &[]
-            } else {
-                slice::from_raw_parts(arena, len)
+            let decoded = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
+                Ok(d) => d,
+                Err(msg) => return s.record(Err(msg.into())),
             };
-            let verdict = match s.engine() {
-                Ok(loaded) => {
-                    let mut decoded = Vec::with_capacity(n);
-                    for r in recs {
-                        let Some(source) = bytes
-                            .get(r.source_offset as usize..)
-                            .and_then(|b| b.get(..r.source_count as usize))
-                            .and_then(|b| core::str::from_utf8(b).ok())
-                        else {
-                            return s.record(Err(
-                                "image size source is outside its UTF-8 arena; report the shown source"
-                                    .into(),
-                            ));
-                        };
-                        decoded.push(exact_apple_session::ImageSize {
-                            session: r.session,
-                            revision: r.revision,
-                            node: r.node,
-                            generation: r.generation,
-                            width: r.width,
-                            height: r.height,
-                            source: source.into(),
-                        });
-                    }
-                    let v = exact_apple_session::CoreEngine::image_sizes(&mut loaded.engine, &decoded);
-                    if v == Verdict::Accepted {
-                        let _ = loaded.engine.run();
-                    }
-                    Ok(v)
+            let verdict = s.engine().map(|loaded| {
+                let v = exact_apple_session::CoreEngine::image_sizes(&mut loaded.engine, &decoded);
+                if v == Verdict::Accepted {
+                    let _ = loaded.engine.run();
                 }
-                Err(e) => Err(e),
-            };
+                v
+            });
             match verdict {
                 Ok(Verdict::Accepted | Verdict::Idle | Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration) => true,
                 Ok(v) => s.record(Err(format!("image sizes {v:?}; report the shown source"))),

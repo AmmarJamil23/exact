@@ -89,12 +89,10 @@ pub(crate) async fn boundary_steps(
     work: &mut crate::work::Work,
 ) -> Vec<usize> {
     let bytes = text.as_bytes();
-    if bytes.is_ascii() {
+    if crate::work::is_ascii(text, work).await {
         let mut bounds = Vec::with_capacity(bytes.len() + 1);
         for (n, chunk) in bytes.chunks(256).enumerate() {
-            if work.due_chunk(chunk.len()) {
-                crate::work::checkpoint().await;
-            }
+            charge_chunk!(work, chunk.len());
             // CRLF is the only ASCII pair without a boundary, even across chunks.
             let mut next = n * 256;
             let end = next + chunk.len();
@@ -124,23 +122,5 @@ pub(crate) async fn boundary_steps(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ascii_controls_across_chunks() {
-        let text = "x".repeat(255) + "\r\n\r\t\n\r\n";
-        let expected: Vec<_> = (0..=text.len()).filter(|&i| i != 256 && i != 261).collect();
-        assert_eq!(boundaries(&text), expected);
-    }
-
-    #[test]
-    fn printable_ascii_matches_unicode_grapheme_tables() {
-        for b in 0x20u8..=0x7E {
-            let ch = b as char;
-            assert_eq!(grapheme_break_class(ch), G::Other, "byte {b:#x}");
-            assert_eq!(indic_conjunct_break(ch), I::None, "byte {b:#x}");
-            assert!(!is_extended_pictographic(ch), "byte {b:#x}");
-        }
-    }
-}
+#[path = "grapheme_tests.rs"]
+mod tests;

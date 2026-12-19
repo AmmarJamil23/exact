@@ -264,7 +264,8 @@ fn inspect(
     let wake = exact_apple_stamp::classify::unlinked_wakelock(plan);
     let audio = exact_apple_stamp::classify::unlinked_audio(plan);
     let orientation = exact_apple_stamp::classify::unlinked_orientationlock(plan);
-    for (_, message) in [command, placement, wake, orientation, audio]
+    let delivery = exact_apple_stamp::classify::unlinked_delivery(plan);
+    for (_, message) in [command, placement, wake, orientation, audio, delivery]
         .into_iter()
         .flatten()
     {

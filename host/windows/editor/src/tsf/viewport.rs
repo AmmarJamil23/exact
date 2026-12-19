@@ -282,7 +282,7 @@ impl<'a> Builder<'a> {
         let text = if deferred {
             Text::Deferred(line.into())
         } else {
-            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
+            Text::Local(super::utf16(line, |unit| unit))
         };
         // An edit above a paragraph can change its styles without
         // changing the text. Check both before keeping an offscreen row,
