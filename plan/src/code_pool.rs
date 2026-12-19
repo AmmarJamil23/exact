@@ -360,16 +360,14 @@ impl<'a> CodeSlice<'a> {
     }
 }
 
+const EMPTY_BUCKET: u32 = u32::MAX;
+
 /// Deduplicates identical bytecode bodies across a [`crate::Plan`] by content
 /// without holding decompressed pages pinned in memory.
 pub struct CodeInterner<'a, V> {
     plan: &'a Plan,
-    buckets: alloc::collections::BTreeMap<(u64, u32), InternBucket<V>>,
-}
-
-enum InternBucket<V> {
-    One(crate::Code, V),
-    Many(Vec<(crate::Code, V)>),
+    index: Vec<u32>,
+    entries: Vec<(u64, crate::Code, V)>,
 }
 
 impl<'a, V: Clone> CodeInterner<'a, V> {
@@ -377,8 +375,38 @@ impl<'a, V: Clone> CodeInterner<'a, V> {
     pub fn new(plan: &'a Plan) -> Self {
         Self {
             plan,
-            buckets: alloc::collections::BTreeMap::new(),
+            index: Vec::new(),
+            entries: Vec::new(),
         }
+    }
+
+    fn grow(&mut self) {
+        let cap = (self.index.len() * 2).max(16);
+        let mask = cap - 1;
+        let mut index = alloc::vec![EMPTY_BUCKET; cap];
+        for (idx, &(digest, _, _)) in self.entries.iter().enumerate() {
+            let mut slot = (digest as usize) & mask;
+            while index[slot] != EMPTY_BUCKET {
+                slot = (slot + 1) & mask;
+            }
+            index[slot] = idx as u32;
+        }
+        self.index = index;
+    }
+
+    #[cfg(test)]
+    fn insert_raw(&mut self, digest: u64, code: crate::Code, value: V) {
+        if self.entries.len().saturating_mul(2) >= self.index.len() {
+            self.grow();
+        }
+        let mask = self.index.len() - 1;
+        let mut slot = (digest as usize) & mask;
+        while self.index[slot] != EMPTY_BUCKET {
+            slot = (slot + 1) & mask;
+        }
+        let idx = self.entries.len() as u32;
+        self.entries.push((digest, code, value));
+        self.index[slot] = idx;
     }
 
     /// Return the value for a previously seen identical body, or compute and store one.
@@ -387,41 +415,40 @@ impl<'a, V: Clone> CodeInterner<'a, V> {
         code: crate::Code,
         build: impl FnOnce(&[u8]) -> Result<V, E>,
     ) -> Result<V, E> {
-        use alloc::collections::btree_map::Entry;
         let bytes = self.plan.code_at(code);
-        match self.buckets.entry((bytes.digest(), code.len)) {
-            Entry::Vacant(slot) => {
-                let value = build(&bytes)?;
-                slot.insert(InternBucket::One(code, value.clone()));
-                Ok(value)
+        let digest = bytes.digest();
+        let mut slot = 0usize;
+        if !self.index.is_empty() {
+            let mask = self.index.len() - 1;
+            slot = (digest as usize) & mask;
+            loop {
+                let entry_idx = self.index[slot];
+                if entry_idx == EMPTY_BUCKET {
+                    break;
+                }
+                let (prev_digest, prev, ref value) = self.entries[entry_idx as usize];
+                if prev_digest == digest
+                    && prev.len == code.len
+                    && (prev == code || self.plan.code_at(prev) == bytes)
+                {
+                    return Ok(value.clone());
+                }
+                slot = (slot + 1) & mask;
             }
-            Entry::Occupied(mut slot) => match slot.get_mut() {
-                InternBucket::One(prev, value) => {
-                    if *prev == code || self.plan.code_at(*prev) == bytes {
-                        return Ok(value.clone());
-                    }
-                    let next = build(&bytes)?;
-                    let prev_code = *prev;
-                    let prev_val = value.clone();
-                    *slot.get_mut() = InternBucket::Many(alloc::vec![
-                        (prev_code, prev_val),
-                        (code, next.clone())
-                    ]);
-                    Ok(next)
-                }
-                InternBucket::Many(items) => {
-                    if let Some((_, value)) = items
-                        .iter()
-                        .find(|&&(prev, _)| prev == code || self.plan.code_at(prev) == bytes)
-                    {
-                        return Ok(value.clone());
-                    }
-                    let value = build(&bytes)?;
-                    items.push((code, value.clone()));
-                    Ok(value)
-                }
-            },
         }
+        let value = build(&bytes)?;
+        if self.entries.len().saturating_mul(2) >= self.index.len() {
+            self.grow();
+            let mask = self.index.len() - 1;
+            slot = (digest as usize) & mask;
+            while self.index[slot] != EMPTY_BUCKET {
+                slot = (slot + 1) & mask;
+            }
+        }
+        let idx = self.entries.len() as u32;
+        self.entries.push((digest, code, value.clone()));
+        self.index[slot] = idx;
+        Ok(value)
     }
 }
 
@@ -912,16 +939,16 @@ mod tests {
             .unwrap();
         assert_eq!((va, vb, vc), (10, 10, 30));
         assert_eq!(calls, 2);
-        // Seed a synthetic collision into the same bucket key to exercise `InternBucket::Many`.
-        let key = (plan.code_at(a).digest(), a.len);
-        interner.buckets.insert(key, InternBucket::One(c, 99));
-        let va2 = interner
+        // Seed a synthetic hash collision into the same probe slot to exercise collision probing.
+        let mut collided = CodeInterner::new(&plan);
+        collided.insert_raw(plan.code_at(a).digest(), c, 99);
+        let va2 = collided
             .get_or_try_insert(a, |_| {
                 calls += 1;
                 Ok::<u32, ()>(42)
             })
             .unwrap();
-        let vb2 = interner
+        let vb2 = collided
             .get_or_try_insert(b, |_| {
                 calls += 1;
                 Ok::<u32, ()>(77)
@@ -929,7 +956,7 @@ mod tests {
             .unwrap();
         assert_eq!((va2, vb2), (42, 42));
         assert_eq!(calls, 3);
-        assert!(matches!(interner.buckets.get(&key), Some(InternBucket::Many(v)) if v.len() == 2));
+        assert_eq!(collided.entries.len(), 2);
     }
 
     #[test]

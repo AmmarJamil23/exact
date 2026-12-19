@@ -118,8 +118,13 @@ impl Rows {
             all_runs.push((o, n, l));
         }
 
-        let mut by_old = all_runs.clone();
-        by_old.sort_unstable_by_key(|&(o, _, _)| o);
+        let ordered = all_runs.windows(2).all(|w| w[0].0 < w[1].0);
+        let mut sorted_old = if ordered {
+            Vec::new()
+        } else {
+            all_runs.clone()
+        };
+        sorted_old.sort_unstable_by_key(|&(o, _, _)| o);
         let (mut edits, mut placed) = (Vec::new(), Vec::new());
         let mut len = self.kept.len();
         let mut remove_old = |j: usize| {
@@ -136,7 +141,7 @@ impl Rows {
             patch.kept.push((k.identity.clone(), None));
         };
         let mut cursor = 0usize;
-        for &(o, _, l) in &by_old {
+        for &(o, _, l) in if ordered { &all_runs } else { &sorted_old } {
             for j in cursor..o {
                 remove_old(j);
             }
@@ -148,23 +153,25 @@ impl Rows {
         if all_runs.is_empty() && !self.kept.is_empty() {
             patch.all_replaced = true;
         }
-        let steady = steady_runs(&all_runs);
-        for (i, &(o, n, l)) in all_runs.iter().enumerate() {
-            if !steady[i] {
-                for k in 0..l {
-                    kept_tracker.visit();
-                    let id = self.kept[o + k].slots[0];
-                    edits.push(Placed::Move {
-                        id,
-                        to: len as u32 - 1,
-                    });
-                    placed.push((
-                        n + k,
-                        Placed::Move {
+        if !ordered {
+            let steady = steady_runs(&all_runs);
+            for (i, &(o, n, l)) in all_runs.iter().enumerate() {
+                if !steady[i] {
+                    for k in 0..l {
+                        kept_tracker.visit();
+                        let id = self.kept[o + k].slots[0];
+                        edits.push(Placed::Move {
                             id,
-                            to: (n + k) as u32,
-                        },
-                    ));
+                            to: len as u32 - 1,
+                        });
+                        placed.push((
+                            n + k,
+                            Placed::Move {
+                                id,
+                                to: (n + k) as u32,
+                            },
+                        ));
+                    }
                 }
             }
         }
