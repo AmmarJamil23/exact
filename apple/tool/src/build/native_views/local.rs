@@ -220,27 +220,19 @@ fn resolve_packages(
     target: Target,
     mut result: Packages,
 ) -> Result<Packages, ViewRefusal> {
+    use exact_pkg_notifications as notifications;
+    const PACKAGES: &[(&str, fn() -> exact_module_schema::ModuleSchema)] = &[
+        (exact_pkg_media::PACKAGE_ID, exact_pkg_media::schema),
+        (exact_pkg_photos::PACKAGE_ID, exact_pkg_photos::schema),
+        (notifications::PACKAGE_ID, notifications::schema),
+    ];
     let mut seen = BTreeMap::new();
     for id in plan
         .package_extensions()
         .into_values()
         .filter(|id| id.starts_with("local/"))
     {
-        let mut provider = local::apple_provider(
-            app,
-            target,
-            plan,
-            id,
-            &root(),
-            &[
-                (exact_pkg_media::PACKAGE_ID, exact_pkg_media::schema),
-                (exact_pkg_photos::PACKAGE_ID, exact_pkg_photos::schema),
-                (
-                    exact_pkg_notifications::PACKAGE_ID,
-                    exact_pkg_notifications::schema,
-                ),
-            ],
-        )?;
+        let mut provider = local::apple_provider(app, target, plan, id, &root(), PACKAGES)?;
         let schema = provider.schema;
         if cfg!(test)
             && schema.package_id == local::media::PACKAGE_ID
@@ -249,11 +241,7 @@ fn resolve_packages(
         {
             provider.sources.push(app.join("AudioInput.swift"));
         }
-        let module = codegen::pascal_slug(if schema.package_id.starts_with("local/") {
-            id
-        } else {
-            id.trim_start_matches("local/")
-        });
+        let module = codegen::pascal_slug(id.strip_prefix("local/@").unwrap_or(id));
         let stem = module.strip_prefix("Local").unwrap_or(&module);
         if let Some(first) = seen.insert(module.clone(), id) {
             return Err(format!("Swift target {module} belongs to both {first} and {id}").into());
