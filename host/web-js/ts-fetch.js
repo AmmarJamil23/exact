@@ -364,8 +364,8 @@ function stream(input, init, redirect, protocols) {
   const later = !!call?.ticket && !call.turn && !!call.flight && answers(call);
   if (!call?.turn && !later) return Promise.reject(new Error('fetch() with exactStream outside an answer: a stream starts in its answer\'s own turns (its source, its code after an `await` in an async function, its timer), before the answer gives its value or is let go'));
   if (call.stream) return Promise.reject(new Error('an answer streams one request'));
-  // The upload key and the transport must see the same part even if the caller reuses its options before opening.
-  if (init.exactUploadProgress === true) {
+  // A file can back a stream even without progress events. Keep its part when the caller reuses the options.
+  if (init.exactUploadProgress === true || init.exactBodyFrom !== undefined) {
     try { init = captured(init, undefined, input); } catch (error) { return Promise.reject(error); }
   }
   call.stream = { input, init, mapper: init.exactStream, redirect, protocols, origin: fetchOrigin() };

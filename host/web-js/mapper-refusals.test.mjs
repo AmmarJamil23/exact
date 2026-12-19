@@ -132,7 +132,7 @@ test('a TypeScript upload transport rejection answers with a failure outcome', a
 
 function keptUpload(mapper, args, body = { body: 'x' }) {
   const opened = Promise.withResolvers(), response = Promise.withResolvers(), ended = Promise.withResolvers();
-  const init = { method: 'POST', ...body, exactUploadProgress: true };
+  const init = { method: 'POST', exactUploadProgress: true, ...body };
   fixture.upload = { init, mapper, open: (message, req) => { opened.resolve(message); fixture.upload.request = req; return response.promise; } };
   const ask = args => data.answer('keptUpload', args, new Map());
   const first = ask(args), r = { marks: [], context: 1 };
@@ -144,7 +144,7 @@ function keptUpload(mapper, args, body = { body: 'x' }) {
   }, out, data, { n: 0 }, () => {});
   out[0]();
   return {
-    first, init, landed,
+    first, init, landed, opened: opened.promise,
     keep(args) {
       const next = ask(args);
       expect(next.upload).toBe(first.upload);
@@ -210,12 +210,12 @@ test('a kept upload lands a mapper rejection with the ask that started it', asyn
   expect(upload.landed[0].ask.call).toBe(upload.first.madeBy);
 });
 
-test('reusing upload options for the next part keeps the first file and headers', async () => {
+for (const exactUploadProgress of [true, false, undefined]) test(`a file stream keeps its part and headers with exactUploadProgress ${exactUploadProgress}`, async () => {
   const headers = new Headers({ 'x-part': '1' });
-  const upload = keptUpload(() => e => e.type, [1, 0], { exactBodyFrom: 'app:/tmp/1', headers });
+  const upload = keptUpload(() => e => e.type, [1, 0], { exactBodyFrom: 'app:/tmp/1', headers, exactUploadProgress });
   upload.init.exactBodyFrom = 'app:/tmp/2';
   headers.set('x-part', '2');
-  await upload.progress();
+  await (exactUploadProgress ? upload.progress() : upload.opened);
   const { bodyFrom, headers: sent } = fixture.upload.request;
   await upload.finish();
   expect([bodyFrom, sent]).toEqual(['app:/tmp/1', [['x-part', '1']]]);
