@@ -173,7 +173,9 @@ impl Lowerer<'_> {
         Ok(())
     }
 
-    fn stmt(
+    // Keep the temporary values for commands and writes off the stack
+    // while descending through conditional blocks.
+    fn effect(
         &mut self,
         action: ActionsId,
         asm: &mut Asm,
@@ -357,6 +359,22 @@ impl Lowerer<'_> {
                 }
                 self.emit_command(asm, action, name, args.len() + usize::from(iframe), *span)?;
             }
+            Stmt::If { .. } | Stmt::Match { .. } | Stmt::MatchArms { .. } => {
+                unreachable!("handled by stmt")
+            }
+        }
+        Ok(())
+    }
+
+    fn stmt(
+        &mut self,
+        action: ActionsId,
+        asm: &mut Asm,
+        stmt: &Stmt,
+        scope: &Scope,
+        locals: &mut u16,
+    ) -> Result<(), LowerError> {
+        match stmt {
             Stmt::If {
                 cond,
                 then,
@@ -424,6 +442,13 @@ impl Lowerer<'_> {
                 } else {
                     None
                 };
+                let mut load_subject =
+                    |_: &mut Lowerer<'_>, asm: &mut Asm, _: &Scope, _: &mut u16| {
+                        if let Some(slot) = subj_local {
+                            asm.load_local(slot);
+                        }
+                        Ok(())
+                    };
                 let end = asm.label();
                 for (idx, arm) in arms.iter().enumerate() {
                     let is_last = idx + 1 == arms.len();
@@ -436,12 +461,7 @@ impl Lowerer<'_> {
                             &arm.pattern,
                             scope,
                             locals,
-                            &mut |_, asm, _, _| {
-                                if let Some(slot) = subj_local {
-                                    asm.load_local(slot);
-                                }
-                                Ok(())
-                            },
+                            &mut load_subject,
                         )?;
                         asm.jump_if_false(next);
                     }
@@ -462,12 +482,7 @@ impl Lowerer<'_> {
                             &bty,
                             scope,
                             locals,
-                            &mut |_, asm, _, _| {
-                                if let Some(slot) = subj_local {
-                                    asm.load_local(slot);
-                                }
-                                Ok(())
-                            },
+                            &mut load_subject,
                         )?;
                         asm.bind_local();
                         let slot_idx = crate::next_local(locals, arm.span)?;
@@ -493,6 +508,7 @@ impl Lowerer<'_> {
                     asm.drop_local();
                 }
             }
+            _ => self.effect(action, asm, stmt, scope, locals)?,
         }
         Ok(())
     }
