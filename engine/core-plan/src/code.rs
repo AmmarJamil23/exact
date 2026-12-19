@@ -1262,20 +1262,30 @@ pub(super) fn tested_strings<'a, const PAIR: bool>(
         }
         _ => return None,
     };
-    let input = if op == Opcode::LoadDerive {
-        scalar::input_type::<false>(p, None, op, id.try_into().ok()?, false)?
+    let (input, flag) = if op == Opcode::LoadDerive {
+        let ty = scalar::input_type::<false>(p, None, op, id.try_into().ok()?, false)?;
+        // A direct root alias and its slot have the same value at every read.
+        let row = &p.derives[id as usize];
+        let alias = crate::direct(&p.code_at(row.body), Opcode::LoadSlot).filter(|&i| {
+            p.slots
+                .get(i as usize)
+                .is_some_and(|s| !s.late && s.owner.is_none() && p.type_(s.ty).kind == Bool)
+        });
+        (
+            ty,
+            Some(alias.map_or((op, id), |i| (Opcode::LoadSlot, i.into()))),
+        )
     } else {
         let slot = p.slots.get(id as usize)?;
         // Settled derives run before late initialization and outside component instances.
         if ty.is_some() && (slot.late || slot.owner.is_some()) {
             return None;
         }
-        slot.ty
+        (slot.ty, (kind == Bool).then_some((op, id)))
     };
     if target != no || *end != ret || p.type_(input).kind != kind {
         return None;
     }
-    let flag = (kind == Bool).then_some((op, id));
     let literal = |pc: u64, id: u64| {
         let word = p.str(StrId(id as u32));
         if ty.is_some_and(|ty| !exact_plan::Value::str(word).conforms(p, ty)) {

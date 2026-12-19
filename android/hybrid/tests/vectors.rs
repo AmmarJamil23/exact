@@ -284,6 +284,8 @@ fn role_and_href_choices_respect_a_shared_condition() {
         ("active", "active", "button", "link", true),
         ("active", "separate", "button", "", true),
         ("enabled", "enabled", "button", "", false),
+        ("enabled", "active", "button", "", false),
+        ("active", "enabled", "button", "", false),
         ("enabled", "enabled", "", "button", true),
         ("enabled", "other", "button", "", true),
         ("active", "other", "button", "", true),

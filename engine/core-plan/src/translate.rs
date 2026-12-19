@@ -46,10 +46,7 @@ pub fn paired_string_choices<'a>(
 ) -> Option<[(&'a str, &'a str); 2]> {
     let (left, a) = code::tested_strings::<true>(p, left)?;
     let (right, b) = code::tested_strings::<true>(p, right)?;
-    if left? != right? {
-        return None;
-    }
-    Some([(a[0].1, b[0].1), (a[1].1, b[1].1)])
+    (left? == right?).then_some([(a[0].1, b[0].1), (a[1].1, b[1].1)])
 }
 
 /// First authored role recognized by the scene catalogue.
