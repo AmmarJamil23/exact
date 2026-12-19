@@ -276,6 +276,23 @@ describe("@exact/clipboard web implementation", () => {
     expect(fake.touches).toEqual(["writeText", "readText", "write"]);
   });
 
+  test("a browser's refusal answers a string code, never its numeric legacy code", async () => {
+    const refusing = (name) => {
+      const refuse = async () => {
+        throw new DOMException("refused", name);
+      };
+      const clipboard = { readText: refuse, writeText: refuse, write: refuse };
+      const host = { navigator: { clipboard, userActivation: { isActive: true } }, ClipboardItem: makeClipboard().ClipboardItem, Blob };
+      return implementation({ grants: "clipboard.read\nclipboard.write", foreground: () => true }, host);
+    };
+    expect(new DOMException("", "NotAllowedError").code).toBe(0);
+    const denied = refusing("NotAllowedError");
+    expect(await denied.readText()).toEqual({ error: "PERMISSION_DENIED" });
+    expect(await denied.writeText({ text: "x" })).toEqual({ error: "PERMISSION_DENIED" });
+    expect(await denied.writeHtml({ html: "<b>x</b>" })).toEqual({ error: "PERMISSION_DENIED" });
+    expect(await refusing("DataError").readText()).toEqual({ error: "UNAVAILABLE" });
+  });
+
   test("runs on the real globals and refuses without throwing", async () => {
     const impl = implementation({ grants: "clipboard.read\nclipboard.write", foreground: () => true });
     const answers = await Promise.all([impl.readText({}), impl.writeText({ text: "x" }), impl.writeHtml({ html: "<b>x</b>" })]);

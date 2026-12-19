@@ -9,18 +9,6 @@ private final class StripScroll: UIScrollView {
   override var isDragging: Bool { simulateDrag || super.isDragging }
 }
 
-private final class ResizingStrip: ViewportScroll {
-  enum Motion: CaseIterable { case idle, returnedToStart, moved, tracking, dragging, decelerating }
-  var originWrites = 0
-  override var contentOffset: CGPoint {
-    didSet { originWrites += 1 }
-  }
-  var motion = Motion.idle
-  override var isTracking: Bool { motion == .tracking || super.isTracking }
-  override var isDragging: Bool { motion == .dragging || super.isDragging }
-  override var isDecelerating: Bool { motion == .decelerating || super.isDecelerating }
-}
-
 extension Snapshot {
   @MainActor fileprivate func publish(
     _ host: SessionView, node: UInt32 = 11, left: Float, top: Float
@@ -340,8 +328,10 @@ extension FoldHostProbeMain {
         together
           ? "a simultaneous width change lost the reader"
           : "the interim strip width became the reading position")
-      crossWindow(12)
-      check(strip.contentOffset.x == 12 - left, "a new scroll lost to an earlier position")
+      for move in [12, 1 + pixel] {
+        crossWindow(move)
+        check(strip.contentOffset.x == move - left, "a new scroll lost to an earlier position")
+      }
       strip.contentOffset.x = 40 - left
       crossWindow()
       check(strip.contentOffset.x == 40 - left, "a clamped strip lost its last card")
@@ -411,7 +401,7 @@ extension FoldHostProbeMain {
     }
     // A sidebar can change width without ever releasing the safe edge.
     func resizeSidebar(_ travel: CGFloat, expected: CGFloat, move: CGFloat? = nil) {
-      controller.additionalSafeAreaInsets.left = 44 + travel - 40
+      controller.additionalSafeAreaInsets.left = left + travel - (strip.contentSize.width - width)
       parent.window?.layoutIfNeeded()
       let side = parent.safeAreaInsets.left
       group.frame.origin.x = side
@@ -444,6 +434,17 @@ extension FoldHostProbeMain {
         check(strip.originWrites == settled, "idle gallery wrote its offset at \(travel)")
       }
     }
+    // UIKit rounds the requested offset. Check the write before that rounding.
+    strip.contentSize.width += 0.125
+    strip.contentOffset.x = 21 - left
+    strip.requestedX.removeAll()
+    resizeSidebar(21.125, expected: 21)
+    check(
+      !strip.requestedX.contains(21.125 - strip.adjustedContentInset.left),
+      "inset exchange requested the fractional end")
+    resizeSidebar(40.125, expected: 21)
+    strip.contentSize.width -= 0.125
+    apply()
     // When the sidebar gives the gallery an exact fit, both requests leave
     // the native offset unchanged. Only the horizontal one replaces the card.
     let requests = Snapshot()

@@ -152,6 +152,12 @@ impl<T> Default for Parts<T> {
     }
 }
 impl<T> Parts<T> {
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        Self {
+            full: Vec::new(),
+            last: Vec::with_capacity(cap.min(PART)),
+        }
+    }
     pub(crate) fn push(&mut self, value: T) {
         if self.last.len() == PART {
             let full = core::mem::replace(&mut self.last, Vec::with_capacity(PART));

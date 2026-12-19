@@ -1388,7 +1388,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     );
     let replay_bin = viewport_seed(
         "replayed_strip",
-        "abs(contentOffset.x + inset.left - saved.expected) <= 0.5",
+        "abs(contentOffset.x + inset.left - saved.expected) <= halfPixel",
         "true",
     );
     let cards = viewport_seed("cards", "position.right = false", "position.right = true");

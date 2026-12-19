@@ -375,16 +375,15 @@ impl vte::Perform for State {
             let btn = p[0];
             let col = i32::from(p[1].saturating_sub(1));
             let row = i32::from(p[2].saturating_sub(1));
-            let kind = if btn == 64 {
-                MouseKind::WheelUp
-            } else if btn == 65 {
-                MouseKind::WheelDown
-            } else if btn & 32 != 0 {
-                MouseKind::Move
-            } else if action == 'm' {
-                MouseKind::Up
-            } else {
-                MouseKind::Down
+            // Held Shift, Meta and Control add 4, 8 and 16 to the button.
+            let kind = match btn & !(4 | 8 | 16) {
+                64 => MouseKind::WheelUp,
+                65 => MouseKind::WheelDown,
+                // Buttons 6 and 7: the wheel tilted or swiped sideways.
+                66 | 67 => return,
+                _ if btn & 32 != 0 => MouseKind::Move,
+                _ if action == 'm' => MouseKind::Up,
+                _ => MouseKind::Down,
             };
             self.out
                 .push(TermInput::Mouse(MouseEvent { col, row, kind }));
@@ -478,6 +477,30 @@ mod tests {
             decoder.feed(b"\x1b[1;1:2B"),
             [TermInput::Key(Key::Named("ArrowDown"))]
         );
+    }
+
+    #[test]
+    fn a_sideways_wheel_is_no_click_and_held_modifiers_keep_the_wheel_direction() {
+        let mut decoder = Decoder::new();
+        for button in [66, 67, 66 + 4, 67 + 16] {
+            let events = decoder.feed(format!("\x1b[<{button};5;3M").as_bytes());
+            assert!(events.is_empty(), "button {button} decoded as {events:?}");
+        }
+        for (button, kind) in [
+            (64 + 8, MouseKind::WheelUp),
+            (65 + 16, MouseKind::WheelDown),
+            (4, MouseKind::Down),
+        ] {
+            assert_eq!(
+                decoder.feed(format!("\x1b[<{button};5;3M").as_bytes()),
+                [TermInput::Mouse(MouseEvent {
+                    col: 4,
+                    row: 2,
+                    kind
+                })],
+                "button {button}"
+            );
+        }
     }
 
     #[test]

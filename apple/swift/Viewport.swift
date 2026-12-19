@@ -11,19 +11,23 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
   }
 
   extension UIScrollView {
+    fileprivate var halfPixel: CGFloat { 0.5 / max(1, traitCollection.displayScale) }
     fileprivate var canRestoreReader: Bool { !isTracking && !isDragging && !isDecelerating }
   }
 
   class ViewportScroll: ViewportScrollBase {
     fileprivate weak var insetOwner: SessionView?
 
+    private func horizontalTravel(_ inset: UIEdgeInsets) -> CGFloat {
+      max(0, contentSize.width + inset.left + inset.right - bounds.width)
+    }
+
     // During a fold UITextField can still request its old width. UIKit
     // will animate past the document edge even after the new frame fits.
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
       let width = contentSize.width
-      let inset = adjustedContentInset
       var target = rect
-      if !rect.isEmpty, width > 0, width + inset.left + inset.right <= bounds.width,
+      if !rect.isEmpty, width > 0, horizontalTravel(adjustedContentInset) == 0,
         rect.minX < 0 || rect.maxX > width
       {
         target.origin.x = 0
@@ -90,7 +94,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         rememberStripReader(position)
       } else if var saved = stripReader {
         let inset = adjustedContentInset
-        let limit = max(0, contentSize.width + inset.left + inset.right - bounds.width)
+        let limit = horizontalTravel(inset)
         saved.expected = min(saved.expected, limit)
         // When every card fits, the measured span can omit trailing padding.
         // Require the original extent again as soon as there is travel.
@@ -98,15 +102,13 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           limit == 0 && saved.size.width <= bounds.width
           && contentSize.width < saved.size.width && contentSize.height == saved.size.height
         guard saved.size == contentSize || fits,
-          abs(contentOffset.x + inset.left - saved.expected) <= 0.5
+          abs(contentOffset.x + inset.left - saved.expected) <= halfPixel
         else {
           stripReader = nil
           return
         }
-        // The sidebar can return in stages before the old card is reachable.
-        // Until the reader clears the end tolerance, the next position
-        // sample could mistake a temporary clamp for a trailing attachment.
-        let nearEnd = !saved.end && saved.x >= limit - ViewportScrollInsets.Position.edgeTolerance
+        // A partial clamp can look like an intentional stop at the end.
+        let nearEnd = !saved.end && saved.x >= limit - halfPixel
         if sides == .zero || limit < saved.x || nearEnd {
           let reachable = saved.end ? limit : min(saved.x, limit)
           // An inset exchange still needs the original edge choice.
@@ -140,16 +142,15 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       }
       let next = extendedFrame(rect)
       guard next.width != bounds.width else { return next }
-      // Widening can hide a swipe behind a clamp. Narrowing can make the
-      // last card look like an interior position. Read UIKit before either.
+      // Sample before a wider clip hides a swipe or a narrower clip hides the end.
       if !canRestoreStrip {
         stripReader = nil
         return next
       }
       if let saved = stripReader {
-        guard saved.size == contentSize,
-          abs(contentOffset.x + adjustedContentInset.left - saved.expected) > 0.5
-        else { return next }
+        let inset = adjustedContentInset
+        let expected = min(saved.expected, horizontalTravel(inset))
+        guard abs(contentOffset.x + inset.left - expected) > halfPixel else { return next }
       }
       rememberStripReader(.init(self))
       return next
@@ -217,7 +218,6 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     // UIKit can clamp the offset as soon as the document shrinks. Record
     // edge attachment against the old extent, before assigning contentSize.
     struct Position {
-      static let edgeTolerance: CGFloat = 0.5
       var offset: CGPoint
       let leading: CGPoint
       let size: CGSize
@@ -232,12 +232,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         leading = CGPoint(x: inset.left, y: inset.top)
         size = scroll.contentSize
         height = scroll.bounds.height
-        top = offset.y <= -inset.top + Self.edgeTolerance
-        atBottom = offset.y >= size.height + inset.bottom - height - Self.edgeTolerance
+        top = offset.y <= -inset.top + 0.5
+        atBottom = offset.y >= size.height + inset.bottom - height - 0.5
         bottom = !top && atBottom
-        left = offset.x <= -inset.left + Self.edgeTolerance
-        right =
-          !left && offset.x >= size.width + inset.right - scroll.bounds.width - Self.edgeTolerance
+        let tolerance = scroll.halfPixel
+        left = offset.x <= -inset.left + tolerance
+        right = !left && offset.x >= size.width + inset.right - scroll.bounds.width - tolerance
         sameCardsAtEnd =
           right && sameChildren && sameLayoutLength(size.height, height)
           && (scroll as? ViewportScroll)?.stripReader?.end != false

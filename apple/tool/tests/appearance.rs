@@ -438,11 +438,10 @@ final class Snapshot {
     }
 }
 
-// The fixture presents the sheet directly, outside the route stack.
-struct ProbeSheets {
+final class ProbeSheets {
     func group(of nav: UINavigationController) -> UInt32? { nil }
     let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
-    let navigation: [UInt32: UINavigationController] = [:]
+    var navigation: [UInt32: UINavigationController] = [:]
 }
 
 final class DialogStub {
@@ -1215,12 +1214,17 @@ final class SessionView: UIView {
         sheetContent.tag = 20
         sheetContent.backgroundColor = .systemBackground
         sheetVC.view = sheetContent
-        sheetVC.modalPresentationStyle = .pageSheet
+        let sheet = UINavigationController(rootViewController: sheetVC)
+        sheet.setNavigationBarHidden(true, animated: false)
+        sheet.modalPresentationStyle = .pageSheet
+        modals.navigation[1] = sheet
         s.add(20, parent: -1, kind: .box, flags: 0, frame: bounds)
         let (sBtn, sField, sLink, sUnder, sHover, _, sRestored) = mountControls(in: sheetContent, base: 20, s: s)
 
-        rootVC.present(sheetVC, animated: false) {
+        check(published().contains(rBtn), "an unpresented sheet hid the route")
+        rootVC.present(sheet, animated: false) {
             window.layoutIfNeeded()
+            check(published().isEmpty, "the sheet exposed its presenter to accessibility")
             check(!sheetContent.isDescendant(of: self), "sheet setup: expected sheet outside SessionView")
             let hitSheetBtn = window.hitTest(self.center(of: sBtn, in: window), with: nil)
             check(hitSheetBtn === sBtn || hitSheetBtn?.isDescendant(of: sBtn) == true,
@@ -1237,7 +1241,10 @@ final class SessionView: UIView {
             let hitSheetRestored = window.hitTest(self.center(of: sRestored, in: window), with: nil)
             check(hitSheetRestored === sRestored || hitSheetRestored?.isDescendant(of: sRestored) == true,
                   "sheet pointer-events:auto child unhittable: got \(String(describing: hitSheetRestored))")
-            self.writeResult(failures)
+            sheet.dismiss(animated: false) {
+                check(published().contains(rBtn), "the dismissed sheet hid the route")
+                self.writeResult(failures)
+            }
         }
     }
 

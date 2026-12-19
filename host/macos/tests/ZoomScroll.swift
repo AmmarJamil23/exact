@@ -42,6 +42,37 @@ MainActor.assumeIsolated {
     check(40)
   }
 
+  // A full backing pixel separates an interior reader from the last card.
+  // Give the row room to fit, then reserve space for a side panel.
+  for factor in [0.75, 1.0, 1.25, 2.0] {
+    zoom(factor)
+    let pixel = 1 / (window.backingScaleFactor * factor)
+    for start in [pixel, 78 - pixel, 78] {
+      let strip = SceneScrollView(nodeId: 33, frame: NSMakeRect(0, 0, 300, 140))
+      host.addSubview(strip)
+      defer { strip.removeFromSuperview() }
+      strip.reportAxis = 1
+      strip.updateExtent(CGSize(width: 378, height: 140))
+      let clip = strip.contentView
+      clip.scrollToPosition(CGPoint(x: start, y: 0))
+      strip.reflectScrolledClipView(clip)
+      precondition(abs(clip.scrollPosition.x - start) < pixel / 2)
+      for width: CGFloat in [368, 384, 218, 300] {
+        let pane = CGSize(width: width, height: 140)
+        let document = CGSize(width: max(width, 378), height: 140)
+        updateAppScrollExtent(strip, document, paneSize: pane) { strip.frame.size = pane }
+        strip.layoutSubtreeIfNeeded()
+        let range = clip.scrollRange.width
+        let expected = start == 78 ? range : min(start, range)
+        precondition(
+          abs(clip.scrollPosition.x - expected) < pixel / 2
+            && strip.mainAxis().offset == clip.scrollPosition.x,
+          "zoom \(factor), strip from \(start) to \(clip.scrollPosition.x), expected \(expected) of \(range)"
+        )
+      }
+    }
+  }
+
   // A fixed frame gets no resize callback on a change of zoom.
   scroll.frame = NSMakeRect(0, 8, 200, 200)
   scroll.additionalSafeAreaInsets.top = 3

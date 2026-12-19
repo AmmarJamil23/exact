@@ -377,6 +377,71 @@ component App
 }
 
 #[test]
+fn a_bordered_scroller_keeps_its_border_and_reaches_its_last_row() {
+    let items: String = (1..=10)
+        .map(|i| format!("        text \"Row {i}\" id=\"row-{i}\"\n"))
+        .collect();
+    let src = format!(
+        r#"
+component App
+  action onKey(k: string)
+    if k == "b"
+      scrollBy("list", 0, 999)
+    if k == "v"
+      scrollIntoView("row-10", block="end")
+    if k == "s"
+      scrollIntoView("row-4", block="start")
+  view
+    column keydown=onKey width="100%" height="100%"
+      scroll id="list" height="6lh" width="10ch" border="thin solid light-dark(#000000, #ffffff)"
+{items}"#
+    );
+    let mut host =
+        Host::boot(compile_terminal(&src), "/", (), (), Mode::Fullscreen, 20, 8).unwrap();
+    let boxed = |rows: [&str; 4]| {
+        let rows: String = rows.iter().map(|row| format!("│{row:<8}│\n")).collect();
+        format!("┌────────┐\n{rows}└────────┘")
+    };
+    let mut vt = Vt::new(&host);
+    let mut screen = |host: &mut Host| {
+        vt.render(host);
+        vt.text(false).trim_end().to_string()
+    };
+    let top = boxed(["Row 1", "Row 2", "Row 3", "Row 4"]);
+    let middle = boxed(["Row 4", "Row 5", "Row 6", "Row 7"]);
+    let end = boxed(["Row 7", "Row 8", "Row 9", "Row 10"]);
+    assert_eq!(screen(&mut host), top);
+
+    for (reveal, expected) in [
+        (Key::Named("End"), &end),
+        (Key::Char('b'), &end),
+        (Key::Char('v'), &end),
+        (Key::Char('s'), &middle),
+    ] {
+        host.handle_key(reveal.clone()).unwrap();
+        assert_eq!(screen(&mut host), *expected, "{reveal:?}");
+        host.handle_key(Key::Named("Home")).unwrap();
+        assert_eq!(screen(&mut host), top);
+    }
+
+    // The border remains a wheel target.
+    for expected in [middle, end] {
+        host.handle_mouse(MouseEvent {
+            col: 0,
+            row: 0,
+            kind: MouseKind::WheelDown,
+        })
+        .unwrap();
+        assert_eq!(screen(&mut host), expected);
+    }
+
+    // Hiding the bottom border cannot add another row of travel.
+    host.commit_presented(host.stage_slice(0, 5, true));
+    assert!(!host.scroll_primary(exact_terminal::ROW));
+    assert!(host.scroll_primary(-exact_terminal::ROW));
+}
+
+#[test]
 fn nested_scroll_into_view_accounts_for_inner_scroll_offset_and_crlf_textarea_moves_lines() {
     let inner_rows: String = (1..=10)
         .map(|i| format!("          button id=\"inner-{i}\" testId=\"inner-{i}\"\n            text \"Inner {i}\"\n"))
@@ -670,6 +735,32 @@ fn extending_a_grapheme_in_the_middle_keeps_the_next_edit_before_the_suffix() {
     host.frame();
     host.handle_key(Key::Named("Backspace")).unwrap();
     assert_body(&mut host, "a\u{301}z");
+}
+
+#[test]
+fn an_ellipsis_replaces_a_wide_last_glyph_that_does_not_fit() {
+    for (value, shown) in [
+        ("abcd", "abcd"),
+        ("ab界", "ab界"),
+        ("abcde", "abc…"),
+        ("abc界", "abc…"),
+    ] {
+        let src = format!(
+            r#"
+component App
+  view
+    column width="100%" height="100%"
+      text "{value}" width="4ch" white-space="nowrap" text-overflow="ellipsis"
+"#
+        );
+        let host = Host::boot(compile_terminal(&src), "/", (), (), Mode::Fullscreen, 8, 2).unwrap();
+        let screen = host.stage_frame().grid.text();
+        assert_eq!(
+            screen.lines().next(),
+            Some(shown),
+            "{value} in four columns"
+        );
+    }
 }
 
 #[test]
