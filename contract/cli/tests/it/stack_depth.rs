@@ -123,12 +123,19 @@ fn assert_small_stack(cases: Vec<(String, Option<&'static str>)>) {
 
 #[test]
 fn expanded_action_calls_fit_a_small_stack() {
-    let mut source = String::from("component App\n  state n = 0\n  action a0\n    n = n + 1\n");
-    for i in 1..160 {
-        source.push_str(&format!("  action a{i}\n    a{}()\n", i - 1));
-    }
-    source.push_str("  view\n    button \"Go\" press=a159\n");
-    assert_small_stack(vec![(source, None)]);
+    let chain = |last: usize, guard: &str| {
+        let mut source = String::from("component App\n  state n = 0\n  action a0\n    n = n + 1\n");
+        for i in 1..=last {
+            source.push_str(&format!("  action a{i}\n    {guard}a{}()\n", i - 1));
+        }
+        source.push_str(&format!("  view\n    button \"Go\" press=a{last}\n"));
+        (source, None)
+    };
+    assert_small_stack(vec![
+        chain(159, ""),
+        chain(127, "if n < 1\n      "),
+        chain(127, "match \"go\"\n      case _\n        "),
+    ]);
 }
 
 #[test]
