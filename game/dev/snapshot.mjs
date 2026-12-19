@@ -139,7 +139,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   const page = pageFiles && new Map();
   let pageDigest;
   if (page) {
-    const assets = createHash('sha256');
+    const assets = createHash('sha256').update(JSON.stringify(descriptor ?? null));
     const names = new Set(pageFiles);
     const index = join(dstDir, 'web/index.html');
     if (htmlFile) names.add(htmlFile);

@@ -699,11 +699,39 @@ try {
   });
   await hud.waitForFunction(() => window.received);
   assert.equal(await hud.evaluate(() => window.received), 1);
+  // The frame follows the intrinsic ratio even if the parent starts collapsed.
+  for (const [axis, start, ratio] of [['width', 400, 1], ['height', 400, 1], ['width', 0, 3], ['width', null, 2]]) {
+    await hud.evaluate(async ([axis, start, ratio]) => {
+      const canvas = document.querySelector('canvas');
+      document.body.style.display = start === null ? 'none' : 'block';
+      document.body.style.width = (start ?? 600) + 'px';
+      document.body.style.height = '600px';
+      canvas.width = 300;
+      canvas.height = 300 / ratio;
+      canvas.style.width = canvas.style.height = 'auto';
+      canvas.style[axis] = '100%';
+      const { open } = await import('./host.mjs');
+      const ready = open(canvas);
+      document.body.style.display = 'block';
+      if (!start) document.body.style.width = '600px';
+      await ready;
+    }, [axis, start, ratio]);
+    const width = axis === 'width' ? start || 600 : 600;
+    assert.deepEqual(await bounds(), [[width, width / ratio], [width, width / ratio]]);
+    await hud.evaluate(() => {
+      document.body.style.width = '660px';
+      document.body.style.height = '430px';
+    });
+    const next = axis === 'width' ? 660 : 430;
+    assert.deepEqual(await bounds(), [[next, next / ratio], [next, next / ratio]]);
+    await hud.evaluate(() => window.__exactReload.close());
+  }
   // A bare canvas can also fill its parent initially. Its intrinsic size must stay fixed.
   await hud.evaluate(async () => {
     document.body.style.width = '300px';
     document.body.style.height = '150px';
     const canvas = document.querySelector('canvas');
+    canvas.height = 150;
     canvas.style.width = canvas.style.height = 'auto';
     const { open } = await import('./host.mjs');
     await open(canvas);

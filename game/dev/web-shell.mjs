@@ -107,20 +107,15 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   const wrapper = document.createElement('div');
   wrapper.dataset.exactReloadWrapper = 'true';
   wrapper.style.position = 'relative';
-  wrapper.style.display = 'inline-grid';
-  // A 100% canvas and an intrinsic canvas can start at the same size.
-  // Measure once in a different box before transferring any surface.
-  const width = authorCanvas.clientWidth + 1;
-  const height = authorCanvas.clientHeight + 1;
-  wrapper.style.width = `${width}px`;
-  wrapper.style.height = `${height}px`;
+  // Outside layout, computed dimensions keep percentages and auto even in a hidden panel.
+  wrapper.style.display = 'none';
   const focused = document.activeElement === authorCanvas;
   authorCanvas.before(wrapper);
   wrapper.appendChild(authorCanvas);
-  const fillsWidth = authorCanvas.clientWidth === width;
-  const fillsHeight = authorCanvas.clientHeight === height;
-  wrapper.style.width = fillsWidth ? '100%' : '';
-  wrapper.style.height = fillsHeight ? '100%' : '';
+  const { width, height } = getComputedStyle(authorCanvas);
+  wrapper.style.width = width === '100%' ? '100%' : 'max-content';
+  if (height === '100%') wrapper.style.height = height;
+  wrapper.style.display = 'inline-grid';
   if (focused) authorCanvas.focus({ preventScroll: true });
 
   const statusBar = document.createElement('div');
