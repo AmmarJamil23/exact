@@ -7,13 +7,7 @@
 use crate::{
     bytes::Reader, FetchesRow, Opcode as O, Operand, Plan, Stdlib, StrId, ThemeRow, Value,
 };
-use alloc::{
-    boxed::Box,
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-    vec,
-    vec::Vec,
-};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 
 /// What a launch URL decides: a literal, the top route entry's name, one of its path or
 /// query parameters, or a test over those.
@@ -138,29 +132,42 @@ pub trait Lookup<'p> {
 }
 
 /// Each declared source by name and each Forma token's name, each read once.
-pub struct Index<'p>(BTreeMap<&'p str, &'p FetchesRow>, BTreeSet<StrId>);
+pub struct Index<'p>(Vec<(&'p str, &'p FetchesRow)>, Vec<StrId>);
 
 impl<'p> Index<'p> {
     /// The index of the plan `reads` reads.
     #[inline]
     pub fn new(reads: &mut Reads<'p>) -> Self {
-        let (plan, mut sources) = (reads.plan, BTreeMap::new());
+        let plan = reads.plan;
+        let mut sources = Vec::with_capacity(plan.fetches.len());
         for f in &plan.fetches {
-            sources.entry(reads.source(f)).or_insert(f);
+            sources.push((reads.source(f), f));
         }
-        Self(sources, plan.theme.iter().map(|t| reads.token(t)).collect())
+        // Stable sort preserves the first declared fetch for any duplicate name.
+        sources.sort_by_key(|&(name, _)| name);
+        sources.dedup_by(|a, b| a.0 == b.0);
+        let mut tokens = Vec::with_capacity(plan.theme.len());
+        for t in &plan.theme {
+            tokens.push(reads.token(t));
+        }
+        tokens.sort_unstable();
+        tokens.dedup();
+        Self(sources, tokens)
     }
 }
 
 impl<'p> Lookup<'p> for Index<'p> {
     #[inline]
     fn source(&mut self, _: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow> {
-        self.0.get(name).copied()
+        self.0
+            .binary_search_by_key(&name, |&(k, _)| k)
+            .ok()
+            .map(|i| self.0[i].1)
     }
 
     #[inline]
     fn token(&mut self, _: &mut Reads<'p>, s: StrId) -> bool {
-        self.1.contains(&s)
+        self.1.binary_search(&s).is_ok()
     }
 }
 
@@ -192,14 +199,31 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             spent: [0; 3],
         };
         let mut lookup = lookup(&mut reads);
-        let (mut asks, mut placeholder) = (BTreeMap::new(), vec![false; plan.resources.len()]);
+        let mut code_reader = plan.code.reader();
+        let mut asked = Vec::with_capacity(plan.resources.len());
+        let mut has_placeholder = false;
         for r in &plan.resources {
-            *asks.entry(r.source).or_insert(0) += 1;
-            if let Some(p) = r.placeholder {
-                placeholder[p.0 as usize] = true;
-            }
+            asked.push(r.source);
+            has_placeholder |= r.placeholder.is_some();
         }
-        for (r, placeholder) in plan.resources.iter().zip(placeholder) {
+        asked.sort_unstable();
+        let placeholder = if has_placeholder {
+            let mut flags = vec![false; plan.resources.len()];
+            for r in &plan.resources {
+                if let Some(p) = r.placeholder {
+                    flags[p.0 as usize] = true;
+                }
+            }
+            flags
+        } else {
+            Vec::new()
+        };
+        let is_duplicate = |s: StrId| {
+            let i = asked.partition_point(|&x| x < s);
+            i + 1 < asked.len() && asked[i + 1] == s
+        };
+        for (idx, r) in plan.resources.iter().enumerate() {
+            let placeholder = placeholder.get(idx).copied().unwrap_or(false);
             reads.visits[0] += 1;
             let name = plan.str(r.name);
             let fetch = lookup.source(&mut reads, plan.str(r.source));
@@ -208,9 +232,12 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             // is gated on `true`, a node of its row.
             reads.spent = [0, u32::from(r.gate.len == 0), 0];
             reads.visits[2] = reads.visits[2].saturating_add(reads.spent[1]);
-            let mut gate = (r.gate.iter().next())
-                .map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
-                    decided(plan.arg(g).expr, (&mut reads, &mut lookup))
+            let mut gate =
+                (r.gate.iter().next()).map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
+                    decided(
+                        plan.arg(g).expr,
+                        (&mut reads, &mut lookup, &mut code_reader),
+                    )
                 });
             let why = match fetch {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
@@ -226,7 +253,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                 {
                     "not a GET"
                 }
-                _ if asks[&r.source] > 1 => "another resource asks its source",
+                _ if is_duplicate(r.source) => "another resource asks its source",
                 Some(f) => match (reads.headers(f), &mut lookup) {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains("{secret:")) => {
                         "names a secret"
@@ -234,77 +261,91 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
                         "a templated header"
                     }
-                    (parts, lookup) => match read(r, &mut gate, &parts, (&mut reads, lookup)) {
-                        Err(why) => why,
-                        Ok((gate, args)) => {
-                            let is_post = plan.str(f.method) == "POST";
-                            let names: Vec<&str> =
-                                plan.fetch_parts(f.params).map(|(n, _)| n).collect();
-                            let body_kind = if !is_post {
-                                LaunchBody::Empty
-                            } else if plan.str(f.body) == "graphql" {
-                                let doc = plan.str(f.document);
-                                if !is_readonly_graphql_document(doc) {
-                                    refused.push((
-                                        name.into(),
-                                        "not a read-only GraphQL query",
-                                        Some(gate),
-                                    ));
+                    (parts, lookup) => {
+                        match read(r, &mut gate, &parts, (&mut reads, lookup, &mut code_reader)) {
+                            Err(why) => why,
+                            Ok((gate, args)) => {
+                                let is_post = plan.str(f.method) == "POST";
+                                let body_kind = if !is_post {
+                                    LaunchBody::Empty
+                                } else if plan.str(f.body) == "graphql" {
+                                    let doc = plan.str(f.document);
+                                    if !is_readonly_graphql_document(doc) {
+                                        refused.push((
+                                            name.into(),
+                                            "not a read-only GraphQL query",
+                                            Some(gate),
+                                        ));
+                                        continue;
+                                    }
+                                    LaunchBody::Graphql(S::from(doc))
+                                } else {
+                                    // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
+                                    let query_doc = plan
+                                        .fetch_parts(f.params)
+                                        .map(|(n, _)| n)
+                                        .zip(&args)
+                                        .find(|(n, _)| *n == "query")
+                                        .and_then(|(_, term)| match term {
+                                            Launch::Literal(v) => v.as_str(),
+                                            _ => None,
+                                        });
+                                    if !query_doc.is_some_and(is_readonly_graphql_document) {
+                                        refused.push((name.into(), "not a GET", Some(gate)));
+                                        continue;
+                                    }
+                                    LaunchBody::Json
+                                };
+                                // The ninth row discards the set; none is built past it.
+                                if rows.len() == LAUNCH_ROWS || !over.is_empty() {
+                                    over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
+                                    over.push((name.into(), gate));
                                     continue;
                                 }
-                                LaunchBody::Graphql(S::from(doc))
-                            } else {
-                                // `POST` with `body json`: admit ONLY verified query-only GraphQL JSON.
-                                let query_doc = names
+                                let text = |id| S::from(plan.str(id));
+                                let accept =
+                                    parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
+                                let content_type = parts
                                     .iter()
-                                    .zip(&args)
-                                    .find(|(n, _)| **n == "query")
-                                    .and_then(|(_, term)| match term {
-                                        Launch::Literal(v) => v.as_str(),
-                                        _ => None,
-                                    });
-                                if !query_doc.is_some_and(is_readonly_graphql_document) {
-                                    refused.push((name.into(), "not a GET", Some(gate)));
-                                    continue;
-                                }
-                                LaunchBody::Json
-                            };
-                            // The ninth row discards the set; none is built past it.
-                            if rows.len() == LAUNCH_ROWS || !over.is_empty() {
-                                over.extend(rows.drain(..).map(|w| (w.resource, w.gate)));
-                                over.push((name.into(), gate));
+                                    .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
+                                let default_accept =
+                                    (!accept).then_some(("Accept", "application/json"));
+                                let default_ct = (is_post && !content_type)
+                                    .then_some(("Content-Type", "application/json"));
+                                let mut headers = Vec::with_capacity(
+                                    parts.len()
+                                        + usize::from(default_accept.is_some())
+                                        + usize::from(default_ct.is_some()),
+                                );
+                                headers.extend(
+                                    parts
+                                        .into_iter()
+                                        .chain(default_accept)
+                                        .chain(default_ct)
+                                        .map(|(n, v)| (n.into(), v.into())),
+                                );
+                                let mut bound_args = Vec::with_capacity(args.len());
+                                bound_args.extend(
+                                    plan.fetch_parts(f.params)
+                                        .map(|(n, _)| S::from(n))
+                                        .zip(args),
+                                );
+                                reads.visits[6] += 1;
+                                rows.push(LaunchRow {
+                                    resource: name.into(),
+                                    source: text(r.source),
+                                    method: text(f.method),
+                                    url: text(f.url),
+                                    origin: text(f.origin),
+                                    headers,
+                                    body: body_kind,
+                                    gate,
+                                    args: bound_args,
+                                });
                                 continue;
                             }
-                            let text = |id| S::from(plan.str(id));
-                            let accept =
-                                parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
-                            let content_type = parts
-                                .iter()
-                                .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
-                            let default_accept =
-                                (!accept).then_some(("Accept", "application/json"));
-                            let default_ct = (is_post && !content_type)
-                                .then_some(("Content-Type", "application/json"));
-                            reads.visits[6] += 1;
-                            rows.push(LaunchRow {
-                                resource: name.into(),
-                                source: text(r.source),
-                                method: text(f.method),
-                                url: text(f.url),
-                                origin: text(f.origin),
-                                headers: parts
-                                    .into_iter()
-                                    .chain(default_accept)
-                                    .chain(default_ct)
-                                    .map(|(n, v)| (n.into(), v.into()))
-                                    .collect(),
-                                body: body_kind,
-                                gate,
-                                args: names.into_iter().map(S::from).zip(args).collect(),
-                            });
-                            continue;
                         }
-                    },
+                    }
                 },
             };
             refused.push((name.into(), why, gate.ok()));
@@ -331,14 +372,23 @@ fn read<'p, L: Lookup<'p>>(
     r: &crate::ResourcesRow,
     gate: &mut Result<Launch, &'static str>,
     headers: &[(&str, &str)],
-    (reads, lookup): (&mut Reads<'p>, &mut L),
+    (reads, lookup, code_reader): (
+        &mut Reads<'p>,
+        &mut L,
+        &mut crate::code_pool::CodeReader<'p>,
+    ),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
     let never = *gate.as_ref().map_err(|why| *why)? == Launch::Literal(Value::Bool(false));
     let text = (headers.iter()).fold(0, |n: usize, (k, v)| n.saturating_add(k.len() + v.len()));
     reads.spend([0, 0, u32::try_from(text).unwrap_or(u32::MAX)])?;
-    let args = (r.args.iter())
-        .map(|a| decided(reads.plan.arg(a).expr, (reads, &mut *lookup)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut args = Vec::new();
+    for a in r.args.iter() {
+        let val = decided(reads.plan.arg(a).expr, (reads, &mut *lookup, code_reader))?;
+        if args.is_empty() {
+            args.reserve_exact(r.args.len as usize);
+        }
+        args.push(val);
+    }
     // An argument names a value, or chooses between two of one kind.
     fn named(a: &Launch) -> Result<(), &'static str> {
         match a {
@@ -360,7 +410,11 @@ fn read<'p, L: Lookup<'p>>(
 /// What the launch URL decides of `code`.
 fn decided<'p, L: Lookup<'p>>(
     code: crate::Code,
-    at: (&mut Reads<'p>, &mut L),
+    at: (
+        &mut Reads<'p>,
+        &mut L,
+        &mut crate::code_pool::CodeReader<'p>,
+    ),
 ) -> Result<Launch, &'static str> {
     match body(code, 0, vec![], vec![], at)? {
         Abs::Term(t) => Ok(t),
@@ -376,9 +430,14 @@ fn body<'p, L: Lookup<'p>>(
     mut pc: usize,
     mut stack: Vec<Abs>,
     mut locals: Vec<(Abs, bool)>,
-    (reads, lookup): (&mut Reads<'p>, &mut L),
+    (reads, lookup, code_reader): (
+        &mut Reads<'p>,
+        &mut L,
+        &mut crate::code_pool::CodeReader<'p>,
+    ),
 ) -> Result<Abs, &'static str> {
-    let (plan, bytes) = (reads.plan, reads.plan.code_at(code));
+    let plan = reads.plan;
+    let bytes = code_reader.get(code).ok_or("computed")?;
     loop {
         reads.spend([1, 0, 0])?;
         let mut r = Reader::new(&bytes[pc..]);
@@ -436,7 +495,7 @@ fn body<'p, L: Lookup<'p>>(
                 0,
                 vec![],
                 vec![],
-                (reads, lookup),
+                (reads, lookup, code_reader),
             )?,
             (O::LoadParam | O::LoadItem | O::LoadBound | O::LoadIndex | O::LoadDerive, _) => {
                 return Err("reads below the root")
@@ -514,8 +573,20 @@ fn body<'p, L: Lookup<'p>>(
                 c => {
                     let [made, text] = nodes(stack.iter().chain(locals.iter().map(|l| &l.0)));
                     reads.spend([0, made, text])?;
-                    let yes = body(code, pc, stack.clone(), locals.clone(), (reads, lookup))?;
-                    let no = body(code, n as usize, stack, locals, (reads, lookup))?;
+                    let yes = body(
+                        code,
+                        pc,
+                        stack.clone(),
+                        locals.clone(),
+                        (reads, lookup, code_reader),
+                    )?;
+                    let no = body(
+                        code,
+                        n as usize,
+                        stack,
+                        locals,
+                        (reads, lookup, code_reader),
+                    )?;
                     return match (yes, no) {
                         (Abs::Term(a), Abs::Term(b)) => {
                             reads.spend([0, 1, 0])?;
