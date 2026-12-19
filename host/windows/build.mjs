@@ -401,24 +401,21 @@ export function removeStalePackagedDlls(output, previousProducts, keptNames, { s
   }
 }
 
-/** Build the executable's `.res` icon (LLP 1163 D6) at a content-addressed path under `cacheDir`, returning its path
- * or `''` when the manifest names no Windows icon. Atomic publish keeps concurrent builds sharing a target directory
- * isolated and avoids relinking when the picked PNGs are unchanged. */
-export function prepareWindowsIcon(app, cacheDir = process.env.EXACT_WINDOWS_OUTPUT ?? app.target) {
-  const icons = pickWindowsIcons(app.manifest, app.dir);
-  if (!icons) return '';
+/** Key the linked resource by the baked version and the selected PNGs (LLP 1163 D6). */
+export function prepareWindowsIcon(app, cacheDir = process.env.EXACT_WINDOWS_OUTPUT ?? app.target, version = process.env.EXACT_VERSION ?? '0.1.0') {
+  const icons = pickWindowsIcons(app.manifest, app.dir) ?? [];
   const unique = new Map();
   for (const { icon } of icons) {
     if (!unique.has(icon.path)) unique.set(icon.path, { bytes: icon.bytes, sha256: createHash('sha256').update(icon.bytes).digest('hex') });
   }
-  const digest = createHash('sha256').update(JSON.stringify(['res-v2', icons.map(({ side, icon }) => [side, unique.get(icon.path).sha256])])).digest('hex');
+  const digest = createHash('sha256').update(JSON.stringify(['res-v3', version, icons.map(({ side, icon }) => [side, unique.get(icon.path).sha256])])).digest('hex');
   const iconRes = resolve(cacheDir, 'windows-icons', `${digest.slice(0, 16)}.res`);
   if (!existsSync(iconRes)) {
     const decoded = new Map([...unique.entries()].map(([path, { bytes }]) => [path, decodePng(bytes)]));
     const bySide = new Map(icons.map(({ side, icon }) => [side, decoded.get(icon.path)]));
     mkdirSync(dirname(iconRes), { recursive: true });
     const temporary = `${iconRes}.${process.pid}.tmp`;
-    writeFileSync(temporary, windowsIconRes(bySide));
+    writeFileSync(temporary, windowsIconRes(icons.length ? bySide : null, version));
     renameSync(temporary, iconRes);
   }
   return iconRes;
@@ -438,7 +435,7 @@ if (import.meta.main) {
   const target = bakeTarget('windows');
   const profile = args.includes('--release') ? 'release' : 'gpu-dev';
   const trust = process.env.EXACT_UPDATE_TRUST ?? (profile === 'release' ? 'production' : 'development');
-  // The executable's icon (LLP 1163 D6), which the app crate's build script links.
+  // The app crate links the version and icon before the bake hashes the executable.
   let iconRes = '';
   try { iconRes = prepareWindowsIcon(app); }
   catch (error) { console.error(`${app.name}: ${error.message}`); process.exit(1); }

@@ -248,6 +248,16 @@ test('prepareWindowsIcon caches a content-addressed .res and rebuilds when a sma
   const app = { dir, target: cache, manifest: { icons: [{ src: 'assets/small-32.png' }, { src: 'assets/full-256.png' }] } };
   const first = prepareWindowsIcon(app, cache);
   assert.match(first, /windows-icons[\\/][0-9a-f]{16}\.res$/);
+  const next = prepareWindowsIcon(app, cache, '1.2.3');
+  assert.notEqual(next, prepareWindowsIcon(app, cache, '1.0.0'), 'updating only the version must relink');
+  const resource = readFileSync(next);
+  const fixed = resource.indexOf(Buffer.from('bd04effe', 'hex'));
+  assert.notEqual(fixed, -1, 'the version resource includes VS_FIXEDFILEINFO');
+  assert.deepEqual([8, 12, 16, 20].map(offset => resource.readUInt32LE(fixed + offset)), [0x10002, 0x30000, 0x10002, 0x30000]);
+  const text = resource.toString('utf16le');
+  for (const key of ['FileVersion', 'ProductVersion']) assert.ok(text.includes(key + '\0\0' + '1.2.3\0') || text.includes(key + '\0' + '1.2.3\0'));
+  const bare = readFileSync(prepareWindowsIcon({ ...app, manifest: {} }, cache, '1.0.0'));
+  assert.equal(bare.readUInt16LE(42), 16, 'RT_VERSION without an icon');
   const firstBytes = readFileSync(first);
   // Set a known past mtime so a genuine cache hit preserves it without rewriting the file.
   const past = new Date(2020, 0, 1);

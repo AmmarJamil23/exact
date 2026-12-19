@@ -364,13 +364,41 @@ export function pickWindowsIcons(manifest, dir) {
   }));
 }
 
+// https://learn.microsoft.com/windows/win32/menurc/vs-versioninfo
+function versionInfo(version) {
+  // Each child starts on a DWORD boundary. Text lengths count UTF-16 units, binary lengths bytes.
+  const block = (key, value, ...children) => {
+    const text = typeof value === 'string';
+    const header = Buffer.alloc(6);
+    const bytes = text ? Buffer.from(value + '\0', 'utf16le') : value ?? Buffer.alloc(0);
+    header.writeUInt16LE(text ? bytes.length / 2 : bytes.length, 2);
+    header.writeUInt16LE(value == null || text ? 1 : 0, 4);
+    const name = Buffer.from(key + '\0', 'utf16le');
+    const padded = b => [b, Buffer.alloc((-b.length) & 3)];
+    const data = Buffer.concat([...padded(Buffer.concat([header, name])), bytes,
+      ...children.flatMap((b, i) => i + 1 === children.length ? [b] : padded(b))]);
+    data.writeUInt16LE(data.length, 0);
+    return data;
+  };
+  // Keep the full label in Explorer. A nonnumeric or out-of-range core has no WORD representation.
+  const core = version.split(/[+-]/, 1)[0];
+  const parts = /^\d+(\.\d+){0,3}$/.test(core) ? core.split('.').map(Number) : [];
+  const [a, b, c, d] = parts.every(n => n <= 0xffff) ? parts : [];
+  const ms = a << 16 | b, ls = c << 16 | d;
+  const fixed = Buffer.alloc(52);
+  [0xfeef04bd, 0x10000, ms, ls, ms, ls, 0x3f, 0, 0x40004, 1].forEach((n, i) => fixed.writeUInt32LE(n >>> 0, i * 4));
+  return block('VS_VERSION_INFO', fixed,
+    block('StringFileInfo', null, block('040904B0', null, block('FileVersion', version), block('ProductVersion', version))),
+    block('VarFileInfo', null, block('Translation', Buffer.from([9, 4, 0xb0, 4]))));
+}
+
 /** The Windows executable's icon as a compiled resource file, the `.res` form `rc.exe` writes and MSVC's linker
  * takes as an input: an RT_ICON per size, each a PNG, and RT_GROUP_ICON 1 naming them, which Explorer shows and
  * the host loads for its window (LLP 1163 D6). `source` is either one decoded PNG image for every size, a `Map`
  * keyed by size, or a `side => image` lookup returning the picked image for each size in `WINDOWS_ICON_SIZES`. */
-export function windowsIconRes(source) {
+export function windowsIconRes(source, version) {
   const imageFor = typeof source === 'function' ? source : source instanceof Map ? (side) => source.get(side) : () => source;
-  const pngs = WINDOWS_ICON_SIZES.map((side) => {
+  const pngs = !source ? [] : WINDOWS_ICON_SIZES.map((side) => {
     const image = imageFor(side);
     if (!image) throw new Error(`Windows icon is missing an image for ${side}×${side} px`);
     return encodePng(image.width === side && image.height === side ? image : resize(image, side, side));
@@ -385,14 +413,16 @@ export function windowsIconRes(source) {
   };
   const group = Buffer.alloc(6 + 14 * pngs.length);
   group.writeUInt16LE(1, 2); group.writeUInt16LE(pngs.length, 4);
-  WINDOWS_ICON_SIZES.forEach((side, i) => {
+  pngs.forEach((png, i) => {
+    const side = WINDOWS_ICON_SIZES[i];
     const at = 6 + 14 * i;
     group[at] = group[at + 1] = side >= 256 ? 0 : side;
     group.writeUInt16LE(1, at + 4); group.writeUInt16LE(32, at + 6);
-    group.writeUInt32LE(pngs[i].length, at + 8); group.writeUInt16LE(i + 1, at + 12);
+    group.writeUInt32LE(png.length, at + 8); group.writeUInt16LE(i + 1, at + 12);
   });
   // RT_ICON is 3 and RT_GROUP_ICON 14; a .res file starts with an empty entry.
-  return Buffer.concat([resource(0, 0, 0, Buffer.alloc(0), 0), ...pngs.map((png, i) => resource(3, i + 1, 0x1010, png)), resource(14, 1, 0x1030, group)]);
+  return Buffer.concat([resource(0, 0, 0, Buffer.alloc(0), 0), ...pngs.map((png, i) => resource(3, i + 1, 0x1010, png)), ...(pngs.length ? [resource(14, 1, 0x1030, group)] : []),
+    ...(version === undefined ? [] : [resource(16, 1, 0x30, versionInfo(version))])]);
 }
 
 /** Check launch pictures wherever a build reads the manifest: each is a PNG
