@@ -730,12 +730,14 @@ function bindReorder(w, root) {
     clear();
     dirty = false;
     const {from, group, row:origin} = drag;
+    if (drag.card && (origin.parentElement!==drag.card || !origin.contains(drag.grip) ||
+        !drag.grip.getClientRects().length)) return false;
     const lists = group ? root.querySelectorAll('[data-reordergroup]') : [from];
     for (const n of lists) {
       if (!n.$reorderdrop || (n.dataset.reordergroup || '') !== group || !n.id || n.closest('[inert]')) continue;
       const rail = [...n.children].find(el=>el._windowRail);
       if (!n.getClientRects().length) continue;
-      const box = n.getBoundingClientRect(), rows = [...(rail || n).children];
+      const box = n.getBoundingClientRect(), rows = [...(rail || drag.card || n).children];
       const top = box.y + n.clientTop;
       w.m_order_list(intern(n), group ? 1 : 0, rail ? rows[0]?.getAttribute('aria-setsize') ?? 0 : rows.length,
         box.x+n.clientLeft, top, n.clientWidth, n.clientHeight, n.scrollTop, n.scrollHeight);
@@ -835,11 +837,21 @@ function bindReorder(w, root) {
       row=from;
     }
     if (row===root) return;
-    if (!from?.$reorderdrop || grip.dataset.reorderfor!==from.id || key(row)===undefined) return;
+    if (!from?.$reorderdrop || grip.dataset.reorderfor!==from.id) return;
+    // The list owns scrolling and the drop. Only the section's card owns the rows.
+    let card;
+    if (from.hasAttribute('data-exact-list-style')) {
+      const section=row;
+      row=grip;
+      while (row && row.parentElement?.parentElement!==section) row=row.parentElement;
+      if (!row) return;
+      card=row.parentElement;
+    }
+    if (key(row)===undefined) return;
     e.stopPropagation();
     e.preventDefault();
     w.m_order_reset(matchMedia('(prefers-reduced-motion:reduce)').matches);
-    drag={grip,row,from,item:key(row),group:from.dataset.reordergroup||'',width:row.getBoundingClientRect().width,pointer:e.pointerId};
+    drag={grip,row,from,card,item:key(row),group:from.dataset.reordergroup||'',width:row.getBoundingClientRect().width,pointer:e.pointerId};
     last=performance.now()/1000;
     dirty=true;
     if (kind===1) root.setPointerCapture(e.pointerId);

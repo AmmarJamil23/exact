@@ -75,29 +75,36 @@ where
             self.find_unique_group_list(session, &reader, group, &p.from_list_id)?
         };
 
-        let item_ident = format!("s:{}", p.item_key);
-        let before_ident = p.before_key.as_deref().map(|b| format!("s:{b}"));
-
-        // The full index retains the source even after it scrolls out of view.
-        let current_next = session.list_reorder_next_key(source_id, &item_ident)?;
-        if let Some(ref b_ident) = before_ident {
-            if !session.list_reorder_has_key(target_id, b_ident) {
+        if session.list_total_count(target_id).is_none() {
+            let rows = section_rows(session.core(), &reader, target_id, &target_authored_id)?;
+            let index = rows.iter().position(|r| r.key == p.item_key)?;
+            if source_id != target_id
+                || !slot_live(&reader, rows[index].grip)
+                || p.before_key
+                    .as_deref()
+                    .is_some_and(|key| !rows.iter().any(|r| r.key == key))
+                || rows.get(index + 1).map(|r| r.key) == p.before_key.as_deref()
+            {
                 return None;
             }
-        }
-        if source_id == target_id {
-            if current_next == before_ident {
+        } else {
+            // The full index retains the source even after it scrolls out of view.
+            let item = format!("s:{}", p.item_key);
+            let before = p.before_key.as_deref().map(|b| format!("s:{b}"));
+            let next = session.list_reorder_next_key(source_id, &item)?;
+            if before
+                .as_ref()
+                .is_some_and(|b| !session.list_reorder_has_key(target_id, b))
+                || (source_id == target_id && next == before)
+                || (source_id != target_id && session.list_reorder_has_key(target_id, &item))
+            {
                 return None;
             }
-        } else if session.list_reorder_has_key(target_id, &item_ident) {
-            return None;
-        }
-
-        // Record PendingDrop anchor exclusion before running the action.
-        let session = self.session.as_mut().expect("mounted session");
-        session.list_remember_reorder_drop(target_id, item_ident.clone(), before_ident);
-        if source_id != target_id {
-            session.list_remember_reorder_drop(source_id, item_ident, None);
+            let session = self.session.as_mut()?;
+            session.list_remember_reorder_drop(target_id, item.clone(), before);
+            if source_id != target_id {
+                session.list_remember_reorder_drop(source_id, item, None);
+            }
         }
 
         let item_val = Value::str(&p.item_key);
@@ -147,6 +154,45 @@ where
         }
         (count == 1).then_some(found?)
     }
+}
+
+struct SectionRow<'a> {
+    grip: exact_core::SlotId,
+    row: exact_core::SlotId,
+    key: &'a str,
+}
+
+// The section's card wraps its repeated rows. Read in presentation order,
+// including at drop time, so edits during a drag cannot supply stale keys.
+fn section_rows<'a>(
+    core: &'a exact_core::CoreSession,
+    reader: &ReaderProjection,
+    list: exact_core::SlotId,
+    id: &str,
+) -> Option<Vec<SectionRow<'a>>> {
+    let parent = |slot| reader.get(slot)?.layout?.parent;
+    let mut keys = alloc::collections::BTreeSet::new();
+    let mut card = None;
+    let mut rows = Vec::new();
+    for entry in reader.preorder(&[list]) {
+        let (grip, _) = entry.ok()?;
+        if carried_str(&grip.properties, PropId::ReorderFor).as_deref() != Some(id) {
+            continue;
+        }
+        let row = reader.ancestor(grip.id, |slot| {
+            parent(slot).and_then(parent).and_then(parent) == Some(list)
+        })?;
+        let key = exact_core_plan::lists::section_key(core, row)?;
+        if *card.get_or_insert(parent(row)?) != parent(row)? || !keys.insert(key) {
+            return None;
+        }
+        rows.push(SectionRow {
+            grip: grip.id,
+            row,
+            key,
+        });
+    }
+    Some(rows)
 }
 
 fn slot_live(reader: &ReaderProjection, id: exact_core::SlotId) -> bool {
@@ -323,8 +369,8 @@ pub(super) fn collect_reorder(
         }
         if let Some(list_slot) = list_slot {
             if let Some(list_node) = numbers.held(list_slot) {
+                lists_with_handles.insert(list_slot);
                 if row_node != 0 {
-                    lists_with_handles.insert(list_slot);
                     handle_rows.push((handle_node, list_node, row_node, disabled, target_id));
                 }
             }
@@ -353,7 +399,37 @@ pub(super) fn collect_reorder(
         let Some(list_node) = numbers.held(row.id) else {
             continue;
         };
-        let total_count = core.list_total_count(row.id).unwrap_or(0);
+        let Some(total_count) = core.list_total_count(row.id) else {
+            let Some(rows) = section_rows(core, reader, row.id, &id) else {
+                continue;
+            };
+            emit(ReorderPart::List {
+                node: list_node,
+                count: rows.len() as u32,
+                first_y: 0.,
+                id: id.clone(),
+                group,
+            });
+            for (index, r) in rows.into_iter().enumerate() {
+                let (Some(node), Some(grip)) = (numbers.held(r.row), numbers.held(r.grip)) else {
+                    continue;
+                };
+                emit(ReorderPart::Row {
+                    node,
+                    list: list_node,
+                    index: index as u32,
+                    key: r.key.to_owned(),
+                });
+                emit(ReorderPart::Handle {
+                    node: grip,
+                    list: list_node,
+                    row: node,
+                    disabled: !slot_live(reader, r.grip),
+                    id: id.clone(),
+                });
+            }
+            continue;
+        };
         // An empty destination has no mounted wrapper to supply the release target.
         let first_y = if total_count == 0 {
             core.scroll_port(row.id)

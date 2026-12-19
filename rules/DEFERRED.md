@@ -123,6 +123,12 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
+- **Moving rows within one settings section** (LLP 1215.004 D3,
+  owner waiver 2026-12-18, #4817). The food log settings screen can reorder
+  the string-keyed rows of one section with `reorderFor` and `reorderdrop`.
+  Other sections stay fixed. This does not admit moves between sections,
+  grids or ordinary ungrouped lists.
+
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
   pending the owner's ratification. Refuse `persist` on routed web pages
