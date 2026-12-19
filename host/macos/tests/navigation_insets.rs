@@ -288,6 +288,98 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn image_events_links_typecheck_with_host_sources() {
+    use std::{fs, process::Command};
+    let config = MacosAppConfig::defaults_for("Images");
+    let plan = contract::compile(
+        r#"component App:
+  state status = ""
+  action loaded:
+    status = "loaded"
+  action failed(message: string):
+    status = message
+  view:
+    column:
+      image "assets/sample.png" load=loaded error=failed
+      text status
+"#,
+    )
+    .unwrap();
+    let selected = select_for_plan(&plan, &config, true);
+    assert!(selected.image_events.load && selected.image_events.error);
+    let (links_h, links_swift) = emit_links(&selected);
+    let (scene_h, scene_swift) = exact_apple_tool::build::scene_headers(
+        selected.scene_admission,
+        selected.archive_plan.catalogue.starts_with("rust-vectors"),
+        selected.native_hints,
+        selected.typography || selected.archive_plan.images,
+        selected.archive_plan.images,
+        selected.archive_plan.tier2,
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let work = tmp.path();
+    fs::write(work.join("Scene.h"), scene_h).unwrap();
+    fs::write(work.join("Scene.swift"), scene_swift).unwrap();
+    fs::write(work.join("Links.h"), links_h).unwrap();
+    fs::write(work.join("Links.swift"), links_swift).unwrap();
+    let mut bridge = String::new();
+    for (enabled, name) in [
+        (
+            selected.archive_plan.geometry_observers,
+            "EXACT_GEOMETRY_OBSERVERS",
+        ),
+        (selected.native_hints, "NATIVE_HINTS"),
+        (selected.scene_admission, "SCENE_ADMISSION"),
+        (selected.archive_plan.images, "IMAGES"),
+        (selected.vectors, "VECTORS"),
+    ] {
+        if enabled {
+            bridge.push_str(&format!("#define {name} 1\n"));
+        }
+    }
+    bridge.push_str("#include \"Session.h\"\n#include \"Clock.h\"\n#include \"Links.h\"\n");
+    fs::write(work.join("Bridge.h"), bridge).unwrap();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = manifest.join("swift");
+    let mut compile = Command::new("xcrun");
+    compile.args([
+        "--sdk",
+        "macosx",
+        "swiftc",
+        "-typecheck",
+        "-parse-as-library",
+        "-swift-version",
+        "5",
+        "-target",
+        &exact_macos::select::swift_target_triple(&config.minimum_os),
+    ]);
+    if selected.captured.is_some_and(|c| c.shown) {
+        compile.args(["-D", "CAPTURED_SHOWN"]);
+    }
+    compile
+        .arg("-import-objc-header")
+        .arg(work.join("Bridge.h"))
+        .arg("-I")
+        .arg(work)
+        .arg("-I")
+        .arg(manifest.join("../../apple/include"));
+    for &source in exact_macos::build::HOST_SOURCES {
+        compile.arg(host.join(source));
+    }
+    compile
+        .arg(host.join("Images.swift"))
+        .arg(work.join("Links.swift"))
+        .arg(work.join("Scene.swift"));
+    let output = compile.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn route_owner_retry_keeps_the_latest_sample_or_clear_for_the_live_generation() {
     run_appkit(&[
         include_str!("../swift/PlainSheet.swift"),
