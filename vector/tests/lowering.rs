@@ -27,7 +27,7 @@ fn what_is_not_built_is_refused_by_name() {
         "<marker>",
         "<filter>",
         "<symbol>",
-        "<svg> is not drawn",
+        "<svg>",
         "a dynamic rx",
         "transform-origin",
         "gradients and patterns",
@@ -44,6 +44,21 @@ fn what_is_not_built_is_refused_by_name() {
     }
     assert!(refusals.iter().all(|r| !r.fix.is_empty()), "every refusal carries its fix");
     assert!(!said.iter().any(|w| w.contains("Fill")), "a state-bound fill is a row, not a refusal");
+}
+
+#[test]
+fn exported_effects_point_to_the_binding_and_explain_static_images() {
+    use exact_svg_parse::StyleId;
+    let plan = contract::compile(include_str!("refused/app.contract")).unwrap();
+    let (records, issues) = lower_plan(&plan, None);
+    assert!(records.is_empty());
+    for style in [StyleId::ClipPath, StyleId::SvgMask] {
+        assert!(issues.iter().filter_map(|r| r.binding).any(|id| plan.binding(id).id == style as u16), "{style:?}");
+    }
+    for tag in ["<defs>", "<mask>"] {
+        let issue = issues.iter().find(|r| r.what.contains(tag)).unwrap();
+        assert!(issue.fix.contains("assets/icon.svg") && issue.fix.contains("theme"));
+    }
 }
 
 #[test]
