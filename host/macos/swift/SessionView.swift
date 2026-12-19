@@ -14,7 +14,7 @@ func macSchemeAppearance(_ scheme: UInt32) -> NSAppearance? {
 /// Flipped, layer-backed AppKit host view owning one Exact 3 session (`LLP 1252` D1/D3, `P12`).
 /// Installs strictly ONE viewport-level `NSTrackingArea` (never per-node tracking areas or
 /// `resetCursorRects()` overrides).
-final class SessionView: SessionViewBase {
+final class SessionView: SessionViewBase, MacTextImageCacheOwner {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
@@ -36,7 +36,7 @@ final class SessionView: SessionViewBase {
   var wakeStorage, imageLoaderStorage, vectorStoreStorage, fontRegistryStorage: AnyObject?
   var originStartupStorage, toolbarHostStorage, controlServerStorage: AnyObject?
   var menuHostStorage, dialogHostStorage, dragDropHostStorage: AnyObject?
-  var workspaceStorage, boxShadowHostStorage: AnyObject?
+  var workspaceStorage, boxShadowHostStorage, textImageCache: AnyObject?
   var glassBackdrops = MacGlassBackdrops(), fieldMaterials = MacFieldMaterials()
   let routeRoots = AppRouteRoots(), scrollGeometry = MacScrollGeometry()
   let routeSheets = AppRouteSheets(), readerPreparation = AppReaderPreparation()
@@ -141,6 +141,7 @@ final class SessionView: SessionViewBase {
     fieldStorage = nil
     retiredViews = MacRetiredViews()
     resolvedFonts = MacUpdateFonts()
+    textImageCache = nil
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)

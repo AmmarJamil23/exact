@@ -548,6 +548,12 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   var configurations = 0
   var axHidden = false
   var backgroundTransition = MacBackground()
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    wantsLayer = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
   func configure(
     text: String, font: NSFont, lightInk: UInt32, darkInk: UInt32, hasInk: Bool,
     alignment: NSTextAlignment, decoration: UInt32, spacing: Float, lineHeight: CGFloat?,
@@ -556,6 +562,7 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
     configurations += 1
   }
   func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {}
+  func resetForLiveRecycle() { resetForRecycle() }
   func resetForRecycle() { configurations = 0 }
 }
 

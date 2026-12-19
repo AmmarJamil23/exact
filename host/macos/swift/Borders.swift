@@ -27,40 +27,55 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 
 @MainActor struct MacBoxBorder {
   func matches(_ other: Self) -> Bool {
-    widths == other.widths && sideRgba == other.sideRgba && radii.elementsEqual(other.radii, by: ==)
+    top == other.top && right == other.right && bottom == other.bottom && left == other.left
+      && c0 == other.c0 && c1 == other.c1 && c2 == other.c2 && c3 == other.c3
+      && r0 == other.r0 && r1 == other.r1 && r2 == other.r2 && r3 == other.r3
   }
 
-  let widths: [CGFloat]
-  let radii: [(CGFloat, CGFloat)]
-  let sideRgba: [UInt32]
-  let activeSides: [Int]
+  let top, right, bottom, left: CGFloat
+  let r0, r1, r2, r3: (CGFloat, CGFloat)
+  let c0, c1, c2, c3: UInt32
+  let activeMask: UInt8
   let uniformColor: Bool
   let sameRadius: Bool
   let maxRadius: CGFloat
   let uniform: Bool
   var anyRadius: Bool { maxRadius > 0 }
+  var uniformWidth: CGFloat { top }
+  var uniformRgba: UInt32 { c0 }
 
   init(_ p: ExactScenePaint, dark: Bool) {
-    let w = [
+    (top, right, bottom, left) = (
       CGFloat(max(0, p.top)), CGFloat(max(0, p.right)),
-      CGFloat(max(0, p.bottom)), CGFloat(max(0, p.left)),
-    ]
-    let r = [
-      (CGFloat(max(0, p.top_left_x)), CGFloat(max(0, p.top_left_y))),
-      (CGFloat(max(0, p.top_right_x)), CGFloat(max(0, p.top_right_y))),
-      (CGFloat(max(0, p.bottom_right_x)), CGFloat(max(0, p.bottom_right_y))),
-      (CGFloat(max(0, p.bottom_left_x)), CGFloat(max(0, p.bottom_left_y))),
-    ]
-    let c =
+      CGFloat(max(0, p.bottom)), CGFloat(max(0, p.left))
+    )
+    r0 = (CGFloat(max(0, p.top_left_x)), CGFloat(max(0, p.top_left_y)))
+    r1 = (CGFloat(max(0, p.top_right_x)), CGFloat(max(0, p.top_right_y)))
+    r2 = (CGFloat(max(0, p.bottom_right_x)), CGFloat(max(0, p.bottom_right_y)))
+    r3 = (CGFloat(max(0, p.bottom_left_x)), CGFloat(max(0, p.bottom_left_y)))
+    (c0, c1, c2, c3) =
       dark
-      ? [p.top_dark, p.right_dark, p.bottom_dark, p.left_dark]
-      : [p.top_light, p.right_light, p.bottom_light, p.left_light]
-    let sides = w.indices.filter { w[$0] > 0 }
-    (widths, radii, sideRgba, activeSides) = (w, r, c, sides)
-    uniformColor = sides.allSatisfy { c[$0] == c[sides[0]] }
-    sameRadius = r.allSatisfy { $0.0 == r[0].0 && $0.1 == r[0].0 }
-    maxRadius = r.map { max($0.0, $0.1) }.max() ?? 0
-    uniform = sameRadius && uniformColor && w.allSatisfy { $0 == w[0] }
+      ? (p.top_dark, p.right_dark, p.bottom_dark, p.left_dark)
+      : (p.top_light, p.right_light, p.bottom_light, p.left_light)
+    let mask: UInt8 =
+      (top > 0 ? 1 : 0) | (right > 0 ? 2 : 0) | (bottom > 0 ? 4 : 0) | (left > 0 ? 8 : 0)
+    activeMask = mask
+    let first =
+      mask & 1 != 0 ? c0 : (mask & 2 != 0 ? c1 : (mask & 4 != 0 ? c2 : c3))
+    let sameColor =
+      (mask & 1 == 0 || c0 == first) && (mask & 2 == 0 || c1 == first)
+      && (mask & 4 == 0 || c2 == first) && (mask & 8 == 0 || c3 == first)
+    uniformColor = sameColor
+    let rx = r0.0
+    sameRadius =
+      r0.1 == rx && r1.0 == rx && r1.1 == rx && r2.0 == rx && r2.1 == rx && r3.0 == rx
+      && r3.1 == rx
+    maxRadius = max(max(r0.0, r0.1), max(r1.0, r1.1), max(r2.0, r2.1), max(r3.0, r3.1))
+    uniform = sameRadius && sameColor && top == right && top == bottom && top == left
+  }
+
+  private func sideColor(_ side: Int) -> UInt32 {
+    side == 0 ? c0 : (side == 1 ? c1 : (side == 2 ? c2 : c3))
   }
 
   private static let suppressedActions: NSDictionary = [
@@ -117,10 +132,11 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   }
 
   func outerPath(_ size: CGSize) -> CGPath {
-    Self.roundedBoxPath(0, 0, size.width, size.height, radii)
+    Self.roundedBoxPath(0, 0, size.width, size.height, [r0, r1, r2, r3])
   }
 
   static func clear(_ layers: inout [CALayer]) {
+    guard !layers.isEmpty else { return }
     for sub in layers { sub.removeFromSuperlayer() }
     layers.removeAll(keepingCapacity: false)
   }
@@ -128,30 +144,31 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
   func draw(on layer: CALayer, bounds: CGRect, scale: CGFloat, layers borderLayers: inout [CALayer])
   {
     let (w, h) = (bounds.width, bounds.height)
-    let (t, rt, b, l) = (widths[0], widths[1], widths[2], widths[3])
-    guard !activeSides.isEmpty, w > 0, h > 0 else {
+    let (t, rt, b, l) = (top, right, bottom, left)
+    guard activeMask != 0, w > 0, h > 0 else {
       Self.clear(&borderLayers)
       return
     }
 
     // Fast path 2: square per-side borders (e.g. `border-bottom: 1px solid #e5e5ea`, dividers, tabs).
     if !anyRadius {
-      let topH = min(t, max(0, h - b))
-      let botH = min(b, max(0, h - t))
-      let leftW = min(l, max(0, w - rt))
-      let rightW = min(rt, max(0, w - l))
+      let (topH, botH, leftW, rightW) = (
+        min(t, max(0, h - b)), min(b, max(0, h - t)),
+        min(l, max(0, w - rt)), min(rt, max(0, w - l))
+      )
       let midH = max(0, h - topH - botH)
-      let rects = [
-        CGRect(x: 0, y: 0, width: w, height: topH),
-        CGRect(x: w - rightW, y: topH, width: rightW, height: midH),
-        CGRect(x: 0, y: h - botH, width: w, height: botH),
-        CGRect(x: 0, y: topH, width: leftW, height: midH),
-      ]
       if borderLayers.first is CAShapeLayer { Self.clear(&borderLayers) }
       var used = 0
-      for side in activeSides {
-        let rgba = sideRgba[side]
-        let rect = rects[side]
+      for side in 0..<4 where activeMask & (1 << side) != 0 {
+        let rgba = sideColor(side)
+        let rect =
+          side == 0
+          ? CGRect(x: 0, y: 0, width: w, height: topH)
+          : side == 1
+            ? CGRect(x: w - rightW, y: topH, width: rightW, height: midH)
+            : side == 2
+              ? CGRect(x: 0, y: h - botH, width: w, height: botH)
+              : CGRect(x: 0, y: topH, width: leftW, height: midH)
         guard (rgba & 255) != 0, rect.width > 0, rect.height > 0 else { continue }
         let edge: CALayer
         if used < borderLayers.count {
@@ -174,10 +191,10 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 
     // Full path: rounded per-corner + per-side mitered border ring (matching `apple/swift/Style.swift`).
     let innerRadii: [(CGFloat, CGFloat)] = [
-      (max(0, radii[0].0 - l), max(0, radii[0].1 - t)),
-      (max(0, radii[1].0 - rt), max(0, radii[1].1 - t)),
-      (max(0, radii[2].0 - rt), max(0, radii[2].1 - b)),
-      (max(0, radii[3].0 - l), max(0, radii[3].1 - b)),
+      (max(0, r0.0 - l), max(0, r0.1 - t)),
+      (max(0, r1.0 - rt), max(0, r1.1 - t)),
+      (max(0, r2.0 - rt), max(0, r2.1 - b)),
+      (max(0, r3.0 - l), max(0, r3.1 - b)),
     ]
     let ring = CGMutablePath()
     ring.addPath(outerPath(bounds.size))
@@ -196,7 +213,8 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       return edge
     }
     if uniformColor {
-      let rgba = sideRgba[activeSides[0]]
+      let firstSide = activeMask.trailingZeroBitCount
+      let rgba = sideColor(firstSide)
       if (rgba & 255) != 0 { _ = addRing(rgba, bounds) }
       return
     }
@@ -220,8 +238,8 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
       CGRect(x: 0, y: min(t, h), width: w, height: max(0, h - t)),
       CGRect(x: 0, y: 0, width: max(0, w - rt), height: h),
     ]
-    for side in activeSides {
-      let rgba = sideRgba[side]
+    for side in 0..<4 where activeMask & (1 << side) != 0 {
+      let rgba = sideColor(side)
       guard (rgba & 255) != 0 else { continue }
       let clip = own[side]
       let edge = addRing(rgba, clip)
@@ -298,8 +316,8 @@ extension MacBorderSurface {
     let bg = paint.map { dark ? $0.background_dark : $0.background_light } ?? 0
     var radius = border.map { $0.sameRadius ? $0.maxRadius : 0 } ?? 0
     if clampRadius { radius = min(radius, min(bounds.width, bounds.height) * 0.5) }
-    let width = border.map { $0.uniform ? $0.widths[0] : 0 } ?? 0
-    let rgba = border?.sideRgba[0] ?? 0
+    let width = border.map { $0.uniform ? $0.uniformWidth : 0 } ?? 0
+    let rgba = border?.uniformRgba ?? 0
     MacBoxBorder.paintUniform(
       layer, bg: bg & 255 != 0 ? packedCGColor(bg) : nil, radius: radius, width: width,
       border: width > 0 && rgba & 255 != 0 ? packedCGColor(rgba) : nil, curve: curve)

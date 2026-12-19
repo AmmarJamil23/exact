@@ -58,8 +58,11 @@ extension SessionView {
     for n in nodes where rows.updateValue(n, forKey: n.node) != nil { return [] }
     var seenOld = Set<UInt32>()
     var seenNew = Set<UInt32>()
+    let reserve = min(gone.count, rows.count)
+    seenOld.reserveCapacity(reserve)
+    seenNew.reserveCapacity(reserve)
     var result: MacRowRecyclePlan = []
-    result.reserveCapacity(min(gone.count, rows.count))
+    result.reserveCapacity(reserve)
 
     func departing(_ id: UInt32) -> MacRowShape? {
       guard gone.contains(id), !seenOld.contains(id), let n = node(id) else { return nil }
@@ -144,8 +147,8 @@ extension SessionView {
     if view.alphaValue != 1 { view.alphaValue = 1 }
     if view.isHidden { view.isHidden = false }
     switch view {
-    case let box as SceneBoxView: box.resetForRecycle(newId: newId)
-    case let text as SceneTextView: text.resetForRecycle()
+    case let box as SceneBoxView: box.resetForLiveRecycle(newId: newId)
+    case let text as SceneTextView: text.resetForLiveRecycle()
     case _ where isMacGlyphTextView(view): resetRecycledMacGlyphText(view, snapshot, newId)
     case _ where isMacImageView(view): resetRecycledMacImage(view, newId: newId, in: snapshot)
     case _ where isMacVectorView(view): resetRecycledMacVector(view, newId: newId)

@@ -639,3 +639,301 @@ if crossText === textA1 {{
     );
     run_appkit(&[&harness]);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_single_line_text_9slice_shadow_and_clock_cache_parity() {
+    let borders = include_str!("../swift/Borders.swift");
+    let text = include_str!("../swift/Text.swift");
+    let box_shadow = include_str!("../swift/BoxShadow.swift");
+    let shadow_swift = exact_scene::SHADOW_SWIFT;
+    let harness = format!(
+        r#"
+import AppKit
+import CoreText
+import Foundation
+import QuartzCore
+
+struct ExactSceneMetrics {{ var width: Float = 0; var height: Float = 0; var baseline: Float = 0 }}
+struct ExactSceneMeasureStyle {{
+  var size: Float = 13; var weight: UInt32 = 0; var slant: UInt32 = 0
+  var numeric: UInt32 = 0; var family: UInt32 = 0; var spacing: Float = 0
+}}
+struct ExactSceneMeasureRun {{
+  var text_offset: UInt32 = 0; var text_count: UInt32 = 0; var style = ExactSceneMeasureStyle()
+}}
+struct ExactSceneMeasureStrut {{ var size: Float = 13; var line_height: Float = 0; var line_height_set: UInt32 = 0 }}
+struct ExactSceneMeasureParagraph {{ var strut = ExactSceneMeasureStrut(); var whitespace: UInt32 = 0; var clamp: UInt32 = 0 }}
+struct ExactScenePaint {{
+  var background_light: UInt32 = 0; var background_dark: UInt32 = 0
+  var top: Float = 0; var right: Float = 0; var bottom: Float = 0; var left: Float = 0
+  var top_light: UInt32 = 0; var right_light: UInt32 = 0; var bottom_light: UInt32 = 0; var left_light: UInt32 = 0
+  var top_dark: UInt32 = 0; var right_dark: UInt32 = 0; var bottom_dark: UInt32 = 0; var left_dark: UInt32 = 0
+  var top_left_x: Float = 0; var top_left_y: Float = 0; var top_right_x: Float = 0; var top_right_y: Float = 0
+  var bottom_right_x: Float = 0; var bottom_right_y: Float = 0; var bottom_left_x: Float = 0; var bottom_left_y: Float = 0
+}}
+struct ExactSceneBoxShadow {{ var node: UInt32 = 0 }}
+enum SceneTable: UInt32 {{ case paint = 2; case boxshadow = 15 }}
+let macCoreOffMain = false
+let macosHasTypography = false
+protocol MacAccessibilityLeaf: AnyObject {{ var axHidden: Bool {{ get set }} }}
+func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat {{ backing }}
+@MainActor func deferMacScrollText(_ view: NSView, in scroll: NSScrollView) -> Bool {{ false }}
+func macWhitespaceIsPre(_ w: UInt32) -> Bool {{ w == 2 || w == 3 }}
+func macWhitespaceIsPreLine(_ w: UInt32) -> Bool {{ w == 4 }}
+func macWhitespaceIsNowrap(_ w: UInt32) -> Bool {{ w == 1 }}
+func macWhitespaceWraps(_ w: UInt32) -> Bool {{ w != 1 && w != 2 }}
+func resolveMacCustomFont(_ h: AnyObject?, _ f: UInt32, _ s: CGFloat, _ w: UInt32, _ sl: UInt32, _ n: UInt32) -> NSFont? {{ nil }}
+func macTextDecoration(_ d: UInt32) -> [NSAttributedString.Key: Any] {{ [:] }}
+@MainActor func appRowImage(_ v: NSView, _ l: MacLabel, _ ink: CGColor, _ s: CGFloat, _ cs: CGColorSpace, _ draw: () -> CGImage?) -> CGImage? {{ draw() }}
+struct MacInlineRuns: Hashable {{
+  var joined: String? {{ nil }}
+  func attributed(_ style: NSMutableParagraphStyle, _ color: Any, _ dark: Bool) -> NSAttributedString? {{ nil }}
+}}
+struct MacInlineHits {{
+  func link(in view: NSView, at point: NSPoint) -> NSView? {{ nil }}
+}}
+struct MacBackground {{
+  mutating func reset() {{}}
+  func painted(_ layer: CALayer) {{}}
+}}
+enum MacParagraph {{
+  @MainActor static func reader(_ view: NSView) -> NSTextView? {{ nil }}
+  @MainActor static func display(_ reader: NSTextView, _ text: NSAttributedString) {{}}
+}}
+class SceneIdentifiedView: NSView {{
+  var axIdentifier = ""
+  override func setAccessibilityIdentifier(_ identifier: String?) {{
+    axIdentifier = identifier ?? ""
+    super.setAccessibilityIdentifier(identifier)
+  }}
+}}
+class SceneControlView: SceneIdentifiedView {{
+  var nodeId: UInt32 = 0
+  init(nodeId: UInt32, frame: NSRect = .zero) {{ self.nodeId = nodeId; super.init(frame: frame) }}
+  required init?(coder: NSCoder) {{ fatalError() }}
+  func resetForRecycle(newId: UInt32) {{ nodeId = newId }}
+}}
+class SceneBoxView: SceneIdentifiedView {{}}
+
+final class Snapshot {{
+  var paints: [UInt32: ExactScenePaint] = [:]
+  var shadows: [UInt32: String] = [:]
+  var raw: UnsafeMutableRawPointer {{ Unmanaged.passUnretained(self).toOpaque() }}
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {{
+    switch table {{
+    case .paint: return paints[id] as? T
+    case .boxshadow: return shadows[id].map {{ _ in ExactSceneBoxShadow(node: id) }} as? T
+    }}
+  }}
+}}
+func stringBytes(_ fn: (UnsafeMutableRawPointer?) -> Void) -> String {{
+  var out = ""; withUnsafeMutablePointer(to: &out) {{ fn($0) }}; return out
+}}
+func exact_snapshot_side_text(_ raw: UnsafeMutableRawPointer, _ table: UInt32, _ key: UInt64, _ out: UnsafeMutableRawPointer?) {{
+  let snap = Unmanaged<Snapshot>.fromOpaque(raw).takeUnretainedValue()
+  out?.assumingMemoryBound(to: String.self).pointee = snap.shadows[UInt32(truncatingIfNeeded: key)] ?? ""
+}}
+@MainActor final class SessionView: NSView, MacTextImageCacheOwner {{
+  var isDarkAppearance = false
+  var textImageCache: AnyObject?
+  override var isFlipped: Bool {{ true }}
+}}
+
+{borders}
+{text}
+{shadow_swift}
+{box_shadow}
+
+final class ScaledWindow: NSWindow {{
+  var forcedScale: CGFloat = 2.0
+  override var backingScaleFactor: CGFloat {{ forcedScale }}
+}}
+
+final class ReferenceDrawShadowView: NSView {{
+  var color: CGColor
+  var opacity: CGFloat
+  var offset: CGSize
+  var radius: CGFloat
+  var rect: CGRect
+  var corner: CGFloat
+  init(frame: NSRect, color: CGColor, opacity: CGFloat, offset: CGSize, radius: CGFloat, rect: CGRect, corner: CGFloat) {{
+    self.color = color; self.opacity = opacity; self.offset = offset; self.radius = radius; self.rect = rect; self.corner = corner
+    super.init(frame: frame); wantsLayer = true; layer?.masksToBounds = false
+  }}
+  required init?(coder: NSCoder) {{ fatalError() }}
+  override var isFlipped: Bool {{ true }}
+  override func draw(_ dirtyRect: NSRect) {{
+    guard let ctx = NSGraphicsContext.current?.cgContext else {{ return }}
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: offset.width, height: -offset.height), blur: radius * 2.0, color: color.copy(alpha: opacity) ?? color)
+    let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
+    let clip = CGMutablePath(); clip.addRect(bounds); clip.addPath(path)
+    ctx.addPath(clip); ctx.clip(using: .evenOdd)
+    ctx.addPath(path); ctx.setFillColor(color); ctx.fillPath()
+    ctx.restoreGState()
+  }}
+}}
+
+@MainActor func capture(_ view: NSView) -> [UInt8] {{
+  view.window?.layoutIfNeeded(); view.window?.displayIfNeeded(); CATransaction.flush()
+  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+  view.cacheDisplay(in: view.bounds, to: rep)
+  return Array(UnsafeBufferPointer(start: rep.bitmapData!, count: rep.bytesPerRow * rep.pixelsHigh))
+}}
+
+@MainActor func referenceTextImage(_ view: SceneTextView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat) -> CGImage {{
+  let style = NSMutableParagraphStyle()
+  style.alignment = label.alignment
+  if label.clips {{ style.lineBreakMode = .byClipping }}
+  var attrs: [NSAttributedString.Key: Any] = [.font: label.font, .foregroundColor: ink, .paragraphStyle: style]
+  if label.spacing != 0 {{ attrs[.kern] = CGFloat(label.spacing) }}
+  let attr = NSAttributedString(string: label.text, attributes: attrs)
+  let (lines, origins) = view.textLines(label, attr)
+  let pw = max(1, Int(ceil(view.bounds.width * scale))), ph = max(1, Int(ceil(view.bounds.height * scale)))
+  let ctx = CGContext(data: nil, width: pw, height: ph, bitsPerComponent: 8, bytesPerRow: 0, space: macOutputColorSpace(view.window),
+    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+  ctx.scaleBy(x: scale, y: scale); ctx.textMatrix = .identity
+  for i in 0..<origins.count {{
+    ctx.textPosition = CGPoint(x: origins[i].x, y: view.bounds.height - origins[i].y)
+    CTLineDraw(lines[i], ctx)
+  }}
+  return ctx.makeImage()!
+}}
+
+func imagesMatchWithTrailingZeroTrim(_ gotImg: CGImage, _ refImg: CGImage) -> Bool {{
+  guard gotImg.height == refImg.height && gotImg.width <= refImg.width else {{ return false }}
+  let got = [UInt8](gotImg.dataProvider!.data! as Data)
+  let ref = [UInt8](refImg.dataProvider!.data! as Data)
+  let active = gotImg.width * 4
+  let full = refImg.width * 4
+  for y in 0..<gotImg.height {{
+    let g0 = y * gotImg.bytesPerRow
+    let r0 = y * refImg.bytesPerRow
+    if got[g0..<(g0 + active)] != ref[r0..<(r0 + active)] {{ return false }}
+    if active < full && ref[(r0 + active)..<(r0 + full)].contains(where: {{ $0 != 0 }}) {{ return false }}
+  }}
+  return true
+}}
+
+@MainActor func runAll() {{
+  _ = NSApplication.shared; NSApplication.shared.setActivationPolicy(.prohibited)
+
+  // 1. Single-line CTLine fast path vs CTFramesetter reference: bit-exact RGBA parity.
+  let badgePaint = ExactScenePaint(background_light: 0xE0F2_FEFF, background_dark: 0x0C4A_6EFF)
+  for scale in [CGFloat(1.0), CGFloat(2.0)] {{
+    let win = ScaledWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+    win.forcedScale = scale
+    let host = SessionView(frame: NSRect(x: 0, y: 0, width: 320, height: 80))
+    host.wantsLayer = true; win.contentView = host; win.orderBack(nil)
+    let cases: [(String, NSFont, NSTextAlignment, Float, ExactScenePaint?, Bool)] = [
+      ("Row #42: AppKit 120Hz", resolveMacFont(size: 13, weight: 600, slant: 0, numeric: 0), .left, 0, nil, false),
+      ("Merged", resolveMacFont(size: 11, weight: 500, slant: 0, numeric: 0), .center, 0, badgePaint, false),
+      ("14:22", resolveMacFont(size: 11, weight: 400, slant: 0, numeric: 1), .right, 0.4, nil, false),
+      ("let x = snap(y)", resolveMacFont(size: 11.5, weight: 400, slant: 0, numeric: 0, family: 5), .natural, 0, nil, true),
+      ("مرحبا بالعالم", resolveMacFont(size: 13, weight: 400, slant: 0, numeric: 0), .natural, 0, nil, false),
+    ]
+    for (str, font, align, spacing, paint, dark) in cases {{
+      win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      let tv = SceneTextView(frame: NSRect(x: 0, y: 0, width: 220, height: 24))
+      host.addSubview(tv)
+      tv.configure(text: str, font: font, lightInk: 0x0F17_2AFF, darkInk: 0xF8FA_FCFF, hasInk: true,
+        alignment: align, decoration: 0, spacing: spacing, lineHeight: nil, clamp: 1, ellipsis: false,
+        whitespace: 0, paint: paint)
+      win.layoutIfNeeded(); win.displayIfNeeded(); CATransaction.flush()
+      let gotImg = tv.layer!.contents as! CGImage
+      let ink = packedNSColor(dark ? 0xF8FA_FCFF : 0x0F17_2AFF).cgColor
+      let refImg = referenceTextImage(tv, tv.label!, ink, scale)
+      precondition(
+        imagesMatchWithTrailingZeroTrim(gotImg, refImg),
+        "singleLineFit pixel mismatch for \(str) scale=\(scale) dark=\(dark)")
+      tv.removeFromSuperview()
+    }}
+  }}
+
+  // 2. 9-slice MacOuterShadowView + MacBoxShadowHost vs draw(_:) reference: bit-exact RGBA parity.
+  let wire = "{shadow_wire}"
+  let parsed = ShadowWire.decode(wire)!
+  let outerSpec = parsed.first(where: {{ !$0.inset }})!
+  let sizes: [(String, CGSize, CGFloat, Bool)] = [
+    ("row", CGSize(width: 480, height: 68), 0, false),
+    ("drawer", CGSize(width: 240, height: 340), 8, true),
+    ("small", CGSize(width: 60, height: 40), 6, false),
+  ]
+  let shadowHost = MacBoxShadowHost()
+  for (name, sz, cr, dark) in sizes {{
+    let pad = ceil(CGFloat(outerSpec.blur) * 2 + max(0, CGFloat(outerSpec.spread)) + max(abs(CGFloat(outerSpec.offsetX)), abs(CGFloat(outerSpec.offsetY))) + 4)
+    let win = ScaledWindow(contentRect: NSRect(x: 0, y: 0, width: sz.width + 2 * pad + 40, height: sz.height + 2 * pad + 40), styleMask: [.titled], backing: .buffered, defer: false)
+    win.forcedScale = 2.0
+    let host = SessionView(frame: win.contentView!.bounds)
+    host.wantsLayer = true; host.isDarkAppearance = dark; win.contentView = host; win.orderBack(nil)
+    let snap = Snapshot()
+    let paint = ExactScenePaint(top_left_x: Float(cr), top_left_y: Float(cr), top_right_x: Float(cr), top_right_y: Float(cr), bottom_right_x: Float(cr), bottom_right_y: Float(cr), bottom_left_x: Float(cr), bottom_left_y: Float(cr))
+    snap.paints[1] = paint
+    snap.shadows[1] = wire
+    let target = NSView(frame: NSRect(x: pad + 10, y: pad + 10, width: sz.width, height: sz.height))
+    target.wantsLayer = true
+    host.addSubview(target)
+    shadowHost.sync(target, 1, snap, host)
+    let carrier = shadowHost.outerCarriers(for: 1)[0]
+    let got = capture(host)
+    // Verify origin-only move shifts carrier without replacing CGImage.
+    let imgBefore = carrier.layer?.contents as AnyObject?
+    target.setFrameOrigin(NSPoint(x: target.frame.minX + 6, y: target.frame.minY + 4))
+    shadowHost.sync(target, 1, snap, host)
+    precondition(carrier.frame.origin == NSPoint(x: 16, y: 14), "origin-only shadow shift mismatch")
+    precondition((carrier.layer?.contents as AnyObject?) === imgBefore, "origin-only shift redrew shadow")
+    shadowHost.retire(1)
+    target.removeFromSuperview()
+
+    // Compare against ReferenceDrawShadowView at original frame.
+    let rgba = dark ? outerSpec.darkRgba : outerSpec.lightRgba
+    let col = CGColor(srgbRed: CGFloat((rgba >> 24) & 0xff) / 255, green: CGFloat((rgba >> 16) & 0xff) / 255, blue: CGFloat((rgba >> 8) & 0xff) / 255, alpha: 1)
+    let sRect = CGRect(x: pad, y: pad, width: sz.width, height: sz.height).insetBy(dx: -CGFloat(outerSpec.spread), dy: -CGFloat(outerSpec.spread))
+    let clampedCr = cr <= 0 ? 0 : min(max(0, cr + CGFloat(outerSpec.spread)), min(sRect.width, sRect.height) * 0.5)
+    let refView = ReferenceDrawShadowView(
+      frame: NSRect(x: 10, y: 10, width: sz.width + 2 * pad, height: sz.height + 2 * pad),
+      color: col, opacity: CGFloat(rgba & 0xff) / 255,
+      offset: CGSize(width: CGFloat(outerSpec.offsetX), height: CGFloat(outerSpec.offsetY)),
+      radius: CGFloat(outerSpec.blur) * 0.5, rect: sRect, corner: clampedCr)
+    host.addSubview(refView)
+    let ref = capture(host)
+    precondition(got == ref, "9-slice outer shadow pixel mismatch for \(name) dark=\(dark)")
+  }}
+
+  // 3. MacImageClockCache bounds, 2-hit large-entry filter, and CLOCK reuse.
+  func makeImg(_ w: Int, _ h: Int) -> CGImage {{
+    CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: macDeviceRGB,
+      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!.makeImage()!
+  }}
+  let cache = MacImageClockCache<Int>(entryLimit: 2, byteLimit: 512, smallEntryBytes: 64, maxEntryBytes: 256)
+  var draws = 0
+  let i1 = cache.image(for: 1) {{ draws += 1; return makeImg(4, 4) }}! // 64 B (<= small, cached on 1st hit)
+  let i1b = cache.image(for: 1) {{ draws += 1; return makeImg(4, 4) }}!
+  precondition(i1 === i1b && draws == 1, "small entry must cache on first hit")
+  _ = cache.image(for: 2) {{ draws += 1; return makeImg(8, 4) }}! // 128 B (> small, 1st hit not cached)
+  precondition(draws == 2)
+  let i2 = cache.image(for: 2) {{ draws += 1; return makeImg(8, 4) }}! // 2nd hit cached
+  let i2b = cache.image(for: 2) {{ draws += 1; return makeImg(8, 4) }}!
+  precondition(i2 === i2b && draws == 3, "large entry must cache on second hit")
+  _ = cache.image(for: 1) {{ draws += 1; return makeImg(4, 4) }}! // touch key 1 (reused=true)
+  _ = cache.image(for: 3) {{ draws += 1; return makeImg(4, 4) }}! // evicts one entry under entryLimit=2
+  precondition(draws == 4)
+}}
+MainActor.assumeIsolated {{ runAll() }}
+"#,
+        shadow_wire = {
+            exact_scene::shadow::encode_base64_wire(&[exact_scene::shadow::ShadowLayer {
+                offset_x: 1.0,
+                offset_y: 2.0,
+                blur: 8.0,
+                spread: 1.5,
+                light_rgba: 0x0000_0028,
+                dark_rgba: 0x0000_0055,
+                inset: false,
+            }])
+            .unwrap()
+        },
+    );
+    run_appkit(&[&harness]);
+}

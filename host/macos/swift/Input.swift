@@ -107,6 +107,7 @@ extension SessionView {
     if resting, appDefersRestingPointer(hit) { return }
     if let motion { pointerInput.moved(self, motion, hit) }
     updateHover(hit)
+    let previousCursor = currentCursor
     if let cursor = pointerInput.cursor(hit) {
       currentCursor = cursor
     } else if hit == nil {
@@ -120,7 +121,9 @@ extension SessionView {
     } else {
       currentCursor = .arrow
     }
-    currentCursor.set()
+    if currentCursor !== previousCursor || NSCursor.current !== currentCursor {
+      currentCursor.set()
+    }
   }
 
   func refreshPointerTarget() {

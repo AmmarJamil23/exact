@@ -115,26 +115,47 @@ class SceneBoxView: SceneIdentifiedView {
     super.scrollWheel(with: event)
   }
 
-  func resetForRecycle(newId: UInt32) {
-    NativeGradient.clear(self)
+  fileprivate func resetBoxFieldsForLiveRecycle(newId: UInt32) {
+    if NativeGradient.current(self) != nil {
+      NativeGradient.clear(self)
+      painted = nil
+    }
     backgroundTransition.reset()
-    (nodeId, paint, headerFace) = (newId, nil, MacHeaderFace())
+    if headerFace.pinned || groupedLines.shape != nil || appearance != nil { painted = nil }
+    (nodeId, headerFace) = (newId, MacHeaderFace())
     incarnation &+= 1
-    groupedLines.clear()
+    if groupedLines.shape != nil { groupedLines.clear() }
     (pointerEventsNone, isDisabled, isPressable, isFocusableNode) = (false, false, false, false)
     (isHoveringNode, listensHover, listensKey, listensContextMenu) = (false, false, false, false)
     (pointerTarget, hitSlop) = (MacPointerTarget(), NSEdgeInsets())
     syncAccessibility(role: .group, label: "", identifier: "", enabled: true)
     if appearance != nil { appearance = nil }
     removeAppMaterialFromBox(self)
-    applyClip(nil)
+    if clipMaskLayer != nil { applyClip(nil) }
+    if let layer {
+      if layer.mask != nil || layer.masksToBounds {
+        (layer.mask, layer.masksToBounds, painted) = (nil, false, nil)
+      }
+      if layer.zPosition != 0 { layer.zPosition = 0 }
+      if layer.shadowOpacity != 0 { layer.shadowOpacity = 0 }
+      if layer.shadowPath != nil { layer.shadowPath = nil }
+    }
+  }
+
+  /// Same-revision recycle immediately followed by `configureView`: keep matching layer state.
+  func resetForLiveRecycle(newId: UInt32) {
+    guard type(of: self) == SceneBoxView.self else {
+      resetForRecycle(newId: newId)
+      return
+    }
+    resetBoxFieldsForLiveRecycle(newId: newId)
+  }
+
+  func resetForRecycle(newId: UInt32) {
+    resetBoxFieldsForLiveRecycle(newId: newId)
+    paint = nil
     MacBoxBorder.clear(&borderLayers)
     (fillLayer, painted, paintedBounds) = (nil, nil, .null)
-    if let layer {
-      (layer.mask, layer.masksToBounds, layer.zPosition, layer.shadowOpacity, layer.shadowPath) = (
-        nil, false, 0, 0, nil
-      )
-    }
     needsDisplay = true
   }
 
@@ -199,11 +220,11 @@ class SceneBoxView: SceneIdentifiedView {
     let bg = dark ? p.background_dark : p.background_light
     let bgColor: CGColor? = (bg & 255) == 0 ? nil : packedCGColor(bg)
     let border = MacBoxBorder(p, dark: dark)
-    let t = border.widths[0]
+    let t = border.uniformWidth
     if border.uniform {
       MacBoxBorder.clear(&borderLayers)
       let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
-      let bColor = t > 0 ? packedCGColor(border.sideRgba[0]) : nil
+      let bColor = t > 0 ? packedCGColor(border.uniformRgba) : nil
       if clampedR > 0 && !clips && (bgColor != nil || bColor != nil || hasLayerExtras) {
         MacBoxBorder.paintUniform(layer)
         MacBoxBorder.paintUniform(
@@ -244,6 +265,9 @@ class SceneBoxView: SceneIdentifiedView {
 
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
+    if let prev = painted, prev.dark == macViewIsDark(self), !prev.header.pinned, !hasLayerExtras {
+      return
+    }
     painted = nil
     needsDisplay = true
   }
@@ -516,7 +540,7 @@ final class MacButtonFace: NSView {
 
 func macCaptionColor(_ light: UInt32, _ dark: UInt32) -> NSColor {
   NSColor(name: nil) { appearance in
-    packedNSColor(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light)
+    packedNSColor(macAppearanceIsDark(appearance) ? dark : light)
   }
 }
 
@@ -665,13 +689,27 @@ class SceneControlView: MacChoiceBox {
     }
     super.keyDown(with: event)
   }
-  override func resetForRecycle(newId: UInt32) {
-    super.resetForRecycle(newId: newId)
+  private func resetControlFields() {
     bindDragLink(self, nil, nil)
     (onPress, pressed) = (nil, false)
     if choiceSelected { setAccessibilitySelected(false) }
     clearNativeButton()
     (isPressable, isFocusableNode) = (true, true)
+  }
+
+  override func resetForLiveRecycle(newId: UInt32) {
+    guard type(of: self) == SceneControlView.self else {
+      resetForRecycle(newId: newId)
+      return
+    }
+    resetBoxFieldsForLiveRecycle(newId: newId)
+    if pressed || choiceSelected || face != nil { invalidateLayer() }
+    resetControlFields()
+  }
+
+  override func resetForRecycle(newId: UInt32) {
+    super.resetForRecycle(newId: newId)
+    resetControlFields()
   }
 }
 
