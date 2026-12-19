@@ -84,6 +84,20 @@ impl From<StartRefused> for Phase {
     }
 }
 
+unsafe fn cstr_os<'a>(ptr: *const c_char) -> std::borrow::Cow<'a, std::ffi::OsStr> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::borrow::Cow::Borrowed(std::ffi::OsStr::from_bytes(CStr::from_ptr(ptr).to_bytes()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::borrow::Cow::Owned(std::ffi::OsString::from(
+            CStr::from_ptr(ptr).to_string_lossy().into_owned(),
+        ))
+    }
+}
+
 /// # Safety
 /// Both paths are readable and NUL-terminated. The measurer is callable on the owning
 /// thread until drop. The signal context transfers once, even on immediate refusal.
@@ -124,9 +138,8 @@ pub unsafe extern "C" fn exact_origin_begin(
         let wake = probe_wake.clone();
         move || wake()
     };
-    let path = PathBuf::from(CStr::from_ptr(path).to_string_lossy().into_owned());
-    let envelope_path = CStr::from_ptr(envelope_path).to_string_lossy();
-    let result = match std::fs::read(envelope_path.as_ref()) {
+    let path = PathBuf::from(cstr_os(path).into_owned());
+    let result = match std::fs::read(&*cstr_os(envelope_path)) {
         Ok(envelope) => exact_apple_origin_start(
             envelope,
             path,

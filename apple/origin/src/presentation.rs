@@ -287,12 +287,17 @@ impl Presentation {
     }
 
     fn post_scroll(&mut self, record: Observation, value: Vec<u8>) -> bool {
-        let sent = self.verdict(
-            "check the displayed scroll target",
-            |engine| engine.post(Event::Observed { record, value }),
-            &[Verdict::Queued],
-        );
-        sent && self.run()
+        let verdict = self
+            .started
+            .engine
+            .0
+            .post(Event::Observed { record, value });
+        if verdict != Verdict::Queued {
+            self.post_released();
+            self.error = format!("{verdict:?}; check the displayed scroll target");
+            return false;
+        }
+        self.run()
     }
 
     fn run(&mut self) -> bool {
