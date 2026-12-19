@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Targets accepted by the Contract build command.
-pub const MODULE_TARGETS: &[&str] = &["ios", "macos", "tvos", "android", "web", "linux", "windows"];
+pub use exact_plan::page::PLATFORMS as MODULE_TARGETS;
 
 fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
     plan.modules.iter().filter_map(|row| {

@@ -6,6 +6,8 @@ pub(crate) mod exact_runner;
 
 #[path = "it/corpus.rs"]
 mod corpus;
+#[path = "behavior/platform.rs"]
+mod platform;
 
 #[path = "it/rejects.rs"]
 mod rejects;

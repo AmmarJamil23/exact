@@ -427,6 +427,39 @@ fn compile_loaded_lowered_with_holes(
         ret.keep_paths(sources.paths());
     }
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
+    platform::select(&file, None).map_err(|e| sources.resolve(e))?;
+    let selected = match sources.platform {
+        Some(host) => platform::select(&file, Some(host)).map_err(|e| sources.resolve(e))?,
+        None => None,
+    };
+    let (file, original) = if let Some(mut selected) = selected {
+        // Validate the original tree, including structural checks that depend on
+        // expansion. Only the selected tree reaches admission and publication.
+        compile_file_lowered_with_holes(
+            cx,
+            &file,
+            (Some(&app_root), Some(&manifest.json)),
+            strings.clone(),
+            (CaptureSites::None, profile, port, tier),
+            None,
+            None,
+            None,
+            declared_views.clone(),
+        )
+        .map_err(|errors| {
+            errors
+                .into_iter()
+                .map(|e| sources.resolve(e))
+                .collect::<Vec<_>>()
+        })?;
+        platform::prune_children(&mut selected);
+        (selected, Some(file))
+    } else {
+        (file, None)
+    };
+    if sources.platform.is_some() && capture.is_mapped() {
+        sources.forwarded = platform::forwarded(&file);
+    }
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
         if let Some(routes) = &file.routes {
@@ -599,7 +632,7 @@ fn compile_loaded_lowered_with_holes(
         lowered,
         sites
             .filter(|_| !checking)
-            .map(|sites| SourceMap::new(sites, sources, &app_root, file)),
+            .map(|sites| SourceMap::new(sites, sources, &app_root, original.unwrap_or(file))),
     ))
 }
 
@@ -695,6 +728,7 @@ pub(crate) fn compile_file_lowered<'a>(
     finalize_account: Option<&'a mut FinalizeAccount<'a>>,
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
+    platform::select(file, None)?;
     compile_file_lowered_with_holes(
         &mut cx,
         file,

@@ -583,6 +583,15 @@ impl SourceMap {
         Some((self.sources.path(site.span), (site.span, site.end)))
     }
 
+    /// Elements with authored hover or focus-visible paint.
+    pub fn look_sources(&self) -> impl Iterator<Item = (&Path, Span)> {
+        self.sites
+            .nodes
+            .iter()
+            .filter(|site| !site.looks.is_empty())
+            .map(|site| (self.sources.path(site.span), site.span))
+    }
+
     /// The authored attribute responsible for a binding, including a pressed-state style.
     pub fn binding_source(
         &self,

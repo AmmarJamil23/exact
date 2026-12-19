@@ -116,7 +116,16 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-18)
+## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+
+- **Local page platform comparisons** (LLP 1207 D8, LLP 1258.003 D4).
+  Granted on 2026-12-19 under the owner's delegation, pending ratification.
+  The consumer is a shared two-route client shell with web pointer styles
+  and native pull to refresh. For a named target the Contract compiler may
+  admit only the arm selected by a comparison of the component's own
+  unconditional `exactPage().platform` with a host name. The waiver covers
+  no new syntax, general constant propagation or propagation through
+  props or injections.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,

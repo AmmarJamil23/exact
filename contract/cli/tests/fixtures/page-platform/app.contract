@@ -1,0 +1,32 @@
+routes nav:
+  home "/"
+  detail "/detail"
+type Page = { platform: string }
+component App:
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      Frame():
+        text top(nav).name
+        Counter()
+
+component Frame:
+  slot
+  resource page = exactPage() as shape Page
+  derive platform = page.platform
+  derive isWeb = !(platform != "web")
+  view:
+    if isWeb && ("web" == page.platform || page.platform == "ios"):
+      column testId="WebWrap":
+        children
+    else:
+      row testId="NativeWrap":
+        children
+
+component Counter:
+  state n = 0
+  action tap:
+    n = n + 1
+  view:
+    button (`Clicks ${n}`) testId="SlotFill" press=tap

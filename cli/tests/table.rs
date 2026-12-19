@@ -12,6 +12,8 @@ mod ios;
 mod macos;
 #[path = "support/mobile.rs"]
 mod mobile;
+#[path = "table/platform.rs"]
+mod platform;
 #[path = "table/reference.rs"]
 mod reference;
 mod support;

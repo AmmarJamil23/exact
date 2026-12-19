@@ -55,6 +55,7 @@ pub use grants::kept_names as kept_secret_names;
 /// `semantics/README.md`).
 pub mod lean;
 mod lowered;
+mod platform;
 use lowered::{
     compile_file_inline, compile_file_once, compile_loaded, compile_path_warned,
     compile_path_warned_inline,

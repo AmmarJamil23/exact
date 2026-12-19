@@ -54,6 +54,8 @@ thread_local! {
 #[derive(Clone)]
 pub(crate) struct Sources {
     pub(crate) allow_web_options: bool,
+    pub(crate) platform: Option<&'static str>,
+    pub(crate) forwarded: std::collections::BTreeSet<(u32, u32)>,
     /// Watch plans share GUI lowering but have their own root and tools.
     pub(crate) watch_entry: bool,
     paths: Vec<PathBuf>,
@@ -720,6 +722,8 @@ impl<'a, 'b> Loader<'a, 'b> {
             root_given: path.to_path_buf(),
             sources: Sources {
                 allow_web_options: false,
+                platform: None,
+                forwarded: Default::default(),
                 watch_entry: false,
                 paths: vec![first],
                 origins: vec![Origin::App],

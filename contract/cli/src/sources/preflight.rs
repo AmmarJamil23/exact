@@ -664,6 +664,26 @@ impl Loader<'_, '_> {
             }
         }
         let mut imports = self.admission_scopes();
+        // Image and provider preflight precede file merging. Inspect the same
+        // selection here, then restore the full sources for language checks.
+        let mut originals = Vec::new();
+        if primary {
+            self.sources.platform = MODULE_TARGETS
+                .iter()
+                .copied()
+                .find(|&name| target == Some(name));
+            if let Some(host) = self.sources.platform {
+                for (id, unit) in self.units.iter_mut().enumerate() {
+                    match crate::platform::select(&unit.file, Some(host)) {
+                        Ok(Some(file)) => {
+                            originals.push((id, std::mem::replace(&mut unit.file, file)))
+                        }
+                        Ok(None) => {}
+                        Err(e) => self.edge_errors.push(e),
+                    }
+                }
+            }
+        }
         let (roots, reached) = self.reached(imports.as_ref(), primary, &names);
         let mut tags = BTreeSet::new();
         let functions = std::cell::LazyCell::new(|| {
@@ -713,7 +733,11 @@ impl Loader<'_, '_> {
             }
         }
         let before = self.units.len();
-        if let Err(errors) = self.load_view_packages(&tags) {
+        // The unselected tags still need declarations for type checking.
+        let unselected_views = originals
+            .iter()
+            .any(|(_, file)| !contract_lower::module_tags(file).is_empty());
+        if let Err(errors) = self.load_view_packages(&tags, unselected_views) {
             self.edge_errors.extend(errors);
         }
         if self.units.len() != before {
@@ -739,6 +763,9 @@ impl Loader<'_, '_> {
                 }
                 Err(errors) => self.edge_errors.extend(errors),
             }
+        }
+        for (id, file) in originals {
+            self.units[id].file = file;
         }
         calls.extend(tags);
         calls.extend(

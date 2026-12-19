@@ -105,10 +105,11 @@ pub(super) fn prefer_style_refusals(
 }
 
 fn ios_module_refusal(
-    plan: &Plan,
+    ctx: &AdmissionContext<'_>,
     ids: &BTreeSet<AdmissionSite>,
     ranges: Vec<Range>,
 ) -> Diagnostic {
+    let plan = ctx.plan;
     let mut calls = BTreeSet::new();
     for row in &plan.modules {
         let source = plan.sources[row.source.0 as usize].name;
@@ -123,6 +124,7 @@ fn ios_module_refusal(
         "The iOS host has no linked provider for {calls}. Grants cannot add a provider. {repair}"
     );
     host_finding(
+        ctx.map,
         message,
         Some("modules.send".into()),
         Some(repair.into()),
@@ -170,7 +172,7 @@ pub(super) fn push_admission_missing(
         .filter(|_| ctx.host == "ios" && missing.contains_key("modules.send"))
         .map(|ids| {
             let ranges = mapped_ranges(ctx, &sources, ids);
-            (ids, ios_module_refusal(ctx.plan, ids, ranges))
+            (ids, ios_module_refusal(ctx, ids, ranges))
         });
     for (key, &count) in missing {
         if key == "modules.send" && module.is_some() {
@@ -195,7 +197,7 @@ pub(super) fn push_admission_missing(
             msg.push_str("; fix: ");
             msg.push_str(h);
         }
-        let finding = host_finding(msg, Some(key.clone()), hint, ranges);
+        let finding = host_finding(ctx.map, msg, Some(key.clone()), hint, ranges);
         if let Some((ids, root)) = &mut module {
             if module_consequence(ctx.plan, key, admission_sites, ids) {
                 root.consequences.push(finding);
@@ -211,11 +213,18 @@ pub(super) fn push_admission_missing(
 }
 
 pub(super) fn host_finding(
-    message: String,
+    map: &contract::SourceMap,
+    mut message: String,
     key: Option<String>,
     hint: Option<String>,
     mut ranges: Vec<Range>,
 ) -> Diagnostic {
+    if let Some(note) = ranges
+        .iter()
+        .find_map(|r| map.platform_hint(&r.file, r.line))
+    {
+        message.push_str(note);
+    }
     let mut diag = Diagnostic::new(ids::CHECK_FINDING, message);
     diag.actual = key;
     diag.expected = hint;
@@ -299,6 +308,9 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
+    if key == "table.looks" {
+        return ctx.map.look_sources().filter_map(to_range).collect();
+    }
     if key == "table.tools" {
         return ctx.map.tool_names().filter_map(to_range).collect();
     }
