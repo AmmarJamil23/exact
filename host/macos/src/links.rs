@@ -4,7 +4,9 @@
 mod updates;
 
 use crate::build::SelectedPlan;
-use exact_apple_tool::build::{carrier_bindings, LinkSelection, TIER2_TEXT_C_HEADER};
+use exact_apple_tool::build::{
+    carrier_bindings, link_wall_clock, LinkSelection, TIER2_TEXT_C_HEADER,
+};
 
 macro_rules! swift_link {
     ($out:expr, $enabled:expr, $name:literal else $stub:literal) => {{
@@ -583,11 +585,18 @@ func appTransportProbeMetrics(_ host: SessionView) -> [String: Any]? {{ (host.tr
     }
     swift.push_str("  return Array(url.utf8).withUnsafeBufferPointer { exact_session_open(session, $0.baseAddress, $0.count) }\n}\n");
 
-    // Live clock & deadline wake (`P9`: no-ops when the plan declares no timers/debounces).
+    let observer = if selected.archive_plan.wall_clock {
+        link_wall_clock(header, swift, selected.worker_engine, selected.origin);
+        swift.push_str(include_str!("../swift/WallClock.swift"));
+        "observeWallClock(host)"
+    } else {
+        ""
+    };
     if selected.clock {
         let frame_paced = selected.frame_timers;
         swift.push_str(&format!(
-            r#"func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+            r#"@MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
+  {observer}
   _ = exact_session_live_clock(session, macHostNowMs)
   host.wakeStorage = MacWakeHost(framePaced: {frame_paced})
 }}
@@ -599,16 +608,14 @@ func cancelAppClock(_ host: SessionView) {{
 "#
         ));
         swift.push_str(if selected.captured.is_some_and(|c| c.clock) {
-            r#"func queryAppDeadline(_ session: UnsafeMutableRawPointer, _ now: Double, _ at: UnsafeMutablePointer<Double>, _ leeway: UnsafeMutablePointer<Double>, _ token: UnsafeMutablePointer<OpaquePointer?>) -> Bool {
-  exact_session_deadline(session, now, at, leeway, token)
-}
+            r#"let queryAppDeadline = exact_session_deadline
+let releaseAppDeadlineArm = exact_armed_deadline_release
 func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
   guard let token else { return false }
   var ran = false
   _ = exact_session_wake(session, token, now, &ran)
   return ran
 }
-func releaseAppDeadlineArm(_ token: OpaquePointer) { exact_armed_deadline_release(token) }
 func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
   guard let lhs, let rhs else { return lhs == nil && rhs == nil }
   return exact_armed_deadline_same(lhs, rhs)
@@ -619,27 +626,27 @@ func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool {
   token.pointee = nil
   return exact_session_deadline(session, now, at, leeway)
 }
-func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool { exact_session_wake(session, now) }
+func postAppWake(_ session: UnsafeMutableRawPointer, _ token: OpaquePointer?, _ now: Double) -> Bool {
+  exact_session_wake(session, now)
+}
 @inline(__always) func releaseAppDeadlineArm(_ token: OpaquePointer) {}
 @inline(__always) func sameAppDeadlineArm(_ lhs: OpaquePointer?, _ rhs: OpaquePointer?) -> Bool { true }
 "#
         });
     } else {
-        swift.push_str(
-            r#"@inline(__always) func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {}
-@inline(__always) func rearmAppClock(_ host: SessionView) {}
-@inline(__always) func cancelAppClock(_ host: SessionView) {}
-"#,
-        );
+        swift.push_str(&format!(
+            r#"@inline(__always) @MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{ {observer} }}
+@inline(__always) func rearmAppClock(_ host: SessionView) {{}}
+@inline(__always) func cancelAppClock(_ host: SessionView) {{}}
+"#
+        ));
     }
 }
 
 fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
     for (name, enabled) in [
         ("macosHasTypography", selected.typography),
-        ("macosHasNativeHints", selected.native_hints),
         ("macosHasSceneAdmission", selected.scene_admission),
-        ("macosHasAppearance", selected.appearance),
         ("macosHasVisualEffects", selected.visual_effects),
         ("macosHasScrollIndicators", selected.scroll_indicators),
         ("macosHasSnap", selected.snap),
@@ -651,7 +658,6 @@ fn emit_feature_flags_and_rows(selected: &SelectedPlan, swift: &mut String) {
         ("macosHasNavChrome", selected.nav_chrome),
         ("macosHasHrefs", selected.hrefs),
         ("macosHasMaterial", selected.material),
-        ("macosHasContextMenus", selected.context_menus),
         ("macosHasMultiWindow", selected.multi_window),
         ("macosUsesOrigin", selected.origin),
     ] {
@@ -890,7 +896,6 @@ func macFieldNodeId(_ view: NSView) -> UInt32? {
   return nil
 }
 func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) { host.deliverFieldSubmit(nodeId: id) }
-func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) { host.deliverFieldFocus(nodeId: id, focused: focused) }
 @MainActor func configureMacFieldView(
   _ view: NSView, _ id: UInt32, _ node: ExactSceneNode, _ snapshot: Snapshot, _ host: SessionView,
   _ disabled: Bool, _ inert: Bool, _ testId: String?, _ fonts: inout MacUpdateFonts
@@ -1006,7 +1011,6 @@ func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) { 
 @inline(__always) func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?) -> Bool { false }
 @inline(__always) func macFieldNodeId(_ view: NSView) -> UInt32? { nil }
 @inline(__always) func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {}
-@inline(__always) func deliverAppFieldFocus(_ host: SessionView, _ id: UInt32, _ focused: Bool) {}
 @inline(__always) func configureMacFieldView(
   _ view: NSView, _ id: UInt32, _ node: ExactSceneNode, _ snapshot: Snapshot, _ host: SessionView,
   _ disabled: Bool, _ inert: Bool, _ testId: String?, _ fonts: inout MacUpdateFonts
@@ -1062,9 +1066,7 @@ func resetRecycledMacGlyphText(_ view: NSView, _ snapshot: Snapshot?, _ id: UInt
     } else {
         swift.push_str(
             r#"@inline(__always) func hasGlyphLinesRow(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
-@inline(__always) func readGlyphLinesWire(_ snapshot: Snapshot, _ id: UInt32) -> String { "" }
 @inline(__always) func addGlyphTextTouched(_ set: inout Set<UInt32>, _ revision: Revision) {}
-@inline(__always) func macTier2FontRef(_ session: UnsafeMutableRawPointer, _ face: UInt32, _ sizeBits: UInt32) -> UnsafeRawPointer? { nil }
 @inline(__always) func makeMacGlyphTextView() -> NSView { SceneTextView(frame: .zero) }
 @inline(__always) func isMacGlyphTextView(_ view: NSView) -> Bool { false }
 @inline(__always) func configureMacGlyphTextView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, _ host: SessionView, _ testId: String?) -> Bool { false }

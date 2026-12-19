@@ -1,15 +1,4 @@
 import AppKit
-import Foundation
-
-/// Single-line (`NSTextField` / `NSSecureTextField`) and multiline (`NSTextView`) inputs on macOS
-/// implementing Exact 2's battle-tested AppKit editor lessons (`Traps 12, 13, 14, 15, 18`):
-/// - Never overrides `draw(_:)` on `FieldEditor` or `SceneTextAreaView` (stays on TextKit 2).
-/// - Tracks `currentEditor()?.hasMarkedText()` on `NSTextField`'s shared field editor and holds
-///   controlled `value` updates in `pendingValue` until IME composition ends.
-/// - Implements explicit `undo:` / `redo:` on multiline `SceneTextAreaView` backed by its own
-///   `UndoManager` so ⌘Z never hits the empty `NSWindow` undo manager.
-/// - Never touches `field.alignment` / `placeholderString` while `currentEditor() != nil` without
-///   preserving editing state, and clamps selection ranges after `makeFirstResponder`.
 
 @MainActor func addMacPlainPaste(to menu: NSMenu) {
   let paste = menu.addItem(
@@ -94,15 +83,23 @@ struct MacWritingSettings: Equatable {
 }
 
 extension NSTextField {
+  func installLineCell(_ cell: NSTextFieldCell) {
+    self.cell = cell
+    isEditable = true
+    isSelectable = true
+    isBezeled = true
+    bezelStyle = .roundedBezel
+    drawsBackground = true
+    usesSingleLineMode = true
+  }
+
   func applyPlaceholder(_ text: String, colour: NSColor?, dark: Bool = false) {
     if !text.isEmpty {
       let resolved: NSColor
       if let colour {
         resolved = colour
       } else if !isBezeled && !isBordered {
-        // Unbezeled custom-styled `NSTextField` renders plain `placeholderString` at near-full
-        // foreground contrast; supply a muted adaptive placeholder colour matching `SceneTextAreaView`
-        // (`Wave 4b B5`).
+        // AppKit draws plain placeholders at nearly full contrast in a bare field.
         resolved =
           dark
           ? NSColor(srgbRed: 0.62, green: 0.65, blue: 0.71, alpha: 0.78)
@@ -194,8 +191,7 @@ extension MacInsetCell {
   }
 }
 
-/// Custom cell snapping single-line baseline to backing pixels so focus does not shift text
-/// upward by 0.5–1 pt on Retina displays (`Exact2 #3902`, `Trap 13`).
+/// Snap the baseline to backing pixels to keep the text in place on focus.
 final class SceneTextFieldCell: NSTextFieldCell, MacInsetCell {
   var edges = NSEdgeInsets()
   var pendingAlignment: NSTextAlignment?
@@ -248,7 +244,7 @@ final class SceneTextFieldCell: NSTextFieldCell, MacInsetCell {
   }
 }
 
-final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
+final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface, MacSingleLine {
   var edgeLayers: MacBorderLayers?
 
   override func layout() {
@@ -293,13 +289,7 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
-    cell = SceneTextFieldCell(textCell: "")
-    isEditable = true
-    isSelectable = true
-    isBezeled = true
-    bezelStyle = .roundedBezel
-    drawsBackground = true
-    usesSingleLineMode = true
+    installLineCell(SceneTextFieldCell(textCell: ""))
     lineBreakMode = .byTruncatingTail
     focusRingType = .default
     delegate = self
@@ -333,13 +323,7 @@ final class SceneTextField: NSTextField, NSTextFieldDelegate, MacBorderSurface {
   func controlTextDidEndEditing(_ obj: Notification) { lineEnded() }
 
   func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-    host?.prepareFieldTraversal(sel, editor: textView)
-    if sel == #selector(NSResponder.insertNewline(_:)) {
-      if textView.hasMarkedText() { return false }
-      host?.deliverFieldSubmit(nodeId: nodeId)
-      return true
-    }
-    return false
+    handleLineCommand(sel, in: textView)
   }
 }
 
@@ -385,14 +369,9 @@ extension MacSingleLine {
 
   func lineChanged() {
     guard !writingValue, !isComposing else { return }
-    // User committed or typed live text; drop any older deferred controlled value from composition.
+    // A committed edit supersedes any app value deferred during composition.
     pendingValue = nil
-    // For change-only fields the authored value stays at the last commit.
-    // Reapplying it during a style refresh must leave the draft alone.
-    if !changeOnly {
-      lastAuthoredValue = draftText
-      host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
-    }
+    publishLineChange()
   }
 
   func lineEnded() {
@@ -900,13 +879,7 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
-    cell = SceneSecureTextFieldCell(textCell: "")
-    isEditable = true
-    isSelectable = true
-    isBezeled = true
-    bezelStyle = .roundedBezel
-    drawsBackground = true
-    usesSingleLineMode = true
+    installLineCell(SceneSecureTextFieldCell(textCell: ""))
     delegate = self
   }
 
@@ -939,11 +912,7 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   }
 
   func controlTextDidChange(_ obj: Notification) {
-    guard !writingValue else { return }
-    if !changeOnly {
-      lastAuthoredValue = draftText
-      host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
-    }
+    if !writingValue { publishLineChange() }
   }
 
   func controlTextDidEndEditing(_ obj: Notification) {
@@ -956,13 +925,7 @@ final class SceneSecureTextField: NSSecureTextField, NSTextFieldDelegate, MacBor
   }
 
   func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
-    host?.prepareFieldTraversal(sel, editor: textView)
-    if sel == #selector(NSResponder.insertNewline(_:)) {
-      if textView.hasMarkedText() { return false }
-      host?.deliverFieldSubmit(nodeId: nodeId)
-      return true
-    }
-    return false
+    handleLineCommand(sel, in: textView)
   }
 }
 
@@ -990,9 +953,22 @@ extension MacTextDraft {
     lastAuthoredValue = previous
     return false
   }
-}
 
-extension SceneTextField: MacSingleLine {}
+  func handleLineCommand(_ sel: Selector, in editor: NSTextView) -> Bool {
+    host?.prepareFieldTraversal(sel, editor: editor)
+    if sel != #selector(NSResponder.insertNewline(_:)) || editor.hasMarkedText() { return false }
+    host?.deliverFieldSubmit(nodeId: nodeId)
+    return true
+  }
+
+  func publishLineChange() {
+    // A style refresh needs the last committed value to recognize an unchanged binding.
+    guard !changeOnly else { return }
+    let value = draftText
+    lastAuthoredValue = value
+    host?.deliverFieldText(nodeId: nodeId, value: value)
+  }
+}
 
 extension SceneSecureTextField: MacTextDraft {
   var draftText: String { currentEditor()?.string ?? stringValue }

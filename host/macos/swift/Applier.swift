@@ -849,8 +849,9 @@ extension SessionView {
       focusChanged = true
       return (view, !reused)
     }
+    let existing = views[id]
     func reuse(_ matches: (NSView) -> Bool, make: () -> NSView) -> (NSView, Bool) {
-      if let existing = views[id], matches(existing) { return (existing, false) }
+      if let existing, matches(existing) { return (existing, false) }
       retireView(id)
       return install(make())
     }
@@ -875,16 +876,13 @@ extension SessionView {
 
     if isImageSceneKind(node.kind) { return reuse(isMacImageView) { makeMacImageView(id) } }
     if isSvgSceneKind(node.kind) { return reuse(isMacVectorView) { makeMacVectorView(id) } }
-    if let surface = macReaderView(node.kind, views[id]) ?? macNativeView(node.kind, views[id]) {
+    if let surface = macReaderView(node.kind, existing) ?? macNativeView(node.kind, existing)
+      ?? macFormControlView(node.kind, existing, id)
+    {
       return reuse({ $0 === surface }) { surface }
     }
     if isVideoSceneKind(node.kind) { return reuse(isMacVideoView) { makeMacVideoView(id) } }
     if isWorldSceneKind(node.kind) { return reuse(isMacWorldView) { makeMacWorldView() } }
-    if isFormControlSceneKind(node.kind) {
-      return reuse({ matchesMacFormControlView($0, kind: node.kind) }) {
-        makeMacFormControlView(id, kind: node.kind, host: self)
-      }
-    }
     let kind = SceneKind(rawValue: node.kind) ?? .box
     let wantedType: NSView.Type
     switch kind {
@@ -893,7 +891,7 @@ extension SessionView {
         return reuse({ $0 is SceneLinkTextView }) { SceneLinkTextView(nodeId: id, frame: .zero) }
       }
       let wantGlyph = hasGlyphLinesRow(snapshot, id)
-      if let existing = views[id],
+      if let existing,
         wantGlyph ? isMacGlyphTextView(existing) : (existing is SceneTextView)
       {
         return (existing, false)
@@ -907,7 +905,7 @@ extension SessionView {
     case .field:
       let multiline = (node.flags & SceneFlag.fieldMultiline) != 0
       let hints = multiline ? nil : snapshotFieldHints(snapshot, id)
-      if let existing = views[id],
+      if let existing,
         matchesMacFieldView(existing, multiline: multiline, hints: hints)
       {
         return (existing, false)
@@ -926,7 +924,7 @@ extension SessionView {
         (node.flags & SceneFlag.pressable != 0) ? AppSceneControl.self : SceneBoxView.self
     }
 
-    if let existing = views[id], type(of: existing) == wantedType { return (existing, false) }
+    if let existing, type(of: existing) == wantedType { return (existing, false) }
     retireView(id)
     if wantedType == SceneProgressView.self { return install(SceneProgressView(nodeId: id)) }
     if wantedType == AppSceneControl.self {

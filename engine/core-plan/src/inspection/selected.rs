@@ -157,3 +157,23 @@ pub(super) fn check_sheet_rows(p: &Plan, apple: bool, a: &mut Admission) {
         }
     }
 }
+
+pub(super) fn check_window_slots(
+    p: &Plan,
+    links: &Links,
+    a: &mut Admission,
+    site: &mut impl FnMut(AdmissionSite, &str),
+) {
+    let mut filled = alloc::collections::BTreeSet::new();
+    let windows = lists::window_arms(p, links, &mut filled);
+    for slot in p.component_slots.rows() {
+        if let Some(list) = slot
+            .arm
+            .and_then(|a| windows.get(a.0 as usize).copied().flatten())
+            .filter(|_| filled.contains(&slot.def))
+        {
+            site(AdmissionSite::Node(list), "list.window-slot");
+            a.count_str("list.window-slot", 1, false);
+        }
+    }
+}

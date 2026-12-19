@@ -228,6 +228,10 @@ macro_rules! text_edit_call {
     };
 }
 
+fn style_candidate(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    old.width == new.width && (new.position != 2 || old.insets[0] == new.insets[0])
+}
+
 impl CoreLayoutDriver {
     /// Return the job and its driver records to a queue the closing host can poll.
     pub fn retire(mut self) -> LayoutReleases {
@@ -755,9 +759,10 @@ impl CoreLayoutDriver {
         style: &ComputedStyle,
         existing: Option<&Rc<ComputedStyle>>,
     ) -> Result<(Rc<ComputedStyle>, Rc<BoxStyle>), CoreFault> {
+        // Absolute rows often differ only in the top inset near the end of the style.
         let same = |(k, computed, _): &(LayoutKind, Rc<ComputedStyle>, _)| {
             *k == kind
-                && computed.width == style.width
+                && style_candidate(computed, style)
                 && computed.padding[0] == style.padding[0]
                 && computed.font_size == style.font_size
                 && **computed == *style

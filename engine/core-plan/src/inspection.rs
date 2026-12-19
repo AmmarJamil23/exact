@@ -1013,6 +1013,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 if b.id == PropId::SemanticTag as u16
                     && direct(code_at(b.expr), Opcode::Str)
                         .is_some_and(|s| p.str(exact_plan::StrId(s)) == "audio")
+                    && (host != AdmissionHost::UIKit || !native_tables::foreground_audio(p, &n))
                 {
                     a.count_str("node.Audio", 1, true);
                 }
@@ -1437,18 +1438,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     // Mount selects windows from SELECT even when a controls host masks them.
     if const { SELECT & WINDOWS != 0 && SELECT & COMPONENTS != 0 } && !p.component_slots.is_empty()
     {
-        let mut filled = BTreeSet::new();
-        let windows = lists::window_arms(p, &links, &mut filled);
-        for slot in p.component_slots.rows() {
-            if let Some(list) = slot
-                .arm
-                .and_then(|a| windows.get(a.0 as usize).copied().flatten())
-                .filter(|_| filled.contains(&slot.def))
-            {
-                site(AdmissionSite::Node(list), "list.window-slot");
-                a.count_str("list.window-slot", 1, false);
-            }
-        }
+        selected::check_window_slots(p, &links, &mut a, &mut site);
     }
     // Only unproved children count as missing. The generator also needs the proved uses.
     a.count_str(POSITIONED_VIEWPORT_GEOMETRY, zero_minima, true);

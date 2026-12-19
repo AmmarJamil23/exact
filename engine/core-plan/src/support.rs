@@ -123,18 +123,18 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
 }
 
 /// Both Apple hosts read property transitions. Android canvas also presents
-/// layout transitions and planar rotations on painted leaves.
+/// layout transitions, planar rotations on painted leaves, and content-sized textareas.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let apple = uikit || host == crate::AdmissionHost::AppKit;
     let canvas = host == crate::AdmissionHost::AndroidCanvas;
-    let motion = apple || canvas;
+    let apple_canvas = apple || canvas;
     match key {
         "prop.navigationHistory" if host == crate::AdmissionHost::AppKit => Some(Column(
             crate::vocab::PropId::NavigationHistory as u16,
             K::Str,
         )),
         "style.transition" if !apple => Some(Metadata),
-        "style.field_sizing" | "style.background_image" if !apple => None,
+        "style.background_image" if !apple => None,
         "handlers.event.toggle" | "command.showPopover" | "command.hidePopover"
             if host != crate::AdmissionHost::AppKit =>
         {
@@ -149,7 +149,8 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "style.resize" if host != crate::AdmissionHost::AppKit => None,
         #[cfg(any(not(exact_core_product), exact_vectors))]
         "style.transform" if !canvas => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !motion => None,
+        "style.field_sizing" if !apple_canvas => None,
+        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]
         "style.control_size" if !uikit => None,

@@ -539,7 +539,6 @@ final class MacMenuHost: NSObject, NSMenuDelegate {
   func menuDidClose(_ menu: NSMenu) {
     if activeContextMenu === menu { activeContextMenu = nil }
   }
-
   /// Each owner contributes at most once to each chord, even if both side tables
   /// describe it. Publish the empty index too when the final command disappears.
   @MainActor

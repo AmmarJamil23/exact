@@ -296,6 +296,7 @@ fn seeded_opcode_claim_is_refused_by_translation() {
 
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
+    use exact_core::style_ir::StylePropId;
     let format: serde_json::Value =
         serde_json::from_str(include_str!("../../../plan/tables/format.json")).unwrap();
     let p = hello();
@@ -620,22 +621,16 @@ component App:
         }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-            for key in ["style.background_image", "style.field_sizing"] {
-                assert!(expected.remove(key), "{key}");
-                assert!(lookup(key).is_none(), "{key}");
-            }
+            let key = "style.background_image";
+            assert!(expected.remove(key), "{key}");
+            assert!(lookup(key).is_none(), "{key}");
         } else {
             expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
-            assert!(matches!(
-                lookup("style.field_sizing"),
-                Some(Lower::Style(
-                    exact_core::style_ir::StylePropId::FIELD_SIZING
-                ))
-            ));
         }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
+                "style.field_sizing",
                 "style.layout_transition",
                 "style.rotate",
                 "style.rotate_axis",
@@ -644,6 +639,10 @@ component App:
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
+            assert!(matches!(
+                lookup("style.field_sizing"),
+                Some(Lower::Style(StylePropId::FIELD_SIZING))
+            ));
             for key in ["style.layout_transition", "style.rotate"] {
                 assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
             }
@@ -661,9 +660,7 @@ component App:
         } else {
             assert!(matches!(
                 lookup("style.control_size"),
-                Some(Lower::Style(
-                    exact_core::style_ir::StylePropId::CONTROL_SIZE
-                ))
+                Some(Lower::Style(StylePropId::CONTROL_SIZE))
             ));
         }
         if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
