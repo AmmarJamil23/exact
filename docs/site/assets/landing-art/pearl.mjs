@@ -43,26 +43,27 @@ function studioReflection(renderer, lightMode) {
 }
 
 export function pearl(renderer) {
+  const duration = 1.5, rotationDuration = 0.3;
+  const appearanceDuration = 0.22, revealStart = 0.35;
   const darkEnvironment = studioReflection(renderer, false);
   const lightEnvironment = studioReflection(renderer, true);
   // Its perspective silhouette spans the inner guides, 195.708 of the grid's 522 units.
   const geometry = new SphereGeometry(102.29, 96, 64);
   const material = new MeshPhysicalMaterial({
     color: 0xe9e9ed, metalness: 0.94, roughness: 0.10,
+    transparent: true,
     clearcoat: 0.5, clearcoatRoughness: 0.035,
     iridescence: 0.38, iridescenceIOR: 1.35,
     iridescenceThicknessMaximum: 360,
     envMap: lightEnvironment.texture, envMapIntensity: 1,
   });
-  const burn = {
+  const uniforms = {
     flowTime: { value: 0 },
     revealProgress: { value: 0 },
-    revealCell: { value: 2.4 },
     revealResolution: { value: new Vector2(1, 1) },
-    revealLightMode: { value: 1 },
   };
   material.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, burn);
+    Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = `
       uniform float flowTime;
       varying vec3 vLiquidFlow;
@@ -81,9 +82,7 @@ export function pearl(renderer) {
       varying vec3 vLiquidFlow;
       varying float vFilmThickness;
       uniform float revealProgress;
-      uniform float revealCell;
       uniform vec2 revealResolution;
-      uniform float revealLightMode;
     ` + shader.fragmentShader;
     // Flow steers the metal's environment lookup, leaving the shell's normal and clearcoat smooth.
     shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>', `
@@ -109,18 +108,14 @@ export function pearl(renderer) {
       #include <lights_physical_fragment>
       material.iridescenceThickness = vFilmThickness;
     `);
-    // Keep the physical reflections intact; each screen-space cell reveals their final color.
     shader.fragmentShader = shader.fragmentShader.replace('#include <colorspace_fragment>', `
       #include <colorspace_fragment>
       if (revealProgress < 1.0) {
-        vec2 cell = floor(gl_FragCoord.xy / revealCell);
-        float noise = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
-        vec2 center = ((cell + 0.5) * revealCell - revealResolution * 0.5)
+        vec2 radialPosition = (gl_FragCoord.xy - revealResolution * 0.5)
           / (revealResolution.y * 0.187);
-        float threshold = noise * 0.62 + min(length(center), 1.0) * 0.30;
-        float revealed = smoothstep(threshold, threshold + 0.08, revealProgress);
-        vec3 flatColor = vec3(mix(0.36, 0.64, revealLightMode));
-        gl_FragColor.rgb = mix(flatColor, gl_FragColor.rgb, revealed);
+        float radius = revealProgress * 1.25;
+        float revealed = 1.0 - smoothstep(radius - 0.25, radius, length(radialPosition));
+        gl_FragColor.rgb *= revealed;
       }
     `);
   };
@@ -128,16 +123,19 @@ export function pearl(renderer) {
   const group = new Group();
   group.add(sphere);
   return {
-    group, duration: 2.05, rotationStartsAt: 2.05,
-    resize(pixelRatio) {
-      burn.revealCell.value = 2.4 * pixelRatio;
-      renderer.getDrawingBufferSize(burn.revealResolution.value);
+    group, duration, rotationDuration, rotationStartsAt: duration - rotationDuration,
+    resize() {
+      renderer.getDrawingBufferSize(uniforms.revealResolution.value);
     },
     update(reveal, lightMode) {
       material.envMap = (lightMode ? lightEnvironment : darkEnvironment).texture;
-      burn.flowTime.value = Math.max(0, reveal - 2.05);
-      burn.revealLightMode.value = lightMode ? 1 : 0;
-      burn.revealProgress.value = Math.max(0, Math.min(1, (reveal - 0.25) / 1.8));
+      const appearance = Math.max(0, Math.min(1, reveal / appearanceDuration));
+      const appeared = 1 - (1 - appearance) ** 3;
+      sphere.scale.setScalar(0.88 + appeared * 0.12);
+      material.opacity = appeared;
+      uniforms.flowTime.value = Math.max(0, reveal - duration);
+      const progress = Math.max(0, Math.min(1, (reveal - revealStart) / (duration - revealStart)));
+      uniforms.revealProgress.value = progress * progress * (3 - 2 * progress);
     },
     dispose() {
       geometry.dispose(); material.dispose();

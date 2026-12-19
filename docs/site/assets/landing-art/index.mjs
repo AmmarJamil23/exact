@@ -178,7 +178,7 @@ class LandingArt {
     const ratio = Math.min(this.window.devicePixelRatio || 1, 2);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.width, this.height, false);
-    this.pearl.resize(ratio);
+    this.pearl.resize();
     this.camera.aspect = this.width / this.height;
     this.camera.updateProjectionMatrix();
   }
@@ -210,7 +210,7 @@ class LandingArt {
     const delta = this.lastTime === undefined ? 0 : Math.max(0, time - this.lastTime);
     this.lastTime = time;
     this.elapsed += delta / 1000;
-    const entrance = Math.max(0, Math.min((this.elapsed - gridRevealDuration - this.pearl.rotationStartsAt) / 0.6, 1));
+    const entrance = Math.max(0, Math.min((this.elapsed - gridRevealDuration - this.pearl.rotationStartsAt) / this.pearl.rotationDuration, 1));
     const spin = entrance * entrance * (3 - 2 * entrance);
     if (!this.drag) this.idleAngle += delta / 1000 * 0.22 * spin;
     this.render();

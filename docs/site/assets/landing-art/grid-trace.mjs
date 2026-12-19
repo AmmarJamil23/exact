@@ -1,5 +1,5 @@
-const phaseDurations = Object.freeze([1.50, 1.00, 1.20, 1.35, 1.15, 1.00]);
-export const gridRevealDuration = phaseDurations.reduce((sum, duration) => sum + duration, 0);
+export const gridRevealDuration = 1;
+const outlineDuration = 0.3;
 
 export async function gridTrace(image, signal) {
   signal.throwIfAborted();
@@ -39,18 +39,12 @@ export async function gridTrace(image, signal) {
     svg.remove();
     throw error;
   }
-  const durations = phaseDurations;
-  const starts = durations.map((_, index) => durations.slice(0, index).reduce((sum, value) => sum + value, 0));
-  const phaseCounts = new Map();
   const definitions = svg.querySelector('defs');
   const box = svg.viewBox.baseVal;
   for (const [index, stroke] of strokes.entries()) {
     const phase = Number(stroke.element.closest('[data-trace-phase]')?.getAttribute('data-trace-phase') ?? 0);
-    const order = phaseCounts.get(phase) ?? 0;
-    phaseCounts.set(phase, order + 1);
-    const stagger = phase === 2 ? order * 0.045 : 0;
-    stroke.start = starts[phase] + stagger;
-    stroke.duration = durations[phase] - stagger;
+    stroke.start = phase === 0 ? 0 : outlineDuration;
+    stroke.duration = phase === 0 ? outlineDuration : gridRevealDuration - outlineDuration;
     const mask = document.createElementNS(svg.namespaceURI, 'mask');
     mask.id = `landing-grid-reveal-${index}`;
     mask.setAttribute('maskUnits', 'userSpaceOnUse');

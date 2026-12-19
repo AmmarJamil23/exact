@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { decodePng } from '../../../tools/browser/png.mjs';
 
 export function registerLandingArtTests({ visit, withPage }) {
-  test('the compact landing pearl traces its grid, burns from a flat circle into a rotating material and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
+  test('the landing pearl traces its grid, scales from black into chrome within 2.5 seconds and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
     const errors = [], artRequests = [];
     const cdp = await page.context().newCDPSession(page);
     const setMedia = (gamut, motion) => cdp.send('Emulation.setEmulatedMedia', { features: [
@@ -63,13 +63,16 @@ export function registerLandingArtTests({ visit, withPage }) {
         context.drawImage(grid, 0, 0);
         const base = context.getImageData(0, 0, canvas.width, canvas.height).data;
         let painted = 0, vivid = 0, detailed = 0;
-        const tones = [];
+        const tones = [], centerTones = [], outerTones = [];
         const innerRadius = Math.min(canvas.width, canvas.height) * 0.14;
         const luminance = offset => data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
         let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
         for (let i = 0; i < data.length; i += 4) {
           const x = i / 4 % canvas.width;
           const y = Math.floor(i / 4 / canvas.width);
+          const radius = Math.hypot(x - canvas.width / 2, y - canvas.height / 2) / Math.min(canvas.width, canvas.height);
+          if (radius < 0.08) centerTones.push(luminance(i));
+          if (radius > 0.15 && radius < 0.175) outerTones.push(luminance(i));
           if ((x - canvas.width / 2) ** 2 + (y - canvas.height / 2) ** 2 < innerRadius ** 2) {
             tones.push(luminance(i));
             if (Math.max(Math.abs(luminance(i) - luminance(i + 4)), Math.abs(luminance(i) - luminance(i + canvas.width * 4))) > 25) detailed++;
@@ -91,10 +94,12 @@ export function registerLandingArtTests({ visit, withPage }) {
           }
           return contrast > 10;
         });
-        tones.sort((a, b) => a - b);
+        for (const sample of [tones, centerTones, outerTones]) sample.sort((a, b) => a - b);
         return {
           painted, vivid, detailed, interior: tones.length,
           highlight: tones[Math.floor(tones.length * 0.95)], shadow: tones[Math.floor(tones.length * 0.1)],
+          centerHighlight: centerTones[Math.floor(centerTones.length * 0.95)],
+          outerHighlight: outerTones[Math.floor(outerTones.length * 0.95)],
           gridMarks, width: maxX - minX + 1, height: maxY - minY + 1,
           centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2,
         };
@@ -107,33 +112,41 @@ export function registerLandingArtTests({ visit, withPage }) {
     expect(await page.locator('#landing-style-cycle, #landing-style-name').count()).toBe(0);
     const initialGrid = await pixels(gridOnly);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(850);
+    await page.clock.runFor(280);
     expect((await pixels(gridOnly)).gridMarks).toEqual([true, false, false, false, false, false]);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(1100);
+    await page.clock.runFor(370);
     const earlyGrid = await pixels(gridOnly);
     expect(earlyGrid.painted).toBeGreaterThan(initialGrid.painted + 20);
-    expect(earlyGrid.gridMarks).toEqual([true, true, false, false, false, false]);
+    expect(earlyGrid.gridMarks).toEqual([true, true, true, true, true, true]);
     expect((await pixels()).painted).toBe(0);
-    for (const [advance, visible] of [[1100, 3], [1300, 4], [1300, 5], [1100, 6]]) {
-      await page.clock.runFor(advance);
-      expect((await pixels(gridOnly)).gridMarks).toEqual(Array.from({ length: 6 }, (_, index) => index < visible));
-      expect((await pixels()).painted).toBe(0);
-    }
-    await page.clock.runFor(600);
+    await page.clock.runFor(330);
+    expect((await pixels()).painted).toBe(0);
+    await page.clock.runFor(80);
+    const appearing = await pixels();
+    expect(appearing.painted).toBeGreaterThan(100);
+    await page.clock.runFor(90);
+    const fading = await pixels();
+    expect(fading.width).toBeGreaterThan(appearing.width + 2);
+    expect(appearing.shadow).toBeGreaterThan(fading.highlight + 20);
+    await page.clock.runFor(110);
     const flat = await pixels();
     const completeGrid = await pixels(gridOnly);
     expect(completeGrid.gridMarks).toEqual([true, true, true, true, true, true]);
     expect(completeGrid.painted).toBeGreaterThan(earlyGrid.painted * 1.1);
-    expect(flat.highlight - flat.shadow).toBeLessThan(8);
-    await page.clock.runFor(1000);
-    const burning = await pixels();
-    expect(burning.hash).not.toBe(flat.hash);
-    expect(burning.detailed).toBeGreaterThan(flat.detailed + flat.interior * 0.02);
-    await page.clock.runFor(1050);
+    expect(flat.width).toBeGreaterThan(appearing.width + 4);
+    expect(flat.highlight).toBeLessThan(10);
+    expect(flat.highlight - flat.shadow).toBeLessThan(4);
+    await page.clock.runFor(640);
+    const radial = await pixels();
+    expect(radial.hash).not.toBe(flat.hash);
+    expect(radial.centerHighlight).toBeGreaterThan(100);
+    expect(radial.outerHighlight).toBeLessThan(10);
+    expect(radial.detailed).toBeLessThan(radial.interior * 0.025);
+    await page.clock.runFor(616);
     const complete = await pixels();
-    expect(complete.hash).not.toBe(burning.hash);
-    expect(burning.detailed).toBeGreaterThan(complete.detailed + complete.interior * 0.02);
+    expect(complete.hash).not.toBe(radial.hash);
+    expect(complete.outerHighlight).toBeGreaterThan(100);
     const stageBox = await stage.boundingBox();
     expect(Math.abs(stageBox.width - 391.5)).toBeLessThan(1);
     const expectSphere = frame => {
@@ -150,7 +163,7 @@ export function registerLandingArtTests({ visit, withPage }) {
       expect(frame.vivid).toBeLessThan(frame.interior * 0.2);
     };
     expectSphere(flat);
-    expectSphere(burning);
+    expectSphere(radial);
     expectPearl(complete);
     const rotations = new Set([complete.hash]);
     for (const advance of [4000, 4000, 4000]) {
