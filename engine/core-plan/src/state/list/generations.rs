@@ -84,6 +84,9 @@ impl Mounts {
             }
         }
         self.retire(retired);
+        if self.retired.capacity() > 64 && self.retired.len() * 4 < self.retired.capacity() {
+            self.retired.shrink_to(self.retired.len().max(16));
+        }
     }
 }
 

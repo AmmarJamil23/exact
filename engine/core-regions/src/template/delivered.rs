@@ -206,6 +206,7 @@ impl Forest {
                     return None;
                 }
                 let mut keyed = Vec::with_capacity(places.len());
+                let mut key_buf = String::new();
                 for place in places.iter() {
                     let index = place.as_number()? as usize;
                     let item = items.get(index)?;
@@ -215,22 +216,22 @@ impl Forest {
                     };
                     let raw = key.run(p, &mut frame).ok()?;
                     debug_assert!(!frame.beyond.get(), "a key read beyond its item");
-                    let identity = crate::typed(key.return_pc(), raw.clone()).ok()?;
-                    let collides_survivor = kept.identity_index(&identity).is_some_and(|old_idx| {
+                    crate::typed_into(key.return_pc(), &raw, &mut key_buf).ok()?;
+                    let collides_survivor = kept.identity_index(&key_buf).is_some_and(|old_idx| {
                         runs.iter()
                             .any(|&(o, _, l)| old_idx >= o && old_idx < o + l)
                     });
                     if collides_survivor
                         || keyed
                             .iter()
-                            .any(|(_, k): &(usize, Keyed)| k.identity == identity)
+                            .any(|(_, k): &(usize, Keyed)| k.identity == key_buf)
                     {
                         return None;
                     }
                     keyed.push((
                         index,
                         Keyed {
-                            identity,
+                            identity: key_buf.clone(),
                             bytes: raw.text_len().saturating_add(24),
                             key: raw,
                             item: item.clone(),

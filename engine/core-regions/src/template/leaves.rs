@@ -78,12 +78,13 @@ impl Forest {
                 _ => return Option::None,
             }
         }
-        let ExecBody::Steps(steps) = self.region_exec(p, branch).ok()?.subject else {
+        let subject = self.region_exec(p, branch).ok()?.subject;
+        if matches!(subject, ExecBody::Literal(_)) {
             return None;
-        };
+        }
         Some(EmptyGuard {
             region,
-            steps,
+            subject,
             scratch: Default::default(),
             reads: BTreeSet::new(),
         })
@@ -110,7 +111,7 @@ impl Forest {
             let steps = if !Self::invariant(&p.code_at(p.binding(fe.binding).expr)) {
                 layout |= matches!(fe.field, Field::Style(..));
                 dynamic.push(i);
-                Some(self.bodies.borrow().steps(fe.body)?.clone())
+                Some(self.bodies.borrow_mut().steps_or_lower(p, fe.body)?)
             } else {
                 None
             };
@@ -128,7 +129,7 @@ impl Forest {
 
 pub struct EmptyGuard {
     region: u32,
-    steps: Rc<[Step]>,
+    subject: ExecBody,
     scratch: exact_core_eval::Scratch,
     reads: BTreeSet<usize>,
 }
@@ -170,7 +171,9 @@ impl EmptyGuard {
         };
         core::mem::swap(outer, &mut self.reads);
         let mut frame = super::super::Item::row(scope, Some(self.region), item, index);
-        let value = self.scratch.run(&self.steps, p, &mut frame);
+        let value = self
+            .subject
+            .run_with_scratch(p, &mut frame, &mut self.scratch);
         core::mem::swap(scope.reads().unwrap(), &mut self.reads);
         let keep = matches!(value, Ok(Value::Bool(false))) && self.reads == *prior;
         self.reads.clear();
@@ -293,8 +296,8 @@ impl Forest {
         declaration: u32,
         p: &Plan,
     ) -> Option<LeafBindingPlan> {
-        if self.stateful
-            || !p.theme.is_empty()
+        if !p.theme.is_empty()
+            || !p.node(NodesId(declaration)).handlers.is_empty()
             || !self.tree.children(Group::Node(declaration)).is_empty()
         {
             return None;
@@ -352,7 +355,10 @@ impl Forest {
             }
             if !reuses_previous {
                 primary_count += 1;
-                primary_bodies.push((fe.binding, self.bodies.borrow().steps(fe.body)?.clone()));
+                primary_bodies.push((
+                    fe.binding,
+                    self.bodies.borrow_mut().steps_or_lower(p, fe.body)?,
+                ));
             }
             bindings.push(LeafBinding {
                 field_index,

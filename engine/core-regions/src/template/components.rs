@@ -138,6 +138,7 @@ impl Call {
         outer: &'a mut dyn Scope,
         track_owned: bool,
         captured: Option<Rc<[Value]>>,
+        cache: Vec<Option<(Value, alloc::collections::BTreeSet<usize>)>>,
     ) -> crate::ComponentFrame<'a> {
         crate::ComponentFrame {
             carrier_region: region,
@@ -146,7 +147,7 @@ impl Call {
                 Some(values) => crate::Props::Captured(values),
                 None => crate::Props::Lazy {
                     args: self.args.clone(),
-                    cache: vec![None; self.args.len()],
+                    cache,
                 },
             },
             context: context.clone(),
@@ -178,6 +179,7 @@ impl Forest {
             .cloned()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn enter_component<'a>(
         &self,
         p: &Plan,
@@ -186,6 +188,9 @@ impl Forest {
         previous: &Instances<Value>,
         writes: &LocalWrites<Value>,
         live: &mut Instances<Value>,
+        arg_buf: &mut Vec<Value>,
+        cache: Vec<Option<(Value, alloc::collections::BTreeSet<usize>)>>,
+        scratch: &mut exact_core_eval::Scratch,
     ) -> Result<ComponentCall<'a>, Trap> {
         let use_id = exact_plan::ComponentUsesId(id);
         let u = p.component_use(use_id);
@@ -194,21 +199,24 @@ impl Forest {
         let call = self.ensure_call(p, id)?;
         let scope = call.scope;
         // Handlers and fills retain the props captured before slot initialization.
-        let captured = scope
-            .captured
-            .then(|| {
-                call.args
-                    .iter()
-                    .map(|body| body.run(p, caller.base))
-                    .collect::<Result<Rc<[Value]>, _>>()
-            })
-            .transpose()?;
+        let captured = if !scope.captured {
+            None
+        } else if call.args.is_empty() {
+            Some(self.empty_props.clone())
+        } else {
+            arg_buf.clear();
+            for body in call.args.iter() {
+                arg_buf.push(body.run_with_scratch(p, caller.base, scratch)?);
+            }
+            Some(arg_buf.drain(..).collect::<Rc<[Value]>>())
+        };
         let mut frame = call.frame(
             p.arm(def.arm).region.0,
             caller.context,
             caller.base,
             caller.track_owned,
             captured.clone(),
+            cache,
         );
         if let Some(props) = captured {
             frame.context = live.enter_component(

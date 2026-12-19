@@ -7,24 +7,45 @@ use exact_core_data::cell;
 use exact_core_eval::ResourcePart;
 
 impl State {
-    fn binding_steps(
+    fn eval_binding<const DATA: bool>(
         &self,
         plan: &Plan,
         index: usize,
         target: &Destination,
-    ) -> Result<alloc::rc::Rc<[Step]>, Trap> {
-        if let Some(patched) = self.patched_bodies.get(&index) {
-            return Ok(patched.clone());
-        }
-        let code = match target {
-            Destination::Derive(_, _, id) => plan.derive(*id).body,
-            Destination::Property(_, _, id) => plan.binding(*id).expr,
-            Destination::Style(style) => plan.binding(style.4).expr,
-            Destination::Resource(_) => return Ok(alloc::rc::Rc::from([])),
+        scope: &mut Image<'_, DATA>,
+        scratch: &mut exact_core_eval::Scratch,
+    ) -> Result<(Value, usize), Trap> {
+        self.run.ok_or(Trap::Malformed { pc: 0 })?;
+        let steps = if let Some(patched) = self.patched_bodies.get(&index) {
+            patched.clone()
+        } else {
+            let code = match target {
+                Destination::Derive(_, _, id) => plan.derive(*id).body,
+                Destination::Property(_, _, id) => plan.binding(*id).expr,
+                Destination::Style(style) => plan.binding(style.4).expr,
+                Destination::Resource(_) => return Ok((scratch.run(&[], plan, scope)?, 0)),
+            };
+            const RET: u8 = Opcode::Return as u8;
+            if let [op, a, b, c, d, RET] = *plan.code_at(code) {
+                let id = u32::from_le_bytes([a, b, c, d]);
+                if op == Opcode::LoadDerive as u8
+                    && (id as usize) < plan.derives.len()
+                    && plan.unsettled_body(id).is_none()
+                {
+                    return Ok((scope.derive(id, 0)?, 5));
+                }
+                if op == Opcode::LoadSlot as u8 && (id as usize) < plan.slots.len() {
+                    return Ok((scope.slot(SlotsId(id), 0)?, 5));
+                }
+            }
+            self.bodies
+                .resolve(plan, code)
+                .map_err(|_| Trap::Malformed { pc: 0 })?
         };
-        self.bodies
-            .resolve(plan, code)
-            .map_err(|_| Trap::Malformed { pc: 0 })
+        Ok((
+            scratch.run(&steps, plan, scope)?,
+            steps.last().map_or(0, |s| s.pc),
+        ))
     }
 }
 
@@ -188,19 +209,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .map(|&resource| (resource, Demand::Refresh)),
                 );
             }
-            let mut final_writes = BTreeMap::new();
-            let mut locals = LocalWrites::new();
-            for (id, value) in writes {
-                let row = self.plan.slot(id);
+            for (id, value) in &writes {
+                let row = self.plan.slot(*id);
                 let name = self.plan.str(row.name);
-                check_value(&self.plan, row.ty, &value, false)
+                check_value(&self.plan, row.ty, value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
-                final_writes.insert(id, value);
             }
+            let mut locals = LocalWrites::new();
             // Only the last assignment to the router reaches admission.
             let mut did_reset = false;
             if let Some(slot) = self.plan.router {
-                if let Some(value) = final_writes.get(&slot) {
+                if let Some((_, value)) = writes.iter().rev().find(|(id, _)| *id == slot) {
                     let (routes, link) = admit_router(state, &self.plan, value)
                         .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
                     did_reset = action_did_reset
@@ -358,15 +377,37 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let next = state.resource_write(index, value);
                 stage(&mut candidate, turn, &mut affected, slot, next)?;
             }
-            for (id, value) in final_writes {
+            let mut apply_write = |id: SlotsId, value: Value| -> Result<(), CoreFault> {
                 if self.plan.slot(id).owner.is_none() {
-                    stage(&mut candidate, turn, &mut affected, id.0 as usize, value)?;
+                    stage(&mut candidate, turn, &mut affected, id.0 as usize, value)
                 } else {
-                    context.stage(&mut locals, id.0, value, exact_core_eval::equivalent)?;
+                    context.stage(&mut locals, id.0, value, exact_core_eval::equivalent)
+                }
+            };
+            if writes.len() <= 1 {
+                if let Some((id, value)) = writes.into_iter().next() {
+                    apply_write(id, value)?;
+                }
+            } else {
+                for (id, value) in writes.into_iter().collect::<BTreeMap<_, _>>() {
+                    apply_write(id, value)?;
                 }
             }
             let mut names = self.mounted.names.clone();
             let mut runs = 0;
+            let mut scratch = exact_core_eval::Scratch::default();
+            let mut pool = BTreeSet::new();
+            let finish = |cand: &mut Candidate<Value>,
+                          i: usize,
+                          mut reads: BTreeSet<usize>,
+                          pool: &mut BTreeSet<usize>| {
+                if reads != *cand.reads(&state.graph, i) {
+                    cand.subscribe(&state.graph, i, reads);
+                } else if reads.len() <= 11 {
+                    while reads.pop_first().is_some() {}
+                    *pool = reads;
+                }
+            };
 
             // Phase 1 & 2 for guarded plans (`LLP 1212.001` D1/D2):
             // Settle non-router root derives affected by slot/reply writes BEFORE evaluating
@@ -389,26 +430,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     }
                     runs += 1;
                     let mut scope = Image::<DATA>::new(state, &candidate.changes);
+                    scope.reads = core::mem::take(&mut pool);
                     scope.questions = Some(&questions);
                     let Destination::Derive(slot, ty, id) = binding.target else {
                         unreachable!();
                     };
-                    let mut trap_err = |trap: Trap| {
-                        refuse(
-                            ActionError::Trap(trap.at(ReadSite::Derive(id))),
-                            CoreFault::InvalidPlan,
-                        )
-                    };
-                    let steps = state
-                        .binding_steps(&self.plan, index, &binding.target)
-                        .map_err(&mut trap_err)?;
                     if state.order_members {
                         scope.deriving = id.0;
                     }
-                    let v = eval(state.run, &steps, &self.plan, &mut scope).map_err(trap_err)?;
+                    let (v, pc) = state
+                        .eval_binding(&self.plan, index, &binding.target, &mut scope, &mut scratch)
+                        .map_err(|trap| {
+                            refuse(
+                                ActionError::Trap(trap.at(ReadSite::Derive(id))),
+                                CoreFault::InvalidPlan,
+                            )
+                        })?;
                     journal.append(&mut scope.journal);
-                    candidate.subscribe(&state.graph, index, scope.reads);
-                    check_derive(&self.plan, ty, id, &v, steps.last().map_or(0, |s| s.pc))
+                    let reads = scope.reads;
+                    finish(&mut candidate, index, reads, &mut pool);
+                    check_derive(&self.plan, ty, id, &v, pc)
                         .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
                     stage(&mut candidate, turn, &mut affected, slot.0 as usize, v)?;
                 }
@@ -439,6 +480,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 runs += 1;
                 let binding = &state.graph.bindings[index];
                 let mut scope = Image::<DATA>::new(state, &candidate.changes);
+                scope.reads = core::mem::take(&mut pool);
                 scope.questions = Some(&questions);
                 if let (true, Destination::Resource(resource)) = (DATA, &binding.target) {
                     let resource = *resource;
@@ -456,7 +498,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             CoreFault::InvalidPlan,
                         )
                     })?;
-                    candidate.subscribe(&state.graph, index, scope.reads);
+                    let reads = scope.reads;
+                    finish(&mut candidate, index, reads, &mut pool);
                     if let Some(question) = question {
                         data::stage_question::<SELECT>(
                             &self.plan,
@@ -477,30 +520,35 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     Destination::Derive(.., id) => ReadSite::Derive(id),
                     Destination::Resource(i) => ReadSite::Resource(i),
                 };
-                let steps = state
-                    .binding_steps(&self.plan, index, &binding.target)
-                    .map_err(|trap| {
-                        refuse(ActionError::Trap(trap.at(site)), CoreFault::InvalidPlan)
-                    })?;
                 if state.order_members {
                     if let Destination::Derive(_, _, id) = binding.target {
                         scope.deriving = id.0;
                     }
                 }
-                let outcome = eval(state.run, &steps, &self.plan, &mut scope);
-                let value = match outcome {
+                let outcome = state.eval_binding(
+                    &self.plan,
+                    index,
+                    &binding.target,
+                    &mut scope,
+                    &mut scratch,
+                );
+                let (value, pc) = match outcome {
                     Err(e)
                         if e.refused()
                             && matches!(binding.target, Destination::Property(_, f, _) if f.unsets_on_refusal()) =>
                     {
-                        None
+                        (None, 0)
                     }
-                    other => Some(other.map_err(|trap| {
-                        refuse(ActionError::Trap(trap.at(site)), CoreFault::InvalidPlan)
-                    })?),
+                    other => {
+                        let (v, pc) = other.map_err(|trap| {
+                            refuse(ActionError::Trap(trap.at(site)), CoreFault::InvalidPlan)
+                        })?;
+                        (Some(v), pc)
+                    }
                 };
                 journal.append(&mut scope.journal);
-                candidate.subscribe(&state.graph, index, scope.reads);
+                let reads = scope.reads;
+                finish(&mut candidate, index, reads, &mut pool);
                 match binding.target {
                     Destination::Resource(_) => unreachable!("settled resource question"),
                     Destination::Property(node, field, _) => {
@@ -540,7 +588,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     )?,
                     Destination::Derive(slot, ty, id) => {
                         let v = value.ok_or(CoreFault::TypeMismatch)?;
-                        check_derive(&self.plan, ty, id, &v, steps.last().map_or(0, |s| s.pc))
+                        check_derive(&self.plan, ty, id, &v, pc)
                             .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
                         stage(&mut candidate, turn, &mut affected, slot.0 as usize, v)?;
                     }
@@ -702,7 +750,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             } else {
                 None
             };
-            let lines = once(journal);
+            let lines = if journal.len() <= 1 {
+                journal
+            } else {
+                once(journal)
+            };
             self.journal
                 .try_reserve(lines.len())
                 .map_err(|_| CoreFault::AllocationRefused)?;
