@@ -3,6 +3,7 @@ package exact.android
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Path
 import android.view.accessibility.AccessibilityNodeProvider
 import android.widget.FrameLayout
@@ -42,21 +43,34 @@ internal class NativeViewProjection(
         val afterNativeId: Int = 0,
     )
 
+    // D8 keeps a getter for each property unless the layer exposes its fields directly.
     internal class BackdropLayer(
-        val alpha: Float = 1f,
-        val color: Int = 0,
-        val fullCoverage: Boolean = true,
-        val leftDp: Float = 0f,
-        val topDp: Float = 0f,
-        val rightDp: Float = 0f,
-        val bottomDp: Float = 0f,
-        val radiiDp: FloatArray? = null,
-        val relMatrix: FloatArray? = null,
-        val clipRectDp: FloatArray? = null,
-        val isClear: Boolean = false,
-        val groupChildren: List<BackdropLayer> = emptyList(),
-        val clipOut: List<BackdropLayer> = emptyList(),
+        @JvmField val alpha: Float = 1f,
+        @JvmField val color: Int = 0,
+        @JvmField val fullCoverage: Boolean = true,
+        @JvmField val leftDp: Float = 0f,
+        @JvmField val topDp: Float = 0f,
+        @JvmField val rightDp: Float = 0f,
+        @JvmField val bottomDp: Float = 0f,
+        @JvmField val radiiDp: FloatArray? = null,
+        @JvmField val relMatrix: FloatArray? = null,
+        @JvmField val clipRectDp: FloatArray? = null,
+        @JvmField val isClear: Boolean = false,
+        @JvmField val groupChildren: List<BackdropLayer> = emptyList(),
+        @JvmField val clipOut: List<BackdropLayer> = emptyList(),
+        @JvmField val gradient: BackdropGradient? = null,
     ) {
+        inline fun drawFills(paint: Paint, density: Float, draw: () -> Unit) {
+            if ((color ushr 24) != 0 && (!EXACT_GRADIENTS_ENABLED || gradient?.isOpaque != true)) {
+                paint.color = color
+                draw()
+            }
+            // The matrix maps the original gradient box from (0, 0) into the container.
+            if (EXACT_GRADIENTS_ENABLED && gradient != null) {
+                gradient.withPaint(paint, rightDp * density, bottomDp * density, draw)
+            }
+        }
+
         fun withClipOut(extra: List<BackdropLayer>): BackdropLayer = BackdropLayer(
             alpha = alpha,
             color = color,
@@ -71,11 +85,13 @@ internal class NativeViewProjection(
             isClear = isClear,
             groupChildren = groupChildren,
             clipOut = if (clipOut.isEmpty()) extra else clipOut + extra,
+            gradient = if (EXACT_GRADIENTS_ENABLED) gradient else null,
         )
 
         fun sameAs(other: BackdropLayer): Boolean =
             alpha == other.alpha &&
                 color == other.color &&
+                (!EXACT_GRADIENTS_ENABLED || gradient === other.gradient) &&
                 fullCoverage == other.fullCoverage &&
                 isClear == other.isClear &&
                 leftDp == other.leftDp &&
@@ -1440,13 +1456,12 @@ private fun hitVirtualNodeNativeViews(
     }
     if (CanvasAccessibility.isExposableNode(node)) return node.id
     val insideRounded = !nativeViewsEnabled || pointInsideRoundedNativeNode(node, nx, ny, h)
-    val opaqueBarrier = ((node.bgColor ushr 24) and 0xFF) >= OPAQUE_ALPHA_THRESHOLD &&
+    val opaqueBarrier = scene.hasOpaqueBackground(node, OPAQUE_ALPHA_THRESHOLD) &&
         effAlpha >= OPAQUE_OPACITY_THRESHOLD && insideRounded
     if (opaqueBarrier) return CanvasAccessibility.OPAQUE_BARRIER_SENTINEL
-    if (nativeViewsEnabled &&
-        (paintedOverlaySeen || (((node.bgColor ushr 24) and 0xFF) != 0 && effAlpha > 0f && insideRounded))
-    ) {
-        return AX_PAINTED_OVERLAY_SENTINEL
+    if (nativeViewsEnabled) {
+        val painted = (node.bgColor ushr 24) != 0 || (EXACT_GRADIENTS_ENABLED && scene.gradients.isPainted(node.id))
+        if (paintedOverlaySeen || (painted && effAlpha > 0f && insideRounded)) return AX_PAINTED_OVERLAY_SENTINEL
     }
     return hostId
 }

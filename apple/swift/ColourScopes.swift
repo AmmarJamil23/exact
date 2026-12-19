@@ -134,5 +134,8 @@ extension SessionView {
       if #available(iOS 17, *) { owner.updateTraitsIfNeeded() }
       refreshScopedPaint(id, layer, for: owner)
     }
+    refreshScopedHatches(self, ids)
   }
 }
+
+@inline(__always) private func refreshScopedHatches<T: UIView>(_: T, _: Set<UInt32>) {}

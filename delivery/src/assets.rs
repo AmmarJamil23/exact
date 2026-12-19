@@ -9,7 +9,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) use crate::digest_hex::encode as hex;
+pub(crate) use crate::digest_hex::{encode as hex, with_hex};
 
 pub(crate) const PIN: &str = "pin";
 
@@ -17,14 +17,14 @@ pub(crate) fn release(root: &Path, digest: BlobDigest) -> Result<Option<Director
     let Some(releases) = Directory::open(root)?.child("releases")? else {
         return Ok(None);
     };
-    releases.child(hex(digest))
+    with_hex(digest, |name| releases.child(name))
 }
 
 pub(crate) fn open_blob(root: &Path, digest: BlobDigest) -> Result<Option<File>> {
     let Some(blobs) = Directory::open(root)?.child("blobs")? else {
         return Ok(None);
     };
-    blobs.open_file(hex(digest), false)
+    with_hex(digest, |name| blobs.open_file(name, false))
 }
 
 pub(crate) struct Transfer {
@@ -88,7 +88,9 @@ pub(crate) fn prepare_release(
     write_new(&dir, "manifest.json", signed_manifest)?;
     write_new(&dir, "envelope.json", envelope)?;
     for (digest, blob) in blob_index(manifest.assets.entries())? {
-        write_new(&dir, &hex(digest), &blob.bytes.to_le_bytes())?;
+        with_hex(digest, |name| {
+            write_new(&dir, name, &blob.bytes.to_le_bytes())
+        })?;
     }
     dir.sync()?;
     Ok(transfer)
@@ -112,7 +114,7 @@ pub(crate) fn prepare_blob(root: &Path, blob: Blob, input: impl Read) -> Result<
 pub(crate) fn publish_blob(root: &Path, blob: Blob, temp: &Transfer) -> Result<()> {
     let root = Directory::open(root)?;
     let blobs = root.ensure("blobs")?;
-    temp.dir.rename("blob", &blobs, hex(blob.sha256))?;
+    with_hex(blob.sha256, |name| temp.dir.rename("blob", &blobs, name))?;
     blobs.sync()?;
     root.sync()
 }

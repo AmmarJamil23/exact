@@ -1,8 +1,7 @@
 import ObjectiveC
 import UIKit
 
-@inline(__always)
-private func applyControllerMinimum<T: UIView>(_: T, _: UInt32, _: UIViewController) -> Bool {
+private func applyControllerMinimum(_: some UIView, _: UInt32, _: UIViewController) -> Bool {
   false
 }
 
@@ -64,6 +63,7 @@ private final class MeasuredPane: UIViewController {
     view = UIView()
     view.clipsToBounds = true
     view.backgroundColor = .systemBackground
+    watchOwnerEdge(view) { [weak self] in self?.report() }
   }
 
   override func viewDidLayoutSubviews() {
@@ -112,6 +112,14 @@ private final class MeasuredPane: UIViewController {
       else { return }
       if exact_session_update_owner(session, id, nil) > 0 { host.take() }
     }
+  }
+}
+
+@MainActor
+func reportArrangedOwners(_ host: SessionView, in tabs: UITabBarController? = nil) {
+  guard #available(iOS 27.1, *), let state = Arrangements.installed(host) else { return }
+  for pane in state.roots.values where tabs == nil || pane.tabBarController === tabs {
+    pane.report()
   }
 }
 
@@ -313,5 +321,4 @@ private final class Arrangements {
   }
 }
 
-@MainActor @inline(__always)
-private func syncBlankLargeTitle<T: UIView>(_: T, _: UIViewController, _: UInt32) {}
+@MainActor private func syncBlankLargeTitle(_: some UIView, _: UIViewController, _: UInt32) {}

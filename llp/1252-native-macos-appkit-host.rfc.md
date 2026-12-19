@@ -63,7 +63,8 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
     - `seeded = "cargo test -p exact-macos seeded_"`,
     - Initial Slice 1a `ceiling = 3500` (tracked `.rs` + `.swift` non-test source lines under `host/macos/`, grown explicitly via `grow` pairs per slice `W2`).
   - **Gate vs. hardware units (`loop/tables/units/`):**
-    - Blocking fast unit `loop/tables/units/macos-host.toml` (`gate = true`, runs on both macOS and Linux — gating `xcrun swift-format` checks under `#[cfg(target_os = "macos")]` just like `apple/tests/source_contract.rs:155`, and declaring every cross-package input path under `paths = [...]` per `loop/README.md:103-108`).
+    - `macos-host.toml` blocks on named tests for selection, scene and wire formats, Swift source contracts, packaging and Fieldbook. Share the compiled plan and bytecode within the test binary. Each test owns its app state and store. The revision check formats changed Swift lines on macOS.
+    - `macos-host-full.toml` runs the full default suite hourly on macOS. It formats all host and benchmark sources and runs the native probes with their own Swift bindings. A new window probe enters this suite by default. Keep its selection and refusal cases in the gate (LLP 1172.025 B1).
     - Hourly/manual hardware qualification unit `loop/tables/units/macos-host-appkit.toml` (`gate = false`, `platform = "macos"`) compiling, signing, launching, and verifying real `.app` bundles outside the process (`P16`).
   - **`Governs:` rule (`llp/AGENTS.md:15`):** `host/macos/` will be appended to `**Governs:**` in the same commit that adds tracked files under `host/macos/` (and this RFC gets its row in `llp/0000-exact3.explainer.md` immediately).
 - **Distribution & `P18` note:** Slice 1 (`exact build macos`) uses `HostBuildMode::LocalXcode` (`toolchain/api/src/release_matrix.rs:144-150`) to compile per-plan `exact-apple-session` staticlibs via local Rust/Xcode for in-tree development and hardware measurement. Author-machine checkout-free distribution (`P18`, no `rustc` required on author machines) enters via prebuilt stampable macOS host packs (`macos-dev-host` on `exact_core_dynamic`, mirroring `LLP 1242` D2) in Slice 2 / `exact dev macos` and prebuilt macOS release catalogues in Slice 3 (`LLP 1209.010` D3).
@@ -80,6 +81,7 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
    - Adding `"host/macos"` to root `Cargo.toml` and updating `scene/build.rs` triggers a one-time iOS resident cache-key roll (because `apple/tool/src/build/prebuilt.rs:465-468,639` hashes root `Cargo.toml`, `Cargo.lock`, and dependency roots); every subsequent edit inside `host/macos/` leaves the iOS resident and prebuilt catalogue keys completely untouched.
 2. **One shared Core-product archive selector (`P11`):**
    - The scene generator supplies native property names, style groups and typography fields with the native headers. The Apple build tool uses these lists and the generated kernel identifiers and layout mask to select links independently for each plan.
+   - Include the Swift side-table text reader in `Links.swift` for native hints, Tier-2 text or images. The plain text archive omits its C entry point.
    - Expose the pure plan-to-archive selection logic from `apple/tool/src/build/{core_product,scene_headers,swift_hooks}.rs` (or a small shared crate/module `exact-apple-tool::core_recipe` used by both `apple/tool` and `host/macos/`, avoiding any second copy of catalogue/cfg/header/piece mapping):
      - Given `(plan, target_triple, development, options)`, returns:
        - **One** primary archive piece (`session`, `shown`, `inputs`, or `transport` — **strictly one `.a` per binary**, because `transport`, `shown`, and `inputs` each embed `exact-apple-session` and linking two causes duplicate `_exact_snapshot_*`/runtime symbols),
@@ -92,6 +94,7 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
    - Remove the `#[cfg(exact_core_product)] { false }` stub in `apple/inputs/captured.rs:525-529` (which exports `exact_clock_shown_scroll_quiet` on the `inputs` archive selected for scrolling/list apps, matching iOS `swift_link.rs:381-391`) and `apple/inputs/entries.rs:59-63`, forwarding directly to `e.engine.scroll_quiet_interval(node)` (`engine/core-engine/src/input.rs:984-999`). Quiet-band queries on macOS are strictly routed through captured `inputs` recipes (never expected on plain `session`/`transport` archives).
 4. **Shared UIKit-free Darwin Swift:**
    - Reuse compilation of unchanged Swift host inputs across per-app builds and relink each generation with its selected archives (LLP 1258.002 D2, D3).
+   - Both Mac builders use the shared Apple build tool to compile `Clock.c`. Keep `-O2` for macOS and `-Oz` for iOS. Only the link step consumes `Clock.o`.
    - Reuse verbatim (declared in `loop/tables/units/macos-host.toml` `paths`): generated `Scene.h`, `Scene.swift`, `ExglWire.swift`, `apple/include/Session.h`, `apple/include/Clock.h`, `apple/swift/Clock.c`, and (in Slice 1c) `apple/transport/Carrier.h` + `apple/transport/Carrier.swift`.
    - Do **not** compile `SceneAccessibility.swift` (which hardcodes `import UIKit`, `scene/build.rs:406`) into `host/macos/`.
    - Do **not** string-slice `apple/image-pipeline/{ImageDecodeScheduler,ImageDiskCache}.swift`; in Slice 1c, extract their pure CoreGraphics/ImageIO core cleanly so both iOS and macOS share one tested implementation without breaking `apple/tests/source_contract.rs`.
@@ -101,7 +104,9 @@ Bringing up a fast, native macOS AppKit host requires solving three concrete pre
 The macOS CLI checks the SDK in `DEVELOPER_DIR`, then the selected developer directory
 when no override is set. An explicit selection takes precedence over the default Xcode bundle.
 A plan without navigation chrome has no dependency on the covered-header scene table.
-Origin windows omit the text-scale entry that requires a Core or worker session.
+Both Apple hosts share the Origin session bindings and select the clock and
+identifier entries only when needed. Origin windows omit the text-scale entry
+that requires a Core or worker session.
 While AppKit installs a toolbar, its content layout rectangle bounds pointer hits.
 
 The [native view recipe](../contract/reference/docs/recipes/native-views.md) describes the
@@ -143,9 +148,11 @@ An acknowledged event can enqueue another delivery. Keep both turns covered
 by the same five second limit. The module fixture checks the label sent by
 a factory and refuses events from removed views without adding a delay.
 
-Launch parts belong to the application delegate. They start once on the main actor
-before any window, session or store opens. A thrown error unwinds earlier parts in reverse
-order and fails startup. Normal termination releases session views before launch parts.
+Launch parts belong to the application delegate. Start them once on the main actor
+after installing the SIGTERM handler and before building menus or reading the plan.
+This lets helpers run while the host prepares the window. If a part throws or the host
+cannot read the bundled plan, stop the started parts in reverse order and fail startup.
+Normal termination releases session views before launch parts.
 A window can close while a scene is being applied. Keep its session until the next main
 queue turn or drain it at termination before releasing the shared application handle.
 
@@ -153,6 +160,29 @@ Any of these inputs selects an app-specific development build. The builder stage
 declared resources under `Contents/Resources` before signing. It compares source identities
 at admission and copy time, rejects links and special files, and reserves host paths
 and case-equivalent destinations. A failed build leaves the last published bundle intact.
+
+Both macOS builders keep an ordinary `plan.bin` in raw `EXPL` form unless
+LZFSE saves at least 32 KiB including the 16-byte header. This reserves two
+arm64 pages for the decoder and signed metadata. In a signed release of
+`apps/hello`, compressing 257 bytes to 201 added 20,400 executable bytes.
+In paired signed builds, keeping the raw plan and omitting the decoder
+left Hello unchanged at 1,254,105 bytes. Reusable development hosts and
+apps accepting signed updates always include the reader because the next
+plan can differ.
+
+The header is `EXACTZ1\0` followed by the original byte count as an unsigned
+little-endian 64-bit integer. Reject empty output, lengths above 512 MiB,
+a size mismatch or a missing `EXPL` prefix. Larger plans stay raw. Delivery
+hashes the stored bytes. The plan digest identifies the original bytes.
+For a framed resource, both builders sign that digest with the app in
+`Info.plist` as `ExactPlanSHA256`.
+
+Keep one expanded file in the app's cache directory. Verify its length and
+digest before use. On a miss, verify the decoded bytes and atomically replace
+the file so running apps retain their existing mappings. If the cache is
+unavailable, keep the read-only memory mapping. The primary window releases
+the last delivery reply at first pixel. A framed update borrows its expanded
+bytes only for the duration of the native call.
 
 ### D2. `scene/` ABI Fix, Explicit `exact_scene_colours` Control, and Host Admission (`P11`, `P13`, `P15`)
 
@@ -190,18 +220,50 @@ For each reachable node, check every possible explicit role against the AppKit s
 
 ### D3. Performance-First AppKit Architecture & AppKit-Correct Mechanics
 
+AppKit hides a view for `display: none`, zero scale, an inactive route or a closed dialog before attaching outer shadows. A hidden view has no outer shadow carriers. These siblings could draw independently and trigger a needless ordering pass on first mount. A layout-only box with children gets a view while hidden so its mounted descendants stay inside it.
+
+An entry change reconfigures each root whose visibility changed even if its node stayed the same. The session restores only views it hid, once all three display, scale and route conditions allow it. Retirement drops that record before reuse. The dialog host controls when a closed dialog opens.
+
 Every structural bottleneck observed in exact2's AppKit host is prevented by design while respecting AppKit's actual view, layer, responder, scrolling, and accessibility contracts:
+
+**Geometry observers.** A compiled `resize` or `intersect` handler selects the scene fields,
+native input and AppKit observer together (LLP 1047.001). After acknowledgement, sample
+only mounted listener sites. Deliver the displayed content size. Compare the live size
+immediately before and after each callback to suppress only that callback's own resize.
+Report the initial intersection and crossings of the nearest scroll clip or viewport,
+including edge contact. Resolve all percentage margins against the unexpanded root
+width, following [Intersection Observer](https://www.w3.org/TR/intersection-observer/#intersectionobserver-root-intersection-rectangle).
+A window resize or page zoom can cross a target without a scene change. Sample the
+logical viewport when the frame or bounds size changes. A target with
+`display: none` is outside even when it has no view of its own and its parent is visible.
+An accessibility exclusion leaves visual intersection unchanged. A clip move visits
+only its registered targets, even inside a quiet scroll interval. Reuse and detach
+invalidate the old mount. Each session owns its readings and pending delivery. Origin
+and captured inputs check the displayed revision and generation against the live site.
+Report earlier worker input errors separately. Resample after worker backpressure
+even if another input failed. Report a failed callback once for that reading and
+continue with later listeners. Coalesce pending resizes. After sixteen readings, resume
+at the first unposted listener on the next main queue turn. Revisit a moving clip after
+the batch finishes. If the worker cannot accept a reading, retry after 8 ms or as soon
+as the next revision is acknowledged. Before capturing a window with mounted listeners,
+wait for both the main queue deliveries and the worker replies.
+`cargo test -p exact-macos --test geometry_observers` checks selection and native delivery.
+`cargo test -p exact-macos --test appkit_hardware geometry:: -- --ignored` checks a
+release window and a virtualized list on the worker.
 
 1. **Lazy `nextKeyView` Tab-loop rebuild (hooked at AppKit's actual traversal entry points):**
    - Set `window.autorecalculatesKeyViewLoop = false` and set `window.initialFirstResponder = sessionView` at attach time so AppKit never builds an implicit loop on first key.
    - Invalidate the cached order when controls move, appear, disappear or change focus eligibility. Compare focus and editing flags and crossings between empty and positive sizes on changed nodes. When an ancestor gains or loses `inert`, refresh its descendants even through layout-only groups. The scene publishes the flag on the ancestor and each native control holds its own enabled state. Text, colour and highlight edits alone keep the cached order.
+   - When a video's playback controls become disabled or disappear while they hold focus, restore the document as first responder. `mail::video::video_controls_on_appkit` checks both transitions.
    - `list_fields_on_appkit` and `list_fields_on_main` check the links in both directions and the editor AppKit selects. Each eligibility change defers a single rebuild until traversal. An ordinary letter key leaves the order intact.
    - Keep ordinary buttons subject to AppKit's Keyboard Navigation setting. Explicit nonnegative ranks participate even when it is off. A custom pressable with its own key handler or an explicit rank can take focus on a click. If it or an ancestor sets `retainFocus=true`, leave focus where it was. Resolve this through the current scene so a group needs no view and a binding can change between clicks.
    - A focused box handles Tab and Shift-Tab before a key listener, including when explicit focus placed it at a negative rank. Leave modified shortcuts and ordinary keys to the responder chain. Hit test a focusable box after its children and before allowing a window drag. The mail key exercises check both directions through a custom listener, explicit focus at a skipped box, Control-Tab delivery and click eligibility.
    - A button click leaves the first responder and its selection in place, including on a toolbar that sets `retainFocus`. Like a native button, a scene button declines key status on mouse-down. It still accepts explicit focus and keyboard traversal. An app action can request a different focus.
    - Space presses the focused control. Return and keypad Enter activate a link. For a button or pressable, read the nearest ancestor's `-exact-return-presses` from the displayed scene, including groups with no native view. Under `descendants`, activate it as for Space. Under `none` or with no declaration, leave Return to the responder chain. A modified key remains available to the shortcut or key handler. Link the ancestor lookup only for plans that use the property.
    - Select the native `KeyboardHints` rank reader when the plan uses `tabindex`. Keep negative ranks out of the key-view loop without changing explicit focus, click handling or accessibility order. Visit positive ranks first, in ascending order with ties in reading order. Follow with zero and implicit stops in reading order. Sort only the positive ranks. Adding, changing or removing a rank invalidates the loop for its next traversal. From a focused negative rank, resume at the next eligible stop in reading order in the requested direction. Leave native validation to AppKit.
-   - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
+   - When the window or its content view holds focus, offer Tab and Shift-Tab to the app once, before AppKit routes the event to a toolbar with Keyboard Navigation on. A handled key leaves the loop untouched. Otherwise start Tab at the first eligible control and Shift-Tab at the last. Follow the declared key-view links between scene buttons, including inside sheets. A segmented control takes the row’s place. Route Tab and Shift-Tab from that control through the owning window’s forward and backward traversal commands. Leave editor traversal to AppKit. The navigation exercises check both origins with key events and window commands. The mail key exercises check that a list can handle Tab without rebuilding the loop.
+   - After Tab or Shift-Tab changes focus, reveal the mounted control in its own window or sheet. Ask AppKit to scroll each enclosing document from the inside out. Convert the control’s bounds again after each move. AppKit accounts for the clip insets, so extend the rectangle only by the safe area the document supplies (LLP 1263.000 D5.1). Before moving any document, check every enclosing scene scroll view. During live scrolling, transfer focus and keep all scroll positions unchanged.
+   - In the navigation exercise, put Pause halfway behind the toolbar. Shift-Tab from Edit must bring Pause to the safe edge within half a point with automatic insets and with document padding. A live scroll keeps its position. Tab back to the visible Edit button must leave the clip still. Moving back to the draft must expose the multiline editor at the same safe edge. In the sheet, start a live scroll in the horizontal strip and then in its enclosing vertical list. In both cases Shift-Tab from the root must focus Done without moving either list. After the gesture ends, repeat Shift-Tab and require Done to be visible in both lists.
    - The navigation exercises change ranks on the same controls and restore natural order. A click on a focused Back control with `tabindex=-1` removes it while the mounted inbox retains the same list, row and native offset. The field exercises skip a negative rank with Tab and Shift-Tab and focus the same editor explicitly.
    - Keep the platform focus ring unless the control declares `outline="none"` or `outline-style="none"`. Apply `suppressFocusRing` to the wrapper and its native focus target, including the document view of a text area. Restore the normal ring when a recycled view loses the flag. Tab traversal and focus events are independent of this visual choice.
    - Rebuild the closed `nextKeyView` cycle only for sequential focus traversal. Prepare it when an editor receives `insertTab:` or `insertBacktab:` because AppKit checks the next valid view before calling the window. The window also prepares the cycle for `selectKeyView(following:)`, `selectKeyView(preceding:)`, `selectNextKeyView(_:)` and `selectPreviousKeyView(_:)`, covering Full Keyboard Access and VoiceOver traversal. Fieldbook checks the first Tab from title to tags. The mail composer checks both directions between To and Cc.
@@ -236,14 +298,16 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
    - Keep a background window deferred and offscreen. Lay out its content at the requested size. Ordering it behind other windows can constrain it to the screen and wait for the desktop's text services. `cached_window_menus_follow_the_current_plan` checks the initial content size. `nested_buttons_survive_row_background_changes` checks a scripted resize, hit testing and a median below five seconds for five launches through report delivery and exit.
    - Declare temporary offscreen window fixtures background-only in their own bundle. Otherwise the first field editor can wait for the login session's text service even for a deferred window. Keep native responders, editors and key events in these exercises. Leave the shipped bundle, visible fixtures and reusable live fixtures unchanged. The packaged probe still runs the shipped executable.
    - A scripted probe waits for the engine to finish publishing, the window to apply the revision and the local app to answer before reading its next target or the final scene. Recheck on the main queue so those replies can run. Refuse the probe if local work stays pending for five seconds at one step. Keep the repeats in a single `bench-press` burst together. Scripts still specify waits for timers and remote work. Both mailbox exercises switch inboxes, move the selection, reveal controls and change a slider in the packaged app without inserting waits.
+   - A native view can schedule a callback beyond the last local turn. In `--exact-script`, `wait-for:<testId>:<milliseconds>` checks the same mounted target as `press` before yielding and on main run-loop turns. Require a nonempty identifier and an integer from 1 to 5000 ms. Invalid steps and expired waits enter `script.missed`. Only expirations add `script.timeouts` entries with `test_id` and elapsed `waited_ms`. Continue the script in either case. Plans without identifiers need only the deadline. `seeded_probe_waits_only_for_the_named_mount` checks a queued mount, an already mounted target and a timeout in a packaged app.
    - A probe requires `--exact-probe <report.json>`. An optional `--exact-snapshot-png <image.png>` uses a distinct path. Check the paths before running the script. Replace the PNG atomically, then replace the report atomically so readers can use the new report as the completion signal. A capture or write failure leaves the previous report intact. Print a diagnostic and keep interactive sessions open. With `--exact-exit-after-probe`, remove the control socket and exit with status 1. Metal pixel availability remains a separate field under LLP 1258.000 D3. `seeded_probe_failures_do_not_claim_a_capture` checks invalid destinations and a successful capture.
+   - A packaged probe can pass `--exact-settings-dir <dir>` with `--exact-probe`. Only plans with persisted root slots link the store. Validate the directory before the engine opens and install the session's store with the same app identity, encoding and per-value limit as preferences (LLP 1172.009 E12). An empty directory starts fresh. Reusing it restores the last saved values. Report a directory or save failure before publishing the report, without falling back to preferences. Omitting the flag keeps the app's preferences. `--exact-origin-dir <dir>` selects the collection store independently.
    - **Standard menu commands** use the root's optional `-exact-menu-remove` and `-exact-menu-keys` settings while an Exact window is key (LLP 1253.001 D1). Both are literals in the app bundle.
    - **Keyboard & shortcuts:** In Slice 1a/1b, standard `App` (`⌘Q`), `Edit` (`⌘A/X/C/V/Z`), and `Window` (`⌘W/M`) commands use AppKit's native responder-chain `NSMenuItemValidation` (automatically reflecting active text selection and key-window state without needing a revision). Authored Contract shortcuts + custom top-level menus enter in Slice 2 alongside a typed `scene.json` projection (no dead shortcut code in Slice 1, `P9`), answered in O(1) from a root `[KeyChord: [UInt32]]` map inside `SessionView.performKeyEquivalent(with:)` before AppKit walks the view tree.
 
 4. **Layer-backed bitmap-free AppKit views + `Revision::replaces` recycling + responsive scrolling safety:**
    - **AppKit-safe layer model (Slice 1):** Every materialized node is a flipped (`isFlipped = true`), layer-backed `NSView` (`wantsLayer = true`, `layerContentsRedrawPolicy = .onSetNeedsDisplay`). Non-custom uniform boxes (`Paint` with uniform background/border/continuous corner radius/opacity) override `wantsUpdateLayer -> true` and configure `layer.backgroundColor`, `layer.borderWidth`, `layer.borderColor`, `layer.cornerRadius`, `layer.cornerCurve = .continuous`, and `layer.maskedCorners` inside `CATransaction.setDisableActions(true)` without implementing `draw(_:)` (avoiding `CGContext` backing bitmaps on ordinary boxes while keeping native `NSView` subviews, z-ordering, hit-testing, and `NSAccessibility` 100% AppKit-compliant!). Per-side borders / uneven radii use `CAShapeLayer` or a dedicated `draw(_:)` subclass.
-   - Labels, images, videos and fields share the box renderer's border geometry. Keep uniform paint on the backing layer. Draw separate edges above the content, including after an image moves between its own view and a backdrop. A painted label can reuse its glyph bitmap across an edge or background change. Adding or removing the paint can change glyph placement and still requires a fresh draw. Clear previous edges and masks on reuse. The list video exercise checks the bottom two device pixels at 2× on a playing and paused clip, a symbol and a label. It checks an unmarked row after scrolling and the first visible clip after remount.
-   - A box or text view with a background transition reads the destination in `updateLayer()` after AppKit coalesces pending display work. Use the backing layer or its separate fill, including the shape layer for per-corner radii. Keep the initial paint immediate and reverse from the displayed color. Reuse clears the previous generation’s timing and fill history.
+   - Labels, images, videos and fields share the box renderer's border geometry. Keep uniform paint on the backing layer. Draw separate edges above the content, including after an image moves between its own view and a backdrop. A painted label can reuse its glyph bitmap across an edge or background change. Adding or removing the paint can change glyph placement and still requires a fresh draw. Clear stale edges and masks before displaying different content. The list video exercise checks the bottom two device pixels at 2× on a playing and paused clip, a symbol and a label. It checks an unmarked row after scrolling and the first visible clip after remount.
+   - A box or text view with a background transition reads the destination in `updateLayer()` after AppKit coalesces pending display work. Use the backing layer or its separate fill, including the shape layer for per-corner radii. Keep the initial paint immediate and reverse from the displayed color. Reuse clears the previous generation’s timing and fill history. A transform row can enable or cancel a background transition without changing the paint. Reconfigure the box or label whenever either the old or new policy includes the background.
    - **Dynamic macOS environment updates:** Handle `viewDidChangeBackingProperties()` (updating `contentsScale` on every view/shape/text layer across Retina/non-Retina displays) and `viewDidChangeEffectiveAppearance()` (re-resolving `CGColor` light/dark pairs and accent colours on Dark Mode switches without an engine turn!).
    - **`RowRecycle` (`Revision::replaces`, `LLP 1251.000`):** On incremental non-whole revisions with `replaces` under a retained list parent (excluding `Kind::Field` rows per `scene/tables/scene.json`), detach, reset (`control`, `image`, `scroll`, `text`, `hover`, `accessibility`), and adopt existing `NSView` subtrees directly so steady-state warmed row replacements create `0` new `NSView`s (`created == 0` for compatible warmed rows on both scroll and full-dataset swap).
      Match each entering child to the first compatible departing sibling
@@ -262,11 +326,29 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      the same parent. Pop each candidate in place so a run of siblings
      takes one pass. Only a leaf may move to a different parent. A view
      already claimed through either lookup cannot be claimed again.
+     Reset interaction, accessibility and animation state on every adoption.
+     An attached box can retain matching fill and border layers. A plain
+     label can retain its glyph image while its drawing inputs still match.
      The AppKit wire and reuse test claims one of 32 siblings through
      the other parent and takes the other 31 in order.
+   - **First mount.** Assemble new subtrees from the leaves up in sibling
+     order. A whole revision then places every retained view, even when
+     all containers survived a refused update. In an empty host, sibling
+     order already gives the final paint order unless a nonzero z rank,
+     an outer shadow or a material can interleave views. In those cases
+     run the usual ordering pass. Only newly allocated views can rely on
+     AppKit defaults.
+     The cold mount window compares pixels and accessibility with a full
+     refresh and checks focus after moving a field and opening a modal.
+     With 664 list rows in `ColdMount.contract` (2,016 views), the median
+     time from the first apply through layout, display and Core Animation
+     flush fell from 63.0 to 55.6 ms across 24 alternating pairs of fresh
+     offscreen release processes. The median paired reduction in retired
+     instructions was 13.6%.
    - **Detached leaves.** After matching rows, keep up to 128 plain boxes,
      128 static labels and 128 glyph views per session. Reuse only detached
      leaves whose drawing, input and accessibility state the host can reset.
+     Detach eligible leaves even when their parent also retires.
      Keep editors, controls, pinned headers and externally hosted dialogs
      out of the pool. Disable both reuse paths while VoiceOver or Switch
      Control is active. Session teardown releases all three stacks.
@@ -348,6 +430,14 @@ Every structural bottleneck observed in exact2's AppKit host is prevented by des
      rounded strip before and after scrolling.
    - **Responsive scrolling + `scroll_quiet` safety (Slice 1b):** `SceneScrollView: NSScrollView` sets `isCompatibleWithResponsiveScrolling = true` and **never** reads `exact_snapshot_*` FFI from any `draw(_:)` or `prepareContent(in:)` background tile call (every text/shape view snapshots immutable Swift/CoreText data on the main thread during `apply`). Wheel routing latches on the first movement with a per-event fallback for phase-less mice; scroll reports coalesce at the run-loop boundary in §10, cache `(revision, bounds, lo, hi)` from `exact_session_scroll_quiet` (unmasked by D1.3!), clamp rubber-band overscroll offsets, and flush final settled offsets on `NSScrollView.didEndLiveScrollNotification` and scrollbar knob-drag end. A mounted list reports its first nonempty viewport and subsequent viewport size changes even at offset zero, so the initial item count cannot leave a tall window partly empty.
    - **AppKit defaults (`plist.rs` & `App.swift`):** Default `window.isRestorable = false` unless restoration is requested, and support `NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac` (setting explicit `NSTextContentType` when authored; treated as a hypothesis to verify on hardware during Slice 1b focus benchmarks).
+
+#### Session time
+
+When a window reads `exactTime()`, sample the wall clock when it opens and
+again on system wake, clock correction and time zone change. Commit the Unix
+epoch at session zero, offset and zone together on the session owner. Keep
+the elapsed clock and pending deadlines intact (LLP 1172.005 E13). A window
+that only reads the zone needs the notifications without a timer.
 
 #### Linear backgrounds
 
@@ -513,8 +603,45 @@ eligible and in the foreground window, and focus is free.
 Fit the initial page to the presenting content. Let a resizable presenter
 on a screen open resizable sheets. Without a screen AppKit can constrain
 a resizable sheet to one pixel. After opening, measure the native content
-view after layout. Coalesce intermediate safe-area changes. A measurement
-cannot resize the window that supplied it.
+view after layout. Coalesce intermediate safe-area changes. Never use
+the measured window height as a new content request.
+
+For a route with declared detents, open at the first height. Resolve it
+like a dialog against the immediate presenter. Keep the route table in
+the app’s links. Select a dedicated development host when the shared
+template lacks the table (LLP 1258.002 D2). A route without detents
+keeps its opening size until AppKit resizes it.
+
+While the declared height governs the sheet, observe changes in the
+immediate presenter’s `contentLayoutRect` height. Resolve the same detent
+in the next pane measurement. This keeps a large inspector below the
+toolbar and lets a fitted form regain its height after a window grows.
+Ignore width-only changes. Stop observing on dismissal or a native
+height override.
+
+Only `fit-content` follows changes to the intrinsic page height. Use the
+placed root and the same settled pane callback that measures safe edges.
+Add vertical clearance for a contained page. A covering page consumes
+that space itself. Round once to the backing grid. Keep the native width
+and stop fitting if AppKit or the user has chosen another height. Leave
+the window alone while another page occupies the sheet.
+
+In `mail::dialog::route_heights` exercise both engine placements. With a
+240 point form add 9 points above and 17 below. Grow the form to 288,
+remove only the bottom inset and clear the rest. Check the last button
+against the safe edge each time. Toggle window cover and check the
+form against the full pane. Limit the fitted form to a 210 point
+presenter and restore it to 288. Reduce the sheet width by 80 points
+and open a half-height sheet on the form. Require 144 points. Return
+and shrink the form. Keep the narrower width. Resize the sheet height
+to 350 points and grow the form again. The sheet must stay at 350.
+
+Open the nested sheet again. Resize the form from 350 to 310 and 360
+points. The child must follow at 175, 155 and 180 points. Set the child
+to 194 points and resize the form to 330. Keep the child at 194.
+In the inspector window tests, change the compact window height from
+430 to 635 points and back. Keep the same sheet, picker and focus.
+Its large detent must follow the unobscured height at both sizes.
 
 Keep the document toolbar in the document. Read the heading, actions and
 Back for each sheet from its visible page. Only the foreground window
@@ -579,6 +706,51 @@ content layout height so a covering view leaves room for the title bar.
 limit. Clamp point heights and `fit-content` to that limit too. Until the
 content has a height, use 240 points for `fit-content`. Validate
 `navigationGrabber` with the same rules as UIKit. AppKit draws no grabber.
+
+For a dialog in a native sheet, use the sheet content view’s bounds and
+safe area as the containing block. A document that extends under its
+title bar does not make a titled sheet extend under its own. Let AppKit
+fill the selected height even when the content is shorter. Resolve
+percentages and local inset reads inside the sheet. Each nested sheet
+reports its own allocation and the actual presenter when a hierarchy
+reader is present.
+
+Use the same `contentLayoutRect` observation as a route sheet. A toolbar
+can change the usable document height without a new scene. A bottom
+inset can grow a fitted presenter while its article stays the same size.
+Queue the child pane’s usual measurement when its immediate presenter’s
+height changes, even without a hierarchy reader. Stop observing when
+the pane detaches.
+
+For `fit-content`, add the sheet content view’s top and bottom safe
+insets to the measured content height before applying the presenter’s
+limit. Without a declared detent, use the opening height plus those
+insets, with a 120 point minimum. Resolving an opening percentage
+against the sheet again would compound the percentage on every resize.
+Point heights and shares already specify the outer height.
+
+A change at the bottom can leave every scene box unchanged. Recheck
+the window size when AppKit lays out the pane, then place the root in
+the resulting safe rectangle. In `mail::dialog::dialog_insets` a 180
+point article ends with a button. Adding 24 points below it makes a
+204 point sheet. Grow the article to 268 points, move 17 points of the
+clearance to the top, shrink the article and remove the insets. The
+button’s lower edge must stay on the safe edge throughout.
+
+Keep a medium child open while the same article stays at 180 points.
+With 0, 24 and 12 points below the article, the child must measure
+90, 102 and 96 points in the same window. For a medium sheet directly
+on the document, resize the document, then show and hide the toolbar
+with content extending under the title bar. Use half the unobscured
+height each time.
+
+Share measurement and worker retries with route sheets. Coalesce layout
+notifications until scene application finishes and skip equal samples.
+Detach the pane before returning the view to the document. Discard late
+samples and clears after a reopen, including reuse of the same scene
+generation. In `mail::dialog::dialog_insets`, swap opposite insets without
+changing the usable size, close and reopen the dialog and change the old
+pane’s insets. Check both engines without a router.
 
 Keep the sheet open when a button edits its content. Present a child
 sheet or alert on the front sheet and dismiss children first. In
@@ -690,6 +862,45 @@ The AppKit navigation scroll test sends wheel events through nested views
 and records them at the native boundary. This avoids starting a tracking
 loop that would wait for physical input on a Mac with a graphical login.
 
+#### Wheel handlers and history swipes
+
+Wheel, history swipe and `navigationHistory` require the native scene
+catalogue. Omit their admission checks from products without native rows.
+Select text views with a wheel target and a current-event check only for
+plans with a wheel listener.
+
+Use the active window hit to find wheel handlers. Publish an unconditional
+`preventDefault()` with the target and refuse a conditional veto at admission.
+Resolve action props at each use, including props forwarded by a wrapper.
+A plain text listener participates in wheel hit testing while leaving other
+hits to text selection. Apply the veto at dispatch and consume that wheel
+action's command once, preserving other pending commands.
+Post observations after window dispatch returns. Report the wheel phase and
+momentum separately so a passive observation leaves native scrolling intact.
+Consecutive changes share a wheel request number for worker admission
+(LLP 1250.001 D2). Phase-less mouse ticks report `none` and share a separate
+request number when they use line units without momentum. A stationary
+sample or phase boundary ends the run, even when `mayBegin` posts no event.
+
+Only a horizontal gesture that no enclosing scroller can take may start
+history tracking in the key window. Respect the system swipe preference.
+AppKit decides the direction, distance and release. Report distinct progress
+on the navigation root and one end or cancellation, omitting settling frames.
+Core checks the offered direction, visit and mounted target before stepping.
+Reserve the terminal report in queue order (LLP 1250.001 D2). A replacement
+tracker starts fresh when the old target retires. A publication that makes
+the root inert or disabled cancels tracking even if its final sample cannot
+reach Core. Commit the release handler and its navigation together.
+A router write by the handler owns the step. For an implicit Back, check
+the named Back press before calling the root's navigation handler. A disabled
+press blocks the gesture. An implicit Forward without a navigation handler
+appends the next destination to the current stack even if its URL occurs
+earlier. The root's `navigationHistory` also governs the agent, keyboard and
+toolbar Back command, including on roots without a swipe listener.
+A refusal leaves both actions' writes and effects uncommitted. Each session
+keeps the locations removed by Back until a new branch or tab replaces them
+(LLP 1115.000 D5.5, LLP 1010).
+
 #### Pointer input on boxes and buttons
 
 Start a window hit at the top of the AppKit view hierarchy in window coordinates. A toolbar can take the point before the next scene moves the underlying control. Use a hit for hover, cursor, context menus, pointer capture or text drops only when it belongs to the active viewport. An uncovered control can accept input inside additional safe-area padding. A safe-area rectangle cannot decide which view owns the point.
@@ -705,8 +916,11 @@ its bound values. Follow action properties through component uses and
 count the arguments bound at each use. Only the selected mouse binding
 names the native activation event. A plain button can therefore compile
 without the native event type. On release, send the viewport
-position in points and the Shift, Control, Option and Command bits on
-the shown activation. Ordinary buttons, dialog controls and presses
+position in points, the Shift, Control, Option and Command bits and
+the release event’s `clickCount` on the shown activation. An Origin
+session posts the activation directly because it already carries the
+displayed target. Space and the accessibility press action supply zero
+for `MouseEvent.detail`. Ordinary buttons, dialog controls and presses
 after pointer capture use the same release sample. A cancelled drag
 never creates a press. A worker preserves the activation for module
 calls made by the handler. The pointer exercises cover direct and
@@ -719,6 +933,16 @@ passive. The engine check `pressable_text_keeps_its_action_when_the_label_change
 activates the same text twice and checks the label beside it.
 
 A primary mouse press captures the nearest enabled listener under the pointer. A nested button owns its press. Keep the original view, node and generation through layout changes. Measure offsets from the target and client coordinates from the viewport, both from the top left in points. Safe-area padding stays in both coordinate spaces. Schedule motion on that viewport's display. Ignore releases and key loss from other windows. Discard capture when a publication hides, replaces or makes the owner inert, even if it becomes visible again before release. Cancel on presentation or dismissal of the top dialog too. Both can occur between publications. Keep the contact cancellable through the last movement, pan release and pointer up. Stop the sequence if a callback transfers input. Keep the captured cursor while dragging. From the start of release, let the view under the pointer choose the cursor, including during a synchronous update from the release handler. A literal `cursor="col-resize"` on a clear divider uses the horizontal resize cursor.
+
+Use the paragraph’s line positions for inline links. Each visible fragment
+belongs to its link control even when that control has no frame of its own.
+The viewport hit test chooses the same control for cursor updates and presses.
+Expose the union of a link’s fragments as its accessibility frame. Keep
+paragraph children in document order because their frames can be empty.
+The two pointer windows check the pointing hand on a box with `cursor="pointer"`,
+a standalone link and both lines of a wrapped link. They check adjacent
+text, activation by mouse and accessibility, and the link’s frame and
+reading order before and after a text edit.
 
 Deliver the latest motion at the next display callback, or on the next main queue turn for a hidden window. Flush any remaining motion before release. Losing key status ends a live drag once. Removal or reuse of the view invalidates capture. Deliver release to a live capture even if a toolbar has covered the point. A button press also requires that the button still owns the hit inside its hit bounds and that the pointer moved at most four points from the start. Apply the same hit check to a drag at its original mouse-down point and to spring loading at the current point (LLP 1263.003 D1 and D2).
 
@@ -755,8 +979,8 @@ drag live across resizes even if the axis switches back before
 delivery. Compare the pending position and maximum with the
 clip even while its origin is negative inside the leading inset.
 Settle the drag when the gesture ends. Growing the document below
-a stationary row preserves its hover target. When the nearest
-enclosing scene scroll view is live, a revision leaves hover
+a stationary row preserves its hover target. When any enclosing
+scene scroll view is live, a revision leaves hover
 and cursor alone under a resting pointer. A moving row can
 still send a leave before reuse. Pointer motion updates the
 target immediately. Scroll settlement checks it again. Select this
@@ -904,8 +1128,8 @@ A temporary clamp alone does not make a reader follow the end.
 A reader at 900 out of 916 returns to 900, or to 880 with the same
 edit, unless they scroll away.
 Use the old legal range to exclude elastic travel from that offset.
-Apply the displayed list’s end tolerance to both inset changes and
-document growth. Preserve the actual offset within that tolerance.
+Apply the displayed list’s end tolerance to inset changes and to
+document growth at the same row count. Preserve the actual offset within that tolerance.
 With four points of tolerance, a reader at 914 of 916 returns to 914
 after the same temporary clamp if no row changed.
 Use the same rule when the document pays for bottom clearance.
@@ -919,17 +1143,40 @@ Exercise these cases at 900, 912, 914 and 916 in
 `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`.
 On scrollbar release, resolve a pending end once, without first
 restoring the thumb.
-A bounds jump during mouse-up is part of the release. Dragging away
-before mouse-up cancels the pending end.
+AppKit can deliver the last drag on mouse-up. Accept that movement
+when the scroller still reports its knob and the pointer moved along
+the held axis since the last displayed position. Dragging away cancels
+the pending end. A bounds jump with a stationary pointer, movement
+across the track or movement after the knob was released cannot do so.
 
-For a list with `scrollFollowEnd=true`, carry the index’s end tolerance
-with the count and keyed displacement in the displayed frame. Zero
-disables following. Compare the native clip against its old measured
-end before increasing the document height. This includes a short or
-empty list that first overflows. Keep following through consecutive
-appends during a stationary gesture and move once on release. A movement
-away or a new node generation cancels that pending move. The AppKit
-placement bridge owns this until the scene cutover in LLP 1172.002.001.
+Keep the scrollbar that AppKit identifies as held for the drag.
+If neither scroller reports its knob, use the first movement of the
+clip outside layout. Apply the one-point end tolerance only along
+that axis. The listener selects the reported offset and maximum.
+Changing it cannot move the other scrollbar. During layout keep
+the displayed origin and preserve a held end until release.
+
+In the same AppKit check, give a 220 by 40 document 80 points of
+horizontal travel and 20 of vertical travel through safe insets.
+Switch listeners before mouse-up at (80, 6) and (28, 20). Repeat
+one point from the other end. Keep both coordinates and deliver one
+completion on the new axis. Also add the vertical insets during a
+horizontal drag. Extending the right inset by 14 points moves a held
+end from 80 to 94 at release. Dragging back to 45 takes precedence.
+
+Compare the native scrollers of an ordinary AppKit scroll view and
+the scene in a 400 by 300 pane. Use a 396 by 290 document with travel
+only from safe insets. Queue the drag and release together. On each
+axis, drag both ways within the track and past each end. Match the
+native clip position on both axes and deliver one completion at the
+final offset.
+
+When the row count changes, follow an append only on an `End` row
+from Core (LLP 1172.002.001). With `scrollFollowEnd=true`, Core uses
+the pin from before the edit. This includes a short or empty list
+that first overflows. Keep the end pending through consecutive appends
+during a stationary gesture and move once on release. A movement away
+or a new node generation cancels that pending move.
 Exercise both policies in the navigation inset test and both link paths
 in the worker selection test.
 
@@ -939,7 +1186,8 @@ touches both edges. Follow its first overflow only when opted in.
 An ordinary list keeps the position it had just before the append,
 even if a separate layout already moved its last row above a new
 bottom inset. Check both orders with 32 points of bottom clearance
-and readers inside and at the four-point follow threshold.
+and with and without an `End` row. Use four points of tolerance in
+the test to distinguish readers two and four points from the end.
 
 A collapsing header can make a list shorter even as rows arrive. Use
 the row count and the change in top padding to recognize that append.
@@ -958,21 +1206,30 @@ navigation applies the change once.
 
 #### Loading rows above the reader
 
-When a keyed edit moves the first visible row, keep the same part of
-that row in view. Publish the cumulative movement and logical count
-together from the direct session or the displayed worker frame.
-Subtract the previous reading for the same view and node generation.
-This accounts for several edits between frames and applies a repeated
-placement only once. Use the clip's position before resizing the
-document, even if the total height stays the same.
+Link the placement row reader only with the list placement consumer.
+A plain scroll view can use a scene catalogue without that table.
+The AppKit parity test compiles a plain scroll view with its generated
+links and no placement row type. The release test runs `apps/tier2-text`
+with the same selection.
 
-While a gesture runs, accumulate the change and apply it to the final
-native position on release. Keep a reader at the start there to show
-the new first row. Discard pending movement on replacement or reuse.
+When a keyed edit moves the first visible row, keep the same part of
+that row in view. Read the logical count and end tolerance from the
+direct session or the displayed worker frame. Read the cumulative
+displacement from the scene's `Delta` request (LLP 1172.002.001 D2).
+Subtract what the view has already applied in this run. This accounts
+for several edits between frames and applies each sequence only once.
+Use the clip's position before resizing the document, even if the total
+height stays the same.
+
+While a gesture runs, defer the correction until release. Apply the
+remaining displacement to the final native position if the reader has
+moved no more than one viewport since the edit. Keep a reader at the
+start there to show the new first row. A held `End` moves the clip to the measured end unless
+cancelled. Discard pending movement on replacement or reuse.
 A valid row reveal uses the current layout and supersedes prior deferred
-placement even when the clip is already at its destination. Keep the last
-cumulative reading so a later edit contributes only its own movement.
-Relative motion leaves the pending adjustment in place.
+placement even when the clip is already at its destination. Count the
+superseded displacement toward its run so a later edit contributes only
+its own movement. Relative motion leaves the pending adjustment in place.
 
 Both Mac scroll action tests insert 15 rows above a partially visible
 message, load another page from `reachstart` and check the first
@@ -1019,17 +1276,66 @@ Expose one accessibility element per progress view. A bar reports the same fract
 
 For a session with `viewport-fit`, map cover to the window’s `.fullSizeContentView` style. Read the effective fit on startup and after a whole revision or a change to the viewport table, including removal. Suppress synchronous layout reports while AppKit changes the style.
 
+Make the title bar transparent during cover so AppKit can hit the page
+beside the window controls. Restore the opaque title bar when cover ends.
+In `buttons::painted_controls_in_the_title_bar_receive_clicks`, click a
+pressable box, its label and a painted button. Check that a disabled
+button leaves its space draggable and a visible toolbar keeps its hits.
+
 The worker selects the opening style at build time. A direct session asks Core at launch. Both use the same check for a literal `viewport-fit="cover"` on the unconditional window root (LLP 1245.000 S3). Apply that style before sampling the window. Queue the worker’s size and insets ahead of open (LLP 1250.001 D2). Once a scene exists, read the fit of its first root. In `mail::viewport_edges_without_fit_or_style_reads`, repeat the fixed-size inset changes with a covering child. Neither session should acquire full-size content.
 
 `worker_opens_only_a_literal_cover_root_before_the_first_frame` checks link selection. The `mail::spring_loaded_drop` tests require a full-size content view at launch and compare the first collection link with AppKit’s safe edge before starting the drag. A later toolbar can change that edge. Read the window again after the toolbar changes. AppKit can lay out the window synchronously while the host applies a scene. Coalesce those viewport requests until the host acknowledges or refuses that scene. A button caption measurement can take a second scene during acknowledgement. Keep the pending request until the outermost application returns. Ask AppKit for layout then, so the host reads the settled edges and can take the resulting revision. A resize during application can otherwise leave the new field under the toolbar even after the session accepts the new inset.
 
 For the optional document edges in LLP 1263.000 D2, convert `NSWindow.contentLayoutRect` from window coordinates into the content view and account for its flipped axis. Read `NSScreen.safeAreaInsets` directly from the window’s current display. Observe the content rectangle only for a window read and display changes only for a screen read. Schedule a layout on notification. Send the settled edges with the session view sample in one direct call or one queued event. A detached source withdraws its value. Skip identical samples and retry a refused enqueue.
 
-The session view supplies all four edges from `NSView.safeAreaInsets`. Observe changes to schedule layout even when the bounds stay fixed. At startup and during layout, send size, font and edges together through the session’s `resize_with_insets` entry point. Skip a sample equal to the last accepted one. A refused sample remains eligible for retry. Open once the first report succeeds. Resample before leaving layout if opening first reveals cover. This lets content such as the shop header use `env(safe-area-inset-top)` without measuring a title bar or toolbar.
+The session view supplies all four edges from `NSView.safeAreaInsets`. Observe changes to schedule layout even when the bounds stay fixed. At startup and during layout, send size, font and edges together. Use the session’s `resize_with_insets` entry point unless the sample also carries document edges or the system scheme. Skip a sample equal to the last accepted one. A refused sample remains eligible for retry. Open once the first report succeeds. Resample before leaving layout if opening first reveals cover. This lets content such as the shop header use `env(safe-area-inset-top)` without measuring a title bar or toolbar.
 
 Select this observer for a local or window read of the safe area or any of its five layout regions (LLP 1263.000 D2). A region can depend on the safe area even when the style has no explicit safe-area read. Select the observer for any safe edge of `exactViewport()` even without a fit or style declaration. Check fixed-size changes with `mail::viewport_edges_without_fit_or_style_reads`. A window can have additional insets at a fixed size with its ordinary title bar. Leave the window style alone unless the fit requests cover. Inspect the style expression’s string operands, including conditional branches. Text labels and keyboard-only reads do not select the observer. A name supplied entirely at runtime requires an explicit fit to select reporting. Check selection in `inset_reads_select_appkit_samples_without_changing_window_style` and vary the insets in both `header_search` window tests.
 
+A read of `exactViewport().prefersColorScheme` alone selects viewport reports. Observe
+`NSApp.effectiveAppearance` before opening and on changes, even at a fixed size
+(LLP 1069.000 D1). Window and view overrides affect painting only. While
+`NSApp.appearance` is set, keep the last system reading or the initial light
+default. Sample again when the application clears its override.
+
+For a reproducible launch, `--exact-appearance light` or `--exact-appearance dark`
+supplies the system preference for the process. Use it for the first viewport
+report and window appearance. Keep the window background adaptive so it follows
+later painting overrides. Returning to the system scheme restores the requested
+appearance. The `cold_boot` tests check startup order and the first frame in
+direct and worker windows.
+
+Send the scheme with the same size and edges in one direct or queued report.
+Update only bit 4 of the preferences. A full queue leaves the sample pending
+and delays open. Release the observer when the session retires.
+`appkit_reports_the_system_scheme_under_window_overrides` exercises these
+changes in a fixed-size window.
+
 Plans without viewport support and the size-only local origin archive retain the size callback. They install no observer.
+
+#### Window page zoom
+
+Select `setPageZoom` through the window command drain (LLP 1021, LLP 1047.001). Kinds 74 and 75 carry the low and high words of the double in order. Reserve 61 through 65 for text replacement and 66 through 73 for selection (LLP 1258.001 D3), even in windows without an editor. Each session starts at actual size. Refuse a nonpositive or nonfinite factor, clamp positive values to 0.25 through 5 and snap values within 1e-9 of a menu step. Skip a repeated factor.
+
+Keep window chrome and separate sheets in window points. Divide the content frame and safe edges by the factor to report one logical viewport (LLP 1123). Use the same bounds transform for hit testing, accessibility, native children and overlays. Give a page popover its own matching transform and keep its content in logical points during native resize. Leave menu bar popovers in window points. Keep the clip origin in document coordinates, subject to backing pixel alignment (LLP 1057.001.000). Multiply the display scale by the factor for text and raster placement without changing the window backing scale. Refresh that scale even when a simultaneous window resize preserves the logical viewport.
+
+The session view exposes its safe area to AppKit in page points. Divide the window insets once at that boundary. AppKit propagates them through the split, inspector and ordinary native children, including each view’s own additional insets. At 200% a 32-point title bar covers 16 page points. A list starting 8 page points down needs 8 more. Use the same local reading for automatic adjustment and for credit when document padding pays part of the inset (LLP 1263.000 D5.1). A sheet in its own window inherits from that window.
+
+A view extending past its parent cannot recover an edge the parent already cleared. Compare a nested list with a separate AppKit window at actual size using the same logical clearance (LLP 1263 R92). Also compare a native scroll view in the same frame and check the parent itself (R93). Observe the session’s safe area so that window changes at fixed size reach both the engine and native children.
+
+A zoom command can change the session bounds before the next scene supplies a new column rectangle. Compare the acknowledged rectangle with the mounted split even when the bounds have already settled. In `zoomed_inspector`, a 1440-point window at 125% has 1152 page points. The inspector ends within one page point of that edge. A 52-point toolbar and 12 points of local clearance put the first row at 67 window points. Check both delivery paths, a change to local clearance, 50% and reset.
+
+At fixed window size, change the split’s left inset without moving the inspector. Its native chain must reflect the split’s new inset while the inspector keeps its own left clearance. Then add top clearance at the split and the session. Convert the session value once and keep the split and pane additions in page points. Check all four clip edges against the actual pane position. The split divider can leave a fraction of a point between the pane and the trailing edge.
+
+At 125% zoom, start 2,400 page points down the inspector list. Zoom out to 50%, then return through 75% to 125%. At each stop, show as much of the saved distance as the native clip allows. At 125% the list must return to 2,400. Repeat from 2,100 with additional window, split and pane insets. At 50%, check the last row against the pane’s bottom safe edge. Moving to 600 there must replace the saved distance on return. Moving one backing pixel away from the limit and back selects that limit, even though the final position is unchanged (LLP 1263.001 D1).
+
+Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The native hierarchy keeps window and session insets in window points and reads each embedded view’s own insets from AppKit (LLP 1263.000 D6).
+
+Before mounting a replacement native child, compare the container’s frame with the rectangle snapped on that grid in the target parent’s coordinates. On 1× and 2× sheets, `page_zoom` checks that a matching container stays attached in a document shifted by 8 points and that one with the page’s zero-width frame detaches.
+
+The `page_zoom` tests exercise selection, two independent windows, toolbar and auxiliary window sizing, sheet placement, raw insets, pointer conversion, native child geometry, scroll position and reset. At 150% zoom, `status_popover_follows_its_button` checks that the same 240-point popover stays 240 points wide on the menu bar and spans 360 points on the page, including after a resize.
+
+The navigation inset test checks toolbar changes, fixed frames, all four edges, padding credit and a move to another window. `zoomed_navigation_scroll` compares the first row, clip inset and geometry reading with the window’s content layout rectangle on direct and worker sessions.
 
 #### External links
 
@@ -1039,6 +1345,10 @@ For an accessibility URL query, read the destination from the displayed
 snapshot and apply the same scheme check as a press. Only a mounted,
 accessible link in a live session can supply a URL. Keep no URL on the
 view between uses. An internal route has no external destination.
+
+For spring loading, read the internal destination from the same displayed
+snapshot as a press. Cancel the pending activation when the destination
+bytes change, even if the view and generation are unchanged.
 
 #### Scroll snapping
 
@@ -1067,6 +1377,10 @@ Repeat with bottom padding capped at 20 points of the local safe area. At 34 poi
 
 Start with 480 points of rows in a 494-point column. Set the bottom inset to 34, 15, zero and 34. The clip permits 20, 1, zero and 20 points of travel. A fresh list stays at the top. From 69 points down the sheet, follow each limit and return to 69. From 7 points, expect 7, 1, zero and 7. Scroll to 20 in the column before returning and require 20 in the sheet. Check automatic adjustment and a document that supplies up to 20 points of padding.
 
+When applying a changed `scrollTop` to the list, discard the saved row even if AppKit has already clamped the clip to the requested origin. From 69 points down the sheet, open a column that fits every row. A horizontal request alone must return to 69. Repeat with a request for the top and require zero on return (LLP 1245.000 S3).
+
+Move 34 points of clearance from the bottom to the top and back, including a split of 19 above and 15 below. The column still permits 20 points of travel. AppKit can withdraw the bottom inset before the pane moves, briefly clamping the reader to zero. Save the position before that clamp. In the other direction, wait for the pane’s top measurement and the list’s padding before using the extra range. A reader at 7 stays at 7 after each transfer. Move from 1 above and 33 below to all 34 above. A temporary limit of 7 does not mean the reader chose to follow the end. A reader clamped at 20 must never jump past 20, even during layout. A scroll to 20 in the column replaces the saved position across the transfer and the return to the sheet.
+
 Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust the clip before the engine reports how much of the new safe area the document supplies. With 96 points of minimum top padding, changing the local top from 0 to 18, 46, 12 and back to 0 must leave a reader at y = 160 throughout. Check the row during native layout, on a repeated prior measurement and after the new credit arrives. At rest the scroller clears the entire top band.
 
 A change from fixed padding to the same length read from a safe edge can change the credit without publishing a scene. On a successful take with no revision, read the clearance of each mounted primary scroll view again. Use the existing navigation binding and skip unchanged contributions. Apply the same rule on the main thread and on a worker (LLP 1250.001 D3). When a direct session accepts changed window insets without a scene, refresh the binding immediately. For a sheet measurement or withdrawal accepted without a scene, refresh the binding for that route alone. Do so after recording the measurement and before an unrelated scroll report can take another turn. Skip duplicate, refused and queued samples. The worker delivers changed sources and amounts together.
@@ -1082,6 +1396,10 @@ AppKit can lay out the resized document before receiving its new padding. Keep t
 In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`, start at (600, 600) in a 320 by 200 pane. Give it 84 points of right clearance and 32 below. Padding alone moves the end to (684, 632). Append 80 points of cards and 60 of rows in the same update. The range reaches (764, 692) and the reader stays at (600, 600), as in an automatically adjusted AppKit scroll view. If native layout already moved the reader before the append, keep that position instead. Check fixed minimums independently and repeat the report without another inset write.
 
 Count an unchanged extent as zero growth when comparing it with a change in padding. For a 320 by 200 pane, release 84 points on the left and 32 at the top, then add that much content. The document with padding stays 1004 by 832. The offset moves from (684, 632) to (600, 600) to preserve the same item. Compare both axes separately and together with a plain scroll view after AppKit lays out the released edges.
+
+When a horizontal strip inside a page resizes, read its position before changing the frame. Keep the distance from the leading edge for a reader partway through the strip. Keep the last card visible for a reader at the trailing edge. Use the clip view's measured range after placement. If the strip fits or travel falls short, remember which position AppKit clamped. A position within half a point of that clamp can still represent an interior reader. A new gesture, a horizontal scroll request or reuse cancels the saved position. A change in child count or a document resize alone leaves placement to AppKit. The primary scroll view keeps its own navigation inset handling.
+
+In `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`, give a 658-point row 580 points of space. Begin at zero, 58 and 78 points. Reserve 82 points on the right, reduce travel to 10, let the whole strip fit, then restore 28, 78 and 238 points of travel. Compare the clip and its report. Check a height change, a move to four points, a live gesture, an append and reuse.
 
 A resized pane can reach under a fixed control while the document's padding and credit stay unchanged. When the host handles the inset, reconcile the view's safe area before releasing the saved clip position. Check both orders of AppKit layout and navigation refresh (LLP 1263 R67). Keep the reader at (91, 91) through a temporary limit of (38, 38) and report the final range of (122, 122) once. A subsequent append alone leaves the position and inset values untouched.
 
@@ -1117,8 +1435,21 @@ A burst of scripted reveals inside the quiet range reports the final offset once
 #### Slice 1c (Opens Only After Slice 1b Hardware Measurements Pass)
 - **Deliverables:**
   1. Async HTTP transport via reused `apple/transport/Carrier.swift` + `EXLS`/`EXKP` kept answers (single `transport`/`inputs` archive).
-  2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorLayer` (`exact_vector::bake`), and route `Entry` stack/tab switching.
+  2. Shared CoreGraphics/ImageIO `ImageDiskCache` / `ImageDecodeScheduler` core (cleanly factored out of `apple/image-pipeline/` without touching `apple/swift/`), `CGImage` image layers + `exact_session_image_sizes` intrinsic sizing, `SceneVectorView` (`exact_vector::bake_uikit`), and route `Entry` stack/tab switching.
      A vector paint row with no resolved colour uses the current appearance’s label colour (LLP 1177.019 §6). An explicit zero RGBA value is transparent. The bitmap cache skips drawings that depend on the system label colour.
+     For fixed geometry, defer the first paint until display so the window
+     supplies the scale and appearance. Put a cached image directly on the
+     backing layer. Build shape layers only on a cache miss and release
+     them once the image is cached. Snapshot capture flushes pending paint.
+     Visible bound shapes use live layers outside the bitmap cache. Each
+     view keeps its own paths, radii, stroke widths and stroke opacities.
+     Apply changes while hidden or collapsed without allocating layers.
+     On reveal, rebuild the layers from the latest values and resolve
+     colors in the current appearance. Discard the values on reuse.
+     Only a bound `d` selects the path reader in the
+     per-app archive and the Swift presenter. Bound radii and strokes
+     select the metric updates independently. The shared vector
+     development host includes both.
   3. `exact dev macos` (`MacosRunner` backed by a fast-reloading dynamic-core macOS host so `.contract` edits do not trigger a fat-LTO Rust relink, updating `cli/tables/operations.toml`, `help_bytes`, and `cli/REFERENCE.md`).
   4. **Measured Slice 1c Apps:** `apps/apple-list` (against local fixture server), `apps/notes`, and `apps/shop`.
 
@@ -1138,6 +1469,7 @@ A burst of scripted reveals inside the quiet range reports the final offset once
    - **Recipe selector tests:** verifies single-archive selection (never links two `staticlib` archives), `exact_no_scene_colours` propagation, `exact_core_no_std` selection for release `hello`, and matching `Links.swift` constructor/prefix pairing.
 2. **macOS hardware qualification (`macos-host-appkit`, run manually per slice before opening the next slice):**
    - **Slice 1a:** Build, sign, launch, and inspect `apps/hello` (release `no_std` + dev), `apps/apple-appearance`, and `apps/apple-text` from outside the process (`AXUIElement` roles/labels + screenshot capture + click verification). Record in §3: stripped binary size, zipped `.app` size, cold & warm launch (`exact_process_start` to first presented frame), and `footprint` / RSS at 3 s and 30 s beside `host/macos/bench/floor.swift` (`LLP 1158.003`), plus `nm` verification that `apps/hello` links zero `URLCarrier`/`GlyphTextView`/`row_pairs` symbols.
+   - Report RSS in KiB and physical footprint in MiB from one `proc_pid_rusage` sample. If the call fails, mark both readings `unavailable`.
    - **Slice 1b:** Measure 100-row vs 10,000-row virtualized list key latency (`F13` post-commit, `j`/`k`, `Tab` swap, field typing: median, p95, missed 8.33 ms frames) and 120 Hz wheel scrolling (live `NSTrackingArea` count = 1, key-loop rebuilds on non-Tab keys = 0, quiet-interval suppressed wake count, warmed `created == 0` recycled row views/layers).
 
 ### D6. App calls in a Mac window
@@ -1360,6 +1692,16 @@ threads of the split. The timer includes the worker acknowledgement and
 stops only when the label matches and the whole native row is visible.
 The inbox checks for 72 points on either side of that row where the
 document and viewport allow two more rows.
+Count view creation and recycling across each entire burst, including
+worker refills between keys. Each burst must create zero views. Core
+keeps the available row slots during nearest reveals (LLP 1190 C10).
+Keep key deadlines fixed to measure lateness.
+
+The sweep samples coverage before each of 400 clip movements at 60 Hz.
+If a scroll tick is late by a full period, record the delay and resume
+the schedule from that tick. Replaying missed ticks in one run-loop
+turn would measure multiple positions before AppKit can apply a reply.
+Keep every sample and require zero gaps.
 The separate scroll traces move the native clip view by 12 points
 at 120 Hz and by 54 points in bursts of eight. A posted report can include a
 settle. Percent CPU includes the worker and main thread during each paced
@@ -1379,7 +1721,11 @@ replacements. Only single runs of at most 256 UTF-8 bytes with the paragraph
 style and an unconstrained height qualify. Inline boxes, additional edges,
 exclusions, markup atoms and nonfinite answers bypass reuse. The lookup
 compares the exact text, complete resolved paragraph, including font and
-wrapping, and width offer. The hash only selects a bucket of eight candidates.
+wrapping, and width offer. Allocate the cache on the first reusable answer.
+Store up to 22 UTF-8 bytes inline and share equal paragraphs across entries.
+A hash selects one of 128 buckets and filters its eight candidates by tag.
+A hit promotes the entry. When a bucket fills, reuse the least recently
+used slot and release its reference to the paragraph.
 The callback measures in points with system fonts and fixed bundle fonts.
 A new window or reopened plan starts empty. Even when dynamic links
 support every feature, a plan without a list uses the original measurer.
@@ -1566,12 +1912,51 @@ capability checks in `host/macos/src/select.rs`. Development builds,
 prebuilt hosts, signed update plans and plans requiring direct session
 access keep Core on main.
 
+Each macOS worker schedules one allocator pass after three seconds of
+quiet following startup, a revision, a batch of replies, a route open
+or a resize. A batch arms relief once if any reply survives delivery,
+even when the last reply is dropped and no frame is taken.
+Input and acknowledgements postpone a pending pass. Live scrolling
+suspends relief even when a quiet interval suppresses scroll reports.
+Count gesture starts and ends separately from the interactive flag on
+each position report. A batch can finish while a gesture is still live.
+The last gesture to settle starts a fresh interval. The utility queue
+holds a weak reference to the session and releases the metadata lock
+before asking malloc to return empty pages. Relief applies to the process.
+Where the accounting trap identifies the four-argument deferred reclamation
+flush, the worker also flushes the task's buffer using the borrowed task
+port. The worker tests advance the deadline and check that eight passes
+leave the task's send-right count unchanged.
+
 The host keeps one immutable mapping of the bundled plan for the process
-lifetime. When the base address and length both match, the worker can
-borrow that mapping across startup. The decoder lends its bytecode, data
-and pre-validated string spans so a lookup does no extra decoding, while
-keeping decoded rows owned. Other inputs, including delivered plans, retain
-their own bytes. Both paths validate the same tables before admission.
+lifetime, using the verified expansion for a framed resource (D1). When
+the base address and length both match, the worker can borrow that mapping
+across startup. The decoder borrows node rows, bytecode, data and validated
+string spans from it (LLP 1248 D4). A staged update retains its own bytes.
+Both paths validate the input before admission. Validation of a stored
+plan uses one private page and leaves the dispatch cache unchanged.
+
+The product links select the owned bytecode decoder at build time. A
+fixed product links paging only if its plan fits the compression budget.
+Hosts that accept replacement plans also link paging because the next
+plan may have a larger pool. A flat product links neither the codec nor
+the cache. Check the release `hello_core` executable and the arm64 iOS
+link rooted at `exact_session_create` for zero growth.
+
+For owned bytecode of at least 64 KiB, the decoder tries independent
+16 KiB LZ4 blocks. Pages that do not shrink stay raw. The payload, offsets
+and at least one decoded page must fit in seven eighths of the original
+byte count. The remaining budget holds up to 16 decoded pages, evicting
+the least recently used first. Editing a clone detaches its bytecode into
+one writable buffer. Appending preserves every existing offset. Replacing
+the pool discards the old pages without decoding them.
+
+The engine and script workers copy transient plans of at least 1 MiB
+into private anonymous mappings. Dropping the copy after decoding
+unmaps its pages. Smaller inputs and failed mappings use the heap.
+The Apple session tests check bundle identity and the mapping threshold.
+`boot_bytes` reads the copy after the caller frees its buffer and checks
+that dropping the copy unmaps both the first and last pages.
 
 The workspace uses its own window worker for input, layout and app
 replies. AppKit owns the split view, table, panels and native editors.
@@ -1580,14 +1965,20 @@ unreturned replies in addition to the store. An edit can still be queued
 when the store is idle and the window looks clean. Review uses the
 published unsaved state once those turns finish (LLP 1115.002).
 
+Standalone AppKit apps link AVKit's inline player only when a video
+requests `controls=true` or binds `controls` to an expression that can
+enable them. A change to the controls or loop setting keeps the player
+and playhead. An Origin app reports each request at its binding.
+Both products refuse audio elements, which share the video node type.
+
 A video in a virtualized list uses the same engine owner as the list.
 AppKit reads the source, fit and playback flags from the displayed
 snapshot. Changing pause or mute keeps the player and its position.
 Recycling, removing a view and closing a session release the old player
 even when another object still holds the view (LLP 1253.000 D1).
 
-The AppKit tests `mail::list_video_on_appkit` and
-`mail::list_video_on_main` decode a bundled clip, play and pause it,
+The AppKit tests `mail::video::list_video_on_appkit` and
+`mail::video::list_video_on_main` decode a bundled clip, play and pause it,
 scroll to another clip and remove the list. They retain each departed
 view to check its player directly, including at shutdown.
 
@@ -1607,8 +1998,17 @@ tabbing. Repeating the Settings command keeps the shown pane. Remember
 its frame and pane for the same entry route and authorization epoch
 during this run. Closing the window still retires its session.
 
+The four dimensions in `host.macos.window` measure content in points.
+`width` and `height` set the main window's opening size. Apply `minWidth`
+and `minHeight` to the main window and every named window with
+[`NSWindow.contentMinSize`](https://developer.apple.com/documentation/appkit/nswindow/contentminsize)
+so the title bar leaves the layout its full minimum height. Clamp inherited
+and restored frames to the resulting frame minimum before starting the session.
+
 `menus::settings_link_opens_and_reuses_its_own_window` checks clicks,
 menu commands, keys, pane titles, reopening and distinct names at one URL.
+At the minimum frame it checks for 820 by 540 points of content with and
+without a title bar and after reopening Settings.
 `mail::list_windows_on_appkit` and `mail::list_windows_on_main` check page
 names, navigation of an existing window and sign-out on both engine paths.
 
@@ -1638,6 +2038,11 @@ a command shows it. Otherwise show it immediately. Show it again if its
 last enabled item goes away while hidden. Without a way back, Close ends
 the session and `hideWindow()` is refused even with `keepRunning`. The
 accessory window tests exercise both initial states and both engines.
+
+When a status button opens a popover, request activation only for an
+accessory app that links the clipboard writer and has a hidden primary
+window. A visible popover alone cannot authorize a clipboard write.
+The app must be active (LLP 1172.008).
 
 `choosing_a_pickup_location` checks two close and reopen cycles and Quit.
 The list window tests check that the scrolled inbox and a second window
@@ -1684,6 +2089,35 @@ unchanged used padding and automatic adjustment only for the fixed length.
 At a scroll position of 120 points the document must stay within half a
 point of its original position in the window.
 They then check the hit targets and all four edges of a stationary overlay (LLP 1263.000 D1).
+
+Apply changed `scrollLeft` and `scrollTop` axes after the document and its
+insets settle, before commands such as `scrollIntoView` (LLP 1172.023.000).
+A live gesture keeps the clip until settlement. A scroller under an inert
+ancestor waits until it can report its position. On activation a list
+reports its clip once even if the new request leaves the origin unchanged.
+The worker may have prepared different rows while the list was inert.
+When an entry changes or disappears, retry pending writes after inset
+layout. A split can uncover a retained list without moving its frame.
+Keep deferred axes and their generation in the session, keyed weakly by
+view. Allocate the table on the first deferral. A plan without authored
+positions reserves zero bytes for it and for each scroller's requests.
+An empty windowed list waits for its first rows. Unless a reveal has chosen the
+window, the worker clamps the original request again as row measurements
+change the range. Test the follow tolerance against that clamped offset.
+For a changed vertical request above the start, AppKit uses the measured
+end when the remaining gap is positive, strictly inside that tolerance
+and at most half a physical pixel. This keeps pixel rounding from moving
+the clip a full pixel away. Only the measured native position can fire a reach
+action. With four initial rows, 100 rows of 90 points and a 360-point
+clip, `mail::authored_positions_on_worker` and
+`mail::authored_positions_on_main` check the last four rows at 8,640 points
+and one end notification. A request for 8,639.5 must show the last four
+rows too. Reactivating a retained list must show row 50 after a seek to
+4,500 or row 0 when activation resets that request to zero.
+`mail::retained::retained_position_on_split` checks that widening a
+640-point window to 1,000 points exposes row 50 with one report. The first
+worker publication must cover the clip at 9,500 points when rows
+estimated at 90 points measure 360.
 
 Lists with `scroll`, `reachstart` or `reachend` can use the worker. The
 window posts the latest position through the same observation path as
@@ -1919,6 +2353,16 @@ fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
 in the number of images. The image test fills a two-image cache, reuses
 one image and checks which survives a third insertion on both paths.
 
+An `app:/` image names a file the app can replace. Under the user's
+Library, read `data` from `Application Support/<bundle id>/data/` and
+`cache` from `Caches/<bundle id>/cache/`. Read `tmp` from the folder
+named by the bundle identifier in the system temporary directory.
+Use the window's serial disk queue. Give each request a separate read
+even when another request for that path is pending. Skip the decoded
+cache and discard the bitmap on row reuse. The AppKit image test
+replaces a 40 by 20 image with a 30 by 10 image before the first
+result arrives and checks both sizes.
+
 Bundled images and system symbols need no network session or disk cache.
 For a remote image, the window's serial disk queue resolves the cache
 path, hashes the URL and checks the stored bytes. Only a miss creates
@@ -2091,10 +2535,14 @@ idle scroll reports. Neither run missed a key.
 
 ## 9. Text drawing in recycled rows
 
-A text view keeps its normalized string and layout inputs. It builds styled
-text only when drawing a new image. The accessibility label comes from the
-string even before the first draw. Recycling clears the old string, layer
-contents and accessibility identifier.
+A text view keeps its normalized string and layout inputs. Drawing a new
+image builds the styled text. A paragraph with links also uses it on the
+first hit test or accessibility query at a given size, since the row
+can reuse a cached image.
+Keep the link rectangles with the view and discard them when the label
+changes. The accessibility label comes from the string even before the
+first draw. Recycling clears the old string, layer contents and
+accessibility identifier.
 
 For a Tier 1 paragraph with text children, read the leaves in document
 order from the same snapshot on every descendant edit. Resolve the
@@ -2117,21 +2565,43 @@ and high contrast variants.
 Track whether the view drew a background, border or rounded corners.
 AppKit can coalesce updates, so the next label configuration alone cannot
 tell whether the layer still carries the previous paint. Clear that paint
-on the first plain draw or on reuse, whichever comes first. The scroll
+on the first plain draw or when the label enters the detached pool. The scroll
 exercise counts zero writes to the four box properties when drawing and
 recycling a plain label. It checks both ways of clearing a badge.
+
+For scroll or typography plans, draw a plain label of up to 256 UTF-8
+bytes with one Core Text line when it fits. Keep the frame path for
+line breaks, explicit line heights, decoration, inline runs and uncertain
+natural alignment. Compare the resulting pixels at 1× and 2× in
+`appkit_reuses_unchanged_row_drawing_at_both_scales`.
 
 In §8 worker builds, a scroll view can reuse a short label's immutable
 image. The key includes the text, font, alignment, decoration, spacing,
 line height, clamp, ellipsis, resolved foreground color, exact point size,
-backing scale and bitmap color space. Labels with box paint draw separately
-because padding affects glyph placement. Strings over 64 UTF-8 bytes
-bypass storage. Charge each image its actual row stride times its height,
+backing scale and bitmap color space. A painted label can center its
+glyphs within padding, so it bypasses this list cache. Strings over
+64 UTF-8 bytes also bypass the list cache. Charge each image its actual
+row stride times its height,
 including padding. Each scroll view retains at most 128 images. Images
-up to 64 KiB share a 2 MiB allowance. Recycling the scroll view releases
-the cache.
+up to 64 KiB share a 2 MiB allowance. Hiding or recycling the scroll
+view releases the cache.
 
-A mounted list can extend well beyond the clip. During a live scroll,
+Live scrolling cancels eviction. After settlement or any cache hit or
+insertion at rest, one timer drops the shared images after 2.5 seconds
+of quiet. That gives their pages half a second to become available
+before the worker's allocator pass when both timers start together.
+A mounted label keeps its image in the layer. Detaching the view or
+deferring a new drawing clears the old pixels. The row drawing check
+evicts the cache, verifies reuse on screen and compares pixels after
+a deferred draw and after reattachment.
+
+A mounted list can extend well beyond the clip. Defer drawing a new
+label bitmap outside the clip and its preparation margin. Keep the
+label’s layout and accessibility state current. When the clip moves
+or a row moves into view, request display for the returning labels.
+A window snapshot draws all deferred labels.
+
+During a live scroll,
 cache prepared labels on the same terms as visible ones so a reversal
 can reuse them. When the list is stationary, a label outside the clip
 can reuse any cached image and can add one up to 16 KiB, the average
@@ -2149,12 +2619,21 @@ key hashes in insertion order. Admit a preview when its hash recurs.
 A collision can admit an extra image, but retrieving pixels always
 requires the full key. This lets a list reuse previews across mailbox
 switches without keeping images for each message scrolled past once.
-Cap all cached pixels together at 5 MiB. Larger images bypass storage.
+Cap the list cache at 5 MiB. Larger images bypass storage.
 
-Draw scroll-view labels without box paint or ellipsis in the window's
-RGB color space when it supports output in the standard range. This
-lets Core Text convert the ink before drawing and saves a conversion of
-the whole image during the layer commit. Use device RGB elsewhere.
+Scroll plans also share immutable label images across the window for
+painted labels, labels outside worker lists and main-thread rendering.
+Include centering in the key. Limit this cache to 192 images and 6 MiB.
+Skip labels over 256 UTF-8 bytes and images over 640 KiB. Require a
+second use for images larger than 32 KiB, the average space per slot.
+This keeps a run of unique labels from displacing several smaller images
+per draw. Both caches give a reused image one extra pass before eviction
+and release idle images after 2.5 seconds.
+
+Draw both text tiers in the window’s RGB color space when it supports
+standard-range output. This lets Core Text convert the ink before
+drawing and saves a conversion of the whole image during the layer
+commit. Fall back to device RGB for other profiles.
 Reconsider the profile when the backing changes, even at the same scale.
 The mail test switches between sRGB and Display P3 at a fixed scale. It
 checks the image profile, the premultiplied ink and reuse after recycling.
@@ -2422,6 +2901,16 @@ does not establish physical input latency.
 
 ## 11. Drawing and ordering during live scrolling
 
+For wheel events without a gesture phase or momentum, the receiving
+scroll view stays live until 120 ms after the last event. A native
+gesture takes over settlement if it begins during that interval.
+The navigation check moves the clip eight times inside the quiet
+band and expects one final report.
+
+A native button keeps the cell’s drawing on its layer. Reuse the
+bitmap across scroll redraws while the caption, symbol, bezel,
+highlight, size, raster scale and appearance stay the same.
+
 In a painted row, layout requests another draw only when the bounds
 differ from the last draw. A solid fill can use the backing layer alone.
 A divider can use a separate edge layer at every size. Neither layer
@@ -2506,12 +2995,23 @@ list font exercises check the widths on original and recycled rows,
 change the spelling in place and return to the original. The worker
 must reuse its original bitmap only on that return.
 
-For a plain, single-line ASCII label in a worker scroll view, Core Text
-still lays out the line at its full width. If the line starts at the
-left edge, its bitmap can end two device pixels past the rightmost
-glyph. The layer keeps its original position and bounds. Decorated,
-truncated and box-painted text use the full bitmap. Offscreen comparisons
-on the M5 Ultra and M5 MacBook Air restored transparent padding before
+Lay out text at the full width in both direct and worker sessions.
+For a plain ASCII label whose visible lines all start at the left edge,
+end the bitmap two device pixels past the rightmost ink across those
+lines. Keep full width for inline runs, decorations, box paint and
+actual truncation. A Tier 2 label uses the glyph bounds of each font
+at the rightmost glyph origin in its run, with the same two-pixel
+margin. A glyph can extend beyond its advance. Keep full width for
+decorations and selection. The layer retains its position and bounds.
+
+Hiding a view or reducing its size to zero releases text and button
+bitmaps, vector contents and shape layers. Keep the label, glyph positions,
+selection, button cell and vector inputs for the next visible draw.
+The AppKit idle layer check compares full-width and cropped
+drawing at 1× and 2× in light and dark appearances, in sRGB and Display P3.
+
+Offscreen comparisons of single-line worker labels on the M5 Ultra
+and M5 MacBook Air restored transparent padding before
 comparing pixels. All 4,758 label samples per machine matched across
 light and dark appearances. The combined pixel area fell by about 58%
 on each machine. This counts repeated uses of the same image.

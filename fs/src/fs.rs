@@ -94,7 +94,8 @@ pub fn read_bounded_file(
         return Err(std::io::Error::other(RESULT_LIMIT));
     }
     let cap = usize::try_from(cap).map_err(|_| std::io::Error::other(RESULT_LIMIT))?;
-    let mut bytes = Vec::new();
+    let initial = usize::try_from(meta.len()).unwrap_or(cap).min(cap);
+    let mut bytes = Vec::with_capacity(initial);
     let mut chunk = [0u8; 64 * 1024];
     loop {
         if canceled() {
@@ -135,14 +136,70 @@ fn open_native(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+fn json_str_len(s: &str) -> usize {
+    let mut len = s.len() + 2;
+    for &b in s.as_bytes() {
+        if b < 0x20 {
+            len += match b {
+                b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 1,
+                _ => 5,
+            };
+        } else if b == b'"' || b == b'\\' {
+            len += 1;
+        }
+    }
+    len
+}
+
+fn json_stat_len(stat: &Stat) -> usize {
+    const KEYS: &str =
+        r#"{"isDirectory":,"isFile":,"isSymbolicLink":,"mode":,"modifiedMs":,"size":}"#;
+    let digits = |n: u64| n.max(1).ilog10() as usize + 1;
+    KEYS.len()
+        + if stat.is_directory { 4 } else { 5 }
+        + if stat.is_file { 4 } else { 5 }
+        + if stat.is_symlink { 4 } else { 5 }
+        + digits(u64::from(stat.mode))
+        + digits(stat.modified_ms)
+        + digits(stat.size)
+}
+
+#[test]
+fn seeded_result_lengths_match_compact_json() {
+    let mut text: String = ('\0'..=' ').collect();
+    text.push_str("é\"\\");
+    assert_eq!(
+        json_str_len(&text),
+        serde_json::to_vec(&text).unwrap().len()
+    );
+    let stat = Stat {
+        is_file: true,
+        is_directory: false,
+        is_symlink: false,
+        mode: 0,
+        modified_ms: 1_000_000,
+        size: u64::MAX,
+    };
+    let json = serde_json::json!({
+        "size": stat.size,
+        "isFile": stat.is_file,
+        "isDirectory": stat.is_directory,
+        "modifiedMs": stat.modified_ms,
+        "mode": stat.mode,
+        "isSymbolicLink": stat.is_symlink,
+    });
+    assert_eq!(
+        json_stat_len(&stat),
+        serde_json::to_vec(&json).unwrap().len()
+    );
+}
+
 pub(crate) fn push_name(
     names: &mut Vec<String>,
     used: &mut usize,
     name: String,
 ) -> std::io::Result<()> {
-    let encoded = serde_json::to_string(&name)
-        .map_err(std::io::Error::other)?
-        .len();
+    let encoded = json_str_len(&name);
     *used = used
         .checked_add(encoded)
         .and_then(|n| n.checked_add(usize::from(!names.is_empty())))
@@ -219,19 +276,19 @@ pub fn normalize(path: &str) -> Result<PathBuf, FsError> {
             "TypeError: path must be absolute: {path}"
         )));
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut normalized = PathBuf::with_capacity(path.len());
+    normalized.push("/");
     for component in Path::new(path).components() {
         match component {
-            Component::RootDir => {}
-            Component::CurDir => {}
+            Component::RootDir | Component::CurDir => {}
             Component::ParentDir => {
-                if parts.pop().is_none() {
+                if !normalized.pop() {
                     return Err(FsError::OutsideRoot(format!(
                         "TypeError: path escapes the root: {path}"
                     )));
                 }
             }
-            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::Normal(part) => normalized.push(part),
             Component::Prefix(_) => {
                 return Err(FsError::InvalidArgument(format!(
                     "TypeError: unsupported path: {path}"
@@ -239,7 +296,7 @@ pub fn normalize(path: &str) -> Result<PathBuf, FsError> {
             }
         }
     }
-    Ok(PathBuf::from(format!("/{}", parts.join("/"))))
+    Ok(normalized)
 }
 
 pub fn realize(path: &Path) -> PathBuf {
@@ -595,7 +652,10 @@ fn native_below(
             .iter()
             .cloned(),
     );
-    let native = parts.iter().fold(at, |at, part| at.join(part));
+    let mut native = at;
+    for part in &parts {
+        native.push(part);
+    }
     Ok((
         crate::app_fs::Below {
             root,
@@ -669,7 +729,8 @@ fn reach(
         }
         let error = match crate::app_fs::directory_at(&dir, &part) {
             Ok(next) => {
-                (dir, at) = (next, at.join(&part));
+                dir = next;
+                at.push(&part);
                 continue;
             }
             Err(error) => error,
@@ -861,18 +922,12 @@ pub fn run_with_context(
                 .and_then(|n| n.checked_div(3))
                 .and_then(|n| n.checked_mul(4))
                 .and_then(|n| n.checked_add(13)),
-            FsResult::Text(text) => serde_json::to_string(text).ok().map(|s| s.len()),
-            FsResult::Names(names) => serde_json::to_vec(names).ok().map(|s| s.len()),
-            FsResult::Stat(stat) => serde_json::to_vec(&serde_json::json!({
-                "size": stat.size,
-                "isFile": stat.is_file,
-                "isDirectory": stat.is_directory,
-                "modifiedMs": stat.modified_ms,
-                "mode": stat.mode,
-                "isSymbolicLink": stat.is_symlink,
-            }))
-            .ok()
-            .map(|s| s.len()),
+            FsResult::Text(text) => Some(json_str_len(text)),
+            FsResult::Names(names) => names
+                .iter()
+                .try_fold(2usize, |acc, n| acc.checked_add(json_str_len(n)))
+                .and_then(|n| n.checked_add(names.len().saturating_sub(1))),
+            FsResult::Stat(stat) => Some(json_stat_len(stat)),
             FsResult::Done => Some(4),
         };
         if size.is_none_or(|n| n > ctx.limits.bytes) {

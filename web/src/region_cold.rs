@@ -1,11 +1,12 @@
 //! The cold activation and its handoff to the continuation.
 use super::{codes, handlers, top};
 use super::{literal, Document};
+use crate::routes::codec::{emit_codec, CodecSpec, RouteSpec};
 use crate::{active, census::Census, plan::Plan, projection, resource};
 use exact_core_engine::DevStyleSnapshot;
 use exact_plan::Opcode;
 use std::collections::BTreeSet;
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{cell::OnceCell, collections::HashMap};
 
 const URL_BINDINGS: &str = "routeRows,paramNames,routePathname,routeURL,urlEncode";
 
@@ -280,11 +281,18 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     if let Some(pattern) = &private {
         script.push_str(&format!("const privateKey={pattern};"));
     }
-    let capture = select_template(
-        include_str!("region-capture.js"),
-        "scroll",
-        !kinds.is_empty(),
+    let nodes = crate::route_scroll::capture_nodes(
+        plan,
+        &kinds,
+        "r.inert||r.hidden?[]:r.querySelectorAll(regionScrollers)",
+        "[routePath(n),n.scrollLeft,n.scrollTop,null]",
+        false,
     );
+    let capture = crate::control_emission::parts(
+        include_str!("region-capture.js"),
+        &[("capture-nodes", &nodes)],
+    )?;
+    let capture = select_template(&capture, "scroll", !kinds.is_empty());
     let capture = select_template(&capture, "private", private.is_some());
     let capture = crate::events::replace_once(
         &capture,
@@ -308,36 +316,57 @@ pub(super) fn cold_entry(press: bool) -> &'static str {
 #[derive(Default)]
 pub(super) struct Prelude {
     full: OnceCell<String>,
-    parameters: OnceCell<BTreeMap<String, usize>>,
+    timers: OnceCell<TimerRoutes>,
+}
+
+struct TimerRoutes {
+    positions: HashMap<String, usize>,
+    rows: Vec<RouteSpec>,
+    shared: CodecSpec,
+}
+
+impl TimerRoutes {
+    fn new(plan: &Plan) -> Self {
+        let mut shared = CodecSpec::from_plan(plan);
+        let positions = shared
+            .param_names()
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| (name, i))
+            .collect();
+        let rows = std::mem::take(&mut shared.routes);
+        shared.redirects.clear();
+        Self {
+            positions,
+            rows,
+            shared,
+        }
+    }
 }
 
 impl Prelude {
-    fn timer_route(&self, plan: &Plan, index: usize) -> String {
-        use crate::routes::codec;
-
-        let mut spec = codec::CodecSpec::from_plan(plan);
-        let parameters = self.parameters.get_or_init(|| {
-            spec.param_names()
-                .into_iter()
-                .enumerate()
-                .map(|(i, name)| (name, i))
-                .collect()
-        });
-        let mut entry = format!("const coldParams=Array({}).fill('');", parameters.len());
-        for param in &spec.routes[index].path_params {
+    pub(super) fn timer_route(&self, plan: &Plan, index: usize) -> String {
+        let timers = self.timers.get_or_init(|| TimerRoutes::new(plan));
+        let row = &timers.rows[index];
+        let codec = if timers.rows.len() == 1 {
+            crate::routes::url_prelude(plan)
+        } else {
+            let mut local = timers.shared.clone();
+            local.routes.push(row.clone());
+            emit_codec(&local)
+        };
+        let mut entry = format!(
+            "const coldParams=Array({}).fill('');",
+            timers.positions.len()
+        );
+        for name in row.path_params() {
             entry.push_str(&format!(
                 "coldParams[{}]=d.params[{}];",
-                parameters[&param.name],
-                resource::quote(&param.name)
+                timers.positions[name],
+                resource::quote(name)
             ));
         }
-        if spec.routes.len() > 1 {
-            let name = plan.str(plan.routes[index].name);
-            spec.routes.retain(|r| r.name == name);
-            spec.redirects.clear();
-            spec.guards.clear();
-        }
-        codec::emit_codec(&spec)
+        codec
             + OPEN_URL
             + &entry
             + "const routeTop=()=>[0,d.row.name,d.url,'',coldParams,''];let nav;"
@@ -465,7 +494,7 @@ pub(super) fn dynamic(
     page.deferred_href = document.deferred_href;
     crate::routes::script(&cold_plan, &mut page, &mut local)?;
     crate::control::activate(&cold_plan, &mut page)?;
-    projection::nodes::runtime(&cold_plan, &mut page.activation, false)?;
+    projection::nodes::runtime(&cold_plan, &mut page.activation)?;
     crate::markup::row::finish(&mut local, &mut page);
     if census.literal_regions && !local.refusals.is_empty() {
         return Err("A literal cold region did not emit".into());

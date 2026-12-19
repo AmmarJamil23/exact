@@ -125,27 +125,35 @@ final class FoldHost {
     return fold
   }
 
-  static func sampleRegions(of view: UIView) -> ExactLayoutRegions {
+  static func sampleRegions(of view: UIView, in target: UIView? = nil) -> ExactLayoutRegions {
     var out = ExactLayoutRegions()
-    if #available(iOS 26.0, *) {
-      func edges(_ y: UIEdgeInsets, _ x: UIEdgeInsets) -> (Float, Float, Float, Float) {
-        (Float(y.top), Float(x.right), Float(y.bottom), Float(x.left))
-      }
-      let saH = view.edgeInsets(for: .safeArea(cornerAdaptation: .horizontal))
-      let saV = view.edgeInsets(for: .safeArea(cornerAdaptation: .vertical))
-      let margins = view.edgeInsets(for: .margins())
-      let marginsH = view.edgeInsets(for: .margins(cornerAdaptation: .horizontal))
-      let marginsV = view.edgeInsets(for: .margins(cornerAdaptation: .vertical))
-      let readable = view.edgeInsets(for: .readableContent())
-      let readableH = view.edgeInsets(for: .readableContent(cornerAdaptation: .horizontal))
-      let readableV = view.edgeInsets(for: .readableContent(cornerAdaptation: .vertical))
-      out.present = true
-      out.edges.0 = edges(saV, saH)
-      out.edges.1 = edges(margins, margins)
-      out.edges.2 = edges(marginsV, marginsH)
-      out.edges.3 = edges(readable, readable)
-      out.edges.4 = edges(readableV, readableH)
+    guard #available(iOS 26.0, *) else { return out }
+    var d = UIEdgeInsets.zero
+    if let t = target, t !== view {
+      let (b, f) = (t.bounds, view.convert(view.bounds, to: t))
+      d = UIEdgeInsets(
+        top: f.minY - b.minY, left: f.minX - b.minX,
+        bottom: b.maxY - f.maxY, right: b.maxX - f.maxX)
     }
+    func e(_ v: CGFloat) -> Float { Float(max(0, v)) }
+    func read(
+      _ s: UIView, _ o: UIEdgeInsets, _ y: UIView.LayoutRegion, _ x: UIView.LayoutRegion? = nil
+    ) -> (Float, Float, Float, Float) {
+      let a = s.edgeInsets(for: y)
+      let b = x.map(s.edgeInsets(for:)) ?? a
+      return (e(a.top + o.top), e(b.right + o.right), e(a.bottom + o.bottom), e(b.left + o.left))
+    }
+    func adapt(
+      _ r: (UIView.LayoutRegion.AdaptivityAxis?) -> UIView.LayoutRegion, on s: UIView? = nil
+    ) -> (Float, Float, Float, Float) {
+      read(s ?? view, s == nil ? d : .zero, r(.vertical), r(.horizontal))
+    }
+    out.present = true
+    out.edges = (
+      adapt(UIView.LayoutRegion.safeArea, on: target ?? view),
+      read(view, d, .margins()), adapt(UIView.LayoutRegion.margins),
+      read(view, d, .readableContent()), adapt(UIView.LayoutRegion.readableContent)
+    )
     return out
   }
 
@@ -282,7 +290,8 @@ final class FoldHost {
     insets: ExactSafeAreaInsets,
     changed: Bool
   ) -> Int32? {
-    let regions = Self.sampleRegions(of: view)
+    let up = sequence(first: view as UIView, next: \.superview)
+    let regions = Self.sampleRegions(of: up.first { $0.next is UIViewController } ?? view, in: view)
     let fold = sampleFold(of: view)
     let kb = Self.sampleKeyboardHeight(of: view)
     let gap = Self.keyboardGap(of: view, height: kb)
@@ -304,8 +313,9 @@ final class FoldHost {
           && gap == $0.keyboardGap && Self.sameRegions(regions, $0.sample.regions)
           && Self.sameFold(fold, $0.sample.fold)
       } == true
-    let document = documentBands(view, matching: unchanged ? lastDocument : nil)
-    guard !unchanged || document != nil else { return nil }
+    let update = documentBands(view, matching: lastDocument)
+    guard !unchanged || update != nil else { return nil }
+    let document = update ?? lastDocument
     let result: Int32
     if let document {
       result = document.withUnsafeBufferPointer { entries in
@@ -315,9 +325,13 @@ final class FoldHost {
       result = exact_session_resize_placed(session, &sample, gap)
     }
     if result >= 0 {
-      lastDocument = document
+      if let update {
+        if lastDocument != nil { refreshDocumentPresentation(view) }
+        lastDocument = update
+      }
       if kb != (last?.sample.keyboard_height ?? 0) || gap != (last?.keyboardGap ?? 0) {
         refreshOwnerKeyboards(view)
+        refreshDialogKeyboards(view)
       }
       last = (sample, gap)
       if result > 0 {
@@ -785,6 +799,8 @@ final class FoldHost {
   }
 }
 
+@inline(__always) private func refreshDocumentPresentation(_: some UIView) {}
+
 @inline(__always) private func refreshOwnerKeyboards<T: UIView>(_: T) {}
 
 // Products with no preference reads omit the observers and UIKit queries.
@@ -818,3 +834,11 @@ private func animateFoldLayout(
     animations: layout)
   paint()
 }
+
+@inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
+
+@MainActor func ownerRegions(_ host: SessionView, _ content: UIView) -> ExactLayoutRegions? {
+  usesOwnerRegions(host) ? FoldHost.sampleRegions(of: content) : nil
+}
+
+@inline(__always) private func refreshDialogKeyboards(_: some UIView) {}

@@ -10,7 +10,9 @@ mod legacy;
 mod mix;
 use exact_num::css_f64 as number;
 pub use legacy::Rgba8;
-use legacy::{alpha_value, args, channel, component, hsl, hwb, trim, words, Arg, SPACE};
+use legacy::{
+    alpha_value, args, channel, component, hsl, hwb, trim, trim_start, words, Arg, SPACE,
+};
 use libm::round;
 pub use mix::{hue_arc, mix, HueMethod, Interpolation, MixSpace};
 
@@ -83,19 +85,19 @@ impl Space {
     }
 
     fn from_color_ident(s: &str) -> Option<Space> {
-        Some(match s {
-            "srgb" => Space::Srgb,
-            "srgb-linear" => Space::SrgbLinear,
-            "display-p3" => Space::DisplayP3,
-            "display-p3-linear" => Space::DisplayP3Linear,
-            "a98-rgb" => Space::A98Rgb,
-            "prophoto-rgb" => Space::ProphotoRgb,
-            "rec2020" => Space::Rec2020,
-            "xyz-d50" => Space::XyzD50,
-            "xyz" | "xyz-d65" => Space::XyzD65,
-            "rec2100-pq" => Space::Rec2100Pq,
-            "rec2100-hlg" => Space::Rec2100Hlg,
-            "rec2100-linear" => Space::Rec2100Linear,
+        Some(match crate::legacy::ascii_key(s, &mut [0; 20])? {
+            b"srgb" => Space::Srgb,
+            b"srgb-linear" => Space::SrgbLinear,
+            b"display-p3" => Space::DisplayP3,
+            b"display-p3-linear" => Space::DisplayP3Linear,
+            b"a98-rgb" => Space::A98Rgb,
+            b"prophoto-rgb" => Space::ProphotoRgb,
+            b"rec2020" => Space::Rec2020,
+            b"xyz-d50" => Space::XyzD50,
+            b"xyz" | b"xyz-d65" => Space::XyzD65,
+            b"rec2100-pq" => Space::Rec2100Pq,
+            b"rec2100-hlg" => Space::Rec2100Hlg,
+            b"rec2100-linear" => Space::Rec2100Linear,
             _ => return None,
         })
     }
@@ -143,34 +145,44 @@ pub enum Parsed {
 
 /// Parse a CSS colour, or `None` when it is not one.
 pub fn parse(input: &str) -> Option<Parsed> {
-    let s = trim(input).to_ascii_lowercase();
-    if s == "currentcolor" {
+    let s = trim(input);
+    if let Some((name, body)) = s.strip_suffix(')').and_then(|s| s.split_once('(')) {
+        // The function name must touch its opening parenthesis (CSS Syntax 3 §4.3.4).
+        let space = match legacy::ascii_key(name, &mut [0; 5])? {
+            b"lab" => Space::Lab,
+            b"lch" => Space::Lch,
+            b"oklab" => Space::Oklab,
+            b"oklch" => Space::Oklch,
+            b"color" => {
+                let body = trim_start(body);
+                let end = body.find(SPACE)?;
+                let space = Space::from_color_ident(&body[..end])?;
+                return wide_space(space, &body[end..]).map(Parsed::Wide);
+            }
+            _ => {
+                let (rgba, c, missing, space) = legacy::function(name, body)?;
+                let space = match space {
+                    legacy::LegacySpace::Srgb => Space::Srgb,
+                    legacy::LegacySpace::Hsl => Space::Hsl,
+                    legacy::LegacySpace::Hwb => Space::Hwb,
+                };
+                return Some(Parsed::Legacy(
+                    rgba,
+                    Wide {
+                        space,
+                        c,
+                        alpha: rgba.a,
+                        missing,
+                    },
+                ));
+            }
+        };
+        return wide_space(space, body).map(Parsed::Wide);
+    }
+    if s.eq_ignore_ascii_case("currentcolor") {
         return Some(Parsed::Current);
     }
-    if let Some(open) = s.find('(') {
-        // `rgb (…)` is an identifier and a block, not a function (CSS Syntax 3 §4.3.4).
-        let name = &s[..open];
-        let body = s[open + 1..].strip_suffix(')')?;
-        if let Some(wide) = wide(name, body) {
-            return Some(Parsed::Wide(wide));
-        }
-        let (rgba, c, missing) = legacy::function(name, body)?;
-        let space = match name {
-            "hsl" | "hsla" => Space::Hsl,
-            "hwb" => Space::Hwb,
-            _ => Space::Srgb,
-        };
-        return Some(Parsed::Legacy(
-            rgba,
-            Wide {
-                space,
-                c,
-                alpha: rgba.a,
-                missing,
-            },
-        ));
-    }
-    legacy::simple(&s).map(bytes)
+    legacy::simple(s).map(bytes)
 }
 
 /// A colour written as its bytes (hex, named, `transparent`).
@@ -309,24 +321,16 @@ pub fn refusal(input: &str) -> Option<&'static str> {
     None
 }
 
-fn wide(name: &str, body: &str) -> Option<Wide> {
-    let (space, body) = match name {
-        "lab" => (Space::Lab, body),
-        "lch" => (Space::Lch, body),
-        "oklab" => (Space::Oklab, body),
-        "oklch" => (Space::Oklch, body),
-        "color" => {
-            let body = body.trim_start_matches(SPACE);
-            let end = body.find(SPACE)?;
-            (Space::from_color_ident(&body[..end])?, &body[end..])
-        }
-        _ => return None,
-    };
-    if body.contains(',') {
+fn wide_space(space: Space, body: &str) -> Option<Wide> {
+    if body.as_bytes().contains(&b',') {
         return None;
     }
     let (parts, a) = args(body)?;
-    let c: Vec<Arg> = parts.iter().map(|p| component(p)).collect::<Option<_>>()?;
+    let c = [
+        component(parts[0])?,
+        component(parts[1])?,
+        component(parts[2])?,
+    ];
     let pct = space.percent();
     let polar = matches!(space, Space::Lch | Space::Oklch);
     let mut v = [0.0; 3];
@@ -350,9 +354,9 @@ fn wide(name: &str, body: &str) -> Option<Wide> {
     }
     let mut missing = [false; 4];
     for (i, part) in parts.iter().enumerate() {
-        missing[i] = *part == "none";
+        missing[i] = part.eq_ignore_ascii_case("none");
     }
-    missing[3] = a == Some("none");
+    missing[3] = a.is_some_and(|t| t.eq_ignore_ascii_case("none"));
     Some(Wide {
         space,
         c: v,
@@ -375,25 +379,36 @@ impl Wide {
     /// CSS's serialisation: `oklch(0.7 0.1 200 / 0.5)`, a missing
     /// component as `none`.
     pub fn css(&self) -> String {
-        let n = |i: usize, v: f64| {
-            if self.missing[i] {
-                "none".to_string()
-            } else {
-                exact_num::js(v)
-            }
-        };
-        let [a, b, c] = [0, 1, 2].map(|i| n(i, self.c[i]));
-        let pct = |t: String| if t == "none" { t } else { t + "%" };
-        let mut text = if matches!(self.space, Space::Hsl | Space::Hwb) {
-            format!("{}({a} {} {}", self.space.name(), pct(b), pct(c))
-        } else if self.space.is_function() {
-            format!("{}({a} {b} {c}", self.space.name())
+        let mut text = String::with_capacity(48);
+        if self.space.is_function() {
+            text.push_str(self.space.name());
+            text.push('(');
         } else {
-            format!("color({} {a} {b} {c}", self.space.name())
-        };
+            text.push_str("color(");
+            text.push_str(self.space.name());
+            text.push(' ');
+        }
+        let pct_tail = matches!(self.space, Space::Hsl | Space::Hwb);
+        for i in 0..3 {
+            if i > 0 {
+                text.push(' ');
+            }
+            if self.missing[i] {
+                text.push_str("none");
+            } else {
+                exact_num::push_js(self.c[i], &mut text);
+                if pct_tail && i > 0 {
+                    text.push('%');
+                }
+            }
+        }
         if self.alpha < 1.0 || self.missing[3] {
             text.push_str(" / ");
-            text.push_str(&n(3, self.alpha));
+            if self.missing[3] {
+                text.push_str("none");
+            } else {
+                exact_num::push_js(self.alpha, &mut text);
+            }
         }
         text.push(')');
         text
@@ -709,8 +724,14 @@ const D65_TO_D50: M3 = [
     ],
 ];
 
+const SRGB_TO_XYZ: M3 = inv3(&XYZ_TO_SRGB);
+const XYZ_TO_P3: M3 = inv3(&P3_TO_XYZ);
+const XYZ_TO_A98: M3 = inv3(&A98_TO_XYZ);
+const XYZ_D50_TO_PROPHOTO: M3 = inv3(&PROPHOTO_TO_XYZ_D50);
+const XYZ_TO_REC2020: M3 = inv3(&REC2020_TO_XYZ);
+
 pub(crate) fn to_xyz65_from_srgb(v: [f64; 3]) -> [f64; 3] {
-    mul(&inv3(&XYZ_TO_SRGB), v)
+    mul(&SRGB_TO_XYZ, v)
 }
 
 pub(crate) fn xyz65_to_d50(v: [f64; 3]) -> [f64; 3] {
@@ -720,10 +741,10 @@ pub(crate) fn xyz65_to_d50(v: [f64; 3]) -> [f64; 3] {
 /// XYZ (D65) to an RGB space's linear components.
 pub(crate) fn from_xyz65(space: Space, xyz: [f64; 3]) -> [f64; 3] {
     match space {
-        Space::DisplayP3 | Space::DisplayP3Linear => mul(&inv3(&P3_TO_XYZ), xyz),
-        Space::A98Rgb => mul(&inv3(&A98_TO_XYZ), xyz),
-        Space::ProphotoRgb => mul(&inv3(&PROPHOTO_TO_XYZ_D50), xyz65_to_d50(xyz)),
-        Space::Rec2020 => mul(&inv3(&REC2020_TO_XYZ), xyz),
+        Space::DisplayP3 | Space::DisplayP3Linear => mul(&XYZ_TO_P3, xyz),
+        Space::A98Rgb => mul(&XYZ_TO_A98, xyz),
+        Space::ProphotoRgb => mul(&XYZ_D50_TO_PROPHOTO, xyz65_to_d50(xyz)),
+        Space::Rec2020 => mul(&XYZ_TO_REC2020, xyz),
         _ => mul(&XYZ_TO_SRGB, xyz),
     }
 }
@@ -772,7 +793,7 @@ pub fn linear_to_oklab([r, g, b]: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-fn inv3(m: &M3) -> M3 {
+const fn inv3(m: &M3) -> M3 {
     let (a, b, c) = (m[0][0], m[0][1], m[0][2]);
     let (d, e, f) = (m[1][0], m[1][1], m[1][2]);
     let (g, h, i) = (m[2][0], m[2][1], m[2][2]);
@@ -831,16 +852,14 @@ pub fn parse_profiled(input: &str) -> Option<(String, Vec<f64>, f64)> {
         return None;
     }
     let end = body.find(SPACE)?;
-    let (name, rest) = (&body[..end], body[end..].to_ascii_lowercase());
-    let lower = name.to_ascii_lowercase();
-    let name = if PROFILES.iter().any(|p| p.0 == lower) {
-        lower
-    } else {
-        name.to_string()
-    };
+    let (raw_name, rest) = (&body[..end], &body[end..]);
+    let name = PROFILES
+        .iter()
+        .find(|p| p.0.eq_ignore_ascii_case(raw_name))
+        .map_or_else(|| raw_name.to_string(), |p| p.0.to_string());
     let (main, alpha) = match rest.split_once('/') {
         Some((m, a)) => (m, Some(trim(a))),
-        None => (rest.as_str(), None),
+        None => (rest, None),
     };
     let c: Vec<f64> = words(main)
         .map(|t| match component(t)? {

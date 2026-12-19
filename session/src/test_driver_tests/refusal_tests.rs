@@ -332,9 +332,9 @@ test "each refused turn is reported once, even across reload":
 "#,
     )
     .unwrap();
-    let result = exact_test(&dir.0, "app.test.contract");
-    let rows = failures(&result);
-    assert_eq!(rows.len(), 2, "{:?}", result.findings);
+    let out = exact_test(&dir.0, "app.test.contract");
+    let rows = failures(&out);
+    assert_eq!(rows.len(), 2, "{:?}", out.findings);
     assert!(rows[0].1.is_empty(), "{rows:?}");
     assert_eq!(rows[1].1.len(), 3, "{rows:?}");
     for (message, turn) in rows[1].1.iter().zip([1, 2, 1]) {
@@ -342,5 +342,15 @@ test "each refused turn is reported once, even across reload":
             message.starts_with(&format!("expected no failures, but turn {turn} ")),
             "{rows:?}"
         );
+    }
+    let checkpoint = out.result["tests"][1]["checkpoint"].as_str().unwrap();
+    let trace = format!(
+        "open /; press refuse; press refuse; open /; press refuse -> checkpoint {checkpoint}"
+    );
+    assert_eq!(out.findings.len(), 3);
+    assert_eq!(out.findings[0].actual.as_ref(), Some(&trace));
+    for finding in &out.findings[1..] {
+        assert_eq!(finding.lost.as_deref(), Some("The test failed."));
+        assert!(finding.actual.is_none());
     }
 }

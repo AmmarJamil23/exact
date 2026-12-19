@@ -19,7 +19,11 @@ impl Platform for Measure {
 }
 
 fn boot() -> Session {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("replies.contract");
+    boot_fixture("replies.contract")
+}
+
+fn boot_fixture(name: &str) -> Session {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
     let plan = Compiled::new(&fixture).unwrap().plan().encode();
     let engine = exact_apple_session::core_engine(
         &plan,
@@ -107,6 +111,29 @@ impl Resident {
         };
         verdict
     }
+}
+
+#[test]
+fn only_interactive_open_samples_the_device_clock() {
+    let clock_session = || {
+        let mut session = boot_fixture("tests/clock.contract");
+        session.engine().unwrap().engine.set_wall_clock(|facts| {
+            facts.locale = "ru-RU".into();
+            facts.resolved_locale = "ru-RU".into();
+            Ok((1234., 180.))
+        });
+        session
+    };
+    let mut interactive = clock_session();
+    assert!(interactive.open("/"));
+    shown_at(&mut interactive, "reading", "1234 | ru-RU | ru-RU");
+
+    let mut driven = clock_session();
+    assert!(matches!(
+        Resident::default().request(&mut driven, Record::Open("/".into())),
+        Answered::Opened(Ok(_))
+    ));
+    shown_at(&mut driven, "reading", "0 | en-US | en-US");
 }
 
 #[test]
@@ -225,10 +252,10 @@ fn shown_at(session: &mut Session, test_id: &str, expected: &str) {
     else {
         panic!("{test_id} must be mounted");
     };
-    assert!(matches!(
-        engine.sync(Question::Text { node }),
-        Ok(Asked::Texts(texts)) if texts == [expected]
-    ));
+    let Ok(Asked::Texts(texts)) = engine.sync(Question::Text { node }) else {
+        panic!("expected text at {test_id}");
+    };
+    assert_eq!(texts, [expected], "{test_id}");
 }
 
 fn turns(session: &mut Session) -> usize {
@@ -801,8 +828,16 @@ fn plan_flags_derive_runtime_bits_without_info_plist() {
         ),
     )
     .unwrap();
-    let rich_bytes = Compiled::new(&rich).unwrap().plan().encode();
+    let mut plan = Compiled::new(&rich).unwrap().plan().clone();
+    plan.code_mut().resize(64 * 1024, 0);
+    let rich_bytes = plan.encode();
     let flags = unsafe { exact_session_plan_flags(rich_bytes.as_ptr(), rich_bytes.len()) };
+    let paged =
+        exact_plan::Plan::decode_admitted::<{ exact_plan::table_id::ALL_MASK }>(&rich_bytes)
+            .unwrap();
+    assert!(paged.is_code_paged());
+    assert_eq!(plan_flags(&paged), flags);
+    assert!(!paged.is_code_materialized());
     assert_ne!(flags & PLAN_FLAG_TEST_IDENTIFIERS, 0);
     assert_ne!(flags & PLAN_FLAG_AUTHORED_INERT, 0);
     assert_ne!(flags & PLAN_FLAG_NATIVE_DIALOG_INVOKERS, 0);

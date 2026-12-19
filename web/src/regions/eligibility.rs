@@ -29,13 +29,13 @@ pub(crate) fn own_selection(
     let mut selected = plan.selection();
     selected.facts.route_arms = Some(arms.clone());
     let views = stack_views(&selected);
-    let timers: Vec<_> = (0..plan.timers.iter().count()).collect();
+    let timers: Vec<_> = plan.timers.indices().collect();
     (views.is_empty() && !needs_router(&selected, &timers, &views)).then_some(arms)
 }
 
 /// Whether a route-frame marker sits under a route-name guard or an unbaked arm, so that
 /// some route's template can lack it.
-pub(super) fn guarded_frames(plan: &Plan) -> bool {
+pub(crate) fn guarded_frames(plan: &Plan) -> bool {
     let guards = name_guards(plan);
     plan.nodes.iter().any(|node| {
         if !crate::routes::entry_frame(plan, &node) {
@@ -84,16 +84,12 @@ pub(crate) fn eligible(plan: &Plan) -> bool {
             .any(|r| r.render == exact_plan::RenderPolicy::Request)
 }
 
-/// A routed app that sends data, or reads data its route addresses, splits into shared modules
-/// (LLP 1191 D2.3); see `data_split`. Sharing is what justifies the split: a mutating app's
-/// documents share their commit machinery whatever their state or render policies, and an app
-/// whose requests read the route shows each route its own data through code every route
-/// repeats. A read whose request reads only local state draws nothing route-shaped, and a read
-/// with a route rendered per request belongs to the deferred regions, whose cold documents keep
-/// inline activation where LLP 1177.022 §4.4 measured it; both keep their activation inline.
-/// Tabbed apps keep theirs too, and so do apps whose presses a held, replayed click cannot
-/// stand in for: browser commands that need the press's own user activation, window modes and
-/// height drags, none of which a browser check yet drives through the split.
+/// Mutating routes share their commit machinery. Route-addressed requests and
+/// large local apps can also share activation across documents (LLP 1191 D2.3).
+/// A read whose request uses only local state gives the split no route work.
+/// Request-rendered reads keep inline activation (LLP 1177.022 §4.4).
+/// A replayed press cannot recover synchronous browser activation, window mode
+/// changes or the original height drag.
 pub(crate) fn data_eligible(plan: &Plan) -> bool {
     #[cfg(test)]
     if plan.facts.publication_work.exclude_data_regions {
@@ -245,11 +241,7 @@ pub(super) fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
 // A cold entry has the current route projection only.
 pub(super) fn needs_router(plan: &Plan, timers: &[usize], stack_views: &BTreeSet<usize>) -> bool {
     let mut codes = node_codes(plan, true, stack_views);
-    codes.extend(
-        timers
-            .iter()
-            .flat_map(|&i| timer_codes(plan, &plan.timers[i])),
-    );
+    codes.extend(timers.iter().flat_map(|&i| plan.timer_codes(i)));
     if !stack_views.is_empty()
         && codes
             .iter()
@@ -287,14 +279,17 @@ pub(super) fn uses_router_value(plan: &Plan, ops: &[exact_plan::bytecode::Instru
     })
 }
 
-pub(super) fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
+fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
+    changes_router(plan, op) || op.op == Opcode::Call && op.args[0] == Stdlib::Stack as u64
+}
+
+pub(crate) fn changes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
     writes_router(plan, op)
         || op.op == Opcode::Call
             && matches!(
                 Stdlib::from_wire(op.args[0] as u8),
                 Some(
-                    Stdlib::Stack
-                        | Stdlib::Push
+                    Stdlib::Push
                         | Stdlib::Replace
                         | Stdlib::Go
                         | Stdlib::Open

@@ -7,7 +7,7 @@
 use super::{capture_thunk, entry, known, lower_checked, Checked, Condition, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::bytecode::instructions;
-use exact_plan::{ArmsId, Code, Opcode, TypeKind, Value};
+use exact_plan::{Code, Opcode, TypeKind, Value};
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
@@ -387,8 +387,16 @@ pub(super) fn finite_lower(
         } else if let Some(id) = cx.scope.swatch {
             *cx.traps = true;
             let name = crate::projection::styles::css_name(id);
+            let mut tokens = String::new();
+            if let Some(slot) = value.slot.filter(|_| !cx.plan.theme.is_empty()) {
+                for token in crate::option_color::tokens(cx.plan, slot) {
+                    let css = map(&Value::str(token))?;
+                    let key = crate::resource::quote(token);
+                    tokens.push_str(&format!("if(v==={key})return {css};"));
+                }
+            }
             Ok(format!(
-                "((v)=>{{if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
+                "((v)=>{{{tokens}if(typeof v!=='string'||!/^#[0-9a-fA-F]{{6}}$/.test(v))throw Error('Expected #RRGGBB');return '{name}:'+v+';'}})({})",
                 value.js
             ))
         } else {
@@ -488,6 +496,3 @@ pub(super) fn lazy_derive_entry(
         ..super::entry(js, false)
     }))
 }
-
-#[allow(dead_code)]
-pub(super) fn _keep_arms_import(_: Option<ArmsId>, _: &Condition) {}

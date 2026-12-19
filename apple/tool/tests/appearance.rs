@@ -24,17 +24,32 @@ fn appearance_lease() -> Result<fs::File> {
     Ok(file)
 }
 
+// The shared fixture also runs on hosts that refuse scroll-snap-stop.
+const PAGING_FIXTURE: &str = concat!(
+    include_str!("../../../apps/apple-appearance/app.contract"),
+    r#"      scroll width=100 height=40 flex-shrink=0 scroll-snap-type="x mandatory" overflow-x="auto" overflow-y="hidden":
+        row width=500 height=40:
+          for i in range(5) key=i:
+            column width=100 height=40 flex-shrink=0 scroll-snap-align="start" scroll-snap-stop=(stage == 0 || (stage == 1 && (i == 1 || i == 3)) ? "always" : "normal")
+"#
+);
+
 #[test]
 fn appearance_fixture_retires_the_four_style_refusals() {
-    let p = contract::compile_path(&root().join("apps/apple-appearance/app.contract")).unwrap();
-    assert!(exact_apple_tool::selection::appearance_effects(&p));
-    assert!(exact_apple_tool::selection::style_refusals(&p).is_empty());
+    for plan in [
+        contract::compile_path(&root().join("apps/apple-appearance/app.contract")).unwrap(),
+        contract::compile(PAGING_FIXTURE).unwrap(),
+    ] {
+        assert!(exact_apple_tool::selection::appearance_effects(&plan));
+        assert!(exact_apple_tool::selection::style_refusals(&plan).is_empty());
+    }
 }
 #[test]
 #[ignore = "compares UIKit appearance and snap delegates on an owned simulator"]
 fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result<()> {
     let _lease = appearance_lease()?;
     hourly::catalogue(true)?;
+    let path = appearance_source(PAGING_FIXTURE)?;
     let cases = [
         ("control", ""),
         ("css-alpha", "stage 0 alpha"),
@@ -54,13 +69,14 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
             (false, "release", &cases[..1]),
             (true, "development", &cases[..]),
         ] {
-            let product = build::build_app(
+            let product = build::build_app_from(
                 Options {
                     simulator: true,
                     development,
                     reference: false,
                 },
                 "apple-appearance",
+                &path,
             )?;
             device.install(&product)?;
             for &(seed, expected) in cases {
@@ -77,8 +93,14 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     row["comparisons"],
                     failures.len()
                 );
+                if seed == "css-snap" {
+                    for destination in [100, 300] {
+                        let wrong = format!("stage 0 page at {destination}.0 expected 200.0");
+                        assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
+                    }
+                }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 126, "{row}");
+                    assert_eq!(row["comparisons"], 141, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -161,7 +183,7 @@ fn styled_labels_keep_their_hover_gate() -> Result<()> {
 #[ignore = "checks the UIKit hit target over a Tier-2 button label"]
 fn glyph_text_passes_hits_to_its_button_with_hover_and_visual_style() -> Result<()> {
     let _lease = appearance_lease()?;
-    let path = hover_source(include_str!("appearance/hover-button.contract"))?;
+    let path = appearance_source(include_str!("appearance/hover-button.contract"))?;
     let product = build::build_app_from(
         Options {
             simulator: true,
@@ -197,14 +219,17 @@ fn glyph_text_passes_hits_to_its_button_with_hover_and_visual_style() -> Result<
 }
 
 fn styled_hover_source() -> Result<PathBuf> {
-    hover_source(include_str!("appearance/hover.contract"))
+    appearance_source(include_str!("appearance/hover.contract"))
 }
 
-fn hover_source(fixture: &str) -> Result<PathBuf> {
-    let source = root().join("target/lane/styled-hover");
+fn appearance_source(fixture: &str) -> Result<PathBuf> {
+    let source = root().join("target/lane/appearance");
     fs::create_dir_all(&source).map_err(|error| error.to_string())?;
-    fs::copy(root().join("apps/hello/app.json"), source.join("app.json"))
-        .map_err(|error| error.to_string())?;
+    fs::copy(
+        root().join("apps/apple-appearance/app.json"),
+        source.join("app.json"),
+    )
+    .map_err(|error| error.to_string())?;
     let path = source.join("app.contract");
     fs::write(&path, fixture).map_err(|error| error.to_string())?;
     Ok(path)
@@ -278,6 +303,7 @@ const uint8_t *exact_snapshot_side_text(const void *s, uint32_t t, uint64_t k, s
 private func gestureMotionVisual(_: SessionView?, _: UInt64, _: GestureProbe.Sample) -> (CATransform3D, CGFloat)? { nil }
 
 typealias SceneScrollBase = SceneTapScroll
+typealias SceneContentBase = UIView
 extension SceneBox { func refreshScopedPaint(after _: UITraitCollection?) {} }
 func bindLinkDestination(_: SessionView, _: UIView) {}
 @MainActor func makePolicyPan(_ policy: UInt32, in host: SessionView, node: UInt32) -> ScrollPolicyPan {
@@ -292,7 +318,26 @@ func bindLinkDestination(_: SessionView, _: UIView) {}
     if CommandLine.arguments.contains("--omit-fade-shadow") { return [] }
     return view.shadows[id] ?? []
 }
-func syncBoxShadowTransformHook(_: SessionView, _: UInt32, _: CATransform3D) {}
+@MainActor func syncBoxShadowTransformHook(_ view: SessionView, _ id: UInt32, _ matrix: CATransform3D) {
+    if matrix.m43 != 0 && CommandLine.arguments.contains("--omit-translation-shadow") { return }
+    for shadow in view.shadows[id] ?? [] { shadow.transform = matrix }
+}
+final class TranslationLayer: CALayer {
+    var readsSinceWrite = 0
+    override var transform: CATransform3D {
+        get {
+            readsSinceWrite += 1
+            return super.transform
+        }
+        set {
+            super.transform = newValue
+            readsSinceWrite = 0
+        }
+    }
+}
+final class TranslationBox: UIView {
+    override class var layerClass: AnyClass { TranslationLayer.self }
+}
 func reapplyMotionTransformsHook(_: SessionView, _: SceneRevision) {}
 func presentsTransforms(_: SessionView) -> Bool { true }
 
@@ -327,6 +372,7 @@ final class HoverEvent: UIEvent {
 }
 
 final class Snapshot {
+    let entries: [ExactSceneEntry] = []
     let raw = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
     deinit { raw.deallocate() }
     var nodesMap: [UInt32: ExactSceneNode] = [:]
@@ -381,6 +427,13 @@ final class Snapshot {
     }
 }
 
+// The fixture presents the sheet directly, outside the route stack.
+struct ProbeSheets {
+    func group(of nav: UINavigationController) -> UInt32? { nil }
+    let dismissalOwners: [UInt32: (UInt64, UInt32, UInt32)] = [:]
+    let navigation: [UInt32: UINavigationController] = [:]
+}
+
 final class DialogStub {
     func coversAccessibility(of controller: UIViewController?) -> Bool { false }
     func hostController() -> UIViewController? { nil }
@@ -415,6 +468,10 @@ final class SessionView: UIView {
     }
     var navigation: [UInt32: UINavigationController] = [:]
     let dialogues = DialogStub()
+    let modals = ProbeSheets()
+    func finishSheetDismissal(_ group: UInt32, _ owner: (UInt64, UInt32, UInt32)) {
+        fatalError("unexpected sheet dismissal")
+    }
     var started = false
 
     func dispose() {}
@@ -664,6 +721,55 @@ final class SessionView: UIView {
         check(gradient.superlayer == nil, "none retained the gradient")
     }
 
+    private struct PoseDelta: SceneRevision {
+        let table: SceneArray
+        let row: UnsafeRawPointer
+        func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
+            guard array == table else { return nil }
+            count = 1
+            return row
+        }
+    }
+
+    private func checkTranslation(_ check: (Bool, String) -> Void) {
+        let id: UInt32 = 89
+        let box = TranslationBox()
+        let surface = box.layer as! TranslationLayer
+        let shadow = CALayer()
+        views[id] = box
+        shadows[id] = [shadow]
+        defer {
+            retireTransform(id)
+            views.removeValue(forKey: id)
+            shadows.removeValue(forKey: id)
+            layers.removeValue(forKey: id)
+        }
+        let presenter = TransformHost.ensure(on: self)
+        func move(_ x: Float, _ y: Float, _ z: Float) {
+            var row = ExactSceneTransform()
+            row.node = id
+            row.scale = 1
+            row.tx = x
+            row.ty = y
+            row.tz = z
+            withUnsafePointer(to: &row) { p in
+                presenter.applyDelta(PoseDelta(table: .transforms, row: UnsafeRawPointer(p)), on: self)
+            }
+            check(surface.readsSinceWrite == 0, "translation read the layer transform back")
+            let target = CATransform3DMakeTranslation(CGFloat(x), CGFloat(y), CGFloat(z))
+            check(CATransform3DEqualToTransform(surface.transform, target), "translation missed the view")
+            check(CATransform3DEqualToTransform(shadow.transform, target), "translation missed the shadow")
+            if let paint = layers[id] {
+                check(CATransform3DEqualToTransform(paint.transform, target), "translation missed the paint")
+            }
+        }
+        move(-2, 3, 0)
+        layers[id] = CALayer()
+        move(0, 0, 0.5)
+        move(0, 0, 0)
+        check(!presenter.release(id), "identity kept the translation active")
+    }
+
     private func checkScalePivot(_ s: Snapshot, _ check: (Bool, String) -> Void) {
         let id: UInt32 = 88
         let box = UIView(frame: CGRect(x: 0, y: 0, width: 240, height: 80))
@@ -753,6 +859,7 @@ final class SessionView: UIView {
               "changing the paint owner restarted the background clock")
         check(backing.animation(forKey: name) == nil, "the pooled layer kept its clock")
         row.background_timing.duration = 0
+        row.background_timing.curve = .max
         present(1)
         check(box.layer.animation(forKey: name) == nil, "none left a background clock")
         box.layer.speed = 1
@@ -798,17 +905,9 @@ final class SessionView: UIView {
               "first gesture sample lost the opacity")
         check(shadow.affineTransform() == pose,
               "outer shadow missed the first gesture sample")
-        struct Removal: SceneRevision {
-            let row: UnsafeRawPointer
-            func rows(_ array: SceneArray, _ count: inout Int) -> UnsafeRawPointer? {
-                guard array == .removals else { return nil }
-                count = 1
-                return row
-            }
-        }
         var removal = ExactSceneRemoval(key: UInt64(id), table: SceneTable.transform.rawValue)
         withUnsafePointer(to: &removal) { pointer in
-            presenter.applyDelta(Removal(row: UnsafeRawPointer(pointer)), on: self)
+            presenter.applyDelta(PoseDelta(table: .removals, row: UnsafeRawPointer(pointer)), on: self)
         }
         CATransaction.flush()
         check(shadow.draws == 1, "gesture shadow did not draw with the frame")
@@ -925,8 +1024,10 @@ final class SessionView: UIView {
             return
         }
 
+        checkTranslation(check)
         checkParagraph(s, check)
         checkGradient(s, check)
+        if CommandLine.arguments.count == 1 { checkVoice(s, check) }
         checkScalePivot(s, check)
         checkScrollHits(window, s, check)
 
@@ -1188,6 +1289,10 @@ final class SessionView: UIView {
                 .display()
                 .to_string(),
             root()
+                .join("apple/swift/ScrollButton.swift")
+                .display()
+                .to_string(),
+            root()
                 .join("apple/selection/SelectableParagraph.swift")
                 .display()
                 .to_string(),
@@ -1228,6 +1333,10 @@ final class SessionView: UIView {
                 .to_string(),
             root()
                 .join("apple/swift/GestureScroll.swift")
+                .display()
+                .to_string(),
+            root()
+                .join("apple/tool/tests/appearance/TransitionChoices.swift")
                 .display()
                 .to_string(),
             dir.join("Probe.swift").display().to_string(),
@@ -1271,6 +1380,10 @@ final class SessionView: UIView {
             (
                 &["--omit-fade-shadow"][..],
                 serde_json::json!(["the outer shadows did not follow the highlight opacity"]),
+            ),
+            (
+                &["--omit-translation-shadow"][..],
+                serde_json::json!(["translation missed the shadow"]),
             ),
             (
                 &["--omit-gesture-shadow"][..],

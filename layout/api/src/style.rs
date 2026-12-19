@@ -5,7 +5,7 @@ use crate::no_std_prelude::*;
 use crate::{
     shaper::{FeatureSetId, FontId, Lang},
     types::*,
-    AspectRatio, AuthoredPercentage, LayoutRefusal, SizeKeyword,
+    AspectRatio, AuthoredPercentage, LayoutRefusal, SizeKeyword, Solver,
 };
 use exact_layout_unit::*;
 
@@ -48,13 +48,13 @@ keywords! {
     OverflowWrap { Normal, BreakWord, Anywhere };
     TextWrap { Wrap, Nowrap, Balance };
     TextAlign { Start, End, Left, Right, Center, Justify };
+    TextOrientation { Mixed, Sideways };
     UnicodeBidi { Normal, Embed, Isolate, BidiOverride, IsolateOverride, Plaintext }
 }
 impl Display {
     /// Route a child after its parent has checked eligibility for the layout path.
     #[inline]
-    pub fn child_solver(self) -> crate::Solver {
-        use crate::Solver;
+    pub fn child_solver(self) -> Solver {
         match self {
             Self::Flex | Self::InlineFlex => Solver::Flex,
             d if d.is_grid_like() => Solver::Grid,
@@ -75,6 +75,10 @@ impl Display {
             self,
             Self::Grid | Self::InlineGrid | Self::GridLanes | Self::InlineGridLanes
         )
+    }
+
+    pub fn is_flex_or_grid(self) -> bool {
+        matches!(self.child_solver(), Solver::Flex | Solver::Grid)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -320,6 +324,9 @@ pub struct GridContainerStyle {
     pub justify_items: GridAlignment,
     pub align_items: GridAlignment,
     pub flow_tolerance: GridFlowTolerance,
+    /// Both axes share parent tracks. The parent places the projected
+    /// children directly and takes its baselines from them.
+    pub projected_subgrid: bool,
     /// Optional per-container track limit override (e.g. HTML tables laid out as
     /// grids, which allow up to `i16::MAX` rows). `None` uses `MAX_GRID_TRACKS`.
     pub track_limit: Option<u32>,
@@ -384,10 +391,28 @@ pub struct FlexOutset {
     pub fixed: LayoutUnit,
 }
 
+/// Intrinsic inner sizes of a size-contained block in logical axes.
+/// An absent override sizes the axis as if empty, which can still
+/// leave room for the block's own columns (CSS Sizing 4 §5.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeContainment {
+    pub inline: Option<LayoutUnit>,
+    pub block: Option<LayoutUnit>,
+}
+
+/// Columns, breaks and size containment share one optional allocation.
+/// Any of them disqualifies a box from the simple layout paths.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlockStyle {
+    pub columns: ColumnStyle,
+    pub size_containment: Option<SizeContainment>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoxStyle {
     pub display: Display,
     pub writing: Writing,
+    pub text_orientation: TextOrientation,
     pub box_sizing: BoxSizing,
     pub leaf_sizing: crate::LeafSizing,
     pub position: Position,
@@ -396,6 +421,9 @@ pub struct BoxStyle {
     /// inline content, placed in a line (CSS 2.2 §10.3.7). False for every
     /// other box.
     pub hypothetical_inline: bool,
+    /// The first in-flow block of a fieldset, placed over its block-start
+    /// border. The caller supplies a blockified legend with zero block margins.
+    pub rendered_legend: bool,
     pub size: [LengthValue; 2],
     pub min_size: [LengthValue; 2],
     pub max_size: [LengthValue; 2],
@@ -423,9 +451,7 @@ pub struct BoxStyle {
     pub align_self: AlignSelf,
     pub align_content: AlignContent,
     pub gap: [LengthValue; 2],
-    /// Multi-column and break properties: none for a box that declares
-    /// none, so a tree without columns holds one empty pointer a box.
-    pub columns: Option<Box<ColumnStyle>>,
+    pub block: Option<Box<BlockStyle>>,
     pub order: i32,
     pub aspect_ratio: Option<AspectRatio>,
     /// The authored ratio with `auto` relates content-box dimensions.
@@ -448,10 +474,12 @@ impl Default for BoxStyle {
         Self {
             display: Display::default(),
             writing: Writing::default(),
+            text_orientation: TextOrientation::default(),
             box_sizing: BoxSizing::default(),
             leaf_sizing: Default::default(),
             position: Position::default(),
             hypothetical_inline: false,
+            rendered_legend: false,
             size: [LengthValue::Auto; 2],
             min_size: [LengthValue::Auto; 2],
             max_size: [LengthValue::Auto; 2],
@@ -476,7 +504,7 @@ impl Default for BoxStyle {
             align_self: AlignSelf::Auto,
             align_content: AlignContent::Normal,
             gap: [LengthValue::Px(0.); 2],
-            columns: None,
+            block: None,
             order: 0,
             aspect_ratio: None,
             aspect_ratio_content_box: false,
@@ -533,18 +561,32 @@ impl Default for ColumnStyle {
 }
 
 impl BoxStyle {
+    fn block_style_mut(&mut self) -> &mut BlockStyle {
+        self.block.get_or_insert_with(Default::default)
+    }
+    pub fn size_containment(&self) -> Option<&SizeContainment> {
+        self.block.as_deref()?.size_containment.as_ref()
+    }
+    /// Enable size containment, initially with both overrides absent.
+    pub fn size_containment_mut(&mut self) -> &mut SizeContainment {
+        self.block_style_mut()
+            .size_containment
+            .get_or_insert_default()
+    }
     /// The box's column and break properties, initial where it declares none.
     pub fn column_style(&self) -> &ColumnStyle {
-        self.columns.as_deref().unwrap_or(&ColumnStyle::INITIAL)
+        self.block
+            .as_deref()
+            .map_or(&ColumnStyle::INITIAL, |b| &b.columns)
     }
     /// The box's column and break properties to write.
     pub fn column_style_mut(&mut self) -> &mut ColumnStyle {
-        self.columns.get_or_insert_with(Default::default)
+        &mut self.block_style_mut().columns
     }
     pub fn establishes_columns(&self) -> bool {
-        self.columns
+        self.block
             .as_deref()
-            .is_some_and(|c| c.count.is_some() || c.width.is_some())
+            .is_some_and(|b| b.columns.count.is_some() || b.columns.width.is_some())
             && matches!(
                 self.display,
                 Display::Block | Display::FlowRoot | Display::InlineBlock
@@ -626,7 +668,10 @@ impl BoxStyle {
                 && (!self.grid.rows.is_empty() || self.grid_container.auto_repeat[1].is_some());
             read(usize::from(!row_lanes), l);
         }
-        deps.available_block += u32::from(deps.percentage[1] + deps.calc[1] > 0);
+        // An inline percentage or stretch in vertical writing can read the
+        // initial containing block even when no block percentage is present.
+        deps.viewport += u32::from(self.writing.mode.is_vertical() && deps.reads_basis(0, false));
+        deps.available_block += u32::from(deps.reads_basis(1, false));
         deps.clearance += u32::from(self.clear != ClearSide::None);
         deps
     }
@@ -943,6 +988,7 @@ fn anonymous_style(style: &BoxStyle) -> Box<BoxStyle> {
     Box::new(BoxStyle {
         display: Display::Block,
         writing: style.writing,
+        text_orientation: style.text_orientation,
         ..BoxStyle::default()
     })
 }
@@ -964,11 +1010,16 @@ pub struct SimpleTree {
     /// A node is held apart from the table, whose spare room is then a pointer wide.
     slots: Vec<(u32, Option<Box<TreeNode>>)>,
     free: Vec<u32>,
+    /// A regrown slot starts beyond every key removed from the trimmed tail.
+    min_generation: u32,
+    trim_cursor: u32,
     pub(crate) removed: Option<Vec<NodeKey>>,
     turn: Epoch,
     natural_gen: u64,
     text_identity: core::cell::OnceCell<TextSourceId>,
     pub calc: CalcTable,
+    /// Box-local counts only. A weak key cannot alias a later style at the same address.
+    shared_deps: Vec<(alloc::rc::Weak<BoxStyle>, SubtreeDeps)>,
     /// The text style of a node that sets none.
     plain_text: alloc::rc::Rc<TextStyle>,
 }
@@ -1172,64 +1223,7 @@ impl SimpleTree {
 
 impl SimpleTree {
     pub fn insert(&mut self, parent: Option<NodeKey>, style: BoxStyle) -> NodeKey {
-        if let Some(p) = parent {
-            self.node(p);
-        }
-        let style = computed(style);
-        let deps = style.dependencies(&self.calc);
-        let mut hints = Self::style_hints(&style, &self.calc, &deps);
-        hints.node_flags = Self::compute_node_flags(&style, &self.plain_text, &self.calc, &deps);
-        let refusal = style.admission(&self.plain_text, None);
-        let unsupported_boxes = u32::from(refusal.is_some());
-        let n = TreeNode {
-            unsupported_boxes,
-            refusal: refusal.map(Box::new),
-            refusing_children: Default::default(),
-            keyword_children: KeywordUses::default(),
-            parent,
-            children: vec![],
-            ordinal: Default::default(),
-            anonymous: core::cell::OnceCell::new(),
-            style,
-            text_style: self.plain_text.clone(),
-            text: None,
-            paragraph_limit: None,
-            epoch: self.turn,
-            style_epoch: self.turn,
-            deps,
-            hints,
-            has_leaf: false,
-        };
-        let index = self.free.pop().unwrap_or_else(|| {
-            let i = self.slots.len().try_into().expect("node table exhausted");
-            self.slots.push((0, None));
-            i
-        });
-        let slot = &mut self.slots[index as usize];
-        slot.1 = Some(Box::new(n));
-        let key = NodeKey {
-            index,
-            generation: slot.0,
-        };
-        if let Some(p) = parent {
-            self.append_child(p, key);
-            self.adjust_unsupported(Some(p), 0, unsupported_boxes);
-            self.adjust_keywords(
-                Some(p),
-                KeywordUses::default(),
-                self.node(key).keyword_uses(),
-            );
-            self.adjust(
-                Some(p),
-                SubtreeDeps::default(),
-                deps,
-                SubtreeHints::default(),
-                hints,
-            );
-            self.touch(p);
-        }
-        self.bump_natural_gen();
-        key
+        self.insert_box(parent, computed(style), None)
     }
     pub fn set_style(&mut self, k: NodeKey, style: BoxStyle) {
         let style = computed(style);

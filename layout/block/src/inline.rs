@@ -87,6 +87,8 @@ pub(crate) struct Paragraph {
     plain_cacheable: bool,
     /// Incremental O(1)-per-node digest of visited text node versions/epochs.
     text_digest: u64,
+    /// Deferred single leaf text node awaiting a `PreparedCoreCache` probe before copying.
+    deferred_text: Option<NodeKey>,
 }
 pub(crate) enum InlineStep {
     Work(FrameStep),
@@ -120,6 +122,7 @@ fn start(f: &mut MeasuredBlockFrame, ctx: &StepContext<'_>, text: Option<NodeKey
         text,
         f.intrinsic(),
         run_index,
+        f.walk().is_empty(),
     );
     if f.intrinsic() {
         p.leading_float_run = core::mem::take(&mut f.float_run);
@@ -180,6 +183,7 @@ impl Paragraph {
         text: Option<NodeKey>,
         intrinsic: bool,
         run_index: u32,
+        walk_empty: bool,
     ) -> Self {
         let mut p = Self {
             items: Preparation::<BatchShaper>::collect_items(ctx.arena.clone()),
@@ -227,9 +231,23 @@ impl Paragraph {
             run_index,
             plain_cacheable: true,
             text_digest: 0,
+            deferred_text: None,
         };
         if let Some(node) = text {
-            p.anonymous_text(ctx, node);
+            if ctx.inline_cache.is_some()
+                && walk_empty
+                && node == ctx.node
+                && ctx.tree.children(ctx.node).is_empty()
+            {
+                let (s, version, _) = ctx.tree.text_source(node);
+                p.text_digest =
+                    crate::inline_cache::mix_text_node(0, node, ctx.tree.epoch(node), version);
+                p.source = s.len();
+                p.deferred_text = Some(node);
+                p.initialized = true;
+            } else {
+                p.anonymous_text(ctx, node);
+            }
         }
         p
     }
@@ -358,11 +376,9 @@ impl Paragraph {
             let FrameAnswer::Intrinsic(v) = ctx.child.unwrap().unwrap() else {
                 unreachable!()
             };
-            let (contribution, margins) = f.intrinsic_child_contribution(ctx, n, v)?;
-            let min_outer = contribution.min_content + margins;
-            let max_outer = contribution.max_content + margins;
-            f.intrinsics.min_content = f.intrinsics.min_content.max(min_outer);
-            self.inline_floats.push((at, n, max_outer));
+            let outer = f.intrinsic_child_contribution(ctx, n, v)?;
+            f.intrinsics.min_content = f.intrinsics.min_content.max(outer.min_content);
+            self.inline_floats.push((at, n, outer.max_content));
             return Ok(Some(FrameStep::Continue));
         }
         if let Some(mut float) = self.float.take() {
@@ -382,10 +398,7 @@ impl Paragraph {
                     let sz = ctx.arena.with(id, |frag| {
                         logical::logical_size(parent_writing, frag.size)[0]
                     });
-                    MinMaxSizes {
-                        min_content: sz,
-                        max_content: sz,
-                    }
+                    MinMaxSizes::fixed(sz)
                 }
             };
             let mut space = f.child_space(ctx, n);
@@ -412,47 +425,55 @@ impl Paragraph {
             return Ok(Some(f.ask_box(ctx, n, space)));
         }
         if let Some((n, style)) = self.atomic.take() {
-            let s = ctx.tree.style(n);
-            let parent_writing = ctx.tree.style(ctx.node).writing;
-            let m = sides(s.margin, f.metrics.inner(0), ctx.tree.calc_table())?;
-            let lm = logical::LogicalMargins::from_physical(parent_writing, m);
-            let (w, h, base, min) = match ctx.child.unwrap().expect("completed atomic child answer")
+            let (sizes, h, base) = match ctx.child.unwrap().expect("completed atomic child answer")
             {
                 FrameAnswer::Layout(id) => {
+                    let s = ctx.tree.style(n);
+                    let parent = ctx.tree.style(ctx.node);
+                    let parent_writing = parent.writing;
+                    let m = sides(s.margin, f.metrics.inner(0), ctx.tree.calc_table())?;
+                    let lm = logical::LogicalMargins::from_physical(parent_writing, m);
                     let (frag_size, baselines) = ctx.arena.with(id, |a| (a.size, a.baselines));
                     let [width, height] = logical::logical_size(parent_writing, frag_size);
                     f.hold(ctx, id);
                     self.fragments.insert(n, id);
                     let h = height + lm.block_start + lm.block_end;
-                    let baseline = if logical::is_orthogonal(parent_writing, s.writing) {
-                        None
-                    } else {
+                    let mode = parent_writing.mode;
+                    let baseline = if mode == s.writing.mode && s.overflow == [Overflow::Visible; 2]
+                    {
                         super::alignment_baseline(s.display, baselines)
-                    };
-                    let base = if s.overflow == [Overflow::Visible; 2] {
-                        baseline.map_or(h, |v| lm.block_start + v)
                     } else {
-                        h
+                        None
                     };
-                    (width, h, base, width)
+                    let base = match baseline {
+                        Some(v) => logical::line_offset(mode, h, lm.block_start + v),
+                        None if parent.text_orientation.uses_central_baseline(mode) => {
+                            // The midpoint truncates from the left. Line-over
+                            // is on the right in both vertical writing modes.
+                            h - U::from_raw(h.raw() / 2)
+                        }
+                        None => h,
+                    };
+                    let outer = MinMaxSizes::fixed(width + lm.inline_low + lm.inline_high);
+                    (outer, h, base)
                 }
-                FrameAnswer::Intrinsic(s) => (s.max_content, Z, Z, s.min_content),
+                FrameAnswer::Intrinsic(v) => (f.intrinsic_child_contribution(ctx, n, v)?, Z, Z),
             };
             let kind = |width| ItemKind::AtomicInline {
                 node: n,
-                width: width + lm.inline_low + lm.inline_high,
+                width,
                 height: h,
                 baseline: base,
                 vertical_align: self.styles[style].vertical_align,
                 out_of_flow: false,
             };
             self.items
-                .push(kind(w), self.source..self.source + 1, style);
-            if min != w {
+                .push(kind(sizes.max_content), self.source..self.source + 1, style);
+            if sizes.min_content != sizes.max_content {
                 self.has_varying_atomic = true;
             }
             if let Some(m) = &mut self.minimum_items {
-                m.push(kind(min), self.source..self.source + 1, style)
+                m.push(kind(sizes.min_content), self.source..self.source + 1, style)
             }
             self.source += 1;
         }
@@ -708,6 +729,12 @@ impl Paragraph {
         }
         if self.configured < self.styles.len() {
             if self.configured == 0 {
+                let style = ctx.tree.style(ctx.node);
+                self.shaper.vertical_orientation = style
+                    .writing
+                    .mode
+                    .is_vertical()
+                    .then_some(style.text_orientation);
                 self.shaper.services = f.font_services.take();
                 self.shaper.releases = Some(ctx.arena.clone());
             }
@@ -796,7 +823,13 @@ impl Paragraph {
                     }
                     let _ = core::mem::take(&mut self.items);
                     let _ = self.minimum_items.take();
+                    self.deferred_text = None;
                     self.prepared = Some(p);
+                } else if let Some(node) = self.deferred_text.take() {
+                    self.source = 0;
+                    self.text_cursor = Some((node, 0, 0));
+                    self.initialized = false;
+                    return InlineStep::Work(FrameStep::Continue);
                 } else {
                     let items = if self.min_pass {
                         self.minimum_items.take().unwrap()
@@ -842,6 +875,9 @@ impl Paragraph {
                     Ok(pair) => pair,
                     Err(reason) => return InlineStep::Work(FrameStep::Refuse(reason)),
                 };
+                if shaper.undefined_metrics {
+                    return InlineStep::Work(UnitDiagnostic::NanInput.into());
+                }
                 self.shaper = shaper;
                 self.shaper.preparation = None;
                 self.piece_indices.reserve(

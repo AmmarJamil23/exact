@@ -1,8 +1,12 @@
 extension ExactMacAppDelegate {
   @MainActor func exerciseWindow() {
-    precondition(
-      FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-        .first!.path.hasPrefix(ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!))
+    // Rust canonicalizes /tmp to /private/tmp. Compare the same directory on both sides.
+    let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"]!)
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[
+      0]
+    let expected = home.resolvingSymlinksInPath().appendingPathComponent(
+      "Library/Application Support")
+    precondition(support.resolvingSymlinksInPath().path == expected.path)
     let background = ProcessInfo.processInfo.arguments.contains("--exact-background")
     precondition((Bundle.main.infoDictionary?["LSBackgroundOnly"] as? Bool ?? false) == background)
     if background {
@@ -539,6 +543,11 @@ extension ExactMacAppDelegate {
     let pair = picture + "🌊" + picture
     scratch.applyControlledValue(pair)
     precondition(scratch.string == "\u{FFFC}🌊\u{FFFC}" && scratch.editSource == pair)
+    let visible = NSRange(location: 1, length: 2)
+    var raw = visible
+    precondition(scratch.sourceForSelection(&raw) == pair && raw.location == picture.utf16.count)
+    precondition(scratch.editorRange(forSourceRange: raw) == visible)
+    precondition(scratch.editorRange(forSourceRange: NSRange(location: 3, length: 1)) == nil)
     scratch.setSelectedRange(NSRange(location: 3, length: 1))
     MacMarkdownEditor.configure(scratch, NSFont.systemFont(ofSize: 14), .labelColor, enabled: false)
     precondition(scratch.string == pair && scratch.selectedRange().length == picture.utf16.count)

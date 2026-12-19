@@ -81,6 +81,43 @@ pub fn isolated(
     IsolatedShape::new(run, style, range.clone(), range, edges).finish(shaper, text)
 }
 
+fn plain_request<'a>(
+    text: &'a ShapeParagraph,
+    run: &Run,
+    style: &TextStyle,
+    range: &Range<usize>,
+    font: FontId,
+) -> ShapeRequest<'a> {
+    ShapeRequest {
+        paragraph: text.as_str(),
+        shared: Some(text),
+        context: range.clone(),
+        target: range.clone(),
+        font,
+        features: style.font.features,
+        level: run.level,
+        script: Script(run.script as u32),
+        lang: style.lang,
+    }
+}
+
+async fn has_no_hidden(slice: &str, work: &mut crate::work::Work) -> bool {
+    for (i, chunk) in slice.as_bytes().chunks(256).enumerate() {
+        if !chunk.is_ascii() {
+            // Every preceding chunk was ASCII, so this is a scalar boundary.
+            for ch in slice[i * 256..].chars() {
+                charge!(work);
+                if hidden(ch) {
+                    return false;
+                }
+            }
+            break;
+        }
+        charge_chunk!(work, chunk.len());
+    }
+    true
+}
+
 pub(crate) async fn isolated_steps(
     shaper: &mut dyn Shaper,
     text: &ShapeParagraph,
@@ -90,35 +127,34 @@ pub(crate) async fn isolated_steps(
     edges: Edges,
     work: &mut crate::work::Work,
 ) -> Result<ShapedRun, ShapeFailure> {
-    // Fast synchronous path avoiding per-character/per-glyph state-machine
-    // transitions when there are no virtual joiners or hidden format controls.
-    if !work.can_wait_for_shaping && !edges.join_start && !edges.join_end {
+    if !edges.join_start && !edges.join_end {
         if let Some(slice) = text.as_str().get(range.clone()) {
-            let has_hidden = !slice.is_ascii() && slice.chars().any(hidden);
-            if !has_hidden {
+            if has_no_hidden(slice, work).await {
                 let mut font = run.font;
                 for attempt in 0..2 {
-                    let request = ShapeRequest {
-                        paragraph: text.as_str(),
-                        shared: Some(text),
-                        context: range.clone(),
-                        target: range.clone(),
-                        font,
-                        features: style.font.features,
-                        level: run.level,
-                        script: Script(run.script as u32),
-                        lang: style.lang,
-                    };
+                    let request = plain_request(text, run, style, &range, font);
                     if !request.is_valid() {
                         return Err(ShapeFailure::InvalidReply);
                     }
-                    let reply = shaper.shape(&request);
-                    let mut previous = None;
-                    for glyph in &reply.glyphs {
-                        if !request.accepts_glyph(glyph, previous) {
-                            return Err(ShapeFailure::InvalidReply);
+                    let reply = loop {
+                        charge!(work);
+                        if !work.can_wait_for_shaping {
+                            break shaper.shape(&request);
                         }
-                        previous = Some(glyph.cluster);
+                        match shaper.poll_shape(&request) {
+                            Poll::Ready(reply) => break reply,
+                            Poll::Pending => crate::work::checkpoint().await,
+                        }
+                    };
+                    let mut previous = None;
+                    for chunk in reply.glyphs.chunks(256) {
+                        charge_chunk!(work, chunk.len());
+                        for glyph in chunk {
+                            if !request.accepts_glyph(glyph, previous) {
+                                return Err(ShapeFailure::InvalidReply);
+                            }
+                            previous = Some(glyph.cluster);
+                        }
                     }
                     if attempt == 0 && reply.font != font {
                         font = reply.font;
@@ -161,6 +197,18 @@ pub(crate) async fn collect_request(
     edges: Edges,
     work: &mut crate::work::Work,
 ) {
+    if !edges.join_start && !edges.join_end {
+        if let Some(slice) = text.as_str().get(range.clone()) {
+            let request = plain_request(text, run, style, &range, run.font);
+            if !request.is_valid() {
+                return;
+            }
+            if has_no_hidden(slice, work).await {
+                collector.collect(&request);
+                return;
+            }
+        }
+    }
     let mut shape = IsolatedShape::new(run, style, range.clone(), range, edges);
     loop {
         charge!(work);

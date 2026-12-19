@@ -749,8 +749,13 @@ impl<'a> Pass<'a> {
 
     fn clocks(&mut self) {
         let plan = self.plan;
+        let mut delays = plan.timer_delays.iter().peekable();
         for (i, row) in plan.timers.iter().enumerate() {
-            let steps = self.clock_steps(Kind::Timer, i, [row.gate, row.key]);
+            let mut steps = self.clock_steps(Kind::Timer, i, [row.gate, row.key]);
+            if let Some(delay) = delays.next_if(|d| d.timer.0 as usize == i) {
+                let bound = self.clock_steps(Kind::Delay, i, [delay.delay]);
+                steps = self.graph.pair(Op::Maximum, steps, bound);
+            }
             self.sites
                 .push((Site::Timer(TimersId(i as u32)), steps, ONE));
         }

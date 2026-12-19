@@ -3,7 +3,7 @@
 
 use exact_core_engine::{project_static_snapshot_indexed, DevStyleSnapshot, PlanIndex};
 use exact_core_route::Routes;
-use exact_plan::{HandlersId, HandlersRow, TimersRow};
+use exact_plan::{ActionsId, HandlersId, HandlersRow, TimersRow};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -28,13 +28,20 @@ pub(crate) struct Timers<'p> {
 }
 
 impl<'p> Timers<'p> {
+    fn original(&self, index: usize) -> usize {
+        self.selected.map_or(index, |ids| ids[index])
+    }
+
+    pub(crate) fn indices(&self) -> std::ops::Range<usize> {
+        0..self.selected.map_or(self.rows.len(), <[usize]>::len)
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = &'p TimersRow> + '_ {
-        self.into_iter()
+        self.indices().map(|i| &self.rows[self.original(i)])
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.selected
-            .map_or(self.rows.is_empty(), <[usize]>::is_empty)
+        self.indices().is_empty()
     }
 }
 
@@ -42,35 +49,7 @@ impl std::ops::Index<usize> for Timers<'_> {
     type Output = TimersRow;
 
     fn index(&self, index: usize) -> &TimersRow {
-        &self.rows[self.selected.map_or(index, |ids| ids[index])]
-    }
-}
-
-pub(crate) enum TimerIter<'p> {
-    All(std::slice::Iter<'p, TimersRow>),
-    Selected(&'p [TimersRow], std::slice::Iter<'p, usize>),
-}
-
-impl<'p> Iterator for TimerIter<'p> {
-    type Item = &'p TimersRow;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            Self::All(rows) => rows.next(),
-            Self::Selected(rows, ids) => ids.next().map(|&id| &rows[id]),
-        }
-    }
-}
-
-impl<'p> IntoIterator for &Timers<'p> {
-    type Item = &'p TimersRow;
-    type IntoIter = TimerIter<'p>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        match self.selected {
-            Some(ids) => TimerIter::Selected(self.rows, ids.iter()),
-            None => TimerIter::All(self.rows.iter()),
-        }
+        &self.rows[self.original(index)]
     }
 }
 
@@ -131,7 +110,6 @@ pub(crate) struct Facts {
     pub(crate) flat_view: Cell<bool>,
     pub(crate) outer_item_reads: RefCell<BTreeSet<(exact_plan::RegionsId, exact_plan::RegionsId)>>,
     pub(crate) route_inputs: BTreeSet<usize>,
-    pub(crate) visit_restored_slots: RefCell<Vec<u32>>,
     pub(crate) view_each: Cell<bool>,
     pub(crate) row_labels:
         OnceCell<BTreeMap<exact_plan::NodesId, crate::resource::range_rows::ButtonLabel>>,
@@ -145,6 +123,10 @@ pub(crate) struct Facts {
     pub(crate) range_prior: Cell<bool>,
     pub(crate) filtered_text: Cell<bool>,
     pub(crate) covered_regions: Cell<bool>,
+    /// A live route session owns the change or blur of a departing field.
+    pub(crate) route_blur: Cell<bool>,
+    /// View emission found cached rows or mounted scopes that need rollback.
+    pub(crate) cache_journal: Cell<bool>,
     pub(crate) member_collection: Cell<bool>,
     pub(crate) member_version: Cell<bool>,
     pub(crate) visit_resource_inputs: Cell<bool>,
@@ -182,6 +164,7 @@ pub(crate) struct Facts {
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
     pub(crate) changing_slots: OnceCell<BTreeSet<u32>>,
     pub(crate) length_stops: OnceCell<crate::bindings::stops::Stops>,
+    pub(crate) color_literals: RefCell<BTreeMap<u32, crate::option_color::Literals>>,
     pub(crate) fixed_values: RefCell<BTreeMap<(u32, u32), Option<exact_plan::Value>>>,
     pub(crate) bodies: Cell<crate::active::Bodies>,
     pub(crate) slot_reads: RefCell<BTreeMap<(u32, u32), BTreeSet<u32>>>,
@@ -194,6 +177,7 @@ pub(crate) struct Facts {
     pub(crate) commands: OnceCell<crate::commands::Selection>,
     pub(crate) controlled: OnceCell<bool>,
     pub(crate) direct_form: OnceCell<bool>,
+    mouse_record: OnceCell<bool>,
     pub(crate) derive_transaction: OnceCell<bool>,
     pub(crate) dynamic_setter: Cell<bool>,
     pub(crate) changing_mode: OnceCell<bool>,
@@ -218,6 +202,7 @@ pub(crate) struct Facts {
     pub(crate) bound_split: OnceCell<bool>,
     pub(crate) joined: OnceCell<bool>,
     pub(crate) has_tabpanel: OnceCell<bool>,
+    pub(crate) route_ops: OnceCell<crate::routes::Operations>,
     pub(crate) scroll_retention: OnceCell<bool>,
     pub(crate) indexed: Rc<OnceCell<bool>>,
     pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,
@@ -300,6 +285,12 @@ impl Facts {
 
     pub(crate) fn local_style_turn(&self) -> bool {
         self.live_style_choice || self.live_length
+    }
+
+    /// A field can change the destination only in a turn that owns the router.
+    /// The publisher excludes such writes from split transactions.
+    pub(crate) fn blur_redirects(&self) -> bool {
+        self.route_blur.get() && !self.tx_split
     }
 }
 
@@ -385,10 +376,36 @@ impl<'p> Plan<'p> {
         out
     }
 
+    pub(crate) fn delay_code(&self, index: usize) -> Option<exact_plan::Code> {
+        self.plan
+            .delay_for_timer(exact_plan::TimersId(self.timers.original(index) as u32))
+    }
+
+    pub(crate) fn timer_inputs(&self, index: usize) -> impl Iterator<Item = exact_plan::Code> {
+        let t = &self.timers[index];
+        [t.gate, t.key].into_iter().chain(self.delay_code(index))
+    }
+
+    pub(crate) fn timer_codes(&self, index: usize) -> impl Iterator<Item = exact_plan::Code> {
+        self.timer_inputs(index)
+            .chain([self.action(self.timers[index].action).body])
+    }
+
+    pub(crate) fn all_timer_codes(&self) -> impl Iterator<Item = exact_plan::Code> + '_ {
+        self.timers.indices().flat_map(|i| self.timer_codes(i))
+    }
+
     pub(crate) fn select_timers<'a>(&'a self, ids: &'a [usize]) -> Plan<'a> {
         let mut plan = self.selection();
         plan.timers.selected = Some(ids);
         plan
+    }
+
+    pub(crate) fn takes_mouse_record(&self) -> bool {
+        *self
+            .facts
+            .mouse_record
+            .get_or_init(|| self.plan.takes_mouse_record())
     }
 
     pub(crate) fn handler(&self, id: HandlersId) -> std::borrow::Cow<'_, HandlersRow> {
@@ -607,6 +624,30 @@ impl<'p> Plan<'p> {
     pub(crate) fn view_bindings(&self) -> impl Iterator<Item = exact_plan::BindingsRow> + '_ {
         self.view_nodes()
             .flat_map(move |(_, node)| node.bindings.iter().map(move |id| self.binding(id)))
+    }
+
+    // An action prop has an empty body. Its callers supply the actions that run,
+    // possibly through another component's prop at the same use site.
+    pub(crate) fn action_targets(&self, mut pending: Vec<ActionsId>) -> Vec<ActionsId> {
+        let mut seen = BTreeSet::new();
+        let mut targets = Vec::new();
+        while let Some(action) = pending.pop() {
+            if !seen.insert(action.0) {
+                continue;
+            }
+            if let Some((def, slot)) = self.component_action_prop(action) {
+                pending.extend(
+                    self.component_use_frames
+                        .iter()
+                        .filter(|f| self.component_use(f.use_id).def == def)
+                        .filter_map(|f| f.action_args.iter().nth(slot as usize))
+                        .map(|id| self.component_use_action(id).target),
+                );
+            } else {
+                targets.push(action);
+            }
+        }
+        targets
     }
 
     pub(crate) fn view_handlers(

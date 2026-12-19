@@ -11,7 +11,9 @@
     "build:pages": "SITE_PUBLISH=1 bun run build && bun tools/pages.ts dist dist.pages",
     "start": "bun ../../web/serve/serve.mjs dist"
   },
-  "dependencies": {},
+  "dependencies": {
+    "three": "0.187.0"
+  },
   "devDependencies": {
     "marked": "^18.1.2",
     "shiki": "^4.6.0",

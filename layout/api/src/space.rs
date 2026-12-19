@@ -143,6 +143,12 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
+    /// A parallel block can carry the root block offer to an orthogonal
+    /// descendant without making intermediate percentage heights definite.
+    pub fn needs_orthogonal_fallback(&self, deps: &SubtreeDeps) -> bool {
+        deps.viewport != 0 || (self.writing.mode.is_vertical() && deps.reads_basis(0, false))
+    }
+
     pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,
@@ -150,6 +156,7 @@ impl ConstraintSpace {
             env: self.env,
             percent_basis: self.percent_basis,
             stretch_fit: self.stretch_fit,
+            orthogonal_flow: self.orthogonal_flow,
             definite_block: self.fixed[1].filter(|v| v.1 .0).map(|v| v.0),
             ignore_preferred_inline_size: self.ignore_own_size[0],
             ignore_inline_bounds: self.ignore_own_bounds[0],
@@ -164,6 +171,7 @@ impl crate::IntrinsicInput {
             env: self.env,
             percent_basis: self.percent_basis,
             stretch_fit: self.stretch_fit,
+            orthogonal_flow: self.orthogonal_flow,
             fixed: [None, self.definite_block.map(|v| (v, Definite(true)))],
             ignore_own_size: [self.ignore_preferred_inline_size, false],
             ignore_own_bounds: [self.ignore_inline_bounds, false],
@@ -243,7 +251,7 @@ impl ConstraintSpace {
     #[inline]
     pub fn normalize_for(&self, deps: &SubtreeDeps, hints: SubtreeHints) -> Self {
         let mut key = *self;
-        if (deps.percentage[0] == 0 && deps.calc[0] == 0)
+        if !deps.reads_basis(0, self.orthogonal_flow)
             || (hints.node_no_own_inline_basis()
                 && (key.fixed[0].is_some()
                     || (hints.node_fixed_px_inline() && !key.ignore_own_size[0]))
@@ -252,7 +260,7 @@ impl ConstraintSpace {
         {
             key.percent_basis[0] = None;
         }
-        if !self.orthogonal_flow && deps.percentage[1] == 0 && deps.calc[1] == 0 {
+        if !deps.reads_basis(1, self.orthogonal_flow) {
             key.percent_basis[1] = None;
         }
         if hints.node_fixed_px_inline()
@@ -265,7 +273,10 @@ impl ConstraintSpace {
         {
             key.available[0] = Available::MaxContent;
         }
-        if deps.available_block == 0 && self.block_measurement_target().is_none() {
+        if deps.available_block == 0
+            && !self.needs_orthogonal_fallback(deps)
+            && self.block_measurement_target().is_none()
+        {
             key.available[1] = Available::MaxContent;
         }
         if key.exclusions.is_none() && key.clearance_floor.is_none() && deps.clearance == 0 {
@@ -377,6 +388,18 @@ pub struct ExclusionRect {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ExclusionSpace {
     pub rects: Box<[ExclusionRect]>,
+}
+
+fn remove_interned<K: Eq + Hash>(
+    index: &mut HashMap<K, u32, BuildHasherDefault<IdentityHasher>>,
+    key: &K,
+) {
+    index.remove(key);
+    // Bound the number of keys moved during a release.
+    let live = index.len();
+    if live <= 4096 && index.capacity() > 64 && live * 4 < index.capacity() {
+        index.shrink_to(live.max(32));
+    }
 }
 
 /// Values by id and ids by value. A value is hashed once, when it is first
@@ -501,7 +524,7 @@ impl<T: Eq + Hash> Interner<T> {
             return false;
         }
         let (key, _) = self.values.remove(&id).unwrap();
-        self.by_value.remove(&key);
+        remove_interned(&mut self.by_value, &key);
         true
     }
 }
@@ -625,6 +648,14 @@ impl SpaceInterner {
         &key.value
     }
     #[inline]
+    fn remove_key(&mut self, id: SpaceId, key: KeyedSpace) {
+        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
+        if self.recent[slot].1 == id {
+            self.recent[slot] = (0, EMPTY_SPACE_SLOT);
+        }
+        remove_interned(&mut self.by_value, &key);
+    }
+    #[inline]
     pub fn release(&mut self, id: SpaceId) -> bool {
         let (_, refs) = self.values.get_mut(&id.0).expect("unknown space");
         *refs -= 1;
@@ -632,11 +663,7 @@ impl SpaceInterner {
             return false;
         }
         let (key, _) = self.values.remove(&id.0).unwrap();
-        let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-        if self.recent[slot].1 == id {
-            self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-        }
-        self.by_value.remove(&key);
+        self.remove_key(id, key);
         true
     }
     #[inline]
@@ -649,11 +676,7 @@ impl SpaceInterner {
         *refs -= 1;
         if *refs == 0 {
             let (key, _) = self.values.remove(&id.0).unwrap();
-            let slot = (key.hash as usize) & RECENT_SPACES_MASK;
-            if self.recent[slot].1 == id {
-                self.recent[slot] = (0, EMPTY_SPACE_SLOT);
-            }
-            self.by_value.remove(&key);
+            self.remove_key(id, key);
         }
         edges
     }
@@ -674,3 +697,7 @@ impl ExclusionSpaceInterner {
         self.0.release(id.0)
     }
 }
+
+#[cfg(test)]
+#[path = "space_tests.rs"]
+mod tests;

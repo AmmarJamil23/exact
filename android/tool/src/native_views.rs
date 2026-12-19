@@ -255,11 +255,14 @@ pub fn stage_android_native_views(
     let mut sources = 0;
     let has_views = exact_core_link::plan_uses_native_views(plan);
     let routes = local::protocol_routes(app)?;
+    let open_url = exact_core_link::android_open_url(plan, app, false)
+        .map_err(|(key, message)| format!("{key}: {message}"))?;
     let orientation = crate::activity::orientation(app)?;
     protocol::validate(plan, &routes)?;
     let has_local = packages.values().any(|id| id.starts_with("local/"));
     let folds = needs_window_extensions(plan);
-    if !has_views && !has_local && routes.is_empty() && orientation.is_none() && !folds {
+    let needs_activity = orientation.is_some() || open_url.is_some() || folds;
+    if !has_views && !has_local && routes.is_empty() && !needs_activity {
         return Ok(0);
     }
     let root = app.canonicalize().map_err(|e| e.to_string())?;
@@ -294,7 +297,13 @@ pub fn stage_android_native_views(
             write(dir, &format!("provider_{idx}_{sources}.kt"), &src)?;
             sources += 1;
         }
-        let approved = libraries.stage(&root, &module, dir, &mut schema)?;
+        let approved = match libraries.stage(&root, &module, dir, &mut schema) {
+            Ok(names) => names,
+            Err(error) => {
+                libraries.refusals.push(error);
+                continue;
+            }
+        };
         for op in schema
             .operations
             .iter()
@@ -344,6 +353,9 @@ pub fn stage_android_native_views(
             ));
         }
     }
+    if !libraries.refusals.is_empty() {
+        return Err(libraries.refusals.join("\n"));
+    }
     if has_views && views.is_empty() {
         return Err("A native view tag alone has no Android implementation. Import the view from local/<slug> and add its provider under modules/<slug>/android/".into());
     }
@@ -381,6 +393,24 @@ pub fn stage_android_native_views(
         if name == "nosensor" {
             write(dir, "natural-orientation", "")?;
         }
+    }
+    if let Some(grants) = open_url {
+        // Direct startActivity needs no package queries, even on Android 11+.
+        // Only registered inbound protocols also get a VIEW filter.
+        let schemes = grants.iter().chain(routes.keys()).collect::<BTreeSet<_>>();
+        let names = schemes
+            .into_iter()
+            .map(|s| protocol::literal(s))
+            .collect::<Result<Vec<_>>>()?;
+        fs::create_dir(dir.join("url")).map_err(|e| e.to_string())?;
+        write(
+            dir,
+            "url/OpenUrlGrants.kt",
+            &format!(
+                "package exact.android\n\ninternal val openUrlGrants: Set<String> = setOf({})\n",
+                names.join(", ")
+            ),
+        )?;
     }
     let manifest = protocol::stage(dir, manifest, &routes)?;
     write(dir, "AndroidManifest.xml", &manifest)?;

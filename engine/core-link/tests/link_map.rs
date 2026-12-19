@@ -19,6 +19,16 @@ struct Product {
     links: &'static str,
 }
 
+macro_rules! fixture {
+    ($name:literal) => {
+        Product {
+            name: $name,
+            contract: include_str!(concat!("fixtures/products/", $name, ".contract")),
+            links: include_str!(concat!("fixtures/products/", $name, ".expr")),
+        }
+    };
+}
+
 const PRODUCTS: [Product; 19] = [
     Product {
         name: "state",
@@ -26,102 +36,34 @@ const PRODUCTS: [Product; 19] = [
         links: include_str!("fixtures/body.expr"),
     },
     // Its bodies call nine standard functions and no other.
-    Product {
-        name: "calls",
-        contract: include_str!("fixtures/products/calls.contract"),
-        links: include_str!("fixtures/products/calls.expr"),
-    },
-    Product {
-        name: "style",
-        contract: include_str!("fixtures/products/style.contract"),
-        links: include_str!("fixtures/products/style.expr"),
-    },
+    fixture!("calls"),
+    fixture!("style"),
     Product {
         name: "colour",
         contract: include_str!("fixtures/colour.contract"),
         links: include_str!("fixtures/products/colour.expr"),
     },
-    Product {
-        name: "scroll",
-        contract: include_str!("fixtures/products/scroll.contract"),
-        links: include_str!("fixtures/products/scroll.expr"),
-    },
-    Product {
-        name: "link",
-        contract: include_str!("fixtures/products/link.contract"),
-        links: include_str!("fixtures/products/link.expr"),
-    },
-    Product {
-        name: "flex",
-        contract: include_str!("fixtures/products/flex.contract"),
-        links: include_str!("fixtures/products/flex.expr"),
-    },
-    Product {
-        name: "field",
-        contract: include_str!("fixtures/products/field.contract"),
-        links: include_str!("fixtures/products/field.expr"),
-    },
-    Product {
-        name: "source",
-        contract: include_str!("fixtures/products/source.contract"),
-        links: include_str!("fixtures/products/source.expr"),
-    },
-    Product {
-        name: "fetch",
-        contract: include_str!("fixtures/products/fetch.contract"),
-        links: include_str!("fixtures/products/fetch.expr"),
-    },
-    Product {
-        name: "branch",
-        contract: include_str!("fixtures/products/branch.contract"),
-        links: include_str!("fixtures/products/branch.expr"),
-    },
-    Product {
-        name: "keyed",
-        contract: include_str!("fixtures/products/keyed.contract"),
-        links: include_str!("fixtures/products/keyed.expr"),
-    },
-    Product {
-        name: "grid",
-        contract: include_str!("fixtures/products/grid.contract"),
-        links: include_str!("fixtures/products/grid.expr"),
-    },
-    Product {
-        name: "send",
-        contract: include_str!("fixtures/products/send.contract"),
-        links: include_str!("fixtures/products/send.expr"),
-    },
-    Product {
-        name: "queued",
-        contract: include_str!("fixtures/products/queued.contract"),
-        links: include_str!("fixtures/products/queued.expr"),
-    },
+    fixture!("scroll"),
+    fixture!("link"),
+    fixture!("flex"),
+    fixture!("field"),
+    fixture!("source"),
+    fixture!("fetch"),
+    fixture!("branch"),
+    fixture!("keyed"),
+    fixture!("grid"),
+    fixture!("send"),
+    fixture!("queued"),
     // Its one node is a text marked as a grid: a measured leaf, which no grid solver lays out.
-    Product {
-        name: "textgrid",
-        contract: include_str!("fixtures/products/textgrid.contract"),
-        links: include_str!("fixtures/products/textgrid.expr"),
-    },
+    fixture!("textgrid"),
     // A text that carries two properties as columns, one of them bound.
-    Product {
-        name: "carried",
-        contract: include_str!("fixtures/products/carried.contract"),
-        links: include_str!("fixtures/products/carried.expr"),
-    },
+    fixture!("carried"),
     // A painted box and a conditional box that declare `content-visibility`, a row of the
     // admission table with no unit.
-    Product {
-        name: "unread",
-        contract: include_str!("fixtures/products/unread.contract"),
-        links: include_str!("fixtures/products/unread.expr"),
-    },
+    fixture!("unread"),
     // A routed page whose panels are shown by the route's top entry: the guard of their
     // `display` calls `top`, which the admission table's `guards` block admits.
-    Product {
-        name: "panel",
-        contract: include_str!("fixtures/products/panel.contract"),
-        links: include_str!("fixtures/products/panel.expr"),
-    },
+    fixture!("panel"),
 ];
 
 /// A family is the sections whose symbol path starts with `path`; a one-segment
@@ -855,8 +797,17 @@ fn report(name: &str, map: &Map) {
 }
 
 #[test]
+fn product_fixtures_match_emitted_links() {
+    check_products(false);
+}
+
+#[test]
 #[ignore = "builds release products; the hourly row runs it"]
 fn each_product_links_only_what_its_plan_uses() {
+    check_products(true);
+}
+
+fn check_products(relink: bool) {
     let mut failures = Vec::new();
     for p in &PRODUCTS {
         let compiled = plan(p.contract);
@@ -875,6 +826,9 @@ fn each_product_links_only_what_its_plan_uses() {
                 "{}: the emitted links differ from the product's",
                 p.name
             ));
+            continue;
+        }
+        if !relink {
             continue;
         }
         let map = product(&format!("product_{}", p.name), &compiled.encode());

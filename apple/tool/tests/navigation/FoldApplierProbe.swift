@@ -91,7 +91,8 @@ final class SceneRevision {
   var nodes: [ExactSceneNode] = []
   var children: [UInt32] = []
   var entries: [ExactSceneEntry] = []
-  var presented: [UInt32] = []
+  var labels: [UInt32: String] = [:]
+  var presented: [UInt32] { Array(labels.keys) }
   var glyphNodes: [UInt32] = []
   var removals: [ExactSceneRemoval] = []
   var texts: [ExactSceneText] = []
@@ -115,6 +116,8 @@ final class Snapshot {
   var entries: [ExactSceneEntry] = []
   var all: [UInt32] = []
   var order: [UInt32] { all }
+  var labels: [UInt32: String] = [:]
+  var glyphNodes = Set<UInt32>()
   var nodes: [UInt32: ExactSceneNode] = [:]
   var kids: [UInt32: [UInt32]] = [:]
   var parents: [UInt32: Int64] = [:]
@@ -127,18 +130,23 @@ final class Snapshot {
     return parents[id] ?? -1
   }
   func parent(_ id: Int64) -> Int64 { id >= 0 ? (parents[UInt32(id)] ?? -1) : -1 }
-  func text(_ id: UInt32) -> String { "" }
-  func name(_ id: UInt32) -> String { "" }
+  func text(_ id: UInt32) -> String { role(id) == .text ? "Row \(id)" : "" }
+  func name(_ id: UInt32) -> String { labels[id] ?? text(id) }
   func scrollExtent(_ id: UInt32) -> CGSize {
     let bottom = children(id).compactMap { nodes[$0]?.frame.maxY }.max() ?? 0
     return CGSize(width: nodes[id]?.frame.width ?? 0, height: bottom)
   }
   func font(_ id: UInt32) -> Float? { nil }
-  func role(_ id: UInt32) -> SceneRole { .none }
+  func role(_ id: UInt32) -> SceneRole {
+    nodes[id]?.kind == SceneKind.text.rawValue ? .text : .none
+  }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect { box }
   func inert(_ id: UInt32) -> Bool { false }
-  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? { nil }
+  var extent: ExactSceneScrollExtent?
+  func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    table == .scrollextent && extent?.node == id ? extent as? T : nil
+  }
   func subtree(_ roots: [UInt32]) -> [UInt32] {
     var out: [UInt32] = []
     var stack = Array(roots.reversed())
@@ -151,12 +159,20 @@ final class Snapshot {
   func apply(_ rev: SceneRevision) throws {
     header = rev.header
     if rev.header.whole != 0 {
+      labels.removeAll()
+      glyphNodes.removeAll()
       nodes.removeAll()
       kids.removeAll()
       parents.removeAll()
     }
+    labels.merge(rev.labels) { _, next in next }
+    for r in rev.removals where r.table == SceneTable.label.rawValue {
+      labels.removeValue(forKey: UInt32(r.key))
+    }
+    glyphNodes.formUnion(rev.glyphNodes)
     for r in rev.removals where r.table == SceneTable.node.rawValue {
       let id = UInt32(truncatingIfNeeded: r.key)
+      labels.removeValue(forKey: id)
       nodes.removeValue(forKey: id)
       kids.removeValue(forKey: id)
       parents.removeValue(forKey: id)
@@ -175,7 +191,9 @@ final class Snapshot {
 }
 
 final class PlatformBox: UIView {}
-final class PlatformLabel: UILabel {}
+class PlainTypographyLabel: UILabel {}
+final class PlatformLabel: PlainTypographyLabel {}
+final class GlyphLabel: PlainTypographyLabel {}
 final class PlatformControl: UIButton {
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -205,6 +223,8 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
   _ movedChildren: inout [UInt32], _ removed: [UInt32]
 ) {}
 @MainActor func vectorAccessibilitySeed(_ view: UIView) {}
+func appliedScrollMarginWidth(_: SessionView, _: UInt32) -> CGFloat { 0 }
+func hasRefreshControl(_: SessionView, _: UIScrollView) -> Bool { false }
 @MainActor func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {}
 @MainActor func applyTextAreaGate(
   _ host: SessionView, _ view: UIView, enabled: Bool, node: ExactSceneNode
@@ -267,7 +287,9 @@ final class SessionView: UIView {
   func mountOrder(_ ids: [UInt32]) -> [UInt32] { ids }
   func syncReorderScene() {}
   func canvasViewType() -> UIView.Type? { nil }
-  func tier2TextViewType(_ id: UInt32) -> UIView.Type? { nil }
+  func tier2TextViewType(_ id: UInt32) -> UIView.Type? {
+    snapshot?.glyphNodes.contains(id) == true ? GlyphLabel.self : nil
+  }
   func updateHover(_ view: UIView, _ node: ExactSceneNode) {}
   func style(_ id: UInt32) {
     guard id == 10, let node = snapshot?.node(id) else { return }
@@ -284,7 +306,10 @@ final class SessionView: UIView {
     layer.frame = node.frame
     CATransaction.commit()
   }
-  func applyLabel(_ label: UILabel, _ id: UInt32) {}
+  func needsTypographyDraw(_ id: UInt32) -> Bool { id % 4 == 3 }
+  func applyLabel(_ label: UILabel, _ id: UInt32) {
+    label.text = snapshot?.text(id)
+  }
   func viewShapeFlags() -> UInt32 { 0 }
   func placeLayer(_ layer: CALayer, below upper: CALayer, in parent: CALayer) {
     if layer.superlayer !== parent { parent.insertSublayer(layer, below: upper) }
@@ -364,7 +389,7 @@ struct FoldApplierProbeMain {
     ]
     _ = try! hostView.apply(r1)
     window.layoutIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    let clock = FoldClock(hostView.layer)
 
     guard let btn10 = hostView.views[10] as? UIButton, let btn12 = hostView.views[12] as? UIButton,
       let paint10 = hostView.layers[10]
@@ -411,34 +436,23 @@ struct FoldApplierProbeMain {
       (btn12.layer.animationKeys() ?? []).allSatisfy { $0 == "position-preview" },
       "reparented button animated from foreign container coordinates")
 
-    // Verify displayed forward motion (intermediate presentation width in (182, 232)) and
-    // require live title/image presentation layers aligned with the button center.
-    var turnWidth: CGFloat?
-    var sawForwardParts = false
-    for _ in 0..<25 {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.015))
-      if let p = btn10.layer.presentation() {
-        let w = p.bounds.width
-        if w > 182 && w < 232 {
-          turnWidth = w
-          if let t = btn10.titleLabel?.layer.presentation(),
-            let im = btn10.imageView?.layer.presentation(),
-            let pp = paint10.presentation()
-          {
-            sawForwardParts = true
-            check(
-              abs(t.position.x - p.bounds.midX) < 2 && abs(im.position.x - p.bounds.midX) < 2
-                && abs(pp.bounds.width - w) < 2,
-              "mid-flight button title/image/paint drifted from button bounds")
-          }
-          break
-        }
-      }
+    func checkParts(_ button: CALayer) {
+      guard let title = btn10.titleLabel?.layer.presentation(),
+        let image = btn10.imageView?.layer.presentation()
+      else { fail("missing title/image presentation layers") }
+      let center = button.bounds.midX
+      check(
+        abs(title.position.x - center) < 2 && abs(image.position.x - center) < 2,
+        "moving button title/image drifted from center")
     }
-    guard let turn = turnWidth else {
+
+    guard let button = clock.intermediate(btn10.layer, above: 182, below: 232) else {
       fail("button never displayed intermediate presentation width during fold")
     }
-    check(sawForwardParts, "missing title/image presentation layers during forward fold")
+    let turn = button.bounds.width
+    checkParts(button)
+    guard let movingPaint = paint10.presentation() else { fail("missing mid-fold paint layer") }
+    check(abs(movingPaint.bounds.width - turn) < 2, "mid-fold paint drifted from button")
 
     // Frame 3 (flat reversal mid-flight): expand btn10 back to 240.
     let r3 = SceneRevision()
@@ -451,51 +465,34 @@ struct FoldApplierProbeMain {
     ]
     sendFold(active: false)
     _ = try! hostView.apply(r3)
-    var sawReverseIncrease = false
-    var sawReverseParts = false
-    var sawReversePaintAligned = false
-    var settledWidth: CGFloat = 0
-    var settledPaintWidth: CGFloat = 0
+    var increased = false
+    var aligned = false
+    var w: CGFloat = 0
+    var pw: CGFloat = 0
     for _ in 0..<90 {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.016))
-      if let p = btn10.layer.presentation() {
-        let w = p.bounds.width
-        settledWidth = w
-        let pw = paint10.presentation()?.bounds.width ?? 0
-        settledPaintWidth = pw
-        if w > turn + 1 && w < 239 {
-          sawReverseIncrease = true
-          if pw > turn + 1 && pw < 239 && abs(pw - w) < 18 { sawReversePaintAligned = true }
-          if let t = btn10.titleLabel?.layer.presentation(),
-            let im = btn10.imageView?.layer.presentation()
-          {
-            sawReverseParts = true
-            check(
-              abs(t.position.x - p.bounds.midX) < 2 && abs(im.position.x - p.bounds.midX) < 2,
-              "reversed button title/image presentation drifted from button center")
-          }
-        }
-        if sawReverseIncrease && sawReversePaintAligned && abs(w - 240) < 1 && abs(pw - 240) < 1 {
-          break
-        }
+      clock.step()
+      guard let button = btn10.layer.presentation() else { continue }
+      w = button.bounds.width
+      pw = paint10.presentation()?.bounds.width ?? 0
+      if w > turn + 1 && w < 239 {
+        increased = true
+        checkParts(button)
+        if pw > turn + 1 && pw < 239 && abs(pw - w) < 18 { aligned = true }
       }
+      if aligned && abs(w - 240) < 1 && abs(pw - 240) < 1 { break }
     }
+    check(increased, "button never displayed increasing intermediate width during reversal")
+    check(aligned, "paint layer never moved in alignment with button on same reversal tick")
     check(
-      sawReverseIncrease,
-      "button never displayed increasing intermediate width during reversal")
-    check(sawReverseParts, "missing title/image presentation layers during reversal")
-    check(
-      sawReversePaintAligned,
-      "paint layer never moved in alignment with button on same reversal tick")
-    check(
-      abs(settledWidth - 240) < 1 && abs(settledPaintWidth - 240) < 1,
-      "reversed presentation never settled at 240 (btn=\(settledWidth), paint=\(settledPaintWidth))"
+      abs(w - 240) < 1 && abs(pw - 240) < 1,
+      "reversed presentation never settled at 240 (btn=\(w), paint=\(pw))"
     )
     check(
       abs(btn10.titleLabel!.center.x - btn10.bounds.midX) < 1
         && abs(btn10.imageView!.center.x - btn10.bounds.midX) < 1,
       "settled reversed button title/image drifted from center")
 
+    clock.resume()
     FoldHost.detach(from: hostView)
     // A controller resize inherits UIKit's animation only for layout.
     func layoutWidth(_ width: Float, revision: UInt64, resizing: Bool) {
@@ -556,7 +553,7 @@ struct FoldApplierProbeMain {
     }
     moveColumn(106, whole: true)
     let first = list.views[100]!
-    let target = CGPoint(x: 20, y: 102)
+    let target = list.views[2]!.convert(CGPoint(x: 20, y: 102), to: list)
     check(list.hitTest(target, with: nil) !== first, "first row started above the column")
     let lastID = rows.last!
     let last = list.views[lastID]!
@@ -580,7 +577,10 @@ struct FoldApplierProbeMain {
     list.snapshot = Snapshot()
     let rows = Array(UInt32(100)..<614)
     // Insets can translate direct children without changing their content.
-    func flatRows(_ top: Float, _ rev: UInt64, edited: Bool = false) {
+    func flatRows(
+      _ top: Float, _ rev: UInt64, left: Float = 0, edited: Bool = false, clearLabel: Bool = false,
+      narrow: Bool = false
+    ) {
       let change = SceneRevision()
       change.header = ExactSceneHeader(revision: rev, whole: rev == 3 ? 1 : 0, roots: 1)
       change.children = [2] + rows
@@ -595,11 +595,14 @@ struct FoldApplierProbeMain {
           ExactSceneNode(
             node: id,
             kind: index.isMultiple(of: 2) ? SceneKind.box.rawValue : SceneKind.text.rawValue,
-            y: top + Float(index * 44), width: 390, height: edited && index == 0 ? 48 : 44))
+            x: left, y: top + Float(index * 44), width: narrow && id == 101 ? 222 : 306,
+            height: edited && index == 0 ? 48 : 44))
       }
       if edited {
-        change.presented = [101]
+        change.labels[101] = "Selected landmark"
         change.glyphNodes = [103]
+      } else if clearLabel {
+        change.removals = [ExactSceneRemoval(table: SceneTable.label.rawValue, key: 101)]
       }
       list.updates.removeAll()
       _ = try! list.apply(change)
@@ -607,6 +610,8 @@ struct FoldApplierProbeMain {
     flatRows(106, 3)
     let port = list.views[2] as! UIScrollView
     let label = list.views[101] as! UILabel
+    check(type(of: label) == PlainTypographyLabel.self, "expected a plain label")
+    let styled = list.views[103] as! PlatformLabel
     let original = label.convert(CGPoint.zero, to: list)
     let offset = port.contentOffset
     let hit = port.convert(CGPoint(x: 24, y: 102), to: list)
@@ -615,13 +620,64 @@ struct FoldApplierProbeMain {
     check(
       list.views[101] === label && label.convert(CGPoint.zero, to: list).y == original.y - 8,
       "flat label stayed behind")
+    check(list.views[103] === styled, "styled label was replaced")
     check(port.contentOffset == offset, "translation changed the native offset")
     check(list.hitTest(hit, with: nil) === list.views[100], "flat row missed moved hit")
     check(port.contentSize.height == 98 + CGFloat(rows.count * 44), "stale document extent")
     check(list.updates.isEmpty, "translation reconfigured \(list.updates.count) direct rows")
-    flatRows(106, 5, edited: true)
+    // The side band can switch edges without changing the usable width.
+    flatRows(98, 5, left: 84)
+    let inside = port.convert(CGPoint(x: 88, y: 102), to: list)
+    check(list.hitTest(hit, with: nil) !== list.views[100], "old side still hit the row")
+    check(list.hitTest(inside, with: nil) === list.views[100], "shifted row missed the hit")
+    check(
+      label.convert(CGPoint.zero, to: list).x == original.x + 84,
+      "plain label missed the side change")
+    check(
+      list.views[103] === styled && styled.frame.minX == 84, "styled label missed the side change")
+    check(list.updates.isEmpty, "side change reconfigured \(list.updates.count) direct rows")
+    port.contentOffset.y = 220
+    flatRows(90, 6)
+    check(port.contentOffset.y == 220, "diagonal move changed the reading position")
+    check(
+      list.views[rows.last!]!.frame.origin == CGPoint(x: 0, y: 90 + (rows.count - 1) * 44),
+      "last label missed the diagonal move")
+    check(list.updates.isEmpty, "diagonal move reconfigured \(list.updates.count) direct rows")
+    flatRows(106, 7, left: 84, edited: true)
     check(list.updates == [100, 101, 103], "size, presentation and glyph changes must update")
     check(list.views[100]?.bounds.height == 48, "row resize lost")
+    check(list.views[103] is GlyphLabel, "glyph data did not replace the styled label")
+    flatRows(98, 8)
+    check(list.updates == [100, 103], "resized box and specialized glyph view must update")
+    check(label.accessibilityLabel == "Selected landmark", "label override lost while moving")
+    flatRows(98, 9, left: 84, clearLabel: true)
+    check(
+      list.views[101] === label && label.isAccessibilityElement
+        && label.text == "Row 101" && label.accessibilityLabel == label.text,
+      "clearing a label must restore the same row’s accessible name")
+    check(
+      list.updates == [101, 103],
+      "clearing one label reconfigured \(list.updates.count) direct rows")
+    flatRows(98, 10, narrow: true)
+    check(label.bounds.width == 222, "the narrower label kept its old width")
+    check(list.updates == [101, 103], "the narrower label needs a content update")
+    // The strip's height is inferred from its cards. Only the frame is pixel aligned.
+    let gallery = SessionView(frame: window.bounds)
+    let galleryScene = Snapshot()
+    let strip = UIScrollView(frame: CGRect(x: 0, y: 0, width: 669, height: 550.0 / 3))
+    gallery.views[7] = strip
+    galleryScene.nodes[7] = .init(node: 7, width: 669, height: 183.390625)
+    galleryScene.kids[7] = [8]
+    for extra: Float in [0, 1] {
+      galleryScene.nodes[8] = .init(node: 8, height: 183.390625 + extra)
+      galleryScene.extent = .init(node: 7, width: 840, height: 0)
+      var ids: Set<UInt32> = [7]
+      gallery.syncScrollExtents(&ids, removals: [ExactSceneRemoval](), snapshot: galleryScene) {
+        scroll, _, size in scroll.contentSize = size
+      }
+      let expected = extra == 0 ? strip.bounds.height : 184.390625
+      check(strip.contentSize.height == expected, "strip gained travel from pixel alignment")
+    }
     print("DIRECT_ROWS_PASSED")
   }
 }

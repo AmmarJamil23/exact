@@ -59,15 +59,13 @@ impl PluralCategory {
 /// Deterministic CLDR cardinal integer plural category for `locale` and `count`
 /// (zero runtime JS, `LLP 1209.006` D2).
 pub fn plural_category(locale: &str, count: i64) -> PluralCategory {
-    let lang = locale
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let lang = locale.split(['-', '_']).next().unwrap_or("");
+    let mut code = <[u8; 2]>::try_from(lang.as_bytes()).unwrap_or_default();
+    code.make_ascii_lowercase();
     let n = count.unsigned_abs();
-    match lang.as_str() {
+    match &code {
         // Arabic: full 6-category CLDR cardinal rule.
-        "ar" => match n {
+        b"ar" => match n {
             0 => PluralCategory::Zero,
             1 => PluralCategory::One,
             2 => PluralCategory::Two,
@@ -77,10 +75,10 @@ pub fn plural_category(locale: &str, count: i64) -> PluralCategory {
                 _ => PluralCategory::Other,
             },
         },
-        // Japanese, Chinese, Korean, Vietnamese, Thai, Indonesian: single category.
-        "ja" | "zh" | "ko" | "vi" | "th" | "id" | "ms" => PluralCategory::Other,
-        // French / Portuguese (Brazil): 0 and 1 are `one`.
-        "fr" => {
+        // Japanese, Chinese, Korean, Vietnamese, Thai, Indonesian, Malay: single category.
+        b"ja" | b"zh" | b"ko" | b"vi" | b"th" | b"id" | b"ms" => PluralCategory::Other,
+        // French: 0 and 1 are `one`.
+        b"fr" => {
             if n <= 1 {
                 PluralCategory::One
             } else {
@@ -88,7 +86,7 @@ pub fn plural_category(locale: &str, count: i64) -> PluralCategory {
             }
         }
         // Russian / Ukrainian: 1->one, 2..4->few, 0/5..9/11..14->many.
-        "ru" | "uk" => {
+        b"ru" | b"uk" => {
             let mod10 = n % 10;
             let mod100 = n % 100;
             if mod10 == 1 && mod100 != 11 {
@@ -154,7 +152,7 @@ pub enum CompiledMessage {
 /// - Simple messages accepted by [`validate_message`].
 /// - Plural/select messages starting with optional `.input {$name :number}`
 ///   followed by `.match $name` and one or more `<key> {{<pattern>}}` arms,
-///   ending with a required `* {{<fallback>}}` arm.
+///   including a required `* {{<fallback>}}` arm.
 pub fn compile_message(text: &str) -> Result<CompiledMessage, String> {
     let trimmed = text.trim();
     if !trimmed.starts_with('.') {
@@ -303,22 +301,28 @@ impl CompiledMessage {
                 variants,
             } => {
                 let raw = value(selector).unwrap_or("");
-                let chosen = if *numeric_plural {
-                    let parsed = raw.trim().parse::<i64>().ok();
-                    variants
-                        .iter()
-                        .find(|v| matches!(&v.key, MatchKey::Exact(k) if k == raw.trim()))
-                        .or_else(|| {
-                            let cat = plural_category(locale, parsed?);
-                            variants.iter().find(|v| v.key == MatchKey::Plural(cat))
-                        })
-                        .or_else(|| variants.iter().find(|v| v.key == MatchKey::Wildcard))?
-                } else {
-                    variants
-                        .iter()
-                        .find(|v| matches!(&v.key, MatchKey::Exact(k) if k == raw))
-                        .or_else(|| variants.iter().find(|v| v.key == MatchKey::Wildcard))?
-                };
+                let key = if *numeric_plural { raw.trim() } else { raw };
+                let mut category = None;
+                let mut plural = None;
+                let mut wildcard = None;
+                for variant in variants {
+                    match &variant.key {
+                        MatchKey::Exact(k) if k == key => {
+                            return fill(&variant.pattern, value, limit)
+                        }
+                        MatchKey::Plural(cat) if *numeric_plural && plural.is_none() => {
+                            let target = category.get_or_insert_with(|| {
+                                key.parse::<i64>().ok().map(|n| plural_category(locale, n))
+                            });
+                            if *target == Some(*cat) {
+                                plural = Some(variant);
+                            }
+                        }
+                        MatchKey::Wildcard if wildcard.is_none() => wildcard = Some(variant),
+                        _ => {}
+                    }
+                }
+                let chosen = plural.or(wildcard)?;
                 fill(&chosen.pattern, value, limit)
             }
         }
@@ -478,7 +482,8 @@ pub fn audit_locale_catalogs(
 /// expands length by ~35% with padding, and wraps in `[...]` while preserving
 /// `{name}` / `{$name}` placeholders intact for `exact verify --pseudo-locale`.
 pub fn pseudo_localize(text: &str) -> String {
-    let mut out = String::from("[");
+    let mut out = String::with_capacity(text.len().saturating_mul(2).saturating_add(8));
+    out.push('[');
     let mut chars = text.chars().peekable();
     let mut literal_chars = 0usize;
     while let Some(c) = chars.next() {
@@ -665,9 +670,60 @@ admin {{Administrator {name}}}
 
     #[test]
     fn pseudo_localize_expands_text_and_preserves_placeholders() {
+        assert_eq!(pseudo_localize(""), "[]");
         let out = pseudo_localize("Save {count} items");
         assert!(out.starts_with('[') && out.ends_with(']'));
         assert!(out.contains("{count}"));
         assert!(out.chars().count() >= "Save {count} items".chars().count() + 4);
+    }
+
+    #[test]
+    fn plural_category_and_single_pass_match_preserve_exact_precedence() {
+        let cases = [
+            ("AR-sa", 0, PluralCategory::Zero),
+            ("Ar_EG", 2, PluralCategory::Two),
+            ("ar", 7, PluralCategory::Few),
+            ("ar", 50, PluralCategory::Many),
+            ("ar", 101, PluralCategory::Other),
+            ("FR-CA", 0, PluralCategory::One),
+            ("fr", 2, PluralCategory::Other),
+            ("RU_ru", 21, PluralCategory::One),
+            ("uk", 12, PluralCategory::Many),
+            ("uk", 24, PluralCategory::Few),
+            ("JA-JP", 1, PluralCategory::Other),
+            ("ZH_Hans", 1, PluralCategory::Other),
+            ("EN-US", -1, PluralCategory::One),
+            ("eng", 1, PluralCategory::One),
+            ("", 2, PluralCategory::Other),
+        ];
+        for (loc, n, expected) in cases {
+            assert_eq!(plural_category(loc, n), expected, "locale={loc} n={n}");
+        }
+        let msg = compile_message(
+            ".input {$n :number}\n.match $n\none {{plural-one}}\n* {{fallback}}\n1 {{exact-one}}",
+        )
+        .unwrap();
+        assert_eq!(
+            msg.evaluate("en-US", |_| Some(" 1 "), 64).as_deref(),
+            Some("exact-one")
+        );
+        assert_eq!(
+            msg.evaluate("fr", |_| Some("0"), 64).as_deref(),
+            Some("plural-one")
+        );
+        assert_eq!(
+            msg.evaluate("en-US", |_| Some("not-a-number"), 64)
+                .as_deref(),
+            Some("fallback")
+        );
+        let select = compile_message(".match $n\n* {{fallback}}\n1 {{exact}}").unwrap();
+        assert_eq!(
+            select.evaluate("en", |_| Some("1"), 64).as_deref(),
+            Some("exact")
+        );
+        assert_eq!(
+            select.evaluate("en", |_| Some(" 1 "), 64).as_deref(),
+            Some("fallback")
+        );
     }
 }

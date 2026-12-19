@@ -84,22 +84,24 @@ pub unsafe extern "C" fn exact_worker_identifiers(
     receive: identifiers::Receive,
 ) -> *mut identifiers::Cursor {
     let s = &*raw.cast::<WorkerSession>();
-    let Some(names) = s.meta.0.lock().unwrap().appkit.visible.clone() else {
+    let Some((stamp, rows)) = s.frame_value(|frame| {
+        let current = cursor
+            .as_ref()
+            .is_some_and(|c| c.matches_stamp(frame.stamp));
+        (!current).then(|| (frame.stamp, frame.rows.clone()))
+    }) else {
         return cursor;
     };
     identifiers::read_test_identifiers(
-        |since, visit| {
-            if since == names.stamp {
-                return None;
-            }
-            if let Some(rows) = &names.rows {
+        |_, visit| {
+            if let Some(rows) = &rows {
                 let mut start = 0;
                 for &(slot, id, end) in &rows.entries {
                     visit(slot, id, &rows.text[start..end]);
                     start = end;
                 }
             }
-            names.stamp
+            stamp
         },
         cursor,
         ctx,

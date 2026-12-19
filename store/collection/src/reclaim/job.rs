@@ -39,25 +39,13 @@ impl Job {
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>, Refusal> {
         let mut bytes = Vec::new();
-        self.span
-            .prefix
-            .write(&mut bytes)
-            .map_err(|_| Refusal::DamagedStore)?;
-        self.span
-            .lo
-            .write(&mut bytes)
-            .map_err(|_| Refusal::DamagedStore)?;
-        self.span
-            .hi
-            .write(&mut bytes)
-            .map_err(|_| Refusal::DamagedStore)?;
-        self.displaced
-            .write(&mut bytes)
-            .map_err(|_| Refusal::DamagedStore)?;
+        let damaged = |_| Refusal::DamagedStore;
+        self.span.prefix.write(&mut bytes).map_err(damaged)?;
+        self.span.lo.write(&mut bytes).map_err(damaged)?;
+        self.span.hi.write(&mut bytes).map_err(damaged)?;
+        self.displaced.write(&mut bytes).map_err(damaged)?;
         if self.cursor != Cursor::default() {
-            self.cursor
-                .write(&mut bytes)
-                .map_err(|_| Refusal::DamagedStore)?;
+            self.cursor.write(&mut bytes).map_err(damaged)?;
         }
         Ok(bytes)
     }
@@ -186,6 +174,10 @@ impl Cursor {
 }
 
 impl Wire for Change {
+    fn encoded_size(&self) -> usize {
+        self.key.encoded_size() + self.generation.encoded_size()
+    }
+
     fn write(&self, out: &mut Vec<u8>) -> Result<(), exact_collection_api::Invalid> {
         self.key.write(out)?;
         self.generation.write(out)
@@ -200,6 +192,15 @@ impl Wire for Change {
 }
 
 impl Wire for Cursor {
+    fn encoded_size(&self) -> usize {
+        let payload = match &self.search {
+            Search::After(key) => key.encoded_size(),
+            Search::Found(point) => point.encoded_size(),
+            Search::Start | Search::End | Search::Done | Search::Right => 0,
+        };
+        self.point.encoded_size() + self.position.encoded_size() + 1 + payload
+    }
+
     fn write(&self, out: &mut Vec<u8>) -> Result<(), exact_collection_api::Invalid> {
         self.point.write(out)?;
         self.position.write(out)?;

@@ -19,6 +19,10 @@ pub(crate) fn pixel(n: f32) -> i32 {
 }
 
 impl Rect {
+    pub(crate) fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        Self { x, y, w, h }
+    }
+
     /// A layout rectangle with each edge moved to the nearest pixel boundary, so that
     /// boxes that share an edge in layout share it on the display.
     pub fn snap(x: f32, y: f32, w: f32, h: f32) -> Self {
@@ -35,12 +39,7 @@ impl Rect {
         let (left, top) = (self.x.max(other.x), self.y.max(other.y));
         let right = (self.x + self.w).min(other.x + other.w);
         let bottom = (self.y + self.h).min(other.y + other.h);
-        Self {
-            x: left,
-            y: top,
-            w: (right - left).max(0),
-            h: (bottom - top).max(0),
-        }
+        Self::new(left, top, (right - left).max(0), (bottom - top).max(0))
     }
 
     pub fn is_empty(self) -> bool {
@@ -53,12 +52,10 @@ impl Rect {
 
     /// The rectangle `by` pixels inside each edge: top, right, bottom, left.
     pub fn inset(self, by: [i32; 4]) -> Self {
-        Self {
-            x: self.x + by[3],
-            y: self.y + by[0],
-            w: (self.w - by[1] - by[3]).max(0),
-            h: (self.h - by[0] - by[2]).max(0),
-        }
+        let [top, right, bottom, left] = by;
+        let w = (self.w - right - left).max(0);
+        let h = (self.h - top - bottom).max(0);
+        Self::new(self.x + left, self.y + top, w, h)
     }
 }
 
@@ -115,12 +112,7 @@ impl Grid {
         }
         let x = self.x(r.x);
         let y = self.y(r.y);
-        Rect {
-            x,
-            y,
-            w: self.x(r.x + r.w) - x,
-            h: self.y(r.y + r.h) - y,
-        }
+        Rect::new(x, y, self.x(r.x + r.w) - x, self.y(r.y + r.h) - y)
     }
 
     pub(crate) fn radii(self, radii: Radii) -> Radii {
@@ -157,6 +149,22 @@ impl Grid {
 fn edge(n: i32, logical: u32, pixels: u32) -> i32 {
     let logical = i64::from(logical);
     (i64::from(n) * i64::from(pixels) + logical / 2).div_euclid(logical) as i32
+}
+
+/// Blend a scene colour over a premultiplied frame pixel.
+fn blend(pixel: &mut u32, rgba: u32) {
+    *pixel = match rgba & 0xff {
+        0 => return,
+        255 => opaque(rgba),
+        alpha => {
+            let channel = |shift: u32| {
+                let (over, under) = (rgba >> (shift + 8) & 0xff, *pixel >> shift & 0xff);
+                ((over * alpha + under * (255 - alpha) + 127) / 255) << shift
+            };
+            let coverage = alpha + ((*pixel >> 24) * (255 - alpha) + 127) / 255;
+            coverage << 24 | channel(16) | channel(8) | channel(0)
+        }
+    };
 }
 
 /// A scene colour, `0xRRGGBBAA`, as the frame stores an opaque one: `0xFFRRGGBB`.
@@ -325,7 +333,7 @@ pub(crate) fn image_box(fit: u32, w: i32, h: i32, iw: f64, ih: f64) -> [f64; 4] 
 pub struct Frame {
     pub width: u32,
     pub height: u32,
-    /// Each pixel as `0xFFRRGGBB`. With hardware commands, an empty
+    /// Premultiplied `0xAARRGGBB`, opaque by default. With hardware commands, an empty
     /// buffer represents the uniform ground below the commands. A single
     /// word in a desktop viewport fills the surface until a partial draw.
     pub pixels: Vec<u32>,
@@ -349,12 +357,7 @@ impl Frame {
     }
 
     pub fn bounds(&self) -> Rect {
-        Rect {
-            x: 0,
-            y: 0,
-            w: self.width as i32,
-            h: self.height as i32,
-        }
+        Rect::new(0, 0, self.width as i32, self.height as i32)
     }
 
     pub fn pixel(&self, x: i32, y: i32) -> Option<u32> {
@@ -373,22 +376,13 @@ impl Frame {
     /// Paint what `clip` shows of columns `from..to` of row `y` with `rgba`, over what is
     /// there.
     fn row(&mut self, clip: Clip, y: i32, from: i32, to: i32, rgba: u32) {
-        let alpha = rgba & 0xff;
         let (from, to) = clip.within(self.bounds()).columns(y, from, to);
-        if alpha == 0 || from >= to {
+        if rgba & 0xff == 0 || from >= to {
             return;
         }
         let start = (y as u32 * self.width) as usize;
         for pixel in &mut self.pixels[start + from as usize..start + to as usize] {
-            *pixel = if alpha == 255 {
-                opaque(rgba)
-            } else {
-                let channel = |shift: u32| {
-                    let (over, under) = (rgba >> (shift + 8) & 0xff, *pixel >> shift & 0xff);
-                    ((over * alpha + under * (255 - alpha) + 127) / 255) << shift
-                };
-                0xff00_0000 | channel(16) | channel(8) | channel(0)
-            };
+            blend(pixel, rgba);
         }
     }
 
@@ -463,6 +457,17 @@ impl Frame {
     /// Swap ink and ground in `rect`'s rounded shape: how the display shows the control
     /// the keys are on.
     pub fn invert(&mut self, rect: Rect, radii: Radii, clip: Clip) {
+        // Invert each premultiplied channel against its coverage.
+        self.transform(rect, radii, clip, |pixel| {
+            (pixel >> 24) * 0x0101_0101 - (pixel & 0x00ff_ffff)
+        });
+    }
+
+    pub(crate) fn clear(&mut self, rect: Rect, radii: Radii, clip: Clip) {
+        self.transform(rect, radii, clip, |_| 0);
+    }
+
+    fn transform(&mut self, rect: Rect, radii: Radii, clip: Clip, apply: impl Fn(u32) -> u32) {
         self.materialize();
         let seen = rect.intersect(clip.rect).intersect(self.bounds());
         for y in seen.y..seen.y + seen.h {
@@ -471,7 +476,7 @@ impl Frame {
             if from < to {
                 let start = (y as u32 * self.width) as usize;
                 for pixel in &mut self.pixels[start + from as usize..start + to as usize] {
-                    *pixel ^= 0x00ff_ffff;
+                    *pixel = apply(*pixel);
                 }
             }
         }
@@ -514,12 +519,8 @@ impl Frame {
             } else if i64::from(pen) + cell_width > i64::from(visible.x) {
                 for (line, bits) in rows.iter().enumerate().filter(|(_, bits)| **bits != 0) {
                     for column in (0..16).filter(|column| bits & 0x8000 >> column != 0) {
-                        let dot = Rect {
-                            x: pen + column * scale,
-                            y: y + line as i32 * scale,
-                            w: scale,
-                            h: scale,
-                        };
+                        let dot =
+                            Rect::new(pen + column * scale, y + line as i32 * scale, scale, scale);
                         self.fill(dot, SQUARE, clip, rgba);
                     }
                 }
@@ -541,12 +542,17 @@ impl Frame {
         if seen.is_empty() || w == 0 || h == 0 || w.checked_mul(h) != Some(picture.pixels.len()) {
             return;
         }
+        let width = rect.w as usize;
         for y in seen.y..seen.y + seen.h {
             let src_y = (y - rect.y) as usize * h / rect.h as usize;
             let row = &picture.pixels[src_y * w..][..w];
-            for x in seen.x..seen.x + seen.w {
-                let src_x = (x - rect.x) as usize * w / rect.w as usize;
-                self.row(clip, y, x, x + 1, faded(row[src_x], alpha));
+            let (from, to) = clip.columns(y, seen.x, seen.x + seen.w);
+            let start = y as usize * self.width as usize;
+            for x in from..to {
+                let dx = (x - rect.x) as usize;
+                let src_x = if w == width { dx } else { dx * w / width };
+                let colour = faded(row[src_x], alpha);
+                blend(&mut self.pixels[start + x as usize], colour);
             }
         }
     }
@@ -555,22 +561,25 @@ impl Frame {
     /// each way, so that a pixel stays a square with hard edges.
     pub fn scaled(&self, scale: u32) -> Self {
         let scale = scale.max(1);
+        let (width, height) = (self.width * scale, self.height * scale);
+        let mut pixels = Vec::with_capacity((width * height) as usize);
         if let Some(ink) = self.solid() {
-            return Self::new(self.width * scale, self.height * scale, ink.rotate_left(8));
-        }
-        let mut pixels = Vec::with_capacity(self.pixels.len() * (scale * scale) as usize);
-        for row in self.pixels.chunks(self.width.max(1) as usize) {
-            let wide: Vec<u32> = row
-                .iter()
-                .flat_map(|&pixel| std::iter::repeat_n(pixel, scale as usize))
-                .collect();
-            for _ in 0..scale {
-                pixels.extend_from_slice(&wide);
+            pixels.resize((width * height) as usize, ink);
+        } else {
+            for row in self.pixels.chunks(self.width.max(1) as usize) {
+                let start = pixels.len();
+                for &pixel in row {
+                    pixels.extend(std::iter::repeat_n(pixel, scale as usize));
+                }
+                let end = pixels.len();
+                for _ in 1..scale {
+                    pixels.extend_from_within(start..end);
+                }
             }
         }
         Self {
-            width: self.width * scale,
-            height: self.height * scale,
+            width,
+            height,
             pixels,
         }
     }

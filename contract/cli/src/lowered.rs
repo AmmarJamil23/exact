@@ -230,7 +230,7 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(file, mut sources)| {
+    let compiled = loaded.and_then(|(mut file, mut sources)| {
         if let Some(snapshot) = &mut cx.diagnostic_sources {
             snapshot.extend(
                 sources
@@ -241,6 +241,9 @@ pub(crate) fn compile_publication_in(
             );
         }
         sources.allow_web_options = target == Some("web");
+        if target == Some("ios") && file.collections().is_empty() {
+            exact_module_schema::local::bind_ios_calls(&mut file);
+        }
         // All shipping targets (`CoreEngine` on Apple/Android/Desktop and `exact-static-web`)
         // execute Format-6 `FRAMES_FORMAT_DIGEST` framed components natively (`LLP 1243.002` D2/D3).
         // Collection-port builds still keep components inline inside `CollectionPlan` (via
@@ -327,7 +330,7 @@ fn compile_loaded_lowered_with_holes(
     file: File,
     mut sources: sources::Sources,
     (capture, surfaces, profile, port, tier): Target,
-    warned: Option<&mut Vec<CompileError>>,
+    mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
@@ -430,19 +433,31 @@ fn compile_loaded_lowered_with_holes(
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
         if let Some(routes) = &file.routes {
-            let reserved = manifest.json["web_routes"]["reserved_literals"] == true;
+            let options = &manifest.json["web_routes"];
+            let reserved = options["reserved_literals"] == true;
             if reserved && sources.allow_web_options {
+                if let Some(why) = crate::reserved_literals_refusal(plan) {
+                    let err = contract_lower::LowerError {
+                        id: "route-pattern",
+                        message: why.into(),
+                        span: routes.span,
+                    };
+                    return Err(vec![sources.resolve(err.into())]);
+                }
                 contract_types::routes::check_reserved_paths(&file)
                     .map_err(|error| vec![sources.resolve(error.into())])?;
             }
-            let checked = if plan
-                .routes
-                .iter()
-                .any(|r| plan.str(r.pages) == exact_plan::STATIC_PAGES)
-            {
+            let client_shell = sources.allow_web_options && options["client_shell"] == true;
+            let check_table = checking || client_shell;
+            // Separate documents can use Unicode literals. Check captures for
+            // overlap and leave output path conflicts to the publisher.
+            let documents = sources.allow_web_options && !check_table && !reserved;
+            let checked = if plan.routes.iter().any(|r| {
+                plan.str(r.pages) == exact_plan::STATIC_PAGES
+                    || (documents && plan.str(r.pattern).contains(':'))
+            }) {
                 exact_core_route::check_open_patterns(plan)
-            } else if checking && reserved && plan.route_params.is_empty() {
-                // The language check precedes web admission, which checks the full table.
+            } else if sources.allow_web_options && reserved {
                 let patterns: Vec<_> = routes
                     .rows
                     .iter()
@@ -454,8 +469,7 @@ fn compile_loaded_lowered_with_holes(
                     })
                     .collect();
                 exact_route::loc::check_reserved_path_patterns(&patterns)
-            } else if checking || (reserved && !sources.allow_web_options) {
-                // Publishers diagnose conflicting output files before opening the router.
+            } else if check_table || (reserved && !sources.allow_web_options) {
                 exact_core_route::canonical_url(plan, None).map(drop)
             } else {
                 Ok(())
@@ -510,7 +524,7 @@ fn compile_loaded_lowered_with_holes(
         &serde_json::Value::Null
     };
     let assets = (Some(app_root.as_path()), Some(json));
-    let compiled = match warned {
+    let compiled = match warned.as_deref_mut() {
         Some(warned) => {
             let mut own = grants::check(&file, &app_root, strings.as_deref());
             own.extend(shortcut_warnings_with_manifest(
@@ -567,6 +581,9 @@ fn compile_loaded_lowered_with_holes(
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
             finish(&mut plan)?;
+            if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
+                warnings.extend(grants.warning(&file, &plan, &app_root));
+            }
             LoweredPlan::Ordinary(plan)
         }
         LoweredPlan::Collection(collection, envelope)
@@ -859,6 +876,8 @@ fn compile_file_lowered_with_holes<'a>(
                     LoweredPlan::Ordinary(p) => p,
                     LoweredPlan::Collection(p, _) => p.plan(),
                 };
+                crate::vnext::check_delays(plan, &checked.expanded.root)
+                    .map_err(|all| each(all, |e| e))?;
                 for row in plan.resources.iter() {
                     if plan.str(row.source) != exact_plan_analysis::page::SOURCE {
                         continue;
