@@ -620,18 +620,19 @@ impl CoreLayoutDriver {
             return;
         }
         let base_ts = text_style(kind, style);
-        self.job.txn_set_text_style(key, base_ts.clone());
         self.job
             .txn_set_paragraph_limit(key, core::num::NonZeroU32::new(style.typography().clamp));
-        let Some(runs) = self.text_runs.get(&id) else {
-            return;
-        };
-        if let Some(children) = self.inline.as_ref().and_then(|i| i.run_children.get(&id)) {
+        if let Some((runs, children)) = self
+            .text_runs
+            .get(&id)
+            .zip(self.inline.as_ref().and_then(|i| i.run_children.get(&id)))
+        {
             for (&child, run) in children.iter().zip(runs.iter()) {
                 self.job
                     .txn_set_text_style(child, run_text_style(&base_ts, run));
             }
         }
+        self.job.txn_set_text_style(key, base_ts);
     }
 
     /// Synchronizes synthetic `Display::Inline` child nodes for multi-run Tier-2

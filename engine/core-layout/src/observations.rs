@@ -34,6 +34,7 @@ pub(super) struct Observations {
 struct AllocationCache<'a> {
     ancestors: HashMap<SlotId, Option<(Option<&'a OwnerBlock>, i64, i64)>>,
     chain: Vec<(SlotId, LayoutPoint)>,
+    cache_ancestors: bool,
 }
 
 impl Observations {
@@ -100,6 +101,7 @@ impl CoreLayoutDriver {
             return Ok(());
         };
         let mut changed = Vec::new();
+        let cache_ancestors = state.queries.len() > 1;
         let mut cache: HashMap<SlotId, (PaneQuery, Option<SlotId>, bool)> = HashMap::default();
         let mut ports = BTreeMap::new();
         let mut chain = Vec::new();
@@ -109,6 +111,8 @@ impl CoreLayoutDriver {
             let mut port = None;
             let mut local = false;
             if !state.containers.is_empty() {
+                let mut inline = [(slot, None); 16];
+                let mut len = 0usize;
                 let mut at = Some(slot);
                 while let Some(id) = at {
                     slices.charge().await;
@@ -117,14 +121,22 @@ impl CoreLayoutDriver {
                         break;
                     }
                     let declared = state.containers.get(&id).copied();
-                    chain.push((id, declared));
+                    if chain.is_empty() && len < inline.len() {
+                        inline[len] = (id, declared);
+                        len += 1;
+                    } else {
+                        chain.push((id, declared));
+                    }
                     if matches!(declared, Some((_, Some(_)))) {
                         break;
                     }
                     at = self.nodes.find(&slot_key(id)).and_then(|m| m.parent);
                 }
                 // Cache only this pass. Reparenting and withdrawal need no invalidation.
-                while let Some((id, declared)) = chain.pop() {
+                while let Some((id, declared)) = chain.pop().or_else(|| {
+                    len = len.checked_sub(1)?;
+                    Some(inline[len])
+                }) {
                     slices.charge().await;
                     if let Some((w, h)) = declared {
                         query.size = [Some(w), h.or(query.size[1])];
@@ -143,7 +155,9 @@ impl CoreLayoutDriver {
                     {
                         port = Some(id);
                     }
-                    cache.insert(id, (query, port, local));
+                    if cache_ancestors {
+                        cache.insert(id, (query, port, local));
+                    }
                 }
             }
             if let (Some(list), Some([left, right])) = (port, query.minimum_margins) {
@@ -393,7 +407,9 @@ impl CoreLayoutDriver {
                 break None;
             };
             if id != slot && matches!(meta.interior.as_deref(), Some(LayoutInterior::Scroll(_))) {
-                cache.ancestors.insert(id, None);
+                if cache.cache_ancestors {
+                    cache.ancestors.insert(id, None);
+                }
                 break None;
             }
             cache.chain.push((id, self.placed_box_offset(id, meta)));
@@ -415,7 +431,9 @@ impl CoreLayoutDriver {
             });
             if node != slot {
                 slices.charge().await;
-                cache.ancestors.insert(node, acc);
+                if cache.cache_ancestors {
+                    cache.ancestors.insert(node, acc);
+                }
             }
         }
         let (owner, x, y) = acc?;
@@ -450,6 +468,8 @@ impl CoreLayoutDriver {
         };
         let mut changed = Vec::new();
         let mut cache = AllocationCache::default();
+        cache.cache_ancestors =
+            state.expansions.len() + state.readers.len() + state.card_ports.len() > 1;
         for (&id, &old) in &state.expansions {
             slices.charge().await;
             let alloc = self.allocation(state, id, &mut cache, slices).await;

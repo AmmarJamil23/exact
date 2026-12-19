@@ -1125,14 +1125,19 @@ impl List {
     fn prior_mounts<'a>(&'a self, old: &'a List) -> impl FnMut(Child) -> Option<usize> + 'a {
         // Rows and spacers each arrive in increasing order. A change in
         // gap size preserves its ordinal even when the adjacent rows change.
-        let stable = Rc::ptr_eq(&self.items, &old.items)
+        // End-only additions or trims shift surviving row indices by a constant.
+        let shifted = Rc::ptr_eq(&self.items, &old.items)
             && Rc::ptr_eq(&self.prefix, &old.prefix)
             && Rc::ptr_eq(&self.suffix, &old.suffix)
-            && self.staged_prefix.is_empty()
-            && self.staged_suffix.is_empty()
-            && self.staged_pop_front == 0
-            && self.staged_pop_back == 0;
-        let kept = (!stable).then(|| {
+            && old.staged_prefix.is_empty()
+            && old.staged_suffix.is_empty()
+            && old.staged_pop_front + old.staged_pop_back == 0
+            && (self.staged_prefix.is_empty() && self.staged_suffix.is_empty()
+                || self.staged_pop_front + self.staged_pop_back == 0);
+        let new_start = self.staged_prefix.len();
+        let new_end = self.len() - self.staged_suffix.len();
+        let old_start = self.staged_pop_front;
+        let kept = (!shifted).then(|| {
             old.mounted
                 .iter()
                 .enumerate()
@@ -1157,7 +1162,8 @@ impl List {
                 return kept.get(&self.mount_key(child)).copied();
             }
             let (cursor, index) = match child {
-                Child::Row(i) => (&mut rows, i),
+                Child::Row(i) if i < new_start || i >= new_end => return None,
+                Child::Row(i) => (&mut rows, i - new_start + old_start),
                 Child::Space(i, _) => (&mut spaces, i),
             };
             while let Some((i, at)) = cursor.next_if(|(i, _)| *i <= index) {
@@ -1266,27 +1272,42 @@ impl List {
         turn.table_work()
             .count(|count| count.window_item_comparisons += item_comparisons);
         self.bytes = bytes;
-        let mut retained = vec![false; old.mounted.len()];
         let mut survivors = 0;
         let mut rendered_rows = 0;
+        let mut in_order = true;
+        let mut last_prior = None;
         for (_, prior, fresh) in &children {
-            if let Some(at) = prior {
-                retained[*at] = true;
+            if let Some(at) = *prior {
+                in_order &= last_prior.is_none_or(|prev| prev < at);
+                last_prior = Some(at);
                 survivors += 1;
             }
             rendered_rows += usize::from(fresh.is_some());
         }
+        let retained = (!in_order).then(|| {
+            let mut flags = vec![false; old.mounted.len()];
+            for (_, prior, _) in &children {
+                if let Some(at) = *prior {
+                    flags[at] = true;
+                }
+            }
+            flags
+        });
         let departed = old.mounted.len() - survivors;
-        let mut order = Vec::with_capacity(survivors);
+        let mut order = Vec::with_capacity(if in_order { 0 } else { survivors });
         let mut removed = Vec::with_capacity(departed);
         let mut dropped = Vec::with_capacity(departed * 8);
         // Every departure and rendered child needs an edit. Moves can add more.
         let mut edits = Vec::with_capacity(departed + rendered_rows);
         let mut walk = generations::Walk::default();
         let mut updated = Vec::new();
+        let mut kept = children.iter().filter_map(|(_, p, _)| *p).peekable();
         for (at, m) in old.mounted.iter().enumerate() {
             let id = m.slot.unwrap();
-            if retained[at] {
+            if in_order && kept.next_if_eq(&at).is_some() {
+                continue;
+            }
+            if retained.as_ref().is_some_and(|flags| flags[at]) {
                 order.push(id);
                 continue;
             }
@@ -1304,7 +1325,7 @@ impl List {
         for (i, (child, prior, fresh)) in children.into_iter().enumerate() {
             let held = prior.map(|at| &old.mounted[at]);
             let slot = held.and_then(|m| m.slot);
-            if let Some(id) = slot {
+            if let Some(id) = slot.filter(|_| !in_order) {
                 if order[rank] != id {
                     let offset = order[rank..].iter().position(|v| *v == id).unwrap();
                     order[rank..=rank + offset].rotate_right(1);

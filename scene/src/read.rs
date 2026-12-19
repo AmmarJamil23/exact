@@ -186,6 +186,7 @@ impl Snapshot {
         if let Some((_, label)) = self.row::<Label>(node) {
             return Some(label.clone());
         }
+        let mut first_part: Option<&str> = None;
         let mut name = String::new();
         if !self.role(node)?.from_content() {
             return Some(name);
@@ -206,18 +207,35 @@ impl Snapshot {
                     .parent(id)
                     .and_then(|p| self.item(p))
                     .is_some_and(|parent| parent.node.kind == Kind::Text as u32);
-            let label = self.row::<Label>(id).map(|(_, s)| s);
-            if let Some(part) =
-                label.or_else(|| self.row::<Text>(id).map(|(_, s)| s)).filter(|s| !s.is_empty())
+            let label = self.row::<Label>(id).map(|(_, s)| s.as_str());
+            if let Some(part) = label
+                .or_else(|| self.row::<Text>(id).map(|(_, s)| s.as_str()))
+                .filter(|s| !s.is_empty())
             {
-                if !in_paragraph && !name.is_empty() {
-                    name.push(' ');
+                if name.is_empty() {
+                    if let Some(first) = first_part.take() {
+                        name.reserve((first.len() + 1 + part.len()).max(64));
+                        name.push_str(first);
+                        if !in_paragraph {
+                            name.push(' ');
+                        }
+                        name.push_str(part);
+                    } else {
+                        first_part = Some(part);
+                    }
+                } else {
+                    if !in_paragraph {
+                        name.push(' ');
+                    }
+                    name.push_str(part);
                 }
-                name.push_str(part);
                 in_paragraph = text;
             }
             label.is_none()
         });
+        if let Some(first) = first_part {
+            return Some(String::from(first));
+        }
         Some(name)
     }
 
@@ -393,18 +411,34 @@ impl Snapshot {
         if live && self.authored_inert != 0 {
             return self.preorder_live(node, visit, enter);
         }
-        // Keep only later siblings on the stack. A single caption can
-        // descend through its entire chain without reserving any slots.
+        // Keep only later siblings on the stack. A single caption descends
+        // without reserving slots, and shallow fan-out stays on the stack.
         stack.clear();
+        let mut inline = [0u32; 16];
+        let mut inline_len = 0usize;
         let mut next = Some(node);
-        while let Some(id) = next.take().or_else(|| stack.pop()) {
+        while let Some(id) = next.take().or_else(|| {
+            stack.pop().or_else(|| {
+                (inline_len > 0).then(|| {
+                    inline_len -= 1;
+                    inline[inline_len]
+                })
+            })
+        }) {
             visit(stack.capacity());
             if let Some(item) =
                 self.items.get(&id).filter(|_| !live || !self.covered_at(id, None, None))
             {
                 if enter(item) {
                     next = item.children.first().copied();
-                    stack.extend(item.children.iter().skip(1).rev());
+                    for &child in item.children.iter().skip(1).rev() {
+                        if stack.is_empty() && inline_len < inline.len() {
+                            inline[inline_len] = child;
+                            inline_len += 1;
+                        } else {
+                            stack.push(child);
+                        }
+                    }
                 }
             }
         }
@@ -422,8 +456,17 @@ impl Snapshot {
         }
         let inherited = parent.is_some_and(|id| self.inert(id));
         let mut next = Some((node, inherited));
+        let mut inline = [(0u32, false); 16];
+        let mut inline_len = 0usize;
         let mut stack = Vec::new();
-        while let Some((id, inherited)) = next.take().or_else(|| stack.pop()) {
+        while let Some((id, inherited)) = next.take().or_else(|| {
+            stack.pop().or_else(|| {
+                (inline_len > 0).then(|| {
+                    inline_len -= 1;
+                    inline[inline_len]
+                })
+            })
+        }) {
             visit(stack.capacity());
             let Some(item) = self.item(id).filter(|_| !self.covered_at(id, None, None)) else {
                 continue;
@@ -432,7 +475,14 @@ impl Snapshot {
             let descend = if inert { !self.modals.is_empty() } else { enter(item) };
             if descend {
                 next = item.children.first().map(|&child| (child, inert));
-                stack.extend(item.children.iter().skip(1).rev().map(|&child| (child, inert)));
+                for &child in item.children.iter().skip(1).rev() {
+                    if stack.is_empty() && inline_len < inline.len() {
+                        inline[inline_len] = (child, inert);
+                        inline_len += 1;
+                    } else {
+                        stack.push((child, inert));
+                    }
+                }
             }
         }
     }
@@ -503,22 +553,61 @@ impl Snapshot {
     /// The intersected scroll clips of ancestors, in window space at offset zero.
     /// A node clips descendants, never its own paint or a sibling's.
     pub fn scroll_clip(&self, node: u32) -> Option<(f32, f32, f32, f32)> {
-        let (mut at, mut clip) = (self.parent(node), None::<(f32, f32, f32, f32)>);
+        if self.rows::<ClipRect>().is_empty() {
+            return None;
+        }
+        let mut at = self.parent(node);
+        let mut first = None;
         while let Some(id) = at {
             if let Some((r, _)) = self.row::<ClipRect>(id) {
-                let (x, y, _, _) = self.window_frame(id)?;
-                let rect = (x + r.x, y + r.y, r.width, r.height);
+                first = Some((id, *r));
+                break;
+            }
+            at = self.parent(id);
+        }
+        let (first_id, first_rect) = first?;
+        let mut inline = [(0.0f32, 0.0f32, None::<ClipRect>); 32];
+        let mut len = 0usize;
+        let mut spill = Vec::new();
+        let mut cur = Some(first_id);
+        while let Some(id) = cur {
+            let n = self.item(id)?.node;
+            let rect = if id == first_id {
+                Some(first_rect)
+            } else {
+                self.row::<ClipRect>(id).map(|(r, _)| *r)
+            };
+            let entry = (n.x, n.y, rect);
+            if spill.is_empty() && len < inline.len() {
+                inline[len] = entry;
+                len += 1;
+            } else {
+                if spill.is_empty() {
+                    spill.reserve(len + 16);
+                    spill.extend_from_slice(&inline[..len]);
+                }
+                spill.push(entry);
+            }
+            cur = self.parent(id);
+        }
+        let chain = if spill.is_empty() { &inline[..len] } else { &spill };
+        let (mut wx, mut wy) = (0.0f32, 0.0f32);
+        let mut clip = None::<(f32, f32, f32, f32)>;
+        for &(nx, ny, rect) in chain.iter().rev() {
+            wx += nx;
+            wy += ny;
+            if let Some(r) = rect {
+                let next = (wx + r.x, wy + r.y, r.width, r.height);
                 clip = Some(match clip {
-                    None => rect,
+                    None => next,
                     Some((a, b, w, h)) => {
-                        let (left, top) = (a.max(rect.0), b.max(rect.1));
-                        let right = (a + w).min(rect.0 + rect.2).max(left);
-                        let bottom = (b + h).min(rect.1 + rect.3).max(top);
+                        let (left, top) = (a.max(next.0), b.max(next.1));
+                        let right = (a + w).min(next.0 + next.2).max(left);
+                        let bottom = (b + h).min(next.1 + next.3).max(top);
                         (left, top, right - left, bottom - top)
                     }
                 });
             }
-            at = self.parent(id);
         }
         clip
     }
@@ -542,31 +631,54 @@ impl Snapshot {
     }
 
     // Keep the structural order when it already matches paint order.
-    fn rank_children(&self, children: &[u32], ranked: &mut Vec<(i64, u32)>) {
-        ranked.clear();
-        if children.len() <= 1
-            || self.rows::<PaintOrder>().is_empty()
-            || children.iter().map(|&c| self.paint_rank(c)).is_sorted()
-        {
-            return;
+    fn rank_children<'a>(
+        &self,
+        children: &[u32],
+        inline: &'a mut [(i64, u32); 16],
+        spill: &'a mut Vec<(i64, u32)>,
+    ) -> Option<&'a [(i64, u32)]> {
+        if children.len() <= 1 || self.rows::<PaintOrder>().is_empty() {
+            return None;
         }
-        ranked.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
-        ranked.sort_by_key(|&(rank, _)| rank);
+        if children.len() <= inline.len() {
+            let mut prev = self.paint_rank(children[0]);
+            inline[0] = (prev, children[0]);
+            let mut sorted = true;
+            for (slot, &c) in inline[1..children.len()].iter_mut().zip(&children[1..]) {
+                let rank = self.paint_rank(c);
+                sorted &= rank >= prev;
+                prev = rank;
+                *slot = (rank, c);
+            }
+            if sorted {
+                return None;
+            }
+            let out = &mut inline[..children.len()];
+            out.sort_by_key(|&(rank, _)| rank);
+            return Some(out);
+        }
+        if children.iter().map(|&c| self.paint_rank(c)).is_sorted() {
+            return None;
+        }
+        spill.clear();
+        spill.reserve(children.len());
+        spill.extend(children.iter().map(|&c| (self.paint_rank(c), c)));
+        spill.sort_by_key(|&(rank, _)| rank);
+        Some(spill.as_slice())
     }
 
     /// Preorder with each sibling list stably sorted by the producer's stacking rank.
     pub fn paint_order(&self) -> Vec<u32> {
         let mut out = Vec::with_capacity(self.items.len());
         let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
-        let mut ranked: Vec<(i64, u32)> = Vec::new();
+        let mut inline = [(0i64, 0u32); 16];
+        let mut spill = Vec::new();
         while let Some(n) = stack.pop() {
             out.push(n);
             let children = &self.items[&n].children;
-            self.rank_children(children, &mut ranked);
-            if ranked.is_empty() {
-                stack.extend(children.iter().rev().copied());
-            } else {
-                stack.extend(ranked.iter().rev().map(|&(_, c)| c));
+            match self.rank_children(children, &mut inline, &mut spill) {
+                None => stack.extend(children.iter().rev().copied()),
+                Some(ranked) => stack.extend(ranked.iter().rev().map(|&(_, c)| c)),
             }
         }
         out
@@ -625,12 +737,11 @@ impl Snapshot {
                     visit,
                 )
             };
-            let mut ranked = Vec::new();
-            self.rank_children(&item.children, &mut ranked);
-            let hit = if ranked.is_empty() {
-                item.children.iter().rev().copied().find_map(check)
-            } else {
-                ranked.iter().rev().find_map(|&(_, c)| check(c))
+            let mut inline = [(0i64, 0u32); 16];
+            let mut spill = Vec::new();
+            let hit = match self.rank_children(&item.children, &mut inline, &mut spill) {
+                None => item.children.iter().rev().copied().find_map(check),
+                Some(ranked) => ranked.iter().rev().find_map(|&(_, c)| check(c)),
             };
             if hit.is_some() {
                 return hit;
@@ -734,18 +845,19 @@ impl Snapshot {
 #[derive(Default)]
 struct TitleChoice {
     depth: usize,
-    nodes: Ids,
+    first: Option<u32>,
+    rest: Ids,
 }
 
 #[cfg(exact_scene_admission)]
 impl TitleChoice {
     fn consider(&mut self, node: u32, depth: usize) {
-        if depth > self.depth {
+        if self.first.is_none() || depth > self.depth {
             self.depth = depth;
-            self.nodes.clear();
-        }
-        if depth == self.depth {
-            self.nodes.insert(node);
+            self.first = Some(node);
+            self.rest.clear();
+        } else if depth == self.depth && self.first != Some(node) {
+            self.rest.insert(node);
         }
     }
 
@@ -754,10 +866,11 @@ impl TitleChoice {
         scene: &'s Snapshot,
         order: impl FnOnce() -> &'a [u32],
     ) -> Option<&'s str> {
-        let id = match self.nodes.len() {
-            0 => return None,
-            1 => *self.nodes.first()?,
-            _ => *order().iter().rev().find(|id| self.nodes.contains(id))?,
+        let first = self.first?;
+        let id = if self.rest.is_empty() {
+            first
+        } else {
+            *order().iter().rev().find(|&&id| id == first || self.rest.contains(&id))?
         };
         scene.row::<DocumentTitle>(id).map(|(_, title)| title.as_str())
     }

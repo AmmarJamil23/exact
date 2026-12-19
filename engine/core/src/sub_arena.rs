@@ -383,6 +383,18 @@ impl SubArenaTable {
             self.rollback(&mut undo);
         } else {
             undo.clear();
+            if let Some(entry) = self.arenas.get_mut(&arena) {
+                if entry.slots.is_empty() && entry.slots.capacity() > 16 {
+                    entry.slots = Vec::new();
+                } else if entry.slots.capacity() > 64
+                    && entry.slots.len() * 4 <= entry.slots.capacity()
+                {
+                    entry.slots.shrink_to(entry.slots.len().max(16));
+                }
+            }
+            if self.arenas.values().all(|e| e.live_slots == 0) {
+                self.slot_usage = PagedColumn::default();
+            }
         }
         if undo.capacity() > 64 {
             undo.shrink_to(64);
@@ -451,9 +463,8 @@ impl SubArenaTable {
         if entry.slots.is_empty() {
             return Ok(());
         }
-        let ids = entry.slots.clone();
         self.run_turn(session, arena, expected_profile, |t| {
-            for id in ids.into_iter().rev() {
+            while let Some(&id) = t.table.arenas.get(&arena).and_then(|e| e.slots.last()) {
                 t.remove(id)?;
             }
             Ok(())
