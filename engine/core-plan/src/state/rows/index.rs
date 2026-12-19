@@ -34,6 +34,13 @@ impl Index<&str> for PositionMap {
     }
 }
 
+impl Index<&Rc<str>> for PositionMap {
+    type Output = usize;
+    fn index(&self, key: &Rc<str>) -> &usize {
+        self.get(&**key).expect("indexed occurrence")
+    }
+}
+
 impl Index<&String> for PositionMap {
     type Output = usize;
     fn index(&self, key: &String) -> &usize {

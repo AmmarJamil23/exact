@@ -93,6 +93,14 @@ fn presentation_refusals(plan: &Plan, origin: bool) -> (Vec<MacosAdmissionRefusa
         "AppKit must decide whether to scroll before the wheel handler runs",
         "move preventDefault() before any branch or leave the wheel passive",
     );
+    if origin {
+        report(
+            exact_core_link::video_control_sites(plan).collect(),
+            "host.macos.video-controls",
+            "macOS Origin products do not yet present native video playback controls (`controls`)",
+            "set `controls=false` or remove `controls` in a macOS Origin app",
+        );
+    }
     let presses = report(
         exact_core_link::press_feedback_bindings(plan).map(AdmissionSite::Binding).collect(),
         "host.macos.press-feedback",
@@ -170,6 +178,13 @@ pub(super) fn plan_refusals(
                 });
             r.sites.insert(AdmissionSite::Node(id));
         };
+        if is_origin && exact_core_plan::native_tables::is_audio(plan, &node) {
+            refuse(
+                "node.Audio".into(),
+                "AppKit cannot play audio elements.".into(),
+                "Remove the audio element from the macOS view.",
+            );
+        }
         if node.node_type == NodeType::TextInput as u8 {
             if let Some(word) = last_prop(plan, &node, PropId::Type)
                 .and_then(|b| exact_core_plan::native_tables::unsupported_field_type(plan, &b))

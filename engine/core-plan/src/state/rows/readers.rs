@@ -41,25 +41,35 @@ impl Readers {
         self.0.keys().copied()
     }
 
-    /// Make `id` a reader of `cell`, or not.
-    pub fn change(&mut self, cell: usize, id: &str, reads: bool) {
-        let mut ids = self.0.get(&cell).cloned().unwrap_or_default();
-        let changed = if reads {
-            ids.insert(Rc::from(id), ())
-        } else {
-            ids.remove(id)
-        };
-        if !changed {
-            return;
-        }
-        if ids.is_empty() {
-            self.0.remove(&cell);
-        } else {
-            self.0.insert(cell, ids);
+    /// Apply batched `(id, reads)` edits grouped by cell, avoiding repeated COW copies on the
+    /// same cell's reader tree within one turn.
+    pub fn apply_edits(
+        &mut self,
+        edits: alloc::collections::BTreeMap<usize, alloc::vec::Vec<(Rc<str>, bool)>>,
+    ) {
+        for (cell, ops) in edits {
+            let mut ids = self.0.get(&cell).cloned().unwrap_or_default();
+            if !ids.is_empty() {
+                self.0.remove(&cell);
+            }
+            for (id, reads) in ops {
+                if reads {
+                    ids.insert(id, ());
+                } else {
+                    ids.remove(&*id);
+                }
+            }
+            if !ids.is_empty() {
+                self.0.insert(cell, ids);
+            }
         }
     }
 
+    #[cfg(test)]
     pub fn add(&mut self, cell: usize, id: &str) {
-        self.change(cell, id, true);
+        let mut ids = self.0.get(&cell).cloned().unwrap_or_default();
+        if ids.insert(Rc::from(id), ()) {
+            self.0.insert(cell, ids);
+        }
     }
 }

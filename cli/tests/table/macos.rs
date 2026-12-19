@@ -109,16 +109,6 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
         assert_eq!(exact_diag::render(issue).matches(fix).count(), 1);
         assert!(!scratch.0.join(".exact/build/macos").exists());
     };
-    let command = "exact check macos --strict";
-    check(command, refused, "points", "Use literal geometry");
-    if cfg!(target_os = "macos") {
-        check(
-            "exact build macos --unsigned",
-            refused,
-            "points",
-            "Use literal geometry",
-        );
-    }
     let bound_path = r#"component App:
   state d = "M0 0L4 4"
   view:
@@ -126,7 +116,15 @@ fn macos_check_and_build_locate_the_vector_catalogue_refusal() {
       path(d=d)
 "#;
     let invalid = bound_path.replace("d=d", r#"d="M0 0Lbroken""#);
-    check(command, &invalid, "path", "Correct the path data");
+    let command = "exact check macos --strict";
+    let check_refusals = |cmd| {
+        check(cmd, refused, "points", "Use literal geometry");
+        check(cmd, &invalid, "path", "Correct the path data");
+    };
+    check_refusals(command);
+    if cfg!(target_os = "macos") {
+        check_refusals("exact build macos --unsigned");
+    }
     let literal = bound_path.replace("d=d", r#"d="M0 0L4 4", stroke=(d == "" ? "red" : "blue")"#);
     for (host, text) in [
         (command, bound_path),
@@ -172,4 +170,26 @@ fn macos_window_dimensions_are_manifest_findings() {
             assert!(!scratch.0.join(".exact/build/macos").exists());
         }
     }
+}
+
+#[test]
+fn check_admits_video_controls_and_refuses_audio() {
+    let app = br#"component App:
+  state shown = false
+  view:
+    column:
+      video src="https://media.example/clip.mp4" controls=shown width=320 height=180
+      video src="https://media.example/clip.mp4" controls=false width=320 height=180
+"#;
+    let files: Files = &[("app.contract", app)];
+    let (mac, _) = run("exact check macos", files);
+    assert_eq!(mac.verdict, Verdict::Pass, "{:?}", mac.findings);
+    let audio =
+        b"component App:\n  view:\n    audio \"https://media.example/clip.mp3\" controls=true\n";
+    let (refused, _) = run("exact check macos", &[("app.contract", audio)]);
+    assert!(
+        finding(&refused, "node.Audio").is_some(),
+        "{:?}",
+        refused.findings
+    );
 }

@@ -99,10 +99,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 pub(super) fn project(
     plan: &Plan,
     state: &mut State,
-    writes: &BTreeMap<SlotsId, Value>,
+    writes: &[(SlotsId, Value)],
     demands: &mut BTreeMap<usize, Demand>,
 ) -> Option<String> {
-    let tag = writes.get(&plan.locale?)?.as_str()?;
+    let slot = plan.locale?;
+    let tag = writes
+        .iter()
+        .rev()
+        .find(|(id, _)| *id == slot)?
+        .1
+        .as_str()?;
     let data = state.data.as_mut()?;
     if data.host_facts()?.resolved_locale == tag {
         return None;

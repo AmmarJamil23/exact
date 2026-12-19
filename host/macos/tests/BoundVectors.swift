@@ -1,5 +1,4 @@
 func macRasterScale(_ view: NSView, _ backing: CGFloat) -> CGFloat { backing }
-
 protocol MacAccessibilityLeaf: AnyObject {
   var axHidden: Bool { get set }
 }
@@ -51,18 +50,6 @@ func nearRect(_ a: CGRect, _ b: CGRect) -> Bool {
   near(a.minX, b.minX) && near(a.minY, b.minY) && near(a.width, b.width) && near(a.height, b.height)
 }
 
-let args = CommandLine.arguments
-precondition(args.count == 5, "expected <dir> <rootSite> <pathSite> <circleSite>")
-let dir = URL(fileURLWithPath: args[1])
-let rootSite = UInt32(args[2])!
-let pathSite = UInt32(args[3])!
-let circleSite = UInt32(args[4])!
-
-let catalogueData = try Data(
-  contentsOf: dir.appendingPathComponent("vectors.bin"), options: .mappedIfSafe)
-let wire1 = try Data(contentsOf: dir.appendingPathComponent("wire1.bin")).base64EncodedString()
-let wire2 = try Data(contentsOf: dir.appendingPathComponent("wire2.bin")).base64EncodedString()
-
 let store = MacVectorStore(data: catalogueData)
 let host = SessionView(frame: .zero)
 host.vectorStoreStorage = store
@@ -96,7 +83,6 @@ func shapeLayers(of view: SceneVectorView) -> [CAShapeLayer] {
 let view = SceneVectorView(nodeId: 1, frame: CGRect(x: 0, y: 0, width: 24, height: 24))
 view.appearance = NSAppearance(named: .aqua)
 
-// 1. Initial configure with bound path, stroke-width, stroke-opacity, circle radius, and fill colour.
 let s1 = makeSnapshot(dWire: wire1, strokeWidth: 2.0, strokeOpacity: 0.4, radius: 6.0)
 precondition(configureMacVectorView(view, 1, s1, host, "icon"))
 precondition(view.isAccessibilityElement() && view.accessibilityLabel() == "Dynamic icon")
@@ -114,7 +100,9 @@ precondition(circleLayer.fillColor == packedCGColor(0xff00_00ff))
 precondition(
   nearRect(circleLayer.path!.boundingBoxOfPath, CGRect(x: 6, y: 6, width: 12, height: 12)))
 
-// 2. Dynamic update: new path, wider stroke, full opacity, radius -> 0 clears circle path.
+let faded = makeSnapshot(dWire: wire1, strokeWidth: 2, strokeOpacity: 0.9995, radius: 6)
+precondition(configureMacVectorView(view, 1, faded, host, "icon"))
+precondition(near(pathLayer.strokeColor!.alpha, 0.9995, 0.00001), "preserve near-opaque strokes")
 let s2 = makeSnapshot(
   dWire: wire2, strokeWidth: 4.5, strokeOpacity: 1.0, radius: 0.0,
   fillLight: 0x0000_ffff, fillDark: 0x0000_ffff)
@@ -127,14 +115,18 @@ precondition(near(pathLayer.lineWidth, 4.5))
 precondition(near(pathLayer.strokeColor!.alpha, 1.0))
 precondition(circleLayer.path!.isEmpty, "radius 0 must clear circle geometry")
 
-// 3. Radius 0 -> 9 preserves the baked unit-circle centre at (12, 12).
+// The circle keeps its original centre after its radius passes through zero.
 let s3 = makeSnapshot(dWire: wire2, strokeWidth: 4.5, strokeOpacity: 1.0, radius: 9.0)
 precondition(configureMacVectorView(view, 1, s3, host, "icon"))
 precondition(view.isAccessibilityElement())
 precondition(
   nearRect(circleLayer.path!.boundingBoxOfPath, CGRect(x: 3, y: 3, width: 18, height: 18)))
 
-// 4. Empty or malformed path wire clears stale geometry instead of retaining previous outline.
+// A missing row or an invalid wire clears only the affected shape.
+let missing = makeSnapshot(dWire: wire2, strokeWidth: 4.5, strokeOpacity: 1, radius: 9)
+missing.rows[2] = nil
+precondition(configureMacVectorView(view, 1, missing, host, "icon"))
+precondition(pathLayer.path!.isEmpty && !circleLayer.path!.isEmpty, "removed path stays visible")
 let oversized = Data(repeating: 0, count: 65_537).base64EncodedString()
 for badWire in ["", "not-valid-base64!!!", "AAAA", oversized] {
   precondition(configureMacVectorView(view, 1, s3, host, "icon"))
@@ -147,7 +139,6 @@ for badWire in ["", "not-valid-base64!!!", "AAAA", oversized] {
 precondition(configureMacVectorView(view, 1, s1, host, "icon"))
 precondition(nearRect(pathLayer.path!.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 12, height: 12)))
 
-// 5. Out-of-bounds metrics fail closed and appearance repaint preserves dynamic stroke-opacity.
 for badWidth in [Float(-1), Float(100), Float.nan] {
   let snap = makeSnapshot(dWire: wire1, strokeWidth: badWidth, strokeOpacity: 0.5, radius: 200_000)
   precondition(configureMacVectorView(view, 1, snap, host, "icon"))
@@ -167,7 +158,7 @@ let clampedHigh = makeSnapshot(dWire: wire1, strokeWidth: 2.0, strokeOpacity: 1.
 precondition(configureMacVectorView(view, 1, clampedHigh, host, "icon"))
 precondition(near(pathLayer.strokeColor!.alpha, 1.0))
 
-// 6. resetForRecycle clears cached wires/metrics so reusing the same site reapplies cleanly.
+// Recycling at the same site must still populate the new layers.
 view.resetForRecycle(newId: 99)
 precondition(shapeLayers(of: view).isEmpty)
 precondition(!view.isAccessibilityElement() && view.axIdentifier.isEmpty)
@@ -180,7 +171,7 @@ precondition(
 precondition(near(recycledLayers[0].lineWidth, 2.0))
 precondition(near(recycledLayers[0].strokeColor!.alpha, 0.4))
 
-// 7. Two views sharing one MacVectorStore record keep independent bound geometry and metrics.
+// Two views share a baked record but update their layers independently.
 let peer = SceneVectorView(nodeId: 200, frame: CGRect(x: 0, y: 0, width: 24, height: 24))
 let peerSnap = makeSnapshot(dWire: wire2, strokeWidth: 5.0, strokeOpacity: 0.8, radius: 3.0)
 precondition(configureMacVectorView(peer, 1, peerSnap, host, "peer"))

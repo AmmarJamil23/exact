@@ -583,19 +583,7 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let cfg = MacosAppConfig::defaults_for("Icons");
     let dir = tempfile::tempdir().unwrap();
 
-    // 1. Dynamic bound `<path d=expr>`, `stroke-width`, `stroke-opacity`, and `<circle r=expr>`.
-    let bound_src = r##"component App:
-  state pathData = "M0 0 L12 12"
-  state w = 2
-  state op = 0.4
-  state rad = 6
-  state hot = true
-  view:
-    svg width=24 height=24 viewBox="0 0 24 24" aria-label="Dynamic icon":
-      path d=pathData stroke-width=w stroke-opacity=op stroke="currentColor" fill="none"
-      circle cx=12 cy=12 r=rad fill=(hot ? "#ff0000" : "#0000ff")
-"##;
-    let owned = contract::compile(bound_src).unwrap();
+    let owned = contract::compile(include_str!("bound_vectors.contract")).unwrap();
     let mapped = exact_plan::input::PlanInput::decode_mapped::<{ exact_plan::table_id::ALL_MASK }>(
         owned.encode().leak(),
     )
@@ -634,10 +622,8 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
         assert!(links.contains("val.stroke_opacity"));
         assert!(links.contains("val.radius"));
     }
-    // W1 seed: Android paint-only catalogue still refuses bound shapes.
+    assert!(exact_vector::bake_android(bound_plan).is_err());
     assert!(exact_vector::bake(bound_plan).is_err());
-
-    // 2. Static `<svg>` keeps `bound_path == false` (zero parser cost when unused, P9).
     let static_plan = contract::compile(
         r#"component App:
   view:
@@ -649,6 +635,9 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let (sel_static, args_static) =
         exact_macos::build::preview_recipe_args(&static_plan, &cfg, true).unwrap();
     assert!(sel_static.vectors);
+    let (_, links) = emit_links(&sel_static);
+    assert!(!links.contains("SceneTable.vectorpaint.rawValue"));
+    assert!(!links.contains("val.radius"));
     assert!(!sel_static.archive_plan.bound_path);
     assert!(
         !args_static.iter().any(|a| a.contains("exact_bound_path")),
@@ -659,7 +648,6 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
         exact_vector::bake(&static_plan).unwrap()
     );
 
-    // 3. Dynamic metric-only `<svg>` without bound `d` keeps `bound_path == false` and bakes cleanly.
     let metric_plan = contract::compile(
         r#"component App:
   state w = 2
@@ -673,6 +661,9 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let (sel_metric, args_metric) =
         exact_macos::build::preview_recipe_args(&metric_plan, &cfg, true).unwrap();
     assert!(sel_metric.vectors);
+    let (_, links) = emit_links(&sel_metric);
+    assert!(!links.contains("SceneTable.vectorpaint.rawValue"));
+    assert!(links.contains("val.radius"));
     assert!(!sel_metric.archive_plan.bound_path);
     assert!(!args_metric.iter().any(|a| a.contains("exact_bound_path")));
     assert!(exact_vector::bake_uikit(&metric_plan).is_ok());
@@ -685,7 +676,6 @@ fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     )
     .unwrap();
 
-    // 4. Plain `apps/hello` links no vector symbols and keeps `bound_path == false` (P9).
     let hello = contract::compile("component App:\n  view:\n    text \"Hello\"\n").unwrap();
     let sel_hello = select_for_plan(&hello, &cfg, true);
     assert!(!sel_hello.vectors && !sel_hello.archive_plan.bound_path);

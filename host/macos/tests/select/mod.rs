@@ -26,7 +26,7 @@ fn range_actions_follow_the_authored_step() {
         app.path().join("app.contract"),
         r#"component Level:
   state level = 100
-  state stride = 5
+  state stride = "5"
   state locked = false
   state inputs = 0
   state changes = 0
@@ -37,14 +37,15 @@ fn range_actions_follow_the_authored_step() {
   action commit(next: number):
     saved = next
     changes = changes + 1
-  action refine:
-    stride = 0.25
+  action setStep(next: string):
+    stride = next
   action lock:
     locked = !locked
   view:
     column:
       input type="range" min=50 max=200 step=stride value=level input=preview change=commit disabled=locked aria-label="Level" width=240 height=28
-      button "Refine" press=refine aria-label="Refine"
+      button "Refine" press=setStep("0.25") aria-label="Refine"
+      button "Any step" press=setStep("any") aria-label="Any step"
       button "Lock" press=lock aria-label="Lock"
       text `${level}/${saved} ${inputs}/${changes}`
 "#,

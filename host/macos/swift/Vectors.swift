@@ -57,12 +57,6 @@ final class MacVectorStore {
   }
 }
 
-enum MacVectorRowValue {
-  case color(UInt32, UInt32)
-  case path(String)
-  case metric(CGFloat)
-}
-
 final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   private static let noActions: NSDictionary = [
     "transform": NSNull(), "sublayerTransform": NSNull(),
@@ -72,13 +66,15 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   var nodeId: UInt32
   var incarnation: UInt64 = 1
   private var store: MacVectorStore?
-  private var record: VectorRecord?
   private var drawing: VectorDrawing?
   private var rootLayer: CALayer?
   private var shapeLayers: [CALayer] = []
   private var rowColors: [(UInt32, UInt32)?] = []
   private var pathWires: [Int: String] = [:]
-  private var metricValues: [Int: CGFloat] = [:]
+  private var boundPaths: [Int: CGPath] = [:]
+  private var radii: [Int: CGFloat] = [:]
+  private var strokeWidths: [Int: CGFloat] = [:]
+  private var strokeOpacities: [Int: CGFloat] = [:]
   private var current: (UInt32, UInt32)?
   private var site: UInt32 = 0
   private var label = ""
@@ -114,12 +110,14 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
   }
 
   private func clearLayers() {
-    record = nil
     drawing = nil
     rootLayer?.sublayers = nil
     shapeLayers.removeAll(keepingCapacity: true)
     pathWires.removeAll(keepingCapacity: true)
-    metricValues.removeAll(keepingCapacity: true)
+    boundPaths.removeAll(keepingCapacity: true)
+    radii.removeAll(keepingCapacity: true)
+    strokeWidths.removeAll(keepingCapacity: true)
+    strokeOpacities.removeAll(keepingCapacity: true)
   }
 
   func resetForRecycle(newId: UInt32) {
@@ -140,107 +138,108 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
 
   func configure(
     site: UInt32, store: MacVectorStore, currentLight: UInt32, currentDark: UInt32,
-    hasCurrent: Bool, label: String, rowProvider: (UInt32, UInt8) -> MacVectorRowValue?
+    hasCurrent: Bool, label: String, rowProvider: (UInt32, UInt8, Int?) -> (UInt32, UInt32)?
   ) {
     guard let (id, rec) = store.records[site] else { return }
     if self.store !== store || self.site != id {
       self.store = store
       self.site = id
       clearLayers()
+      setAccessibilityRole(.image)
     }
     current = hasCurrent ? (currentLight, currentDark) : nil
-    if !rec.boundShapes.isEmpty, record == nil {
-      record = rec
-      if !isHiddenOrHasHiddenAncestor, let root = ensureRootLayer() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        rebuildLayers(for: rec, in: root)
-        CATransaction.commit()
-      }
+    if !rec.boundShapes.isEmpty && shapeLayers.isEmpty && !isHiddenOrHasHiddenAncestor,
+      let root = ensureRootLayer()
+    {
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      rebuildLayers(for: rec, in: root)
+      CATransaction.commit()
     }
-    rowColors = rec.rows.enumerated().map { index, r in
-      let value = rowProvider(r.site, r.what)
-      if let node = rec.boundShapes[index] {
-        applyBound(index, node: node, what: r.what, value: value)
-        return nil
-      }
-      guard case .color(let l, let d) = value else { return nil }
-      return (l, d)
+    rowColors = rec.rows.enumerated().map { index, row in
+      rowProvider(row.site, row.what, rec.boundShapes[index])
     }
     let ax = label.isEmpty ? (rec.label ?? "") : label
     if !self.label.utf8.elementsEqual(ax.utf8) {
       self.label = ax
       setAccessibilityLabel(ax.isEmpty ? nil : ax)
     }
-    if (window != nil || record != nil) && !bounds.isEmpty {
+    if (window != nil || !rec.boundShapes.isEmpty) && !bounds.isEmpty {
       repaint()
     } else {
       needsDisplay = true
     }
   }
 
-  private func applyRadius(_ value: CGFloat, to layer: CAShapeLayer, shape: VectorShape) {
-    let box = shape.path.boundingBoxOfPath
-    let valid = value > 0 && max(abs(box.midX), abs(box.midY)) + value <= runtimeMaxCoord
-    layer.path =
-      valid
-      ? CGPath(
-        ellipseIn: CGRect(
-          x: box.midX - value, y: box.midY - value, width: 2 * value, height: 2 * value),
-        transform: nil)
-      : CGMutablePath()
-  }
-
-  private func applyBound(_ index: Int, node: Int, what: UInt8, value: MacVectorRowValue?) {
-    guard let shape = record?.nodes[node].shape else { return }
-    let layer = shapeLayers.indices.contains(node) ? shapeLayers[node] as? CAShapeLayer : nil
-    if layer != nil {
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-    }
-    defer { if layer != nil { CATransaction.commit() } }
-    if what == 3 {
-      let wire = if case .path(let w) = value { w } else { "" }
-      guard pathWires[node] != wire else { return }
-      pathWires[node] = wire
-      let path: CGPath =
-        if !wire.isEmpty, let data = Data(base64Encoded: wire),
-          let decoded = try? VectorRecord.decodeRuntime(data),
-          decoded.nodes.count == 1, let decodedShape = decoded.nodes[0].shape
-        {
-          decodedShape.path
-        } else {
-          CGMutablePath()
-        }
-      record?.nodes[node].shape?.path = path
-      layer?.path = path
+  private func applyRadius(_ radius: CGFloat, to layer: CAShapeLayer, centerBox box: CGRect) {
+    guard radius > 0, max(abs(box.midX), abs(box.midY)) + radius <= runtimeMaxCoord else {
+      layer.path = CGMutablePath()
       return
     }
-    let metric: CGFloat = if case .metric(let v) = value { v } else { 0 }
-    if let prev = metricValues[index], prev == metric || (prev.isNaN && metric.isNaN) { return }
-    metricValues[index] = metric
-    switch what {
-    case 4:
-      if let layer { applyRadius(metric, to: layer, shape: shape) }
-    case 5:
-      let width = metric >= 0 && metric <= runtimeMaxStrokeWidth ? metric : 0
-      record?.nodes[node].shape?.width = width
-      layer?.lineWidth = width
-    case 6:
-      record?.nodes[node].shape?.strokeOpacity = metric.isFinite ? min(1, max(0, metric)) : 0
-      drawing = nil
-    default: break
+    let rect = CGRect(
+      x: box.midX - radius, y: box.midY - radius, width: 2 * radius, height: 2 * radius)
+    layer.path = CGPath(ellipseIn: rect, transform: nil)
+  }
+
+  func setPath(_ node: Int, _ wire: String) {
+    guard pathWires[node] != wire else { return }
+    pathWires[node] = wire
+    let path: CGPath =
+      if !wire.isEmpty, let data = Data(base64Encoded: wire),
+        let decoded = try? VectorRecord.decodeRuntime(data),
+        decoded.nodes.count == 1, let shape = decoded.nodes[0].shape
+      {
+        shape.path
+      } else {
+        CGMutablePath()
+      }
+    boundPaths[node] = path
+    if shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer {
+      layer.path = path
     }
+  }
+
+  func setRadius(_ node: Int, _ radius: CGFloat) {
+    // The baked unit circle retains its centre even when the live path is empty.
+    guard radii[node] != radius else { return }
+    radii[node] = radius
+    if shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
+      let box = store?.records[site]?.record.nodes[node].shape?.path.boundingBoxOfPath
+    {
+      applyRadius(radius, to: layer, centerBox: box)
+    }
+  }
+
+  func setStrokeWidth(_ node: Int, _ value: CGFloat) {
+    let width = value >= 0 && value <= runtimeMaxStrokeWidth ? value : 0
+    guard strokeWidths[node] != width else { return }
+    strokeWidths[node] = width
+    if shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer {
+      layer.lineWidth = width
+    }
+  }
+
+  func setStrokeOpacity(_ node: Int, _ value: CGFloat) {
+    let opacity = value.isFinite ? min(1, max(0, value)) : 0
+    guard strokeOpacities[node] != opacity else { return }
+    strokeOpacities[node] = opacity
+    drawing = nil
   }
 
   private func rebuildLayers(for rec: VectorRecord, in root: CALayer) {
-    for node in rec.nodes {
+    for (index, node) in rec.nodes.enumerated() {
       let l: CALayer =
         node.shape.map { s in
           let shape = CAShapeLayer()
-          shape.path = s.path
+          if let path = boundPaths[index] {
+            shape.path = path
+          } else if let radius = radii[index] {
+            applyRadius(radius, to: shape, centerBox: s.path.boundingBoxOfPath)
+          } else {
+            shape.path = s.path
+          }
           shape.fillRule = s.evenOdd ? .evenOdd : .nonZero
-          shape.lineWidth = s.width
+          shape.lineWidth = strokeWidths[index] ?? s.width
           shape.lineCap = s.cap == .round ? .round : (s.cap == .square ? .square : .butt)
           shape.lineJoin = s.join == .round ? .round : (s.join == .bevel ? .bevel : .miter)
           shape.miterLimit = s.miter
@@ -256,14 +255,6 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       if let t = node.transform { l.setAffineTransform(t) }
       (node.parent.map { shapeLayers[$0] } ?? root).addSublayer(l)
       shapeLayers.append(l)
-    }
-    for (index, row) in rec.rows.enumerated() where row.what == 4 {
-      if let node = rec.boundShapes[index], let value = metricValues[index],
-        shapeLayers.indices.contains(node), let layer = shapeLayers[node] as? CAShapeLayer,
-        let shape = rec.nodes[node].shape
-      {
-        applyRadius(value, to: layer, shape: shape)
-      }
     }
   }
 
@@ -289,12 +280,12 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
     layer.contentsScale = scale
-    if record == nil, let image = store.images[key] {
+    guard let rec = store.records[key.site]?.record else { return }
+    if rec.boundShapes.isEmpty, let image = store.images[key] {
       display(image, on: layer)
       return
     }
     layer.contents = nil
-    guard let rec = record ?? store.records[key.site]?.record else { return }
     guard let root = ensureRootLayer() else { return }
     root.bounds = CGRect(origin: .zero, size: key.size)
     root.contentsScale = scale
@@ -309,17 +300,17 @@ final class SceneVectorView: SceneIdentifiedView, MacAccessibilityLeaf {
       case .row(let idx): rgba = key.rows[idx]
       }
       guard let base = rgba.map(packedCGColor) ?? key.system else { return nil }
-      return opacity < 0.999 ? base.copy(alpha: base.alpha * opacity) : base
+      return opacity < 1 ? base.copy(alpha: base.alpha * opacity) : base
     }
-    for (node, sub) in zip(rec.nodes, shapeLayers) {
+    for (index, sub) in shapeLayers.enumerated() {
       sub.contentsScale = scale
-      guard let s = node.shape, let shape = sub as? CAShapeLayer else { continue }
+      guard let s = rec.nodes[index].shape, let shape = sub as? CAShapeLayer else { continue }
       shape.fillColor = resolve(s.fill, opacity: s.fillOpacity)
-      shape.strokeColor = resolve(s.stroke, opacity: s.strokeOpacity)
+      shape.strokeColor = resolve(s.stroke, opacity: strokeOpacities[index] ?? s.strokeOpacity)
     }
 
     // Keep bound shapes, system ink and fractional geometry live. At most 32 RGBA icons of 64² pixels.
-    guard record == nil, key.system == nil, key.rows.count <= 8,
+    guard rec.boundShapes.isEmpty, key.system == nil, key.rows.count <= 8,
       let w = Int(exactly: key.size.width * scale), let h = Int(exactly: key.size.height * scale),
       (1...64).contains(w), (1...64).contains(h),
       let ctx = CGContext(

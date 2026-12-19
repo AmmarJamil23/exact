@@ -94,8 +94,8 @@ impl Rows {
             return run_patch.identities(&self.kept);
         }
         match patch.and_then(|p| p.order.as_ref()) {
-            Some(order) => order.iter().map(String::as_str).collect(),
-            None => self.kept.iter().map(|k| k.identity.as_str()).collect(),
+            Some(order) => order.iter().map(|id| &**id).collect(),
+            None => self.kept.iter().map(|k| &*k.identity).collect(),
         }
     }
 
@@ -131,11 +131,11 @@ impl Rows {
                 run_patch.index_of(id, &self.at)
             } else {
                 match &patch.order {
-                    Some(order) => order.iter().position(|o| o == id),
+                    Some(order) => order.iter().position(|o| &**o == id),
                     None => self.at.get(id.as_str()).copied(),
                 }
             };
-            let at_patch = patch.kept.iter().position(|(i, _)| i == id);
+            let at_patch = patch.kept.iter().position(|(i, _)| &**i == id);
             let kept = match at_patch {
                 Some(at) => patch.kept[at].1.as_ref(),
                 None => self.at.get(id.as_str()).map(|&i| &self.kept[i]),
@@ -204,11 +204,11 @@ impl Rows {
                 edits.push(Placed::Update { id: slot, node });
             }
             let made = Kept {
-                identity: id.clone(),
+                identity: alloc::rc::Rc::from(id.as_str()),
                 key: keyed.key,
                 item: keyed.item,
                 first_else: r.first_else,
-                reads: r.reads,
+                reads: alloc::rc::Rc::new(r.reads),
                 key_bytes: keyed.bytes,
                 own: keyed.own,
                 bytes: r.bytes,
@@ -244,7 +244,7 @@ impl Rows {
     fn recharge(&self, patch: &mut Patch) -> Result<(), Failure> {
         let (mut was, mut is) = (0usize, 0usize);
         for (id, kept) in &patch.kept {
-            was += self.at.get(id.as_str()).map_or(0, |&i| self.kept[i].bytes);
+            was += self.at.get(&**id).map_or(0, |&i| self.kept[i].bytes);
             is += kept.as_ref().map_or(0, |k| k.bytes);
         }
         for (id, k, nested) in &patch.nested {
@@ -272,7 +272,7 @@ impl Rows {
         identity: &str,
         path: &str,
     ) -> Option<(&'a Rows, Option<&'a Patch>)> {
-        let fresh = patch.and_then(|p| p.kept.iter().find(|(id, _)| id == identity));
+        let fresh = patch.and_then(|p| p.kept.iter().find(|(id, _)| &**id == identity));
         let kept = match fresh {
             Some((_, kept)) => kept.as_ref(),
             None => self.at.get(identity).map(|&i| &self.kept[i]),
@@ -317,7 +317,7 @@ impl Rows {
             let Some(id) = ids.into_iter().find(|id| under(self.address(id), site)) else {
                 return Ok(false);
             };
-            let stays = !patch.kept.iter().any(|(k, _)| k == id);
+            let stays = !patch.kept.iter().any(|(k, _)| &**k == id);
             let kept = self.at.get(id).map(|&i| &self.kept[i]).filter(|_| stays);
             let mut held = None;
             for (k, n) in kept.iter().flat_map(|kept| kept.nested.iter().enumerate()) {
@@ -372,6 +372,7 @@ impl Rows {
                     rendered: 0,
                     nested: Vec::new(),
                     staged: Default::default(),
+                    all_replaced: false,
                 },
             };
             let made = exact_core_regions::template::within(&n.frames, scope, |scope| {

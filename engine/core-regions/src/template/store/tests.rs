@@ -167,3 +167,173 @@ fn direct_literals_match_the_evaluator_and_its_return_offset() {
     }
     assert!(arena.bodies.is_empty());
 }
+
+#[test]
+fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
+    struct MockScope {
+        item: Value,
+        index: f64,
+        bound: Value,
+        slot: Value,
+        derive: Value,
+        prop: Value,
+        cut_region: Option<u32>,
+    }
+    impl Scope for MockScope {
+        fn component_prop(
+            &mut self,
+            _: &Plan,
+            derive: u32,
+            _: usize,
+            _: usize,
+        ) -> Result<Option<Value>, Trap> {
+            Ok((derive == 1).then(|| self.prop.clone()))
+        }
+        fn slot(&mut self, id: SlotsId, _: usize) -> Result<Value, Trap> {
+            Ok(if id == SlotsId(0) {
+                self.slot.clone()
+            } else {
+                Value::str("local-slot")
+            })
+        }
+        fn derive(&mut self, _: u32, _: usize) -> Result<Value, Trap> {
+            Ok(self.derive.clone())
+        }
+        fn executable(&self, _: u32) -> Option<Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, region: Option<u32>) -> Option<u16> {
+            (region == self.cut_region).then_some(0)
+        }
+        fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+            (depth == 0)
+                .then(|| self.item.clone())
+                .ok_or(Trap::BadScope { pc, depth })
+        }
+        fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+            (depth == 0)
+                .then_some(Value::Number(self.index))
+                .ok_or(Trap::BadScope { pc, depth })
+        }
+        fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
+            (depth == 0)
+                .then(|| self.bound.clone())
+                .ok_or(Trap::BadScope { pc, depth })
+        }
+    }
+
+    let (mut b, arms) = conditional();
+    let num = b.primitive(exact_plan::TypeKind::Number);
+    let str_ty = b.primitive(exact_plan::TypeKind::String);
+    let zero = b.constant(&Value::Number(0.0));
+    let (_, comp_arms) = b.region(RegionKind::When, None, None, 0, zero, zero, 2);
+    let root_slot = b.slot("root", num, zero);
+    let local_slot = b.slot("local", str_ty, zero);
+    b.set_slot_owner(local_slot, arms[0]);
+    let settled_derive = b.derive("d0", num, zero);
+    let prop_derive = b.derive("p0", str_ty, zero);
+    b.set_derive_unsettled(prop_derive, Some(comp_arms[0]));
+    let _def = b.component_def(
+        "C",
+        comp_arms[0],
+        exact_plan::DerivesRange {
+            start: prop_derive.0,
+            len: 1,
+        },
+    );
+
+    let mut cases = Vec::new();
+    let mut push_asm = |b: &mut PlanBuilder, f: fn(&mut exact_plan::asm::Asm)| {
+        let mut a = exact_plan::asm::Asm::new();
+        f(&mut a);
+        cases.push(b.code(a));
+    };
+    push_asm(&mut b, |a| {
+        a.load_item(0);
+    });
+    push_asm(&mut b, |a| {
+        a.load_item(0).field(1);
+    });
+    push_asm(&mut b, |a| {
+        a.load_item(0).field(9);
+    });
+    push_asm(&mut b, |a| {
+        a.load_index(0);
+    });
+    push_asm(&mut b, |a| {
+        a.load_bound(0);
+    });
+    push_asm(&mut b, |a| {
+        a.load_item(1);
+    });
+    let mut a = exact_plan::asm::Asm::new();
+    a.load_slot(root_slot);
+    cases.push(b.code(a));
+    let mut a = exact_plan::asm::Asm::new();
+    a.load_slot(local_slot);
+    let local_slot_code = b.code(a);
+    cases.push(local_slot_code);
+    let mut a = exact_plan::asm::Asm::new();
+    a.load_derive(settled_derive);
+    cases.push(b.code(a));
+    let mut a = exact_plan::asm::Asm::new();
+    a.load_derive(prop_derive);
+    cases.push(b.code(a));
+
+    let p = b.finish().unwrap();
+    let mut arena = StepArena::new(exact_core_eval::lower);
+    let mut scope = MockScope {
+        item: Value::record(vec![Value::Number(10.0), Value::str("field-1")]),
+        index: 7.0,
+        bound: Value::str("bound-v"),
+        slot: Value::Number(42.0),
+        derive: Value::Number(99.0),
+        prop: Value::str("prop-v"),
+        cut_region: None,
+    };
+
+    for code in cases {
+        let steps = exact_core_eval::lower(p.code(code)).unwrap();
+        let id = arena.intern(&p, code).unwrap();
+        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(_))));
+        let body = arena.exec(id, code);
+        assert_eq!(body.return_pc(), steps.last().unwrap().pc);
+        assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
+    }
+
+    // Type mismatch on ItemField when item is not a record matches the VM trap.
+    scope.item = Value::Number(3.0);
+    let mut a = exact_plan::asm::Asm::new();
+    a.load_item(0).field(0);
+    let field_code = {
+        let mut p2 = p.clone();
+        let bytes = a.finish();
+        let offset = p2.code.len() as u32;
+        p2.code.to_mut().extend_from_slice(&bytes);
+        let code = Code {
+            offset,
+            len: bytes.len() as u32,
+        };
+        let steps = exact_core_eval::lower(p2.code(code)).unwrap();
+        let mut arena2 = StepArena::new(exact_core_eval::lower);
+        let id = arena2.intern(&p2, code).unwrap();
+        assert_eq!(
+            arena2.exec(id, code).run(&p2, &mut scope),
+            run(&steps, &p2, &mut scope)
+        );
+        code
+    };
+    let _ = field_code;
+
+    // Nested depth check on owned local slot refuses when region cut is absent.
+    let local_id = arena.intern(&p, local_slot_code).unwrap();
+    let ExecBody::Direct(op) = arena.exec(local_id, local_slot_code) else {
+        panic!("expected direct op");
+    };
+    assert_eq!(
+        op.run(&p, &mut scope, 1),
+        Err(Trap::BadScope { pc: 0, depth: 0 })
+    );
+    scope.cut_region = Some(p.arm(arms[0]).region.0);
+    assert_eq!(op.run(&p, &mut scope, 1), Ok(Value::str("local-slot")));
+}

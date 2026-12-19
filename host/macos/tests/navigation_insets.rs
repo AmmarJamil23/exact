@@ -339,18 +339,7 @@ precondition(appToolbarChromeRow(snap, 4) != nil && isAppToolbarChromeNode(snap,
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
-    let source = r##"component App:
-  state pathData = "M0 0 L12 12"
-  state w = 2
-  state op = 0.4
-  state rad = 6
-  state hot = true
-  view:
-    svg width=24 height=24 viewBox="0 0 24 24" aria-label="Dynamic icon":
-      path d=pathData stroke-width=w stroke-opacity=op stroke="currentColor" fill="none"
-      circle cx=12 cy=12 r=rad fill=(hot ? "#ff0000" : "#0000ff")
-"##;
-    let plan = contract::compile(source).unwrap();
+    let plan = contract::compile(include_str!("bound_vectors.contract")).unwrap();
     let cfg = MacosAppConfig::defaults_for("Icons");
     let selected = select_for_plan(&plan, &cfg, true);
     assert!(selected.vectors && selected.archive_plan.bound_path);
@@ -363,38 +352,28 @@ fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
         .expect("addVectorTouched in Links.swift");
     let vector_links = &links_swift[vector_links_start..vector_links_end];
 
-    let root_site = plan
-        .nodes
-        .iter()
-        .position(|n| n.node_type == exact_schema::NodeType::Svg as u8)
-        .expect("svg root site");
-    let path_site = plan
-        .nodes
-        .iter()
-        .position(|n| n.node_type == exact_schema::NodeType::SvgPath as u8)
-        .expect("path site");
-    let circle_site = plan
-        .nodes
-        .iter()
-        .position(|n| n.node_type == exact_schema::NodeType::SvgCircle as u8)
-        .expect("circle site");
-
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("vectors.bin"),
+    use exact_schema::NodeType;
+    let site = |kind: NodeType| {
+        plan.nodes
+            .iter()
+            .position(|n| n.node_type == kind as u8)
+            .unwrap()
+    };
+    let inputs = format!(
+        r#"let rootSite: UInt32 = {}
+let pathSite: UInt32 = {}
+let circleSite: UInt32 = {}
+let catalogueData = Data({:?})
+let wire1 = Data({:?}).base64EncodedString()
+let wire2 = Data({:?}).base64EncodedString()
+"#,
+        site(NodeType::Svg),
+        site(NodeType::SvgPath),
+        site(NodeType::SvgCircle),
         exact_vector::bake_uikit(&plan).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("wire1.bin"),
         exact_vector::lower::path_wire("M0 0 L12 12").unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("wire2.bin"),
         exact_vector::lower::path_wire("M2 4 L20 18").unwrap(),
-    )
-    .unwrap();
+    );
     let (scene_h, scene_swift) = exact_apple_tool::build::scene_headers(
         selected.scene_admission,
         selected.archive_plan.catalogue.starts_with("rust-vectors"),
@@ -403,42 +382,15 @@ fn appkit_bound_vector_shapes_update_layers_and_clear_invalid_paths() {
         selected.archive_plan.images,
         selected.archive_plan.tier2,
     );
-    let header = dir.path().join("Scene.h");
-    std::fs::write(&header, scene_h).unwrap();
-    let scene_table_start = scene_swift
-        .find("enum SceneTable: UInt32 {")
-        .expect("SceneTable enum");
-    let scene_table_end = scene_swift[scene_table_start..]
-        .find('}')
-        .expect("SceneTable end")
-        + scene_table_start
-        + 1;
-    let scene_table = &scene_swift[scene_table_start..scene_table_end];
-    let swift_source = [
+    let source = [
         &vector_sources(),
-        scene_table,
+        scene_swift,
         vector_links,
+        &inputs,
         include_str!("BoundVectors.swift"),
     ]
     .join("\n");
-    let main_swift = dir.path().join("main.swift");
-    std::fs::write(&main_swift, swift_source).unwrap();
-    let output = std::process::Command::new("xcrun")
-        .args(["swift", "-import-objc-header"])
-        .arg(&header)
-        .arg(&main_swift)
-        .arg(dir.path())
-        .arg(root_site.to_string())
-        .arg(path_site.to_string())
-        .arg(circle_site.to_string())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "stdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    run_swift(&source, Some(scene_h));
 }
 
 #[test]

@@ -142,22 +142,6 @@ pub(super) fn valid_clip_rule(
         && literal_value(p, b).is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")))
 }
 
-#[cfg(not(any(exact_native, exact_core_no_std)))]
-pub(super) fn check_sheet_rows(p: &Plan, apple: bool, a: &mut Admission) {
-    if !a.used.contains_key("prop.navigationDetent")
-        && !a.used.contains_key("prop.navigationGrabber")
-    {
-        return;
-    }
-    for node in p.nodes.iter() {
-        for b in node.bindings.iter().map(|id| p.binding(id)) {
-            if b.kind == BindingKind::Prop {
-                native_tables::check_sheet(p, &node, &b, apple, a);
-            }
-        }
-    }
-}
-
 pub(super) fn check_window_slots(
     p: &Plan,
     links: &Links,

@@ -175,6 +175,9 @@ fn frameworks(s: &SelectedPlan) -> Vec<String> {
     if s.video || s.worlds {
         names.push("AVFoundation");
     }
+    if s.video_controls {
+        names.push("AVKit");
+    }
     if s.worlds {
         names.extend(["Metal", "MetalPerformanceShaders", "GameController"]);
     }
@@ -213,6 +216,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.field, "DragDrop"),
         (s.origin, "OriginStartup"),
         (s.video, "VideoView"),
+        (s.video_controls, "VideoControls"),
         (s.worlds, "WorldView"),
         (s.field, "Field"),
         (s.field && s.recipient_fields, "Recipients"),
