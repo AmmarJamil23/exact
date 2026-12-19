@@ -192,6 +192,9 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
+    // Swift can ignore the AppKit version in DragLinks after an unversioned
+    // canImport(AppKit) in Scene.swift or a package.
+    sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
     let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
     let shadow = s.box_shadow && s.native_hints;
@@ -251,7 +254,6 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     if s.tier2 {
         sources.push(work.join("ExglWire.swift"));
     }
-    sources.extend([work.join("Scene.swift"), work.join("Links.swift")]);
     sources
 }
 
@@ -596,18 +598,13 @@ fn build_compiled(
         selected.styled_measure = true;
     }
 
-    if selected.origin
-        || selected.worlds
-        || use_pack
-        || generation.is_some()
-        || delivery_json.is_some()
-    {
+    let ordinary_core = !selected.origin && !selected.worlds && delivery_json.is_none();
+    if !ordinary_core || use_pack || generation.is_some() {
         selected.worker_engine = false;
     }
 
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
-    let local_dev =
-        !options.release && !selected.origin && !selected.worlds && delivery_json.is_none();
+    let local_dev = !options.release && ordinary_core;
     let reuse_host =
         local_dev && !config.store && launch_sources.is_empty() && packages.can_reuse_host();
     let share = local_dev
@@ -643,7 +640,7 @@ fn build_compiled(
         } else {
             exact_core_link::emit_appkit
         };
-        let links_source = emit(
+        let mut links_source = emit(
             &plan,
             selected.archive_plan.images,
             selected.archive_plan.tier2,
@@ -659,6 +656,9 @@ fn build_compiled(
                 None => format!("exact-core-link did not admit plan whole: {raw}"),
             }
         })?;
+        if delivery_json.is_some() {
+            exact_core_link::enable_plan_updates(&mut links_source);
+        }
         if share {
             layers = decision
                 .as_ref()

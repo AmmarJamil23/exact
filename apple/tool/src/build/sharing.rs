@@ -18,8 +18,7 @@ fn uses_select_text(plan: &exact_plan::Plan) -> bool {
     exact_core_plan::any_command(plan, |name, _| name == "selectText")
 }
 
-/// The admission key and reason when UIKit cannot run the host commands `plan`
-/// issues. The build, `exact check ios` and the resident preflight refuse alike.
+/// The build, iOS check and resident preflight share the limits of each session.
 pub(crate) fn command_refusal(
     plan: &exact_plan::Plan,
     canvas: bool,
@@ -33,6 +32,11 @@ pub(crate) fn command_refusal(
     }
     if !canvas && !origin {
         None
+    } else if crate::selection::scroll_drag_start(plan) {
+        Some((
+            "handlers.event.scrolldragstart",
+            "scrolldragstart requires the captured UIKit session",
+        ))
     } else if uses_select_text(plan) {
         Some((
             "command.selectText",

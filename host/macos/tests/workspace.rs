@@ -146,7 +146,7 @@ fn seeded_workspace_native_rules() {
 fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     use std::{fs, process::Command};
     let text = include_str!("../swift/Text.swift");
-    let ap_start = text.find("/// Resolves the drawing appearance").unwrap();
+    let ap_start = text.find("func macViewAppearance(").unwrap();
     let appearance = &text[ap_start..];
     let links = include_str!("../src/links_optional.rs");
     let key_start = links
@@ -164,6 +164,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/Controls.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
             include_str!("../swift/Scroll.swift"),
+            include_str!("../swift/StripReader.swift"),
             include_str!("../swift/NoInspectorReader.swift"),
             include_str!("../swift/SectionHeaders.swift"),
             include_str!("../swift/GroupedLines.swift"),

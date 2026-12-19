@@ -93,6 +93,14 @@ struct MacInlineRuns: Hashable {
 }
 "#);
     }
+    swift.push_str(if selected.hrefs && (selected.inline_paragraphs || selected.origin) {
+        include_str!("../swift/InlineLinks.swift")
+    } else {
+        r#"struct MacInlineHits {
+  @inline(__always) func link(in view: SceneTextView, at point: NSPoint) -> SceneLinkTextView? { nil }
+}
+"#
+    });
     if selected.text_selection && selected.native_hints {
         swift.push_str(include_str!("../swift/SelectableParagraph.swift"));
     } else {
@@ -149,6 +157,7 @@ struct MacFades {
     } else {
         swift.push_str(
             r#"
+extension Revision { var macTransformNodes: EmptyCollection<UInt32> { .init() } }
 @MainActor @inline(__always) func restoreMacScaleVisibility(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func macRouteCollapsed(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
 @MainActor @inline(__always) func placeMacView(_ view: NSView, _ frame: CGRect, _ id: UInt32, _ snapshot: Snapshot) -> Bool {

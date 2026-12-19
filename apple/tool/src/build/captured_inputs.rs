@@ -54,6 +54,7 @@ impl CapturedInputs {
                             | EventKind::Key
                             | EventKind::Keycapture
                             | EventKind::Hover
+                            | EventKind::Scrolldragstart
                             | EventKind::Load
                             | EventKind::Error
                             | EventKind::Message
@@ -436,7 +437,11 @@ pub(super) fn add_event_sources(
             || crate::selection::field_handles(plan, Focus)
             || crate::selection::field_handles(plan, Blur));
     add_swift(sources, observe, "FieldEvents.swift");
-    add_swift(sources, observe || other_native, "NativeInput.swift");
+    add_swift(
+        sources,
+        observe || other_native || crate::selection::scroll_drag_start(plan),
+        "NativeInput.swift",
+    );
 }
 
 impl super::swift_hooks::SwiftHooks {

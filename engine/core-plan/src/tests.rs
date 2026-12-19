@@ -4,6 +4,8 @@ use std::{collections::BTreeSet, path::Path};
 
 #[path = "admission_tests.rs"]
 mod admission_tests;
+#[path = "code_pool_tests.rs"]
+mod code_pool_tests;
 #[path = "../../core-link/src/style.rs"]
 mod dynamic_style;
 #[path = "../../core-link/src/grid.rs"]
@@ -25,6 +27,7 @@ fn the_uikit_viewport_follows_the_presenter_even_with_shared_web_metrics() {
 
 /// The dynamic loader's links, for this crate's own tests.
 pub(crate) const DYNAMIC: Links = Links {
+    decoder: Decoder::new(u32::MAX, true),
     product: None,
     clipboard: Some(admit_clipboard::<true>),
     opcodes: exact_core_eval::supports,
@@ -291,6 +294,7 @@ fn seeded_opcode_claim_is_refused_by_translation() {
 
 #[test]
 fn schema_entries_have_one_disposition_and_no_stale_positive_rows() {
+    use exact_core::style_ir::StylePropId;
     let format: serde_json::Value =
         serde_json::from_str(include_str!("../../../plan/tables/format.json")).unwrap();
     let p = hello();
@@ -579,24 +583,25 @@ component App:
         }
         let mut expected = positive.clone();
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
+        if host == AdmissionHost::AndroidCanvas && cfg!(any(not(exact_core_product), exact_vectors))
+        {
+            assert!(matches!(lookup("style.transform"), Some(Lower::Metadata)));
+        } else {
+            expected.remove("style.transform");
+            assert!(lookup("style.transform").is_none());
+        }
         if !apple {
             assert!(matches!(lookup("style.transition"), Some(Lower::Metadata)));
-            for key in ["style.background_image", "style.field_sizing"] {
-                assert!(expected.remove(key), "{key}");
-                assert!(lookup(key).is_none(), "{key}");
-            }
+            let key = "style.background_image";
+            assert!(expected.remove(key), "{key}");
+            assert!(lookup(key).is_none(), "{key}");
         } else {
             expected.extend(pan.map(String::from));
             assert!(matches!(lookup("style.transition"), Some(Lower::Paint(_))));
-            assert!(matches!(
-                lookup("style.field_sizing"),
-                Some(Lower::Style(
-                    exact_core::style_ir::StylePropId::FIELD_SIZING
-                ))
-            ));
         }
         if matches!(host, AdmissionHost::Portable | AdmissionHost::Gtk) {
             for key in [
+                "style.field_sizing",
                 "style.layout_transition",
                 "style.rotate",
                 "style.rotate_axis",
@@ -605,6 +610,10 @@ component App:
                 assert!(lookup(key).is_none(), "{key}");
             }
         } else {
+            assert!(matches!(
+                lookup("style.field_sizing"),
+                Some(Lower::Style(StylePropId::FIELD_SIZING))
+            ));
             for key in ["style.layout_transition", "style.rotate"] {
                 assert!(matches!(lookup(key), Some(Lower::Paint(_))), "{key}");
             }
@@ -622,9 +631,7 @@ component App:
         } else {
             assert!(matches!(
                 lookup("style.control_size"),
-                Some(Lower::Style(
-                    exact_core::style_ir::StylePropId::CONTROL_SIZE
-                ))
+                Some(Lower::Style(StylePropId::CONTROL_SIZE))
             ));
         }
         if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
@@ -1058,28 +1065,8 @@ fn catalog_roles_match_scene_role_ordinals() {
             .map(|(_, i)| *i),
         Some(exact_scene::Role::Tabpanel as u32)
     );
-    #[cfg(any(exact_canvas_images, exact_vectors))]
-    {
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "image")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-        assert_eq!(
-            catalog::ROLES
-                .iter()
-                .find(|(n, _)| *n == "img")
-                .map(|(_, i)| *i),
-            Some(exact_scene::Role::Image as u32)
-        );
-    }
-    #[cfg(not(any(exact_canvas_images, exact_vectors)))]
-    {
-        assert!(catalog::ROLES
-            .iter()
-            .all(|(n, _)| *n != "image" && *n != "img"));
+    for token in ["image", "img"] {
+        assert!(catalog::ROLES.contains(&(token, exact_scene::Role::Image as u32)));
     }
 }
 
@@ -1118,12 +1105,7 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
     )
     .unwrap();
     assert!(wakelock_required(&plan));
-    for (name, host) in [
-        ("UIKit", AdmissionHost::UIKit),
-        ("hostless", AdmissionHost::Portable),
-        ("AppKit", AdmissionHost::AppKit),
-        ("Android", AdmissionHost::AndroidCanvas),
-    ] {
+    for (name, host) in SCREEN_HOSTS {
         for linked in [false, true] {
             let links = DYNAMIC.with_wakelock(linked);
             let missing = links
@@ -1131,17 +1113,61 @@ fn wakelock_is_admitted_only_beside_a_linked_consumer() {
                 .unwrap()
                 .missing
                 .contains_key("prop.wakelock");
-            let admitted = linked && support::WAKE_ROWS;
+            let admitted = linked && support::WAKE_ROWS && host != AdmissionHost::Gtk;
             assert_eq!(missing, !admitted, "{name} linked={linked}");
         }
     }
-    // The column holds the request's string; no other carried property changes its kind.
-    let column = crate::vocab::PropId::Wakelock as u16;
+    check_screen_column(crate::vocab::PropId::Wakelock, support::WAKE_ROWS);
+}
+
+const SCREEN_HOSTS: [(&str, AdmissionHost); 5] = [
+    ("UIKit", AdmissionHost::UIKit),
+    ("hostless", AdmissionHost::Portable),
+    ("AppKit", AdmissionHost::AppKit),
+    ("Android", AdmissionHost::AndroidCanvas),
+    ("GTK", AdmissionHost::Gtk),
+];
+
+fn check_screen_column(prop: crate::vocab::PropId, available: bool) {
+    let column = prop as u16;
     assert!(support::carried(column).is_none());
-    assert!(matches!(
+    assert_eq!(
         support::held_kind(column),
-        Some(exact_core::scene_delta::columns::Kind::Str)
-    ));
+        available.then_some(exact_core::scene_delta::columns::Kind::Str)
+    );
+}
+
+#[cfg(any(not(exact_core_product), exact_vectors))]
+#[test]
+fn android_bakes_only_literal_transforms_inside_an_svg() {
+    let plan = contract::compile(
+        r#"component App:
+  state matrix = "scale(2)"
+  view:
+    svg width=24 height=24 transform="scale(2)":
+      g transform="scale(2)":
+        path transform="skewX(20)" d="M0 0L4 4"
+        rect width=2 height=2 transform=matrix
+"#,
+    )
+    .unwrap();
+    for controls in [0, CONTROLS] {
+        let mut sites = Vec::new();
+        let mut links = DYNAMIC;
+        links.property_mask |= controls;
+        let report = links
+            .admit_on(AdmissionHost::AndroidCanvas, &plan, |site, key| {
+                if let (AdmissionSite::NodeBinding(node, _), "value.style.transform") = (site, key)
+                {
+                    sites.push(node.0);
+                }
+            })
+            .unwrap();
+        assert_eq!(report.used["style.transform"], 4);
+        assert!(!report.missing.contains_key("style.transform"));
+        assert_eq!(report.missing["value.style.transform"], 2);
+        assert_eq!(sites, [0, 3]);
+    }
 }
 
 #[test]

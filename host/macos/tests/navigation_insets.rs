@@ -4,6 +4,29 @@ use exact_macos::{
 };
 use std::path::Path;
 
+#[test]
+fn authored_scroll_positions_select_the_writer_on_both_owners() {
+    let positions = contract::compile(include_str!("mail/positions.contract")).unwrap();
+    for worker in [true, false] {
+        let mut options = MacosAppConfig::defaults_for("positions");
+        options.worker_engine = worker;
+        let selected = select_for_plan(&positions, &options, true);
+        assert_eq!(selected.worker_engine, worker);
+        assert!(selected.native_hints);
+        let (_, links) = emit_links(&selected);
+        assert!(links.contains("revision.scroll_positions"));
+        assert!(links.contains("NSMapTable<SceneScrollView, Write>"));
+    }
+    for axis in ["scrollLeft", "scrollTop"] {
+        let plan = contract::compile(&format!(
+            "component App\n  view\n    scroll height=120 {axis}=0\n      text \"Row\"\n"
+        ))
+        .unwrap();
+        let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("zero"), true);
+        assert!(selected.native_hints && selected.scroll_positions, "{axis}");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
@@ -44,8 +67,18 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
     assert!(input.contains("OutsideOfEventStream, resting: true)"));
     assert!(input.contains("if resting, appDefersRestingPointer(hit) { return }"));
     assert!(!input.contains("SceneScrollView"));
+    let plan =
+        contract::compile("component App\n  view\n    scroll height=120\n      text \"Row\"\n")
+            .unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("plain"), true);
+    let (_, links) = emit_links(&selected);
+    let stub = &links[links.find("struct MacDeferredWrites").unwrap()
+        ..links.find("struct ScrollPositionWrites").unwrap()];
     run_appkit(&[
+        &format!("enum Plain {{\n{stub}\n}}"),
+        include_str!("../swift/MacDeferredWrites.swift"),
         &scroll,
+        include_str!("../swift/StripReader.swift"),
         include_str!("../swift/NoInspectorReader.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
@@ -81,20 +114,23 @@ fn appkit_frame_wakes_follow_the_active_display_link() {
 
 #[cfg(target_os = "macos")]
 fn run_appkit(parts: &[&str]) {
+    run_swift(&parts.join("\n"), None);
+}
+
+#[cfg(target_os = "macos")]
+fn run_swift(source: &str, header: Option<&str>) {
     use std::{fs, process::Command};
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    fs::write(&source, parts.join("\n")).unwrap();
-    let output = Command::new("xcrun")
-        .arg("swift")
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("main.swift"), source).unwrap();
+    let mut compile = Command::new("xcrun");
+    compile.current_dir(dir).args(["swiftc", "main.swift"]);
+    if let Some(text) = header {
+        fs::write(dir.join("Scene.h"), text).unwrap();
+        compile.args(["-import-objc-header", "Scene.h"]);
+    }
+    assert!(compile.status().unwrap().success());
+    assert!(Command::new(dir.join("main")).status().unwrap().success());
 }
 
 #[test]
@@ -122,7 +158,13 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
             .unwrap();
     let simple = select_for_plan(&plain, &cfg, true);
     assert!(!simple.scroll_indicators);
-    assert!(!emit_links(&simple).1.contains("ExactSceneScrollPolicy"));
+    let links = emit_links(&simple).1;
+    assert!(!links.contains("ExactSceneScrollPolicy"));
+    assert!(!links.contains("ExactSceneScrollPosition"));
+    assert!(!links.contains("NSMapTable<SceneScrollView, Write>"));
+    let scroll = include_str!("../swift/Scroll.swift");
+    assert!(!scroll.contains("NSMapTable<SceneScrollView"));
+    assert!(!scroll.contains("var deferredWrite"));
     for attr in exact_schema::safe_area::SCROLL_PROPERTIES {
         let (key, value) = match attr {
             exact_schema::PropId::ScrollInsetAdjustment => ("inset-adjustment", "never"),
@@ -175,10 +217,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
             !edges.is_empty()
         );
     }
-    let dir = tempfile::tempdir().unwrap();
-    let source = dir.path().join("main.swift");
-    std::fs::write(
-        &source,
+    run_swift(
         concat!(
             include_str!("../../../apple/image-pipeline/ImagePixels.swift"),
             include_str!("../swift/IdentifiedView.swift"),
@@ -190,20 +229,7 @@ fn image_extension_follows_the_local_title_bar_with_one_bitmap() {
             include_str!("../swift/ImageEvents.swift"),
             include_str!("ImageResults.swift"),
         ),
-    )
-    .unwrap();
-    let header = dir.path().join("Scene.h");
-    std::fs::write(&header, exact_scene_images::C_HEADER).unwrap();
-    let output = std::process::Command::new("xcrun")
-        .args(["swift", "-import-objc-header"])
-        .arg(header)
-        .arg(source)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        Some(exact_scene_images::C_HEADER),
     );
 }
 

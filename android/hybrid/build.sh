@@ -142,14 +142,16 @@ if [ -n "$export_kit" ] && [ "$use_core:$world_game:$play_input:${CARGO_TARGET_D
     echo "Export a core APK without worlds or Cargo target directory overrides." >&2
     exit 2
 fi
-if [ -n "$play_input" ]; then
-    if [ "$profile:$use_core:$allow_cleartext:$origin_set:$world_game" != "release:1:0:0:" ]; then
-        echo "Play needs a core release without a local origin or world renderer" >&2
-        exit 2
-    fi
+if [ -n "$play_input" ] && [ "$profile:$use_core:$allow_cleartext:$origin_set" != "release:1:0:0" ]; then
+    echo "Play needs a core release without cleartext traffic or a local origin" >&2
+    exit 2
 fi
 
 run_locked_cdylib_build() {
+    if [ -n "$play_input" ]; then
+        export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+        export RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,--build-id=sha1"
+    fi
     python3 - "$@" <<'PYEOF'
 import fcntl, json, os, shutil, subprocess, sys
 from pathlib import Path
@@ -327,10 +329,10 @@ echo "[2/6] Building libexact_android.so (aarch64-linux-android, profile=$profil
 # Decode the plan once. The answers follow the query order.
 host_tool exact-core-link \
     --has-images --has-clock --has-wall-clock --has-app-sources --has-video --has-transforms --has-scroll-snap --has-layout-motion "--has-clipboard-writer=$app_dir/app.json" --has-hrefs --has-vectors --has-fonts \
-    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings \
+    --has-font-typography --material-sp --has-color-scheme --has-accent-color --has-colour-roles --has-dialogs --has-date-picker --has-routes --tier2-text --has-paragraphs --has-wakelock --has-root-settings --has-field-sizing \
     "$stage/assets/app.plan" > "$stage/plan-flags"
 read -r has_images has_clock has_wall_clock has_ibc has_video has_transforms has_scroll_snap has_layout_motion has_clipboard has_hrefs has_vectors has_fonts \
-    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings < "$stage/plan-flags"
+    has_font_typography material_sp has_color_scheme has_accent_color has_colour_roles has_dialogs has_date_picker has_routes has_tier2 has_paragraphs has_wakelock has_root_settings has_field_sizing < "$stage/plan-flags"
 if [ "$material_sp" != 0 ]; then
     has_font_typography=1
     cp "$root/android/hybrid/app/src/material/WindowFont.kt" "$stage/WindowFont.kt"
@@ -396,6 +398,9 @@ if [ "$has_dialogs" = "1" ]; then
 fi
 if [ "$has_date_picker" = 1 ]; then
     rustflags="--cfg exact_date_input $rustflags"
+fi
+if [ "$has_field_sizing" = "1" ]; then
+    rustflags="--cfg exact_field_sizing $rustflags"
 fi
 if [ "$has_predictive_back" = "1" ]; then
     rustflags="--cfg exact_back_fence $rustflags"
@@ -534,9 +539,6 @@ if ! cmp -s "$stage/jni.map" "$jni_map_file" 2>/dev/null; then
     jni_map_tmp=$(mktemp "$storage/.jni-map.XXXXXX")
     cp "$stage/jni.map" "$jni_map_tmp"
     mv "$jni_map_tmp" "$jni_map_file"
-fi
-if [ -n "$play_input" ]; then
-    rustflags="$rustflags -C link-arg=-Wl,--build-id=sha1"
 fi
 # Admit every plan at build time (P13), including the generic engine.
 link_extra_flags=""
@@ -786,6 +788,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$has_dialogs" = "1" ] && [ "$base" = "ExactDialogHostStub.kt" ]; then
         continue
     fi
+    if [ "$has_field_sizing" = "1" ] && [ "$base" = "GrowingFieldStub.kt" ]; then
+        continue
+    fi
     if [ "$has_predictive_back" = "1" ] && [ "$base" = "ExactPredictiveBackStub.kt" ]; then
         continue
     fi
@@ -835,6 +840,9 @@ if [ "$has_dialogs" = "1" ]; then
     set -- "$@" \
         "$root/android/hybrid/app/src/main/java/exact/android/dialogs/ExactDialogHost.kt" \
         "$root/android/hybrid/app/src/main/java/exact/android/dialogs/SheetPredictiveBackState.kt"
+fi
+if [ "$has_field_sizing" = "1" ]; then
+    set -- "$@" "$root/android/hybrid/app/src/main/java/exact/android/fields/GrowingField.kt"
 fi
 if [ "$has_predictive_back" = "1" ]; then
     for pbf in "$root"/android/hybrid/app/src/main/java/exact/android/predictiveback/*.kt; do
@@ -1050,6 +1058,9 @@ compile_host() {
         # All stub helpers in ExactNativeViewHostStub.kt are inline; remove the unreferenced
         # facade class so D8 fallback builds also ship zero native-view or stub classes (P9).
         rm -f "$stage/classes/exact/android/ExactNativeViewHostStubKt.class"
+    fi
+    if [ "$has_field_sizing" = "0" ]; then
+        rm -f "$stage/classes/exact/android/GrowingFieldStubKt.class"
     fi
     (cd "$stage/classes" && zip -q -r "$stage/app-classes.jar" .)
 }

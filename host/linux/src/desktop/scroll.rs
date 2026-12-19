@@ -38,6 +38,49 @@ pub(super) fn mounted_rows(scene: &exact_scene::Snapshot, children: &[u32]) -> O
     (start < end).then_some((start, end))
 }
 
+// Publish a new passive list item as soon as its first button has a name and size.
+pub(super) struct NewRow(Fixed, crate::Rect);
+
+impl NewRow {
+    pub fn put(
+        parent: &Fixed,
+        widget: &Widget,
+        row: &Control,
+        next: Option<&Control>,
+        old: &HashMap<Target, Native>,
+    ) -> Option<Self> {
+        if row.passive
+            && row.role == exact_scene::Role::Listitem
+            && next.is_some_and(|child| {
+                child.parent == Some(row.target)
+                    && child.kind == Kind::Pressable
+                    && child.role == exact_scene::Role::Button
+                    && !child.group
+                    && child.handle.is_none()
+                    && child.sticky.is_none()
+                    && !child.meta.has_gesture
+                    && child.meta.popover.is_none()
+                    && !old.contains_key(&row.target)
+                    && !old.contains_key(&child.target)
+            })
+        {
+            return Some(Self(parent.clone(), row.rect));
+        }
+        parent.put(widget, 0., 0.);
+        None
+    }
+
+    pub fn show(self, row: &Fixed, button: &Widget, rect: crate::Rect) {
+        // The fixed layout already starts a new child at the origin.
+        if rect.x == 0 && rect.y == 0 {
+            button.set_parent(row);
+        } else {
+            row.put(button, rect.x.into(), rect.y.into());
+        }
+        self.0.put(row, self.1.x.into(), self.1.y.into());
+    }
+}
+
 #[derive(Default)]
 struct Rows {
     bounds: Cell<Option<(i32, i32)>>,

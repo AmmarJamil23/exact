@@ -526,49 +526,8 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
-        let mut changed = self.orders_changed(epoch)?;
-        for write in &self.scratch.writes[mark.writes..] {
-            let id = match write {
-                Write::Create(id, _)
-                | Write::Set(id, _)
-                | Write::Property(id, _)
-                | Write::Remove(id) => *id,
-            };
-            #[cfg(debug_assertions)]
-            {
-                self.counters.arena_row_visits += 1;
-            }
-            if !self.arena.contains(id) {
-                return Err(CoreFault::StaleSlot);
-            }
-            if self.scratch.journal.before_node(id.slot, &mut self.nodes)? {
-                self.scratch.touched.try_reserve(1)?;
-                self.scratch.touched.push(id);
-            }
-            match write {
-                Write::Create(_, text) => {
-                    self.nodes.insert(id, (text.clone(), Default::default()))?
-                }
-                Write::Set(_, text) => {
-                    let (_, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    self.nodes.insert(id, (text.clone(), fields.clone()))?;
-                }
-                Write::Property(_, write) => {
-                    let (text, fields) = self.nodes.get(id).ok_or(CoreFault::StaleSlot)?;
-                    let next = self.properties.update(fields, write)?;
-                    self.nodes.insert(id, (text.clone(), next))?;
-                }
-                Write::Remove(_) => {
-                    self.nodes.remove(id).ok_or(CoreFault::StaleSlot)?;
-                    if self.scene.visible(id) {
-                        self.arena
-                            .quarantine_slot(id, epoch, &mut self.scratch.journal)?;
-                    } else {
-                        self.arena.recycle(id, &mut self.scratch.journal)?;
-                    }
-                }
-            }
-        }
+        let mut changed = false;
+        self.prepare_writes(mark.writes..self.scratch.writes.len(), epoch)?;
         let geometry = self
             .scratch
             .journal
@@ -629,6 +588,11 @@ impl CoreSession {
                 &mut self.counters,
             )?;
         }
+        // Every splice has already been validated and staged. Comparing
+        // orders again matters only if no node advanced the head.
+        if !changed {
+            changed = self.orders_changed(epoch)?;
+        }
         self.timers.try_reserve(self.scratch.timers.len())?;
         let additional = self.scratch.effects.len() - mark.effects;
         if self
@@ -649,6 +613,8 @@ impl CoreSession {
 pub enum TimeWrite<'a> {
     Tag(Option<&'a str>),
     Datetime(Option<f64>),
+    Start(Option<f64>),
+    End(Option<f64>),
     Format(Option<&'a str>),
     Removed,
 }
@@ -658,7 +624,7 @@ pub struct Turn<'a> {
     session: &'a mut CoreSession,
     baked: Option<&'a dyn style_ir::literal::Baked>,
     fault: Option<CoreFault>,
-    style_run: Option<(SlotId, layout_seam::InlineChanges)>,
+    style_run: Option<(SlotId, layout_seam::InlineChanges, u8)>,
 }
 impl Turn<'_> {
     /// Use the mounting plan's parsed constants while publishing this turn's fields.
@@ -1060,11 +1026,12 @@ impl Turn<'_> {
                     || (popovers.contains(slot) && alerts.contains(slot)))
         })
     }
-    /// Inspect staged semantic-tag, datetime, time-format, and removal writes in this turn.
+    /// Inspect staged time and interval bindings before publishing the turn.
     pub fn for_each_time_write(
         &self,
         datetime_col: u16,
         format_col: u16,
+        [start, end]: [u16; 2],
         mut f: impl FnMut(SlotId, TimeWrite<'_>),
     ) {
         for write in &self.session.scratch.writes {
@@ -1082,14 +1049,25 @@ impl Turn<'_> {
                 },
                 Write::Property(id, scene_delta::PropertyWrite::Section(staged)) => {
                     if let Some((col, value)) = staged.column() {
-                        if col == datetime_col {
+                        if col == datetime_col || col == start || col == end {
                             let dt = match value {
                                 Some(scene_delta::columns::Value::Float(bits)) => {
                                     Some(f64::from_bits(*bits))
                                 }
                                 _ => None,
                             };
-                            f(*id, TimeWrite::Datetime(dt));
+                            if col == datetime_col {
+                                f(*id, TimeWrite::Datetime(dt));
+                            } else if self.session.layout.is_progress(*id) {
+                                f(
+                                    *id,
+                                    if col == start {
+                                        TimeWrite::Start(dt)
+                                    } else {
+                                        TimeWrite::End(dt)
+                                    },
+                                );
+                            }
                         } else if col == format_col {
                             match value {
                                 Some(scene_delta::columns::Value::Str(t)) => {

@@ -4452,14 +4452,14 @@ exact test: Run authored Contract tests in fresh hostless sessions.
 
 Usage: exact test [file]
 
-Run the selected test file, or app.test.contract, one fresh session per test. Reports failures, injected replies and the journal checkpoint.
+Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run.
 
 Hosts: none; it takes no host.
 Target: <file>, optional. Test file or standalone component file.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.
 Progress: none. Cancellation: instant.
-Refusals: session.no-app, session.refused, verify.false, and the parser's.
+Refusals: session.no-app, session.refused, verify.false, verify.incomplete, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -4502,6 +4502,10 @@ Its result, when it passes:
           },
           "name": {
             "type": "string"
+          },
+          "unknown": {
+            "description": "Why the test could not run.",
+            "type": "string"
           }
         },
         "required": [
@@ -4531,10 +4535,11 @@ exact verify: Check hostless app facts and print a receipt.
 
 Usage: exact verify [--depth <integer>] [--states <integer>] [--merge <string>] [--handle]
 
-Bounded walk checks errors, controls, reachability, URLs, and reply order.
-Exhaustive walks merge and cut no paths. Authored tests in app.test.contract
-use `at`, `before data`, inputs, `expect no requests`, and `expect request`.
-Fresh sessions replay counterexamples. Long walks return a wait handle.
+Walks check errors, controls, reachability, URLs and reply order.
+Exhaustive walks keep every path. In app.test.contract use
+`expect request`, `expect no requests` or `expect fetch "prefix" [method M]`
+with `times == N` or `has header "name"`. Failures replay in fresh sessions.
+Long walks return a handle.
 
 Hosts: none; it takes no host.
 Target: none.
@@ -4817,7 +4822,7 @@ Flags:
 Global flags: --json, --strict, --help.
 Side effects: writes-files, network, spawns.
 Progress: events. Cancellation: per-file.
-Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, and the parser's.
+Refusals: build.release-requires-catalogue-link, build.producer-unavailable, build.signing-unavailable, build.host-unavailable, build.stamp-refused, check.finding, check.warning, and the parser's.
 `exact explain <id>` explains a refusal.
 ```
 
@@ -5154,12 +5159,12 @@ exact push: Check, stage or publish local updates.
 
 Usage: exact push [--set <path>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
 
-Check before signing, then stage. Use --set with --check or --publish for a local origin.
+Check before signing. Verify plan decoding separately for mobile pairs and release sets.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
-  --set <path>  optional. Release set JSON.
+  --set <path>  optional. Release set JSON for --check or --publish.
   --fleet-sha256 <string>  optional. Require this inventory digest and no exclusions.
   --profile <string>  optional. Policy-only distribution profile.
   --bootstrap <path>  optional. Binary delivery.json.
@@ -5168,9 +5173,9 @@ Arguments:
   --expect <string>  optional. Comparison digest from --check.
   --out <string>  optional. Staging directory or local origin.
 Flags:
-  --check    Compare a pair or signed release set.
-  --publish  Switch a checked local release set.
-  --stage    Verify and stage a signed candidate locally.
+  --check    Compare a pair or signed set.
+  --publish  Switch to a checked set.
+  --stage    Verify and stage a signed candidate.
 Global flags: --json, --strict, --help.
 Side effects: writes-files.
 Progress: none. Cancellation: per-file.
@@ -5190,6 +5195,7 @@ Its result, when it passes:
         "target",
         "bootstrap_sha256",
         "bootstrap_provenance",
+        "plan_decoding",
         "recovery",
         "release",
         "manifest_sha256",
@@ -5212,7 +5218,8 @@ Its result, when it passes:
         "excluded",
         "fleet_sha256",
         "comparison",
-        "bootstrap_provenance"
+        "bootstrap_provenance",
+        "plan_decoding"
       ]
     }
   ],
@@ -5245,6 +5252,12 @@ Its result, when it passes:
     },
     "manifest_sha256": {
       "type": "string"
+    },
+    "plan_decoding": {
+      "enum": [
+        "pending",
+        "passed"
+      ]
     },
     "profile": {
       "type": "string"

@@ -1,6 +1,100 @@
 use super::{host, received, sample, Acknowledgement, Engine, Snapshot, Text, Verdict, VIEWPORT};
 use exact_plan::Plan;
 
+#[test]
+fn a_passive_outline_keeps_the_scene_and_descendant_presses_across_remounts() {
+    use exact_engine_api::Event;
+    let render = |style: &str| {
+        let source = r#"component App:
+  state shown = true
+  state count = 0
+  action toggle:
+    shown = !shown
+  action increment:
+    count = count + 1
+  view:
+    column STYLE testId="panel":
+      button "Toggle" press=toggle testId="toggle"
+      view height=4 testId="separator"
+      if shown:
+        for i in range(2) key=i:
+          row STYLE testId=(i == 0 ? "first-row" : "second-row"):
+            button "Add" press=increment testId=(i == 0 ? "first" : "second")
+      text `Count ${count}` testId="count"
+"#
+        .replace("STYLE", style);
+        let plan = Plan::decode(&contract::compile(&source).unwrap().encode()).unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        let mut frames = Vec::new();
+        for (count, mounted, press) in [
+            (0, true, Some("second")),
+            (1, true, Some("toggle")),
+            (1, false, Some("toggle")),
+            (1, true, Some("first")),
+            (2, true, None),
+        ] {
+            let ack = received(&mut engine, &mut scene);
+            let label = super::find(&mut engine, "count").unwrap();
+            assert_eq!(
+                scene.row::<Text>(label).unwrap().1,
+                format!("Count {count}")
+            );
+            assert_eq!(super::find(&mut engine, "first").is_some(), mounted);
+            assert!(super::find(&mut engine, "separator").is_some());
+            frames.push(scene.tables());
+            #[cfg(all(exact_native, exact_host_appkit))]
+            {
+                let mut declared = Vec::new();
+                if !style.is_empty() {
+                    declared.push(super::find(&mut engine, "panel").unwrap());
+                    if mounted {
+                        for id in ["first-row", "second-row"] {
+                            declared.push(super::find(&mut engine, id).unwrap());
+                        }
+                    }
+                }
+                let bit = exact_scene::flag::SUPPRESSFOCUSRING;
+                for item in &mut frames.last_mut().unwrap().items {
+                    let expected = declared.contains(&item.node.node);
+                    assert_eq!(item.node.flags & bit != 0, expected, "{item:?}");
+                    item.node.flags &= !bit;
+                }
+            }
+            assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+            if let Some(id) = press {
+                let node = super::find(&mut engine, id).unwrap();
+                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+            }
+        }
+        frames
+    };
+    let bare = render("");
+    let outlined = render(r#"outline-style="none""#);
+    assert_eq!(outlined, bare);
+}
+
+#[test]
+fn passive_box_selection_exclusion_keeps_the_bare_scene() {
+    let render = |style: &str| {
+        let plan = contract::compile(&format!(
+            "component App:\n  view:\n    column {style}:\n      text \"Caption\"\n"
+        ))
+        .unwrap();
+        let mut engine = exact_core_engine::CoreEngine::new(plan, 1, host(VIEWPORT)).unwrap();
+        engine.open("/").unwrap();
+        let mut scene = Snapshot::default();
+        received(&mut engine, &mut scene);
+        let root = scene.tables().roots[0];
+        let label = scene.item(root).unwrap().children[0];
+        assert_eq!(scene.row::<Text>(label).unwrap().1, "Caption");
+        scene.tables()
+    };
+    assert_eq!(render(r#"user-select="none""#), render(""));
+}
+
 #[cfg(exact_typography)]
 #[test]
 fn shown_hyphens_match_the_paragraph_without_changing_source_offsets() {
@@ -956,4 +1050,26 @@ fn live_border_and_label_commit_together_on_press() {
         );
     }
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn timed_progress_publishes_the_fraction_in_the_applied_scene() {
+    let plan = contract::compile("component App\n  view\n    progress start=0 end=2000\n").unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let first = received(&mut engine, &mut scene);
+    assert_eq!(engine.acknowledge(first), Verdict::Accepted);
+    assert_eq!(
+        engine.post(exact_engine_api::Event::Clock { by_ms: Some(1000.) }),
+        Verdict::Queued
+    );
+    assert_eq!(engine.run(), Verdict::Accepted);
+    received(&mut engine, &mut scene);
+    let bar = scene
+        .row::<exact_scene::Authored>(scene.tables().roots[0])
+        .unwrap()
+        .0;
+    assert_ne!(bar.state & exact_scene::state::VALUED, 0);
+    assert_eq!(bar.value, 500_000);
 }

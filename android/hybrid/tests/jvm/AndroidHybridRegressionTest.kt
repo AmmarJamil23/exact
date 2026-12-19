@@ -53,6 +53,7 @@ object AndroidHybridRegressionTest {
         }
         testMeasurementKeepRules(java.io.File(args.single()).readText())
         testUnboxedFieldDispatch()
+        testFieldResults()
         testOwnerGateCommands()
         testOwnerResultsBeforeDraw()
         testVectorIconReuse()
@@ -98,6 +99,7 @@ object AndroidHybridRegressionTest {
         testKeptSnapshotReplacement()
         testRootSettingsEntry()
         testNativeViewAndVideoGeometryProjectionParity()
+        testGrowingFieldSizing()
         Wave3AccessibilityTest.runAll()
         println("AndroidHybridRegressionTest passed")
     }
@@ -163,6 +165,10 @@ object AndroidHybridRegressionTest {
             check(params[0] == Int::class.java && params[1] == Long::class.java &&
                 params[2] == Int::class.java && params[4] == Boolean::class.java
             ) { "Boxed field dispatch in $name: ${params.toList()}" }
+            val result = params.last().declaredMethods.single { it.name == "invoke" }
+            check(result.parameterTypes.contentEquals(arrayOf(Int::class.java, Boolean::class.java, Boolean::class.java))) {
+                "Boxed field result in $name: $result"
+            }
         }
     }
 
@@ -185,6 +191,37 @@ object AndroidHybridRegressionTest {
         check(owner.submitSync { 5 } == null)
         check(closed.await(5, TimeUnit.SECONDS))
         requireHybridEquals(listOf(1, 2, 3, 4), seen, "owner commands before teardown")
+    }
+
+    private fun testFieldResults() {
+        var destroyed = false
+        val fields = FieldResults { destroyed }
+        val messages = ArrayDeque<Runnable>()
+        val results = OwnerResults { messages.addLast(it) }
+        val seen = mutableListOf<Triple<Int, Boolean, Boolean>>()
+        fun send(seq: Long, gen: Int, accepted: Boolean, queued: Boolean) {
+            results.post(fields.Result(seq, gen, accepted, queued) { g, a, q -> seen.add(Triple(g, a, q)) })
+        }
+        send(0, 5, false, true)
+        send(21, 6, true, false)
+        send(21, 7, false, false)
+        send(22, 8, true, true)
+        check(seen.isEmpty())
+        results.beforeDraw()
+        fields.flushThrough(20)
+        check(seen == listOf(Triple(5, false, true)))
+        fields.flushThrough(21)
+        fields.flushThrough(21)
+        check(seen == listOf(Triple(5, false, true), Triple(6, true, false), Triple(7, false, false)))
+        fields.flushThrough(22)
+        check(seen.size == 4 && seen.last() == Triple(8, true, true))
+        messages.removeFirst().run()
+        send(0, 9, true, false)
+        send(23, 10, true, false)
+        destroyed = true
+        messages.removeFirst().run()
+        fields.flushThrough(23)
+        check(seen.size == 4)
     }
 
     private fun testOwnerResultsBeforeDraw() {
@@ -949,23 +986,30 @@ object AndroidHybridRegressionTest {
             flags = FLAG_FIELD_MULTILINE
         }
         scene.nodes[1] = area
-        fun update(tag: Int) {
+        fun update(tag: Int, traits: Int = 7) {
             val buf = ByteBuffer.allocate(96).order(ByteOrder.LITTLE_ENDIAN)
             buf.putLong(1L).putInt(1).put(0.toByte())
             buf.putInt(1).putInt(1).putInt(0).putInt(0)
             buf.putInt(1).putInt(1).put(MASK_META_STR.toByte())
             repeat(4) { buf.putInt(0) }
-            buf.put(tag.toByte()).putInt(7).putInt(0)
+            buf.put(tag.toByte()).putInt(traits).putInt(0)
             if (tag == 3) buf.putFloat(3f).putFloat(7f).putFloat(5f).putFloat(19f)
             repeat(4) { buf.putInt(0) }
             scene.applyDelta(buf.bytes())
         }
-        update(3)
+        val growing = 7 or (1 shl 19)
+        update(3, growing)
+        check(area.growsWithContent)
         val field = checkNotNull(area.fieldHints)
         check(field.top == 3f && field.right == 7f && field.bottom == 5f && field.left == 19f)
         update(1)
+        check(!area.growsWithContent)
         val plain = checkNotNull(area.fieldHints)
         check(plain.traits == 7 && plain.top == 0f && plain.bottom == 0f && plain.left == 0f && plain.right == 0f)
+        update(1, growing)
+        check(area.growsWithContent)
+        area.flags = 0
+        check(!area.growsWithContent)
 
         // At 450 dpi the 47 px row leaves no room for TextView's 11 px scroll margin.
         for (top in listOf(94, 0, 47)) {

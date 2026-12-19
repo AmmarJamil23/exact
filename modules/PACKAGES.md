@@ -15,10 +15,14 @@ module](AUTHORING.md).
 ## Where packages run
 
 Standard packages run on the web. On iOS, Android, macOS and Linux,
-`exact check` refuses a call to a standard package, for example with
-"ios host does not admit `modules.send`". The one exception is
-`writeText` from `@exact/clipboard`, called as a statement. For other
-device features on those targets, build an app-owned module.
+`exact check` refuses calls to standard packages except `writeText`
+from `@exact/clipboard` called as a statement. For other device features
+on those targets, [build an app-owned module](AUTHORING.md).
+
+When `exact check ios` reports `modules.send`, it names each operation
+the host cannot run, even if you imported it under an alias. Adding a
+grant cannot supply a missing implementation. The JSON finding groups
+the related command, send and completion errors under `consequences`.
 
 Some packages also name targets that they do not support. `exact check`
 refuses a call on those targets with `contract-module-target-unsupported`.
@@ -282,13 +286,14 @@ Schedules local notifications.
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
-`PushSubscription` is `{ token: string, apnsEnvironment: string? }`. On
-Android, `permissions` needs `android.permission.POST_NOTIFICATIONS` for
-`scheduleLocal`, and `subscribePush` and `unsubscribePush` are refused with
-`contract-module-target-unsupported`. On the web, `scheduleLocal` shows a
-notification only when the site already has notification permission, and no
-operation asks for it. `subscribePush` and `unsubscribePush` pass
-`exact check` on the web but fail at runtime.
+`PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
+On the web, `scheduleLocal` requires notification permission for the site.
+The package does not request it. On Android, add
+`android.permission.POST_NOTIFICATIONS` to `permissions` for `scheduleLocal`.
+
+Web and Android target checks and builds refuse `subscribePush` and
+`unsubscribePush` with `contract-module-target-unsupported`. Windows, macOS
+and Linux have no notification provider and refuse all three operations.
 
 ### `@exact/oauth`
 
@@ -321,6 +326,11 @@ it from an action that a person starts. For `queryLibrary`, add
 `NSPhotoLibraryUsageDescription` under `apple.permissions`. Android refuses
 `queryLibrary` with `contract-module-target-unsupported`. On the web,
 `queryLibrary` passes `exact check` but fails at runtime. Not on Linux.
+
+On iOS, if the images are in Files, use
+`input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
+The document picker passes the selected files to
+`action picked(files: Picked[])`. The Photos library needs a separate picker.
 
 ### `@exact/sign-in`
 

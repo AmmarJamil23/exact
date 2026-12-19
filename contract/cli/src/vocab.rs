@@ -467,7 +467,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         for line in attr_detail(name, &a) {
             println!("  {line}");
         }
-        if let Some(note) = frames::note(name).or_else(|| vocab::screen_lock_note(name)) {
+        if let Some(note) = frames::note(name).or_else(|| vocab::host_note(name)) {
             println!("  {note}");
         }
         if let Some(only) = only_on(name) {
@@ -482,13 +482,8 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         if name == "markup" {
             println!("  \"markdown\" or \"none\" (the default): a `text` reads its string as Markdown, a `textarea` edits it (LLP 1045)");
         }
-        if matches!(name, "intersect" | "intersect-margin") {
-            println!("  IntersectionObserver: nearest scroller or viewport, threshold 0; mount and enter/leave. Optional final IntersectionObserverEntry: isIntersecting (bool), intersectionRatio (number). intersect-margin is a literal 1–4 px/% rootMargin, default 0px. Browser executors and shared AppKit/UIKit/Linux layout/scroll delivery; native geometry qualification remains open, see LLP 1001 for geometry deviations (LLP 1005).");
-        }
         if matches!(name, "reachstart" | "reachend") {
             println!("  {}", vocab::collection_edge_refusal(name));
-        }
-        if matches!(name, "reachstart" | "reachend") {
             println!("  {REACH_MARGIN}");
         }
         if name == "resize" {
@@ -567,8 +562,7 @@ fn one_text(name: &str, shown: &mut Shown) -> bool {
         );
     }
     if let Some(open) = open {
-        // A hyphenated name such as `outline-width` may be a missing CSS property:
-        // name that possibility before suggesting a module.
+        // An author looking up a CSS property may never have intended a module.
         if open == vocab::MODULE_NOTE {
             println!("{name}: not a built-in tag or attribute, so a built-in tag refuses an attribute of that name; {open}");
         } else {
@@ -1094,7 +1088,7 @@ fn attr_json(name: &str, a: &AttrTarget) -> Value {
     if let Some(only) = only_on(name) {
         doc["only"] = only.into();
     }
-    if let Some(note) = frames::note(name).or_else(|| vocab::screen_lock_note(name)) {
+    if let Some(note) = frames::note(name).or_else(|| vocab::host_note(name)) {
         let key = if doc.get("note").is_some() {
             "iframe"
         } else {

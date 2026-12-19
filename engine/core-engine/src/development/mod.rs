@@ -436,16 +436,14 @@ impl CoreEngine {
         test: bool,
     ) -> Result<Self, String> {
         use exact_core_plan::StyleColumn;
-        // A hostless test reads the wake result, so it admits `wakelock`.
-        let hostless =
-            test && exact_core_plan::PLACES && exact_core_plan::lists::uses_window(&app.plan);
+        let hostless = test && exact_core_plan::lists::uses_window(&app.plan);
         let links = |column| {
             let mut links =
                 exact_core_link::development(&app.plan, column, accounts).with_wakelock(true);
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
-            links
+            links.with_orientationlock(!accounts)
         };
         let start = |column, links| {
             let host = HostInputs {
@@ -692,6 +690,7 @@ where
                     exact_scene::NativeEvent::IntrinsicSize => return None,
                     exact_scene::NativeEvent::Submit => EventKind::Submit,
                     exact_scene::NativeEvent::Refresh => EventKind::Refresh,
+                    exact_scene::NativeEvent::ScrollDragStart => EventKind::Scrolldragstart,
                 },
             ),
             Event::KeyboardHeight { points }
@@ -1311,7 +1310,7 @@ fn subject_reads(
         (BTreeSet::new(), BTreeSet::new(), vec![(code, frames.len())]);
     while let Some((code, depth)) = todo.pop() {
         let Ok(code) =
-            exact_plan::bytecode::instructions(plan.code(code)).collect::<Result<Vec<_>, _>>()
+            exact_plan::bytecode::instructions(&plan.code_at(code)).collect::<Result<Vec<_>, _>>()
         else {
             continue;
         };

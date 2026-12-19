@@ -706,9 +706,7 @@ fn project<const MOTION: bool>(
         Some(ground.unwrap_or_else(|| crate::Frame {
             width: host.view.size.0,
             height: host.view.size.1,
-            pixels: vec![crate::frame::opaque(
-                palette.role(exact_scene::ColourRole::Canvas).unwrap(),
-            )],
+            pixels: vec![crate::frame::opaque(palette.canvas())],
         })),
         Vec::new(),
         &mut paint::Scoped(|id, kind, rect, palette| {
@@ -717,6 +715,7 @@ fn project<const MOTION: bool>(
         batch.then_some(&mut *fills),
         &|id| effects.get(id),
         None,
+        Default::default(),
     );
     if !fills.is_empty() {
         limit_fills(&mut staged.frame, fills);
@@ -911,11 +910,11 @@ pub(super) fn drive<const MOTION: bool, B: Backend>(
                     if draining {
                         break;
                     }
-                    match account::wait(&events, host.deadline(), clock()) {
+                    match account::wait(&events, &frames, host, clock()) {
                         Action::End => break,
                         Action::Appearance(current) => system = current,
                         Action::Image(url, serial, image) => cache.finish(url, serial, image),
-                        size @ Action::Size(..) => host.input(size)?,
+                        action @ (Action::Size(..) | Action::Retry(_)) => host.input(action)?,
                         _ => host.settle()?,
                     }
                     continue;
