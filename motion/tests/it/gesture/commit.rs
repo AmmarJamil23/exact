@@ -8,27 +8,25 @@ use exact_motion::gesture::{
 use exact_motion::{Change, Engine, Property, Value};
 
 fn seed_all(engine: &mut Engine, node: u64, height: Option<f64>) {
-    for (p, v) in [
-        (Property::Translate, Value::new(0.0, 0.0)),
-        (Property::Scale, Value::new(1.0, 0.0)),
-        (Property::Rotate, Value::new(0.0, 0.0)),
-        (Property::Opacity, Value::new(1.0, 0.0)),
-    ] {
+    seed_offset(engine, node, height, Value::ZERO);
+}
+
+fn seed_offset(engine: &mut Engine, node: u64, height: Option<f64>, offset: Value) {
+    let slots = [
+        (Property::Translate, offset),
+        (Property::Scale, Value::scalar(1.)),
+        (Property::Rotate, Value::ZERO),
+        (Property::Opacity, Value::scalar(1.)),
+    ];
+    for (property, value) in slots
+        .into_iter()
+        .chain(height.map(|h| (Property::Height, Value::scalar(h))))
+    {
         engine
             .observe(Change {
                 node,
-                property: p,
-                value: v,
-                velocity: None,
-            })
-            .unwrap();
-    }
-    if let Some(h) = height {
-        engine
-            .observe(Change {
-                node,
-                property: Property::Height,
-                value: Value::scalar(h),
+                property,
+                value,
                 velocity: None,
             })
             .unwrap();
@@ -386,17 +384,8 @@ fn a_pan_moves_the_node_from_where_it_catches_it() {
 
     let mut engine = Engine::new();
     let mut rt = GestureRuntime::new();
-    seed_all(&mut engine, 8, None);
     let authored = Value::four(40.0, -12.0, 10.0, -5.0);
-    engine
-        .observe(Change {
-            node: 8,
-            property: Property::Translate,
-            value: authored,
-            velocity: None,
-        })
-        .unwrap();
-    engine.frame();
+    seed_offset(&mut engine, 8, None, authored);
     rt.register_dsl(8, "pan(any)").unwrap();
 
     let sample = |phase, x, y, time| PointerSample::new(1, phase, x, y, time);
@@ -546,4 +535,83 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         "{:?}",
         rel[0].kind
     );
+}
+
+#[test]
+fn photo_paging_reports_a_single_finger_before_the_transform() {
+    use GestureCommitKind::{PanRelease, TransformRelease};
+    use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
+
+    for end in [None, Some(Up), Some(Cancel), Some(LostCapture)] {
+        let mut engine = Engine::new();
+        let mut rt = GestureRuntime::new();
+        seed_offset(&mut engine, 1, None, Value::new(-25., 12.));
+        rt.register_dsl(
+            1,
+            "pan(x,pointers=1..2); photo-transform(cx=100,cy=50); pinch(min-delta=0);
+             simultaneous(0,1); simultaneous(1,2); exclusive(2,0)",
+        )
+        .unwrap();
+        let mut time = 0.;
+        let mut run = |trace: &[(u32, PointerPhase, f64)]| {
+            let mut releases = Vec::new();
+            let mut peak = 1_f64;
+            for &(id, phase, x) in trace {
+                time += 0.05;
+                let sample = PointerSample::new(id, phase, x, 50., time);
+                let events = if phase == Down {
+                    rt.step_down(sample, &[1], &mut engine)
+                } else {
+                    rt.step(sample, &mut engine)
+                }
+                .unwrap();
+                releases.extend(commits(&events).into_iter().map(|c| c.kind));
+                peak = peak.max(engine.value(1, Property::Scale).unwrap().x);
+            }
+            (releases, peak)
+        };
+        let drag = [(1, Down, 150.), (1, Move, 144.), (1, Move, 48.)];
+        run(&drag);
+        let Some(end) = end else {
+            let (releases, _) = run(&[(1, Up, 48.)]);
+            let [PanRelease { .. }, TransformRelease { x, y, scale, .. }] = releases.as_slice()
+            else {
+                panic!("{releases:?}");
+            };
+            assert_eq!((*x, *y, *scale), (-121., 12., 1.));
+            continue;
+        };
+        let (releases, peak) = run(&[
+            (2, Down, 128.),
+            (2, Move, 224.),
+            (2, Move, 128.),
+            (1, end, 48.),
+        ]);
+        assert!((peak - 2.2).abs() < 1e-6, "{peak}");
+        assert!(!releases.iter().any(|c| matches!(c, PanRelease { .. })));
+        // Neither replacement may start a fresh page turn while a finger remains.
+        let (releases, _) = run(&[
+            (3, Down, 224.),
+            (3, Move, 120.),
+            (2, Up, 128.),
+            (4, Down, 224.),
+            (4, Move, 210.),
+            (4, Move, 120.),
+            (4, Up, 120.),
+            (3, Up, 120.),
+        ]);
+        assert!(
+            !releases.iter().any(|c| matches!(c, PanRelease { .. })),
+            "{releases:?}"
+        );
+        run(&drag);
+        let (releases, _) = run(&[(1, Up, 48.)]);
+        assert!(
+            matches!(
+                releases.as_slice(),
+                [PanRelease { .. }, TransformRelease { .. }]
+            ),
+            "{releases:?}"
+        );
+    }
 }

@@ -119,9 +119,6 @@ struct ActiveTransform {
     pair: TransformHold,
     rotate_token: Option<HoldToken>,
     caught_translate: Value,
-    caught_scale: f64,
-    anchor_translate: [f64; 2],
-    anchor_scale: f64,
     anchor_focal: [f64; 2],
     last_pan_tr: [f64; 2],
     last_pinch_scale: f64,
@@ -155,6 +152,7 @@ enum RegisteredProgram {
         gesture_id: GestureId,
         node: u64,
         active: Option<HoldStart>,
+        release_only: bool,
     },
 }
 
@@ -234,7 +232,7 @@ impl GestureRuntime {
         let parsed = parse_gesture_dsl(dsl)?;
         let program = self.next_program_id;
         let gesture = self.arena.next_gesture_id;
-        self.register_clauses(node, parsed).inspect_err(|_| {
+        self.register_clauses(node, &parsed).inspect_err(|_| {
             // New IDs have no contacts or holds until registration returns.
             while self.next_program_id > program {
                 self.programs.remove(&ProgramId(self.next_program_id));
@@ -249,21 +247,18 @@ impl GestureRuntime {
         })
     }
 
-    fn register_clauses(
+    pub(super) fn register_clauses(
         &mut self,
         node: u64,
-        parsed: GestureDsl,
+        parsed: &GestureDsl,
     ) -> Result<Vec<ProgramId>, GestureError> {
         let mut program_ids = Vec::with_capacity(parsed.clauses.len());
-        let mut clause_gids = Vec::with_capacity(parsed.clauses.len());
+        let mut groups = Vec::with_capacity(parsed.clauses.len());
 
-        for clause in parsed.clauses {
-            let (pid, gid) = match clause {
-                GestureClause::Program(prog) => {
-                    let pid = self.register(prog.with_node(node))?;
-                    let gid = self.primary_gesture_id(pid).expect("registered program");
-                    (pid, gid)
-                }
+        for (i, clause) in parsed.clauses.iter().cloned().enumerate() {
+            let before = self.arena.next_gesture_id;
+            let pid = match clause {
+                GestureClause::Program(prog) => self.register(prog.with_node(node))?,
                 GestureClause::Recognizer { mut spec, scroll } => {
                     if let Some(feel) = self.feel {
                         match &mut spec {
@@ -280,6 +275,10 @@ impl GestureRuntime {
                         .next_program_id
                         .checked_add(1)
                         .ok_or(GestureError::RecognizerLimitExceeded)?;
+                    // A simultaneous photo already drives Translate. A second hold
+                    // would reset its caught offset on the very first pan sample.
+                    let release_only =
+                        matches!(spec, GestureSpec::Pan { .. }) && parsed.shares_transform(i);
                     let gid = self.arena.register(node, spec, scroll)?;
                     self.next_program_id = next;
                     let pid = ProgramId(next);
@@ -291,16 +290,17 @@ impl GestureRuntime {
                             gesture_id: gid,
                             node,
                             active: None,
+                            release_only,
                         },
                     );
-                    (pid, gid)
+                    pid
                 }
             };
             program_ids.push(pid);
-            clause_gids.push(gid);
+            groups.push(before + 1..=self.arena.next_gesture_id);
         }
 
-        add_relations(&mut self.arena, &parsed.relations, &clause_gids)?;
+        add_relations(&mut self.arena, &parsed.relations, &groups)?;
         Ok(program_ids)
     }
 
@@ -648,6 +648,9 @@ impl GestureRuntime {
                 out,
             ),
             RegisteredProgram::Recognizer {
+                release_only: true, ..
+            } if ev.kind != GestureEventKind::Ended => Ok(()),
+            RegisteredProgram::Recognizer {
                 id, node, active, ..
             } => super::commit::apply_recognizer_event(*id, *node, active, ev, now_s, engine, out),
         }
@@ -980,7 +983,7 @@ fn apply_transform_event(
         return Ok(());
     }
     match ev.kind {
-        GestureEventKind::Began => {
+        GestureEventKind::Began if !is_pinch || active.is_none() => {
             if active.is_none() {
                 if engine.value(program.node, Property::Translate).is_none() {
                     return Err(GestureError::UnobservedSlot {
@@ -1029,9 +1032,6 @@ fn apply_transform_event(
                     pair,
                     rotate_token,
                     caught_translate: t,
-                    caught_scale: s,
-                    anchor_translate: [t.x, t.y],
-                    anchor_scale: s,
                     anchor_focal: focal,
                     last_pan_tr: [0.0, 0.0],
                     last_pinch_scale: 1.0,
@@ -1066,8 +1066,6 @@ fn apply_transform_event(
                 });
             } else if let Some(a) = active.as_mut() {
                 // Additional recognizer joined: re-anchor focal/translate/scale/rotate cleanly.
-                a.anchor_translate = a.cur_translate;
-                a.anchor_scale = a.cur_scale;
                 if is_pan {
                     a.pan_active = true;
                     if let GesturePayload::Pan {
@@ -1076,13 +1074,6 @@ fn apply_transform_event(
                     {
                         a.anchor_focal = [x, y];
                         a.last_pan_tr = translation;
-                    }
-                }
-                if is_pinch {
-                    a.pinch_active = true;
-                    if let GesturePayload::Pinch { focal, scale, .. } = ev.payload {
-                        a.anchor_focal = focal;
-                        a.last_pinch_scale = scale;
                     }
                 }
                 if is_rotate {
@@ -1099,7 +1090,7 @@ fn apply_transform_event(
                 }
             }
         }
-        GestureEventKind::Changed => {
+        GestureEventKind::Began | GestureEventKind::Changed => {
             let Some(a) = active.as_mut() else {
                 return Ok(());
             };
@@ -1110,11 +1101,17 @@ fn apply_transform_event(
                     a.last_pan_tr = translation;
                     a.cur_translate[0] += dx;
                     a.cur_translate[1] += dy;
-                    a.anchor_translate = a.cur_translate;
                     a.anchor_focal[0] += dx;
                     a.anchor_focal[1] += dy;
                 }
                 GesturePayload::Pinch { focal, scale, .. } => {
+                    // A pinch joining an active pan already has a scale relative to
+                    // the original span. The pan has moved the midpoint.
+                    if ev.kind == GestureEventKind::Began {
+                        a.pinch_active = true;
+                        a.anchor_focal = focal;
+                        a.last_pinch_scale = 1.;
+                    }
                     let ratio = (scale / a.last_pinch_scale.max(1e-6)).max(1e-6);
                     a.last_pinch_scale = scale;
                     let (next_scale, k) = if rotate_id.is_none() {
@@ -1209,9 +1206,6 @@ fn apply_transform_event(
                 a.rotate_active = false;
             }
             if a.pan_active || a.pinch_active || a.rotate_active {
-                // Surviving gesture continues smoothly; re-anchor.
-                a.anchor_translate = a.cur_translate;
-                a.anchor_scale = a.cur_scale;
                 return Ok(());
             }
             let a = active.take().unwrap();
@@ -1320,7 +1314,6 @@ fn apply_transform_event(
                 return Ok(());
             };
             cancel_transform_pair(engine, a.pair, a.rotate_token, now_s);
-            let _ = a.caught_scale;
             out.push(GestureProgramEvent::Lifecycle {
                 program_id: pid,
                 node: program.node,

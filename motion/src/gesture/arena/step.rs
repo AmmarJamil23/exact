@@ -61,12 +61,8 @@ impl GestureArena {
                         GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. }
                     )
                 {
-                    let surviving: Vec<ContactKey> = rec.retired.iter().copied().collect();
-                    rec.retired.clear();
                     rec.reset_cycle();
-                    for s in surviving {
-                        rec.bound.insert(s);
-                    }
+                    rec.bound.append(&mut rec.retired);
                 }
                 candidates.push(rec.id);
             }
@@ -87,14 +83,24 @@ impl GestureArena {
         let mut newly_qualified = Vec::new();
 
         for id in candidates {
-            let blocked_by_seq = self.first_latched_by_sequence(id);
-            if blocked_by_seq {
+            if self.first_latched_by_sequence(id) {
                 continue;
             }
-            let Some(rec) = self.recognizers.get(&id) else {
-                continue;
-            };
-            if rec.state.is_terminal() || rec.retired.contains(&key) {
+            let rec = &self.recognizers[&id];
+            if rec.state.is_terminal() {
+                // A replacement can outlive both contacts that cancelled the paging pan.
+                if !rec.retired.is_empty()
+                    && matches!(rec.spec, GestureSpec::Pan { .. })
+                    && self.exclusive.iter().any(|&(winner, loser)| {
+                        loser == id
+                            && self.recognizers[&winner].spec
+                                == GestureSpec::Pinch {
+                                    min_scale_delta: 0.,
+                                }
+                    })
+                {
+                    self.recognizers.get_mut(&id).unwrap().retired.insert(key);
+                }
                 continue;
             }
             match rec.spec.clone() {
@@ -226,7 +232,7 @@ impl GestureArena {
                         }
                     }
                 }
-                GestureSpec::Pinch { .. } => {
+                GestureSpec::Pinch { min_scale_delta } => {
                     let rec = self.recognizers.get_mut(&id).unwrap();
                     if rec.bound.len() >= 2 {
                         continue; // Ignore 3rd finger while pinned pair lives.
@@ -252,9 +258,9 @@ impl GestureArena {
                                 *focal = f;
                                 if span >= MIN_PINCH_SPAN {
                                     *anchor = Some((span, f));
-                                    if rec.photo_handle {
-                                        newly_qualified.push(id);
-                                    }
+                                }
+                                if min_scale_delta == 0. || (rec.photo_handle && anchor.is_some()) {
+                                    newly_qualified.push(id);
                                 }
                             }
                             tracker.reset();
@@ -988,15 +994,7 @@ impl GestureArena {
         let payload = rec.current_payload(now_s);
         rec.state = RecState::Ended;
         rec.last_payload = Some(payload);
-        let live: Vec<ContactKey> = rec.bound.iter().copied().collect();
-        rec.bound.clear();
-        let still_live: Vec<ContactKey> = live
-            .into_iter()
-            .filter(|&k| self.is_contact_live(k))
-            .collect();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
-            rec.retired.extend(still_live);
-        }
+        rec.retired.append(&mut rec.bound);
         out.push(GestureEvent {
             gesture_id: id,
             node,
@@ -1046,15 +1044,7 @@ impl GestureArena {
         } else {
             RecState::Failed
         };
-        let live: Vec<ContactKey> = rec.bound.iter().copied().collect();
-        rec.bound.clear();
-        let still_live: Vec<ContactKey> = live
-            .into_iter()
-            .filter(|&k| self.is_contact_live(k))
-            .collect();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
-            rec.retired.extend(still_live);
-        }
+        rec.retired.append(&mut rec.bound);
         if was_active {
             out.push(GestureEvent {
                 gesture_id: id,
@@ -1101,15 +1091,7 @@ impl GestureArena {
             return;
         }
         rec.state = RecState::Failed;
-        let live: Vec<ContactKey> = rec.bound.iter().copied().collect();
-        rec.bound.clear();
-        let still_live: Vec<ContactKey> = live
-            .into_iter()
-            .filter(|&k| self.is_contact_live(k))
-            .collect();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
-            rec.retired.extend(still_live);
-        }
+        rec.retired.append(&mut rec.bound);
         newly_failed.push(id);
         for seq in &mut self.sequences {
             if seq.second == id {
@@ -1157,7 +1139,7 @@ impl GestureArena {
         }
         let (is_tap, has_live_bound) = {
             let rec = &self.recognizers[&waiter];
-            let live = rec.bound.iter().any(|k| self.is_contact_live(*k));
+            let live = !rec.bound.is_empty();
             (matches!(rec.spec, GestureSpec::Tap { .. }), live)
         };
         if is_tap || has_live_bound {
@@ -1277,12 +1259,7 @@ impl GestureArena {
         Some((focal, span, angle))
     }
 
-    fn is_contact_live(&self, key: ContactKey) -> bool {
-        self.contacts
-            .get(&key.pointer_id)
-            .is_some_and(|c| c.key == key)
-    }
-
+    // Both sets contain only live generations, so retirement can move the whole set.
     fn prune_retired_contact(&mut self, key: ContactKey) {
         for rec in self.recognizers.values_mut() {
             rec.retired.remove(&key);
