@@ -3,6 +3,40 @@ use super::{validate_json_value, DoorError, DoorTraceEvent, ModuleDoor, PROTOCOL
 use crate::lease::{HostCoordinatorRegistry, LeaseId};
 use exact_module_schema::{evaluate_response_predicate, ResponsePredicate};
 use serde_json::Value as Json;
+use std::collections::BTreeSet;
+
+/// Compact set of monotonically-issued request IDs that stays O(1) memory for
+/// sequential completions while preserving exact set semantics for out-of-order IDs.
+#[derive(Default)]
+pub(crate) struct CompactIdSet {
+    contiguous_through: u64,
+    above: BTreeSet<u64>,
+}
+
+impl CompactIdSet {
+    pub(crate) fn contains(&self, id: u64) -> bool {
+        (id != 0 && id <= self.contiguous_through) || self.above.contains(&id)
+    }
+
+    pub(crate) fn insert(&mut self, id: u64) {
+        if id == 0 {
+            self.above.insert(0);
+            return;
+        }
+        if id <= self.contiguous_through {
+            return;
+        }
+        if id == self.contiguous_through + 1 {
+            self.contiguous_through += 1;
+            while self.above.first().copied() == Some(self.contiguous_through + 1) {
+                self.above.pop_first();
+                self.contiguous_through += 1;
+            }
+        } else {
+            self.above.insert(id);
+        }
+    }
+}
 
 impl ModuleDoor {
     /// Registers optional relational `response_predicates` for `(package_id, operation)` (`LLP 1196` D4).
@@ -11,10 +45,13 @@ impl ModuleDoor {
         package_id: impl Into<String>,
         predicates: Vec<ResponsePredicate>,
     ) {
-        let pkg = package_id.into();
+        let pkg_map = self
+            .response_predicates
+            .entry(package_id.into())
+            .or_default();
         for pred in predicates {
-            self.response_predicates
-                .entry((pkg.clone(), pred.operation.clone()))
+            pkg_map
+                .entry(pred.operation.clone())
                 .or_default()
                 .push(pred);
         }
@@ -61,7 +98,7 @@ impl ModuleDoor {
         mutated: bool,
         value: Option<&Json>,
     ) -> (Result<(), DoorError>, Vec<(u64, LeaseId)>) {
-        if self.resolved_calls.contains(&request_id) {
+        if self.resolved_calls.contains(request_id) {
             return (
                 Err(DoorError::DuplicateResolution { request_id }),
                 Vec::new(),
@@ -91,12 +128,16 @@ impl ModuleDoor {
             if let Err(error) = validate_json_value(schema, "result", &op.result, value) {
                 return (Err(error), Vec::new());
             }
-            let key = (call.package_id.clone(), call.operation.clone());
-            if let Some(pred) = self.response_predicates.get(&key).and_then(|preds| {
-                preds.iter().find(|pred| {
-                    pred.admission && !evaluate_response_predicate(pred, &call.args, value)
+            if let Some(pred) = self
+                .response_predicates
+                .get(&call.package_id)
+                .and_then(|ops| ops.get(&call.operation))
+                .and_then(|preds| {
+                    preds.iter().find(|pred| {
+                        pred.admission && !evaluate_response_predicate(pred, &call.args, value)
+                    })
                 })
-            }) {
+            {
                 let reason = format!(
                     "{PROTOCOL_VIOLATION}: response predicate `{}` failed for `{}.{}`",
                     pred.name, call.package_id, call.operation

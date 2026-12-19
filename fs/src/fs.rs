@@ -94,7 +94,8 @@ pub fn read_bounded_file(
         return Err(std::io::Error::other(RESULT_LIMIT));
     }
     let cap = usize::try_from(cap).map_err(|_| std::io::Error::other(RESULT_LIMIT))?;
-    let mut bytes = Vec::new();
+    let initial = usize::try_from(meta.len()).unwrap_or(cap).min(cap);
+    let mut bytes = Vec::with_capacity(initial);
     let mut chunk = [0u8; 64 * 1024];
     loop {
         if canceled() {
@@ -135,14 +136,49 @@ fn open_native(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
+fn json_str_len(s: &str) -> usize {
+    let mut len = s.len() + 2;
+    for &b in s.as_bytes() {
+        if b < 0x20 {
+            len += match b {
+                b'\x08' | b'\t' | b'\n' | b'\x0c' | b'\r' => 1,
+                _ => 5,
+            };
+        } else if b == b'"' || b == b'\\' {
+            len += 1;
+        }
+    }
+    len
+}
+
+fn decimal_digits(mut n: u64) -> usize {
+    let mut len = 1;
+    while n >= 10 {
+        n /= 10;
+        len += 1;
+    }
+    len
+}
+
+fn json_stat_len(stat: &Stat) -> usize {
+    // Compact JSON object keys sorted alphabetically, matching serde_json::json!({...}):
+    // {"isDirectory":<bool>,"isFile":<bool>,"isSymbolicLink":<bool>,"mode":<u32>,"modifiedMs":<u64>,"size":<u64>}
+    const FIXED_BYTES: usize = 74;
+    FIXED_BYTES
+        + if stat.is_directory { 4 } else { 5 }
+        + if stat.is_file { 4 } else { 5 }
+        + if stat.is_symlink { 4 } else { 5 }
+        + decimal_digits(u64::from(stat.mode))
+        + decimal_digits(stat.modified_ms)
+        + decimal_digits(stat.size)
+}
+
 pub(crate) fn push_name(
     names: &mut Vec<String>,
     used: &mut usize,
     name: String,
 ) -> std::io::Result<()> {
-    let encoded = serde_json::to_string(&name)
-        .map_err(std::io::Error::other)?
-        .len();
+    let encoded = json_str_len(&name);
     *used = used
         .checked_add(encoded)
         .and_then(|n| n.checked_add(usize::from(!names.is_empty())))
@@ -219,19 +255,36 @@ pub fn normalize(path: &str) -> Result<PathBuf, FsError> {
             "TypeError: path must be absolute: {path}"
         )));
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut stack = [""; 16];
+    let mut stack_len = 0usize;
+    let mut overflow: Vec<&str> = Vec::new();
     for component in Path::new(path).components() {
         match component {
-            Component::RootDir => {}
-            Component::CurDir => {}
+            Component::RootDir | Component::CurDir => {}
             Component::ParentDir => {
-                if parts.pop().is_none() {
+                if !overflow.is_empty() {
+                    overflow.pop();
+                } else if stack_len > 0 {
+                    stack_len -= 1;
+                } else {
                     return Err(FsError::OutsideRoot(format!(
                         "TypeError: path escapes the root: {path}"
                     )));
                 }
             }
-            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::Normal(part) => {
+                let s = part.to_str().expect("input path is valid UTF-8");
+                if overflow.is_empty() && stack_len < stack.len() {
+                    stack[stack_len] = s;
+                    stack_len += 1;
+                } else {
+                    if overflow.is_empty() {
+                        overflow.reserve(stack_len + 4);
+                        overflow.extend_from_slice(&stack[..stack_len]);
+                    }
+                    overflow.push(s);
+                }
+            }
             Component::Prefix(_) => {
                 return Err(FsError::InvalidArgument(format!(
                     "TypeError: unsupported path: {path}"
@@ -239,7 +292,21 @@ pub fn normalize(path: &str) -> Result<PathBuf, FsError> {
             }
         }
     }
-    Ok(PathBuf::from(format!("/{}", parts.join("/"))))
+    let parts: &[&str] = if overflow.is_empty() {
+        &stack[..stack_len]
+    } else {
+        &overflow
+    };
+    if parts.is_empty() {
+        return Ok(PathBuf::from("/"));
+    }
+    let out_len: usize = parts.iter().map(|p| p.len() + 1).sum();
+    let mut out = String::with_capacity(out_len);
+    for part in parts {
+        out.push('/');
+        out.push_str(part);
+    }
+    Ok(PathBuf::from(out))
 }
 
 pub fn realize(path: &Path) -> PathBuf {
@@ -595,7 +662,10 @@ fn native_below(
             .iter()
             .cloned(),
     );
-    let native = parts.iter().fold(at, |at, part| at.join(part));
+    let mut native = at;
+    for part in &parts {
+        native.push(part);
+    }
     Ok((
         crate::app_fs::Below {
             root,
@@ -669,7 +739,8 @@ fn reach(
         }
         let error = match crate::app_fs::directory_at(&dir, &part) {
             Ok(next) => {
-                (dir, at) = (next, at.join(&part));
+                dir = next;
+                at.push(&part);
                 continue;
             }
             Err(error) => error,
@@ -861,18 +932,12 @@ pub fn run_with_context(
                 .and_then(|n| n.checked_div(3))
                 .and_then(|n| n.checked_mul(4))
                 .and_then(|n| n.checked_add(13)),
-            FsResult::Text(text) => serde_json::to_string(text).ok().map(|s| s.len()),
-            FsResult::Names(names) => serde_json::to_vec(names).ok().map(|s| s.len()),
-            FsResult::Stat(stat) => serde_json::to_vec(&serde_json::json!({
-                "size": stat.size,
-                "isFile": stat.is_file,
-                "isDirectory": stat.is_directory,
-                "modifiedMs": stat.modified_ms,
-                "mode": stat.mode,
-                "isSymbolicLink": stat.is_symlink,
-            }))
-            .ok()
-            .map(|s| s.len()),
+            FsResult::Text(text) => Some(json_str_len(text)),
+            FsResult::Names(names) => names
+                .iter()
+                .try_fold(2usize, |acc, n| acc.checked_add(json_str_len(n)))
+                .and_then(|n| n.checked_add(names.len().saturating_sub(1))),
+            FsResult::Stat(stat) => Some(json_stat_len(stat)),
             FsResult::Done => Some(4),
         };
         if size.is_none_or(|n| n > ctx.limits.bytes) {
