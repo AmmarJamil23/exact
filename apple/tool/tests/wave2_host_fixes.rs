@@ -1076,6 +1076,26 @@ extension SessionView {{
     }
     for (from, to, failure) in [
         (
+            "self.mounted(host, self.root) === self.view",
+            "true",
+            "a replaced pane reported its old safe area",
+        ),
+        (
+            "mounted(host, id.node) == nil",
+            "true",
+            "a remount lost its safe area",
+        ),
+        (
+            "host.snapshot?.node(id.node)?.generation == id.generation,",
+            "",
+            "a retired generation cleared a new owner",
+        ),
+        (
+            "    releaseOwner()",
+            "",
+            "retiring a live result must withdraw its safe area once",
+        ),
+        (
             "watchOwnerEdge(view) { [weak self] in self?.report() }",
             "if !(self is ResultPane) { watchOwnerEdge(view) { [weak self] in self?.report() } }",
             "missed or repeated pane bar edge",
