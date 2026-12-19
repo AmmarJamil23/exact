@@ -773,6 +773,13 @@ impl PaintRows {
         if !self.dynamic {
             return None;
         }
+        // Keep the angle itself in the mounted word. Interning every
+        // position of a moving card would retain the entire drag.
+        if rotates(binding) {
+            let Value::Number(n) = value else { return None };
+            let angle = *n as f32;
+            return angle.is_finite().then_some(angle.to_bits());
+        }
         let key = match value {
             Value::Option(None) => DynamicKey::None,
             Value::Number(n) => DynamicKey::Number(n.to_bits()),
@@ -996,6 +1003,12 @@ fn read<'a, const BOUND: bool>(
                     continue;
                 };
                 rows.ops.get(index)?
+            }
+            Source::Dynamic(o) if BOUND && o == crate::vocab::StyleId::Rotate as u16 => {
+                if let Some(bits) = props.style_choice(o) {
+                    out.rotation = Some(Rotation::Axis(IDENTITY_ROTATION.0, f32::from_bits(bits)));
+                }
+                continue;
             }
             Source::Dynamic(o) if BOUND => {
                 let Some(op) = props.style_choice(o).and_then(|i| rows.dynamic_ops.get(i)) else {

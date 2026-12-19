@@ -612,6 +612,34 @@ component Panel:
         }
 
         #[test]
+        fn uikit_rotation_tracks_a_translated_card_through_zero() {
+            let source = r#"component App:
+  state distance = 0
+  action move(x: number, y: number):
+    distance = distance + x
+  view:
+    view testId="card" pan=move width=100 height=50 translate=`${distance}px 0px` rotate=(distance * 5)
+"#;
+            exact_core_link::emit_uikit(&compile(source), false, false, true, false).unwrap();
+            let (mut engine, mut scene) = open_ios(source);
+            let card = find_by_test_id(&mut engine, "card");
+            for x in [-2.5, -1.25, 0., 1.25, 2.5] {
+                let generation = scene.item(card).unwrap().node.generation;
+                let pan = Event::Native {
+                    target: exact_scene::Target::new(scene.header.revision, card, generation),
+                    kind: exact_scene::NativeEvent::named("pan").unwrap(),
+                    request: 0,
+                    value: if x == -2.5 { "-2.5,0" } else { "1.25,0" }.into(),
+                };
+                assert_eq!(engine.post(pan), Verdict::Queued);
+                assert_eq!(engine.run(), Verdict::Accepted);
+                apply_next(&mut engine, &mut scene);
+                let (r, _) = scene.row::<exact_scene::Transform>(card).unwrap();
+                assert_eq!((r.tx, r.axis_z, r.angle), (x, 1., x * 5.));
+            }
+        }
+
+        #[test]
         fn uikit_rotation_replays_nested_numeric_alternatives() {
             let (mut engine, mut scene) = open_ios(
                 r#"component App:

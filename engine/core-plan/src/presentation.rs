@@ -130,6 +130,9 @@ fn rotation_on_node_with<const CHOICES: bool>(p: &Plan, node: &NodesRow, parse: 
     let mut computed = false;
     paired_rotations(p, node, |index, angle| {
         computed |= CHOICES && crate::literal_value(p, angle).is_none();
+        if computed && index == 0 && crate::code::scaled_angle(p, angle) {
+            return true;
+        }
         (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, angle)))
             && (!planar || rotation_choices::<CHOICES>(p, angle, true).is_some())
     })
@@ -414,6 +417,9 @@ fn rotation_choices<const CHOICES: bool>(
         let expr = crate::code::value_expr(plan, b)?;
         if crate::direct(&plan.code_at(expr), Opcode::LoadSlot).is_some() {
             return None;
+        }
+        if !planar && crate::code::scaled_angle(plan, b) {
+            return Some(true);
         }
         crate::code::guarded_values::<0>(plan, b, check)?;
     } else {
