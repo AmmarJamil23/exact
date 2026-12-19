@@ -340,12 +340,12 @@ impl DeliveryBootstrap {
         // self-signature threshold and that the root was issued before it expires.
         let at = match now_secs {
             Some(now) => (now > 0).then_some(now),
-            None => Some(
-                exact_trust::parse_root(cfg.root_text.as_bytes())
-                    .map_err(Error::Trust)?
-                    .1
-                    .issued_at,
-            ),
+            // Read `issued_at` directly when canonical; fall back to full parse.
+            // Avoiding a second full root parse cuts bootstrap allocations while
+            // keeping full verification semantics and exact fixture line offsets.
+            // Non-canonical inputs still fall through to `exact_trust::parse_root`.
+            //
+            None => Some(root_issued_at(&cfg.root_text)?),
         };
         let root = exact_trust::verify_root_self_signature(
             cfg.root_text.as_bytes(),
@@ -395,7 +395,7 @@ impl DeliveryBootstrap {
                 embedded_bundle_id: self
                     .embedded_bundle_id
                     .clone()
-                    .unwrap_or_else(|| format!("{}:{}", self.domain, self.channel)),
+                    .unwrap_or_else(|| [&*self.domain, ":", &self.channel].concat()),
                 plan_format_contract: None,
             },
             embedded_schema,
@@ -434,7 +434,7 @@ pub fn verify_head(
         )));
     }
     check_envelope(&manifest, envelope)?;
-    blob_index(manifest.assets.entries())?;
+    validate_assets(&manifest.assets)?;
     Ok((
         ReleaseId {
             sequence: targets.sequence,
@@ -553,6 +553,35 @@ pub(crate) fn transfer_blob(
     }
     if <[u8; 32]>::from(hash.finalize()) != expected.sha256 {
         return Err(Error::BlobDigest);
+    }
+    Ok(())
+}
+
+fn root_issued_at(text: &str) -> Result<u64> {
+    let mut l = text.split('\n');
+    let ok = l.next() == Some("exact-trust-v1:root")
+        && l.next().is_some_and(|s| s.starts_with("domain "))
+        && l.next().is_some_and(|s| s.starts_with("channel "))
+        && l.next().is_some_and(|s| s.starts_with("version "));
+    if let Some(s) = ok.then(|| l.next()?.strip_prefix("issued_at ")).flatten() {
+        if let Ok(ts) = s.parse() {
+            return Ok(ts);
+        }
+    }
+    let root = exact_trust::parse_root(text.as_bytes()).map_err(Error::Trust)?;
+    Ok(root.1.issued_at)
+}
+
+fn validate_assets(assets: &BTreeMap<String, Blob>) -> Result<()> {
+    let mut seen = Vec::with_capacity(assets.len());
+    for (name, &b) in assets {
+        check_asset_path(name)?;
+        seen.push((b.sha256, b.bytes));
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    if seen.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(Error::ConflictingBlobLength);
     }
     Ok(())
 }

@@ -61,12 +61,9 @@ impl GestureArena {
                         GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. }
                     )
                 {
-                    let surviving: Vec<ContactKey> = rec.retired.iter().copied().collect();
-                    rec.retired.clear();
+                    let surviving = std::mem::take(&mut rec.retired);
                     rec.reset_cycle();
-                    for s in surviving {
-                        rec.bound.insert(s);
-                    }
+                    rec.bound = surviving;
                 }
                 candidates.push(rec.id);
             }
@@ -79,14 +76,14 @@ impl GestureArena {
                 x: sample.x,
                 y: sample.y,
                 hit_chain: hit_chain.to_vec(),
-                candidates: candidates.clone(),
+                candidates: Vec::new(),
             },
         );
 
         let mut newly_failed = Vec::new();
         let mut newly_qualified = Vec::new();
 
-        for id in candidates {
+        for &id in &candidates {
             let blocked_by_seq = self.first_latched_by_sequence(id);
             if blocked_by_seq {
                 continue;
@@ -188,18 +185,13 @@ impl GestureArena {
                         // Ignore extra pointers past max_pointers.
                         continue;
                     }
-                    let prev_bound = rec.bound.clone();
-                    let old_centroid = self.centroid_of(&prev_bound);
-                    let rec = self.recognizers.get_mut(&id).unwrap();
+                    let old_centroid = centroid_of(&self.contacts, &rec.bound);
                     rec.bound.insert(key);
                     if rec.photo_handle && rec.bound.len() == 2 && rec.state == RecState::Possible {
                         newly_qualified.push(id);
                     }
-                    let bound_copy = rec.bound.clone();
-                    let new_centroid = self
-                        .centroid_of(&bound_copy)
-                        .unwrap_or([sample.x, sample.y]);
-                    let rec = self.recognizers.get_mut(&id).unwrap();
+                    let new_centroid =
+                        centroid_of(&self.contacts, &rec.bound).unwrap_or([sample.x, sample.y]);
                     if let SpecState::Pan {
                         down_centroid,
                         anchor_centroid,
@@ -232,11 +224,8 @@ impl GestureArena {
                         continue; // Ignore 3rd finger while pinned pair lives.
                     }
                     rec.bound.insert(key);
-                    if rec.bound.len() == 2 {
-                        let pts: Vec<ContactKey> = rec.bound.iter().copied().collect();
-                        let pair = [pts[0], pts[1]];
-                        let geom = self.pair_geometry(pair);
-                        let rec = self.recognizers.get_mut(&id).unwrap();
+                    if let Some(pair) = (rec.bound.len() == 2).then(|| rec.bound.pair()).flatten() {
+                        let geom = pair_geometry(&self.contacts, pair);
                         if let SpecState::Pinch {
                             pair: p_slot,
                             anchor,
@@ -268,11 +257,8 @@ impl GestureArena {
                         continue; // Ignore 3rd finger while pinned pair lives.
                     }
                     rec.bound.insert(key);
-                    if rec.bound.len() == 2 {
-                        let pts: Vec<ContactKey> = rec.bound.iter().copied().collect();
-                        let pair = [pts[0], pts[1]];
-                        let geom = self.pair_geometry(pair);
-                        let rec = self.recognizers.get_mut(&id).unwrap();
+                    if let Some(pair) = (rec.bound.len() == 2).then(|| rec.bound.pair()).flatten() {
+                        let geom = pair_geometry(&self.contacts, pair);
                         if let SpecState::Rotate {
                             pair: p_slot,
                             prev_angle,
@@ -298,6 +284,10 @@ impl GestureArena {
                     }
                 }
             }
+        }
+
+        if let Some(contact) = self.contacts.get_mut(&sample.pointer_id) {
+            contact.candidates = candidates;
         }
 
         self.flush_waiters_for_failed(&newly_failed, sample.time_s, &mut out);
@@ -336,11 +326,14 @@ impl GestureArena {
         let moved = contact.x != sample.x || contact.y != sample.y;
         contact.x = sample.x;
         contact.y = sample.y;
-        let candidates = contact.candidates.clone();
+        let candidates = std::mem::take(&mut contact.candidates);
 
         match sample.phase {
             PointerPhase::Move => {
                 self.handle_move(key, sample, &candidates, &mut out);
+                if let Some(contact) = self.contacts.get_mut(&sample.pointer_id) {
+                    contact.candidates = candidates;
+                }
             }
             PointerPhase::Up => {
                 if moved {
@@ -465,11 +458,10 @@ impl GestureArena {
                     lock_angle_rad,
                     ..
                 } => {
-                    let bound = rec.bound.clone();
-                    if bound.len() < usize::from(min_pointers) {
+                    if rec.bound.len() < usize::from(min_pointers) {
                         continue;
                     }
-                    let Some(centroid) = self.centroid_of(&bound) else {
+                    let Some(centroid) = centroid_of(&self.contacts, &rec.bound) else {
                         continue;
                     };
                     let state = rec.state;
@@ -546,7 +538,7 @@ impl GestureArena {
                     if pair[0] != key && pair[1] != key {
                         continue;
                     }
-                    let Some((f, span, _)) = self.pair_geometry(pair) else {
+                    let Some((f, span, _)) = pair_geometry(&self.contacts, pair) else {
                         continue;
                     };
                     let state = rec.state;
@@ -598,7 +590,7 @@ impl GestureArena {
                     if pair[0] != key && pair[1] != key {
                         continue;
                     }
-                    let Some((f, span, raw_angle)) = self.pair_geometry(pair) else {
+                    let Some((f, span, raw_angle)) = pair_geometry(&self.contacts, pair) else {
                         continue;
                     };
                     if span < MIN_PINCH_SPAN {
@@ -745,7 +737,7 @@ impl GestureArena {
                     }
                 }
                 GestureSpec::Pan { min_pointers, .. } => {
-                    let old_centroid = self.centroid_of(&self.recognizers[&id].bound);
+                    let old_centroid = centroid_of(&self.contacts, &self.recognizers[&id].bound);
                     let was_active = self.recognizers[&id].state.is_active();
                     let remaining_len = {
                         let rec = self.recognizers.get_mut(&id).unwrap();
@@ -775,9 +767,8 @@ impl GestureArena {
                             self.end_recognizer(id, sample.time_s, out);
                         } else {
                             // Re-anchor smoothly on surviving pointers (zero jump, zero spike).
-                            let bound_copy = self.recognizers[&id].bound.clone();
-                            let new_centroid = self.centroid_of(&bound_copy);
                             let rec = self.recognizers.get_mut(&id).unwrap();
+                            let new_centroid = centroid_of(&self.contacts, &rec.bound);
                             if let (
                                 Some(prev),
                                 Some(next),
@@ -834,6 +825,25 @@ impl GestureArena {
         out: &mut Vec<GestureEvent>,
     ) {
         if qualified.is_empty() {
+            return;
+        }
+        if qualified.len() == 1 {
+            let id = qualified[0];
+            if self
+                .recognizers
+                .get(&id)
+                .is_none_or(|rec| rec.state != RecState::Possible)
+                || !self.sequence_allows(id)
+            {
+                return;
+            }
+            if self.has_unfailed_dependency(id) {
+                if let Some(rec) = self.recognizers.get_mut(&id) {
+                    rec.state = RecState::PendingRecognition;
+                }
+                return;
+            }
+            self.begin_recognizer(id, now_s, out);
             return;
         }
         // Sort by deterministic tie-breaker: innermost hit_chain index, then Exclusive winner, then ascending GestureId.
@@ -922,17 +932,19 @@ impl GestureArena {
         }
 
         // 2. Also fail any RequireFailure waiter whose dependency just Began!
-        let waiters: Vec<GestureId> = self
-            .require_failure
-            .iter()
-            .filter(|(_, dep)| *dep == id)
-            .map(|(w, _)| *w)
-            .collect();
-        for w in waiters {
-            if self.recognizers.get(&w).is_some_and(|r| {
-                matches!(r.state, RecState::Possible | RecState::PendingRecognition)
-            }) {
-                self.fail_recognizer(w, &mut newly_failed);
+        if !self.require_failure.is_empty() {
+            let waiters: Vec<GestureId> = self
+                .require_failure
+                .iter()
+                .filter(|(_, dep)| *dep == id)
+                .map(|(w, _)| *w)
+                .collect();
+            for w in waiters {
+                if self.recognizers.get(&w).is_some_and(|r| {
+                    matches!(r.state, RecState::Possible | RecState::PendingRecognition)
+                }) {
+                    self.fail_recognizer(w, &mut newly_failed);
+                }
             }
         }
 
@@ -957,17 +969,19 @@ impl GestureArena {
         });
 
         // 4. Unlock Sequence(id, second, OnFirstBegan) and re-anchor `second` at current contact position.
-        let to_unlock: Vec<GestureId> = self
-            .sequences
-            .iter_mut()
-            .filter(|s| s.first == id && matches!(s.mode, SequenceMode::OnFirstBegan))
-            .map(|s| {
-                s.unlocked = true;
-                s.second
-            })
-            .collect();
-        for second in to_unlock {
-            self.reanchor_pan(second, now_s);
+        if !self.sequences.is_empty() {
+            let to_unlock: Vec<GestureId> = self
+                .sequences
+                .iter_mut()
+                .filter(|s| s.first == id && matches!(s.mode, SequenceMode::OnFirstBegan))
+                .map(|s| {
+                    s.unlocked = true;
+                    s.second
+                })
+                .collect();
+            for second in to_unlock {
+                self.reanchor_pan(second, now_s);
+            }
         }
 
         if is_tap {
@@ -988,15 +1002,7 @@ impl GestureArena {
         let payload = rec.current_payload(now_s);
         rec.state = RecState::Ended;
         rec.last_payload = Some(payload);
-        let live: Vec<ContactKey> = rec.bound.iter().copied().collect();
-        rec.bound.clear();
-        let still_live: Vec<ContactKey> = live
-            .into_iter()
-            .filter(|&k| self.is_contact_live(k))
-            .collect();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
-            rec.retired.extend(still_live);
-        }
+        retire_live_bound(&self.contacts, rec);
         out.push(GestureEvent {
             gesture_id: id,
             node,
@@ -1046,15 +1052,7 @@ impl GestureArena {
         } else {
             RecState::Failed
         };
-        let live: Vec<ContactKey> = rec.bound.iter().copied().collect();
-        rec.bound.clear();
-        let still_live: Vec<ContactKey> = live
-            .into_iter()
-            .filter(|&k| self.is_contact_live(k))
-            .collect();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
-            rec.retired.extend(still_live);
-        }
+        retire_live_bound(&self.contacts, rec);
         if was_active {
             out.push(GestureEvent {
                 gesture_id: id,
@@ -1066,29 +1064,31 @@ impl GestureArena {
         }
 
         // Cascade cancellation along active Sequence(id, second, OnFirstBegan).
-        let cascade: Vec<GestureId> = self
-            .sequences
-            .iter_mut()
-            .filter(|s| s.first == id)
-            .map(|s| {
-                s.unlocked = false;
-                s.awaiting_deadline = None;
-                s.second
-            })
-            .collect();
-        for second in cascade {
-            if self
-                .recognizers
-                .get(&second)
-                .is_some_and(|r| r.state.is_active())
-            {
-                self.cancel_or_fail_recognizer(second, now_s, out);
+        if !self.sequences.is_empty() {
+            let cascade: Vec<GestureId> = self
+                .sequences
+                .iter_mut()
+                .filter(|s| s.first == id)
+                .map(|s| {
+                    s.unlocked = false;
+                    s.awaiting_deadline = None;
+                    s.second
+                })
+                .collect();
+            for second in cascade {
+                if self
+                    .recognizers
+                    .get(&second)
+                    .is_some_and(|r| r.state.is_active())
+                {
+                    self.cancel_or_fail_recognizer(second, now_s, out);
+                }
             }
-        }
-        for seq in &mut self.sequences {
-            if seq.second == id {
-                seq.unlocked = false;
-                seq.awaiting_deadline = None;
+            for seq in &mut self.sequences {
+                if seq.second == id {
+                    seq.unlocked = false;
+                    seq.awaiting_deadline = None;
+                }
             }
         }
     }
@@ -1101,15 +1101,7 @@ impl GestureArena {
             return;
         }
         rec.state = RecState::Failed;
-        let live: Vec<ContactKey> = rec.bound.iter().copied().collect();
-        rec.bound.clear();
-        let still_live: Vec<ContactKey> = live
-            .into_iter()
-            .filter(|&k| self.is_contact_live(k))
-            .collect();
-        if let Some(rec) = self.recognizers.get_mut(&id) {
-            rec.retired.extend(still_live);
-        }
+        retire_live_bound(&self.contacts, rec);
         newly_failed.push(id);
         for seq in &mut self.sequences {
             if seq.second == id {
@@ -1125,7 +1117,7 @@ impl GestureArena {
         now_s: f64,
         out: &mut Vec<GestureEvent>,
     ) {
-        if failed.is_empty() {
+        if failed.is_empty() || self.require_failure.is_empty() {
             return;
         }
         let waiters: Vec<GestureId> = self
@@ -1171,13 +1163,10 @@ impl GestureArena {
 
     /// Measures a pan that has not begun from where its contacts are now.
     fn reanchor_pan(&mut self, id: GestureId, now_s: f64) {
-        let Some(bound) = self.recognizers.get(&id).map(|r| r.bound.clone()) else {
-            return;
-        };
-        let centroid = self.centroid_of(&bound);
         let Some(rec) = self.recognizers.get_mut(&id) else {
             return;
         };
+        let centroid = centroid_of(&self.contacts, &rec.bound);
         if let (
             Some(c),
             SpecState::Pan {
@@ -1238,7 +1227,7 @@ impl GestureArena {
         let Some(rec) = self.recognizers.get(&id) else {
             return usize::MAX;
         };
-        for k in &rec.bound {
+        for k in rec.bound.as_slice() {
             if let Some(c) = self.contacts.get(&k.pointer_id).filter(|c| c.key == *k) {
                 if let Some(pos) = c.hit_chain.iter().position(|&n| n == rec.node) {
                     return pos;
@@ -1248,39 +1237,8 @@ impl GestureArena {
         usize::MAX
     }
 
-    fn centroid_of(&self, keys: &BTreeSet<ContactKey>) -> Option<[f64; 2]> {
-        let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
-        for k in keys {
-            if let Some(c) = self.contacts.get(&k.pointer_id).filter(|c| c.key == *k) {
-                sx += c.x;
-                sy += c.y;
-                n += 1;
-            }
-        }
-        (n > 0).then(|| [sx / n as f64, sy / n as f64])
-    }
-
-    fn pair_geometry(&self, pair: [ContactKey; 2]) -> Option<([f64; 2], f64, f64)> {
-        let a = self
-            .contacts
-            .get(&pair[0].pointer_id)
-            .filter(|c| c.key == pair[0])?;
-        let b = self
-            .contacts
-            .get(&pair[1].pointer_id)
-            .filter(|c| c.key == pair[1])?;
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        let focal = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
-        let span = hypot(dx, dy);
-        let angle = libm::atan2(dy, dx);
-        Some((focal, span, angle))
-    }
-
     fn is_contact_live(&self, key: ContactKey) -> bool {
-        self.contacts
-            .get(&key.pointer_id)
-            .is_some_and(|c| c.key == key)
+        is_contact_live(&self.contacts, key)
     }
 
     fn prune_retired_contact(&mut self, key: ContactKey) {
@@ -1291,23 +1249,93 @@ impl GestureArena {
     }
 
     pub(super) fn reset_ready_recognizers(&mut self) {
-        let any_pending_waiter: BTreeSet<GestureId> = self
-            .require_failure
-            .iter()
-            .filter(|(w, _)| {
-                self.recognizers
-                    .get(w)
-                    .is_some_and(|r| r.state == RecState::PendingRecognition)
-            })
-            .map(|(_, d)| *d)
-            .collect();
+        if self.require_failure.is_empty() {
+            for rec in self.recognizers.values_mut() {
+                if rec.state.is_terminal() && rec.retired.is_empty() {
+                    rec.reset_cycle();
+                }
+            }
+            return;
+        }
+        let mut has_ready_terminal = false;
+        let mut has_pending = false;
+        for rec in self.recognizers.values() {
+            if rec.state == RecState::PendingRecognition {
+                has_pending = true;
+            } else if rec.state.is_terminal() && rec.retired.is_empty() {
+                has_ready_terminal = true;
+            }
+        }
+        if !has_ready_terminal {
+            return;
+        }
+        if !has_pending {
+            for rec in self.recognizers.values_mut() {
+                if rec.state.is_terminal() && rec.retired.is_empty() {
+                    rec.reset_cycle();
+                }
+            }
+            return;
+        }
+        let mut blocked_deps = Vec::new();
+        for &(w, d) in &self.require_failure {
+            if self
+                .recognizers
+                .get(&w)
+                .is_some_and(|r| r.state == RecState::PendingRecognition)
+                && !blocked_deps.contains(&d)
+            {
+                blocked_deps.push(d);
+            }
+        }
         for rec in self.recognizers.values_mut() {
-            if rec.state.is_terminal()
-                && rec.retired.is_empty()
-                && !any_pending_waiter.contains(&rec.id)
+            if rec.state.is_terminal() && rec.retired.is_empty() && !blocked_deps.contains(&rec.id)
             {
                 rec.reset_cycle();
             }
         }
     }
+}
+
+fn is_contact_live(contacts: &BTreeMap<u32, ActiveContact>, key: ContactKey) -> bool {
+    contacts.get(&key.pointer_id).is_some_and(|c| c.key == key)
+}
+
+fn retire_live_bound(contacts: &BTreeMap<u32, ActiveContact>, rec: &mut Recognizer) {
+    let prev = std::mem::take(&mut rec.bound);
+    for &k in prev.as_slice() {
+        if is_contact_live(contacts, k) {
+            rec.retired.insert(k);
+        }
+    }
+}
+
+fn centroid_of(contacts: &BTreeMap<u32, ActiveContact>, keys: &ContactSet) -> Option<[f64; 2]> {
+    let (mut sx, mut sy, mut n) = (0.0, 0.0, 0usize);
+    for k in keys.as_slice() {
+        if let Some(c) = contacts.get(&k.pointer_id).filter(|c| c.key == *k) {
+            sx += c.x;
+            sy += c.y;
+            n += 1;
+        }
+    }
+    (n > 0).then(|| [sx / n as f64, sy / n as f64])
+}
+
+fn pair_geometry(
+    contacts: &BTreeMap<u32, ActiveContact>,
+    pair: [ContactKey; 2],
+) -> Option<([f64; 2], f64, f64)> {
+    let a = contacts
+        .get(&pair[0].pointer_id)
+        .filter(|c| c.key == pair[0])?;
+    let b = contacts
+        .get(&pair[1].pointer_id)
+        .filter(|c| c.key == pair[1])?;
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let focal = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
+    let span = hypot(dx, dy);
+    let angle = libm::atan2(dy, dx);
+    Some((focal, span, angle))
 }

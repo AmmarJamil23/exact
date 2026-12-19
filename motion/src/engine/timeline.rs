@@ -57,6 +57,10 @@ pub(super) struct Timelines {
 }
 
 impl Timelines {
+    pub(super) fn is_empty(&self) -> bool {
+        self.bound.is_empty()
+    }
+
     /// Whether `node` is a timeline's source or follows one.
     pub(super) fn names(&self, node: u64) -> bool {
         self.sources.iter().any(|s| s.0 == node)
@@ -270,13 +274,17 @@ impl Engine {
         }
         // A lowering host's executor seeks its own copy (the web's glue); only
         // what the engine samples is painted from here.
-        let properties: Vec<Property> = self.animations[&node]
-            .iter()
-            .flat_map(|play| play.animation.keyframes.properties())
-            .filter(|p| !self.lowered_for(node, *p))
-            .collect();
-        for property in properties {
-            self.dirty.insert((node, property));
+        let mut mask = 0u32;
+        for play in &self.animations[&node] {
+            mask |= play.animation.keyframes.property_mask();
+        }
+        while mask != 0 {
+            let bit = mask.trailing_zeros();
+            mask &= mask - 1;
+            let property = Property::from_slot(bit);
+            if !self.lowered_for(node, property) {
+                self.dirty.insert((node, property));
+            }
         }
     }
 }
