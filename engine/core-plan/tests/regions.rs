@@ -1368,13 +1368,22 @@ fn full_height_cards_require_a_definite_strip_on_every_path() {
 
 #[test]
 fn fractional_percent_in_keyed_loop_beside_conditional_loop_updates_box_dimensions() {
-    use exact_core::{layout_seam::Constraints, CoreFault, RefusalCause};
+    use exact_core::layout_seam::Constraints;
     use exact_core_plan::{ActionError, StyleColumn};
     use exact_plan::Value;
 
-    let malformed = Err(ActionError::Core(exact_core::CoreVerdict::Refused(
-        RefusalCause::Fault(CoreFault::MalformedStyle),
-    )));
+    let malformed = |plan: &Plan, prop: &str| {
+        let id = exact_schema::StyleId::from_name(&prop.replace('-', "_")).unwrap();
+        let binding = plan
+            .bindings
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.kind == exact_plan::BindingKind::Style && b.id == id as u16)
+            .last()
+            .unwrap()
+            .0 as u32;
+        Err(ActionError::MalformedStyle { binding })
+    };
     let bounds = Constraints::new(400 * 64, 600 * 64);
     let source = r##"component App:
   state done = 0
@@ -1410,7 +1419,7 @@ component Meter:
     for bad in [-1., 1e9] {
         assert_eq!(
             session.action(ActionsId(0), &[Value::Number(bad)]),
-            malformed,
+            malformed(&plan, "width"),
             "expected MalformedStyle for {bad:?}"
         );
     }
@@ -1424,11 +1433,12 @@ component Meter:
         );
     }
     let bad_str = "component App:\n  state raw = \"50%\"\n  action setRaw(s: string):\n    raw = s\n  view:\n    column width=300:\n      for k in [1, 2] key=k:\n        row width=(k == 1 ? 2 : 1) height=4\n      for id in [1] key=id:\n        row width=raw height=4\n";
-    let mut bad_session = boot(&compile(bad_str), 7, bounds, StyleColumn::Ios).unwrap();
+    let bad_plan = compile(bad_str);
+    let mut bad_session = boot(&bad_plan, 7, bounds, StyleColumn::Ios).unwrap();
     for raw in ["-0.001%", "21474836.48%", "NaN%", "Infinity%", "-Infinity%"] {
         assert_eq!(
             bad_session.action(ActionsId(0), &[Value::str(raw)]),
-            malformed,
+            malformed(&bad_plan, "width"),
             "expected MalformedStyle for {raw}"
         );
     }
@@ -1461,7 +1471,11 @@ component Meter:
         if signed {
             neg.unwrap();
         } else {
-            assert_eq!(neg, malformed, "{prop}: negative percent must fail");
+            assert_eq!(
+                neg,
+                malformed(&plan, prop),
+                "{prop}: negative percent must fail"
+            );
         }
     }
 

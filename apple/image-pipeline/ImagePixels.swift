@@ -14,11 +14,14 @@ enum ImagePixels {
     return max(1, ceil(longest * min(1, factor)))
   }
 
-  static func decode(
-    _ data: Data, pixels: CGSize, fit: UInt32, allowFullImage: Bool = false
-  ) throws -> (CGImage, CGSize) {
-    let source = CGImageSourceCreateWithData(
+  static func source(_ data: Data) -> CGImageSource? {
+    CGImageSourceCreateWithData(
       data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+  }
+
+  static func decode(
+    _ source: CGImageSource?, pixels: CGSize, fit: UInt32, allowFullImage: Bool = false
+  ) throws -> (CGImage, CGSize) {
     return try decode(source, allowFullImage: allowFullImage) {
       longestEdge($0, pixels: pixels, fit: fit)
     }

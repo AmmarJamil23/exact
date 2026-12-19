@@ -166,7 +166,17 @@ impl CoreLayoutDriver {
             Some(r) => state.owners.insert(id, r).is_none(),
             None => state.owners.remove(&id).is_some(),
         };
-        if changed_space {
+        if let Some(meta) = self
+            .nodes
+            .find(&slot_key(id))
+            .filter(|m| m.kind == LayoutKind::Dialog)
+        {
+            if let Some(viewport) = meta.viewport() {
+                let style = self.dialog_viewport(id, meta.root_space().unwrap_or_default());
+                self.job.txn_set_shared_style(viewport, style);
+            }
+            self.releafed.push(id);
+        } else if changed_space {
             self.releafed.push(id);
         }
     }

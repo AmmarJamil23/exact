@@ -46,6 +46,24 @@ pub struct OwnerBlock {
 }
 
 impl OwnerBlock {
+    /// Safe edges and a docked keyboard can cover the same bottom band.
+    pub fn clearance(&self) -> [i32; 4] {
+        let mut edges = self.band;
+        for (i, edge) in edges.iter_mut().enumerate() {
+            if self.reserved & (1 << i) == 0 {
+                *edge = 0;
+            }
+        }
+        if self.reserved & 16 != 0 {
+            let keys = self
+                .keyboard
+                .unwrap_or_default()
+                .min(self.size.height - edges[0]);
+            edges[2] = edges[2].max(keys);
+        }
+        edges
+    }
+
     /// A box reaching beyond the allocation observes at most the full band.
     pub fn overlap(&self, x: i64, y: i64, width: i64, height: i64) -> [i32; 4] {
         self.overlap_with(self.band, x, y, width, height)

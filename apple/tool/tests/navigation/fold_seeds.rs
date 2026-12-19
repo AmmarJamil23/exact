@@ -414,6 +414,13 @@ pub fn compile_seeds(
             "pre-commit height-policy Y-only fold restarted horizontal springs",
             true,
         ),
+        (
+            "window_regions",
+            "FoldHost.sampleRegions(of: content)",
+            "FoldHost.sampleRegions(of: host)",
+            "wrong controller regions",
+            false,
+        ),
     ] {
         let src = fold_src.replacen(old, new, 1);
         assert_ne!(src, fold_src, "missing W1 anchor {old:?}");
@@ -435,12 +442,6 @@ pub fn compile_seeds(
             "OwnerReport.forContent(content).deliver(content)",
             "host.scheduleOwnerReport(content)",
             "rotation waited for the next turn",
-        ),
-        (
-            "window_regions",
-            "FoldHost.sampleRegions(of: content)",
-            "FoldHost.sampleRegions(of: self)",
-            "wrong controller regions",
         ),
         (
             "window_depth",

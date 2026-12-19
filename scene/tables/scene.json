@@ -2685,6 +2685,14 @@
           "u32"
         ],
         [
+          "stop_always",
+          "u32",
+          [
+            0,
+            1
+          ]
+        ],
+        [
           "x_align",
           "u32",
           [
@@ -4687,6 +4695,34 @@
       }
     },
     {
+      "name": "Hatch",
+      "rows": "hatches",
+      "feature": "hatches",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "payload",
+          "str"
+        ]
+      ],
+      "rules": {
+        "payload": "hatch name NUL dataset_json (LLP 1075.003.000)"
+      },
+      "raises": {
+        "uikit": "View",
+        "appkit": "View",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -5442,8 +5478,9 @@
     ]
   },
   "audio_version_bit": 65536,
-  "native_version": 263,
-  "admission_version": 264,
+  "hatches_version_bit": 131072,
+  "native_version": 267,
+  "admission_version": 268,
   "field_traits": {
     "content": [
       [
@@ -5906,6 +5943,14 @@
     [
       "toggle",
       41
+    ],
+    [
+      "selection-change",
+      44
+    ],
+    [
+      "range-replacement",
+      45
     ]
   ],
   "geometry_events": [
@@ -5948,6 +5993,7 @@
     "scrollbar_width": "indicators",
     "scroll_snap_type": "snap",
     "scroll_snap_align": "snap",
+    "scroll_snap_stop": "snap",
     "glass_tint": "material",
     "box_shadow": "shadows",
     "background_image": "gradients",
@@ -6083,8 +6129,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 265,
-  "admission_vector_version": 266,
+  "native_vector_version": 269,
+  "admission_vector_version": 270,
   "vector_kinds": [
     {
       "name": "Svg",

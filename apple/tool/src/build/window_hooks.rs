@@ -70,9 +70,7 @@ fn swift_detent_spec(word: &str, route: u32, idx: usize) -> Option<SwiftDetent> 
     if word == "fit-content" {
         let id = format!("exact.route.{route}.fit.{idx}");
         return Some(SwiftDetent {
-            expr: format!(
-                ".custom(identifier: .init(\"{id}\")) {{ [weak self] ctx in let n = self?.snapshot?.entries.first(where: {{ $0.visit == visit }})?.node ?? 0; let h = n != 0 ? (self?.snapshot?.node(n)?.height ?? 0) : 0; return h > 0 ? min(max(1, CGFloat(h).rounded(.up)), ctx.maximumDetentValue) : ctx.maximumDetentValue }}"
-            ),
+            expr: format!("fittedRouteDetent(self, visit, .init(\"{id}\"))"),
             identifier: format!(".init(\"{id}\")"),
             kind: DetentKind::FitContent,
             value: 0.0,
@@ -436,6 +434,7 @@ func destroySharedExactApp(_ delegate: AppDelegate, _ slot: inout UnsafeMutableR
 #[derive(Clone, Copy, Default)]
 pub(crate) struct OwnerPolicy {
     pub arrangement: bool,
+    pub route_bar: bool,
     pub enabled: bool,
     pub keep_height: bool,
     pub owner_keyboard: bool,
@@ -541,12 +540,16 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let scroll_credit = clear_scroll || safe_padding || scroll_content_inset;
     let reorder_credit = scroll_credit
         && crate::selection::native_property(plan, &[exact_schema::PropId::ReorderFor]);
-    let arrangement = routed
-        && plan.bindings.iter().any(|b| {
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_schema::PropId::Hatch as u16
-                && crate::selection::literal_string(plan, b.expr) == Some("arranged-panes")
-        });
+    let hatch = |name: &str| {
+        routed
+            && plan.bindings.iter().any(|b| {
+                b.kind == exact_plan::BindingKind::Prop
+                    && b.id == exact_schema::PropId::Hatch as u16
+                    && crate::selection::literal_string(plan, b.expr) == Some(name)
+            })
+    };
+    let arrangement = hatch("arranged-panes");
+    let route_bar = hatch("navigation-bar");
     let inspector = !plan.route_inspectors.is_empty();
     let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
@@ -572,6 +575,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         view_geometry: exact_core_plan::geometry_view(plan)
             || crate::selection::view_region_styles(plan),
         arrangement,
+        route_bar,
         scroll_policy,
         scroll_content_inset,
         controller_margins: crate::selection::native_property(
@@ -715,8 +719,14 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str("@inline(__always) func bindSpringLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
     let arranged = hooks.owner.arrangement && hooks.window_host && hooks.scroll;
-    if arranged {
+    let route_bar = hooks.owner.route_bar && hooks.window_host;
+    if arranged || route_bar {
         out.push_str(include_str!("../../../swift/ArrangementBar.swift"));
+    }
+    if route_bar {
+        out.push_str(include_str!("../../../swift/RouteBar.swift"));
+    }
+    if arranged {
         out.push_str(include_str!("../../../swift/ArrangementHost.swift"));
     }
     let owner = hooks.owner.enabled;
@@ -733,7 +743,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if owner && hooks.window_host && hooks.owner.routed {
         out.push_str("@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }\n");
     }
-    if hooks.owner.regions && hooks.window_host {
+    if hooks.owner.regions && (hooks.window_host || hooks.alerts) {
         out.push_str("@MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }\n");
     }
     if owner && hooks.window_host {
@@ -757,10 +767,12 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 "#,
         );
     }
+    if hooks.owner.owner_keyboard && (hooks.window_host || hooks.alerts) {
+        out.push_str("@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }\n");
+    }
     if hooks.owner.owner_keyboard && hooks.window_host {
         out.push_str(
-            r#"@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }
-@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+            r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
   refreshMountedOwners(view)
 }
 "#,
@@ -885,17 +897,23 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }}"#
             );
         }
+        out.push_str(include_str!("../../../swift/RouteFit.swift"));
         let _ = writeln!(
             out,
-            r#"@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
+            r#"@MainActor func refreshFitOwner(_ view: SessionView, _ id: UInt32) {{
+  guard let entry = view.entryByNode[id], entry.modal_group != 0,
+    ({fit:?} as [UInt32]).contains(entry.route),
+    let nav = view.modals.navigation[entry.modal_group], !nav.isBeingDismissed,
+    let page = view.controllers[entry.visit], page.navigationController === nav,
+    let sheet = nav.sheetPresentationController,
+    let fit = objc_getAssociatedObject(sheet, RouteFit.key) as? RouteFit,
+    fit.visit == entry.visit, fit.measure(view, page)
+  else {{ return }}
+  sheet.invalidateDetents()
+}}
+@MainActor func refreshFitDetents(_ view: SessionView, _ geometry: [UInt32]) {{
   guard !view.modals.navigation.isEmpty else {{ return }}
-  for id in geometry {{
-    guard let entry = view.entryByNode[id], entry.modal_group != 0,
-      ({fit:?} as [UInt32]).contains(entry.route),
-      let nav = view.modals.navigation[entry.modal_group],
-      !nav.isBeingDismissed else {{ continue }}
-    nav.sheetPresentationController?.invalidateDetents()
-  }}
+  for id in geometry {{ refreshFitOwner(view, id) }}
 }}"#
         );
     }

@@ -999,6 +999,7 @@ impl Turn<'_> {
         kind: LayoutKind,
         site: Option<StyleSite>,
         inline: InlineStyle,
+        peer: Option<SlotId>,
     ) -> Result<SlotId, CoreFault> {
         let site = match site.or_else(|| self.session.keyed.row_site.clone()) {
             Some(site) => site,
@@ -1016,6 +1017,7 @@ impl Turn<'_> {
             Constraints::default(),
             site,
             inline,
+            peer,
             Some(before),
         )
     }
@@ -1070,6 +1072,7 @@ impl Turn<'_> {
             .render_with_position
             .is_some();
         let detached = self.session.detach_leading_rows(p, edits, positioned)?;
+        let mut peer = None;
         let mut next = None;
         for (i, edit) in edits.drain(..).enumerate() {
             let prior = next.take();
@@ -1098,7 +1101,8 @@ impl Turn<'_> {
                         Some(shared @ InlineStyle::Shared(_)) => shared.clone(),
                         _ => initial.take().unwrap_or_default(),
                     };
-                    let id = self.mount_row(p, &mut point, &text, kind, site, inline)?;
+                    let id = self.mount_row(p, &mut point, &text, kind, site, inline, peer)?;
+                    peer = Some(id);
                     next = Some((at + 1, point));
                     if named {
                         self.stage_row_name::<true>(id, &fields)?;

@@ -282,7 +282,7 @@ impl<'a> Builder<'a> {
         let text = if deferred {
             Text::Deferred(line.into())
         } else {
-            Text::Local(line.chunks().flat_map(str::encode_utf16).collect())
+            Text::Local(super::utf16(line, |unit| unit))
         };
         // An edit above a paragraph can change its styles without
         // changing the text. Check both before keeping an offscreen row,
@@ -402,7 +402,7 @@ impl Layout {
         #[cfg(feature = "markdown")]
         let markdown = doc.markdown();
         drop(doc);
-        let active_end = store.active_end(&selection);
+        let (_, active_end) = store.anchor_and_caret(&selection);
         // Reflow can retire every layout while the reader is several
         // screens away from the caret. Keys still need the caret's rows.
         let requested = store.reveal.get();
@@ -1341,16 +1341,8 @@ impl Store {
         let view = self.painted_layout()?;
         let selection = self.selection();
         (selection == view.selection
-            && self.active_end(&selection) == view.active_end
+            && self.anchor_and_caret(&selection).1 == view.active_end
             && self.trailing.get() == view.trailing)
             .then_some((selection, view.active_end))
-    }
-
-    pub(super) fn active_end(&self, selection: &Range<usize>) -> usize {
-        if self.style.get().ase == TS_AE_START {
-            selection.start
-        } else {
-            selection.end
-        }
     }
 }

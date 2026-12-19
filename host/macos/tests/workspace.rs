@@ -169,15 +169,29 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
     let alias = "typealias MacKeyListeners = MacProjectionIndex<UInt32>";
     let keys = &links[links.find(alias).unwrap()..];
     let (key_sync, _) = keys.split_once("\n\"#").unwrap();
-    let wire = exact_scene::shadow::encode_base64_wire(&[exact_scene::shadow::ShadowLayer {
+    use exact_scene::shadow::{encode_base64_wire, ShadowLayer};
+    let outer = ShadowLayer {
         inset: false,
-        offset_x: 0.,
-        offset_y: 6.,
-        blur: 20.,
-        spread: 0.,
-        light_rgba: 0x80,
-        dark_rgba: 0x80,
-    }])
+        offset_x: 1.,
+        offset_y: 2.,
+        blur: 8.,
+        spread: 1.5,
+        light_rgba: 0x28,
+        dark_rgba: 0x55,
+    };
+    let wire = encode_base64_wire(&[outer]).unwrap();
+    let inset = ShadowLayer {
+        inset: true,
+        ..outer
+    };
+    let layered = encode_base64_wire(&[
+        inset,
+        outer,
+        ShadowLayer {
+            offset_x: -3.,
+            ..inset
+        },
+    ])
     .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
@@ -206,14 +220,16 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             "}",
             include_str!("../swift/Router.swift"),
             include_str!("../swift/Transform.swift"),
+            include_str!("../swift/BitmapCache.swift"),
             include_str!("../swift/BoxShadow.swift"),
             exact_scene::SHADOW_SWIFT,
-            &format!("let shadowWire = {wire:?}"),
+            &format!("let shadowWire = {wire:?}, layeredWire = {layered:?}"),
             &format!(
                 "let macDisplayNoneMask: UInt32 = {}",
                 exact_scene::state::DISPLAYNONE
             ),
             include_str!("HiddenViews.swift"),
+            include_str!("HotPathReuse.swift"),
             include_str!("HotPathParity.swift"),
         ]
         .join("\n"),

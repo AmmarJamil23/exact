@@ -409,10 +409,11 @@ macro_rules! shown_entries {
                 Ok((Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration, _)) => true,
                 Ok((verdict, recorded)) => {
                     *ran = recorded;
-                    session.record(match verdict {
+                    let result = match verdict {
                         Verdict::Accepted | Verdict::Idle => Ok(()),
-                        v => Err(format!("turn {v:?}; inspect the engine record")),
-                    })
+                        v => session.engine().and_then(|e| Err(e.engine.turn_error(v))),
+                    };
+                    session.record(result)
                 }
                 Err(error) => session.record(Err(error)),
             }
@@ -629,50 +630,17 @@ macro_rules! host_entries {
             if n == 0 {
                 return true;
             }
-            if records.is_null() || (arena.is_null() && len != 0) {
-                return s.record(Err(
-                    "image size records and source arena must be present; report the shown source"
-                        .into(),
-                ));
-            }
-            let recs = slice::from_raw_parts(records, n);
-            let bytes = if len == 0 {
-                &[]
-            } else {
-                slice::from_raw_parts(arena, len)
+            let decoded = match exact_apple_session::decode_image_sizes(records, n, arena, len) {
+                Ok(d) => d,
+                Err(msg) => return s.record(Err(msg.into())),
             };
-            let verdict = match s.engine() {
-                Ok(loaded) => {
-                    let mut decoded = Vec::with_capacity(n);
-                    for r in recs {
-                        let Some(source) = bytes
-                            .get(r.source_offset as usize..)
-                            .and_then(|b| b.get(..r.source_count as usize))
-                            .and_then(|b| core::str::from_utf8(b).ok())
-                        else {
-                            return s.record(Err(
-                                "image size source is outside its UTF-8 arena; report the shown source"
-                                    .into(),
-                            ));
-                        };
-                        decoded.push(exact_apple_session::ImageSize {
-                            session: r.session,
-                            revision: r.revision,
-                            node: r.node,
-                            generation: r.generation,
-                            width: r.width,
-                            height: r.height,
-                            source: source.into(),
-                        });
-                    }
-                    let v = exact_apple_session::CoreEngine::image_sizes(&mut loaded.engine, &decoded);
-                    if v == Verdict::Accepted {
-                        let _ = loaded.engine.run();
-                    }
-                    Ok(v)
+            let verdict = s.engine().map(|loaded| {
+                let v = exact_apple_session::CoreEngine::image_sizes(&mut loaded.engine, &decoded);
+                if v == Verdict::Accepted {
+                    let _ = loaded.engine.run();
                 }
-                Err(e) => Err(e),
-            };
+                v
+            });
             match verdict {
                 Ok(Verdict::Accepted | Verdict::Idle | Verdict::Dropped | Verdict::WrongSession | Verdict::StaleGeneration) => true,
                 Ok(v) => s.record(Err(format!("image sizes {v:?}; report the shown source"))),

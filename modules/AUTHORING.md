@@ -290,6 +290,12 @@ On Apple, `media.microphone` needs a nonblank purpose in
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 Changing any of these purposes requires a new native release.
 
+Run `exact check ios` to see which keys in `apple.permissions` the selected
+providers leave out of `Info.plist`. Use `--strict` to fail the check on a
+warning. For example, `requires geolocation` does not add
+`NSLocationWhenInUseUsageDescription`. A local module that needs that
+purpose cannot rely on the generated plist for location access.
+
 On Apple, use `self.context.present(call)` to receive the presenter and
 a single-use reply. Use `withSDKResult` for a dedicated callback channel.
 Return cleanup code that unregisters the callback or dismisses the view.

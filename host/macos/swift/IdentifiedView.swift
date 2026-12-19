@@ -42,7 +42,7 @@ class SceneLayerNode: SceneIdentifiedView {
 
 func macBitmapContext(
   _ width: Int, _ height: Int, _ scale: CGFloat = 1,
-  _ space: CGColorSpace = CGColorSpaceCreateDeviceRGB()
+  _ space: CGColorSpace = macDeviceRGB
 ) -> CGContext? {
   guard
     let ctx = CGContext(
@@ -55,7 +55,7 @@ func macBitmapContext(
 }
 
 func macDrawBitmap(
-  _ size: CGSize, _ scale: CGFloat, _ space: CGColorSpace = CGColorSpaceCreateDeviceRGB(),
+  _ size: CGSize, _ scale: CGFloat, _ space: CGColorSpace = macDeviceRGB,
   draw: (CGContext) -> Void
 ) -> CGImage? {
   guard let width = Int(exactly: ceil(size.width * scale)), width > 0,
@@ -67,4 +67,15 @@ func macDrawBitmap(
   NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
   draw(context)
   return context.makeImage()
+}
+
+let macDeviceRGB = CGColorSpaceCreateDeviceRGB()
+
+@MainActor func macWindowRGBSpace(_ window: NSWindow?) -> CGColorSpace {
+  if let rgb = window?.colorSpace?.cgColorSpace, rgb.model == .rgb, rgb.supportsOutput,
+    !CGColorSpaceUsesExtendedRange(rgb)
+  {
+    return rgb
+  }
+  return macDeviceRGB
 }

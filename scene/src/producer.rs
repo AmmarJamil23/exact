@@ -164,7 +164,7 @@ impl Producer {
     }
 
     /// Publish an already-constructed incremental delta directly against the acknowledged base
-    /// without rebuilding full-scene `placed()` maps (`LLP 1250.003` D1).
+    /// without rebuilding full-scene placement indexes (`LLP 1250.003` D1).
     /// Callers may invoke `attach_replaces` on the encoded revision before applying it to `walked`
     /// and pass `next_tables` produced only after encoding and validation succeed.
     pub fn publish_delta_with<F, T>(
@@ -356,7 +356,27 @@ impl Producer {
             )
             .map(Some);
         };
-        let tree_diff = diff_items_fast(last, tables);
+        Revision::encode_diff(header, last, tables, diff_items_fast(last, tables))
+    }
+}
+
+impl Revision {
+    /// Compare the engine's complete projections. Every changed tree sends
+    /// its roots, even when a reorder leaves all node records in place.
+    #[doc(hidden)]
+    pub fn compared(header: Header, last: &Tables, tables: &Tables) -> Refused<Option<Self>> {
+        if last == tables {
+            return Ok(None);
+        }
+        Self::encode_diff(header, last, tables, Some(diff_items_placed(last, tables)))
+    }
+
+    fn encode_diff(
+        header: Header,
+        last: &Tables,
+        tables: &Tables,
+        tree_diff: Option<ItemDiff<'_>>,
+    ) -> Refused<Option<Self>> {
         let same_tree = tree_diff.is_none();
         let mut rev = match tree_diff {
             None => Revision { header, ..Revision::default() },
@@ -481,61 +501,88 @@ fn stripped_diff_slices<'a>(old: &'a [u32], new: &'a [u32]) -> (&'a [u32], &'a [
 
 /// Compute node upserts and removals in walk order.
 fn diff_items<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
-    let mut old_idx = IdMap::<u32, u32>::default();
-    let mut new_idx = IdMap::<u32, u32>::default();
-    #[cfg(not(exact_core_no_std))]
-    {
-        old_idx.reserve(last.items.len());
-        new_idx.reserve(tables.items.len());
+    const MISSING: u32 = u32::MAX;
+    const CHILD_DIFF: u32 = 1 << 31;
+    const INDEX_MASK: u32 = !CHILD_DIFF;
+
+    // The top bit marks a changed child list. Leave the all-ones value for missing nodes.
+    if last.items.len() > INDEX_MASK as usize || tables.items.len() > MISSING as usize {
+        return diff_items_placed(last, tables);
     }
+
+    let mut old_idx = IdMap::<u32, u32>::default();
+    #[cfg(not(exact_core_no_std))]
+    old_idx.reserve(last.items.len());
     let mut duplicate = false;
     for (idx, item) in last.items.iter().enumerate() {
         duplicate |= old_idx.insert(item.node.node, idx as u32).is_some();
     }
-    let mut old_for_new = Vec::with_capacity(tables.items.len());
-    for (idx, item) in tables.items.iter().enumerate() {
-        duplicate |= new_idx.insert(item.node.node, idx as u32).is_some();
-        old_for_new.push(old_idx.get(&item.node.node).copied().unwrap_or(u32::MAX));
-    }
     if duplicate {
         return diff_items_placed(last, tables);
     }
+    let mut new_for_old = vec![MISSING; last.items.len()];
+    let mut fresh_idx = IdMap::<u32, ()>::default();
+    let mut old_for_new = Vec::with_capacity(tables.items.len());
+    for (idx, item) in tables.items.iter().enumerate() {
+        let id = item.node.node;
+        if let Some(&oi) = old_idx.get(&id) {
+            let slot = &mut new_for_old[oi as usize];
+            if *slot != MISSING {
+                return diff_items_placed(last, tables);
+            }
+            *slot = idx as u32;
+            old_for_new.push(oi);
+        } else {
+            #[cfg(not(exact_core_no_std))]
+            if fresh_idx.is_empty() {
+                fresh_idx.reserve(tables.items.len().saturating_sub(last.items.len()).max(64));
+            }
+            if fresh_idx.insert(id, ()).is_some() {
+                return diff_items_placed(last, tables);
+            }
+            old_for_new.push(MISSING);
+        }
+    }
+    let has_fresh = !fresh_idx.is_empty();
+    let in_new = |id: u32| -> bool {
+        if let Some(&oi) = old_idx.get(&id) {
+            new_for_old[oi as usize] != MISSING
+        } else {
+            has_fresh && fresh_idx.contains_key(&id)
+        }
+    };
     let mut removals = Vec::with_capacity(last.items.len().saturating_sub(tables.items.len()));
     let mut parent_diff = IdMap::<u32, (Option<u32>, Option<u32>)>::default();
-    let mut child_diff = vec![false; tables.items.len()];
-    for old_item in &last.items {
+    for (oi, old_item) in last.items.iter().enumerate() {
         let id = old_item.node.node;
-        match new_idx.get(&id) {
-            Some(&ni) if tables.items[ni as usize].node.generation == old_item.node.generation => {
-                let new_item = &tables.items[ni as usize];
-                if old_item.children != new_item.children {
-                    child_diff[ni as usize] = true;
-                    let (old_c, new_c) =
-                        stripped_diff_slices(&old_item.children, &new_item.children);
-                    for &c in old_c {
-                        if new_idx.contains_key(&c) {
-                            parent_diff.entry(c).or_default().0 = Some(id);
-                        }
-                    }
-                    for &c in new_c {
-                        parent_diff.entry(c).or_default().1 = Some(id);
-                    }
-                }
-            }
-            _ => {
-                removals.push(Removal { key: old_item.node.key(), table: Table::Node as u32 });
-                for &c in &old_item.children {
-                    if new_idx.contains_key(&c) {
+        let ni = new_for_old[oi];
+        if ni != MISSING && tables.items[ni as usize].node.generation == old_item.node.generation {
+            let new_item = &tables.items[ni as usize];
+            if old_item.children != new_item.children {
+                old_for_new[ni as usize] |= CHILD_DIFF;
+                let (old_c, new_c) = stripped_diff_slices(&old_item.children, &new_item.children);
+                for &c in old_c {
+                    if in_new(c) {
                         parent_diff.entry(c).or_default().0 = Some(id);
                     }
+                }
+                for &c in new_c {
+                    parent_diff.entry(c).or_default().1 = Some(id);
+                }
+            }
+        } else {
+            removals.push(Removal { key: old_item.node.key(), table: Table::Node as u32 });
+            for &c in &old_item.children {
+                if in_new(c) {
+                    parent_diff.entry(c).or_default().0 = Some(id);
                 }
             }
         }
     }
     for (ni, new_item) in tables.items.iter().enumerate() {
         let oi = old_for_new[ni];
-        let is_fresh =
-            oi == u32::MAX || last.items[oi as usize].node.generation != new_item.node.generation;
+        let is_fresh = oi == MISSING
+            || last.items[(oi & INDEX_MASK) as usize].node.generation != new_item.node.generation;
         if is_fresh {
             for &c in &new_item.children {
                 if old_idx.contains_key(&c) {
@@ -547,10 +594,10 @@ fn diff_items<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
     let mut upserts = Vec::with_capacity(tables.items.len().min(removals.len() + 64));
     let has_parent_diff = !parent_diff.is_empty();
     for (ni, new_item) in tables.items.iter().enumerate() {
-        let oi = old_for_new[ni];
-        let changed = oi == u32::MAX
-            || child_diff[ni]
-            || last.items[oi as usize].node != new_item.node
+        let packed = old_for_new[ni];
+        let changed = packed == MISSING
+            || (packed & CHILD_DIFF) != 0
+            || last.items[(packed & INDEX_MASK) as usize].node != new_item.node
             || (has_parent_diff
                 && parent_diff.get(&new_item.node.node).is_some_and(|&(op, np)| op != np));
         if changed {
@@ -560,26 +607,61 @@ fn diff_items<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
     (upserts, removals)
 }
 
-#[cold]
 fn diff_items_placed<'a>(last: &Tables, tables: &'a Tables) -> ItemDiff<'a> {
-    let (old, new) = (placed(last), placed(tables));
+    let (old, new) = (Placed::of(last), Placed::of(tables));
     let removals = last
         .items
         .iter()
-        .filter(|i| new.get(&i.node.node).is_none_or(|n| n.0.node.generation != i.node.generation))
+        .filter(|i| new.get(i.node.node).is_none_or(|n| n.0.node.generation != i.node.generation))
         .map(|i| Removal { key: i.node.key(), table: Table::Node as u32 })
         .collect();
     let upserts: Vec<&Item> =
-        tables.items.iter().filter(|i| old.get(&i.node.node) != new.get(&i.node.node)).collect();
+        tables.items.iter().filter(|i| old.get(i.node.node) != new.get(i.node.node)).collect();
     (upserts, removals)
 }
 
-/// Each node's record and parent, by id.
-#[cold]
-fn placed(t: &Tables) -> IdMap<u32, (&Item, Option<u32>)> {
-    let parents = t.items.iter().flat_map(|i| i.children.iter().map(|&c| (c, i.node.node)));
-    let parents: IdMap<u32, u32> = parents.collect();
-    t.items.iter().map(|i| (i.node.node, (i, parents.get(&i.node.node).copied()))).collect()
+/// Each node's record and parent, indexed densely when ids stay compact.
+enum Placed<'a> {
+    Dense(Vec<Option<(&'a Item, Option<u32>)>>),
+    Sparse(alloc::collections::BTreeMap<u32, (&'a Item, Option<u32>)>),
+}
+
+impl<'a> Placed<'a> {
+    fn of(t: &'a Tables) -> Self {
+        let max_id = t.items.iter().map(|i| i.node.node as usize).max().unwrap_or(0);
+        if max_id <= t.items.len().saturating_mul(4).saturating_add(64) {
+            let mut slots = vec![None; max_id + 1];
+            for item in &t.items {
+                slots[item.node.node as usize] = Some((item, None));
+            }
+            for item in &t.items {
+                for &child in &item.children {
+                    if let Some(Some((_, parent))) = slots.get_mut(child as usize) {
+                        *parent = Some(item.node.node);
+                    }
+                }
+            }
+            return Self::Dense(slots);
+        }
+        let mut placed: alloc::collections::BTreeMap<_, _> =
+            t.items.iter().map(|i| (i.node.node, (i, None))).collect();
+        for item in &t.items {
+            for child in &item.children {
+                if let Some((_, parent)) = placed.get_mut(child) {
+                    *parent = Some(item.node.node);
+                }
+            }
+        }
+        Self::Sparse(placed)
+    }
+
+    #[inline]
+    fn get(&self, id: u32) -> Option<(&'a Item, Option<u32>)> {
+        match self {
+            Self::Dense(slots) => slots.get(id as usize).copied().flatten(),
+            Self::Sparse(map) => map.get(&id).copied(),
+        }
+    }
 }
 
 impl Producer {

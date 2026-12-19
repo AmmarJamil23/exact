@@ -773,7 +773,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "align-self" => alignment(value, "self-start self-end", "auto baseline"),
         "justify-items" => alignment(value, "self-start self-end left right", "baseline"),
         "justify-self" => alignment(value, "self-start self-end left right", "auto baseline"),
-        "grid-template-rows" | "grid-template-columns" => tracks(value, true),
+        "grid-template-rows" | "grid-template-columns" => value == "subgrid" || tracks(value, true),
         "grid-template-areas" => parse_grid_template_areas(value).is_some(),
         "grid-row-start" | "grid-row-end" | "grid-column-start" | "grid-column-end" => {
             grid_line(value)

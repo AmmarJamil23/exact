@@ -109,7 +109,7 @@ final class SessionView: NSView {
   let viewport = AppViewport()
   let pageZoom = MacPageZoom()
   func updateWindowTextScale() {}
-  var routeSheets: SessionView { self }
+  var routeOwners: SessionView { self }
   func fitChanged() {}
   private var booted = false
   var schemes: [Bool] = []

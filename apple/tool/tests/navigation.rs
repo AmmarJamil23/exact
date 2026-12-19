@@ -16,6 +16,63 @@ use exact_apple_tool::{
     Result,
 };
 use std::fs;
+#[cfg(target_os = "macos")]
+#[test]
+fn navigation_observers_visit_only_loaded_modules_of_the_live_session() {
+    use std::{path::Path, process::Command};
+
+    let apple = root().join("apple");
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("ObserverProbe");
+    let sdk = Command::new("xcrun")
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        .unwrap();
+    assert!(sdk.status.success());
+    let sdk = String::from_utf8(sdk.stdout).unwrap();
+    let ios = Path::new(sdk.trim()).join("System/iOSSupport");
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x86_64"
+    };
+    let links = dir.path().join("Links.swift");
+    let hook = exact_apple_tool::build::native_views::NAVIGATION_ITEM_HOOK;
+    fs::write(&links, format!("import UIKit\n{hook}")).unwrap();
+    let build = Command::new("xcrun")
+        .args([
+            "--sdk",
+            "macosx",
+            "swiftc",
+            "-parse-as-library",
+            "-target",
+            &format!("{arch}-apple-ios17.0-macabi"),
+        ])
+        .arg("-Fsystem")
+        .arg(ios.join("System/Library/Frameworks"))
+        .arg("-L")
+        .arg(ios.join("usr/lib"))
+        .arg(links)
+        .arg(root().join("modules/apple-runtime/ExactAppModules.swift"))
+        .arg(apple.join("native-views/NativeProviders.swift"))
+        .arg(apple.join("tool/tests/navigation/Observers.swift"))
+        .arg("-o")
+        .arg(&probe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(probe).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 #[test]
 fn navigation_fixture_selects_native_links_chrome_and_viewport() {
     use exact_apple_tool::selection;
@@ -336,12 +393,13 @@ fn cover_with_native_bar_counts_safe_area_once() -> Result<()> {
                 ("reader", 12),
                 ("near", 11),
                 ("end", 12),
+                ("sheet-fit", 71),
                 ("sheet-reader", 22),
                 ("sheet-end", 23),
                 ("sheet-clear", 31),
                 ("sheet-covered", 32),
                 ("sheet-late", 12),
-                ("sheet-minimum", 38),
+                ("sheet-minimum", 39),
             ] {
                 // A restored sheet can obscure the home controls on the next launch.
                 let row = read_navigation(

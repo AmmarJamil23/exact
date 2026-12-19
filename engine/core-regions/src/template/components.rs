@@ -138,6 +138,7 @@ impl Call {
         outer: &'a mut dyn Scope,
         track_owned: bool,
         captured: Option<Rc<[Value]>>,
+        cache: &mut crate::PropCache,
     ) -> crate::ComponentFrame<'a> {
         crate::ComponentFrame {
             carrier_region: region,
@@ -146,7 +147,7 @@ impl Call {
                 Some(values) => crate::Props::Captured(values),
                 None => crate::Props::Lazy {
                     args: self.args.clone(),
-                    cache: vec![None; self.args.len()],
+                    cache: core::mem::take(cache),
                 },
             },
             context: context.clone(),
@@ -218,6 +219,7 @@ impl Forest {
             .cloned()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn enter_component<'a>(
         &self,
         p: &Plan,
@@ -226,6 +228,7 @@ impl Forest {
         previous: &Instances<Value>,
         writes: &LocalWrites<Value>,
         live: &mut Instances<Value>,
+        run: &mut crate::Run<'_, '_>,
     ) -> Result<ComponentCall<'a>, Trap> {
         let use_id = exact_plan::ComponentUsesId(id);
         let u = p.component_use(use_id);
@@ -236,21 +239,22 @@ impl Forest {
         let can_split =
             !scope.captured || (call.args.is_empty() && self.arm_slots(def.arm.0).is_empty());
         // Handlers and fills retain the props captured before slot initialization.
-        let captured = scope
-            .captured
-            .then(|| {
-                call.args
-                    .iter()
-                    .map(|body| body.run(p, caller.base))
-                    .collect::<Result<Rc<[Value]>, _>>()
-            })
-            .transpose()?;
+        let captured = if !scope.captured {
+            None
+        } else {
+            for body in call.args.iter() {
+                run.args
+                    .push(body.run_with(&mut run.scratch, p, caller.base)?);
+            }
+            Some(run.args.drain(..).collect::<Rc<[Value]>>())
+        };
         let mut frame = call.frame(
             p.arm(def.arm).region.0,
             caller.context,
             caller.base,
             caller.track_owned,
             captured.clone(),
+            &mut run.props,
         );
         if let Some(props) = captured {
             frame.context = live.enter_component(

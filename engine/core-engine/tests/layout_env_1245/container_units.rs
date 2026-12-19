@@ -547,3 +547,54 @@ component App
         );
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn moving_edge_keeps_the_controller_and_scroll_reader_while_the_policy_changes() {
+    use exact_engine_api::Event;
+    use exact_scene::{Chrome, NativeViewData};
+
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/duo-lab/app.contract");
+    let plan = contract::compile_path(&path).unwrap();
+    let mut engine = grouped::uikit(&plan, host(sample_at(466., 678.).viewport()));
+    engine.open("/safe-areas/moving-edge").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let route = mounted(&mut engine, &scene, "moving-edge-root");
+    let list = mounted(&mut engine, &scene, "moving-edge-scroll");
+    for (button, behavior, adjustment) in [
+        (None, "never", "enabled"),
+        (Some("moving-edge-minimize"), "on-scroll-down", "enabled"),
+        (Some("moving-edge-adjust"), "on-scroll-down", "disabled"),
+        (Some("moving-edge-minimize"), "never", "disabled"),
+        (Some("moving-edge-adjust"), "never", "enabled"),
+    ] {
+        if let Some(name) = button {
+            let node = node_id(&mut engine, name);
+            engine.post(Event::Press { node });
+            assert_eq!(engine.run(), Verdict::Accepted);
+            sync_snapshot(&mut engine, &mut scene);
+        }
+        assert_eq!(mounted(&mut engine, &scene, "moving-edge-root"), route);
+        assert_eq!(mounted(&mut engine, &scene, "moving-edge-scroll"), list);
+        let chrome = scene.row::<Chrome>(route.node).unwrap().0;
+        assert_eq!((chrome.large, chrome.scroll), (1, list.node));
+        let data = scene
+            .row::<NativeViewData>(route.node)
+            .unwrap()
+            .1
+            .strip_prefix("navigation-bar\0")
+            .unwrap();
+        for (key, value) in [
+            ("bar-minimization", behavior),
+            ("safe-area-adjustment", adjustment),
+        ] {
+            assert_eq!(
+                exact_core_eval::native_props::string_property(data, key).as_deref(),
+                Some(value)
+            );
+        }
+        assert!(scene.row::<NativeViewData>(list.node).is_none());
+    }
+}

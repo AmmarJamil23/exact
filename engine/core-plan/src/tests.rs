@@ -668,7 +668,11 @@ component App:
                 lookup("style.press_haptic"),
                 Some(Lower::Metadata)
             ));
-            for key in ["style.filter", "style.control_size"] {
+            for key in [
+                "style.filter",
+                "style.control_size",
+                "style.scroll_snap_stop",
+            ] {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");
             }
@@ -677,11 +681,17 @@ component App:
                 lookup("style.control_size"),
                 Some(Lower::Style(StylePropId::CONTROL_SIZE))
             ));
+            assert!(matches!(
+                lookup("style.scroll_snap_stop"),
+                Some(Lower::Style(StylePropId::SCROLL_SNAP_STOP))
+            ));
         }
         if !matches!(host, AdmissionHost::AppKit | AdmissionHost::Gtk) {
             assert!(expected.remove("style.caret_color"));
         }
         if host != AdmissionHost::AppKit {
+            assert!(expected.remove("stdlib.rangeFrame"));
+            assert!(lookup("stdlib.rangeFrame").is_none());
             for key in appkit_keys {
                 assert!(expected.remove(key), "{key}");
                 assert!(lookup(key).is_none(), "{key}");

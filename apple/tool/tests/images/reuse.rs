@@ -156,6 +156,7 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
             let counts = server.counts.lock().unwrap();
             assert_eq!(counts[&format!("{prefix}/corrupt")], 2);
             assert_eq!(counts[&format!("{prefix}/abort")], 3);
+            assert_eq!(counts[&format!("{prefix}/visible/abort")], 2);
         }
         eprintln!("{build}: corrupt image requested twice; aborted request settled no view");
 
@@ -188,28 +189,18 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
             eprintln!("{seed} refused: expired images were requested again at both sizes");
 
             let seed = "image-remembers-unaccepted";
-            for (leg, endpoint, diagnostic, expected_requests) in [
-                ("refusal", "corrupt", "refused bytes were reused", 2usize),
-                ("abort", "abort", "a cancelled load settled", 1usize),
-            ] {
+            // A corrupt response leaves no bytes to reuse. A cancelled speculative
+            // load leaves an expired entry that only the seed accepts on retry.
+            for (leg, endpoint) in [("refusal", "corrupt"), ("abort", "abort")] {
                 let prefix = format!("/reuse/development/{seed}/{leg}");
                 let origin = format!("{}{prefix}", server.base);
                 let row = launch(device, &product, &report, [&origin, seed, leg])?;
-                if leg == "abort" {
-                    assert!(row["error"].as_str().unwrap().contains(diagnostic), "{row}");
-                    assert_eq!(
-                        server.counts.lock().unwrap()[&format!("{prefix}/{endpoint}")],
-                        expected_requests
-                    );
-                } else {
-                    // With post-decode disk persistence, corrupt bytes never enter ImageDiskCache,
-                    // so retry always re-fetches even if deliveredInSession was seeded early.
-                    assert_eq!(
-                        server.counts.lock().unwrap()[&format!("{prefix}/{endpoint}")],
-                        expected_requests
-                    );
-                }
-                eprintln!("{seed} checked ({leg}): {diagnostic}");
+                assert!(row.get("error").is_none(), "{seed}/{leg}: {row}");
+                assert_eq!(
+                    server.counts.lock().unwrap()[&format!("{prefix}/{endpoint}")],
+                    2,
+                    "{seed}/{leg}"
+                );
             }
         }
         screen_profiles(device, &product, &server, build)?;

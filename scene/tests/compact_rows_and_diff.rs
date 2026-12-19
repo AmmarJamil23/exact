@@ -110,11 +110,15 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
     // 1. No-op walk produces no revision.
     assert!(producer.walk_projection(Some(&base), Cow::Borrowed(&base)).unwrap().is_none());
 
+    assert!(Revision::compared(Header::default(), &base, &base).unwrap().is_none());
+
     // A shorter edit fits in the held string.
     let mut step2 = base.clone();
     let held = consumer.row::<Text>(5).unwrap().1.as_ptr();
     step2.sides.texts.get_mut(&5).unwrap().1 = "edit".into();
     let r2 = producer.walk_projection(Some(&base), Cow::Borrowed(&step2)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..r2.header };
+    assert_eq!(Revision::compared(header, &base, &step2).unwrap().unwrap(), r2);
     assert!(r2.nodes.is_empty() && r2.removals.is_empty() && r2.texts.len() == 1);
     consumer.apply(&r2).unwrap();
     assert_eq!(consumer.row::<Text>(5).unwrap().1.as_ptr(), held);
@@ -142,6 +146,8 @@ fn producer_diff_handles_text_edit_reparent_reorder_generation_bump_and_range_re
     step3.items.push(make_item(3, 1, Kind::Box, 0, vec![]));
 
     let r3 = producer.walk_projection(Some(&step2), Cow::Borrowed(&step3)).unwrap().unwrap();
+    let header = Header { roots: 0, tables: 0, ..r3.header };
+    assert_eq!(Revision::compared(header, &step2, &step3).unwrap().unwrap(), r3);
     assert!(r3.nodes.iter().any(|n| n.node == 5), "reparented node must be emitted");
     assert!(r3.nodes.iter().any(|n| n.node == 10 && n.generation == 2));
     consumer.apply(&r3).unwrap();

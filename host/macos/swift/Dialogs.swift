@@ -92,45 +92,11 @@ extension Snapshot {
   }
 }
 
-// AppKit sheets have one resting height and no grabber. Use the first admitted
-// height relative to the presenting content, including inside a route sheet.
-enum MacSheetHeight {
-  case automatic, fit
-  case points(CGFloat)
-  case share(CGFloat)
-
-  init?(_ detents: String) {
-    let first = detents.split(separator: " ", maxSplits: 1).first ?? ""
-    switch first {
-    case "": self = .automatic
-    case "medium": self = .share(0.5)
-    case "large": self = .share(1)
-    case "fit-content": self = .fit
-    default:
-      let percent = first.hasSuffix("%")
-      guard let value = Double(percent ? first.dropLast() : first), value.isFinite,
-        value > 0, !percent || value <= 100
-      else { return nil }
-      self = percent ? .share(CGFloat(value / 100)) : .points(CGFloat(value))
-    }
-  }
-
-  func resolve(content: CGFloat, available: CGFloat) -> CGFloat {
-    let height: CGFloat
-    switch self {
-    case .automatic: return max(120, content > 0 ? content : 240)
-    case .fit: height = content > 0 ? content : 240
-    case .points(let points): height = points
-    case .share(let fraction): height = available * fraction
-    }
-    return max(1, min(available, height))
-  }
-}
-
 final class MacDialogOpening {
   let node, generation, kind: UInt32
   weak var surface: NSView?
-  var height: MacSheetHeight = .automatic
+  var detach: (() -> Void)?
+  var height: MacSheetHeight = .automatic(0)
 
   init(node: UInt32, generation: UInt32, kind: UInt32) {
     self.node = node
@@ -277,32 +243,43 @@ final class MacDialogHost {
       guard let sheet = openSheets[id], let surface = opening.surface else { continue }
       if let row = revision.dialogs.first(where: { $0.node == id }) {
         let (title, detents) = snapshot.dialogAttributes(row)
-        guard let height = MacSheetHeight(detents) else {
+        guard let height = MacSheetHeight(detents, initial: CGFloat(node.height)) else {
           host?.presentRefusal("Invalid sheet height. Publish the admitted navigationDetent.")
           continue
         }
         if sheet.title != title { sheet.title = title }
+        // A title or grabber change keeps the opening height.
+        if case .automatic = height, case .automatic = opening.height { continue }
         opening.height = height
       } else if case .automatic = opening.height {
         continue
       }
-      let height = opening.height.resolve(
-        content: CGFloat(node.height), available: availableHeight(in: surface))
       if let scrim = openBackgroundOverlays[id], let content = host?.views[id],
         let card = content.superview
       {
+        let height = opening.height.resolve(
+          content: CGFloat(node.height), available: availableHeight(in: surface))
         let frame = sheetCardFrame(scrim.bounds, card.frame.width, height)
         guard card.frame != frame else { continue }
         card.frame = frame
         content.frame = card.bounds
         card.layer?.shadowPath = sheetShadow(card.bounds)
-      } else if let size = sheet.contentView?.bounds.size {
-        // AppKit aligns window frames to backing pixels.
-        let target = PixelGrid(scale: sheet.backingScaleFactor).snap(height)
-        if size.height != target {
-          sheet.setContentSize(NSSize(width: size.width, height: target))
-        }
+      } else {
+        resizeSheet(sheet, opening, content: CGFloat(node.height))
       }
+    }
+  }
+
+  func resizeSheet(_ sheet: NSWindow, _ opening: MacDialogOpening, content: CGFloat) {
+    guard let surface = opening.surface, let pane = sheet.contentView else { return }
+    let insets = pane.safeAreaInsets
+    let height = opening.height.resolve(
+      content: content, available: availableHeight(in: surface),
+      clearance: insets.top + insets.bottom)
+    // AppKit aligns window frames to backing pixels.
+    let target = PixelGrid(scale: sheet.backingScaleFactor).snap(height)
+    if pane.bounds.height != target {
+      sheet.setContentSize(NSSize(width: pane.bounds.width, height: target))
     }
   }
 
@@ -487,7 +464,7 @@ final class MacDialogHost {
 
     guard let parentWin = presenter, let content = host.views[dialogId] else { return }
     let w = max(240, spec.size.width > 0 ? spec.size.width : 360)
-    guard let height = MacSheetHeight(spec.detents) else {
+    guard let height = MacSheetHeight(spec.detents, initial: spec.size.height) else {
       host.presentRefusal("Invalid sheet height. Publish the admitted navigationDetent.")
       return
     }
@@ -528,7 +505,7 @@ final class MacDialogHost {
       return
     }
     // Keep the scene's flipped coordinates and layer backing when AppKit installs the sheet.
-    let container = MacSheetContainerView(frame: frame)
+    let container = MainActor.assumeIsolated { dialogPane(host, opening, frame) }
     container.wantsLayer = true
     container.autoresizingMask = [.width, .height]
     content.removeFromSuperview()
@@ -554,6 +531,7 @@ final class MacDialogHost {
         }
         done()
       }
+      sheetWin.contentView?.needsLayout = true
       if let content { refreshSheetSubtreeDisplay(content) }
     }
   }
@@ -604,6 +582,7 @@ final class MacDialogHost {
     let popover = openPopovers.removeValue(forKey: dialogId)
     if stack.last?.node == dialogId { cancelPointer() }
     guard alert != nil || sheetWin != nil || popover != nil else { return }
+    stack.first { $0.node == dialogId }?.detach?()
     sheetWin?.makeFirstResponder(nil)
     if !background, let window = alert?.window ?? sheetWin { transitions.end(window) }
     if popover != nil { nativePopovers.close(dialogId) }
@@ -655,6 +634,12 @@ final class MacDialogHost {
       host.take()
     }
   }
+}
+
+private func dialogPane<T: NSView>(_ host: T, _ opening: MacDialogOpening, _ frame: NSRect)
+  -> NSView
+{
+  MacSheetContainerView(frame: frame)
 }
 
 private final class MacSheetContainerView: NSView {

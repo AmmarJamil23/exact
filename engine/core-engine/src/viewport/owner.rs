@@ -211,7 +211,7 @@ where
         let edges = |s: SafeAreaInsets| [s.top, s.right, s.bottom, s.left];
         let root = Some(edges(frames.content_safe));
         let mut chain = [
-            band(0, g.pane, Some(edges(report.safe_area))),
+            band(0, g.pane, Some(edges(g.pane_safe))),
             band(0, g.presenter, Some(edges(g.presenter_safe))),
             band(2, g.session, Some(edges(g.session_safe))),
             band(3, frames.content, root),
@@ -348,7 +348,14 @@ where
             .string(exact_core::scene_delta::StringProperty::NavigationKey)
             .is_some();
         #[cfg(exact_native)]
+        let dialog = snapshot
+            .row::<exact_scene::Dialog>(owner.node)
+            .is_some_and(|(row, _)| row.kind == 1);
+        #[cfg(not(exact_native))]
+        let dialog = false;
+        #[cfg(exact_native)]
         let mounted = mounted
+            || dialog
             || (next.is_none() && session.has_content_owner(slot))
             || crate::carried::controller_child(snapshot, owner.node);
         if !mounted || row.layout.and_then(|l| l.parent).is_none() {
@@ -369,7 +376,8 @@ where
         });
         #[cfg(not(exact_native))]
         let scroll_bar = None;
-        let Ok(changed) = session.update_owner(slot, next, modal_route, resize_content, scroll_bar)
+        let Ok(changed) =
+            session.update_owner(slot, next, modal_route, resize_content, scroll_bar, dialog)
         else {
             return Verdict::CommitRefused;
         };

@@ -455,6 +455,10 @@ fn child_edits_retire_parent_offers_and_discarded_inline_nodes() {
         check_turn_offers(&mut job, [parent], commit);
     }
     assert!(job.state.caches.get(&child.anonymous_text()).is_none());
+    assert_eq!(
+        job.write(move |tree| tree.remove(a)),
+        WriteDisposition::Applied
+    );
     job.state
         .inline_cache
         .with_if_present(|cache: &mut TrackingInlineCache| {
@@ -464,7 +468,9 @@ fn child_edits_retire_parent_offers_and_discarded_inline_nodes() {
                     discarded,
                     discarded.anonymous_text(),
                     child,
-                    child.anonymous_text()
+                    child.anonymous_text(),
+                    a,
+                    a.anonymous_text(),
                 ]
             );
         })

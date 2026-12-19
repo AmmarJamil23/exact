@@ -99,8 +99,9 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
-    let hosts =
-        select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &mut own).unwrap();
+    own.select_plan_providers(&plan, &serde_json::Value::Null, root, (false, false, false))
+        .unwrap();
+    let hosts = select_opt_in_hosts(&plan, root, false, false, false, &mut sources, &own).unwrap();
     assert!(!hosts.native_views);
     assert!(!own.packages.views);
     assert!(own.packages.calls);
@@ -175,6 +176,13 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
     let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
     let mut sources = Vec::new();
     let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+    own.select_plan_providers(
+        &hello_plan,
+        &serde_json::Value::Null,
+        &hello_dir,
+        (false, false, false),
+    )
+    .unwrap();
     let hosts = select_opt_in_hosts(
         &hello_plan,
         &hello_dir,
@@ -182,7 +190,7 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
         false,
         false,
         &mut sources,
-        &mut own,
+        &own,
     )
     .unwrap();
     assert!(!hosts.native_views);
@@ -575,7 +583,7 @@ fn video_controls_link_only_when_reachable() {
             "component App\n  state shown = false\n  view\n    video \"demo.mp4\" {props} width=160 height=90\n"
         )).unwrap();
         let mut sources = vec![];
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let selection = super::select_opt_in_hosts(
             &plan,
             dir.path(),
@@ -583,7 +591,7 @@ fn video_controls_link_only_when_reachable() {
             resident,
             false,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         assert!(selection.video);
@@ -608,6 +616,26 @@ fn package_views_select_shown_input_before_a_view_mounts() {
     assert!(inputs(&hosts).is_none());
     hosts.native_views = true;
     assert!(inputs(&hosts).is_some_and(|inputs| inputs.shown));
+}
+
+#[test]
+fn navigation_observers_follow_module_selection_without_pulling_in_views() {
+    for (native_views, app_modules) in [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let mut swift = String::new();
+        SwiftHooks {
+            native_views,
+            app_modules,
+            ..SwiftHooks::default()
+        }
+        .emit(&mut swift);
+        assert_eq!(
+            swift.matches("func projectNativeNavigationItem(").count(),
+            usize::from(native_views || app_modules),
+            "native_views={native_views} app_modules={app_modules}"
+        );
+        assert_eq!(swift.contains("SceneNativeViewContainer"), native_views);
+    }
 }
 
 #[test]
@@ -974,7 +1002,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
     let selects = |source: &str, reloadable| {
         let plan = contract::compile(source).unwrap();
         let mut sources = Vec::new();
-        let mut own = super::core_product::Selected::of(&super::BuildAction::Link);
+        let own = super::core_product::Selected::of(&super::BuildAction::Link);
         let hosts = select_opt_in_hosts(
             &plan,
             &super::root().join("apps/hello"),
@@ -982,7 +1010,7 @@ fn radio_segments_follow_the_plan_and_reloadable_host() {
             false,
             reloadable,
             &mut sources,
-            &mut own,
+            &own,
         )
         .unwrap();
         let selected = sources.iter().any(|s| s.ends_with("RadioSegments.swift"));

@@ -525,10 +525,10 @@ struct MacLabel: Hashable {
   fileprivate let source: MacLabelText
   let runs: MacInlineRuns
   var text: String { source.value }
-  var font: NSFont
+  let font: NSFont
   let alignment: NSTextAlignment
-  var decoration: UInt32
-  var spacing: Float
+  let decoration: UInt32
+  let spacing: Float
   let lineHeight: CGFloat?
   let clamp: Int
   let clips: Bool
@@ -561,12 +561,16 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface, MacAccessibili
 
   override var wantsUpdateLayer: Bool { true }
 
-  func resetForRecycle() {
-    MacParagraph.reader(self)?.removeFromSuperview()
+  func resetForRecycle(live: Bool = false) {
+    let reader = MacParagraph.reader(self)
+    reader?.removeFromSuperview()
     backgroundTransition.reset()
-    (label, axHidden, boxPaint) = (nil, false, nil)
+    axHidden = false
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
+    if live, reader == nil, appearance == nil, raster != nil, layer?.contents != nil { return }
     if appearance != nil { appearance = nil }
+    label = nil
+    boxPaint = nil
     invalidateImage()
     layer?.contents = nil
     clearBoxPaint()
@@ -613,13 +617,6 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface, MacAccessibili
     inlineHits = MacInlineHits()
     raster = nil
     needsDisplay = true
-  }
-
-  func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {
-    label?.font = font
-    label?.decoration = decoration
-    label?.spacing = spacing
-    invalidateImage()
   }
 
   private var isDark: Bool { macViewIsDark(self) }
@@ -699,7 +696,7 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface, MacAccessibili
   func updateLayer(allowDefer: Bool) {
     guard let layer else { return }
     let drawing = macViewAppearance(self)
-    let dark = drawing.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    let dark = macAppearanceIsDark(drawing)
     if let boxPaint {
       applySurfacePaint(boxPaint.row, dark: dark, clampRadius: true)
       paintedBox = true
@@ -717,15 +714,9 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface, MacAccessibili
     let scale = rasterScale
     // Let Core Text convert the ink once, before rasterization. Otherwise
     // the layer commit converts every pixel of every new list label.
-    let space: CGColorSpace
-    if macCoreOffMain, boxPaint == nil, !label.ellipsis, enclosingScrollView != nil,
-      let rgb = window?.colorSpace?.cgColorSpace, rgb.model == .rgb, rgb.supportsOutput,
-      !CGColorSpaceUsesExtendedRange(rgb)
-    {
-      space = rgb
-    } else {
-      space = CGColorSpaceCreateDeviceRGB()
-    }
+    let space =
+      macCoreOffMain && boxPaint == nil && !label.ellipsis && enclosingScrollView != nil
+      ? macWindowRGBSpace(window) : macDeviceRGB
     if let raster, raster.size == bounds.size, raster.scale == scale, raster.appearance === drawing,
       let raw = layer.contents, CFGetTypeID(raw as CFTypeRef) == CGImage.typeID,
       !macCoreOffMain || (raw as! CGImage).colorSpace == space
@@ -739,7 +730,7 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface, MacAccessibili
     let ink =
       hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor : macLabelInk(drawing)
     let draw = { self.drawText(label, ink, scale, space) }
-    let img = boxPaint == nil ? appRowImage(self, label, ink, scale, space, draw) : draw()
+    let img = appRowImage(self, label, ink, scale, space, draw, centered: boxPaint != nil)
     raster = (bounds.size, scale, drawing)
     layer.contentsScale = scale
     // On flipped `NSView` (`layer.isGeometryFlipped == true`), `.bottomLeft` pins row 0 (top of
@@ -780,14 +771,46 @@ final class SceneTextView: SceneIdentifiedView, MacBorderSurface, MacAccessibili
     return (lines, origins)
   }
 
+  // Avoid shaping a long clamped paragraph just to discover that it wraps.
+  private func singleLineFit(_ label: MacLabel, _ ink: CGColor) -> ([CTLine], [CGPoint])? {
+    guard macosHasScroll || macosHasTypography, label.runs.joined == nil,
+      label.lineHeight == nil, label.decoration == 0,
+      label.text.utf8.count <= 256, !macNeedsTextFrame(label.text)
+    else { return nil }
+    var attrs: [CFString: Any] = [
+      kCTFontAttributeName: label.font, kCTForegroundColorAttributeName: ink,
+    ]
+    if label.spacing != 0 { attrs[kCTKernAttributeName] = CGFloat(label.spacing) }
+    let line = CTLineCreateWithAttributedString(
+      CFAttributedStringCreate(nil, label.text as CFString, attrs as CFDictionary)!)
+    let (width, height, ascent) = macLineMetrics(line, nil)
+    let offer = max(1, bounds.width)
+    guard width <= offer - 1e-4 else { return nil }
+    if label.alignment == .natural, label.text.utf8.contains(where: { $0 >= 128 }),
+      !macStableDirection([line][...], text: label.text as NSString)
+    {
+      return nil
+    }
+    let flush: Double = label.alignment == .center ? 0.5 : (label.alignment == .right ? 1 : 0)
+    var x = flush == 0 ? 0 : CGFloat(CTLineGetPenOffsetForFlush(line, flush, Double(offer)))
+    var y = max(ascent, CTFontGetAscent(label.font)).rounded()
+    if boxPaint != nil {
+      if label.alignment == .left || label.alignment == .natural {
+        x = floor((bounds.width - width) / 2)
+      }
+      y += max(0, floor((bounds.height - height) / 2))
+    }
+    return ([line], [CGPoint(x: x, y: y)])
+  }
+
   private func drawText(
     _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ colorSpace: CGColorSpace
   ) -> CGImage? {
-    let resolvedAttr =
+    lazy var resolvedAttr =
       label.runs.joined == nil
       ? makeAttributed(label, ink)
       : makeAttributed(label, NSColor(cgColor: ink) ?? NSColor.labelColor)
-    let (lines, origins) = textLines(label, resolvedAttr)
+    let (lines, origins) = singleLineFit(label, ink) ?? textLines(label, resolvedAttr)
     let limit = origins.count
     var pw = max(1, Int(ceil(bounds.width * scale)))
     let ph = max(1, Int(ceil(bounds.height * scale)))
@@ -900,7 +923,7 @@ final class SceneLinkTextView: SceneControlView {
 
 // An ancestor’s colour scope takes precedence over the window appearance.
 func macViewAppearance(_ view: NSView) -> NSAppearance {
-  sequence(first: view, next: \.superview).compactMap(\.appearance).first
+  sequence(first: view, next: \.superview).first { $0.appearance != nil }?.appearance
     ?? view.window?.appearance ?? view.effectiveAppearance
 }
 
@@ -913,6 +936,13 @@ func macLabelInk(_ drawing: NSAppearance) -> CGColor {
 
 private let macAppearanceNames: [NSAppearance.Name] = [.darkAqua, .aqua]
 
+func macAppearanceIsDark(_ appearance: NSAppearance) -> Bool {
+  let name = appearance.name
+  if name == .darkAqua { return true }
+  if name == .aqua { return false }
+  return appearance.bestMatch(from: macAppearanceNames) == .darkAqua
+}
+
 func macViewIsDark(_ view: NSView) -> Bool {
-  macViewAppearance(view).bestMatch(from: macAppearanceNames) == .darkAqua
+  macAppearanceIsDark(macViewAppearance(view))
 }

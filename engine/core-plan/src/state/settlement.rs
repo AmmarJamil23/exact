@@ -6,25 +6,71 @@ use crate::vocab::no_std_prelude::*;
 use exact_core_data::cell;
 use exact_core_eval::ResourcePart;
 
+impl StyleTarget {
+    pub(super) fn publish(
+        &self,
+        plan: &Plan,
+        paint: Option<&crate::paint::PaintRows>,
+        turn: &mut Turn<'_>,
+        value: Option<&Value>,
+        journal: &mut Vec<String>,
+        refused: &crate::field::RefusedStyle,
+    ) -> Result<(), CoreFault> {
+        let Self(site, field, forms, view, binding) = self;
+        let value = value.ok_or(CoreFault::TypeMismatch)?;
+        let result = forms.publish(plan, paint, turn, *site, *field, value, journal, *view);
+        if result == Err(CoreFault::MalformedStyle) {
+            refused.set(Some(*binding));
+        }
+        result
+    }
+}
+
 impl State {
-    fn binding_steps(
+    fn eval_binding<const DATA: bool>(
         &self,
         plan: &Plan,
         index: usize,
         target: &Destination,
-    ) -> Result<alloc::rc::Rc<[Step]>, Trap> {
-        if let Some(patched) = self.patched_bodies.get(&index) {
-            return Ok(patched.clone());
-        }
-        let code = match target {
-            Destination::Derive(_, _, id) => plan.derive(*id).body,
-            Destination::Property(_, _, id) => plan.binding(*id).expr,
-            Destination::Style(style) => plan.binding(style.4).expr,
-            Destination::Resource(_) => return Ok(alloc::rc::Rc::from([])),
+        scope: &mut Image<'_, DATA>,
+        scratch: &mut exact_core_eval::Scratch,
+    ) -> Result<(Value, usize), Trap> {
+        let run = self.run.ok_or(Trap::Malformed { pc: 0 })?;
+        let standard = core::ptr::fn_addr_eq(run, exact_core_eval::run as crate::RunLink);
+        let steps = if let Some(patched) = self.patched_bodies.get(&index) {
+            patched.clone()
+        } else {
+            let code = match target {
+                Destination::Derive(_, _, id) => plan.derive(*id).body,
+                Destination::Property(_, _, id) => plan.binding(*id).expr,
+                Destination::Style(style) => plan.binding(style.4).expr,
+                Destination::Resource(_) => return Err(Trap::Malformed { pc: 0 }),
+            };
+            const RET: u8 = Opcode::Return as u8;
+            if standard {
+                if let [op, a, b, c, d, RET] = *plan.code_at(code) {
+                    let id = u32::from_le_bytes([a, b, c, d]);
+                    if op == Opcode::LoadDerive as u8
+                        && (id as usize) < plan.derives.len()
+                        && plan.unsettled_body(id).is_none()
+                    {
+                        return Ok((scope.derive(id, 0)?, 5));
+                    }
+                    if op == Opcode::LoadSlot as u8 && (id as usize) < plan.slots.len() {
+                        return Ok((scope.slot(SlotsId(id), 0)?, 5));
+                    }
+                }
+            }
+            self.bodies
+                .resolve(plan, code)
+                .map_err(|_| Trap::Malformed { pc: 0 })?
         };
-        self.bodies
-            .resolve(plan, code)
-            .map_err(|_| Trap::Malformed { pc: 0 })
+        let value = if standard {
+            scratch.run(&steps, plan, scope)
+        } else {
+            run(&steps, plan, scope)
+        }?;
+        Ok((value, steps.last().map_or(0, |s| s.pc)))
     }
 }
 
@@ -85,11 +131,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let (state, font) = self.state.parts_mut().ok_or(ActionError::MissingRouter)?;
         let mut next_size = None;
         let paint_rows = self.styles.as_ref().and_then(|s| s.paint());
+        let refused_style = crate::field::RefusedStyle::default();
         let publish_row = crate::field::repeated::<SELECT>(
             &self.plan,
             state.columns::<SELECT>(),
             self.styles.as_deref(),
             state.region.as_ref().and_then(|r| r.descriptions),
+            &refused_style,
         );
         let mut refusal = None;
         let mut turn_did_reset = false;
@@ -190,19 +238,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                         .map(|&resource| (resource, Demand::Refresh)),
                 );
             }
-            let mut final_writes = BTreeMap::new();
-            let mut locals = LocalWrites::new();
-            for (id, value) in writes {
-                let row = self.plan.slot(id);
+            for (id, value) in &writes {
+                let row = self.plan.slot(*id);
                 let name = self.plan.str(row.name);
-                check_value(&self.plan, row.ty, &value, false)
+                check_value(&self.plan, row.ty, value, false)
                     .map_err(|e| refuse(ActionError::write(e, name), CoreFault::TypeMismatch))?;
-                final_writes.insert(id, value);
             }
+            let mut locals = LocalWrites::new();
             // Only the last assignment to the router reaches admission.
             let mut did_reset = false;
             if let Some(slot) = self.plan.router {
-                if let Some(value) = final_writes.get(&slot) {
+                if let Some((_, value)) = writes.iter().rev().find(|(id, _)| *id == slot) {
                     let (routes, link) = admit_router(state, &self.plan, value)
                         .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
                     did_reset = action_did_reset
@@ -360,7 +406,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 let next = state.resource_write(index, value);
                 stage(&mut candidate, turn, &mut affected, slot, next)?;
             }
-            for (id, value) in final_writes {
+            // Stable sorting keeps the final write first within each slot.
+            writes.reverse();
+            writes.sort_by_key(|&(id, _)| id);
+            writes.dedup_by_key(|(id, _)| *id);
+            for (id, value) in writes {
                 if self.plan.slot(id).owner.is_none() {
                     stage(&mut candidate, turn, &mut affected, id.0 as usize, value)?;
                 } else {
@@ -369,52 +419,158 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             let mut names = self.mounted.names.clone();
             let mut runs = 0;
+            let mut scratch = exact_core_eval::Scratch::default();
+            let mut pool = BTreeSet::new();
+            let finish = |cand: &mut Candidate<Value>,
+                          i: usize,
+                          mut reads: BTreeSet<usize>,
+                          pool: &mut BTreeSet<usize>| {
+                if reads != *cand.reads(&state.graph, i) {
+                    cand.subscribe(&state.graph, i, reads);
+                } else if reads.len() <= 11 {
+                    while reads.pop_first().is_some() {}
+                    *pool = reads;
+                }
+            };
 
-            // Phase 1 & 2 for guarded plans (`LLP 1212.001` D1/D2):
-            // Settle non-router root derives affected by slot/reply writes BEFORE evaluating
-            // `route_guards`, then re-stage any router/`@route_hold` changes before Phase 3
-            // runs lifted `Destination::Resource` and regions.
-            if !state.route_guards.is_empty() {
-                let router_slot_idx = self.plan.router.map(|s| s.0 as usize);
-                let hold_slot_idx = self.plan.route_hold_slot().map(|s| s.0 as usize);
-                let mut deferred = Vec::new();
+            // Settle independent derives before route guards (LLP 1212.001 D1).
+            // The same evaluator then settles the rest against the admitted route.
+            let mut guarding = !self.plan.route_guards.is_empty();
+            let router = self.plan.router.map(|s| s.0 as usize);
+            let hold = self.plan.route_hold_slot().map(|s| s.0 as usize);
+            let mut deferred = Vec::new();
+            loop {
                 while let Some(index) = affected.pop_first() {
                     let binding = &state.graph.bindings[index];
-                    let is_pre_guard_derive = matches!(binding.target, Destination::Derive(..))
-                        && !binding
-                            .reads
-                            .iter()
-                            .any(|&r| Some(r) == router_slot_idx || Some(r) == hold_slot_idx);
-                    if !is_pre_guard_derive {
+                    if guarding
+                        && (!matches!(binding.target, Destination::Derive(..))
+                            || binding
+                                .reads
+                                .iter()
+                                .any(|&r| Some(r) == router || Some(r) == hold))
+                    {
                         deferred.push(index);
                         continue;
                     }
                     runs += 1;
                     let mut scope = Image::<DATA>::new(state, &candidate.changes);
+                    scope.reads = core::mem::take(&mut pool);
                     scope.questions = Some(&questions);
-                    let Destination::Derive(slot, ty, id) = binding.target else {
-                        unreachable!();
-                    };
-                    let mut trap_err = |trap: Trap| {
-                        refuse(
-                            ActionError::Trap(trap.at(ReadSite::Derive(id))),
-                            CoreFault::InvalidPlan,
+                    if let (true, Destination::Resource(resource)) = (DATA, &binding.target) {
+                        let resource = *resource;
+                        let question = data::ask(
+                            &self.plan,
+                            state,
+                            resource,
+                            &mut scope,
+                            demands.get(&resource).copied().unwrap_or(Demand::Observe),
+                            questions.get(&resource),
                         )
-                    };
-                    let steps = state
-                        .binding_steps(&self.plan, index, &binding.target)
-                        .map_err(&mut trap_err)?;
-                    if state.order_members {
-                        scope.deriving = id.0;
+                        .map_err(|e| {
+                            refuse(
+                                ActionError::Trap(e.at(ReadSite::Resource(resource))),
+                                CoreFault::InvalidPlan,
+                            )
+                        })?;
+                        let reads = scope.reads;
+                        finish(&mut candidate, index, reads, &mut pool);
+                        if let Some(question) = question {
+                            data::stage_question::<SELECT>(
+                                &self.plan,
+                                state,
+                                turn,
+                                &mut candidate,
+                                &mut affected,
+                                resource,
+                                &question,
+                            )?;
+                            questions.insert(resource, question);
+                        }
+                        continue;
                     }
-                    let v = eval(state.run, &steps, &self.plan, &mut scope).map_err(trap_err)?;
+                    let site = match binding.target {
+                        Destination::Property(.., id) => ReadSite::Binding(id),
+                        Destination::Style(ref style) => ReadSite::Binding(style.4),
+                        Destination::Derive(.., id) => ReadSite::Derive(id),
+                        Destination::Resource(i) => ReadSite::Resource(i),
+                    };
+                    if state.order_members {
+                        if let Destination::Derive(_, _, id) = binding.target {
+                            scope.deriving = id.0;
+                        }
+                    }
+                    let outcome = state.eval_binding(
+                        &self.plan,
+                        index,
+                        &binding.target,
+                        &mut scope,
+                        &mut scratch,
+                    );
+                    let (value, pc) = match outcome {
+                        Err(e)
+                            if e.refused()
+                                && matches!(binding.target, Destination::Property(_, f, _) if f.unsets_on_refusal()) =>
+                        {
+                            (None, 0)
+                        }
+                        other => {
+                            let (v, pc) = other.map_err(|trap| {
+                                refuse(ActionError::Trap(trap.at(site)), CoreFault::InvalidPlan)
+                            })?;
+                            (Some(v), pc)
+                        }
+                    };
                     journal.append(&mut scope.journal);
-                    candidate.subscribe(&state.graph, index, scope.reads);
-                    check_derive(&self.plan, ty, id, &v, steps.last().map_or(0, |s| s.pc))
-                        .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
-                    stage(&mut candidate, turn, &mut affected, slot.0 as usize, v)?;
+                    let reads = scope.reads;
+                    finish(&mut candidate, index, reads, &mut pool);
+                    match binding.target {
+                        Destination::Resource(_) => unreachable!("settled resource question"),
+                        Destination::Property(node, field, _) => {
+                            let value = match state.theme {
+                                Some(t) => value.map(|v| (t.themed)(&self.plan, field, v)),
+                                None => value,
+                            };
+                            if let Err(err) = crate::field::publish::<SELECT>(
+                                &self.plan,
+                                state.columns::<SELECT>(),
+                                field,
+                                turn,
+                                &mut names,
+                                node,
+                                value.as_ref(),
+                                Some(&mut journal),
+                            ) {
+                                if !(SELECT & crate::CONTROLS != 0
+                                    && matches!(err, CoreFault::MalformedStyle))
+                                {
+                                    return Err(err);
+                                }
+                            }
+                        }
+                        Destination::Style(..) if SELECT & crate::BOUND_STYLE == 0 => {
+                            return Err(CoreFault::InvalidPlan);
+                        }
+                        Destination::Style(ref style) => style.publish(
+                            &self.plan,
+                            paint_rows,
+                            turn,
+                            value.as_ref(),
+                            &mut journal,
+                            &refused_style,
+                        )?,
+                        Destination::Derive(slot, ty, id) => {
+                            let v = value.ok_or(CoreFault::TypeMismatch)?;
+                            check_derive(&self.plan, ty, id, &v, pc)
+                                .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
+                            stage(&mut candidate, turn, &mut affected, slot.0 as usize, v)?;
+                        }
+                    }
                 }
-                affected.extend(deferred);
+                if !guarding {
+                    break;
+                }
+                guarding = false;
+                affected.extend(deferred.drain(..));
                 let link = state.router.ok_or(CoreFault::InvalidPlan)?;
                 let writes = (link.operations.guards)(
                     &self.plan,
@@ -437,117 +593,6 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             turn_did_reset = did_reset;
 
-            while let Some(index) = affected.pop_first() {
-                runs += 1;
-                let binding = &state.graph.bindings[index];
-                let mut scope = Image::<DATA>::new(state, &candidate.changes);
-                scope.questions = Some(&questions);
-                if let (true, Destination::Resource(resource)) = (DATA, &binding.target) {
-                    let resource = *resource;
-                    let question = data::ask(
-                        &self.plan,
-                        state,
-                        resource,
-                        &mut scope,
-                        demands.get(&resource).copied().unwrap_or(Demand::Observe),
-                        questions.get(&resource),
-                    )
-                    .map_err(|e| {
-                        refuse(
-                            ActionError::Trap(e.at(ReadSite::Resource(resource))),
-                            CoreFault::InvalidPlan,
-                        )
-                    })?;
-                    candidate.subscribe(&state.graph, index, scope.reads);
-                    if let Some(question) = question {
-                        data::stage_question::<SELECT>(
-                            &self.plan,
-                            state,
-                            turn,
-                            &mut candidate,
-                            &mut affected,
-                            resource,
-                            &question,
-                        )?;
-                        questions.insert(resource, question);
-                    }
-                    continue;
-                }
-                let site = match binding.target {
-                    Destination::Property(.., id) => ReadSite::Binding(id),
-                    Destination::Style(ref style) => ReadSite::Binding(style.4),
-                    Destination::Derive(.., id) => ReadSite::Derive(id),
-                    Destination::Resource(i) => ReadSite::Resource(i),
-                };
-                let steps = state
-                    .binding_steps(&self.plan, index, &binding.target)
-                    .map_err(|trap| {
-                        refuse(ActionError::Trap(trap.at(site)), CoreFault::InvalidPlan)
-                    })?;
-                if state.order_members {
-                    if let Destination::Derive(_, _, id) = binding.target {
-                        scope.deriving = id.0;
-                    }
-                }
-                let outcome = eval(state.run, &steps, &self.plan, &mut scope);
-                let value = match outcome {
-                    Err(e)
-                        if e.refused()
-                            && matches!(binding.target, Destination::Property(_, f, _) if f.unsets_on_refusal()) =>
-                    {
-                        None
-                    }
-                    other => Some(other.map_err(|trap| {
-                        refuse(ActionError::Trap(trap.at(site)), CoreFault::InvalidPlan)
-                    })?),
-                };
-                journal.append(&mut scope.journal);
-                candidate.subscribe(&state.graph, index, scope.reads);
-                match binding.target {
-                    Destination::Resource(_) => unreachable!("settled resource question"),
-                    Destination::Property(node, field, _) => {
-                        let value = match state.theme {
-                            Some(t) => value.map(|v| (t.themed)(&self.plan, field, v)),
-                            None => value,
-                        };
-                        if let Err(err) = crate::field::publish::<SELECT>(
-                            &self.plan,
-                            state.columns::<SELECT>(),
-                            field,
-                            turn,
-                            &mut names,
-                            node,
-                            value.as_ref(),
-                            Some(&mut journal),
-                        ) {
-                            if !(SELECT & crate::CONTROLS != 0
-                                && matches!(err, CoreFault::MalformedStyle))
-                            {
-                                return Err(err);
-                            }
-                        }
-                    }
-                    Destination::Style(..) if SELECT & crate::BOUND_STYLE == 0 => {
-                        return Err(CoreFault::InvalidPlan);
-                    }
-                    Destination::Style(ref style) => style.2.publish(
-                        &self.plan,
-                        paint_rows,
-                        turn,
-                        style.0,
-                        style.1,
-                        value.as_ref().ok_or(CoreFault::TypeMismatch)?,
-                        &mut journal,
-                        style.3,
-                    )?,
-                    Destination::Derive(slot, ty, id) => {
-                        let v = value.ok_or(CoreFault::TypeMismatch)?;
-                        check_derive(&self.plan, ty, id, &v, steps.last().map_or(0, |s| s.pc))
-                            .map_err(|cause| refuse(cause, CoreFault::TypeMismatch))?;
-                        stage(&mut candidate, turn, &mut affected, slot.0 as usize, v)?;
-                    }
-                }
-            }
             turn.table_work().count(|c| c.bindings_run += runs as u64);
             let mut region_reads = None;
             if let Some(region) = &state.region {
@@ -702,7 +747,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             } else {
                 None
             };
-            let lines = once(journal);
+            let lines = if journal.len() <= 1 {
+                journal
+            } else {
+                once(journal)
+            };
             self.journal
                 .try_reserve(lines.len())
                 .map_err(|_| CoreFault::AllocationRefused)?;
@@ -814,6 +863,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         } else {
             self.core.turn(publish)
         };
+        if let Some(exact_plan::BindingsId(binding)) = refused_style.get() {
+            refusal = Some(ActionError::MalformedStyle { binding });
+        }
         if let (Some(cap), Some(data)) = (cap, state.data.as_mut()) {
             if matches!(result, Ok(_) | Err(CoreVerdict::Refused(_))) {
                 let cause = result.as_ref().err().map(|verdict| {
@@ -823,6 +875,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                             | ActionError::NonFiniteValue { name },
                         ) => format!("NonFiniteValue {{ name: {name:?} }}"),
                         Some(ActionError::Trap(trap)) => trap.request_message(&self.plan),
+                        Some(ActionError::MalformedStyle { binding }) => {
+                            crate::style_refusal(&self.plan, *binding)
+                        }
                         Some(other) => format!("{other:?}"),
                         None => match verdict {
                             CoreVerdict::Refused(exact_core::RefusalCause::Fault(

@@ -54,7 +54,7 @@ final class SessionView: SessionViewBase {
   let sessionId: UInt64
   let isPrimaryWindow, rootedWindow: Bool
   var keyListeners = MacKeyListeners()
-  var editorKeys = MacEditorKeys()
+  var editorData = MacEditorData()
   var editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
@@ -144,6 +144,7 @@ final class SessionView: SessionViewBase {
     retireMacStatusItems(self)
     scrollReports.cancel()
     fieldStorage = nil
+    boxShadowHostStorage = nil
     retiredViews = MacRetiredViews()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
@@ -190,8 +191,7 @@ final class SessionView: SessionViewBase {
 
   /// AppKit propagates the window's appearance on the next display pass.
   var isDarkAppearance: Bool {
-    let ap = window?.appearance ?? appearance ?? effectiveAppearance
-    return ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    macAppearanceIsDark(window?.appearance ?? appearance ?? effectiveAppearance)
   }
 
   override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
@@ -448,6 +448,7 @@ final class SessionView: SessionViewBase {
         if accepted {
           scrollGeometry.schedule(self)
           drainAppHostCommands(self, session, ack)
+          refreshAppSelection(self)
         }
       }
       drainClipboardWrites(self)
@@ -497,9 +498,11 @@ final class SessionView: SessionViewBase {
   func applyMacHostCommands(_ commands: [(UInt32, UInt32)]) {
     var reveal = MacReveal()
     var url = MacURLCommand()
-    var replacement = MacTextReplacement()
+    var field = MacFieldCommand()
+    var replacement = MacTextReplacement(self, commands.compactMap { $0.0 == 61 ? $0.1 : nil })
     for (kind, arg) in commands {
-      if replacement.consume(self, kind, arg) { continue }
+      let selection = field.consume(self, kind, arg, replacement)
+      if replacement.consume(self, kind, arg) || selection { continue }
       if !url.consume(self, kind, arg) {
         applyMacHostCommand(kind, arg, &reveal)
       }
@@ -521,6 +524,7 @@ final class SessionView: SessionViewBase {
     case 16...52, 54...56, Float.leastNormalMagnitude.bitPattern...: reveal.apply(self, arg, kind)
     case 2: focusMacNodeById(arg, notifyEngine: true)
     case 60: selectMacFieldText(self, arg)
+    case 66: clearMacDocumentSelection(self)
     case 3:
       let prevId = activeFocusedMacNodeId()
       let owner = macInputWindow(self)

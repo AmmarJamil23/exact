@@ -132,7 +132,7 @@ extension SessionView {
     if view.isHidden { view.isHidden = false }
     switch view {
     case let box as SceneBoxView: box.resetForRecycle(newId: newId)
-    case let text as SceneTextView: text.resetForRecycle()
+    case let text as SceneTextView: text.resetForRecycle(live: true)
     case _ where isMacGlyphTextView(view): resetRecycledMacGlyphText(view, snapshot, newId)
     case _ where isMacImageView(view): resetRecycledMacImage(view, newId: newId, in: snapshot)
     case _ where isMacVectorView(view): resetRecycledMacVector(view, newId: newId)
@@ -150,124 +150,42 @@ extension SessionView {
   }
 }
 
-// Only immutable glyph pixels are shared. Each row still owns its layer,
-// accessibility label, hit testing and selection state.
-@MainActor final class MacRowImages {
-  private struct Key: Hashable {
-    let label: MacLabel
-    let inlineDark: Bool
-    let ink: CGColor
-    let size: CGSize
-    let scale: CGFloat
-    let space: CGColorSpace
+struct MacTextImageKey: Hashable {
+  let label: MacLabel
+  let ink: CGColor
+  let size: CGSize
+  let scale: CGFloat
+  let space: CGColorSpace
+  var inlineDark = false, centered = false
+}
+
+typealias MacRowImages = MacImageClockCache<MacTextImageKey>
+
+@MainActor func appRowImage(
+  _ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace,
+  _ draw: () -> CGImage?, centered: Bool = false
+) -> CGImage? {
+  let key = MacTextImageKey(
+    label: label, ink: ink, size: view.bounds.size, scale: scale, space: space,
+    inlineDark: label.runs.joined != nil && macViewIsDark(view), centered: centered)
+  if macCoreOffMain, !centered, let list = view.enclosingScrollView as? SceneScrollView {
+    guard label.text.utf8.count <= 64 else { return draw() }
+    let images = list.rowImages ?? MacRowImages(active: list.isLiveScrolling)
+    if list.rowImages == nil { list.rowImages = images }
+    return images.image(
+      for: key, allowPreview: scale >= 2,
+      admitLarge: list.isLiveScrolling
+        || list.contentView.bounds.intersects(view.convert(view.bounds, to: list.contentView)), draw
+    )
   }
-
-  private struct Slot {
-    let key: Key
-    let image: CGImage
-    var reused = false
+  guard label.text.utf8.count <= 256, let host = view.window?.contentView as? SessionView else {
+    return draw()
   }
-
-  private var indices: [Key: Int] = [:]
-  private var slots: [Slot?] = []
-  private var vacant: [Int] = []
-  private static let entryLimit = 128, smallCapacity = 2 * 1024 * 1024, smallLimit = 64 * 1024
-  private(set) var bytes = 0
-  private var smallBytes = 0, next = 0, oldest = 0
-  private var recent: [Int] = []
-  private var trim: Timer?
-  var active: Bool {
-    didSet {
-      if !active { return scheduleTrim() }
-      trim?.invalidate()
-      trim = nil
-    }
-  }
-
-  init(active: Bool = false) { self.active = active }
-  deinit { trim?.invalidate() }
-
-  private func scheduleTrim() {
-    guard !active, bytes > 0 else { return }
-    let delay = 2.5
-    if let trim {
-      trim.fireDate = Date(timeIntervalSinceNow: delay)
-      return
-    }
-    trim = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-      MainActor.assumeIsolated {
-        guard let self else { return }
-        self.trim = nil
-        (self.indices, self.slots, self.vacant, self.recent) = ([:], [], [], [])
-        (self.bytes, self.smallBytes, self.next, self.oldest) = (0, 0, 0, 0)
-      }
-    }
-  }
-
-  // Remember one-off previews without retaining their text or pixels.
-  // A collision can admit a preview early. Only a full key can return pixels.
-  private func seenRecently(_ key: Key) -> Bool {
-    let fingerprint = key.hashValue
-    if recent.contains(fingerprint) { return true }
-    if recent.count < 64 {
-      recent.append(fingerprint)
-    } else {
-      recent[oldest] = fingerprint
-      oldest = (oldest + 1) % recent.count
-    }
-    return false
-  }
-
-  func image(
-    _ label: MacLabel, _ ink: CGColor, _ size: CGSize, _ scale: CGFloat, _ space: CGColorSpace,
-    inlineDark: Bool = false, admitLarge: @autoclosure () -> Bool = true, _ draw: () -> CGImage?
-  ) -> CGImage? {
-    let key = Key(
-      label: label, inlineDark: inlineDark, ink: ink, size: size, scale: scale, space: space)
-    if let index = indices[key] {
-      slots[index]!.reused = true
-      scheduleTrim()
-      return slots[index]!.image
-    }
-    guard let image = draw() else { return nil }
-    let cost = image.bytesPerRow * image.height
-    // Keep prefetched labels that fit an average slot. Reserve larger
-    // entries for the clip unless a live scroll can reveal them at once.
-    if cost > Self.smallCapacity / Self.entryLimit && !admitLarge() { return image }
-    let small = cost <= Self.smallLimit
-    if !small {
-      guard scale >= 2, cost <= 128 * 1024, seenRecently(key) else { return image }
-    }
-    let smallCost = small ? cost : 0
-
-    // A larger image may need several smaller slots to leave. Keep the
-    // clock moving across vacant slots and give repeated labels one pass.
-    let smallBudget = Self.smallCapacity - smallCost
-    while smallBytes > smallBudget || bytes + cost > 5 * 1024 * 1024
-      || indices.count >= Self.entryLimit
-    {
-      let index = next
-      next = (next + 1) % slots.count
-      guard let old = slots[index] else { continue }
-      let oldCost = old.image.bytesPerRow * old.image.height
-      if smallBytes > smallBudget && oldCost > Self.smallLimit { continue }
-      if old.reused {
-        slots[index]!.reused = false
-        continue
-      }
-      bytes -= oldCost
-      if oldCost <= Self.smallLimit { smallBytes -= oldCost }
-      indices.removeValue(forKey: old.key)
-      slots[index] = nil
-      vacant.append(index)
-    }
-    let index = vacant.popLast() ?? slots.count
-    if index == slots.count { slots.append(nil) }
-    slots[index] = Slot(key: key, image: image)
-    indices[key] = index
-    bytes += cost
-    smallBytes += smallCost
-    scheduleTrim()
-    return image
-  }
+  let reports = host.scrollReports
+  let images =
+    reports.textImages
+    ?? MacRowImages(
+      entries: 192, bytes: 6 << 20, small: 32 << 10, budget: 6 << 20, maxCost: 640 << 10)
+  if reports.textImages == nil { reports.textImages = images }
+  return images.image(for: key, draw)
 }

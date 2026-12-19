@@ -237,45 +237,24 @@ impl GridLineNames {
         if nth == 0 {
             return Err("grid-line");
         }
-        let tracks = explicit_tracks.max(self.explicit_tracks);
         let list = self.named_lines(name);
-        if nth > 0 {
-            let idx = (nth - 1) as usize;
-            if let Some(&line) = list.get(idx) {
-                return Ok(GridLine::Line(line));
-            }
-            if !allow_unknown {
-                return Err("grid-line");
-            }
-            let list_len = i32::try_from(list.len()).map_err(|_| "grid-line")?;
-            let remaining = nth.checked_sub(list_len).ok_or("grid-line")?;
-            // Implicit lines start at explicit_tracks + 2 (line explicit_tracks + 1 is explicit end).
-            let line = tracks
-                .checked_add(1)
-                .and_then(|v| v.checked_add(remaining))
-                .ok_or("grid-line")?;
-            Ok(GridLine::Line(line))
-        } else {
-            let abs_nth = nth.checked_neg().ok_or("grid-line")?;
-            let from_end = abs_nth as usize;
-            if from_end <= list.len() {
-                return Ok(GridLine::Line(list[list.len() - from_end]));
-            }
-            if !allow_unknown {
-                return Err("grid-line");
-            }
-            let list_len = i32::try_from(list.len()).map_err(|_| "grid-line")?;
-            let remaining = abs_nth.checked_sub(list_len).ok_or("grid-line")?;
-            // Negative implicit lines count backward from explicit line 1:
-            // `-1` in `GridLine::Line` is explicit end (`tracks + 1`), so explicit line 1 is
-            // `-(tracks + 1)` and implicit line before it is `-(tracks + 1) - remaining`.
-            let neg = tracks
-                .checked_add(1)
-                .and_then(|v| v.checked_add(remaining))
-                .and_then(i32::checked_neg)
-                .ok_or("grid-line")?;
-            Ok(GridLine::Line(neg))
+        let n = nth.checked_abs().ok_or("grid-line")? as usize;
+        if n <= list.len() {
+            let index = if nth > 0 { n - 1 } else { list.len() - n };
+            return Ok(GridLine::Line(list[index]));
         }
+        if !allow_unknown {
+            return Err("grid-line");
+        }
+        // From either end, the first implicit line is one past the
+        // explicit line count. Preserve the sign for placement.
+        let remaining = (n - list.len()) as i32;
+        let line = explicit_tracks
+            .max(self.explicit_tracks)
+            .checked_add(1)
+            .and_then(|end| end.checked_add(remaining))
+            .ok_or("grid-line")?;
+        Ok(GridLine::Line(if nth < 0 { -line } else { line }))
     }
 
     /// Resolve a `span <n> <ident>` edge given the definite opposite line (`anchor`),

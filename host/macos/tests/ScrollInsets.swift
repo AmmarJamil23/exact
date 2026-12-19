@@ -89,7 +89,9 @@ struct AppEditorIdle {
   var inputs = 0
   mutating func activity() { inputs += 1 }
 }
-final class SessionView {
+final class SessionView: NSView {
+  var pageZoom = MacPageZoom()
+  override var isFlipped: Bool { true }
   var scrollActivity: [Bool] = []
   var reportInteractive = false
   var reportModes: [Bool] = []
@@ -134,7 +136,8 @@ final class SessionView {
   func schedule(_ host: SessionView, node: UInt32) {}
   var hoveredNode: UInt32?
   var snapshot: Snapshot? = Snapshot()
-  var window: NSWindow?
+  var testWindow: NSWindow?
+  override var window: NSWindow? { super.window ?? testWindow }
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var views: [UInt32: NSView] = [:]
   var shadows: [UInt32: [NSView]] = [:]
@@ -1014,7 +1017,7 @@ MainActor.assumeIsolated {
   scroll.updateExtent(CGSize(width: 600, height: 1200))
   scroll.setNavigationInsets(primary: true, creditLimit: NSEdgeInsets())
   precondition(scroll.contentView.bounds.minY == -bar)
-  host.window = window
+  host.testWindow = window
   let heading = SceneBoxView(frame: NSMakeRect(0, 20, 400, 32))
   scroll.flippedDoc.addSubview(heading)
   let snapshot = host.snapshot!

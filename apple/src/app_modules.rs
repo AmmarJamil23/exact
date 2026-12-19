@@ -57,7 +57,7 @@ pub type Receive =
     unsafe extern "C" fn(*mut c_void, u64, u64, u64, u64, bool, *const u8, usize, *const u8, usize);
 pub type Cancel = unsafe extern "C" fn(*mut c_void, u64);
 
-fn wire(
+pub(crate) fn wire(
     plan: &Plan,
     row: &exact_plan::ModulesRow,
     args: &[u8],
@@ -77,6 +77,19 @@ fn wire(
         _ => return Err("native arguments must match the declared options".into()),
     };
     Ok((body, Shape::from_plan(plan, source.ty)?))
+}
+
+pub(crate) fn decode_value(
+    shape: &Shape,
+    body: &[u8],
+) -> Result<Vec<u8>, (CallFailureKind, String)> {
+    std::str::from_utf8(body)
+        .map_err(|e| (CallFailureKind::BadArguments, e.to_string()))
+        .and_then(|text| {
+            exact_js_value::from_json_text(text, shape)
+                .map(|value| value.to_bytes())
+                .map_err(|e| (CallFailureKind::BadArguments, e))
+        })
 }
 
 fn rejected(kind: CallFailureKind, message: String) -> Reply {
@@ -282,12 +295,9 @@ impl Pending<Ticket> {
                 "native provider declined the request".into(),
             )
         } else {
-            match std::str::from_utf8(body)
-                .map_err(|e| e.to_string())
-                .and_then(|text| exact_js_value::from_json_text(text, &request.shape))
-            {
-                Ok(value) => Reply::Called(Ok(value.to_bytes())),
-                Err(message) => rejected(CallFailureKind::BadArguments, message),
+            match decode_value(&request.shape, body) {
+                Ok(bytes) => Reply::Called(Ok(bytes)),
+                Err((kind, message)) => rejected(kind, message),
             }
         };
         if let Some(finish) = request.complete.take() {

@@ -34,21 +34,77 @@ fn check_editor(plan: &Plan, key: &str, files: &[&str]) {
             report.missing
         );
     }
-    for field_drain in [false, true] {
-        let mut sources = Vec::new();
-        emit(
-            None,
-            Commands {
-                field_drain,
-                replace_text: super::uses_replace_text(plan),
-                select_text: super::uses_select_text(plan),
-                ..Default::default()
-            },
-            &mut sources,
-            &mut String::new(),
-            &mut String::new(),
+    assert_sources(&command_sources(plan), files);
+}
+
+fn command_sources(plan: &Plan) -> Vec<PathBuf> {
+    let commands = super::select(plan, false, false, false).unwrap();
+    assert!(commands.field && commands.field_drain);
+    let mut sources = Vec::new();
+    emit(
+        None,
+        commands,
+        &mut sources,
+        &mut String::new(),
+        &mut String::new(),
+    );
+    sources
+}
+
+#[test]
+fn seeded_capture_keys_select_both_editor_commands_in_order() {
+    let plan = contract::compile(
+        r#"component App:
+  state text = "Draft"
+  action edit(value: string):
+    text = value
+  action find(key: string):
+    if key=="f":
+      selectText("query")
+      setRangeText("query", "New")
+  view:
+    column keycapture=find:
+      input id="query" aria-label="Search" value=text input=edit
+"#,
+    )
+    .unwrap();
+    assert!(crate::selection::window_keys(&plan));
+    let plain = contract::compile("component App:\n  view:\n    text \"Ready\"\n").unwrap();
+    let expected = [
+        "apple/selection/TextReplacement.swift",
+        "apple/swift/ReplaceText.swift",
+        "apple/swift/SelectEditorText.swift",
+    ];
+    assert_eq!(
+        command_sources(&plan),
+        expected.map(|file| crate::root().join(file))
+    );
+    for plan in [&plan, &plain] {
+        let commands = super::select(plan, false, false, true).unwrap();
+        assert!(commands.field && commands.field_drain);
+        assert_eq!(commands.editor_sources, expected);
+    }
+    let plain = super::select(&plain, false, false, false).unwrap();
+    assert!(!plain.field && !plain.field_drain && plain.editor_sources.is_empty());
+}
+
+#[test]
+fn seeded_editor_commands_need_a_field_even_when_a_button_sends_them() {
+    for (command, key) in [
+        (r#"selectText("query")"#, "command.selectText"),
+        (r#"setRangeText("query", "New")"#, "command.setRangeText"),
+    ] {
+        let plan = contract::compile(&format!(
+            "component App:\n  action find:\n    {command}\n  view:\n    button \"Find\" press=find\n"
+        ))
+        .unwrap();
+        let errors = crate::admit::admit_ios_plan(&plan, &crate::root(), false).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.key.as_deref() == Some(key) && error.message.contains("field")),
+            "{errors:?}"
         );
-        assert_sources(&sources, if field_drain { files } else { &[] });
     }
 }
 
@@ -114,14 +170,21 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
     assert!(uses_share(&plan));
     let inputs = CapturedInputs::for_plan(&plan, true, false, false, false).unwrap();
     assert!(inputs.shown);
-    for field_drain in [true, false] {
+    for (field_drain, companion) in [(true, true), (false, true), (true, false), (false, false)] {
         let (mut header, mut registry, mut sources) = (String::new(), String::new(), Vec::new());
         if field_drain {
-            emit_drain(Some(inputs), &mut sources, &mut header, &mut registry);
+            emit_drain(
+                Some(inputs),
+                companion,
+                &mut sources,
+                &mut header,
+                &mut registry,
+            );
         }
         emit(
             Some(inputs),
             Commands {
+                companion,
                 field_drain,
                 share: true,
                 reveal: true,
@@ -146,6 +209,15 @@ fn a_share_without_a_field_selects_one_acknowledged_command_drain() {
         for name in ["take_host_commands", "acknowledge_host_commands"] {
             assert_eq!(header.matches(name).count(), 1);
             assert_eq!(registry.matches(name).count(), 1);
+        }
+        let receipt = if companion {
+            "exact_images_clock_shown_acknowledge_host_commands"
+        } else {
+            "exact_clock_shown_acknowledge_host_commands"
+        };
+        for output in [&header, &registry] {
+            assert!(output.contains("exact_clock_shown_take_host_commands"));
+            assert!(output.contains(receipt));
         }
         assert_eq!(registry.matches("func applyWindowScheme(").count(), 1);
     }

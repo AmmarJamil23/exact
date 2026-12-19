@@ -762,28 +762,46 @@ pub mod op {
     }
     pub fn load_derive(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         let derive = f.index(s, f.plan.derives.len())?;
-        let value = if let Some(row) = f.plan.unsettled_body(derive) {
-            if let Some(prop_val) = f.scope.component_prop(f.plan, derive, s.pc, f.depth)? {
-                f.stack.push(prop_val);
-                return Ok(());
+        let value = derive_value(f, derive, s.pc)?;
+        f.stack.push(value);
+        Ok(())
+    }
+
+    /// A standalone load shares the bytecode evaluator's lexical cut and call limits.
+    pub fn direct_derive(
+        plan: &Plan,
+        scope: &mut dyn Scope,
+        id: u32,
+        depth: usize,
+    ) -> Result<Value, Trap> {
+        let mut fuel = Fuel::default();
+        if id as usize >= plan.derives.len() {
+            return Err(Trap::Malformed { pc: 0 });
+        }
+        let mut frame = Frame::new(&[], plan, scope, &mut fuel);
+        frame.depth = depth;
+        derive_value(&mut frame, id, 0)
+    }
+
+    fn derive_value(f: &mut Frame<'_>, derive: u32, pc: usize) -> Result<Value, Trap> {
+        if let Some(row) = f.plan.unsettled_body(derive) {
+            if let Some(prop_val) = f.scope.component_prop(f.plan, derive, pc, f.depth)? {
+                return Ok(prop_val);
             }
             let region = row.owner.map(|id| f.plan.arm(id).region.0);
             let cut = f
                 .scope
                 .cut(region)
                 .filter(|cut| *cut >= f.cut)
-                .ok_or(Trap::BadScope { pc: s.pc, depth: 0 })?;
+                .ok_or(Trap::BadScope { pc, depth: 0 })?;
             if f.depth >= 64 {
-                return Err(Trap::CallDepth { pc: s.pc });
+                return Err(Trap::CallDepth { pc });
             }
             f.fuel.calls += 1;
             if f.fuel.calls > 65_536 {
-                return Err(Trap::CallLimit { pc: s.pc });
+                return Err(Trap::CallLimit { pc });
             }
-            let body = f
-                .scope
-                .executable(derive)
-                .ok_or(Trap::Malformed { pc: s.pc })?;
+            let body = f.scope.executable(derive).ok_or(Trap::Malformed { pc })?;
             // A derive starts above the caller's values and suspended callbacks.
             // A trap discards the entire evaluation, including the borrowed storage.
             let mut child = Frame {
@@ -803,12 +821,10 @@ pub mod op {
             f.stack = child.stack;
             f.locals = child.locals;
             f.callbacks = child.callbacks;
-            result
+            Ok(result)
         } else {
-            f.scope.derive(derive, s.pc)?
-        };
-        f.stack.push(value);
-        Ok(())
+            f.scope.derive(derive, pc)
+        }
     }
     fn resource(f: &mut Frame<'_>, s: &Step, part: ResourcePart) -> Result<(), Trap> {
         let index = f.index(s, f.plan.resources.len())?;

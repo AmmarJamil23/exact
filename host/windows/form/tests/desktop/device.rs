@@ -648,6 +648,13 @@ fn seeded_closed_fences_keep_markdown_edits_local() -> Result<()> {
 #[cfg(feature = "markdown")]
 #[test]
 #[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
+fn seeded_prose_between_tables_keeps_markdown_edits_local() -> Result<()> {
+    markdown_edit("## Visit summary")
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "measure local Markdown edits on a signed-in Windows desktop"]
 fn seeded_table_edits_stay_in_their_row() -> Result<()> {
     markdown_edit("Report | Visits")
 }
@@ -688,6 +695,7 @@ fn markdown_edit(first_row: &str) -> Result<()> {
     let table = first_row.contains('|');
     let appendix = first_row == "## Visit report";
     let examples = first_row == "## Code examples";
+    let summaries = first_row == "## Visit summary";
     let sections = first_row.starts_with("## ");
     let indented = first_row.ends_with("Status *pending");
     let fenced = first_row.starts_with("~~~");
@@ -707,6 +715,13 @@ fn markdown_edit(first_row: &str) -> Result<()> {
         // Leave an outline after the last example to check that parsing
         // can restart there even without a separating blank line.
         let sample = examples && i < 16384 - 128;
+        // Put a table on each side of the edited section.
+        let offset = i % 8192;
+        if summaries && (4096..4099).contains(&offset) {
+            let rows = ["City | Visits", "--- | ---", "~~~ | *two*"];
+            writeln!(source, "{:<63}", rows[offset - 4096]).unwrap();
+            continue;
+        }
         if table && i == 1 {
             writeln!(source, "{:<63}", "--- | ---").unwrap();
             continue;
@@ -924,8 +939,9 @@ fn compare_returns(hwnd: HWND, line: &Line) -> Result<()> {
         generation: 1,
         node: 2,
     };
-    for copies in [55, 450] {
-        let text = "불🔥떡🍡호랑이🐯콩🌱".repeat(copies);
+    let colors = "불🔥떡🍡호랑이🐯콩🌱";
+    for (phrase, copies) in [(colors, 55), (colors, 450), ("🦊 Latin עברית كتب ", 2048)] {
+        let text = phrase.repeat(copies);
         for dpi in [96, 120, 144, 192] {
             let store = Store::multiline(hwnd, Document::new(field, 1, &text).unwrap());
             store.enable_history();
@@ -1171,9 +1187,13 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
     ];
     // Shrink across the bidi boundary, collapse, then reverse at the same anchor.
     let short = [5..5, 3..5, 0..5, 2..5, 5..5, 5..6, 5..10, 5..7, 5..5, 0..5];
+    let sparse = "Latin עברית كتب ".repeat(4096) + " 🦊";
+    let last = sparse.encode_utf16().count();
+    let extend = [last..last, last - 2..last, last - 7..last, last - 15..last];
     for (text, wrap, ranges) in [
         ("🦊 a אב e\u{301} Z", false, &short[..]),
         (text.as_str(), true, &wrapped[..]),
+        (sparse.as_str(), true, &extend[..]),
     ] {
         let open = || Store::open(hwnd, Document::new(field, 1, text).unwrap(), wrap, None);
         let store = open();
@@ -1183,8 +1203,10 @@ fn compare_selections(hwnd: HWND, line: &Line, full: &Line) -> Result<()> {
                 let reference = open();
                 store.select_span(range.clone())?;
                 reference.select_span(range.clone())?;
-                let actual = sample(hwnd, &store, line, dpi)?;
-                let expected = sample(hwnd, &reference, full, dpi)?;
+                layout::draw_at(hwnd, line, &store, AREA, dpi)?;
+                let actual = read_field(hwnd, &store)?;
+                layout::draw_at(hwnd, full, &reference, AREA, dpi)?;
+                let expected = read_field(hwnd, &reference)?;
                 assert!(actual == expected, "stale selection {range:?} at {dpi} DPI");
                 if let Some(last) = previous {
                     assert!(actual.2 != last, "unchanged ink at {range:?}");

@@ -61,7 +61,6 @@ fn card_worker(origin: f64) -> WorkerCore {
             ..SharedClock::default()
         })),
         pending_signals: Default::default(),
-        pending_shown: Default::default(),
         pending_kept_seed: Default::default(),
         #[cfg(all(exact_host_appkit, exact_native))]
         requests: Default::default(),
@@ -70,10 +69,12 @@ fn card_worker(origin: f64) -> WorkerCore {
         #[cfg(exact_mac_modules)]
         modules: Default::default(),
         live_scroll_nodes: Default::default(),
+        #[cfg(not(exact_host_appkit))]
+        quiet: Default::default(),
         live_exchanges: Default::default(),
         delivery_pending: false,
         #[cfg(target_os = "macos")]
-        delivery_burst: false,
+        burst: false,
     }
 }
 

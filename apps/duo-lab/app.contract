@@ -1,4 +1,4 @@
-use ScrollPolicies from "./scroll-policies.contract"
+use ScrollPolicies, MovingEdge from "./scroll-policies.contract"
 use ArrangementScreen from "./arrangement.contract"
 use ArrangementView, ArrangementSettings from "./arrangement-view.contract"
 
@@ -12,6 +12,7 @@ routes nav:
   tab combos "/combos":
     note "/combos/note"
     scroll-policies "/safe-areas/scroll-policies"
+    moving-edge "/safe-areas/moving-edge"
   tab keyboard "/keyboard":
     keyboard-editor "/keyboard/editor"
     keyboard-form "/keyboard/form"
@@ -189,6 +190,8 @@ component DuoLab:
     selected = id
   action selectTab(name: string):
     nav = select(nav, name)
+  action openMovingEdge:
+    nav = push(nav, path("moving-edge"))
   action openScrollPolicies:
     nav = push(nav, path("scroll-policies"))
   action openNote:
@@ -459,7 +462,9 @@ component DuoLab:
                 )
               if entry.name == "scroll-policies":
                 ScrollPolicies(routeKey=`${entry.id}`)
-              if entry.name != "scroll-policies" && entry.name != "images" && entry.name != "reflow" && t.name != "keyboard" && t.name != "panes" && t.name != "arrangement":
+              if entry.name == "moving-edge":
+                MovingEdge(routeKey=`${entry.id}`)
+              if entry.name != "moving-edge" && entry.name != "scroll-policies" && entry.name != "images" && entry.name != "reflow" && t.name != "keyboard" && t.name != "panes" && t.name != "arrangement":
                 column navigationKey=`${entry.id}` navigationBar="none" class=Screen testId=`screen-${entry.name}`:
                   if entry.name == "fold":
                     if twoAcross || (!twoDown && viewport.width >= 700):
@@ -491,6 +496,7 @@ component DuoLab:
                             font-weight=600
                             color="AccentColorText"
                         button "Scroll Policies" press=openScrollPolicies buttonStyle="bordered" testId="open-scroll-policies"
+                        button "Moving Edge" press=openMovingEdge buttonStyle="bordered" testId="open-moving-edge"
                         text `Draft so far: ${title == "" && draft == "" ? "(nothing)" : title + " / " + draft}` testId="draft-echo"
                           font-size=14
                           color="-exact-secondary-label"

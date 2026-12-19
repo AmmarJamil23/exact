@@ -23,12 +23,16 @@ private final class OwnerReport {
     host.reportContentOwner(
       content, rect: host.entryContent(current), node: mount.node, generation: mount.generation,
       session: session)
+    // A bottom inset can change without moving the route or resizing its content.
+    refreshFitOwner(host, mount.node)
   }
 
   static func forContent(_ content: SceneContent) -> OwnerReport {
     if let report = objc_getAssociatedObject(content, key) as? OwnerReport { return report }
     let report = OwnerReport()
-    watchOwnerEdge(content)
+    watchOwnerEdge(content) { [weak content] in
+      if let content { content.host?.scheduleOwnerReport(content) }
+    }
     objc_setAssociatedObject(content, key, report, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
     return report
   }
@@ -51,14 +55,6 @@ private final class OwnerReport {
 }
 
 extension SessionView {
-  private func ownerKeyboardDepth(_ content: UIView) -> CGFloat {
-    // Test docking against the window host before intersecting a narrow pane.
-    guard let window = content.window else { return 0 }
-    let host = superview.flatMap { $0.window === window ? $0 : nil } ?? window
-    guard let rect = dockedKeyboardFrame(in: host) else { return 0 }
-    return content.bounds.intersection(content.convert(rect, from: host)).height
-  }
-
   // UIKit may call both layout and safe-area callbacks during apply. Resolve the
   // mount again after layout, either inside the resize animation or on the next turn.
   func scheduleOwnerReport(_ content: SceneContent) {
@@ -92,37 +88,10 @@ extension SessionView {
       : UIEdgeInsets(
         top: max(0, rect.minY - bounds.minY), left: max(0, rect.minX - bounds.minX),
         bottom: max(0, bounds.maxY - rect.maxY), right: max(0, bounds.maxX - rect.maxX))
-    guard safe.top + safe.bottom < bounds.height, safe.left + safe.right < bounds.width else {
-      return
-    }
-    let id = ExactContentOwnerId(node: node, generation: generation)
-    var report = ExactOwnerSample(
-      width: Float(bounds.width), height: Float(bounds.height),
-      safe_area: ExactSafeAreaInsets(
-        top: Float(safe.top), right: Float(safe.right), bottom: Float(safe.bottom),
-        left: Float(safe.left)), cover: cover && !sheet ? 1 : 0)
-    // The root view’s layout margins already include safe-area clearance.
-    let minimum =
-      controller.viewRespectsSystemMinimumLayoutMargins
-      ? controller.systemMinimumLayoutMargins : .zero
-    let rtl = content.effectiveUserInterfaceLayoutDirection == .rightToLeft
-    let left = Float(rtl ? minimum.trailing : minimum.leading)
-    let right = Float(rtl ? minimum.leading : minimum.trailing)
-    func submit(_ keyboard: UnsafePointer<Float>?) -> Int32 {
-      if usesOwnerRegions(self) {
-        var regions = FoldHost.sampleRegions(of: content)
-        return reportController(
-          self, controller, session, id, &report, left, right, keyboard, &regions)
-      }
-      return reportController(self, controller, session, id, &report, left, right, keyboard, nil)
-    }
-    let result: Int32
-    if usesOwnerKeyboard(self) {
-      var depth = Float(self.ownerKeyboardDepth(content))
-      result = submit(&depth)
-    } else {
-      result = submit(nil)
-    }
+    guard
+      let result = submitControllerSample(
+        controller, content, node, generation, session, safe: safe, cover: cover && !sheet)
+    else { return }
     if result < 0 { self.refuse(self.sessionError()) }
     if result >= 0 {
       let measured = sampleViewGeometry(self)
@@ -136,23 +105,5 @@ extension SessionView {
   }
 }
 
-@MainActor
-private func reportController<T: UIView>(
-  _ host: T, _ controller: UIViewController, _ session: UnsafeMutableRawPointer,
-  _ id: ExactContentOwnerId, _ sample: UnsafePointer<ExactOwnerSample>, _ left: Float,
-  _ right: Float,
-  _ keyboard: UnsafePointer<Float>?, _ regions: UnsafePointer<ExactLayoutRegions>?
-) -> Int32 {
-  if let regions {
-    return exact_session_update_controller_regions(
-      session, id, sample, left, right, keyboard, regions)
-  }
-  return exact_session_update_controller(session, id, sample, left, right, keyboard)
-}
-
-@inline(__always) private func watchOwnerEdge<T: UIView>(_: T) {}
-
-@inline(__always) private func usesOwnerRegions<T: UIView>(_: T) -> Bool { false }
-@inline(__always) private func usesOwnerKeyboard<T: UIView>(_: T) -> Bool { false }
-
 @inline(__always) private func sampleViewGeometry<T: UIView>(_: T) -> Bool { false }
+@inline(__always) private func refreshFitOwner(_: some UIView, _: UInt32) {}
