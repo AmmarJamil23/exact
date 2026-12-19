@@ -79,7 +79,8 @@ export const googleServices = (dir, id, path) => readGoogleServices(dir, id, pat
 // Packaging and its receipt must agree on the providers and the incoming-call Kotlin sources.
 export function androidBindings(dir, extensions, compat) {
   const unbound = new Map(), providers = extensions ? androidImplementations(dir, extensions, unbound) : [];
-  return { unbound, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
+  const empty = Object.fromEntries(Array.from(unbound, ([name, impl]) => [name, impl.name]));
+  return { unbound, empty, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
 }
 
 /** Writes the notification resources under `res` (emptied first) and returns what the build says: `null` when the
@@ -147,8 +148,10 @@ const ANDROID_READER_INPUTS = [
 ];
 
 /** Binary-input paths for an Android APK build receipt: reader Kotlin/Gradle, app Kotlin/locks, bound package Kotlin, and Firebase config. */
-export function androidHostInputs(root, app, { compat, extensions, env = process.env } = {}) {
-  const { bound, unbound } = androidBindings(app.dir, extensions, compat);
+export function androidHostInputs(root, app, { compat, extensions, env = process.env, inventories } = {}) {
+  const { bound, unbound, empty } = androidBindings(app.dir, extensions, compat);
+  // Dropping a dependency can restore the default provider without touching either package's files.
+  if (bound.length || unbound.size) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity: empty });
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
   const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
   for (const impl of unbound.values()) required.push(resolve(impl.root, 'package.json'), resolve(impl.dir, 'exact.json'));

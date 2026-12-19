@@ -10,7 +10,7 @@ import { composedModule } from '../host/apple/compose.mjs';
 import { nativePackageConfig, packageConfig, packageConfigs } from '../js/bake/src/package-config.mjs';
 import { need } from './coverage.mjs';
 import { EXE } from './paths.mjs';
-import { nativeManifestMetadata, readManifest } from './app.mjs';
+import { nativeManifestMetadata, pendingBuildInputs, readManifest } from './app.mjs';
 import { androidHostInputs } from './android-channels.mjs';
 import { binaryInputChanges } from './publisher.mjs';
 
@@ -45,38 +45,53 @@ test('package implementation filters use the supplied identities and ignore unus
 }));
 
 test('an app can leave maps off Android without shipping its SDK or key', withPackages(['maps'], (app, extensions) => {
+    const write = (file, data) => writeFileSync(resolve(app, file), JSON.stringify(data));
     const release = { extensions, release: true };
     const android = () => packageConfigs(app, 'android', release);
     assert.match(androidImplementations(app, extensions)[0].maven[0], /play-services-maps/);
     assert.throws(android, /maps-key-missing/);
     const manifest = { name: 'Map', app: { id: 'com.example.map', name: 'Map' }, implementations: { '@exact/maps': { android: null } } };
-    writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
+    write('app.json', manifest);
     assert.equal(readManifest(app, 'map').implementations['@exact/maps'].android, null);
     assert.deepEqual(androidImplementations(app, extensions), []);
     assert.deepEqual(android(), []);
     assert.ok(webImplementations(app, extensions).has('maps'));
     assert.throws(() => packageConfig(app, 'web', release), /maps-tiles-missing/);
     manifest.packages = { '@exact/maps': { android: { apiKey: { env: 'MAP_KEY' } } } };
-    writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
+    write('app.json', manifest);
     const env = { MAP_KEY: 'fixture' };
     assert.deepEqual(configMetaData(packageConfigs(app, 'android', { ...release, env })), []);
     assert.deepEqual(nativePackageConfig(manifest, 'android', env), { 'implementations.@exact/maps': { provider: null } });
     assert.deepEqual(nativePackageConfig({ implementations: { '@exact/maps': null } }, 'android'), {});
-    const empty = resolve(app, 'node_modules/empty');
-    mkdirSync(resolve(empty, 'android'), { recursive: true });
-    writeFileSync(resolve(empty, 'package.json'), JSON.stringify({ exports: './android/exact.json' }));
-    writeFileSync(resolve(empty, 'android/exact.json'), JSON.stringify({ kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' }));
-    manifest.implementations['@exact/maps'].android = 'empty';
-    writeFileSync(resolve(app, 'app.json'), JSON.stringify(manifest));
-    assert.deepEqual(android(), []);
+    const empty = 'node_modules/empty';
+    mkdirSync(resolve(app, empty, 'android'), { recursive: true });
+    write(`${empty}/package.json`, { exports: './android/exact.json' });
+    write(`${empty}/android/exact.json`, { kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' });
     const target = 'aarch64-linux-android', compat = { target, inputs: { platform: 'android' } };
     const fixture = { dir: app, manifest, target: resolve(app, 'target') };
-    const { required, unbound } = androidHostInputs(app, fixture, { extensions });
-    const metadata = nativeManifestMetadata(manifest, 'android', target, env, true, unbound);
-    const evidence = { metadata, files: [], directories: [], absent: [], links: [] };
-    for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(empty, file)), file);
-    assert.equal(metadata['packages.@exact/maps'], undefined);
-    assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), []);
+    // Dropping a direct dependency leaves the package installed in a workspace.
+    for (const named of [true, false]) {
+      if (named) manifest.implementations['@exact/maps'].android = 'empty';
+      else { delete manifest.implementations; delete manifest.packages; }
+      write('app.json', manifest);
+      write('package.json', { dependencies: { empty: '*' } });
+      assert.deepEqual(android(), []);
+      const inventories = [], { required, unbound } = androidHostInputs(app, fixture, { extensions, inventories });
+      for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, empty, file)), file);
+      const metadata = nativeManifestMetadata(manifest, 'android', target, env, true, unbound);
+      assert.equal(metadata['packages.@exact/maps'], undefined);
+      const binary = { inputs: [], missing: [], directories: [], inventories };
+      const evidence = { metadata, files: [], directories: [], absent: [], links: [], inventories: inventories.map(i => ({ ...i, root: 'app', path: '' })) };
+      const check = expected => {
+        assert.deepEqual(pendingBuildInputs({ binary, graph: { extensions } }), expected);
+        assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), expected);
+      };
+      write('package.json', { description: 'edit', dependencies: { empty: '*' } });
+      check([]);
+      write('package.json', {});
+      check(named ? [] : ['Android providers']);
+      if (!named) assert.throws(android, /maps-key-missing/);
+    }
 }));
 
 test("push's Android configuration is the path of google-services.json, never required by packageConfig (LLP 1133.004.000 D6)", withPackages(['push'], (app, extensions) => {

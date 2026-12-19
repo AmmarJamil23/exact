@@ -295,9 +295,9 @@ export function binaryInputChanges(bytes, app, compat, appleIcons, evidence = bi
   const appleAssetCatalogs = apple ? appleAssetCatalogInventory(assetApp, compat.target.includes('-tvos') ? 'tvos' : platform) : [];
   const launchImage = platform === 'ios' ? launchImageInventory(app) : null;
   const nativeResources = apple ? nativeResourceInventory(app, null, platform) : [];
+  const android = platform === 'android' && extensions ? androidBindings(app.dir, extensions) : null;
   const metadata = { ...(appleAssetCatalogs.length ? { appleAssetCatalogs } : {}), ...(launchImage ? { launchImage } : {}), ...(nativeResources.length ? { nativeResources } : {}), ...(apple && evidence.metadata.appleExtensions !== undefined ? { appleExtensions: evidence.metadata.appleExtensions } : {}),
-    ...nativeManifestMetadata(app.manifest, platform, compat.target, env, compat.embedded?.trust !== 'production',
-      platform === 'android' && extensions ? androidBindings(app.dir, extensions).unbound : undefined), delivery: compat.delivery, store: compat.inputs.store, keys: compat.inputs.keys };
+    ...nativeManifestMetadata(app.manifest, platform, compat.target, env, compat.embedded?.trust !== 'production', android?.unbound), delivery: compat.delivery, store: compat.inputs.store, keys: compat.inputs.keys };
   const keys = new Set([...Object.keys(metadata), ...Object.keys(evidence.metadata)]);
   const changed = [...keys].filter(key => canonicalJson(metadata[key] ?? null) !== canonicalJson(evidence.metadata[key] ?? null));
   const roots = { app: app.dir, exact: ROOT, workspace: app.workspace ?? app.dir };
@@ -314,18 +314,18 @@ export function binaryInputChanges(bytes, app, compat, appleIcons, evidence = bi
   check(evidence.absent, path => !existsSync(path));
   check(evidence.links, (path, row) => sha256(Buffer.from(readlinkSync(path))) === row.sha256);
   if (apple) changed.push(...addedSwiftPackageInputs(app.dir, compat.target.includes('-tvos') ? 'tvos' : platform, extensions, evidence.inventories));
-  for (const row of evidence.inventories ?? []) {
-    if (!Object.hasOwn(roots, row.root)) refuse(`the binary input receipt names an unknown source root ${row.root}`);
-    if (row.kind === 'swift-package') {
-      if (swiftPackageInputChanged(resolve(roots[row.root], row.path), row.identity)) changed.push(`${row.identity.interface}/${row.identity.directory} Swift package`);
-      continue;
-    }
-    if (row.kind === 'web-lock') {
-      if (webLockInputChanged(resolve(roots[row.root], row.path), row.identity)) changed.push(`${row.root}/${row.path}`);
-      continue;
-    }
-    if (row.kind !== 'notification-service') refuse(`the binary input receipt names an unknown inventory ${row.kind}`);
-    changed.push(...notificationServiceInputChanges(resolve(roots[row.root], row.path), row.identity).map(name => name === notificationServiceSourceRoot ? `${row.root}/${row.path}` : `${row.root}/${row.path}/${name}`));
+  for (const { root, path, kind, identity } of evidence.inventories ?? []) {
+    if (!Object.hasOwn(roots, root)) refuse(`the binary input receipt names an unknown source root ${root}`);
+    const file = resolve(roots[root], path), label = `${root}/${path}`;
+    if (kind === 'android-providers') {
+      if (!android || canonicalJson(android.empty) !== canonicalJson(identity)) changed.push('Android providers');
+    } else if (kind === 'swift-package') {
+      if (swiftPackageInputChanged(file, identity)) changed.push(`${identity.interface}/${identity.directory} Swift package`);
+    } else if (kind === 'web-lock') {
+      if (webLockInputChanged(file, identity)) changed.push(label);
+    } else if (kind === 'notification-service') {
+      for (const name of notificationServiceInputChanges(file, identity)) changed.push(name === notificationServiceSourceRoot ? label : `${label}/${name}`);
+    } else refuse(`the binary input receipt names an unknown inventory ${kind}`);
   }
   return changed;
 }
