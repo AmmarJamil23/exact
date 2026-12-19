@@ -407,6 +407,26 @@ const hostCrate = target => ({
   }`,
 });
 
+test('a Mac companion can use a build tool that the app archive never reads', () => {
+  const root = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-helper-')));
+  const dir = resolve(root, 'app'), target = 'aarch64-apple-darwin', tool = resolve(root, 'tool.rs');
+  const app = { dir, manifest: {}, workspace: root, target: resolve(dir, 'target'), crate: () => 'receipt-apple' };
+  const bin = resolve(app.target, target, 'debug/mcp'), receipt = resolve(app.target, 'receipt.json');
+  try {
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(tool, ''); utimesSync(tool, new Date('2026-01-02'), new Date('2026-01-02'));
+    writeFileSync(bin + '.d', 'mcp: tool.rs\n');
+    const host = {}, binary = { metadata: { host }, inputs: [], missing: [], directories: [] };
+    const save = () => writeFileSync(receipt, JSON.stringify({ target, started: '2026-01-01', build: { binary, products: [{ path: bin }] } }));
+    save();
+    expect(receiptChanges(receipt, app)).toEqual([]);
+    host.helper = 'mcp';
+    save();
+    expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
+    expect(receiptChanges(receipt, app)).toEqual([tool]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test.skipIf(process.platform !== 'darwin')('a Mac companion comes from the data crate and shares the app build receipt', () => {
   const dir = pinned(realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-companion-'))));
   const target = bakeTarget('macos'), host = hostCrate(target);
