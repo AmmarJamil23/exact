@@ -740,7 +740,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str("@MainActor func keepsViewportHeight(_ view: SessionView) -> Bool { true }\n");
     }
     if hooks.snap {
-        out.push_str(include_str!("../../../swift/SnapAreas.swift"));
+        out.push_str(include_str!("../../../scene/SnapAreas.swift"));
     }
     let needs_credit = (hooks.gestures && hooks.owner.reorder_credit)
         || ((hooks.snap || hooks.field) && hooks.owner.scroll_credit)

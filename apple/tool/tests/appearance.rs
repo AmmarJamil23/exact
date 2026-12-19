@@ -94,13 +94,18 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                     failures.len()
                 );
                 if seed == "css-snap" {
+                    let missed = failures
+                        .iter()
+                        .filter(|f| f.as_str() == Some("stage 0 interrupted narrow stop"))
+                        .count();
+                    assert_eq!(missed, 2, "{row}");
                     for destination in [100, 300] {
                         let wrong = format!("stage 0 page at {destination}.0 expected 200.0");
                         assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
                     }
                 }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 141, "{row}");
+                    assert_eq!(row["comparisons"], 153, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(

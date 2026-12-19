@@ -751,7 +751,7 @@ struct ScrollPositionWrites {
         );
     }
     if selected.snap && selected.scroll {
-        swift.push_str(include_str!("../../../apple/swift/SnapAreas.swift"));
+        swift.push_str(include_str!("../../../apple/scene/SnapAreas.swift"));
         swift.push_str(include_str!("../swift/Snap.swift"));
     } else {
         swift.push_str(
