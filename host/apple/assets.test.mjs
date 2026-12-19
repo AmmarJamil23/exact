@@ -340,3 +340,14 @@ test.skipIf(!['darwin', 'linux'].includes(process.platform))('assetCatalogReport
     assert.deepEqual(readdirSync(dir).sort(), ['Assets.car', 'Broken.car', 'assetutil.json']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30_000);
+
+test('a Mac helper names one data binary and reserves its private destination', () => {
+  const mappings = (helper, to) => nativeResourceMappings({
+    rust: { data: { crate: 'tools' } }, host: { macos: { helper, resources: [{ from: 'files', to }] } },
+  });
+  for (const name of ['', null, '../MacOS/tool', 'a/b', '--bins']) {
+    assert.throws(() => mappings(name, 'Resources/docs'), /host.macos.helper/);
+  }
+  assert.throws(() => mappings('mcp', 'Helpers/MCP/lib'), /host.macos.helper/);
+  assert.deepEqual(mappings('mcp', 'Helpers/other'), [{ from: 'files', to: 'Helpers/other' }]);
+});

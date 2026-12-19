@@ -1,4 +1,4 @@
-import { bindGpuProduct, bakeSelection, appCrateName, generatedPin, gpuCrateNameRefusal, gpuModules, packageGpuInputs, packageGpuManifest, gpuView, joinMetadata, joinsGpu, findLinuxBin, linuxBin, settleShells } from './app-shells.mjs';
+import { bindGpuProduct, bakeSelection, appCrateName, generatedPin, gpuCrateNameRefusal, gpuModules, packageGpuInputs, packageGpuManifest, gpuView, joinMetadata, joinsGpu, bakeTargets, linuxBin, settleShells } from './app-shells.mjs';
 export { bindGpuProduct, bakeSelection, gpuModules } from './app-shells.mjs';
 import { takeLock } from '../host/web/build-lock.mjs';
 import { keptForBake } from './kept-crates.mjs';
@@ -8,13 +8,13 @@ import { appleMetadataProblem, vendorPlistProblems } from '../host/apple/plist.m
 import { appleImplementations } from '../js/bake/src/typescript.mjs';
 import { webHostFiles, hostModuleSources, MODULE_PRELUDE } from '../host/web-js/glue.mjs';
 export { webHostFiles } from '../host/web-js/glue.mjs';
-import { appLock, buildScriptOutput, cargoLockPaths, compilerPaths, unitDepInfo, lockReadingUnits, cargoBakeInputs, cargoLibraryTarget, bakeSourceInputs, pendingSourceInputs, inputProducts, inputHashes, sourcePath, packageDirectories, directoryInputNames, buildInputCollector, binarySourceInputs, swiftTargetInputs, watchOutput, refreshCargoRustBindings, usesWasmGetrandom } from './cargo-dep-info.mjs';
+import { appLock, buildScriptOutput, cargoLockPaths, compilerPaths, unitDepInfo, lockReadingUnits, cargoBakeInputs, bakeSourceInputs, pendingSourceInputs, inputProducts, inputHashes, sourcePath, packageDirectories, directoryInputNames, buildInputCollector, binarySourceInputs, swiftTargetInputs, watchOutput, refreshCargoRustBindings, usesWasmGetrandom } from './cargo-dep-info.mjs';
 import { notificationServiceBuildInventory, notificationServiceInputChanges, notificationServiceSourceRoot } from './notification-service.mjs';
 export { compilerPaths, unitDepInfo } from './cargo-dep-info.mjs';
 import { LIBRARY_CACHE, directDependencies, prepareLibrary, windowsLibraryProducts, addedSwiftPackageInputs, swiftPackageInventories, swiftPackageInputChanged } from './package-libraries.mjs';
 import { webLockInputChanged, webLockInventory } from './web-lock.mjs';
 import { ensureBun } from './bun.mjs';
-import { nativeResourceMappings, nativeResourceInventory, appleAssetCatalogInventory, launchImageInventory } from '../host/apple/assets.mjs';
+import { macHelper, nativeResourceMappings, nativeResourceInventory, appleAssetCatalogInventory, launchImageInventory } from '../host/apple/assets.mjs';
 // Repository apps live under apps/ and share the checkout's workspace/target; external apps use EXACT_APP_DIR.
 // scripts/app.schema.json defines the W3C manifest and Exact's app/host fields (LLP 1030 D2).
 import { spawnSync } from '../host/apple/toolchain.mjs';
@@ -1310,11 +1310,7 @@ export function buildBake(app, platform, target, options = {}) {
     env.EXACT_GPU_DEVELOPMENT = `lib${cargoLibraryTarget(graph.surface).name.replaceAll('-','_')}.${extension}`;
   } else delete env.EXACT_GPU_DEVELOPMENT;
   if (options.part && (kind !== 'linux' || bindGpuProduct(options.profile, env.EXACT_UPDATE_TRUST))) throw new Error('partial bakes require development gpu-dev Linux');
-  const hostBin = kind === 'linux' ? findLinuxBin(app) : null, selected = bakeSelection(graph, options.part).map(pkg => {
-    const bins = pkg.targets.filter(t => t.kind.includes('bin')), unit = pkg.id === graph.root.id && ['linux','windows'].includes(kind) ? bins.find(t => t.name === hostBin) ?? bins[0] : cargoLibraryTarget(pkg);
-    if (!unit) throw new Error(`Cargo has no buildable target for ${pkg.name}`);
-    return {pkg, unit};
-  });
+  const selected = bakeTargets(app, graph, kind, options.part, platform === 'macos' && macHelper(app.manifest));
   const windowsCrt=windowsCrtMode(platform,target,options.profile,selected.map(({pkg})=>({name:pkg.name,cwd:(graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app)).workspace})),env,cwd=>cargoReproducibilityFlags(app,cwd));
   if(windowsCrt)env.EXACT_WINDOWS_CRT=windowsCrt;else delete env.EXACT_WINDOWS_CRT; options.beforeBuild?.({staticCrt:windowsCrt==='static'});
   const releases = [];
@@ -1338,7 +1334,7 @@ export function buildBake(app, platform, target, options = {}) {
     // app links is asked for here, where it is built to be launched.
     const archive=apple&&pkg.id===graph.root.id, at=graph.workspaces.get(pkg.id)??(gpuPackage(pkg)?gpuView(app):app);
     const whole=wholeProgram(kind,options.profile??'release',env);
-    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',pkg.name,'--target',target,'--profile',profile,...(['linux','windows'].includes(kind)&&pkg.id===graph.root.id?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
+    const args=[archive?'rustc':options.check?'check':'build',...(archive?['--crate-type','staticlib']:[]),...cargoReproducibilityFlags(at),...injectedProfiles(at),...whole,...(sized||watch?WEB_STD:[]),...(target==='wasm32-unknown-unknown'?wasmRemapFlags(at,sized?WEB_TOOLCHAIN:null,!at.manifest?.game&&usesWasmGetrandom(graph.metadata,pkg.id)?['--cfg','getrandom_backend="custom"']:[]):[]),'-p',pkg.name,'--target',target,'--profile',profile,...(unit.kind.includes('bin')?['--bin',unit.name]:['--lib']),...(gpuPackage(pkg)?['--config',`profile.${profile}.strip=false`]:[]),'--message-format=json-render-diagnostics'];
     const outputs = buildOutputs(app,graph,env);
     if (archive && app.generated) generatedInputs = inputProducts([pkg.manifest_path, ...pkg.targets.map(t => t.src_path), ...generatedPin(app.dir)], app.workspace, outputs); // a generated workspace's host crate and the generated pin beside app.json, which this build may have written after its start, are bound by their bytes before Cargo reads them
     const linked = archive && options.link && !env.EXACT_RUST_BUNDLE && linkable(app,pkg);

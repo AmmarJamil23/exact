@@ -46,7 +46,7 @@ import { associatedDomains, clipEntitlements, entitlementValue, grantEntitlement
 import { writeDataKeys } from './data-keys.mjs';
 import { adAttributionKeys, alternativeNames, backgroundKeys, callsKeys, mediaPlistKeys, firstFrameKeys, declaredOrigin, interfaceStyle, layoutDirection, localNetworking, memoryEntitlements, modulePlist, nfcKeys, quietPush, startLocation, storeKeys, transportSecurity, updateActivation, withPackageKeys, withVendorKeys } from './plist.mjs';
 import { buildTestArms, canvasGpuClass, compileFixtures, packageViewFixture, iosTestRuns, macTests, onlyClasses } from './xctest.mjs';
-import { APPLE_STATIC_TREES, captureAppleProduct, appIcon, appleRefusals, buildInfo, iosAssets, appleAssets, appleAssetCatalogInventory, copyNativeResources, signingOrder, helperEntitlements, plistFile, wrapFramework, signedGpuProduct, assertArchiveFrameworks } from './assets.mjs';
+import { captureMacHelper, APPLE_STATIC_TREES, captureAppleProduct, appIcon, appleRefusals, buildInfo, iosAssets, appleAssets, appleAssetCatalogInventory, copyNativeResources, signingOrder, helperEntitlements, plistFile, wrapFramework, signedGpuProduct, assertArchiveFrameworks } from './assets.mjs';
 import { auditLaunchParts, launchModules, launchPartsObjects, launchServices, serviceArgs, writeLaunchParts } from './launch-parts.mjs';
 import { dylibArgs, keptModules } from './modules.mjs';
 import { gathered, nativeIntentModule, launchIntentModule, pressesTools, swiftPMImports } from './intents.mjs';
@@ -892,6 +892,7 @@ async function main(args, lockHeld = false) {
       if (product && held[file] === product.sha256 && existsSync(was) && statSync(was).size === product.bytes) linkSync(was, resolve(capture, file));
       else captureAppleProduct(buildReceipt, source, resolve(capture, file));
     };
+    if (!ios) captureMacHelper(app.manifest, buildReceipt, cargoLibDir, capture);
     const archiveFile = `lib${crate.replace(/-/g, '_')}.a`; take(resolve(cargoLibDir, archiveFile), archiveFile);
     if (buildReceipt.nativeLibs && holds[archiveFile]) writeNativeStaticLibs(resolve(capture, archiveFile), holds[archiveFile], buildReceipt.nativeLibs);
     // GPU products are the signed copies prepareGpu made (the primary and each module).

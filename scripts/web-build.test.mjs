@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { captureWebProducts, cargoContractReads, changedContractReads, containsPath, contractReadReceipt, firstSegmentUnder, loopWebDist, privateNativeBuild, privateWebBuild, siteSourceMap, WEB_OUTPUT_MARK, webOutputRefusal } from './web-build.mjs';
+import { captureMacHelper } from '../host/apple/assets.mjs';
+import { signNativeCode } from '../host/apple/bundle.mjs';
 import { appleArtifacts } from '../host/apple/build.mjs';
 import { buildFirst, failureSummary, nativeBuild, planOverride } from './agent-build.mjs';
 import { oneScheme, webBuildFailure } from './app-cli.mjs';
@@ -403,6 +405,44 @@ const hostCrate = target => ({
     std::fs::write(out.join("compat.json"), r#"${JSON.stringify({ target, inputs: { platform: 'macos', app: 'APP_ID', keys: [], store: { L: '0' } } })}"#.replace("APP_ID", &id)).unwrap();
     std::fs::write(out.join("artifacts.json"), r#"{"version":1,"artifacts":[],"sources":{}}"#).unwrap();
   }`,
+});
+
+test.skipIf(process.platform !== 'darwin')('a Mac companion comes from the data crate and shares the app build receipt', () => {
+  const dir = pinned(realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-companion-'))));
+  const target = bakeTarget('macos'), host = hostCrate(target);
+  const manifest = { app: { id: 'test.receipt', name: 'Receipt' }, rust: { data: { crate: 'tools', type: 'tools::Data' } }, host: { macos: {} } };
+  const app = { dir, workspace: dir, target: resolve(dir, 'target'), name: 'receipt', id: manifest.app.id, manifest, crate: () => 'receipt-apple' };
+  const bake = () => buildBake(app, 'macos', target, { profile: 'dev', env: { FIXTURE_APP: app.id, EXACT_UPDATE_TRUST: 'development' } });
+  try {
+    for (const [path, text] of Object.entries({
+      ...host, 'Cargo.toml': host['Cargo.toml'] + '[workspace]\nmembers=["data"]\n[dependencies]\ntools={path="data"}\n',
+      'app.contract': 'component App\n  text "Receipt"\n',
+      'data/Cargo.toml': '[package]\nname="tools"\nversion="0.1.0"\nedition="2021"\n',
+      'data/src/lib.rs': 'pub struct Data;',
+      'data/src/bin/mcp.rs': 'fn main() { println!("ready {}", std::io::stdin().lines().next().unwrap().unwrap()); }',
+    })) {
+      mkdirSync(dirname(resolve(dir, path)), { recursive: true });
+      writeFileSync(resolve(dir, path), text);
+    }
+    const bin = resolve(app.target, target, 'debug/mcp');
+    bake();
+    expect(existsSync(bin)).toBe(false);
+    manifest.host.macos.helper = 'mcp';
+    const receipt = bake();
+    expect(receipt.products.some(p => p.path === bin)).toBe(true);
+    const bundle = resolve(app.target, 'Receipt.app'), helper = resolve(bundle, 'Contents/Helpers/mcp'), signed = [];
+    captureMacHelper(manifest, receipt, dirname(bin), app.target);
+    signNativeCode(bundle, manifest, app.target, receipt.compat, path => signed.push(path));
+    expect(signed).toEqual([helper]);
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+    expect(() => signNativeCode(bundle, manifest, app.target, receipt.compat, () => {})).toThrow(/EEXIST/);
+    expect(spawnSync(helper, [], { input: 'ping\n', encoding: 'utf8' }).stdout).toBe('ready ping\n');
+    expect(pendingBuildInputs(receipt)).toEqual([]);
+    writeFileSync(resolve(dir, 'data/src/bin/mcp.rs'), 'fn main() {}');
+    expect(pendingBuildInputs(receipt).some(path => path.endsWith('mcp.rs'))).toBe(true);
+    manifest.host.macos.helper = 'unknown';
+    expect(bake).toThrow(/host.macos.helper/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test.skipIf(process.platform !== 'darwin')('each Apple receipt stays fresh after Cargo builds the other install', () => {

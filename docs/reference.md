@@ -2124,6 +2124,13 @@ build (a build stamp, a channel name) goes in such a tree under `Resources/`:
 it is copied before the bundle is sealed, so it is inside the seal. Only code
 goes under `Helpers/`, where `codesign` refuses a file that is not.
 
+For a short-lived command in the app’s Rust data crate, set
+`host.macos.helper` to its Cargo binary target name, for example `"mcp"`.
+The native Mac build uses the app’s toolchain, architecture and profile,
+records the executable in the binary receipt and signs it at
+`Contents/Helpers/mcp`. Keep resource trees clear of this path. Update
+clients registered to an older `Contents/MacOS/` path from the app.
+
 `host.ios.resources` (iOS, iPadOS and tvOS) takes the same entries for files a data
 module reads by path (large, binary, or opened by a native module; data the app ships
 and only reads is a JSON file `app.ts` imports, [shipped data](recipes/shipped-data.md)): `to` is under `Resources/`, and the tree lands in the bundle's

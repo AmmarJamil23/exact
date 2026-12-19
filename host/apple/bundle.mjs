@@ -8,13 +8,13 @@ import { createHash } from 'node:crypto';
 import { signingIdentityKind, spawnSync } from './toolchain.mjs';
 import { repackBase } from './native-extras.mjs';
 import { resolve, basename, dirname } from 'node:path';
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { verifyBakeFiles } from '../../scripts/app.mjs';
 import { unclaimedNote } from '../../scripts/links.mjs';
 import { webRefusal, browserEntitlements } from './documents.mjs';
 import { memoryEntitlements, alarmKeys } from './plist.mjs';
 import { listAssets } from '../web/serve.mjs';
-import { appIcon, buildInfo, iosAssets, appleAssets, appleAssetsKey, bakedAssetInputs, copyNativeResources, IOS_RESOURCE_ROOT, iosBundleGrants, iosExecutableRefusal, shareIosResources, iconFiles, launchImageFiles, signingOrder, helperEntitlements, wrapFramework, assertArchiveFrameworks, plistFile } from './assets.mjs';
+import { macHelper, machOType, appIcon, buildInfo, iosAssets, appleAssets, appleAssetsKey, bakedAssetInputs, copyNativeResources, IOS_RESOURCE_ROOT, iosBundleGrants, iosExecutableRefusal, shareIosResources, iconFiles, launchImageFiles, signingOrder, helperEntitlements, wrapFramework, assertArchiveFrameworks, plistFile } from './assets.mjs';
 import { shippedReceipt as defaultShippedReceipt } from './buildinfo.mjs';
 import { allows, profile, identity, receiptIdentity, embeddedProfile, installedProfiles } from './devices.mjs';
 import { grantEntitlements, grantEntitlementValues, macHostIdentity, namedClip } from './presence.mjs';
@@ -46,6 +46,24 @@ function libraryPrivacyManifests(library, captured) {
   const paths = new Set([library?.privacyManifest, ...(library?.privacyManifestPaths ?? [])]);
   return [...captured.filter(manifest => paths.has(manifest.path)), ...(library?.privacyManifests ?? [])];
 }
+export function signNativeCode(bundle, manifest, capture, compat, sign) {
+  const contents = resolve(bundle, 'Contents');
+  const roots = (manifest.host?.macos?.resources ?? []).map(({to}) => resolve(contents, to));
+  const helper = macHelper(manifest);
+  if (helper) {
+    const path = resolve(contents, 'Helpers', helper);
+    mkdirSync(dirname(path), { recursive: true });
+    copyFileSync(resolve(capture, 'companion'), path, constants.COPYFILE_EXCL);
+    if (machOType(path) !== 2) throw new Error(`host.macos.helper: ${helper} is not a Mach-O executable`);
+    chmodSync(path, 0o755);
+    roots.push(path);
+  }
+  const order = signingOrder(bundle, compat);
+  helperEntitlements(bundle, manifest, compat, order);
+  for (const file of order) if (roots.some(root => file === root || file.startsWith(root + '/')))
+    sign(file);
+}
+
 export function assembleMac({intents, shared, library, moduleLibraries = [], packageLibraries = [], packageResources = [], serviceDylibs, macWidgets, shareTeam = null, shareProfile = null, provisioning = null, sandbox = null, unsigned = false, triple, appleReach, hasWeb, webLoadName, args, app, paths, binDir, libDir, bin, loadName, hasGpu, dylib, moduleDylibs, looseArms, hasSvg, svgLoadName, modulesLoadName, modulesBuilt, svgBuilt, canvasGpuLoadName, canvasGpuBuilt, sha1, linkRoot, swiftc, buildReceipt, development, bakedCompat, rosterKeys, production, distribution, stampSdk, products, composition, sdk, bakedPlan, cleanup}, {runApple, appleArtifacts, macInfoPlist, copyAppleStaticTrees, writeUsageStrings, receipt, shippedReceipt = defaultShippedReceipt, assertAppleIdentity, placeAppleArtifact, infoPlist, distributionKeys, copyAppleGpuProducts, entitlements}) {
     const sign = args => run('codesign', args, { stdio: 'ignore', macDevelopmentSign: !distribution });
     assertLibraryNames([library, ...moduleLibraries, ...packageLibraries, shared && { placed: shared.framework }].filter(Boolean));
@@ -171,10 +189,7 @@ export function assembleMac({intents, shared, library, moduleLibraries = [], pac
       }
       if (shareGroup) packageShareExtension({ app, bundle, directory: linkRoot, sdk, triple, platform: 'macos', group: shareGroup, runApple, production, symbols, profile: shareProfile, entitlements: macShareEntitlements(shareGroup, shareProfile, shareId(app)),
         sign: (extension, path) => sign(['--force', '--sign', sha1, '--timestamp=none', '--entitlements', path, extension]) });
-      const nativeRoots = (app.manifest.host?.macos?.resources ?? []).map(({to}) => resolve(contents, to)), order = signingOrder(bundle, bakedCompat);
-      // A runtime exception's target is checked here, not first at release (LLP 1069.008 D9); a development build signs without the hardened runtime, so with no entitlements.
-      helperEntitlements(bundle, app.manifest, bakedCompat, order);
-      for (const file of order.filter(file => nativeRoots.some(root => file === root || file.startsWith(root + '/')))) sign(['--force', '--sign', sha1 ?? '-', '--timestamp=none', file]);
+      signNativeCode(bundle, app.manifest, paths.capture, bakedCompat, file => sign(['--force', '--sign', sha1 ?? '-', '--timestamp=none', file]));
       writePrivacyManifest(resources, [paths.executable, ...loaded, ...(canvasGpuBuilt ? [canvasGpuLoadName] : []), ...(modulesBuilt ? [modulesLoadName] : []), ...serviceDylibs.map(svc => svc.load), ...packageLibraries.map(p => p.load), ...(hasGpu ? [loadName] : []), ...moduleDylibs.map(m => m.load)].map(name => resolve(executables, name)), { mac: true,
         manifests: [...(buildReceipt.binary.privacyManifests ?? []), ...packageLibraries.flatMap(p => p.privacyManifests ?? [])] });
       sign(['--force', '--sign', sha1 ?? '-', '--timestamp=none', ...(ent ? ['--entitlements', ent] : []), bundle]);
@@ -220,9 +235,7 @@ export function assembleMac({intents, shared, library, moduleLibraries = [], pac
         cpSync(shared.framework, resolve(frameworks, 'ExactCore.framework'), { recursive: true, verbatimSymlinks: true });
         sign(['--force', '--sign', sha1, '--timestamp=none', resolve(frameworks, 'ExactCore.framework')]);
       }
-      const nativeRoots = (app.manifest.host?.macos?.resources ?? []).map(({to}) => resolve(contents, to)), order = signingOrder(bundle, bakedCompat);
-      helperEntitlements(bundle, app.manifest, bakedCompat, order);
-      for (const file of order.filter(file => nativeRoots.some(root => file === root || file.startsWith(root + '/')))) sign(['--force', '--sign', sha1 ?? '-', '--timestamp=none', file]);
+      signNativeCode(bundle, app.manifest, paths.capture, bakedCompat, file => sign(['--force', '--sign', sha1 ?? '-', '--timestamp=none', file]));
       sign(['--force', '--sign', sha1 ?? '-', '--timestamp=none', ...(ent ? ['--entitlements', ent] : []), bundle]);
       assertAppleIdentity(app, resolve(executables, 'ExactHostMac'), bakedCompat.id, shared && resolve(frameworks, 'ExactCore.framework/ExactCore'));
       placeAppleArtifact(bundle, destination);
