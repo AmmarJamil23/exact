@@ -504,14 +504,7 @@ final class NavigationHost: NSObject, UINavigationControllerDelegate, UIGestureR
         guard stacks[ObjectIdentifier(nav)] != nil else { return }
         if !nav.stackRoutes.elementsEqual(finalFirst, by: ===) { nav.setViewControllers(finalFirst, animated: false) }
         watchPops(nav)
-        parent.addChild(nav)
-        let mount = ownerMount(p.root)
-        nav.view.frame = ownerFrame(nav, in: mount)
-        nav.view.autoresizingMask = []
-        mount.addSubview(nav.view)
-        nav.view.setPaintForeground(aboveAuthored: false)
-        fitOwner()
-        nav.didMove(toParent: parent)
+        mount(nav, in: parent, at: p.root)
     }
 
     /// Install containment before child frames. The batch's final sync

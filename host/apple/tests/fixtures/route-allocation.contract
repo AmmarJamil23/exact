@@ -10,5 +10,7 @@ component App
     main navigationKey=`${top(nav).id}`
       for e in stack(nav) key=e.id
         column navigationKey=`${e.id}` navigationExtendedLayout=(plain ? "top bottom" : "all") navigationExtendsUnderOpaqueBars=(plain ? "true" : "false") navigationVerticalBar=(plain ? "disabled" : "automatic") navigationVerticalBarCompression=(plain ? "prefers-tab-bar" : "automatic") -exact-respects-system-minimum-layout-margins=(plain ? "false" : "true")
-          button testId="toggle" press=toggle()
-            text "Toggle"
+          header
+            text "Allocation" role="heading" aria-level=2
+            button testId="toggle" press=toggle()
+              text "Toggle"

@@ -431,7 +431,7 @@ extension NavigationHost {
         }
         holder.didMove(toParent: parent)
         #if os(iOS)
-        // UIKit can ask the parent for its vertical bar preference before the tabs are attached
+        // UIKit can ask the parent for its vertical bar preference before the owner is attached.
         if #available(iOS 27.1, *) {
             parent.setNeedsUpdateOfVerticalBarConfiguration()
         }

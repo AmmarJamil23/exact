@@ -10,28 +10,25 @@ import XCTest
 /// route's state.
 final class RouteAllocationIOSTests: XCTestCase {
     private var window: UIWindow?
-    private var sessions: [ExactSession] = []
 
     override func tearDown() {
-        for session in sessions { session.destroy() }
-        sessions = []
         window?.isHidden = true
         window = nil
         super.tearDown()
     }
 
-    private func until(_ what: String, _ seconds: Double = 5, _ done: () -> Bool) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while !done(), Date() < deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
-        XCTAssertTrue(done(), what)
+    private final class Root: UIViewController {
+        @available(iOS 27.1, *)
+        override var childForPreferredVerticalBarBehavior: UIViewController? {
+            children.first { $0 is UINavigationController }
+        }
     }
 
     func testARoutesAllocationAndVerticalBarFollowItsState() throws {
         guard let scene = hostedWindowScene() else { throw missing("scene", "a route's controller is in a window") }
-        let path = try XCTUnwrap(ProcessInfo.processInfo.environment["EXACT_ROUTE_ALLOCATION_PLAN"], "build.mjs --test --ios compiles the fixture's plan")
         let session = ExactApp.shared.makeSession(label: "route-allocation")
-        sessions.append(session)
-        let view = ExactView(session: session), host = UIViewController()
+        defer { session.destroy() }
+        let view = ExactView(session: session), host = Root()
         let window = UIWindow(windowScene: scene)
         window.frame = scene.coordinateSpace.bounds
         window.rootViewController = host
@@ -39,11 +36,11 @@ final class RouteAllocationIOSTests: XCTestCase {
         host.view.addSubview(view)
         view.frame = host.view.bounds
         self.window = window
-        XCTAssertNil(session.boot(plan: try Data(contentsOf: URL(fileURLWithPath: path)), size: window.bounds.size).error)
+        XCTAssertNil(session.boot(plan: try fixturePlan("ROUTE_ALLOCATION"), size: window.bounds.size).error)
         view.layoutIfNeeded()
-        var route: RouteController? { session.presenter.navigation.routeSurfaces.values.lazy.compactMap { $0 as? RouteController }.first }
-        until("the route is up") { route?.view.window != nil }
-        let shown = try XCTUnwrap(route)
+        let navigation = session.presenter.navigationHost
+        waitFor("the route is up") { navigation.activeRoute?.view.window != nil }
+        let shown = try XCTUnwrap(navigation.activeRoute)
         XCTAssertEqual(shown.edgesForExtendedLayout, [.top, .bottom])
         XCTAssertTrue(shown.extendedLayoutIncludesOpaqueBars)
         XCTAssertFalse(shown.viewRespectsSystemMinimumLayoutMargins, "D8's minimum margins")
@@ -51,10 +48,17 @@ final class RouteAllocationIOSTests: XCTestCase {
             XCTAssertEqual(shown.preferredVerticalBarBehavior, .disabled)
             XCTAssertEqual(shown.navigationItem.verticalBarCompressionBehavior, .prefersTabBar)
             XCTAssertEqual(shown.navigationController?.childForPreferredVerticalBarBehavior, shown, "UIKit's container asks the route")
+            let bar = try XCTUnwrap(shown.navigationController?.navigationBar)
+            let item = try XCTUnwrap(shown.navigationItem.rightBarButtonItems?.first { $0.accessibilityIdentifier == "toggle" })
+            let agent = Agent(session: session)
+            waitFor("UIKit places Toggle") { !agent.nativeInFlight() && item.frame(in: window)?.isEmpty == false }
+            let frame = try XCTUnwrap(item.frame(in: window))
+            let hit = try XCTUnwrap(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil))
+            XCTAssertTrue(hit.isDescendant(of: bar), "Toggle starts in the navigation bar before any interaction")
         }
         let toggle = try XCTUnwrap(session.presenter.views.values.first { $0.props["testId"] == "toggle" })
         session.presenter.press(toggle.id)
-        until("the route follows its state") { shown.edgesForExtendedLayout == .all }
+        waitFor("the route follows its state") { shown.edgesForExtendedLayout == .all }
         XCTAssertFalse(shown.extendedLayoutIncludesOpaqueBars)
         XCTAssertTrue(shown.viewRespectsSystemMinimumLayoutMargins)
         if #available(iOS 27.1, *) {
@@ -85,7 +89,7 @@ final class RouteAllocationIOSTests: XCTestCase {
 
         node.props["navigationExtendedLayout"] = "none"
         route.followAllocation()
-        until("the open route moves below the navigation bar") {
+        waitFor("the open route moves below the navigation bar") {
             let after = route.view.convert(route.view.bounds, to: window)
             return after.minY > 0 && after.height > 200
         }
