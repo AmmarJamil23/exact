@@ -41,20 +41,24 @@ export async function tooltipContent(page, url) {
     expect(await open.count()).toBe(0);
   }
   const list = page.getByTestId('scroll');
-  await list.evaluate(node => node.style.height = '40px');
-  for (const away of [false, true]) {
+  await page.clock.pauseAt(new Date(Date.now() + 60_000));
+  await list.evaluate(node => {
+    node.style.cssText += ';height:40.75px;box-sizing:content-box;border:2px solid';
+    for (const button of node.querySelectorAll('button')) button.style.height = '40.75px';
+  });
+  for (const pixels of [null, 0, 1]) {
     await list.getByRole('button', {name:'One'}).focus();
     await list.evaluate(node => {
       window.scrolled = new Promise(resolve => node.addEventListener('scroll', () => resolve(), {once:true}));
     });
     await page.keyboard.press('Tab');
     await page.evaluate(() => window.scrolled);
-    if (away) await list.evaluate(node => new Promise(resolve => {
+    if (pixels !== null) await list.evaluate((node, top) => new Promise(resolve => {
       node.addEventListener('scroll', () => resolve(), {once:true});
-      node.scrollTop = 0;
-    }));
+      node.scrollTop = top;
+    }), pixels);
     await page.clock.runFor(180);
-    expect(await open.allTextContents()).toEqual(away ? [] : ['Two']);
+    expect(await open.allTextContents()).toEqual(pixels === 0 ? [] : ['Two']);
   }
 }
 

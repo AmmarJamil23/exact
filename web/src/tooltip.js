@@ -35,16 +35,26 @@
     }
     entry.limits = undefined;
   }
+  function inScrollport(anchor, node) {
+    const {left, right, top, bottom} = anchor.getBoundingClientRect();
+    const port = node === document ? document.documentElement : node;
+    if (!port.clientWidth || !port.clientHeight) return false;
+    if (node === document) return bottom > 0 && top < port.clientHeight && right > 0 && left < port.clientWidth;
+    // Client bounds exclude borders and scrollbars. Compare in the same rounded, unscaled CSS pixels.
+    const box = port.getBoundingClientRect();
+    const x = port.offsetWidth / box.width, y = port.offsetHeight / box.height;
+    return Math.round((bottom - box.top) * y) > port.clientTop &&
+      Math.round((top - box.top) * y) < port.clientTop + port.clientHeight &&
+      Math.round((right - box.left) * x) > port.clientLeft &&
+      Math.round((left - box.left) * x) < port.clientLeft + port.clientWidth;
+  }
   function dismiss(event) {
     if (!current) return;
     const {anchor, tip, keyboard} = current;
     const open = tip.matches(':popover-open');
     // Tab can scroll a row into view before or after focusin.
-    if (!open && keyboard && event?.type === 'scroll' && event.target.contains?.(anchor)) {
-      const port = event.target === document ? new DOMRect(0, 0, innerWidth, innerHeight) : event.target.getBoundingClientRect();
-      const {top, bottom, left, right} = anchor.getBoundingClientRect();
-      if (bottom > port.top && top < port.bottom && right > port.left && left < port.right) return;
-    }
+    if (!open && keyboard && event?.type === 'scroll' && event.target.contains?.(anchor) &&
+        inScrollport(anchor, event.target)) return;
     clearTimeout(timer);
     observer.disconnect();
     /*chord{*/tip.removeAttribute('data-tooltip-shortcut');/*}else{*//*}chord*/
