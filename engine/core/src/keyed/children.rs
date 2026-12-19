@@ -46,13 +46,11 @@ impl CoreSession {
             self.scratch.splices.push(SpliceBatch {
                 base: self.scene_base(),
                 parent: p,
-                edits: Vec::new(),
+                edits: crate::splices::StagedEdits::Many(Vec::new()),
             });
         }
         let batch = self.scratch.splices.last_mut().unwrap();
-        batch.edits.try_reserve(N)?;
-        batch.edits.extend(edits);
-        Ok(())
+        batch.edits.append(edits)
     }
     /// Stage all turn splice batches into `pending` and `reader`, coalescing interleaved
     /// batches for the same parent so multi-child mounts build one span and one directory update.
@@ -117,7 +115,7 @@ impl CoreSession {
             slices.try_reserve(group.len())?;
             let mut grows = 0i64;
             for &(_, i) in group {
-                let edits = batches[i].edits.as_slice();
+                let edits: &[SpliceEdit] = &batches[i].edits;
                 if !changed {
                     for e in edits {
                         if let SpliceEdit::Replace { remove, insert, .. } = e {
@@ -372,4 +370,44 @@ impl CoreSession {
         }
         Ok(())
     }
+}
+
+#[test]
+fn a_lone_child_edit_stays_in_the_turn_buffer() {
+    let mut s = CoreSession::new(1);
+    let parent = SlotId::initial(7);
+    let child = SlotId::initial(13);
+    let start = s.scratch.mark();
+    let one = || SpliceEdit::Replace {
+        index: 0,
+        remove: 0,
+        insert: vec![child],
+    };
+    s.stage_children(parent, [one()]).unwrap();
+    let first = s.scratch.mark();
+    let batch = &s.scratch.splices[0];
+    assert!(core::slice::from_ref(batch)
+        .as_ptr_range()
+        .contains(&batch.edits.as_ptr().cast()));
+    let require = SpliceEdit::Require {
+        index: 0,
+        handle: child,
+    };
+    s.stage_children(parent, [require, cut(0, 1)]).unwrap();
+    let batch = &s.scratch.splices[0];
+    assert!(matches!(&batch.edits[..], [
+        SpliceEdit::Replace { insert, .. },
+        SpliceEdit::Require { handle, .. },
+        SpliceEdit::Replace { remove: 1, .. }
+    ] if insert == &[child] && *handle == child));
+    s.stage_children(child, [cut(0, 2)]).unwrap();
+    s.scratch.reset(first);
+    assert_eq!(s.scratch.splices.len(), 1);
+    assert!(matches!(&s.scratch.splices[0].edits[..], [
+        SpliceEdit::Replace { insert, .. }
+    ] if insert == &[child]));
+    s.stage_children(child, [cut(0, 2)]).unwrap();
+    assert!(!s.scratch.reset_step(start, 1));
+    assert!((0..5).any(|_| s.scratch.reset_step(start, 1)));
+    assert!(s.scratch.splices.is_empty());
 }
