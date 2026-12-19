@@ -251,30 +251,35 @@ async function clearedEarly(browser, seed, next = false) {
   return reading;
 }
 
+async function openItem(browser, seed, origin) {
+  const item = sites.read.regions.templates.item;
+  const {page, errors} = await openPage(browser);
+  await serveItems(page);
+  await seed?.(page);
+  let release, asked;
+  const held = new Promise(resolve => { release = resolve; });
+  const fetching = new Promise(resolve => { asked = resolve; });
+  await page.route(`**${item}`, async route => { asked(); await held; await route.fallback(); });
+  await page.goto(origin);
+  const to = async (url, button) => {
+    await page.getByTestId('destination').fill(url);
+    await page.getByTestId(button).click();
+  };
+  await to('/about', 'push');
+  await page.waitForURL(`${origin}about`);
+  await to('/items/a', 'push');
+  await fetching;
+  return {page, errors, item, release, to};
+}
+
 // From `/about`, pushes `/items/a` while the item module is held, replaces the URL with
 // `/about?q=1` and then `/about`, and releases the module: where the page is, what it draws,
 // and where Back goes. A retried push reads the destination when it runs, so the field holds
 // `/items/a` again by then, without a press.
 async function replacedWhileOpening(browser, seed) {
   let reading;
-  const item = sites.read.regions.templates.item;
   await withPublicationHost(sites.read.out, async origin => {
-    const {page, errors} = await openPage(browser);
-    await serveItems(page);
-    await seed?.(page);
-    let release, asked;
-    const held = new Promise(resolve => { release = resolve; });
-    const fetching = new Promise(resolve => { asked = resolve; });
-    await page.route(`**${item}`, async route => { asked(); await held; await route.fallback(); });
-    await page.goto(origin);
-    const to = async (url, button) => {
-      await page.getByTestId('destination').fill(url);
-      await page.getByTestId(button).click();
-    };
-    await to('/about', 'push');
-    await page.waitForURL(`${origin}about`);
-    await to('/items/a', 'push');
-    await fetching;
+    const {page, errors, item, release, to} = await openItem(browser, seed, origin);
     await to('/about?q=1', 'replaceTo');
     await page.waitForURL(`${origin}about?q=1`);
     await to('/about', 'replaceTo');
@@ -298,22 +303,8 @@ async function replacedWhileOpening(browser, seed) {
 // releases the module: where the page is, what it draws, and where Forward goes.
 async function backWhileOpening(browser, seed) {
   let reading;
-  const item = sites.read.regions.templates.item;
   await withPublicationHost(sites.read.out, async origin => {
-    const {page, errors} = await openPage(browser);
-    await serveItems(page);
-    await seed?.(page);
-    let release, asked;
-    const held = new Promise(resolve => { release = resolve; });
-    const fetching = new Promise(resolve => { asked = resolve; });
-    await page.route(`**${item}`, async route => { asked(); await held; await route.fallback(); });
-    await page.goto(origin);
-    await page.getByTestId('destination').fill('/about');
-    await page.getByTestId('push').click();
-    await page.waitForURL(`${origin}about`);
-    await page.getByTestId('destination').fill('/items/a');
-    await page.getByTestId('push').click();
-    await fetching;
+    const {page, errors, item, release} = await openItem(browser, seed, origin);
     await page.goBack();
     await page.waitForURL(origin);
     const loaded = page.waitForEvent('requestfinished', request => request.url().endsWith(item));
@@ -526,7 +517,7 @@ for (const engine of Object.keys(engines)) {
     });
   }, 120000);
 
-  test(`${engine} a home branch on a query that names a route draws on a cold entry`, async () => {
+  test(`${engine} a cold query draws at home and a deferred link keeps focus`, async () => {
     const {out, regions} = sites.read;
     const browser = await suiteBrowser(engine, engines[engine]);
     await withPublicationHost(out, async origin => {
@@ -536,6 +527,12 @@ for (const engine of Object.keys(engines)) {
       await texted(page, 'query-about-title', 'Asked about: the query names a route');
       await texted(page, 'query', 'about');
       assert.deepEqual(sorted(modules), sorted([regions.continuation, regions.templates.home]), 'a cold entry fetches no other route');
+      await page.getByTestId('clear').click();
+      await texted(page, 'clicks', '1');
+      const link = page.getByTestId('retained');
+      await link.press('Enter');
+      await texted(page, 'heading', 'Item a');
+      assert.ok(await link.evaluate(node => node.matches(':focus')), 'the shared link keeps focus');
       await noViolations(page, 'the cold query entry');
       assert.deepEqual(errors, []);
       await page.close();
@@ -708,7 +705,7 @@ test('the replace check refuses a runtime that counts no visit for a loaded navi
 }, 120000);
 test('the Back check refuses a runtime that runs a superseded navigation', async () => {
   const reading = await backWhileOpening(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.read, text =>
-    replaceOnce(text, 't===regionVisit&&u===location.href&&', '')));
+    replaceOnce(text, 'if(t!==regionVisit||u!==location.href)return;', '')));
   assert.throws(() => stayedBack(reading));
 }, 120000);
 test('the held-press check refuses a boot that keeps the presses of a failed fetch', async () => {

@@ -306,7 +306,7 @@ pub(super) fn split(
                     "if(routeTop()!==o)regionVisit++;",
                     "if(!p)return v;",
                     "const t=++regionVisit,u=location.href,tr=traversing;regionEntry=historyEntry().key;",
-                    "p.then(()=>t===regionVisit&&u===location.href&&(tr?(traversing=tr,(()=>{try{turn(...a);}finally{traversing=false;}routeRestore();})()):turn(...a)),e=>console.error(e));",
+                    "p.then(()=>{if(t!==regionVisit||u!==location.href)return;traversing=tr;try{turn(...a)}finally{traversing=false}if(tr===true)routeRestore()},e=>console.error(e));",
                     "return 'Deferred'}",
                     "let regionScope,regionVisit=0,regionEntry;addEventListener('popstate',()=>{const k=historyEntry().key;if(!globalThis.navigation||k!==regionEntry){regionEntry=k;regionVisit++;}});",
                 ));

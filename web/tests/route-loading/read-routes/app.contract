@@ -51,6 +51,8 @@ component Routes:
     nav = push(nav, "/items/b?unread=1")
   view:
     column:
+      link href="/items/a" testId="retained":
+        text "Open item"
       text entry.url testId="url"
       text query testId="query"
       text order testId="sort"
@@ -88,7 +90,7 @@ component Routes:
           text "Replace"
         button press=refused testId="refused":
           text "Refuse unread parameter"
-        text "First item view" testId="item-first"
+        text "First item view" role="heading" aria-level=1 testId="item-first"
       if query == "about":
         column testId="query-about":
           text "Asked about: the query names a route" testId="query-about-title"
