@@ -934,6 +934,8 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
+    pub mac_selection: bool,
+    pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
     /// Swift entry points that need the full session even in the minimal scene catalogue.
@@ -1008,42 +1010,31 @@ pub fn core_archive_recipe(
 }
 
 fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static str> {
-    let mut extra_cfgs = Vec::new();
-    if plan.mac_store.is_some() {
-        extra_cfgs.push("exact_mac_store");
-    }
-    if plan.literal_colours {
-        extra_cfgs.push("exact_no_scene_colours");
-    }
-    if plan.appkit_host {
-        extra_cfgs.push("exact_host_appkit");
-        if plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views) {
-            extra_cfgs.extend([SELECTS, DYNAMIC]);
-            if plan.localized {
-                if !plan.wall_clock {
-                    extra_cfgs.push("exact_wall_clock");
-                }
-                extra_cfgs.push("exact_localized");
-            }
-        }
-        if plan.geometry_observers {
-            extra_cfgs.push("exact_geometry_observers");
-        }
-        if plan.mac_markdown {
-            extra_cfgs.push("exact_mac_markdown");
-        }
-        if plan.mac_reader {
-            extra_cfgs.push("exact_mac_reader");
-        }
-        if plan.piece == "inputs" && plan.app_modules {
-            extra_cfgs.push("exact_mac_modules");
-        }
-        // The inputs archive accepts owned replies from either Mac provider.
-        if plan.piece == "inputs" && (plan.ibex_carrier || plan.mac_store.is_some()) {
-            extra_cfgs.push("exact_mac_calls");
-        }
-    }
-    extra_cfgs
+    let dynamic =
+        plan.development && links_path.is_none() && (plan.app_modules || plan.app_module_views);
+    let inputs = plan.piece == "inputs";
+    let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some());
+    let mac = plan.appkit_host;
+    let localized = mac && dynamic && plan.localized;
+    [
+        (plan.mac_store.is_some(), "exact_mac_store"),
+        (plan.literal_colours, "exact_no_scene_colours"),
+        (mac, "exact_host_appkit"),
+        (mac && dynamic, SELECTS),
+        (mac && dynamic, DYNAMIC),
+        (localized && !plan.wall_clock, "exact_wall_clock"),
+        (localized, "exact_localized"),
+        (mac && plan.geometry_observers, "exact_geometry_observers"),
+        (mac && plan.mac_markdown, "exact_mac_markdown"),
+        (mac && plan.mac_selection, "exact_mac_selection"),
+        (mac && plan.mac_replacements, "exact_mac_replacements"),
+        (mac && plan.mac_reader, "exact_mac_reader"),
+        (mac && inputs && plan.app_modules, "exact_mac_modules"),
+        (mac && calls, "exact_mac_calls"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, flag)| enabled.then_some(flag))
+    .collect()
 }
 
 /// Build a stampable dynamic-core staticlib archive for a target (`aarch64-apple-darwin` on macOS)
@@ -1063,6 +1054,7 @@ pub fn build_target_dynamic_core_archive(
         cfgs.extend([
             "exact_host_appkit",
             "exact_mac_markdown",
+            "exact_mac_selection",
             "exact_geometry_observers",
         ]);
     }

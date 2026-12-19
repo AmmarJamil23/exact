@@ -676,6 +676,21 @@ percentages and local inset reads inside the sheet. Each nested sheet
 reports its own allocation and the actual presenter when a hierarchy
 reader is present.
 
+For `fit-content`, add the sheet content view’s top and bottom safe
+insets to the measured content height before applying the presenter’s
+limit. Without a declared detent, use the opening height plus those
+insets, with a 120 point minimum. Resolving an opening percentage
+against the sheet again would compound the percentage on every resize.
+Point heights and shares already specify the outer height.
+
+A change at the bottom can leave every scene box unchanged. Recheck
+the window size when AppKit lays out the pane, then place the root in
+the resulting safe rectangle. In `mail::dialog::dialog_insets` a 180
+point article ends with a button. Adding 24 points below it makes a
+204 point sheet. Grow the article to 268 points, move 17 points of the
+clearance to the top, shrink the article and remove the insets. The
+button’s lower edge must stay on the safe edge throughout.
+
 Share measurement and worker retries with route sheets. Coalesce layout
 notifications until scene application finishes and skip equal samples.
 Detach the pane before returning the view to the document. Discard late

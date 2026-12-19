@@ -324,7 +324,7 @@ struct State<C> {
     stopping: bool,
     notified: bool,
     pending_revision: bool,
-    #[cfg(any(exact_host_appkit, test))]
+    #[cfg(any(exact_mac_replacements, test))]
     revision_holds: usize,
     waiting_to_deliver: bool,
     url: Option<String>,
@@ -334,7 +334,7 @@ struct State<C> {
 }
 impl<C> State<C> {
     fn can_take_revision(&self) -> bool {
-        #[cfg(any(exact_host_appkit, test))]
+        #[cfg(exact_mac_replacements)]
         if self.revision_holds != 0 {
             return false;
         }
@@ -347,7 +347,6 @@ impl<C> State<C> {
             _ => &mut self.reserved_ends,
         }
     }
-
     fn full(&self, reserve: bool) -> bool {
         let reserved = usize::from(reserve) + usize::from(reserve && self.active.is_some());
         let full = self.queue.len() - self.reserved_ends - self.reserved_swipes + reserved
@@ -424,11 +423,11 @@ impl<C> Clone for Mailbox<C> {
     }
 }
 /// Keep a command batch on its displayed revision while the worker still runs each input.
-#[cfg(any(exact_host_appkit, test))]
+#[cfg(exact_mac_replacements)]
 #[must_use]
 pub struct RevisionHold<C>(Mailbox<C>);
 
-#[cfg(any(exact_host_appkit, test))]
+#[cfg(exact_mac_replacements)]
 impl<C> Drop for RevisionHold<C> {
     fn drop(&mut self) {
         let shared = &self.0.shared;
@@ -441,7 +440,7 @@ impl<C> Drop for RevisionHold<C> {
 }
 
 impl<C> Mailbox<C> {
-    #[cfg(any(exact_host_appkit, test))]
+    #[cfg(exact_mac_replacements)]
     pub fn hold_revisions(&self) -> RevisionHold<C> {
         self.shared.state.lock().unwrap().revision_holds += 1;
         RevisionHold(self.clone())
@@ -620,7 +619,7 @@ where
                 stopping: false,
                 notified: false,
                 pending_revision: false,
-                #[cfg(any(exact_host_appkit, test))]
+                #[cfg(any(exact_mac_replacements, test))]
                 revision_holds: 0,
                 waiting_to_deliver: false,
                 url: None,

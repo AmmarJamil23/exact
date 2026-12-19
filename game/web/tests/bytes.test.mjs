@@ -829,6 +829,11 @@ describe('stable delivery name checking through the build path', () => {
       const wasm = await readFile(join(dir, 'fixture.wasm'));
       await checkColumns('stable', join(dir, 'check/probes.wasm'));
       assert(Object.values(names).includes('Glow'), 'Glow is owned by the drift sidecar');
+      assert(Object.values(names).includes('Receipt'), 'the resource stays in the sidecar');
+      assert.throws(
+        () => assertNoNames(Buffer.concat([wasm, Buffer.from('\0Receipt\0')]), names, driftHeldStable),
+        /holds names the sidecar owns: .*Receipt/,
+      );
       assert.throws(
         () => assertNoNames(wasm, names, [...driftHeldStable, 'Glow']),
         /against the list/,
@@ -955,23 +960,46 @@ describe('delivery JavaScript bundling and minification', () => {
       const sound = split.chunks.find(c => c.file === 'sound.mjs');
       assert(!sound.code.includes('.js'), `${label}: emitted reference must not point to .js: ${sound.code}`);
     }
-    // Seeds: import outside emitted chunk graph, escaping root, external bare specifier, and hand-renamed .js entry.
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"./missing.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
-      /missing\.mjs/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"../outside.mjs";export{a};', ['entry.mjs', 'sound.mjs']),
-      /outside\.mjs/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{a}from"external-pkg";export{a};', ['entry.mjs', 'sound.mjs']),
-      /external-pkg/,
-    );
-    assert.throws(
-      () => assertMinifiedJs('sound.mjs', 'import{clicks as e}from"./entry.js";export{e};', ['entry.mjs', 'sound.mjs']),
-      /entry\.js/,
-    );
+  });
+
+  test('delivery checks literal imports and re-exports without reading game fields as paths', () => {
+    assertMinifiedJs('entry.mjs', 'export const a=["from",{record:[["x",1]]}];');
+    assertMinifiedJs('entry.mjs', 'export const a=()=>import(`./sound.mjs`);', ['entry.mjs', 'sound.mjs']);
+    assertMinifiedJs('fx/sound.mjs', 'export*from"../entry.mjs";', ['entry.mjs', 'fx/sound.mjs']);
+    for (const [code, missing] of [
+      ['export const a=e=>import("external-pkg/"+e);', /computed import/],
+      ['export const a=e=>import(`./${e}.mjs`);', /computed import/],
+      ['require("external-pkg");', /external-pkg/],
+      ['export{a}from"./absent.mjs";', /absent\.mjs/],
+      ['import{a}from"./missing.mjs";export{a};', /missing\.mjs/],
+      ['import{a}from"../outside.mjs";export{a};', /outside\.mjs/],
+      ['import{a}from"external-pkg";export{a};', /external-pkg/],
+      ['import".pkg/../entry.mjs";', /\.pkg/],
+      ['import(".//entry.mjs");', /entry\.mjs/],
+      ['import("./entry.mjs/.");', /entry\.mjs/],
+      ['import{clicks as e}from"./entry.js";export{e};', /entry\.js/],
+      ['import"./side.mjs";', /side\.mjs/],
+      ['export*from"./other.mjs";', /other\.mjs/],
+      ['import(`./later.mjs`);', /later\.mjs/],
+    ]) {
+      assert.throws(() => assertMinifiedJs('sound.mjs', code, ['entry.mjs', 'sound.mjs']), missing, code);
+    }
+  });
+
+  test('delivery refuses browser require calls before and after bundling and keeps game methods', async () => {
+    for (const call of [
+      'require(e)', 'globalThis.require(e)', 'self["require"](e)', 'window.require(e)',
+      '(window?.require)(e)', '(self?.["require"])(e)', 'self.require.apply(null,[e])',
+      'window.require.call(null,e)', '(0,globalThis.require)(e)',
+    ]) {
+      const request = `export const a=e=>${call};`;
+      const bundled = await bundleJs('./entry.mjs', { './entry.mjs': request });
+      for (const code of [request, bundled.main.code]) {
+        assert.throws(() => assertMinifiedJs('entry.mjs', code), /calls require/, code);
+      }
+    }
+    const local = await bundleJs('./entry.mjs', { './entry.mjs': 'export const a=(require,e)=>require(e)+e.require()+e.require.call(e);' });
+    assertMinifiedJs('entry.mjs', local.main.code);
   });
 
   test('folded worker bundles strip dead ring encode_fixture, point only at the page wasm, and refuse an unstripped ring seed', async () => {
@@ -1196,11 +1224,13 @@ describe('delivery JavaScript bundling and minification', () => {
     }
   }, 120_000);
 
-  test('development build ships unbundled source modules and refuses a seeded bundled list', async () => {
+  test('development build ships unbundled source modules and honors --no-timestamps', async () => {
     assert.throws(() => assertUnbundledDev(['fixture.wasm', 'index.html', 'host.mjs', 'worker.mjs'], ['host.mjs', 'ring/ring.mjs']), /must stay unbundled; missing: ring\/ring\.mjs/);
     const dev = await runBuild(['--game', 'drift', '--development']);
     try {
       assert.equal(dev.code, 0, `dev build failed:\n${dev.err}`);
+      const wasm = await readFile(join(dev.dir, 'fixture.wasm'));
+      assert(wasm.includes('exact_game_drift::interactive::Receipt'), 'development keeps the resource type in diagnostics');
       const table = JSON.parse(await readFile(join(dev.dir, 'bytes.json'), 'utf8'));
       assert(table.files.some(f => f.file === 'ring/ring.mjs'), 'development ships ring/ring.mjs');
       assert(table.files.some(f => f.file === 'wire.mjs'), 'development ships wire.mjs');
@@ -1212,6 +1242,10 @@ describe('delivery JavaScript bundling and minification', () => {
         .replaceAll('EXACT_GPU_TIMESTAMPS', 'true')
         .replace(/\/\* WARMUP \*\/.*?\/\* WARMUP_END \*\/\s*/gs, '');
       assert.equal(await readFile(join(dev.dir, 'ring/ring.mjs'), 'utf8'), ring);
+      const off = await runBuild(['--game', 'drift', '--development', '--no-timestamps'], false, dev.dir);
+      assert.equal(off.code, 0, off.err);
+      const { gpuTimestamps } = await import(join(dev.dir, 'ring/ring.mjs'));
+      assert.equal(gpuTimestamps, false);
     } finally {
       await rm(dev.dir, { recursive: true, force: true });
     }

@@ -1279,6 +1279,20 @@ fn seeded_live_ranges_follow_edits_at_both_edges() -> Result<()> {
     store.insert("x")?;
     assert_eq!(full.range(), 0..1);
 
+    // The caret crosses the accent. The inserted text ends before it.
+    store.set_value("\u{301}z")?;
+    store.select_span(0..0)?;
+    let accent = store.track(Some(0..1))?;
+    store.insert("a")?;
+    assert_eq!(store.selection(), 2..2);
+    assert_eq!(accent.range(), 1..2);
+    assert_eq!(full.range(), 0..3);
+    assert!(store.undo()?);
+    assert_eq!(accent.range(), 0..1);
+    assert!(store.redo()?);
+    assert_eq!(accent.range(), 1..2);
+    assert_eq!(full.range(), 0..3);
+
     let mut doc = field();
     doc.replace(0..2, "e\u{301}\r\n🦊\n").unwrap();
     let notes = Store::multiline(HWND::default(), doc);

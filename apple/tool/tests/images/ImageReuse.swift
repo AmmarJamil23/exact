@@ -61,7 +61,7 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
         } else if args[3] == "refusal" {
           try await fixture.checkRefusal(args[1])
         } else if args[3] == "abort" {
-          try await fixture.checkAbort(args[1])
+          try await fixture.checkAbort(args[1], priority: .nearby)
         } else {
           for (name, count, expired) in [
             ("fresh-control", 2, false), ("fresh", 2, false), ("expired", 2, true),
@@ -72,7 +72,8 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
           }
           if args[2] == "control" {
             try await fixture.checkRefusal(args[1])
-            try await fixture.checkAbort(args[1])
+            try await fixture.checkAbort(args[1], priority: .nearby)
+            try await fixture.checkAbort(args[1] + "/visible", priority: .visible)
             report["disk"] = try await fixture.disk(args[1] + "/cache-probe")
           }
         }
@@ -418,23 +419,26 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
     }
   }
 
-  func checkAbort(_ prefix: String) async throws {
+  func checkAbort(_ prefix: String, priority: ImagePriority) async throws {
     let abort = URL(string: prefix + "/abort")!
     let (primed, resp) = try await loader.session.data(for: URLRequest(url: abort))
-    loader.diskCache.storeSync(abort, response: resp as? HTTPURLResponse, data: primed)
+    loader.diskCache.storeSync(
+      abort, response: resp as? HTTPURLResponse, data: primed, nowWallMs: 0)
     guard loader.diskCache.cachedByteCount(for: abort) == primed.count else {
       throw NSError(domain: "the abort fixture did not prime the disk cache", code: 1)
     }
-    try await Task.sleep(nanoseconds: 1_400_000_000)
     var called = false
-    let ticket = loader.load(abort, pixels: CGSize(width: 40, height: 20), fit: 2) { _ in
+    let ticket = loader.load(
+      abort, pixels: CGSize(width: 40, height: 20), fit: 2, priority: priority
+    ) { _ in
       called = true
     }
-    try await Task.sleep(nanoseconds: 200_000_000)
+    try awaitRequests(abort.absoluteString, count: 2)
     loader.cancel(abort, ticket)
-    try await Task.sleep(nanoseconds: 700_000_000)
-    guard !called else { throw NSError(domain: "a cancelled load settled", code: 1) }
+    // Let the posted cancellation run before another ticket can join the flight.
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
     try await load(abort)
+    guard !called else { throw NSError(domain: "a cancelled load settled", code: 1) }
   }
 
   func disk(_ prefix: String) async throws -> [String: Any] {

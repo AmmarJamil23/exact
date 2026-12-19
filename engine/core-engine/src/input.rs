@@ -310,7 +310,7 @@ where
                 return true;
             }
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
-                || cfg!(exact_host_appkit)
+                || cfg!(exact_mac_selection)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);
             let chrome = kind == E::Navigate && scene.row::<exact_scene::Href>(t.node).is_some()
                 || field_event && node.kind == Kind::Field as u32;
@@ -457,15 +457,6 @@ where
                 Verdict::Ended
             };
         };
-        #[cfg(all(exact_host_appkit, exact_native, not(exact_core_no_std)))]
-        match event {
-            Event::Text { .. }
-            | Event::Native {
-                kind: exact_scene::NativeEvent::Focus | exact_scene::NativeEvent::Blur,
-                ..
-            } => session.forget_selection_frame(),
-            _ => {}
-        }
         match event {
             #[cfg(any(exact_core_no_std, exact_native, exact_core_product))]
             Event::Field { .. } => Verdict::AppRefused,
@@ -518,8 +509,6 @@ where
                     let props = &row.properties;
                     let site = self.view.sites.site(session.core(), id);
                     let kind = self.edit_kind(id).unwrap_or(EventKind::Input);
-                    #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-                    let handler = session.handler_row(id, kind);
                     #[cfg(all(
                         feature = "development",
                         not(exact_core_no_std),
@@ -545,17 +534,7 @@ where
                             _ => return Verdict::CommitRefused,
                         }
                     } else {
-                        let value = Value::str(text);
-                        #[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
-                        if handler
-                            .is_some_and(|h| self.plan.action(h.action).params.len > h.args.len + 1)
-                        {
-                            // Undo supplies neither a selection nor replacement data.
-                            let record =
-                                selection::field_input(value.clone(), [0, 0], "none", None);
-                            return self.deliver_control_event(id, kind, value, record, writes);
-                        }
-                        value
+                        Value::str(text)
                     };
                     (kind, Some(value))
                 } else {
@@ -613,6 +592,10 @@ where
                     }
                     (EventKind::Press, None)
                 };
+                #[cfg(exact_mac_selection)]
+                if matches!(event, Event::Text { .. }) {
+                    self.session.as_mut().unwrap().forget_selection_frame();
+                }
                 self.deliver_action(id, kind, payload, writes)
             }
             Event::Back if self.plan.router.is_none() => Verdict::Accepted,
@@ -706,6 +689,8 @@ where
                 let Some(id) = self.live_native_slot(target, check) else {
                     return Verdict::Dropped;
                 };
+                #[cfg(exact_mac_selection)]
+                self.session.as_mut().unwrap().forget_selection_frame();
                 self.dispatch_focus(id, check, writes, Verdict::Accepted)
             }
             NativeEvent::LocalDrop
@@ -795,9 +780,9 @@ where
                 };
                 self.deliver_action(id, event, payload, writes)
             }
-            #[cfg(all(exact_host_appkit, not(exact_core_no_std)))]
+            #[cfg(exact_mac_selection)]
             NativeEvent::SelectionChange | NativeEvent::RangeReplacement => {
-                self.dispatch_selection(target, kind, request, value, writes)
+                self.dispatch_selection(target, event, request, value, writes)
             }
             #[cfg(exact_geometry_observers)]
             NativeEvent::Resize | NativeEvent::Intersect => {
@@ -816,7 +801,7 @@ where
                 let Some((payload, input_record)) = self.control_value(id, value) else {
                     return Verdict::CommitRefused;
                 };
-                self.deliver_control_event(id, event, payload, input_record, writes)
+                self.deliver_action_args(id, event, &[payload, input_record], writes)
             }
             NativeEvent::Wheel
             | NativeEvent::HistorySwipe
@@ -1446,5 +1431,5 @@ pub(super) mod controls;
 #[cfg(all(not(exact_core_no_std), any(exact_native, not(exact_core_product))))]
 mod back_guard;
 
-#[cfg(all(exact_native, exact_host_appkit, not(exact_core_no_std)))]
+#[cfg(exact_mac_selection)]
 mod selection;

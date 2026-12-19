@@ -1,10 +1,13 @@
 struct MacTextReplacement {
+  let multiple: Bool
   private var pending: TextReplacement?
   private var owners = [UInt32: UInt32]()
 
   // Focus and input can publish another scene before the next command.
   @MainActor init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {
-    for id in ids() {
+    let targets = ids()
+    multiple = targets.count > 1
+    for id in targets {
       if let node = host.snapshot?.node(id), macFieldSettled(host, node) {
         owners[id] = node.generation
       }
@@ -41,18 +44,13 @@ extension TextReplacement {
     let area = editor as? SceneTextAreaView
     var selected = editor.selectedRange()
     let source = area?.sourceForSelection(&selected) ?? editor.string
-    func project(_ range: NSRange) -> NSRange? {
-      if let area { return area.editorRange(forSourceRange: range) }
-      return range
-    }
+    let project = area?.editorRange(forSourceRange:) ?? { @MainActor range in range }
     guard let edit = ranges(in: source, selected: selected), let target = project(edit.target)
     else { return false }
     editor.breakUndoCoalescing()
     editor.insertText(text, replacementRange: target)
     editor.breakUndoCoalescing()
-    if let next = project(edit.selection), NSMaxRange(next) <= editor.string.utf16.count {
-      editor.setSelectedRange(next)
-    }
+    editor.restoreSavedRange(project(edit.selection))
     return true
   }
 }

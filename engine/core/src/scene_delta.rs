@@ -1211,21 +1211,31 @@ impl crate::CoreSession {
     /// mounts rows after boot publishes such a revision, and only its product calls this.
     pub fn release_records(&mut self) {
         let pending = &self.scene.pending;
-        let edits = pending.edits.values.give_back();
-        let pages = pending.edits.pool.give_back();
-        let children = pending.children.as_ref().is_some_and(|children| {
-            let values = children.values.give_back();
-            let pages = children.pool.give_back();
-            values || pages
-        });
+        let bulk = pending.edits.values.give_back()
+            | pending.edits.pool.give_back()
+            | pending
+                .children
+                .as_ref()
+                .is_some_and(|c| c.values.give_back() | c.pool.give_back());
         // A sparse edit at a high slot needs its page again on the next turn.
-        if !(edits || pages || children) {
+        if !bulk {
             return;
         }
         self.scratch.release_idle();
         if self.scratch.writes.is_empty() {
             self.staged_text.rows.release_if_bulk();
         }
+        if self.scratch.journal.records_len() == 0 {
+            self.nodes.rows.drop_empty(Option::is_none);
+            self.layout.rows.rows.drop_empty(Option::is_none);
+        }
+        self.scene.reader.nodes.values.give_back();
+        self.scene.reader.nodes.pool.give_back();
+        self.texts.give_back();
+        if let Some(pool) = &self.properties.pool {
+            pool.give_back();
+        }
+        self.layout.reclaim_pool();
     }
     /// Read one frame from the committed scene without retaining the row or its fields.
     pub fn reader_frame(&self, id: SlotId) -> Option<[f32; 4]> {

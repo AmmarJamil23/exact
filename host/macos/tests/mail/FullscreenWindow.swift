@@ -17,13 +17,15 @@ extension ExactMacAppDelegate {
       ("fit-content large", 160),
     ]
     for (words, expected) in heights {
-      precondition(MacSheetHeight(words)?.resolve(content: 160, available: 400) == expected)
+      precondition(
+        MacSheetHeight(words, initial: 160)?.resolve(content: 160, available: 400) == expected)
     }
-    guard MacSheetHeight("fit-content")?.resolve(content: 0, available: 400) == 240 else {
+    guard MacSheetHeight("fit-content", initial: 0)?.resolve(content: 0, available: 400) == 240
+    else {
       fatalError("unmeasured fit-content")
     }
     for bad in ["0%", "101%", "300px", "NaN", "-1"] {
-      precondition(MacSheetHeight(bad) == nil)
+      precondition(MacSheetHeight(bad, initial: 0) == nil)
     }
     until("inbox") { find("open") != nil }
     let opener = host.views[find("open")!]!

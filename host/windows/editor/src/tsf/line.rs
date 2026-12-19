@@ -659,10 +659,7 @@ impl Line {
         require(
             rect.right > rect.left && rect.bottom > rect.top && dpi > 0 && !store.hwnd.is_invalid(),
         )?;
-        store.finish_appends()?;
-        if store.lock.get() != 0 {
-            return Err(TS_E_SYNCHRONOUS.into());
-        }
+        store.begin_host_action()?;
         let width = rect.right - rect.left;
         let height = rect.bottom - rect.top;
         unsafe {
@@ -717,7 +714,8 @@ impl Line {
                     .filter(|_| doc.units() == 0 && mark.is_none());
                 (doc.selection(), mark, placeholder)
             };
-            if before_edit && view.caret(store.active_end(&selection))?.is_some() {
+            let (_, active) = store.anchor_and_caret(&selection);
+            if before_edit && view.caret(active)?.is_some() {
                 // Retain the full view for undo. The outstanding paint keeps
                 // pointer hits and text services from reading its coordinates.
                 self.keep_layout(store, &view, false);
@@ -727,7 +725,7 @@ impl Line {
             let pin = view.pin(store.reveal.get(), scroll != 0 || !turns.is_empty())?;
             let focused = GetFocus() == store.hwnd;
             let caret = if focused && selection.is_empty() {
-                view.caret(store.active_end(&selection))?
+                view.caret(active)?
             } else {
                 None
             };

@@ -2,10 +2,14 @@ import AppKit
 
 typealias MacFieldSelection = MacSelectionWatch
 
-extension SceneTextAreaView: MacSelectionSource {
-  func sourceSelection(_ range: NSRange) -> (String, NSRange) {
-    var offsets = range
-    return (sourceForSelection(&offsets), offsets)
+extension SceneTextAreaView: MacSelectionSource {}
+
+extension MacSelectionWatch {
+  func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {
+    guard let host, let editor else { return }
+    bind(host, id, field, editor)
+    editor.restoreSavedRange(saved)
+    selectionChanged()
   }
 }
 
@@ -18,10 +22,9 @@ struct MacFieldCommand {
     _ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement
   ) -> Bool {
     if batch == nil { batch = host.snapshot?.header.revision }
-    if kind == 67 { words.removeAll(keepingCapacity: true) }
-    guard Int(kind) == 67 + words.count else {
+    if Int(kind) != 67 + words.count {
       words.removeAll(keepingCapacity: true)
-      return false
+      guard kind == 67 else { return false }
     }
     if kind < 73 {
       words.append(arg)
@@ -38,26 +41,20 @@ struct MacFieldCommand {
       view.window === owner
     else { return true }
     let area = (view as? SceneTextAreaScroll)?.documentView as? SceneTextAreaView
-    let line = view as? NSTextField
-    let editor = area ?? (line?.currentEditor() as? NSTextView)
-    guard let draft = (area ?? view) as? MacTextDraft, editor?.hasMarkedText() != true else {
-      return true
-    }
+    let editor = area ?? ((view as? NSTextField)?.currentEditor() as? NSTextView)
+    guard let draft = (area ?? view) as? MacTextDraft, editor?.hasMarkedText() != true
+    else { return true }
     let value = draft.draftText as NSString
     func boundary(_ offset: UInt32) -> Int {
       let n = min(Int(offset), value.length)
-      if n > 0 && n < value.length && UTF16.isTrailSurrogate(value.character(at: n)) {
-        return n - 1
-      }
-      return n
+      return n > 0 && n < value.length && UTF16.isTrailSurrogate(value.character(at: n))
+        ? n - 1 : n
     }
     let end = boundary(words[5])
-    var range = NSRange(min(end, boundary(words[4]))..<end)
-    if let area {
-      guard let mapped = area.editorRange(forSourceRange: range) else { return true }
-      range = mapped
-    }
-    draft.selectionWatch.bind(host, id, view, editor, paragraph: false)
+    let source = NSRange(min(end, boundary(words[4]))..<end)
+    let project = area?.editorRange(forSourceRange:) ?? { @MainActor range in range }
+    guard let range = project(source) else { return true }
+    draft.selectionWatch.bind(host, id, view, editor)
     editor?.setSelectedRange(range)
     draft.selectionWatch.selected(
       range, direction: arg == 2 ? "backward" : arg == 1 ? "forward" : "none")

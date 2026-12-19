@@ -354,10 +354,10 @@ const B64_LUT: [u8; 256] = {{
 
 #[inline]
 fn invalid_b64_quartet(chunk: &[u8]) -> &'static str {{
-    if B64_LUT[chunk[0] as usize] < 64 && B64_LUT[chunk[1] as usize] < 64 {{
-        if chunk[2] == b'=' || (B64_LUT[chunk[2] as usize] < 64 && chunk[3] == b'=') {{
-            return "invalid base64 padding";
-        }}
+    if B64_LUT[chunk[0] as usize] < 64 && B64_LUT[chunk[1] as usize] < 64
+        && (chunk[2] == b'=' || (B64_LUT[chunk[2] as usize] < 64 && chunk[3] == b'='))
+    {{
+        return "invalid base64 padding";
     }}
     "invalid base64 digit"
 }}
@@ -400,406 +400,323 @@ fn decode_last_quartet(chunk: &[u8], out: &mut [u8; 3]) -> Result<usize, &'stati
     }}
 }}
 
-fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, &'static str> {{
-    let bytes = input.as_bytes();
-    if bytes.is_empty() || bytes.len() % 4 != 0 {{
+#[inline]
+fn decode_triplet(chunk: &[u8]) -> Result<[u8; 3], &'static str> {{
+    let a = B64_LUT[chunk[0] as usize];
+    let b = B64_LUT[chunk[1] as usize];
+    let c = B64_LUT[chunk[2] as usize];
+    let d = B64_LUT[chunk[3] as usize];
+    if (a | b | c | d) >= 64 {{
+        return Err(invalid_b64_quartet(chunk));
+    }}
+    Ok([(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d])
+}}
+
+fn base64_bytes(input: &str) -> Result<&[u8], &'static str> {{
+    if input.is_empty() || input.len() % 4 != 0 {{
         return Err("invalid base64 length");
     }}
-    let last_chunk = bytes.len() - 4;
+    Ok(input.as_bytes())
+}}
+
+fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, &'static str> {{
+    let bytes = base64_bytes(input)?;
+    let (body, last) = bytes.split_at(bytes.len() - 4);
     let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in bytes[..last_chunk].chunks_exact(4) {{
-        let a = B64_LUT[chunk[0] as usize];
-        let b = B64_LUT[chunk[1] as usize];
-        let c = B64_LUT[chunk[2] as usize];
-        let d = B64_LUT[chunk[3] as usize];
-        if (a | b | c | d) >= 64 {{
-            return Err(invalid_b64_quartet(chunk));
-        }}
-        out.push((a << 2) | (b >> 4));
-        out.push((b << 4) | (c >> 2));
-        out.push((c << 6) | d);
+    for chunk in body.chunks_exact(4) {{
+        out.extend_from_slice(&decode_triplet(chunk)?);
     }}
     let mut tail = [0u8; 3];
-    let n = decode_last_quartet(&bytes[last_chunk..], &mut tail)?;
+    let n = decode_last_quartet(last, &mut tail)?;
     out.extend_from_slice(&tail[..n]);
     Ok(out)
 }}
 
+// Both readers validate the same records. Only the raw reader builds a document.
+trait Wire {{
+    const COLLECT: bool;
+    fn remaining(&self) -> usize;
+    fn take(&mut self, n: usize) -> Result<&[u8], &'static str>;
+    fn text(&mut self, len: usize) -> Result<String, &'static str>;
+    fn skip_validated(&mut self, n: usize) -> Result<bool, &'static str>;
+}}
+
+impl Wire for &[u8] {{
+    const COLLECT: bool = true;
+    fn skip_validated(&mut self, _: usize) -> Result<bool, &'static str> {{
+        Ok(false)
+    }}
+    fn remaining(&self) -> usize {{
+        self.len()
+    }}
+    fn take(&mut self, n: usize) -> Result<&[u8], &'static str> {{
+        self.split_off(..n).ok_or("truncated u32")
+    }}
+    fn text(&mut self, len: usize) -> Result<String, &'static str> {{
+        let bytes = self.split_off(..len).ok_or("truncated source_text")?;
+        core::str::from_utf8(bytes).map(String::from).map_err(|_| "invalid utf-8 source_text")
+    }}
+}}
+
 struct Base64Cursor<'a> {{
-    bytes: &'a [u8],
-    src_pos: usize,
-    buf: [u8; 3],
-    buf_pos: usize,
-    buf_len: usize,
-    raw_rem: usize,
+    encoded: &'a [u8],
+    replay: bool,
+    remaining: usize,
+    buf: [u8; 768],
+    pos: usize,
+    end: usize,
 }}
 
 impl<'a> Base64Cursor<'a> {{
     fn new(input: &'a str) -> Result<Self, &'static str> {{
-        let bytes = input.as_bytes();
-        if bytes.is_empty() || bytes.len() % 4 != 0 {{
-            return Err("invalid base64 length");
-        }}
-        let len = bytes.len();
-        let pad = if bytes[len - 1] == b'=' {{
-            if bytes[len - 2] == b'=' {{ 2 }} else {{ 1 }}
-        }} else {{
-            0
+        let encoded = base64_bytes(input)?;
+        let pad = match encoded {{
+            [.., b'=', b'='] => 2,
+            [.., b'='] => 1,
+            _ => 0,
         }};
-        let raw_rem = (len / 4) * 3 - pad;
         Ok(Self {{
-            bytes,
-            src_pos: 0,
-            buf: [0; 3],
-            buf_pos: 0,
-            buf_len: 0,
-            raw_rem,
+            encoded,
+            replay: false,
+            remaining: encoded.len() / 4 * 3 - pad,
+            buf: [0; 768],
+            pos: 0,
+            end: 0,
         }})
     }}
 
-    #[inline]
-    fn remaining(&self) -> usize {{
-        self.raw_rem
-    }}
-
-    #[inline]
-    fn refill(&mut self) -> Result<(), &'static str> {{
-        let end = self.src_pos + 4;
-        let chunk = &self.bytes[self.src_pos..end];
-        self.src_pos = end;
-        if end < self.bytes.len() {{
-            let a = B64_LUT[chunk[0] as usize];
-            let b = B64_LUT[chunk[1] as usize];
-            let c = B64_LUT[chunk[2] as usize];
-            let d = B64_LUT[chunk[3] as usize];
-            if (a | b | c | d) >= 64 {{
-                return Err(invalid_b64_quartet(chunk));
-            }}
-            self.buf = [(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d];
-            self.buf_pos = 0;
-            self.buf_len = 3;
-            Ok(())
+    fn refill(&mut self, n: usize) -> Result<(), &'static str> {{
+        self.buf.copy_within(self.pos..self.end, 0);
+        self.end -= self.pos;
+        self.pos = 0;
+        // During replay the next field can be followed by a large span of skipped glyphs.
+        let room = if self.replay {{
+            (n - self.end).div_ceil(3)
         }} else {{
-            let n = decode_last_quartet(chunk, &mut self.buf)?;
-            self.buf_pos = 0;
-            self.buf_len = n;
-            Ok(())
+            (self.buf.len() - self.end) / 3
+        }};
+        let count = room.min(self.encoded.len() / 4 - 1);
+        let (body, rest) = self.encoded.split_at(count * 4);
+        for (src, dst) in body.chunks_exact(4).zip(self.buf[self.end..].chunks_exact_mut(3)) {{
+            dst.copy_from_slice(&decode_triplet(src)?);
         }}
-    }}
-
-    #[inline]
-    fn read_exact(&mut self, dst: &mut [u8], err: &'static str) -> Result<(), &'static str> {{
-        if self.raw_rem < dst.len() {{
-            return Err(err);
-        }}
-        let mut out = 0;
-        while out < dst.len() {{
-            if self.buf_pos == self.buf_len {{
-                self.refill()?;
-            }}
-            let avail = self.buf_len - self.buf_pos;
-            let take = (dst.len() - out).min(avail);
-            dst[out..out + take].copy_from_slice(&self.buf[self.buf_pos..self.buf_pos + take]);
-            self.buf_pos += take;
-            out += take;
-        }}
-        self.raw_rem -= dst.len();
-        Ok(())
-    }}
-
-    #[inline]
-    fn skip(&mut self, mut n: usize, err: &'static str) -> Result<(), &'static str> {{
-        if self.raw_rem < n {{
-            return Err(err);
-        }}
-        self.raw_rem -= n;
-        let buffered = self.buf_len - self.buf_pos;
-        if n <= buffered {{
-            self.buf_pos += n;
-            return Ok(());
-        }}
-        n -= buffered;
-        self.buf_pos = self.buf_len;
-        let full_triplets = n / 3;
-        let full_src_end = self.src_pos + full_triplets * 4;
-        let last_start = self.bytes.len() - 4;
-        if full_triplets > 0 {{
-            let fast_end = full_src_end.min(last_start);
-            let slice = &self.bytes[self.src_pos..fast_end];
-            let mut bad = 0u8;
-            for chunk in slice.chunks_exact(4) {{
-                bad |= B64_LUT[chunk[0] as usize]
-                    | B64_LUT[chunk[1] as usize]
-                    | B64_LUT[chunk[2] as usize]
-                    | B64_LUT[chunk[3] as usize];
-            }}
-            if bad >= 64 {{
-                for chunk in slice.chunks_exact(4) {{
-                    let a = B64_LUT[chunk[0] as usize];
-                    let b = B64_LUT[chunk[1] as usize];
-                    let c = B64_LUT[chunk[2] as usize];
-                    let d = B64_LUT[chunk[3] as usize];
-                    if (a | b | c | d) >= 64 {{
-                        return Err(invalid_b64_quartet(chunk));
-                    }}
-                }}
-            }}
-            self.src_pos = fast_end;
-            if full_src_end > last_start {{
-                self.refill()?;
-                self.buf_pos = self.buf_len;
-            }}
-            n -= full_triplets * 3;
-        }}
-        if n > 0 {{
-            self.refill()?;
-            self.buf_pos = n;
+        self.end += count * 3;
+        self.encoded = rest;
+        if count < room {{
+            let mut tail = [0; 3];
+            let n = decode_last_quartet(rest, &mut tail)?;
+            self.buf[self.end..self.end + n].copy_from_slice(&tail[..n]);
+            self.end += n;
+            self.encoded = &[];
         }}
         Ok(())
-    }}
-
-    #[inline]
-    fn read_u16(&mut self) -> Result<u16, &'static str> {{
-        let mut b = [0u8; 2];
-        self.read_exact(&mut b, "truncated u16")?;
-        Ok(u16::from_le_bytes(b))
-    }}
-
-    #[inline]
-    fn read_u32(&mut self) -> Result<u32, &'static str> {{
-        let mut b = [0u8; 4];
-        self.read_exact(&mut b, "truncated u32")?;
-        Ok(u32::from_le_bytes(b))
-    }}
-
-    #[inline]
-    fn read_finite_f32(&mut self) -> Result<f32, &'static str> {{
-        let value = f32::from_bits(self.read_u32()?);
-        if !value.is_finite() {{
-            return Err("non-finite exgl float");
-        }}
-        Ok(value)
     }}
 }}
 
-/// Stream `(face_index, size_bits)` for every run in a Base64-encoded EXGL v1-v3 wire
-/// without allocating decoded document, text, or glyph buffers.
-pub fn visit_run_fonts_base64(
-    wire: &str,
-    mut visit: impl FnMut(u32, u32),
-) -> Result<(), &'static str> {{
-    let mut cur = Base64Cursor::new(wire)?;
-    if cur.remaining() < HEADER_BASE_BYTES {{
+impl Wire for Base64Cursor<'_> {{
+    const COLLECT: bool = false;
+    fn skip_validated(&mut self, n: usize) -> Result<bool, &'static str> {{
+        if !self.replay {{
+            return Ok(false);
+        }}
+        let buffered = n.min(self.end - self.pos);
+        self.pos += buffered;
+        let rest = n - buffered;
+        self.encoded = &self.encoded[rest / 3 * 4..];
+        self.remaining -= n - rest % 3;
+        self.take(rest % 3)?;
+        Ok(true)
+    }}
+    fn remaining(&self) -> usize {{
+        self.remaining
+    }}
+    #[inline]
+    fn take(&mut self, n: usize) -> Result<&[u8], &'static str> {{
+        if n > self.remaining {{
+            return Err("truncated u32");
+        }}
+        if self.end - self.pos < n {{
+            self.refill(n)?;
+        }}
+        let start = self.pos;
+        self.pos += n;
+        self.remaining -= n;
+        Ok(&self.buf[start..self.pos])
+    }}
+    fn text(&mut self, mut len: usize) -> Result<String, &'static str> {{
+        if len > self.remaining {{
+            return Err("truncated source_text");
+        }}
+        if self.skip_validated(len)? {{
+            return Ok(String::new());
+        }}
+        while len > 0 {{
+            let n = len.min(512);
+            if let Err(err) = core::str::from_utf8(self.take(n)?) {{
+                if err.error_len().is_some() || n == len {{
+                    return Err("invalid utf-8 source_text");
+                }}
+                // An incomplete scalar spans the boundary. Read it with the next chunk.
+                let carry = n - err.valid_up_to();
+                self.pos -= carry;
+                self.remaining += carry;
+                len += carry;
+            }}
+            len -= n;
+        }}
+        Ok(String::new())
+    }}
+}}
+
+// Field widths are checked against each complete record by the generator.
+struct Fields<'a>(&'a [u8]);
+
+impl Fields<'_> {{
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {{
+        let (field, rest) = self.0.split_first_chunk::<N>().unwrap();
+        self.0 = rest;
+        *field
+    }}
+    fn u16(&mut self) -> u16 {{
+        u16::from_le_bytes(self.bytes())
+    }}
+    fn u32(&mut self) -> u32 {{
+        u32::from_le_bytes(self.bytes())
+    }}
+    fn float(&mut self) -> Result<f32, &'static str> {{
+        let value = f32::from_bits(self.u32());
+        value.is_finite().then_some(value).ok_or("non-finite exgl float")
+    }}
+}}
+
+fn read_document<R: Wire>(
+    mut input: R,
+    visit: &mut dyn FnMut(u32, u32),
+) -> Result<ExglDocument, &'static str> {{
+    if input.remaining() < HEADER_BASE_BYTES {{
         return Err("truncated exgl header");
     }}
-    let mut magic = [0u8; 4];
-    cur.read_exact(&mut magic, "truncated exgl header")?;
-    if magic != EXGL_MAGIC {{
+    let mut header = Fields(input.take(HEADER_BASE_BYTES)?);
+    if header.bytes::<4>() != EXGL_MAGIC {{
         return Err("bad exgl magic");
     }}
-    let version = cur.read_u16()?;
+    let version = header.u16();
     if !(MIN_VERSION..=MAX_VERSION).contains(&version) {{
         return Err("unsupported exgl version");
     }}
-    let _flags = cur.read_u16()?;
-    let line_count = usize::try_from(cur.read_u32()?).map_err(|_| "line_count overflow")?;
+    let rtl = header.u16() & FLAG_RTL != 0;
+    let line_count = usize::try_from(header.u32()).map_err(|_| "line_count overflow")?;
     let has_rich = version >= 2;
     let has_v3 = version >= 3;
-    if has_rich {{
-        let text_len = usize::try_from(cur.read_u32()?).map_err(|_| "text_len overflow")?;
-        cur.skip(text_len, "truncated source_text")?;
-    }}
+    let text_len = if has_rich {{ Fields(input.take(4)?).u32() }} else {{ 0 }};
+    let source_text = input.text(usize::try_from(text_len).map_err(|_| "text_len overflow")?)?;
     let min_lines_bytes = line_count.checked_mul(LINE_BYTES).ok_or("line_count overflow")?;
-    if cur.remaining() < min_lines_bytes {{
+    if input.remaining() < min_lines_bytes {{
         return Err("truncated exgl lines");
     }}
-    let run_header_bytes = if has_v3 {{ RUN_V3_BYTES }} else {{ RUN_V1_BYTES }};
+    let mut lines = Vec::with_capacity(if R::COLLECT {{ line_count }} else {{ 0 }});
+    let run_bytes = if has_v3 {{ RUN_V3_BYTES }} else {{ RUN_V1_BYTES }};
     let glyph_bytes = if has_rich {{ GLYPH_V2_BYTES }} else {{ GLYPH_V1_BYTES }};
     for _ in 0..line_count {{
-        let _ = cur.read_finite_f32()?;
-        let _ = cur.read_finite_f32()?;
-        let _ = cur.read_finite_f32()?;
-        let _ = cur.read_finite_f32()?;
-        let _ = cur.read_finite_f32()?;
-        let run_count = usize::try_from(cur.read_u32()?).map_err(|_| "run_count overflow")?;
-        let min_runs_bytes = run_count
-            .checked_mul(run_header_bytes)
-            .ok_or("run_count overflow")?;
-        if cur.remaining() < min_runs_bytes {{
+        let mut line = Fields(input.take(LINE_BYTES)?);
+        let origin_x = line.float()?;
+        let origin_y = line.float()?;
+        let baseline = line.float()?;
+        let used = line.float()?;
+        let height = line.float()?;
+        let run_count = usize::try_from(line.u32()).map_err(|_| "run_count overflow")?;
+        let min_runs_bytes = run_count.checked_mul(run_bytes).ok_or("run_count overflow")?;
+        if input.remaining() < min_runs_bytes {{
             return Err("truncated exgl runs");
         }}
+        let mut runs = Vec::with_capacity(if R::COLLECT {{ run_count }} else {{ 0 }});
         for _ in 0..run_count {{
-            let face_index = cur.read_u32()?;
-            let size_bits = cur.read_u32()?;
+            let mut run = Fields(input.take(run_bytes)?);
+            let face_index = run.u32();
+            let size_bits = run.u32();
             if !f32::from_bits(size_bits).is_finite() {{
                 return Err("non-finite exgl font size");
             }}
-            if has_v3 {{
-                cur.skip(5, "truncated exgl runs")?;
-            }}
-            let glyph_count =
-                usize::try_from(cur.read_u32()?).map_err(|_| "glyph_count overflow")?;
-            let needed = glyph_count
-                .checked_mul(glyph_bytes)
-                .ok_or("glyph_count overflow")?;
-            cur.skip(needed, "truncated exgl glyphs")?;
-            visit(face_index, size_bits);
-        }}
-    }}
-    if cur.remaining() != 0 {{
-        return Err("trailing exgl bytes");
-    }}
-    Ok(())
-}}
-
-/// Strictly fail-closed EXGL v1-v3 binary decoder.
-pub fn decode_raw(raw: &[u8]) -> Result<ExglDocument, &'static str> {{
-    if raw.len() < HEADER_BASE_BYTES {{
-        return Err("truncated exgl header");
-    }}
-    if raw[0..4] != EXGL_MAGIC {{
-        return Err("bad exgl magic");
-    }}
-    let mut at = 4usize;
-    let read_u8 = |at: &mut usize| -> Result<u8, &'static str> {{
-        let b = *raw.get(*at).ok_or("truncated u8")?;
-        *at += 1;
-        Ok(b)
-    }};
-    let read_u16 = |at: &mut usize| -> Result<u16, &'static str> {{
-        let end = at.checked_add(2).ok_or("offset overflow")?;
-        let slice = raw.get(*at..end).ok_or("truncated u16")?;
-        *at = end;
-        Ok(u16::from_le_bytes([slice[0], slice[1]]))
-    }};
-    let read_u32 = |at: &mut usize| -> Result<u32, &'static str> {{
-        let end = at.checked_add(4).ok_or("offset overflow")?;
-        let slice = raw.get(*at..end).ok_or("truncated u32")?;
-        *at = end;
-        Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-    }};
-    let read_f32 = |at: &mut usize| -> Result<f32, &'static str> {{
-        let bits = read_u32(at)?;
-        let value = f32::from_bits(bits);
-        if !value.is_finite() {{
-            return Err("non-finite exgl float");
-        }}
-        Ok(value)
-    }};
-
-    let version = read_u16(&mut at)?;
-    if !(MIN_VERSION..=MAX_VERSION).contains(&version) {{
-        return Err("unsupported exgl version");
-    }}
-    let flags = read_u16(&mut at)?;
-    let rtl = (flags & FLAG_RTL) != 0;
-    let line_count = usize::try_from(read_u32(&mut at)?).map_err(|_| "line_count overflow")?;
-    let has_rich = version >= 2;
-    let has_v3 = version >= 3;
-    let source_text = if has_rich {{
-        let text_len = usize::try_from(read_u32(&mut at)?).map_err(|_| "text_len overflow")?;
-        let end = at.checked_add(text_len).ok_or("text_len overflow")?;
-        let bytes = raw.get(at..end).ok_or("truncated source_text")?;
-        at = end;
-        let text = core::str::from_utf8(bytes).map_err(|_| "invalid utf-8 source_text")?;
-        String::from(text)
-    }} else {{
-        String::new()
-    }};
-    let text_len_u32 = u32::try_from(source_text.len()).map_err(|_| "text_len overflow")?;
-
-    let min_lines_bytes = line_count.checked_mul(LINE_BYTES).ok_or("line_count overflow")?;
-    if raw.len().saturating_sub(at) < min_lines_bytes {{
-        return Err("truncated exgl lines");
-    }}
-    let mut lines = Vec::with_capacity(line_count);
-    let run_header_bytes = if has_v3 {{ RUN_V3_BYTES }} else {{ RUN_V1_BYTES }};
-    let glyph_bytes = if has_rich {{ GLYPH_V2_BYTES }} else {{ GLYPH_V1_BYTES }};
-    for _ in 0..line_count {{
-        let origin_x = read_f32(&mut at)?;
-        let origin_y = read_f32(&mut at)?;
-        let baseline = read_f32(&mut at)?;
-        let used = read_f32(&mut at)?;
-        let height = read_f32(&mut at)?;
-        let run_count = usize::try_from(read_u32(&mut at)?).map_err(|_| "run_count overflow")?;
-        let min_runs_bytes = run_count
-            .checked_mul(run_header_bytes)
-            .ok_or("run_count overflow")?;
-        if raw.len().saturating_sub(at) < min_runs_bytes {{
-            return Err("truncated exgl runs");
-        }}
-        let mut runs = Vec::with_capacity(run_count);
-        for _ in 0..run_count {{
-            let face_index = read_u32(&mut at)?;
-            let size_bits = read_u32(&mut at)?;
-            let size_val = f32::from_bits(size_bits);
-            if !size_val.is_finite() {{
-                return Err("non-finite exgl font size");
-            }}
             let (color_rgba, decorations) = if has_v3 {{
-                (read_u32(&mut at)?, read_u8(&mut at)?)
+                (run.u32(), run.bytes::<1>()[0])
             }} else {{
                 (0, 0)
             }};
-            let glyph_count =
-                usize::try_from(read_u32(&mut at)?).map_err(|_| "glyph_count overflow")?;
-            let needed = glyph_count
-                .checked_mul(glyph_bytes)
-                .ok_or("glyph_count overflow")?;
-            if raw.len().saturating_sub(at) < needed {{
+            let glyph_count = usize::try_from(run.u32()).map_err(|_| "glyph_count overflow")?;
+            let needed = glyph_count.checked_mul(glyph_bytes).ok_or("glyph_count overflow")?;
+            if input.remaining() < needed {{
                 return Err("truncated exgl glyphs");
             }}
-            let mut glyphs = Vec::with_capacity(glyph_count);
+            if input.skip_validated(needed)? {{
+                visit(face_index, size_bits);
+                continue;
+            }}
+            let mut glyphs = Vec::with_capacity(if R::COLLECT {{ glyph_count }} else {{ 0 }});
             for _ in 0..glyph_count {{
-                let gid = read_u16(&mut at)?;
-                let x = read_f32(&mut at)?;
-                let y = read_f32(&mut at)?;
+                let mut glyph = Fields(input.take(glyph_bytes)?);
+                let gid = glyph.u16();
+                let x = glyph.float()?;
+                let y = glyph.float()?;
                 let (advance, source_start, source_end) = if has_rich {{
-                    let adv = read_f32(&mut at)?;
-                    let s0 = read_u32(&mut at)?;
-                    let s1 = read_u32(&mut at)?;
-                    if s0 > s1 || s1 > text_len_u32 {{
+                    let adv = glyph.float()?;
+                    let s0 = glyph.u32();
+                    let s1 = glyph.u32();
+                    if s0 > s1 || s1 > text_len {{
                         return Err("invalid exgl glyph source range");
                     }}
                     (adv, s0, s1)
                 }} else {{
                     (0.0, 0, 0)
                 }};
-                glyphs.push(ExglGlyph {{
-                    gid,
-                    x,
-                    y,
-                    advance,
-                    source_start,
-                    source_end,
-                }});
+                if R::COLLECT {{
+                    glyphs.push(ExglGlyph {{ gid, x, y, advance, source_start, source_end }});
+                }}
             }}
-            runs.push(ExglRun {{
-                face_index,
-                size_bits,
-                color_rgba,
-                decorations,
-                glyphs,
-            }});
+            if R::COLLECT {{
+                runs.push(ExglRun {{ face_index, size_bits, color_rgba, decorations, glyphs }});
+            }} else {{
+                visit(face_index, size_bits);
+            }}
         }}
-        lines.push(ExglLine {{
-            origin_x,
-            origin_y,
-            baseline,
-            used,
-            height,
-            runs,
-        }});
+        if R::COLLECT {{
+            lines.push(ExglLine {{ origin_x, origin_y, baseline, used, height, runs }});
+        }}
     }}
-    if at != raw.len() {{
+    if input.remaining() != 0 {{
         return Err("trailing exgl bytes");
     }}
-    Ok(ExglDocument {{
-        version,
-        rtl,
-        source_text,
-        lines,
-    }})
+    Ok(ExglDocument {{ version, rtl, source_text, lines }})
+}}
+
+/// Visit each run only after the complete wire validates, without heap storage.
+pub fn visit_run_fonts_base64(
+    wire: &str,
+    mut visit: impl FnMut(u32, u32),
+) -> Result<(), &'static str> {{
+    let mut fonts = [(0, 0); 32];
+    let mut count = 0;
+    read_document(Base64Cursor::new(wire)?, &mut |face, size| {{
+        if let Some(slot) = fonts.get_mut(count) {{
+            *slot = (face, size);
+        }}
+        count += 1;
+    }})?;
+    if count > fonts.len() {{
+        // Replay unusually long documents from the same immutable input.
+        let mut replay = Base64Cursor::new(wire)?;
+        replay.replay = true;
+        read_document(replay, &mut visit)?;
+    }} else {{
+        for &(face, size) in &fonts[..count] {{
+            visit(face, size);
+        }}
+    }}
+    Ok(())
+}}
+
+/// Strictly fail-closed EXGL v1-v3 binary decoder.
+pub fn decode_raw(raw: &[u8]) -> Result<ExglDocument, &'static str> {{
+    read_document(raw, &mut |_, _| {{}})
 }}
 
 /// Strictly fail-closed Base64 + EXGL v1-v3 decoder.

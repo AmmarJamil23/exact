@@ -9,7 +9,7 @@ use exact_apple_tool::{
     build::{scene_catalogue, CapturedInputs, CoreArchivePlan},
     selection,
 };
-use exact_plan::{EventKind, NodesRow, Plan};
+use exact_plan::Plan;
 use exact_schema::{NodeType, PropId, StyleId};
 
 // The flags used to generate Swift links and the template's capability set
@@ -110,6 +110,8 @@ selection_flags! {
         debug_info: false,
         appkit_host: true,
         mac_reader: false,
+        mac_selection: true,
+        mac_replacements: false,
         mac_markdown: true,
         geometry_observers: true,
         host_requires_std: true,
@@ -295,42 +297,6 @@ pub fn swift_target_triple(minimum_os: &str) -> String {
     format!("{arch}-apple-macos{minimum_os}")
 }
 
-pub(crate) fn handles_event(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
-    node.handlers
-        .iter()
-        .any(|id| plan.handler(id).event == event)
-}
-
-// An action prop can forward an event through several component uses.
-// Only the shortest bound prefix for each action can expose a trailing parameter.
-fn takes_event_record(plan: &Plan, event: EventKind, values: u32) -> bool {
-    let mut pending: Vec<_> = plan
-        .handlers
-        .iter()
-        .filter(|h| h.event == event)
-        .map(|h| (h.action, h.args.len + values))
-        .collect();
-    let mut seen = std::collections::BTreeMap::new();
-    while let Some((action, bound)) = pending.pop() {
-        if seen.get(&action.0).is_some_and(|&prior| prior <= bound) {
-            continue;
-        }
-        seen.insert(action.0, bound);
-        if let Some((def, slot)) = plan.component_action_prop(action) {
-            for frame in plan.component_use_frames.iter() {
-                if plan.component_use(frame.use_id).def == def {
-                    if let Some(id) = frame.action_args.iter().nth(slot as usize) {
-                        let arg = plan.component_use_action(id);
-                        pending.push((arg.target, bound.saturating_add(arg.curried.len)));
-                    }
-                }
-            }
-        } else if plan.action(action).params.len > bound {
-            return true;
-        }
-    }
-    false
-}
 /// Select the single staticlib archive, scene catalogue, and Swift feature flags for `plan`.
 pub fn select_for_plan(plan: &Plan, config: &MacosAppConfig, release: bool) -> SelectedPlan {
     use exact_apple_tool::build::native_views::local;
@@ -436,28 +402,25 @@ pub(crate) fn select_with_modules(
     s.focus_ring_override = config.store || exact_core_plan::uses_focus_ring_override(plan);
     s.growing_textarea = selection::growing_textarea(plan);
     s.image_events = exact_apple_tool::build::ImageEvents::select(plan, images, false);
-    let geometry_observers = handles(&[Resize, Intersect]);
-    let native_input = s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
-    s.range_frame = exact_core_plan::uses_range_frame(plan);
+    let command = |wanted: &str| exact_core_plan::any_command(plan, |name, _| name == wanted);
+    let listens = |kind: NodeType| {
+        exact_core_plan::native_tables::listeners(plan, Selectionchange)
+            .any(|(_, node)| node.node_type == kind as u8)
+    };
     s.field = selection::native(plan, "Field");
     s.text_selection = exact_core_plan::uses_text_selection(plan);
-    let listens = |kind: NodeType, event| {
-        plan.nodes
-            .iter()
-            .any(|node| node.node_type == kind as u8 && handles_event(plan, &node, event))
-    };
-    s.replace_text =
-        s.field && exact_core_plan::any_command(plan, |name, _| name == "setRangeText");
+    s.range_frame = exact_core_plan::uses_range_frame(plan);
+    s.replace_text = s.field && command("setRangeText");
     s.field_selection = s.field
         && (s.range_frame
-            || exact_core_plan::any_command(plan, |name, _| name == "setSelectionRange")
-            || listens(NodeType::TextInput, Selectionchange)
-            || (s.replace_text && takes_event_record(plan, Input, 1)));
+            || command("setSelectionRange")
+            || listens(NodeType::TextInput)
+            || (s.replace_text && plan.takes_event_record(Input, 1)));
     s.document_selection = s.text_selection
-        && (s.range_frame
-            || exact_core_plan::any_command(plan, |name, _| name == "removeAllRanges")
-            || listens(NodeType::Text, Selectionchange));
+        && (s.range_frame || command("removeAllRanges") || listens(NodeType::Text));
     let selection_input = s.field_selection || s.document_selection;
+    let geometry_observers = handles(&[Resize, Intersect]);
+    let native_input = s.hover || s.pointer || s.mouse_press || s.field_keys || geometry_observers;
     s.scroll_policy = has_props(&exact_schema::safe_area::SCROLL_PROPERTIES);
     s.scroll_geometry = selection::geometry_scroll(plan);
     let shown = selection_input
@@ -537,6 +500,7 @@ pub(crate) fn select_with_modules(
         debug_info: release,
         appkit_host: true,
         mac_markdown: markdown_reader,
+        mac_selection: selection_input,
         geometry_observers,
         host_requires_std: selection_input
             || s.webview
@@ -579,8 +543,7 @@ pub(crate) fn select_with_modules(
     let keys = exact_core_plan::native_tables::key_listeners(plan);
     let keyboard = s.key_capture || s.shortcuts || keys.any;
     s.editor_keys = s.field && s.key_capture || keys.editor;
-    s.select_text =
-        s.host_commands && exact_core_plan::any_command(plan, |name, _| name == "selectText");
+    s.select_text = s.host_commands && command("selectText");
     let can_focus = s.select_text
         || s.replace_text
         || selection::autofocus(plan)
@@ -599,6 +562,7 @@ pub(crate) fn select_with_modules(
                 && exact_core_plan::any_command(plan, |name, _| {
                     matches!(name, "focus" | "blur" | "setRangeText")
                 })));
+    s.archive_plan.mac_replacements = s.worker_engine && s.replace_text;
     s.archive_plan.mac_reader = s.worker_engine && s.webview;
 
     s.worker_font_weights = worker_font_weights(plan);

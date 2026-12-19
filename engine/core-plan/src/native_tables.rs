@@ -1,5 +1,5 @@
 //! Optional native scene readers selected from property and style declarations.
-use exact_plan::{BindingKind, BindingsRow, Opcode, Plan, StrId};
+use exact_plan::{BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId};
 use exact_schema::{NodeType, PropId};
 
 /// Ordinals of the lift background on a native DragOffer (LLP 1263.003).
@@ -132,13 +132,21 @@ pub struct KeyListeners {
     pub multiple: bool,
 }
 
+/// Preserve declaration identity for admission and host feature selection.
+pub fn listeners(plan: &Plan, event: EventKind) -> impl Iterator<Item = (NodesId, NodesRow)> + '_ {
+    (0..)
+        .zip(plan.nodes.iter())
+        .filter_map(move |(index, node)| {
+            node.handlers
+                .iter()
+                .any(|h| plan.handler(h).event == event)
+                .then_some((NodesId(index), node))
+        })
+}
+
 pub fn key_listeners(plan: &Plan) -> KeyListeners {
     let mut keys = KeyListeners::default();
-    for node in plan.nodes.iter().filter(|node| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == exact_plan::EventKind::Key)
-    }) {
+    for (_, node) in listeners(plan, EventKind::Key) {
         keys.editor |= node.node_type == NodeType::TextInput as u8;
         // Even one listener under a repeated template can have several instances.
         keys.multiple = keys.any

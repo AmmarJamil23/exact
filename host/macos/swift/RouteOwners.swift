@@ -174,16 +174,16 @@ final class AppRoutePane: NSView {
 }
 
 extension SessionView {
-  func reportRoute(
+  @discardableResult func reportRoute(
     _ id: ExactContentOwnerId, content: AppRoutePane?
-  ) {
-    guard let status = routeOwners.update(self, id, content: content),
-      !macCoreOffMain
-    else { return }
+  ) -> Bool {
+    guard let status = routeOwners.update(self, id, content: content) else { return false }
+    if macCoreOffMain { return true }
     if status > 0 {
       take()
     } else if status == 0 {
       refreshNavigationInsets(self, route: id.node)
     }
+    return true
   }
 }

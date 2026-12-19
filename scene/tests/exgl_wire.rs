@@ -165,6 +165,13 @@ fn malformed_seeds(valid_v3: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     inverted_source_range[s0_offset..s0_offset + 4].copy_from_slice(&5u32.to_le_bytes());
     inverted_source_range[s1_offset..s1_offset + 4].copy_from_slice(&2u32.to_le_bytes());
 
+    let bad_glyph_float = |field: usize| {
+        let mut raw = valid_v3.to_vec();
+        let at = 16 + 18 + 24 + 17 + field;
+        raw[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        raw
+    };
+
     let mut trailing_byte = valid_v3.to_vec();
     trailing_byte.push(0x00);
 
@@ -179,6 +186,9 @@ fn malformed_seeds(valid_v3: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
         ("bad_utf8", bad_utf8),
         ("nan_float", nan_float),
         ("inf_size", inf_size),
+        ("nan_glyph_x", bad_glyph_float(2)),
+        ("nan_glyph_y", bad_glyph_float(6)),
+        ("nan_advance", bad_glyph_float(10)),
         ("bad_source_range", bad_source_range),
         ("inverted_source_range", inverted_source_range),
         ("trailing_byte", trailing_byte),
@@ -433,14 +443,24 @@ fn exgl_visit_run_fonts_matches_decode_and_rejects_malformed() {
     v3_pad1.source_text.push('!');
     let mut v3_pad2 = sample_v3_doc();
     v3_pad2.source_text.push_str("!!");
-    let empty_raw = encode_v3(&ExglDocument {
-        version: 3,
-        rtl: false,
-        source_text: String::new(),
-        lines: vec![],
-    });
-    for raw in [v1_raw, v2_raw, v3_raw.clone(), encode_v3(&v3_pad1), encode_v3(&v3_pad2), empty_raw]
-    {
+    // Split a scalar across text chunks and exceed the inline font buffer.
+    let mut long = sample_v3_doc();
+    long.source_text = "a".repeat(511) + "🌍" + &"b".repeat(1024);
+    long.lines = vec![long.lines[0].clone(); 17];
+    let long_raw = encode_v3(&long);
+    let mut long_v1 = Vec::new();
+    encode_v1(&long.lines, &mut long_v1);
+    for raw in [
+        v1_raw,
+        v2_raw,
+        v3_raw.clone(),
+        encode_v3(&v3_pad1),
+        encode_v3(&v3_pad2),
+        encode_v3(&sample_empty_v3_doc()),
+        long_v1,
+        encode_v2(&long),
+        long_raw.clone(),
+    ] {
         let wire = encode_base64(&raw);
         let decoded = decode_base64(&wire).unwrap();
         let expected: Vec<(u32, u32)> = decoded
@@ -454,45 +474,28 @@ fn exgl_visit_run_fonts_matches_decode_and_rejects_malformed() {
         assert_eq!(visited, expected);
     }
 
-    // Corrupt base64 characters inside skipped source_text and skipped glyph payloads must fail.
-    let v3_wire = encode_base64(&v3_raw);
-    for bad_wire in [
-        String::new(),
-        v3_wire[..v3_wire.len() - 1].to_owned(),
-        format!("{}!", &v3_wire[..v3_wire.len() - 1]),
-        {
-            let mut b = v3_wire.clone().into_bytes();
-            // Inside source_text skip span
-            b[24] = b'!';
-            String::from_utf8(b).unwrap()
-        },
-        {
-            let mut b = v3_wire.clone().into_bytes();
-            // Inside glyph skip span near the end
-            let at = b.len() - 8;
-            b[at] = b'=';
-            String::from_utf8(b).unwrap()
-        },
-        {
-            let mut extra = v3_raw.clone();
-            extra.push(0);
-            encode_base64(&extra)
-        },
-        {
-            let mut bad_magic = v3_raw.clone();
-            bad_magic[0] = b'X';
-            encode_base64(&bad_magic)
-        },
-        {
-            let mut bad_ver = v3_raw.clone();
-            bad_ver[4..6].copy_from_slice(&99u16.to_le_bytes());
-            encode_base64(&bad_ver)
-        },
-        encode_base64(&v3_raw[..v3_raw.len() - 4]),
-    ] {
+    let reject = |wire: &str| {
+        assert!(decode_base64(wire).is_err());
         assert!(
-            visit_run_fonts_base64(&bad_wire, |_, _| {}).is_err(),
-            "malformed wire should fail: {bad_wire}"
+            visit_run_fonts_base64(wire, |_, _| panic!("published an unverified font")).is_err()
         );
+    };
+    for (_, raw) in malformed_seeds(&v3_raw) {
+        reject(&encode_base64(&raw));
     }
+    let wire = encode_base64(&v3_raw);
+    reject("");
+    reject(&wire[..wire.len() - 1]);
+    reject(&encode_base64(&v3_raw[..v3_raw.len() - 4]));
+    for (at, bad) in [(24, b'!'), (wire.len() - 8, b'='), (wire.len() - 1, b'!')] {
+        let mut corrupted = wire.clone().into_bytes();
+        corrupted[at] = bad;
+        reject(core::str::from_utf8(&corrupted).unwrap());
+    }
+    let mut trailing = long_raw.clone();
+    trailing.push(0);
+    reject(&encode_base64(&trailing));
+    let mut split_scalar = long_raw;
+    split_scalar[16 + 512] = b'!';
+    reject(&encode_base64(&split_scalar));
 }

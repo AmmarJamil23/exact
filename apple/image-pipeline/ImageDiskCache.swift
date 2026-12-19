@@ -87,6 +87,7 @@ final class ImageDiskCache: @unchecked Sendable {
     label: "exact.image.lookup", qos: .userInitiated, attributes: .concurrent)
   private let lock = NSLock()
   private var bytesUntilSweep: Int64 = 0
+  private var pendingWrites: [String: Int] = [:]
   private var activeLookups = 0
   private var pendingLookups: [(URL, (CachedEntry?) -> Void)] = []
   private let maxConcurrentLookups = 4
@@ -116,6 +117,13 @@ final class ImageDiskCache: @unchecked Sendable {
   /// off-main without waiting on the main run loop.
   func lookupAsync(_ url: URL, completion: @escaping (CachedEntry?) -> Void) {
     lock.lock()
+    // A decoded image can leave memory before its encoded bytes reach disk.
+    // Wait for that URL's write without occupying a lookup slot.
+    if pendingWrites[url.absoluteString] != nil {
+      lock.unlock()
+      io.async { self.lookupAsync(url, completion: completion) }
+      return
+    }
     pendingLookups.append((url, completion))
     lock.unlock()
     drainLookups()
@@ -147,7 +155,7 @@ final class ImageDiskCache: @unchecked Sendable {
   }
 
   func lookup(_ url: URL) -> CachedEntry? {
-    readEntry(url, deferTouch: false)
+    io.sync { readEntry(url, deferTouch: false) }
   }
 
   private func readEntry(_ url: URL, deferTouch: Bool) -> CachedEntry? {
@@ -217,10 +225,20 @@ final class ImageDiskCache: @unchecked Sendable {
       let meta = Self.parseMeta(
         url: url.absoluteString, headers: headers, byteLen: data.count, nowWallMs: nowWallMs)
     else { return }
-    let target = entryURL(for: url.absoluteString)
+    enqueueWrite(meta, data)
+  }
+
+  private func enqueueWrite(_ meta: EntryMeta, _ data: Data) {
+    lock.lock()
+    pendingWrites[meta.url, default: 0] += 1
     io.async { [self] in
-      writeAtomic(target: target, meta: meta, body: data)
+      writeAtomic(target: entryURL(for: meta.url), meta: meta, body: data)
+      lock.lock()
+      pendingWrites[meta.url]? -= 1
+      if pendingWrites[meta.url] == 0 { pendingWrites.removeValue(forKey: meta.url) }
+      lock.unlock()
     }
+    lock.unlock()
   }
 
   func storeSync(
@@ -240,7 +258,6 @@ final class ImageDiskCache: @unchecked Sendable {
     nowWallMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
   ) {
     let headers = Self.extractHeaders(response)
-    let target = entryURL(for: url.absoluteString)
     guard
       let merged = Self.parseMeta(
         url: url.absoluteString,
@@ -249,12 +266,10 @@ final class ImageDiskCache: @unchecked Sendable {
         nowWallMs: nowWallMs,
         prior: existing.meta)
     else {
-      io.async { try? FileManager.default.removeItem(at: target) }
+      remove(url)
       return
     }
-    io.async { [self] in
-      writeAtomic(target: target, meta: merged, body: existing.data)
-    }
+    enqueueWrite(merged, existing.data)
   }
 
   func remove(_ url: URL) {

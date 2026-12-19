@@ -15,15 +15,14 @@ fn image_decode_scheduler_and_keyframe_tracks_parity() {
         "exact-apple-hot-path-parity-{}-{stamp}",
         std::process::id()
     ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
 
     let sched_src = fs::read_to_string(root.join("image-pipeline/ImageDecodeScheduler.swift"))
         .expect("read ImageDecodeScheduler.swift");
     let sched_core = sched_src
-        .split("extension ImageLoader.Flight {")
-        .next()
-        .expect("ImageDecodeScheduler must precede ImageLoader.Flight");
+        .split_once("extension ImageLoader.Flight {")
+        .expect("ImageDecodeScheduler must precede ImageLoader.Flight")
+        .0;
     let sched_path = dir.join("ImageDecodeSchedulerCore.swift");
     fs::write(&sched_path, sched_core).unwrap();
 
@@ -137,6 +136,7 @@ struct ParityMain {
         direction: 0, fillMode: 1, easing: .easeOut,
         stops: [
           MotionStopSpec(offset: 0.0, easing: nil, opacity: 0.1),
+          MotionStopSpec(offset: 0.2, easing: .ease, opacity: nil),
           MotionStopSpec(offset: 0.4, easing: .linear, opacity: 0.4),
           MotionStopSpec(offset: 0.4, easing: .easeIn, opacity: 0.8),
           MotionStopSpec(offset: 1.0, easing: nil, opacity: 0.6),
@@ -147,7 +147,7 @@ struct ParityMain {
         direction: 0, fillMode: 1, easing: .ease,
         stops: [MotionStopSpec(offset: 0.0, easing: .cubicBezier(0.0, 0.0, 0.0, 1.0), opacity: 0.0)]),
     ]
-    let samples = [-0.25, 0.0, 0.001, 0.15, 0.4, 0.5, 0.75, 0.999, 1.0, 1.25]
+    let samples = [-0.25, 0.0, 0.001, 0.15, 0.4, Double(Float(0.4)), 0.5, 0.75, 0.999, 1.0, 1.25]
     for spec in specs {
       for p in samples {
         let got = host.sampleTrack(
@@ -165,7 +165,18 @@ struct ParityMain {
       }
     }
 
-    // 2. ImageDecodeScheduler priority LIFO order, promotion, cancellation, and dynamic skip.
+    // Cancellation leaves a hole before a tied pair. The newest visible request wins.
+    var pending: [(Int, ImagePriority?)] = [
+      (1, .nearby), (2, nil), (3, .visible), (4, .visible), (5, nil), (6, .prefetch),
+    ]
+    func next(_ active: Int) -> Int? {
+      nextImageFetch(&pending, active: active, limit: 2, lookahead: 1, priority: { $0.1 })?.0
+    }
+    precondition(next(2) == nil && pending.map { $0.0 } == [1, 3, 4, 6])
+    precondition(next(1) == 4 && next(1) == 3 && next(1) == nil)
+    precondition(next(0) == 1 && next(0) == 6 && next(0) == nil)
+
+    // Hold the only worker until every decode is queued.
     let sched = ImageDecodeScheduler(maxConcurrent: 1)
     let gate = DispatchSemaphore(value: 0)
     let done = DispatchGroup()
@@ -185,23 +196,28 @@ struct ParityMain {
     done.enter()
     let low1 = sched.enqueue(priority: .prefetch) { record("prefetch1"); done.leave() }
     done.enter()
-    let vis1 = sched.enqueue(priority: .visible) { record("vis1"); done.leave() }
+    sched.enqueue(priority: .visible) { record("vis1"); done.leave() }
     done.enter()
-    let vis2 = sched.enqueue(priority: .visible) { record("vis2"); done.leave() }
+    sched.enqueue(priority: .visible) { record("vis2"); done.leave() }
     let cancelled = sched.enqueue(priority: .visible) { preconditionFailure("cancelled job ran") }
     var dynamicCancel = false
-    let dynId = sched.enqueue(priority: .nearby, isCancelled: { dynamicCancel }) {
+    sched.enqueue(priority: .nearby, isCancelled: { dynamicCancel }) {
       preconditionFailure("dynamically cancelled job ran")
     }
     dynamicCancel = true
     sched.cancel(cancelled)
-    // Promote prefetch1 to visible after vis2 -> must run before vis2 (highest seq in .visible).
     sched.updatePriority(low1, to: .visible)
-    _ = (vis1, vis2, dynId)
+    // Wait through the lowest priority so a cancelled job cannot escape the check.
+    done.enter()
+    sched.enqueue(priority: .prefetch) { record("last"); done.leave() }
+    done.enter()
+    sched.enqueue(priority: .behind) { record("behind"); done.leave() }
+    done.enter()
+    sched.enqueue(priority: .lookahead) { record("lookahead"); done.leave() }
     gate.signal()
-    done.wait()
+    precondition(done.wait(timeout: .now() + 10) == .success)
     precondition(
-      order == ["blocker", "prefetch1", "vis2", "vis1"],
+      order == ["blocker", "prefetch1", "vis2", "vis1", "lookahead", "behind", "last"],
       "unexpected ImageDecodeScheduler order: \(order)")
     print("APPLE_HOT_PATH_PARITY_OK")
   }

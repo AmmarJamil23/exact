@@ -398,14 +398,15 @@ impl Publisher {
         ))]
         self.input_stamp.set(true);
         {
-            let mut shown = self.shown.borrow_mut();
-            let (snapshot, behind) = &mut *shown;
+            let (snapshot, behind) = &mut *self.shown.borrow_mut();
             let part = shown_part(&r);
             if r.header.whole != 0 || behind.parts.len() >= BEHIND {
                 (self.settle)(behind, snapshot)?;
                 snapshot.apply(&part)?;
             } else {
+                let flush = part.removals.len() >= 64;
                 behind.parts.push(part);
+                flush.then(|| (self.settle)(behind, snapshot)).transpose()?;
             }
         }
         self.revision = r.header.revision;

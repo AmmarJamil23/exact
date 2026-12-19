@@ -2,23 +2,32 @@ use super::*;
 use exact_plan::Stdlib;
 
 type Rect = [f64; 4];
+#[cfg(any(exact_mac_selection, not(exact_core_product)))]
+type RangeBox = (String, [u32; 2], Rect);
 
 #[derive(Default)]
 pub(in crate::state) struct Geometry {
     pub(super) frames: BTreeMap<String, Rect>,
     /// Only boxes whose visible bounds differ from layout need an entry.
     pub(super) transformed: BTreeMap<String, Rect>,
+    #[cfg(any(exact_mac_selection, not(exact_core_product)))]
     editor_revision: u64,
-    selection: Option<Box<(String, [u32; 2], Rect)>>,
+    #[cfg(any(exact_mac_selection, not(exact_core_product)))]
+    selection: Option<Box<(u32, RangeBox)>>,
 }
 
 impl Geometry {
-    fn observe(&mut self, revision: u64, range: Option<(String, [u32; 2], Rect)>) -> bool {
+    #[cfg(any(exact_mac_selection, not(exact_core_product)))]
+    fn observe(&mut self, revision: u64, node: u32, frame: Option<RangeBox>) -> bool {
         if revision <= self.editor_revision {
             return false;
         }
         self.editor_revision = revision;
-        self.selection = range.map(Box::new);
+        if let Some(frame) = frame {
+            self.selection = Some(Box::new((node, frame)));
+        } else if self.selection.as_ref().is_some_and(|frame| frame.0 == node) {
+            self.selection = None;
+        }
         true
     }
 
@@ -38,10 +47,11 @@ impl Geometry {
                 let visible = matches!(op, Stdlib::Frame).then(|| self.transformed.get(id));
                 visible.flatten().or_else(|| self.frames.get(id)).copied()
             }
+            #[cfg(any(exact_mac_selection, not(exact_core_product)))]
             (Stdlib::RangeFrame, [id, Value::Number(a), Value::Number(b)]) => self
                 .selection
                 .as_deref()
-                .and_then(|(owner, [start, end], rect)| {
+                .and_then(|(_, (owner, [start, end], rect))| {
                     (id.as_str()? == owner
                         && *a >= 0.
                         && *b >= 0.
@@ -61,15 +71,12 @@ pub fn geometry_record(rect: Option<Rect>) -> Value {
     Value::record(vec![x, y, w, h, Value::Bool(false), unavailable])
 }
 
+#[cfg(any(exact_mac_selection, not(exact_core_product)))]
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
-    pub fn observe_selection(
-        &mut self,
-        revision: u64,
-        range: Option<(String, [u32; 2], Rect)>,
-    ) -> bool {
+    pub fn observe_selection(&mut self, revision: u64, node: u32, frame: Option<RangeBox>) -> bool {
         self.state
             .as_mut()
-            .is_some_and(|state| state.geometry_frames.observe(revision, range))
+            .is_some_and(|state| state.geometry_frames.observe(revision, node, frame))
     }
 
     pub fn forget_selection_frame(&mut self) {
@@ -79,5 +86,5 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(exact_mac_selection, not(exact_core_product))))]
 mod tests;

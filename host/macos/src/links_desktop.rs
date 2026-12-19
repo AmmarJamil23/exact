@@ -28,32 +28,27 @@ public func exactMacLocale(
 pub(crate) const PICKER_VALUE: &str = include_str!("../../../apple/scene/PickerValue.swift");
 
 pub(crate) fn emit_selection(selected: &SelectedPlan, swift: &mut String) {
+    swift.push_str("@MainActor struct MacEditorData {\n");
+    swift.push_str(if selected.editor_keys {
+        "  weak var delivered: NSEvent?\n"
+    } else {
+        "  var delivered: NSEvent? { nil }\n"
+    });
     if selected.field_selection || selected.document_selection {
+        swift.push_str("  let selections = MacSelections()\n}\n");
         swift.push_str(include_str!("../swift/SelectionEvents.swift"));
-        let measures = selected.range_frame;
-        swift.push_str(&format!("let macMeasuresRanges = {measures}\n"));
+        let measure = selected.range_frame;
+        swift.push_str(&format!("let macMeasuresRanges = {measure}\n"));
     } else {
-        swift.push_str("struct MacSelections {}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
+        swift.push_str("}\n@inline(__always) func refreshAppSelection(_ host: SessionView) {}\n");
     }
-    if selected.field_selection {
-        swift.push_str(include_str!("../swift/SelectionCommands.swift"));
+    swift.push_str(if selected.field_selection {
+        include_str!("../swift/SelectionCommands.swift")
     } else {
-        swift.push_str(r#"
-struct MacFieldSelection {
-  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}
-  @inline(__always) func reset() {}
-  @inline(__always) func refresh() {}
-}
-struct MacFieldCommandStub {
-  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }
-}
-typealias MacFieldCommand = MacFieldCommandStub
-"#);
-    }
-    if selected.document_selection {
-        swift.push_str(
-            r#"
-typealias MacDocumentSelection = MacSelectionWatch
+        "struct MacFieldSelection {\n  @inline(__always) func focus(_ host: SessionView?, _ id: UInt32, _ field: NSView, _ editor: NSTextView?) {}\n  @inline(__always) func reset() {}\n  @inline(__always) func refresh() {}\n}\nstruct MacFieldCommandStub {\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32, _ edits: MacTextReplacement) -> Bool { false }\n}\ntypealias MacFieldCommand = MacFieldCommandStub\n"
+    });
+    swift.push_str(if selected.document_selection {
+        r#"typealias MacDocumentSelection = MacSelectionWatch
 @MainActor func clearMacDocumentSelection(_ host: SessionView) {
   for case let view as SceneTextView in host.views.values {
     guard let reader = MacParagraph.reader(view), reader.selectedRange().length > 0,
@@ -61,16 +56,10 @@ typealias MacDocumentSelection = MacSelectionWatch
     reader.setSelectedRange(NSRange(location: 0, length: 0))
   }
 }
-"#,
-        );
+"#
     } else {
-        swift.push_str(r#"
-struct MacDocumentSelection {
-  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView, paragraph: Bool) {}
-}
-@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}
-"#);
-    }
+        "struct MacDocumentSelection {\n  @inline(__always) func bind(_ host: SessionView, _ id: UInt32, _ view: NSView, _ editor: NSTextView) {}\n}\n@inline(__always) func clearMacDocumentSelection(_ host: SessionView) {}\n"
+    });
 }
 
 pub(crate) fn emit_route_owners(selected: &SelectedPlan, header: &mut String, swift: &mut String) {
@@ -889,13 +878,13 @@ func findAppWindowByTarget(_ app: UnsafeMutableRawPointer?, _ targetId: String) 
             "../../../apple/selection/TextReplacement.swift"
         ));
         swift.push_str(include_str!("../swift/ReplaceText.swift"));
-        if selected.field_selection {
-            swift.push_str(include_str!("../swift/SelectionReplacement.swift"));
+        swift.push_str(if selected.field_selection {
+            include_str!("../swift/SelectionReplacement.swift")
         } else {
-            swift.push_str(include_str!("../swift/PlainReplacement.swift"));
-        }
+            include_str!("../swift/PlainReplacement.swift")
+        });
     } else {
-        swift.push_str("struct MacTextReplacement {\n  init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {}\n  func owns(_ id: UInt32, _ generation: UInt32) -> Bool { false }\n  @inline(__always) func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }\n}\n");
+        swift.push_str("struct MacTextReplacement {\n  init(_ host: SessionView, _ ids: @autoclosure () -> [UInt32]) {}\n  func owns(_ id: UInt32, _ generation: UInt32) -> Bool { false }\n  @inline(__always) mutating func consume(_ host: SessionView, _ kind: UInt32, _ arg: UInt32) -> Bool { false }\n}\n");
     }
     swift.push_str(if selected.select_text {
         r#"@MainActor func selectMacFieldText(_ host: SessionView, _ id: UInt32) {
@@ -1219,10 +1208,7 @@ struct MacPointerInput {
             "@inline(__always) func macEditorHasKeyCapture(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) -> Bool { false }\n"
         });
         swift.push_str(
-            r#"struct MacEditorKeys {
-  weak var delivered: NSEvent?
-}
-@MainActor func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
+            r#"@MainActor func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool {
   guard event.type == .keyDown, event.window == nil || event.window === window,
     let editor = window.firstResponder as? NSTextView, macInputWindow(host) === window,
     let session = host.session, let snapshot = host.snapshot,
@@ -1242,7 +1228,7 @@ struct MacPointerInput {
   let target = ExactSceneTarget(revision: snapshot.header.revision, node: id, generation: node.generation)
   guard host.shortcutInput.postKey(host, session, target, snapshot, event, composing: composing)
   else { return false }
-  host.editorKeys.delivered = event
+  host.editorData.delivered = event
   host.take()
   // A search handler owns Escape. Native cancellation can revert the draft before
   // the worker returns its blur. The input method still owns marked text.
@@ -1253,8 +1239,7 @@ struct MacPointerInput {
         );
     } else {
         swift.push_str(
-            r#"struct MacEditorKeys { var delivered: NSEvent? { nil } }
-@inline(__always) func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }
+            r#"@inline(__always) func routeAppEditorKey(_ host: SessionView, _ window: NSWindow, _ event: NSEvent) -> Bool { false }
 "#,
         );
     }
@@ -1262,8 +1247,17 @@ struct MacPointerInput {
     if selected.worker_engine
         && (selected.host_commands || selected.dialogs || selected.ordered_keys)
     {
-        header.push_str("void *exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
-        header.push_str("void exact_worker_finish_window_updates(void *);\n");
+        header.push_str("void exact_worker_take_window_updates(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t, uint32_t, uint32_t));\n");
+        if selected.archive_plan.mac_replacements {
+            header.push_str("void *exact_worker_hold_revisions(void *);\nvoid exact_worker_finish_window_updates(void *);\n");
+            swift.push_str(r#"func holdWorkerEdits(_ session: UnsafeMutableRawPointer, _ edits: MacTextReplacement) -> (() -> Void)? {
+  guard edits.multiple, let batch = exact_worker_hold_revisions(session) else { return nil }
+  return { exact_worker_finish_window_updates(batch) }
+}
+"#);
+        } else {
+            swift.push_str("@inline(__always) func holdWorkerEdits(_ session: UnsafeMutableRawPointer, _ edits: MacTextReplacement) -> (() -> Void)? { nil }\n");
+        }
         swift.push_str(include_str!("../swift/WorkerWindowUpdates.swift"));
         if !selected.dialogs {
             swift.push_str("@inline(__always) func applyWorkerDialog(_ host: SessionView, _ update: AppWindowUpdates.Update) {}\n");

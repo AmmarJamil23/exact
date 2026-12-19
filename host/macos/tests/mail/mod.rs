@@ -5,6 +5,7 @@ mod load;
 mod network;
 mod placement;
 mod retained;
+mod selection;
 mod store;
 mod video;
 mod zoom;
@@ -1477,24 +1478,5 @@ extension ExactMacAppDelegate {
 "#
         .replace("EXPECTED", subject);
         exercise_window(dir, &out, "StoreMail", &exercise, false);
-    }
-}
-
-#[test]
-#[ignore = "builds the AppKit editor and reader on both session owners"]
-fn selection_commands_on_appkit() {
-    for worker in [false, true] {
-        exercise_list_fixture(
-            worker,
-            "Replacement",
-            include_str!("replacement.contract"),
-            include_str!("ReplacementWindow.swift"),
-        );
-        exercise_list_fixture(
-            worker,
-            "Selection",
-            include_str!("selection.contract"),
-            include_str!("SelectionWindow.swift"),
-        );
     }
 }

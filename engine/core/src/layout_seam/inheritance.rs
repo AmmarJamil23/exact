@@ -78,6 +78,9 @@ impl Subscribers {
     }
 }
 impl LayoutSeam {
+    pub(crate) fn reclaim_pool(&self) {
+        self.pool.give_back();
+    }
     pub(super) fn subscribe(
         &mut self,
         id: SlotId,

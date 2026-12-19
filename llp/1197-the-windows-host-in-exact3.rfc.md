@@ -2533,6 +2533,12 @@ dismissal against the picker window itself.
     Never split a surrogate pair on a capped read. Reject endpoints from
     another field and disconnect held ranges when the field closes.
 
+    Shift live ranges by the UTF-16 length of the splice. Reuse its
+    endpoint before aligning the caret to a grapheme boundary. When
+    [inserting a letter before a combining mark](../host/windows/editor/tests/tsf.rs),
+    the caret crosses both characters but the mark moves by one unit.
+    Verify its range through Undo and Redo.
+
     Reserve the slice’s UTF-16 length once for a [range read](../host/windows/editor/src/tsf/span.rs)
     or an immediate DirectWrite layout. Widen ASCII chunks directly.
     Encode other chunks as UTF-16. Substitute punctuation only for
@@ -2557,8 +2563,26 @@ dismissal against the picker window itself.
     where DirectWrite has laid out a paragraph and hard breaks elsewhere.
     Promote format to word and page to document. A [failed move](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-move)
     leaves both endpoints intact. Report the field’s read-only setting.
-    Report hidden and italic as false. Return the unsupported value for
-    other attributes.
+    Report hidden as false. Report italic as false in plain text fields.
+    Return the unsupported value for other attributes.
+  - For Markdown, answer [IsItalic](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-getattributevalue)
+    from the [same spans](../host/windows/editor/src/markdown.rs) as
+    DirectWrite. Return the reserved mixed value when only part of the
+    range is italic. A caret takes the style immediately to its right.
+    Hard breaks and the end of the document are upright.
+    [Search](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-findattribute)
+    from either end for the first continuous match, clipped to the
+    requested range. Changes of color or weight alone leave italics
+    continuous. Read the current document, including offscreen text,
+    without moving the selection or requesting layout.
+
+    [Keep a range](../host/windows/form/tests/desktop/actions.rs) on
+    `future` in `*future*`. Add a third backtick to open a code fence
+    above it. The same range must become upright. Check Undo and Redo
+    against both the attribute and the painted row. From a
+    [separate client](../host/windows/form/tests/desktop/runner.rs),
+    find the first and last italic words with 128 plain lines between
+    them. Require a mixed value for the whole draft.
   - For [FindText](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcore/nf-uiautomationcore-itextrangeprovider-findtext),
     start at the requested end of the range. Use
     [FindStringOrdinal](https://learn.microsoft.com/en-us/windows/win32/api/libloaderapi/nf-libloaderapi-findstringordinal)

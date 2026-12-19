@@ -126,6 +126,7 @@ struct BundlePlanTests {
 
     // A symlink at the cache path is never followed and is atomically replaced.
     precondition(unlink(cachedURL.path) == 0)
+    precondition(chmod(plainURL.path, 0o444) == 0)
     precondition(symlink(plainURL.path, cachedURL.path) == 0)
     let replacedSymlink = try read(frameURL, cacheDir)
     assertReadOnlyCleanMapping(replacedSymlink)
@@ -133,6 +134,16 @@ struct BundlePlanTests {
     var linkStat = stat()
     precondition(
       lstat(cachedURL.path, &linkStat) == 0 && (linkStat.st_mode & S_IFMT) == S_IFREG)
+
+    // A FIFO has no writer. Opening the cache must still reach the file type check.
+    precondition(unlink(cachedURL.path) == 0)
+    precondition(mkfifo(cachedURL.path, 0o600) == 0)
+    alarm(10)
+    let replacedPipe = try read(frameURL, cacheDir)
+    alarm(0)
+    assertReadOnlyCleanMapping(replacedPipe)
+    assertPreservesBundledPointer(replacedPipe, expected: plain)
+    precondition(lstat(cachedURL.path, &linkStat) == 0 && (linkStat.st_mode & S_IFMT) == S_IFREG)
 
     // A cache write is optional. Point it at a regular file.
     let uncached = try read(frameURL, plainURL)

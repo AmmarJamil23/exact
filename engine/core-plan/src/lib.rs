@@ -133,20 +133,21 @@ pub const fn supports_colour_roles(column: Option<StyleColumn>) -> bool {
         && !matches!(column, Some(StyleColumn::Ios))
 }
 
-/// Contract `InputEvent` in field order with a collapsed UTF-16 selection.
+/// Contract `InputEvent` in field order with UTF-16 offsets.
 pub fn input_record(
     value: &Value,
     checked: bool,
-    caret: usize,
+    [start, end]: [usize; 2],
+    direction: &str,
     kind: &str,
     data: Option<&str>,
 ) -> Value {
     Value::record(vec![
         value.clone(),
         Value::Bool(checked),
-        Value::Number(caret as f64),
-        Value::Number(caret as f64),
-        Value::str("none"),
+        Value::Number(start as f64),
+        Value::Number(end as f64),
+        Value::str(direction),
         Value::str(kind),
         data.map_or(Value::NONE, |s| Value::some(Value::str(s))),
         Value::Bool(false),
@@ -528,10 +529,8 @@ impl Links {
             let selected = SELECT & self.property_mask;
             let metadata = |enabled: bool| enabled.then_some(Lower::Metadata);
             let terminal = self.style_column == Some(StyleColumn::Terminal);
-            if !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
-                return metadata(
-                    appkit && (!key.starts_with("command.") || selected & HOST_COMMANDS != 0),
-                );
+            if appkit && !cfg!(exact_core_no_std) && support::APPKIT_SELECTION.contains(&key) {
+                return metadata(!key.starts_with("command.") || selected & HOST_COMMANDS != 0);
             }
             support::lookup_for(key, uikit, host)
                 .filter(|rule| {
@@ -668,7 +667,8 @@ impl Links {
                     .entry(alloc::format!("opcode.{name}"))
                     .or_default() += 1;
             }
-            if let Some(f) = i.function {
+            if i.op == Opcode::Call {
+                let f = Stdlib::from_wire(i.args[0] as u8).unwrap();
                 let key = alloc::format!("stdlib.{}", f.name());
                 if lookup(&key).is_none() {
                     *admission.missing.entry(key).or_default() += 1;

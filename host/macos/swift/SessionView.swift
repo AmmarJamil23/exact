@@ -30,7 +30,6 @@ final class SessionView: SessionViewBase {
   var hoveredNode: UInt32?
   var currentCursor: NSCursor = .arrow
   let pointerInput = MacPointerInput()
-  let selections = MacSelections()
   var scrollReportsStorage, fieldStorage, transportStorage, callsStorage: AnyObject?
   private(set) var retired = false
   var wakeStorage, imageLoaderStorage, vectorStoreStorage, fontRegistryStorage: AnyObject?
@@ -50,7 +49,7 @@ final class SessionView: SessionViewBase {
   let appHandle: UnsafeMutableRawPointer?
   let sessionId: UInt64
   let isPrimaryWindow, rootedWindow: Bool
-  var keyListeners = MacKeyListeners(), editorKeys = MacEditorKeys(), editorIdle = AppEditorIdle()
+  var keyListeners = MacKeyListeners(), editorData = MacEditorData(), editorIdle = AppEditorIdle()
   var isWindowKey = false {
     didSet {
       if !isWindowKey {

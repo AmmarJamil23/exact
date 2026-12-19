@@ -143,6 +143,30 @@ enum ImagePriority: Int, Comparable {
   }
 }
 
+/// Drop cancelled entries and choose the newest of the highest priority in one pass.
+func nextImageFetch<Entry>(
+  _ pending: inout [Entry], active: Int, limit: Int, lookahead: Int,
+  priority: (Entry) -> ImagePriority?
+) -> Entry? {
+  var write = 0
+  var best = 0
+  var highest = ImagePriority.prefetch
+  for read in pending.indices {
+    guard let rank = priority(pending[read]) else { continue }
+    if write != read { pending[write] = pending[read] }
+    if rank >= highest {
+      best = write
+      highest = rank
+    }
+    write += 1
+  }
+  pending.removeSubrange(write...)
+  guard write > 0, highest.canFetch(active: active, limit: limit, lookahead: lookahead) else {
+    return nil
+  }
+  return pending.remove(at: best)
+}
+
 /// Session-owned bounded concurrent priority decode scheduler (`LLP 1240.003` D1, `P12`).
 /// Replaces a single serial decode queue with `maxConcurrent` parallel workers while ranking
 /// queued jobs by viewport priority (LIFO within equal priority) and skipping cancelled jobs.
@@ -156,7 +180,7 @@ final class ImageDecodeScheduler: @unchecked Sendable {
   private let lock = NSLock()
   private let queue = DispatchQueue(
     label: "exact.image.decode", qos: .userInitiated, attributes: .concurrent)
-  private var buckets: [[Job]] = Array(repeating: [], count: 5)
+  private var buckets: [[Job]] = Array(repeating: [], count: ImagePriority.visible.rawValue + 1)
   private var locations: [UUID: Int] = [:]
   private var active = 0
   private(set) var maxConcurrent: Int
@@ -219,7 +243,7 @@ final class ImageDecodeScheduler: @unchecked Sendable {
         return
       }
       var nextJob: Job?
-      for b in stride(from: buckets.count - 1, through: 0, by: -1) {
+      for b in buckets.indices.reversed() {
         while let candidate = buckets[b].popLast() {
           locations.removeValue(forKey: candidate.id)
           if !candidate.isCancelled() {
@@ -344,10 +368,10 @@ extension ImageLoader.Flight {
     return cancelled
   }
 
-  func currentTrackedPriority() -> ImagePriority {
+  func livePriority() -> ImagePriority? {
     lock.lock()
     defer { lock.unlock() }
-    return trackedPriority
+    return cancelled ? nil : trackedPriority
   }
 
   func currentRevalidating() -> ImageDiskCache.CachedEntry? {
@@ -486,31 +510,14 @@ extension ImageLoader {
   func drainNetworkFetches() {
     while true {
       fetchLock.lock()
-      var write = 0
-      var bestIdx = -1
-      var bestPrio = ImagePriority.prefetch
-      for read in 0..<pendingNetworkFetches.count {
-        let entry = pendingNetworkFetches[read]
-        if entry.1.isCancelled() { continue }
-        let prio = entry.1.currentTrackedPriority()
-        if write != read { pendingNetworkFetches[write] = entry }
-        if bestIdx < 0 || prio >= bestPrio {
-          bestIdx = write
-          bestPrio = prio
-        }
-        write += 1
-      }
-      if write < pendingNetworkFetches.count { pendingNetworkFetches.removeSubrange(write...) }
-      // Break priority ties by the newest queue position.
-      guard activeNetworkFetches < maxConcurrentNetworkFetches, bestIdx >= 0,
-        bestPrio.canFetch(
-          active: activeNetworkFetches, limit: maxConcurrentNetworkFetches,
-          lookahead: maxConcurrentLookaheadFetches)
+      guard
+        let (url, flight, revalidating) = nextImageFetch(
+          &pendingNetworkFetches, active: activeNetworkFetches, limit: maxConcurrentNetworkFetches,
+          lookahead: maxConcurrentLookaheadFetches, priority: { $0.1.livePriority() })
       else {
         fetchLock.unlock()
         return
       }
-      let (url, flight, revalidating) = pendingNetworkFetches.remove(at: bestIdx)
       guard
         let task = flight.attachTaskIfLive(
           revalidating: revalidating,

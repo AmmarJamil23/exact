@@ -51,11 +51,12 @@ The preview shows an error if it cannot open a plan.
 
 In a signed-in Windows session, [check the launcher](form/tests/desktop/runner.rs)
 alone on a private desktop. The test edits fields through UI Automation
-from another process and checks the heading after Back. It sends no
+from another process and checks the heading after Back. With `markdown`
+it also finds italic text at each end of a long draft. It sends no
 system input.
 
 ```powershell
-cargo test -p exact-windows-form --features apps,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
+cargo test -p exact-windows-form --features apps,markdown,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
 ```
 
 ## Run the tally
@@ -507,6 +508,11 @@ end. Ask UI Automation for **🦊oak** with case ignored. Check that
 forward search returns the first spelling and backward search returns
 the second. Replace the first match and search again. Both directions
 should now find the second match. Undo should restore both spellings.
+
+In a Markdown draft, type `*Sunday* by the river`. Ask UI Automation
+for the italic text in Message. It should find *Sunday* without the
+stars. The full line has mixed formatting. Remove the final star.
+The same word should now report upright text. Undo to restore italics.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite

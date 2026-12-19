@@ -12,8 +12,9 @@ extension ExactMacAppDelegate {
       let deadline = Date().addingTimeInterval(5)
       while !ready() {
         if Date() > deadline {
+          let pane = window.attachedSheet?.contentView
           fatalError(
-            "waiting for \(label), body \(String(describing: find("body").flatMap { host.snapshot?.node($0)?.frame })) review \(String(describing: view("review")?.frame))"
+            "waiting for \(label), sheet \(String(describing:pane?.bounds)), safe \(String(describing:pane?.safeAreaRect))"
           )
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
@@ -57,5 +58,52 @@ extension ExactMacAppDelegate {
     check(pane, top: 20, left: 4)
     press("done")
     until("closed again") { window.attachedSheet == nil }
+
+    press("measure")
+    until("content-sized sheet") { view("fit")?.window?.sheetParent === window }
+    let sheet = view("fit")!.window!
+    let surface = sheet.contentView!
+    func checkFit(_ height: CGFloat, top: CGFloat, bottom: CGFloat) {
+      until("content height \(height) plus \(top) and \(bottom)") {
+        let frame = view("fit")!.frame
+        let safe = surface.safeAreaRect
+        let button = view("finish")!
+        let end = button.convert(button.bounds, to: surface).maxY
+        let content = find("article").flatMap { host.snapshot?.node($0)?.height }
+        return surface.bounds.height == height + top + bottom && safe.minY == top
+          && safe.height == height && frame == safe && end == safe.maxY && content == Float(height)
+      }
+    }
+    checkFit(180, top: 0, bottom: 0)
+    surface.additionalSafeAreaInsets = .init(top: 0, left: 0, bottom: 24, right: 0)
+    checkFit(180, top: 0, bottom: 24)
+    press("grow")
+    checkFit(268, top: 0, bottom: 24)
+    surface.additionalSafeAreaInsets = .init(top: 17, left: 0, bottom: 7, right: 0)
+    checkFit(268, top: 17, bottom: 7)
+    press("grow")
+    checkFit(180, top: 17, bottom: 7)
+    surface.additionalSafeAreaInsets = .init()
+    checkFit(180, top: 0, bottom: 0)
+    press("finish")
+    until("finished") { window.attachedSheet == nil }
+
+    // A percentage resolved against the opening document must not repeatedly halve the sheet.
+    press("present")
+    until("standard sheet") { view("standard")?.window?.sheetParent === window }
+    let standard = view("standard")!
+    let container = standard.window!.contentView!
+    let initial = host.bounds.height / 2
+    until("opening height") { container.bounds.height == initial }
+    container.additionalSafeAreaInsets = .init(top: 0, left: 0, bottom: 24, right: 0)
+    until("standard inset") {
+      container.bounds.height == initial + 24 && standard.frame == container.safeAreaRect
+    }
+    container.additionalSafeAreaInsets = .init()
+    until("standard cleared") {
+      container.bounds.height == initial && standard.frame == container.bounds
+    }
+    press("dismiss")
+    until("standard closed") { window.attachedSheet == nil }
   }
 }

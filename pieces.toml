@@ -646,6 +646,8 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [7, "Measure fitted navigation sheets on route and controller changes, including bottom-only insets (LLP 1245.000 S3)."],
+  [16, "Fit UIKit dialogs to additional controller insets without counting the system bottom band twice (LLP 1245.000 S3)."],
   [137, "Share controller samples between routes and ordinary UIKit sheets and bind reports to a live dialog (LLP 1245.000 S3)."],
   [59, "Apply shared navigation item settings to opted-in routes without mounting pane controllers (LLP 1245.000 S4)."],
   [3, "Select adjacent navigation measurements for logical style readers (LLP 1263.000 D2)."],
@@ -4092,6 +4094,7 @@ seeded = "cargo test -p exact-macos seeded_"
 interface = "host/macos/src/lib.rs"
 ceiling = 3500
 grow = [
+  [33, "Fit AppKit dialog content above changing native insets even when the scene has no layout delta (LLP 1252 D3)."],
   [76, "Share native pane measurements and worker retries with ordinary AppKit dialog sheets (LLP 1252 D3)."],
   [1, "Keep the UIKit sheet entry points out of the AppKit link selection (LLP 1245.000 S3)."],
   [37, "Share zoomed window and local clearance between AppKit columns and lists and follow the acknowledged split frame (LLP 1252 D3)."],
@@ -4455,6 +4458,7 @@ grow = [
   [475, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3)."],
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
   [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
+  [348, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3.1)."],
 ]
 
 [[piece]]

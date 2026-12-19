@@ -489,78 +489,54 @@ fn paged_budget(raw_len: usize) -> Option<(usize, usize, usize)> {
     Some((page_count, budget, max_payload))
 }
 
-fn fits_paged_budget(raw: &[u8]) -> bool {
-    let Some((_, _, max_payload)) = paged_budget(raw.len()) else {
-        return false;
-    };
+// Use the same block selection and stop at the same budget in the build and the decoder.
+fn encode_pages(raw: &[u8], max_payload: usize, mut emit: impl FnMut(&[u8])) -> bool {
     let mut table4 = [[0u16; 2]; HASH4_SIZE];
     let mut table8 = [0u16; HASH8_SIZE];
     let mut scratch = [0u8; PAGE_SIZE];
-    let mut total = 0usize;
+    let mut total = 0;
     for chunk in raw.chunks(PAGE_SIZE) {
-        let page_len = lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch)
-            .unwrap_or(chunk.len());
-        total += page_len;
+        let page = match lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch) {
+            Some(len) => &scratch[..len],
+            None => chunk,
+        };
+        total += page.len();
         if total > max_payload {
             return false;
         }
+        emit(page);
     }
-    u32::try_from(total).is_ok()
+    true
 }
 
-/// Compress `raw` into fixed-size pages when `raw` meets the size threshold
-/// and saves at least one eighth with a full cache and the offset table.
+fn fits_paged_budget(raw: &[u8]) -> bool {
+    paged_budget(raw.len()).is_some_and(|(_, _, limit)| encode_pages(raw, limit, |_| {}))
+}
+
+/// Store the pages only when the payload, offsets and one hot page save at least an eighth.
 #[cfg(not(exact_flat_code))]
 fn compress(raw: &[u8]) -> Option<(Vec<u32>, Vec<u8>, usize)> {
     let (page_count, budget, max_payload) = paged_budget(raw.len())?;
     let mut offsets = Vec::with_capacity(page_count + 1);
-    offsets.push(0u32);
-    let mut table4 = [[0u16; 2]; HASH4_SIZE];
-    let mut table8 = [0u16; HASH8_SIZE];
-    let mut scratch = [0u8; PAGE_SIZE];
-    // Compress the first few pages before sizing `payload` so typical pools avoid
-    // doubling reallocations and excess capacity copies on `into_boxed_slice`.
-    let sample_pages = page_count.min(4);
-    let mut sample_buf = Vec::with_capacity(sample_pages * (PAGE_SIZE / 2));
-    let mut chunks = raw.chunks(PAGE_SIZE);
-    for chunk in chunks.by_ref().take(sample_pages) {
-        if let Some(len) = lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch) {
-            sample_buf.extend_from_slice(&scratch[..len]);
-        } else {
-            sample_buf.extend_from_slice(chunk);
+    offsets.push(0);
+    const SAMPLE: usize = 4;
+    let mut payload = Vec::with_capacity(SAMPLE * (PAGE_SIZE / 2));
+    let fits = encode_pages(raw, max_payload, |page| {
+        payload.extend_from_slice(page);
+        // The budget is bounded by the input size, which fits in u32.
+        offsets.push(payload.len() as u32);
+        if offsets.len() == SAMPLE + 1 && page_count > SAMPLE {
+            // Use the first four pages to size this same buffer for the rest of the pool.
+            let projected = payload.len().saturating_mul(page_count).div_ceil(SAMPLE);
+            let target = projected
+                .saturating_add(projected / 16)
+                .saturating_add(PAGE_SIZE)
+                .min(max_payload);
+            payload.reserve_exact(target.saturating_sub(payload.len()));
         }
-        if sample_buf.len() > max_payload {
-            return None;
-        }
-        offsets.push(u32::try_from(sample_buf.len()).ok()?);
-    }
-
-    let mut payload = if page_count > sample_pages {
-        let projected = sample_buf
-            .len()
-            .saturating_mul(page_count)
-            .div_ceil(sample_pages);
-        let target = projected
-            .saturating_add(projected / 16)
-            .saturating_add(PAGE_SIZE)
-            .min(max_payload);
-        let mut buf = Vec::with_capacity(target.max(sample_buf.len()));
-        buf.extend_from_slice(&sample_buf);
-        buf
-    } else {
-        sample_buf
-    };
-
-    for chunk in chunks {
-        if let Some(len) = lz4_compress_block(chunk, &mut table4, &mut table8, &mut scratch) {
-            payload.extend_from_slice(&scratch[..len]);
-        } else {
-            payload.extend_from_slice(chunk);
-        }
-        if payload.len() > max_payload {
-            return None;
-        }
-        offsets.push(u32::try_from(payload.len()).ok()?);
+    });
+    if !fits {
+        return None;
     }
 
     let capacity = ((budget - payload.len()) / PAGE_SIZE).min(CACHE_SLOTS);
@@ -889,11 +865,9 @@ mod tests {
         for raw in cases {
             let mut plan = Plan::default();
             plan.replace_code(raw.clone());
-            assert_eq!(
-                plan.needs_code_paging(),
-                PagedCode::try_compress(&raw).is_some()
-            );
-            if let Some(paged) = PagedCode::try_compress(&raw) {
+            let paged = PagedCode::try_compress(&raw);
+            assert_eq!(plan.needs_code_paging(), paged.is_some());
+            if let Some(paged) = paged {
                 let mut out = vec![0xDE, 0xAD, 0xBE, 0xEF];
                 paged.write_all(&mut out);
                 assert_eq!(&out[..4], &[0xDE, 0xAD, 0xBE, 0xEF]);

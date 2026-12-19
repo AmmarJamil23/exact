@@ -9,15 +9,30 @@ import AppKit
   host.routeOwners.mounts[id.node] = .init(generation: id.generation, pane: pane)
   let observation = pane.observe(\.safeAreaInsets) { view, _ in view.needsLayout = true }
   var queued = false
-  pane.onLayout = { [weak host, weak pane] in
+  pane.onLayout = { [weak host, weak pane, weak opening] in
     guard !queued else { return }
     queued = true
-    DispatchQueue.main.async { [weak host, weak pane] in
+    DispatchQueue.main.async { [weak host, weak pane, weak opening] in
       queued = false
-      guard let host, let pane, host.routeOwners.pane(id.node, id.generation) === pane else {
+      guard let host, !host.retired, let pane,
+        host.routeOwners.pane(id.node, id.generation) === pane
+      else {
         return
       }
-      host.reportRoute(id, content: pane)
+      // Bottom clearance can change without moving or resizing a single scene node.
+      if let opening, let window = pane.window,
+        let snapshot = host.snapshot, opening.matches(snapshot), let node = snapshot.node(id.node)
+      {
+        (host.dialogHostStorage as? MacDialogHost)?.resizeSheet(
+          window, opening, content: CGFloat(node.height))
+      }
+      // AppKit can stretch the root when resizing without a corresponding scene delta.
+      if host.reportRoute(id, content: pane), let scene = host.snapshot,
+        let view = host.views[id.node],
+        host.routeOwners.pane(id.node, id.generation) === pane
+      {
+        host.placeDialog(view, id.node, scene, pane)
+      }
     }
   }
   opening.detach = { [weak host, weak pane] in

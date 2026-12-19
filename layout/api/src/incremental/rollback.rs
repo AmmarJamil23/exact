@@ -80,6 +80,9 @@ impl LayoutJob {
     fn finish_end(&mut self) {
         if let Some(removed) = &mut self.tree.removed {
             removed.clear();
+            if removed.capacity() > 64 {
+                *removed = Vec::new();
+            }
         }
         self.clear_txn();
     }

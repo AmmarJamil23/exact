@@ -173,7 +173,11 @@ pub(crate) fn node(id: u8) -> Option<Lower> {
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
-            .filter(|f| *f != exact_plan::Stdlib::T && exact_core_eval::calls::supports(*f))
+            // Only the AppKit selection presenter supplies measured ranges, and `t` requires localization.
+            .filter(|f| {
+                !matches!(*f, exact_plan::Stdlib::T | exact_plan::Stdlib::RangeFrame)
+                    && exact_core_eval::calls::supports(*f)
+            })
             .map(|_| Literal);
     }
     if key == "slots.init"

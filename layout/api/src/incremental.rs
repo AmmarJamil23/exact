@@ -333,6 +333,12 @@ impl TxnState {
         if self.removed_on_commit.capacity() > KEPT {
             self.removed_on_commit = Vec::new();
         }
+        if self.retired.is_empty() && self.retired.capacity() > KEPT {
+            self.retired = Vec::new();
+        }
+        if self.retiring.is_empty() && self.retiring.capacity() > KEPT {
+            self.retiring = Vec::new();
+        }
         if self.scratch_heap.capacity() > KEPT {
             self.scratch_heap = BinaryHeap::new();
         }

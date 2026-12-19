@@ -911,7 +911,7 @@ fn horizontal_port<const LISTS: bool>(p: &Plan, id: NodesId, all_ltr: &mut Optio
     let mut scoped = true;
     crate::code::Scan::default().walk(&p.code_at(binding.expr), |step| {
         if step.op == Opcode::LoadSlot {
-            let id = exact_plan::SlotsId(step.operand as u32);
+            let id = exact_plan::SlotsId(step.args[0] as u32);
             let slot = p.slot(id);
             scoped &= slot.owner.is_none() && !slot.late && p.route_hold_slot() != Some(id);
         } else if step.op == Opcode::LoadDerive {

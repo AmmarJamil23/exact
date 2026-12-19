@@ -146,6 +146,7 @@ fn worker_session_reclaims_burst_queues_scroll_cache_and_url_buffer() {
         assert!(exact_worker_press(session.0, &t1, id_ptr, &mut queued));
         crate::captured::exact_shown_identity_release(id_ptr);
         let rev2 = take_unsettled(session.0, &wake);
+        assert!(s.pending_shown.lock().unwrap().is_empty());
         assert!(exact_worker_refuse(session.0, &receipt(&rev2)));
         assert!(exact_worker_resize(session.0, 420., 700., 16.));
         let whole_rev = wait_revision(session.0, &wake);

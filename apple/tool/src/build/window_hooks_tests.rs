@@ -282,7 +282,7 @@ component Huge
             && out.contains("CGFloat(2.4e2)")
             && out.contains("exact.route.3.pct.1")
             && out.contains("exact.route.3.fit.2")
-            && out.contains("$0.visit == visit")
+            && out.contains("fittedRouteDetent(self, visit, ")
             && out.contains(".large()")
             && out.contains("CGFloat(1e70)"),
         "{out}"

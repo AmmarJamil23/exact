@@ -1,5 +1,8 @@
 component App:
   state rows = range(80)
+  state tall = false
+  action resize:
+    tall = !tall
   view:
     column:
       button commandfor="review" command="show-modal" testId="ask":
@@ -13,3 +16,16 @@ component App:
             for i in rows key=i:
               row height=40:
                 text `Item ${i}`
+      button commandfor="fit" command="show-modal" testId="measure":
+        text "Measure"
+      dialog id="fit" width="100%" navigationDetent="fit-content" testId="fit":
+        column width="100%" height=(tall ? 268 : 180) testId="article":
+          button press=resize testId="grow":
+            text "Change height"
+          button commandfor="fit" command="close" position="absolute" bottom=0 testId="finish":
+            text "Finish"
+      button commandfor="standard" command="show-modal" testId="present":
+        text "Open standard sheet"
+      dialog id="standard" width="100%" height="50%" testId="standard":
+        button commandfor="standard" command="close" testId="dismiss":
+          text "Close"

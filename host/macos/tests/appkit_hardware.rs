@@ -274,6 +274,7 @@ fn seeded_text_area_undo_cannot_escape_the_edited_note() {
         include_str!("../../../apple/selection/TextReplacement.swift"),
         include_str!("../swift/ReplaceText.swift"),
         include_str!("../swift/PlainReplacement.swift"),
+        include_str!("FieldSelectionStub.swift"),
         include_str!("Replacement.swift"),
         include_str!("../swift/MarkdownImages.swift"),
         include_str!("ImageReplacement.swift"),

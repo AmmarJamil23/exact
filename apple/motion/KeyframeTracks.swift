@@ -229,42 +229,27 @@ extension AppleKeyframeTracks {
     extract: (MotionStopSpec) -> T?,
     lerp: (T, T, Double) -> T
   ) -> T? {
-    typealias Stop = (Double, MotionEasingSpec, T)
-    var prev2: Stop?
-    var prev: Stop?
-    var a: Stop?
-    var b: Stop?
+    typealias Stop = (offset: Double, easing: MotionEasingSpec, value: T)
+    var lower: Stop?
+    var upper: Stop?
     for stop in spec.stops {
-      guard let v = extract(stop) else { continue }
-      let off = Double(stop.offset)
-      if prev == nil && off > 0.0 { prev = (0.0, spec.easing, resting) }
-      let cur: Stop = (off, stop.easing ?? spec.easing, v)
-      if let p0 = prev, a == nil || p0.0 <= p {
-        a = p0
-        b = cur
-      }
-      prev2 = prev
-      prev = cur
+      guard let value = extract(stop) else { continue }
+      let offset = Double(stop.offset)
+      lower = upper
+      if lower == nil && offset > 0 { lower = (0, spec.easing, resting) }
+      upper = (offset, stop.easing ?? spec.easing, value)
+      // Offsets are ordered. At an exact match the last stop at this offset wins.
+      if lower != nil && offset > p { break }
     }
-    guard let last = prev else { return nil }
-    if last.0 < 1.0 {
-      let cur: Stop = (1.0, spec.easing, resting)
-      if a == nil || last.0 <= p {
-        a = last
-        b = cur
-      }
-      prev2 = last
-      prev = cur
+    guard var hi = upper else { return nil }
+    if hi.offset < 1 && (lower == nil || hi.offset <= p) {
+      lower = hi
+      hi = (1, spec.easing, resting)
     }
-    let end = prev!
-    if p >= 1.0, let p2 = prev2 {
-      if p2.0 >= 1.0 { return end.2 }
-      (a, b) = (p2, end)
-    }
-    let (lo, hi) = (a ?? end, b ?? end)
-    let span = hi.0 - lo.0
-    if span <= 0.0 { return p >= hi.0 ? hi.2 : lo.2 }
-    return lerp(lo.2, hi.2, lo.1.evaluate(at: (p - lo.0) / span))
+    guard let lo = lower else { return hi.value }
+    let span = hi.offset - lo.offset
+    if span <= 0 { return p >= hi.offset ? hi.value : lo.value }
+    return lerp(lo.value, hi.value, lo.easing.evaluate(at: (p - lo.offset) / span))
   }
 
   func buildTrack<T>(

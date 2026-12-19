@@ -5943,24 +5943,24 @@
     ],
     [
       "selection-change",
-      42
-    ],
-    [
-      "range-replacement",
-      43
-    ],
-    [
-      "wheel",
       44
     ],
     [
-      "history-swipe",
+      "range-replacement",
       45
+    ],
+    [
+      "wheel",
+      46
+    ],
+    [
+      "history-swipe",
+      47
     ]
   ],
   "geometry_events": [
-    ["resize", 46],
-    ["intersect", 47]
+    ["resize", 42],
+    ["intersect", 43]
   ],
   "native_field_events": [],
   "native_commands": {

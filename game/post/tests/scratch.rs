@@ -194,3 +194,31 @@ fn seeded_a_copied_payload_is_refused() {
         }
     }
 }
+
+#[test]
+fn ambient_occlusion_stays_within_four_call_levels() {
+    fn depth(module: &Module, f: &Function) -> usize {
+        let mut called = Vec::new();
+        calls(&f.body, &mut called);
+        1 + called
+            .into_iter()
+            .map(|h| depth(module, &module.functions[h]))
+            .max()
+            .unwrap_or(0)
+    }
+    let deepest = |source: &str| {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        module
+            .entry_points
+            .iter()
+            .filter(|entry| entry.name.starts_with("ao_"))
+            .map(|entry| depth(&module, &entry.function))
+            .max()
+            .unwrap()
+    };
+    let shader = text(post!(lit; builtins, AmbientOcclusion));
+    let levels = deepest(&shader);
+    assert!(levels <= 4, "ambient occlusion needs {levels} call levels");
+    let (centre, general) = crate::multipass_depth::GENERAL_CAMERA;
+    assert!(deepest(&shader.replace(centre, general)) > 4);
+}

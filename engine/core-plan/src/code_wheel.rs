@@ -12,7 +12,8 @@ pub fn wheel_consumption(plan: &exact_plan::Plan, id: exact_plan::ActionsId) -> 
             straight = false
         }
         Opcode::Command
-            if plan.str(ins.string.unwrap()) == "preventDefault" && policy != Some(true) =>
+            if plan.str(exact_plan::StrId(ins.args[0] as u32)) == "preventDefault"
+                && policy != Some(true) =>
         {
             policy = straight.then_some(true);
         }

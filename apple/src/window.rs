@@ -8,18 +8,18 @@ use crate::{read, Measure, PlatformMeasure, Session, SessionState, StyledMeasure
 use core::{ffi::c_void, ptr, slice};
 use exact_engine_api::{Engine, Viewport, WindowIntent};
 
-/// `Send + Sync` RAII guard wrapping a host C wake callback (`wake_ctx`, `wake_fn`, `wake_drop`)
-/// stored inside `Arc<WindowWaker>` so `wake_drop` runs *exactly once* when the last clone
-/// (including any in-flight `broadcast_fence` wake) drops (`LLP 1212.003` D1).
-pub(crate) struct WakeBox {
+/// Retain a host wake callback through all in-flight notifications (LLP 1212.003 D1).
+#[doc(hidden)]
+pub struct WakeBox {
     ctx: usize,
-    #[cfg_attr(not(exact_core_product), allow(dead_code))]
     wake: Option<unsafe extern "C" fn(*mut c_void)>,
     drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
 }
 
 impl WakeBox {
-    fn new(
+    /// # Safety
+    /// The callbacks must accept `ctx` on any thread until the last owner releases it.
+    pub unsafe fn new(
         ctx: *mut c_void,
         wake: Option<unsafe extern "C" fn(*mut c_void)>,
         drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
@@ -31,8 +31,7 @@ impl WakeBox {
         }
     }
 
-    #[cfg(exact_core_product)]
-    fn call(&self) {
+    pub fn call(&self) {
         if let Some(f) = self.wake {
             unsafe { f(self.ctx as *mut c_void) };
         }
@@ -59,24 +58,14 @@ pub struct WindowIo {
 
 #[doc(hidden)]
 pub unsafe fn read_optional_utf8(bytes: *const u8, len: usize) -> Option<String> {
-    if bytes.is_null() || len == 0 {
-        None
-    } else {
-        read(bytes, len).ok().map(str::to_owned)
-    }
+    read_utf8_slice(bytes, len)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 #[doc(hidden)]
 pub unsafe fn read_utf8_slice<'a>(bytes: *const u8, len: usize) -> Option<&'a str> {
-    if bytes.is_null() && len > 0 {
-        return None;
-    }
-    let slice = if len == 0 {
-        &[]
-    } else {
-        slice::from_raw_parts(bytes, len)
-    };
-    core::str::from_utf8(slice).ok()
+    read(bytes, len).ok()
 }
 
 #[doc(hidden)]
