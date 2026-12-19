@@ -67,6 +67,14 @@ use text_edit::{DriverText, TextEdit};
 pub use text_root::driver_text_root;
 use undo::{DriverUndo, UndoLog};
 
+fn set_member(set: &mut BTreeSet<SlotId>, slot: SlotId, present: bool) -> bool {
+    if present {
+        set.insert(slot)
+    } else {
+        set.remove(&slot)
+    }
+}
+
 fn captions_children(kind: LayoutKind) -> bool {
     matches!(
         kind,
@@ -341,13 +349,6 @@ impl CoreLayoutDriver {
                 map.remove(&slot);
             }
         }
-        fn restore_set(set: &mut BTreeSet<SlotId>, slot: SlotId, was: bool) {
-            if was {
-                set.insert(slot);
-            } else {
-                set.remove(&slot);
-            }
-        }
 
         match item {
             DriverUndo::Insert {
@@ -401,10 +402,11 @@ impl CoreLayoutDriver {
                 self.roots.insert(at.min(self.roots.len()), slot);
             }
             DriverUndo::RootRemoved { .. } => {}
-            DriverUndo::AbsAdded(slot) => restore_set(&mut self.abs_nodes, slot, false),
-            DriverUndo::AbsRemoved(slot) => restore_set(&mut self.abs_nodes, slot, true),
+            DriverUndo::Absolute(slot, was) => {
+                set_member(&mut self.abs_nodes, slot, was);
+            }
             DriverUndo::MathReader(slot, present) => {
-                restore_set(&mut self.math.as_mut().unwrap().nodes, slot, present)
+                set_member(&mut self.math.as_mut().unwrap().nodes, slot, present);
             }
             DriverUndo::InlineLines(slot, old) => {
                 restore(&mut self.inline.as_mut().unwrap().lines, slot, old);
@@ -415,8 +417,12 @@ impl CoreLayoutDriver {
             DriverUndo::Intrinsic(slot, old) => restore(&mut self.intrinsic, slot, old),
             DriverUndo::Reservation(slot, old) => restore(&mut self.reservations, slot, old),
             DriverUndo::TextRuns(slot, old) => restore(&mut self.text_runs, slot, old),
-            DriverUndo::Covered(slot, was) => restore_set(&mut self.covered, slot, was),
-            DriverUndo::DirtyButton(slot, was) => restore_set(&mut self.dirty_buttons, slot, was),
+            DriverUndo::Covered(slot, was) => {
+                set_member(&mut self.covered, slot, was);
+            }
+            DriverUndo::DirtyButton(slot, was) => {
+                set_member(&mut self.dirty_buttons, slot, was);
+            }
             DriverUndo::Keyed(key) => {
                 self.key_to_slot.remove(&key);
             }
@@ -663,20 +669,8 @@ impl CoreLayoutDriver {
     }
 
     fn set_abs(&mut self, slot: SlotId, is_abs: bool) {
-        if !is_abs && self.abs_nodes.is_empty() {
-            return;
-        }
-        let changed = if is_abs {
-            self.abs_nodes.insert(slot)
-        } else {
-            self.abs_nodes.remove(&slot)
-        };
-        if changed && self.txn_active {
-            self.undo.push(if is_abs {
-                DriverUndo::AbsAdded(slot)
-            } else {
-                DriverUndo::AbsRemoved(slot)
-            });
+        if set_member(&mut self.abs_nodes, slot, is_abs) && self.txn_active {
+            self.undo.push(DriverUndo::Absolute(slot, !is_abs));
         }
     }
 

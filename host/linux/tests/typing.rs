@@ -418,3 +418,42 @@ fn a_focused_field_shows_where_the_next_key_goes() {
     host.frame().unwrap();
     assert_eq!(caret(&host), [0i32; 0]);
 }
+
+#[test]
+fn a_long_field_matches_the_full_line_clipped_at_the_caret() {
+    use exact_linux::frame::{Clip, SQUARE};
+    use exact_linux::paint::{paint, View, INK};
+    use exact_linux::{font, Rect};
+    use std::collections::HashMap;
+
+    let host = support::boot(
+        r#"component App:
+  view:
+    column:
+      input testId="title" aria-label="Title" width=100 height=32
+      input testId="code" aria-label="Code" type="password" width=100 height=32
+"#,
+        (100, 64),
+    );
+    let text = "Wi界é i".repeat(64);
+    let mask = "*".repeat(text.chars().count());
+    for (name, line, top) in [("title", &text, 0), ("code", &mask, 32)] {
+        let id = host.find(name).unwrap();
+        let mut expected = paint(&host.view()).frame;
+        // The 92 inner pixels end with the caret at column 95.
+        let clip = Clip::to(Rect::snap(4., (top + 1) as f32, 92., 30.));
+        let x = 95 - (font::width(line) as i32 + 1);
+        expected.text(line, x, top + 7, 1, clip, INK);
+        let caret = Rect::snap(95., (top + 8) as f32, 1., 16.);
+        expected.fill(caret, SQUARE, clip, INK);
+        let actual = paint(&View {
+            typed: &HashMap::from([(id, text.clone())]),
+            caret: Some(id),
+            ..host.view()
+        });
+        assert!(
+            actual.frame == expected,
+            "{name} differs from the clipped line"
+        );
+    }
+}

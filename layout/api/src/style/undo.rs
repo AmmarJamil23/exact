@@ -919,28 +919,42 @@ impl SimpleTree {
     pub(crate) fn will_grow_slots(&self) -> bool {
         self.free.is_empty()
     }
-    /// Shrink trailing empty slots after a burst drops and sort `free` so persistent
-    /// allocations reuse low indices instead of pinning high pages.
-    pub(crate) fn trim_post_burst(&mut self) {
-        let mut popped = false;
-        while self.slots.last().is_some_and(|(_, node)| node.is_none()) {
-            let (gen, _) = self.slots.pop().unwrap();
-            self.min_generation = self.min_generation.max(gen);
-            popped = true;
+    /// Rebuild the free list from high to low so the next insert takes the
+    /// lowest hole. Only a committed turn can change the order of reuse.
+    pub(crate) fn trim_post_burst(&mut self, start: bool, commit: bool) -> bool {
+        if start && commit && !self.free.is_empty() {
+            self.free.clear();
+            self.trim_cursor = self.slots.len() as u32;
         }
-        if popped {
-            let len = self.slots.len() as u32;
-            self.free.retain(|&i| i < len);
+        if !start && self.trim_cursor == 0 {
+            return true;
         }
-        self.free.sort_unstable_by(|a, b| b.cmp(a));
-        let keep = (self.slots.len() + 32).max(64);
-        if self.slots.capacity() > keep * 2 {
-            self.slots.shrink_to(keep);
+        let stop = self.trim_cursor.saturating_sub(256);
+        while self.trim_cursor > stop {
+            self.trim_cursor -= 1;
+            let i = self.trim_cursor as usize;
+            let (generation, node) = &self.slots[i];
+            if node.is_none() {
+                if i + 1 == self.slots.len() {
+                    self.min_generation = self.min_generation.max(*generation);
+                    self.slots.pop();
+                } else {
+                    self.free.push(self.trim_cursor);
+                }
+            }
         }
-        let free_keep = (self.free.len() + 32).max(64);
-        if self.free.capacity() > free_keep * 2 {
-            self.free.shrink_to(free_keep);
+        if stop != 0 {
+            return false;
         }
+        fn shrink<T>(buffer: &mut Vec<T>) {
+            let keep = (buffer.len() + 32).max(64);
+            if buffer.capacity() > keep * 2 {
+                buffer.shrink_to(keep);
+            }
+        }
+        shrink(&mut self.slots);
+        shrink(&mut self.free);
+        true
     }
     /// Remove a single node while capturing everything needed for exact O(1) rollback.
     /// Its children are orphaned after, by `orphan_children`.

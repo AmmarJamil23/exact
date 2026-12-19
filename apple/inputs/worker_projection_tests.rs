@@ -287,7 +287,7 @@ fn text_updates_skip_static_identifiers_and_plain_scroll_queries() {
         let scroll = node(&revision, exact_scene::flag::SCROLLS);
         assert_eq!(first.identifier_visits, 2);
         assert_eq!(
-            first.quiet()[&scroll.node],
+            *mac::lookup(&first.quiet, scroll.node).unwrap(),
             (f64::NEG_INFINITY, f64::INFINITY)
         );
         for count in 1..=2 {
@@ -299,7 +299,7 @@ fn text_updates_skip_static_identifiers_and_plain_scroll_queries() {
             let next = visible(s);
             assert_eq!(next.identifier_visits, 0);
             assert!(next.shares_identifiers(&first));
-            assert!(ptr::eq(first.quiet(), next.quiet()));
+            assert!(Arc::ptr_eq(&first.quiet, &next.quiet));
         }
         exact_worker_free(s);
     }
@@ -344,12 +344,12 @@ fn mounted_scroll_and_literal_name_appear_and_retire_together() {
                 let scroll = node(&rev, exact_scene::flag::SCROLLS);
                 assert_eq!(update, (scroll.node, 4));
                 assert_eq!(
-                    frame.quiet()[&scroll.node],
+                    *mac::lookup(&frame.quiet, scroll.node).unwrap(),
                     (f64::NEG_INFINITY, f64::INFINITY)
                 );
             } else {
                 assert_eq!(update, (0, 0));
-                assert!(frame.quiet().is_empty());
+                assert!(frame.quiet.is_empty());
             }
         }
         exact_apple_session::identifiers::exact_identifier_cursor_free(cursor.cast());
@@ -392,10 +392,21 @@ fn a_virtual_list_refreshes_its_quiet_interval_on_the_same_scroll_node() {
         let jump = wait_revision(s, &wake);
         assert!(revision_texts(&jump).iter().any(|text| text == "50"));
         let second = visible(s);
-        assert!(first.quiet().contains_key(&scroll));
-        assert!(!second.quiet().contains_key(&scroll));
+        assert!(mac::lookup(&first.quiet, scroll).is_some());
+        assert!(mac::lookup(&second.quiet, scroll).is_none());
         exact_worker_free(s);
     }
+}
+
+#[test]
+fn projection_reuses_only_a_complete_match() {
+    let old = mac::project(None, [1, 2, 3].into_iter());
+    let next = |rows: &[u32]| mac::project(Some(&old), rows.iter().copied());
+    assert!(Arc::ptr_eq(&old, &next(&[1, 2, 3])));
+    for rows in [&[1, 2][..], &[1, 4, 5], &[1, 2, 3, 4], &[]] {
+        assert_eq!(&*next(rows), rows);
+    }
+    assert_eq!(&*old, &[1, 2, 3]);
 }
 
 #[cfg(all(exact_host_appkit, exact_native))]
@@ -407,7 +418,7 @@ fn virtual_list_steady_scroll_reuses_quiet_table_and_skips_unchanged_identifiers
     let plan = contract::compile(
         r#"component App
   view
-    list listStyle="none" virtualized=true height=120 estimated-item-height=40
+    list testId="rows" listStyle="none" virtualized=true height=120 estimated-item-height=40
       for item in range(100) key=item
         text `${item}` height=40
 "#,
@@ -427,6 +438,7 @@ fn virtual_list_steady_scroll_reuses_quiet_table_and_skips_unchanged_identifiers
             ptr::from_mut(&mut calls).cast(),
             count_ids,
         );
+        assert_eq!(calls, 1);
         let mut frames = Vec::new();
         for offset in [1200., 2000., 2800.] {
             let h = rev.header;
@@ -451,8 +463,10 @@ fn virtual_list_steady_scroll_reuses_quiet_table_and_skips_unchanged_identifiers
             assert!(slack >= 0.0);
             frames.push(visible(s));
         }
-        assert!(ptr::eq(frames[0].quiet(), frames[1].quiet()));
-        assert!(ptr::eq(frames[1].quiet(), frames[2].quiet()));
+        for pair in frames.windows(2) {
+            assert!(Arc::ptr_eq(&pair[0].quiet, &pair[1].quiet));
+            assert!(Arc::ptr_eq(&pair[0].list_rows, &pair[1].list_rows));
+        }
         exact_apple_session::identifiers::exact_identifier_cursor_free(cursor.cast());
         exact_worker_free(s);
     }

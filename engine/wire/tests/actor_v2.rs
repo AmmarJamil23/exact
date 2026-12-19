@@ -205,7 +205,9 @@ if (reMsg.length !== expectedMsg.length || reMsg.some((b, i) => b !== expectedMs
 }}
 const reply = new Uint8Array({reply:?});
 const {{ kind, body }} = decodeMessage(reply);
-const encoded = encodeMessage(kind, body);
+let reads = 0;
+const encoded = encodeMessage(kind, {{ ...body, get error_text() {{ reads++; return body.error_text; }} }});
+if (reads !== 1) throw new Error("read the reply text " + reads + " times");
 if (body.error_text !== "échec" || encoded.length !== reply.length || encoded.some((b, i) => b !== reply[i])) {{
   throw new Error("reply payload or text changed");
 }}
@@ -391,15 +393,39 @@ fn zero_copy_frame_encode_and_decode_match_owned_codecs() {
     .encode()
     .unwrap();
     assert_eq!(buf, owned);
-    assert_eq!(
-        StatelessCall::decode_frame_ref(&buf, &budget).unwrap(),
-        (7, 13, "fetchFeed", &b"[1,2,3]"[..])
-    );
+    let call = StatelessCall::decode_frame_ref(&buf, &budget).unwrap();
+    assert_eq!(call, (7, 13, "fetchFeed", &b"[1,2,3]"[..]));
+    assert!(buf.as_ptr_range().contains(&call.2.as_ptr()));
+    assert!(buf.as_ptr_range().contains(&call.3.as_ptr()));
+    for limit in [
+        DecodeBudget {
+            max_text: 8,
+            ..budget
+        },
+        DecodeBudget {
+            max_bytes: 6,
+            ..budget
+        },
+        DecodeBudget {
+            max_alloc_bytes: 8,
+            ..budget
+        },
+    ] {
+        assert!(matches!(
+            StatelessCall::decode_frame_ref(&buf, &limit),
+            Err(WireError::Budget(_))
+        ));
+    }
     assert!(matches!(
         StatelessReply::decode_frame_ref(&buf, &budget),
         Err(WireError::UnknownMessage(_))
     ));
 
+    buf.push(0);
+    assert_eq!(
+        StatelessCall::decode_frame_ref(&buf, &budget),
+        Err(WireError::TrailingBytes { remaining: 1 })
+    );
     buf.clear();
     StatelessReply::encode_frame_into(&mut buf, 7, false, &[], "boom").unwrap();
     let owned_reply = Message::StatelessReply(StatelessReply {

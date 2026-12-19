@@ -987,10 +987,7 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             let mut meta = session.meta.0.lock().unwrap();
             let frame = meta.appkit.visible.as_ref().unwrap();
             assert!(frame.shown.is_some());
-            assert!(
-                frame.quiet().is_empty(),
-                "static text has no scroll interval"
-            );
+            assert!(frame.quiet.is_empty(), "static text has no scroll interval");
             // A newer, empty frame must not leak into the current projection.
             meta.appkit.pending = Some(Arc::new(mac::Frame::default()));
         }

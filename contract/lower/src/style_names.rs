@@ -459,43 +459,19 @@ pub fn renamed_token(value: &str, rows: &[StyleId]) -> Option<(&'static str, &'s
     if bytes.len() < 6 {
         return None;
     }
-    let special = rows.iter().any(|r| {
-        matches!(
-            r,
-            StyleId::Transition
-                | StyleId::LayoutTransition
-                | StyleId::CornerShape
-                | StyleId::TextDecorationLine
-                | StyleId::AnimationTimeline
-        )
-    });
-    if !special {
-        // Only `-apple-system-fill` (18 B) and `platform-color(` (15 B) apply outside the
-        // five special rows above; both require a hyphen and at least 15 bytes.
-        if bytes.len() < 15 || !bytes.contains(&b'-') {
-            return None;
-        }
-    } else if !bytes.iter().any(|&b| b == b'-' || b == b'(') {
+    if !bytes.contains(&b'-') && !bytes.contains(&b'(') {
         return None;
     }
-    // A `url(…)` holds a reference, an author's own name (D5); its contents
-    // are not read, nor a `#name` anywhere.
-    let has_upper = bytes.iter().any(u8::is_ascii_uppercase);
-    let has_url = bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"url("));
-    let owned;
-    let lower: &str = if !has_upper && !has_url {
-        value
+    // A URL holds an author's reference. Its contents are never style tokens.
+    let mut lower = if bytes.iter().any(u8::is_ascii_uppercase) {
+        std::borrow::Cow::Owned(value.to_ascii_lowercase())
     } else {
-        let mut s = value.to_ascii_lowercase();
-        if has_url {
-            while let Some(at) = s.find("url(") {
-                let end = s[at..].find(')').map_or(s.len(), |e| at + e + 1);
-                s.replace_range(at..end, " ");
-            }
-        }
-        owned = s;
-        &owned
+        std::borrow::Cow::Borrowed(value)
     };
+    while let Some(at) = lower.find("url(") {
+        let end = lower[at..].find(')').map_or(lower.len(), |e| at + e + 1);
+        lower.to_mut().replace_range(at..end, " ");
+    }
     let word = |c: Option<char>| {
         c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '#'))
     };
@@ -509,124 +485,6 @@ pub fn renamed_token(value: &str, rows: &[StyleId]) -> Option<(&'static str, &'s
                 !word(before) && (old.ends_with('(') || !word(after))
             })
         })
-}
-
-/// Per-compilation reusable kernel probe and validated literal cache (`P12`).
-#[derive(Default)]
-pub(crate) struct StyleValidationCache {
-    probe: exact_kernel_style::StyleProps,
-    linked: bool,
-    valid_num: std::collections::HashSet<(StyleId, u64)>,
-    valid_str: HashMap<StyleId, std::collections::HashSet<Box<str>>>,
-}
-
-impl StyleValidationCache {
-    #[inline]
-    fn ensure_linked(&mut self) {
-        if !self.linked {
-            exact_kernel_style::style::link_backdrop_filter();
-            exact_kernel_style::style::link_segments();
-            exact_kernel_style::style::link_wide_colors();
-            exact_kernel_style::timeline::link();
-            self.linked = true;
-        }
-    }
-
-    #[inline]
-    pub(crate) fn all_valid(
-        &self,
-        rows: &[StyleId],
-        num_lit: Option<f64>,
-        value: &contract_syntax::Expr,
-    ) -> bool {
-        if let Some(n) = num_lit {
-            let bits = n.to_bits();
-            rows.iter()
-                .all(|row| self.valid_num.contains(&(*row, bits)))
-        } else if let contract_syntax::Expr::Str(s, _) = value {
-            rows.iter().all(|row| {
-                self.valid_str
-                    .get(row)
-                    .is_some_and(|set| set.contains(s.as_str()))
-            })
-        } else {
-            false
-        }
-    }
-
-    #[inline]
-    fn record_valid(
-        &mut self,
-        rows: &[StyleId],
-        num_lit: Option<f64>,
-        value: &contract_syntax::Expr,
-    ) {
-        if let Some(n) = num_lit {
-            let bits = n.to_bits();
-            for row in rows {
-                self.valid_num.insert((*row, bits));
-            }
-        } else if let contract_syntax::Expr::Str(s, _) = value {
-            for row in rows {
-                self.valid_str
-                    .entry(*row)
-                    .or_default()
-                    .insert(Box::from(s.as_str()));
-            }
-        }
-    }
-
-    pub(crate) fn check_rows(
-        cache: Option<&std::cell::RefCell<Self>>,
-        rows: &[StyleId],
-        v: &exact_kernel_style::StyleValue,
-        num_lit: Option<f64>,
-        value: &contract_syntax::Expr,
-    ) -> Result<(), (StyleId, Option<exact_kernel_style::StyleValueError>)> {
-        let mut local_probe = None;
-        let mut guard = cache.map(|c| c.borrow_mut());
-        if let Some(c) = guard.as_deref_mut() {
-            c.ensure_linked();
-        } else {
-            exact_kernel_style::style::link_backdrop_filter();
-            exact_kernel_style::style::link_segments();
-            exact_kernel_style::style::link_wide_colors();
-            exact_kernel_style::timeline::link();
-        }
-        for &row in rows {
-            if v.unsets(row) {
-                continue;
-            }
-            if matches!(v, exact_kernel_style::StyleValue::Text(t) if t.trim().eq_ignore_ascii_case("inherit"))
-            {
-                return Err((row, None));
-            }
-            if matches!(row, StyleId::Width | StyleId::Height)
-                && matches!(v, exact_kernel_style::StyleValue::Text(t) if {
-                    let t = t.trim();
-                    t.eq_ignore_ascii_case("min-content")
-                        || t.eq_ignore_ascii_case("max-content")
-                        || t.eq_ignore_ascii_case("fit-content")
-                })
-            {
-                continue;
-            }
-            let res = if let Some(c) = guard.as_deref_mut() {
-                c.probe.set_dynamic(row, v)
-            } else {
-                local_probe
-                    .get_or_insert_with(exact_kernel_style::StyleProps::default)
-                    .set_dynamic(row, v)
-            };
-            if let Err(e) = res {
-                return Err((row, Some(e)));
-            }
-        }
-        if let Some(c) = guard.as_deref_mut() {
-            c.record_valid(rows, num_lit, value);
-        }
-        Ok(())
-    }
 }
 
 #[test]

@@ -83,17 +83,11 @@ impl CoreLayoutDriver {
     }
 
     pub(crate) fn apply_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {
-        let present = self.covered.contains(&id);
-        if present == covered {
+        if !set_member(&mut self.covered, id, covered) {
             return Ok(());
         }
         if self.txn_active {
-            self.undo.push(DriverUndo::Covered(id, present));
-        }
-        if covered {
-            self.covered.insert(id);
-        } else {
-            self.covered.remove(&id);
+            self.undo.push(DriverUndo::Covered(id, !covered));
         }
         self.restyle_slot(id)?;
         Ok(())

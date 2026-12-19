@@ -345,7 +345,7 @@ pub(crate) fn check_paragraph_dirs(tag: &str, attrs: &[Attr]) -> Result<(), Lowe
     )
 }
 impl crate::Lowerer<'_> {
-    /// `check_style_value` with this lowering's shapes and compile-local probe cache.
+    /// `check_style_value` with this lowering's shapes.
     pub(crate) fn check_style(
         &self,
         a: &Attr,
@@ -354,18 +354,8 @@ impl crate::Lowerer<'_> {
         fonts: &[FontUse],
         scope: &Scope,
     ) -> Result<(), LowerError> {
-        let cache = Some(&self.fn_budget.style_cache);
         let check = |attr: &Attr| {
-            check_style_value_with(
-                &self.cx,
-                attr,
-                rows,
-                ty,
-                fonts,
-                scope,
-                &self.types.shapes,
-                cache,
-            )
+            check_style_value(&self.cx, attr, rows, ty, fonts, scope, &self.types.shapes)
         };
         check(a)?;
         if matches!(rows.first(), Some(StyleId::RowGap | StyleId::ColumnGap)) && ty.is_string() {
@@ -409,19 +399,6 @@ pub(crate) fn check_style_value(
     scope: &Scope,
     shapes: &Shapes,
 ) -> Result<(), LowerError> {
-    check_style_value_with(cx, a, rows, ty, fonts, scope, shapes, None)
-}
-#[allow(clippy::too_many_arguments)]
-fn check_style_value_with(
-    cx: &crate::cx::LowerCx,
-    a: &Attr,
-    rows: &[StyleId],
-    ty: &Ty,
-    fonts: &[FontUse],
-    scope: &Scope,
-    shapes: &Shapes,
-    cache: Option<&std::cell::RefCell<crate::style_names::StyleValidationCache>>,
-) -> Result<(), LowerError> {
     if a.name == "-exact-safe-area-ignore" {
         return safe_area_ignore(&a.value).map(|_| ());
     }
@@ -436,17 +413,16 @@ fn check_style_value_with(
             Expr::Number(..) => Ty::Number,
             _ => Ty::String,
         };
-        style_value(cx, alt, rows, &ty, fonts, scope, shapes, syntax, cache)
+        style_value(cx, alt, rows, &ty, fonts, scope, shapes, syntax)
     };
     crate::theme::measure_row(cx, a, rows, ty.is_string(), &check)?;
     // A name the design lacks, or a colour token in another row (LLP 1121 D3).
-    style_value(cx, a, rows, ty, fonts, scope, shapes, syntax, cache).map_err(|e| {
+    style_value(cx, a, rows, ty, fonts, scope, shapes, syntax).map_err(|e| {
         crate::theme::token_error(cx, a, rows, e, |value| {
             check(&Attr { value, ..a.clone() }).is_ok()
         })
     })
 }
-#[allow(clippy::too_many_arguments)]
 fn style_value(
     cx: &crate::cx::LowerCx,
     a: &Attr,
@@ -456,7 +432,6 @@ fn style_value(
     scope: &Scope,
     shapes: &Shapes,
     syntax: StyleSyntax,
-    cache: Option<&std::cell::RefCell<crate::style_names::StyleValidationCache>>,
 ) -> Result<(), LowerError> {
     match syntax {
         StyleSyntax::ContentVisibility => {
@@ -469,7 +444,7 @@ fn style_value(
         if let Some(sides) = super::shorthands::sides(&a.name, &a.value)? {
             for (row, value) in rows.iter().zip(sides) {
                 let side = Attr { value, ..a.clone() };
-                check_style_value_with(
+                check_style_value(
                     cx,
                     &side,
                     std::slice::from_ref(row),
@@ -477,7 +452,6 @@ fn style_value(
                     fonts,
                     scope,
                     shapes,
-                    cache,
                 )?;
             }
             return Ok(());
@@ -731,50 +705,50 @@ fn style_value(
                 span,
             );
         }
-        let num_lit = numeric_literal(value);
-        if cache.is_some_and(|c| c.borrow().all_valid(rows, num_lit, value)) {
-            let Some(next) = pending.pop() else {
-                return Ok(());
-            };
-            current = next;
-            continue;
-        }
         // The compiler checks every row's grammar (LLP 1053.000 §2).
-        let literal = if let Some(n) = num_lit {
-            Some(StyleValue::Number(n))
-        } else {
-            match value {
-                Expr::Str(s, _) => Some(
-                    if s.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
-                        .eq_ignore_ascii_case("auto")
-                        && !rows.iter().all(|row| !row.enum_names().is_empty())
-                    {
-                        StyleValue::Auto
-                    } else if let Some(pct) = s.strip_suffix('%').and_then(exact_num::css_f64) {
-                        StyleValue::Percent(pct)
-                    } else {
-                        StyleValue::Text(s.as_str().into())
-                    },
-                ),
-                Expr::Bool(b, _) => {
-                    return err(
-                        "lower-attr-value",
-                        format!(
-                            "`{}={b}` — a style value is a number or a string, not a bool",
-                            a.name
-                        ),
-                        span,
-                    )
-                }
-                _ => None,
+        let literal = match value {
+            expr if numeric_literal(expr).is_some() => {
+                Some(StyleValue::Number(numeric_literal(expr).unwrap()))
             }
+            Expr::Str(s, _) => Some(
+                // A keyword row's `auto` stays text (as in the runner): an
+                // enum's, or one of a row of keyword bits (`-exact-safe-area`).
+                // Other codecs retain their existing dimension/keyword handling.
+                // A keyword is ASCII case-insensitive, as the runner reads it.
+                if s.trim_matches(['\t', '\n', '\u{c}', '\r', ' '])
+                    .eq_ignore_ascii_case("auto")
+                    && !rows.iter().all(|row| !row.enum_names().is_empty())
+                {
+                    StyleValue::Auto
+                } else if let Some(pct) = s.strip_suffix('%').and_then(exact_num::css_f64) {
+                    StyleValue::Percent(pct)
+                } else {
+                    StyleValue::Text(s.as_str().into())
+                },
+            ),
+            Expr::Bool(b, _) => {
+                return err(
+                    "lower-attr-value",
+                    format!(
+                        "`{}={b}` — a style value is a number or a string, not a bool",
+                        a.name
+                    ),
+                    span,
+                )
+            }
+            _ => None,
         };
         match literal {
             Some(v) => {
-                if let Err((_, err_opt)) = crate::style_names::StyleValidationCache::check_rows(
-                    cache, rows, &v, num_lit, value,
-                ) {
-                    let Some(e) = err_opt else {
+                let mut cache = cx.style_cache.borrow_mut();
+                for row in rows {
+                    // `unset`, or `inherit` on an inherited row: the row is
+                    // cleared where it binds.
+                    if v.unsets(*row) {
+                        continue;
+                    }
+                    if matches!(&v, StyleValue::Text(t) if t.trim().eq_ignore_ascii_case("inherit"))
+                    {
                         return err(
                             "lower-attr-value",
                             format!(
@@ -783,42 +757,55 @@ fn style_value(
                             ),
                             span,
                         );
-                    };
-                    // @ref LLP 1116.014 D1 — the edit leads when the fix is one.
-                    if let Some(edit) = edits::value_edit(&a.name, value, rows, &e) {
-                        return err("lower-attr-value", edit, span);
                     }
-                    let hint = (a.name == "position"
-                        && matches!(value, Expr::Str(t, _) if t.trim() == "fixed"))
-                    .then(|| {
-                        "; `fixed` is not a row (LLP 1001): pin a box to the viewport \
-                         with `absolute`, directly inside a viewport-sized root that \
-                         does not scroll (its content scrolls in a `scroll` beside it)"
-                            .to_string()
-                    })
-                    .or_else(|| match value {
-                        Expr::Str(t, _) if rows == [StyleId::PressHaptic] && matches!(t.as_str(), "success" | "warning" | "error") => {
-                            Some(format!("; \"{t}\" is an outcome, which a press has not had at touch-down: play it from the action that has it, `haptic(\"{t}\")`"))
+                    if matches!(*row, StyleId::Width | StyleId::Height)
+                        && matches!(&v, StyleValue::Text(t) if ["min-content", "max-content", "fit-content"]
+                            .iter().any(|name| t.trim().eq_ignore_ascii_case(name)))
+                    {
+                        continue;
+                    }
+                    if let Err(e) = cache.check(*row, &v) {
+                        // @ref LLP 1116.014 D1 — the edit leads when the fix is one.
+                        if let Some(edit) = edits::value_edit(&a.name, value, rows, &e) {
+                            return err("lower-attr-value", edit, span);
                         }
-                        Expr::Str(t, _) => {
-                            edits::role_hint(t, false).map(|e| format!("; {}", e.clause()))
-                        }
-                        _ => None,
-                    });
-                    return err(
-                        "lower-attr-value",
-                        format!(
-                            "`{}={}` is not a valid `{}`: {}{}",
-                            a.name,
-                            literal_text(value),
-                            a.name,
-                            crate::svg::animation_reason(&e, value)
-                                .or_else(|| named(&e, &v).map(String::from))
-                                .unwrap_or_else(|| describe(&e)),
-                            hint.unwrap_or_default()
-                        ),
-                        span,
-                    );
+                        // A viewport-pinned box. A pixel row
+                        // takes `14px` as CSS does (LLP 1102 §3.10), and a maximum takes
+                        // `none` (§3.11), so neither needs a hint here.
+                        let hint = (a.name == "position"
+                            && matches!(value, Expr::Str(t, _) if t.trim() == "fixed"))
+                        .then(|| {
+                            "; `fixed` is not a row (LLP 1001): pin a box to the viewport \
+                             with `absolute`, directly inside a viewport-sized root that \
+                             does not scroll (its content scrolls in a `scroll` beside it)"
+                                .to_string()
+                        })
+                        .or_else(|| match value {
+                            // A notification haptic reports a task's outcome, which a
+                            // press has not had at touch-down.
+                            Expr::Str(t, _) if rows == [StyleId::PressHaptic] && matches!(t.as_str(), "success" | "warning" | "error") => {
+                                Some(format!("; \"{t}\" is an outcome, which a press has not had at touch-down: play it from the action that has it, `haptic(\"{t}\")`"))
+                            }
+                            Expr::Str(t, _) => {
+                                edits::role_hint(t, false).map(|e| format!("; {}", e.clause()))
+                            }
+                            _ => None,
+                        });
+                        return err(
+                            "lower-attr-value",
+                            format!(
+                                "`{}={}` is not a valid `{}`: {}{}",
+                                a.name,
+                                literal_text(value),
+                                a.name,
+                                crate::svg::animation_reason(&e, value)
+                                    .or_else(|| named(&e, &v).map(String::from))
+                                    .unwrap_or_else(|| describe(&e)),
+                                hint.unwrap_or_default()
+                            ),
+                            span,
+                        );
+                    }
                 }
             }
             None if std::ptr::eq(value, &a.value)

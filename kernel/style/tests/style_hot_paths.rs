@@ -3,55 +3,10 @@ use exact_kernel_style::generated::{NodeType, PropId, StyleId, StyleMask, StyleP
 use exact_kernel_style::props::PropValue;
 use exact_kernel_style::style::StyleValue;
 use exact_kernel_style::style_tree::{StyleOp, StyleTree};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
 
-struct CountingAlloc;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, new_size) };
-        if !next.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, usize, usize, u128) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    ALLOC_BYTES.store(0, Ordering::SeqCst);
-    ENABLED.store(true, Ordering::SeqCst);
-    let t0 = Instant::now();
-    let out = f();
-    let ns = t0.elapsed().as_nanos();
-    ENABLED.store(false, Ordering::SeqCst);
-    (
-        out,
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        ALLOC_BYTES.load(Ordering::SeqCst),
-        ns,
-    )
-}
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+use allocations::measure;
 
 fn build_deep_tree(count: u32, with_relative: bool) -> StyleTree {
     let mut tree = StyleTree::new();
@@ -103,15 +58,12 @@ fn build_deep_tree(count: u32, with_relative: bool) -> StyleTree {
             });
         }
     }
-    // Build a 10-deep tree of fanout groups.
-    let group_size = (count / 10).max(2);
     for id in 1..=count {
         let start = id * 2;
         if start <= count {
             let children: Vec<u32> = (start..=(start + 1).min(count)).collect();
             ops.push(StyleOp::SetChildren { id, children });
         }
-        let _ = group_size;
     }
     ops.push(StyleOp::AttachRoot { id: 1 });
     tree.apply(&ops).unwrap();
@@ -167,6 +119,32 @@ fn dimension_and_relative_parsing_preserves_exact_semantics() {
         exact_kernel_style::style::Dimension::Points(12.5)
     );
     assert_eq!(tree.find_first_by_test_id("target-row"), Some(31));
+}
+
+#[test]
+fn relative_lengths_follow_the_new_parent_before_the_old_list_is_cleared() {
+    let mut tree = build_deep_tree(7, true);
+    let mut patch = StyleProps::default();
+    patch
+        .set_dynamic(StyleId::PaddingTop, &StyleValue::Text("1em".into()))
+        .unwrap();
+    tree.apply(&[
+        StyleOp::SetStyle {
+            id: 7,
+            patch: Box::new(patch),
+        },
+        StyleOp::SetChildren {
+            id: 2,
+            children: vec![4, 5, 7],
+        },
+    ])
+    .unwrap();
+    let child = tree.node(7).unwrap();
+    assert_eq!(child.parent, Some(2));
+    assert_eq!(
+        child.style.padding_top,
+        exact_kernel_style::style::Dimension::Points(18.0)
+    );
 }
 
 #[test]
@@ -256,5 +234,17 @@ fn bench_kernel_style_hot_paths() {
     println!(
         "BENCH style_tree_computed_512x20: total_us={:.1} allocs={q_allocs} bytes={q_bytes}",
         q_ns as f64 / 1000.0,
+    );
+    assert!(
+        allocs <= 3 * iters,
+        "{allocs} allocations for plain lengths"
+    );
+    assert!(
+        r_allocs <= 4 * 50,
+        "{r_allocs} allocations for relative rows"
+    );
+    assert!(
+        p_allocs <= 1,
+        "{p_allocs} allocations without relative rows"
     );
 }

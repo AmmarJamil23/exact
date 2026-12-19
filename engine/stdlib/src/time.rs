@@ -19,13 +19,7 @@ pub fn iso_date(s: &str) -> Option<(i64, i64, i64)> {
     let max_day = match m {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
-        2 => {
-            if leap {
-                29
-            } else {
-                28
-            }
-        }
+        2 => 28 + i64::from(leap),
         _ => return None,
     };
     (d >= 1 && d <= max_day).then_some((y, m, d))

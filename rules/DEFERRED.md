@@ -99,6 +99,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
+  Both arms remain subject to target admission in the beta. Reopen selection
+  after beta once every reader shares one resolved tree, both arms pass the
+  language checks now in lowering, and the migration preserves plan bytes,
+  web output and diagnostics across the app corpus.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
@@ -175,9 +180,9 @@ Without one of the two, a reviewer refuses the change.
   `press`. Refuse reads on UIKit and Android until they can distinguish
   pointer clicks from keyboard and assistive activation.
 
-- **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
+- **Beta Notes voice notes on iOS and the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
-  pending the owner's ratification. An app-owned web provider may read,
+  pending the owner's ratification. An app-owned provider on iOS or the web may read,
   retry and discard a finished `@exact/media` recording through the
   session's temporary app files. Speech recognition and persistent storage
   remain outside this waiver.

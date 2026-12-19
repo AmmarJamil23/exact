@@ -235,7 +235,7 @@ fn small_post_burst_scroll_reuses_low_slots_and_bounds_retention() {
     let burst = mount_burst(&mut session, root, 1_000, 0);
     unmount_burst(&mut session, burst);
 
-    // Maintain a small sliding window (below the 16 KiB pending-edits threshold) across 30 steps.
+    // Each window fits below the 16 KiB threshold for bulk edits.
     let mut active = Vec::new();
     let mut max_slot = 0u32;
     let mut after_warmup = 0isize;
@@ -274,6 +274,10 @@ fn small_post_burst_scroll_reuses_low_slots_and_bounds_retention() {
         }
     }
     let (end_bytes, _) = live_stats();
+    eprintln!(
+        "Window max slot {max_slot}, live byte change after warmup {}",
+        end_bytes - after_warmup
+    );
     assert!(
         max_slot < 64,
         "sliding window swept high slots after burst unmount: max_slot={max_slot}"

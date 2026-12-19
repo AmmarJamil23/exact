@@ -17,78 +17,54 @@ pub fn style_property(property: &str) -> Result<StyleId, String> {
     if let Some(id) = StyleId::from_name(property) {
         return Ok(id);
     }
+    fn normalized(s: &str) -> impl Iterator<Item = u8> + '_ {
+        s.bytes()
+            .filter(|&c| c != b'_' && c != b'-')
+            .map(|c| c.to_ascii_lowercase())
+    }
     if PropId::ALL
-        .into_iter()
-        .any(|p| eq_ignore_ascii_and_sep(p.name(), property))
+        .iter()
+        .any(|p| normalized(p.name()).eq(normalized(property)))
     {
         return Err(format!(
             "`{property}` is a property, not a style; choose a schema style property"
         ));
     }
+    let mut best = [(usize::MAX, ""); 3];
     let (mut prev, mut next) = (Vec::new(), Vec::new());
-    let mut best: [Option<(usize, &'static str)>; 3] = [None; 3];
-    for p in StyleId::ALL {
+    'names: for p in StyleId::ALL {
         let name = p.name();
-        let limit = match best[2] {
-            Some((worst, worst_name)) => {
-                let d = property.len().abs_diff(name.len());
-                if d > worst || (d == worst && name >= worst_name) {
-                    continue;
-                }
-                worst
-            }
-            None => usize::MAX,
-        };
-        let Some(dist) = distance_bounded(property, name, limit, &mut prev, &mut next) else {
+        if (property.len().abs_diff(name.len()), name) >= best[2] {
             continue;
-        };
-        let cand = (dist, name);
-        if let Some(slot) = best.iter().position(|cur| cur.is_none_or(|c| cand < c)) {
+        }
+        prev.clear();
+        prev.extend(0..=name.len());
+        for (i, x) in property.bytes().enumerate() {
+            next.clear();
+            next.push(i + 1);
+            let mut minimum = i + 1;
+            for (j, y) in name.bytes().enumerate() {
+                let cost = (next[j] + 1)
+                    .min(prev[j + 1] + 1)
+                    .min(prev[j] + usize::from(x != y));
+                minimum = minimum.min(cost);
+                next.push(cost);
+            }
+            if minimum > best[2].0 {
+                continue 'names;
+            }
+            core::mem::swap(&mut prev, &mut next);
+        }
+        let candidate = (prev[name.len()], name);
+        if let Some(slot) = best.iter().position(|&current| candidate < current) {
             best[slot..].rotate_right(1);
-            best[slot] = Some(cand);
+            best[slot] = candidate;
         }
     }
-    let names: Vec<_> = best.into_iter().flatten().map(|(_, n)| n).collect();
     Err(format!(
         "no schema style property `{property}`; near names: {}",
-        names.join(", ")
+        best.map(|(_, name)| name).join(", ")
     ))
-}
-fn eq_ignore_ascii_and_sep(a: &str, b: &str) -> bool {
-    fn norm(s: &str) -> impl Iterator<Item = u8> + '_ {
-        s.bytes()
-            .filter(|&c| c != b'_' && c != b'-')
-            .map(|c| c.to_ascii_lowercase())
-    }
-    norm(a).eq(norm(b))
-}
-fn distance_bounded(
-    a: &str,
-    b: &str,
-    limit: usize,
-    prev: &mut Vec<usize>,
-    next: &mut Vec<usize>,
-) -> Option<usize> {
-    let b = b.as_bytes();
-    prev.clear();
-    prev.extend(0..=b.len());
-    for (i, &x) in a.as_bytes().iter().enumerate() {
-        next.clear();
-        next.push(i + 1);
-        let mut row_min = i + 1;
-        for (j, &y) in b.iter().enumerate() {
-            let v = (next[j] + 1)
-                .min(prev[j + 1] + 1)
-                .min(prev[j] + usize::from(x != y));
-            row_min = row_min.min(v);
-            next.push(v);
-        }
-        if row_min > limit {
-            return None;
-        }
-        core::mem::swap(prev, next);
-    }
-    (prev[b.len()] <= limit).then_some(prev[b.len()])
 }
 pub trait StyleRead {
     fn style_trace(&mut self, node: Node, property: &str) -> Result<StyleTrace, String>;

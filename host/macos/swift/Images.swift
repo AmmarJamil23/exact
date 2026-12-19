@@ -670,7 +670,7 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
   private var lastSymbolBounds: CGSize { symbolDrawing?.size ?? .zero }
   private var axLabel: String = ""
   var axHidden: Bool = false
-  private var imageLayer = CALayer()
+  private let imageLayer = CALayer()
   weak var edgeBinding: NSLayoutConstraint?
   private var backdrop: NSView?
   var imageEdges: UInt32 = 0 {
@@ -706,8 +706,10 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     super.init(frame: frame, autoresizes: true)
     imageLayer.actions = [
       "position": NSNull(), "bounds": NSNull(), "contents": NSNull(), "contentsGravity": NSNull(),
-      "contentsScale": NSNull(), "geometryFlipped": NSNull(),
+      "contentsScale": NSNull(),
     ]
+    // The view is flipped. CGImages need an upright sublayer.
+    imageLayer.isGeometryFlipped = false
     layer?.cornerCurve = .continuous
     layer?.addSublayer(imageLayer)
   }
@@ -1056,25 +1058,13 @@ final class SceneImageView: SceneIdentifiedView, MacBorderSurface {
     let usesCenter =
       fit == 4
       || (fit == 5 && natural.width <= bounds.width && natural.height <= bounds.height)
-    // For `.center` (`object-fit: none` or unscaled `scale-down`), keep `contentsScale = 1.0`
-    // so 1 image pixel maps 1:1 to 1 CSS point even on Retina 2x displays (`Wave 6b Bug #3`).
+    // At natural size each raster pixel occupies one point, including on Retina.
     imageLayer.contentsScale = usesCenter && kind != 2 ? 1.0 : scale
-    // On a flipped NSView (`layer.isGeometryFlipped == true`), `CALayer.contents` CGImages
-    // render upright when `imageLayer.isGeometryFlipped = false` (or inverted if true); explicitly
-    // keep `imageLayer.isGeometryFlipped = false` so decoded photos and symbols are right-side-up.
-    imageLayer.isGeometryFlipped = false
     switch fit {
-    case 2:
-      imageLayer.contentsGravity = .resizeAspect
-    case 3:
-      imageLayer.contentsGravity = .resizeAspectFill
-    case 4:
-      imageLayer.contentsGravity = .center
-    case 5:
-      imageLayer.contentsGravity =
-        (natural.width <= bounds.width && natural.height <= bounds.height) ? .center : .resizeAspect
-    default:
-      imageLayer.contentsGravity = .resize
+    case 2, 5: imageLayer.contentsGravity = usesCenter ? .center : .resizeAspect
+    case 3: imageLayer.contentsGravity = .resizeAspectFill
+    case 4: imageLayer.contentsGravity = .center
+    default: imageLayer.contentsGravity = .resize
     }
   }
 

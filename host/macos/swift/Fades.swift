@@ -50,7 +50,7 @@
   }
 
   func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {
-    guard !states.isEmpty || host.retiredViews.hasTable(.keyframeanim) else { return }
+    guard !states.isEmpty || snapshot.hasTable(.keyframeanim) else { return }
     for id in updates {
       guard let view = host.views[id], let layer = view.layer,
         let node = snapshot.node(id),

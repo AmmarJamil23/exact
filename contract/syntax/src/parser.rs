@@ -242,49 +242,38 @@ impl Parser<'_> {
         &self.tokens[(self.pos + 1).min(self.tokens.len() - 1)].kind
     }
 
-    #[inline]
-    fn note_consumed(&mut self, idx: usize) {
-        let tok = &self.tokens[idx];
-        if !matches!(
-            tok.kind,
+    fn is_content(token: &Token) -> bool {
+        !matches!(
+            token.kind,
             TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
-        ) {
-            self.last_content_span = Some(tok.span);
-        }
+        )
     }
 
-    pub(super) fn refresh_last_content(&mut self) {
+    fn refresh_last_content(&mut self) {
         self.last_content_span = self.tokens[..self.pos]
             .iter()
             .rev()
-            .find(|t| {
-                !matches!(
-                    t.kind,
-                    TokenKind::Newline | TokenKind::Indent | TokenKind::Dedent | TokenKind::Eof
-                )
-            })
+            .find(|t| Self::is_content(t))
             .map(|t| t.span);
     }
 
     #[inline]
     fn bump(&mut self) -> Span {
-        let idx = self.pos.min(self.tokens.len() - 1);
-        let span = self.tokens[idx].span;
+        let token = self.peek();
+        let span = token.span;
+        if Self::is_content(token) {
+            self.last_content_span = Some(span);
+        }
         if self.pos < self.tokens.len() - 1 {
-            self.note_consumed(idx);
             self.pos += 1;
         }
         span
     }
 
     fn next(&mut self) -> Token {
-        let idx = self.pos.min(self.tokens.len() - 1);
-        let t = self.tokens[idx].clone();
-        if self.pos < self.tokens.len() - 1 {
-            self.note_consumed(idx);
-            self.pos += 1;
-        }
-        t
+        let token = self.peek().clone();
+        self.bump();
+        token
     }
 
     fn at_ident(&self, word: &str) -> bool {

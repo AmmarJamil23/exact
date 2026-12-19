@@ -29,15 +29,7 @@ extension Snapshot {
     return false
   }
 
-  @inline(__always) func withChildren<R>(_ id: UInt32, _ body: (UnsafeBufferPointer<UInt32>) -> R)
-    -> R
-  {
-    var count = 0
-    let base = exact_snapshot_children(raw, id, &count)
-    return body(UnsafeBufferPointer(start: base, count: base == nil ? 0 : count))
-  }
-
-  func tier(_ n: ExactSceneNode, tables: UInt64 = ~0) -> SceneTier {
+  func tier(_ n: ExactSceneNode) -> SceneTier {
     // A native caption has a single accessible face. Child views would expose
     // its title twice or report a competing size for its image.
     if n.width == 0, n.height == 0, n.kind == SceneKind.text.rawValue || isImageSceneKind(n.kind) {
@@ -51,7 +43,7 @@ extension Snapshot {
     }
     let isBox = n.kind == SceneKind.box.rawValue
     if n.tier == .view || (isBox && MacHeaderFace.pins(n)) { return .view }
-    let live = tables & liveTables
+    let live = seenTables
     let base = baseTier(n, live)
     if base != .view && isBox {
       if live & SceneTable.authoredBit != 0 {

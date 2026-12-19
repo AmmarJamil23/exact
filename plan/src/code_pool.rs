@@ -380,33 +380,23 @@ impl<'a, V: Clone> CodeInterner<'a, V> {
         }
     }
 
+    fn vacant(index: &[u32], digest: u64) -> usize {
+        let mask = index.len() - 1;
+        let mut slot = (digest as usize) & mask;
+        while index[slot] != EMPTY_BUCKET {
+            slot = (slot + 1) & mask;
+        }
+        slot
+    }
+
     fn grow(&mut self) {
         let cap = (self.index.len() * 2).max(16);
-        let mask = cap - 1;
         let mut index = alloc::vec![EMPTY_BUCKET; cap];
         for (idx, &(digest, _, _)) in self.entries.iter().enumerate() {
-            let mut slot = (digest as usize) & mask;
-            while index[slot] != EMPTY_BUCKET {
-                slot = (slot + 1) & mask;
-            }
+            let slot = Self::vacant(&index, digest);
             index[slot] = idx as u32;
         }
         self.index = index;
-    }
-
-    #[cfg(test)]
-    fn insert_raw(&mut self, digest: u64, code: crate::Code, value: V) {
-        if self.entries.len().saturating_mul(2) >= self.index.len() {
-            self.grow();
-        }
-        let mask = self.index.len() - 1;
-        let mut slot = (digest as usize) & mask;
-        while self.index[slot] != EMPTY_BUCKET {
-            slot = (slot + 1) & mask;
-        }
-        let idx = self.entries.len() as u32;
-        self.entries.push((digest, code, value));
-        self.index[slot] = idx;
     }
 
     /// Return the value for a previously seen identical body, or compute and store one.
@@ -437,13 +427,9 @@ impl<'a, V: Clone> CodeInterner<'a, V> {
             }
         }
         let value = build(&bytes)?;
-        if self.entries.len().saturating_mul(2) >= self.index.len() {
+        if self.entries.len() >= self.index.len() / 2 {
             self.grow();
-            let mask = self.index.len() - 1;
-            slot = (digest as usize) & mask;
-            while self.index[slot] != EMPTY_BUCKET {
-                slot = (slot + 1) & mask;
-            }
+            slot = Self::vacant(&self.index, digest);
         }
         let idx = self.entries.len() as u32;
         self.entries.push((digest, code, value.clone()));
@@ -904,7 +890,7 @@ mod tests {
     }
 
     #[test]
-    fn code_interner_deduplicates_and_promotes_buckets_cleanly() {
+    fn code_interner_compares_bytes_on_a_digest_collision() {
         let mut plan = Plan::default();
         let mut code = Vec::new();
         let a = Code { offset: 0, len: 4 };
@@ -939,9 +925,10 @@ mod tests {
             .unwrap();
         assert_eq!((va, vb, vc), (10, 10, 30));
         assert_eq!(calls, 2);
-        // Seed a synthetic hash collision into the same probe slot to exercise collision probing.
+        // Give a different body the same digest, then rebuild the index.
         let mut collided = CodeInterner::new(&plan);
-        collided.insert_raw(plan.code_at(a).digest(), c, 99);
+        collided.entries.push((plan.code_at(a).digest(), c, 99));
+        collided.grow();
         let va2 = collided
             .get_or_try_insert(a, |_| {
                 calls += 1;

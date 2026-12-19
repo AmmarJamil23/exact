@@ -1149,7 +1149,8 @@ impl Build<'_, '_, '_> {
         let verified_font = style.font.ready(self.doc);
         let local_scroll =
             node.name == "body" && !maintained_space && self.local_scroll_checks(index);
-        let mut independent_labels = self.independent_text.contains(&index);
+        let mut independent_labels = self.independent_text.contains(&index)
+            || (node.name == "body" && self.anonymous_body_lines(index));
         // Even an empty inline contributes its font's metrics. An unmeasured
         // paragraph must cover both the parent line and every inline in it.
         if !style.hidden

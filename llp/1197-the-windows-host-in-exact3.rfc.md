@@ -3108,6 +3108,14 @@ dismissal against the picker window itself.
     word drags, release capture if an edit or another selection takes
     over. [Check queued ticks](../host/windows/form/tests/desktop/services.rs)
     after the button lifts in both single-line and multiline fields.
+  - Read Shift from the [button press](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-lbuttondown)
+    even if the keyboard state changes while the field takes focus.
+    Shift-click moves the active end and keeps the original anchor.
+    In ordinary text, Shift-double-click extends to the far edge of
+    the word. Once the pointer drags, include the whole word at the
+    anchor. [Reverse across the anchor](../host/windows/form/tests/desktop/actions.rs)
+    in both an input and a textarea, including a release after Shift
+    lifts.
   - Double-clicking ordinary text selects a word. Keep capture while the
     second button press lasts. Extend by whole words and include the
     starting word when reversing direction. The private field keeps its

@@ -119,24 +119,11 @@ pub fn unsupported_blocks<const OPTIONAL: bool>(
     if panels.is_empty() {
         return;
     }
-    for node in p.nodes.iter() {
-        if let Some(at) = node
-            .parent
-            .and_then(|id| panels.binary_search_by_key(&id, |&(nid, ..)| nid).ok())
-        {
-            panels[at].2 &= flow_box(p, &node);
-        }
-    }
-    // A region, component or outlet can insert children without a direct node edge.
-    for parent in p
-        .regions
-        .iter()
-        .filter_map(|r| r.parent)
-        .chain(p.component_uses.iter().filter_map(|u| u.parent))
-        .chain(p.component_slots.iter().filter_map(|s| s.parent))
-    {
-        if let Ok(at) = panels.binary_search_by_key(&parent, |&(nid, ..)| nid) {
-            panels[at].2 = false;
+    let direct = p.nodes.iter().filter_map(|n| Some((n.parent?, Some(n))));
+    let dynamic = crate::sites::mount_parents(p).map(|parent| (parent, None));
+    for (parent, child) in direct.chain(dynamic) {
+        if let Ok(at) = panels.binary_search_by_key(&parent, |&(id, ..)| id) {
+            panels[at].2 &= child.is_some_and(|n| flow_box(p, &n));
         }
     }
     for &(_, id, safe) in &panels {

@@ -231,23 +231,20 @@ impl LeaseManager {
 
         // Case 4: top-level or non-reentrant call (`parent_lease = None`).
         // Check all resources and coordinators in deterministic `BTreeSet<ResourceKey>` order.
-        let mut conflict_idx: Option<usize> = None;
-        for (i, key) in resources.iter().enumerate() {
+        let mut busy_resource = None;
+        for key in &resources {
             if !coordinators.can_acquire(key, session_id)? || self.resource_owner.contains_key(key)
             {
-                conflict_idx = Some(i);
+                busy_resource = Some(key);
                 break;
             }
         }
 
-        if let Some(idx) = conflict_idx {
+        if let Some(conflict) = busy_resource {
             return match contention {
-                ContentionPolicy::Busy => {
-                    let conflict = resources.iter().nth(idx).expect("conflict index in bounds");
-                    Err(DoorError::Busy {
-                        resource: format!("{}:{}", conflict.package_id, conflict.resource_name),
-                    })
-                }
+                ContentionPolicy::Busy => Err(DoorError::Busy {
+                    resource: format!("{}:{}", conflict.package_id, conflict.resource_name),
+                }),
                 ContentionPolicy::Queue => {
                     self.next_waiter += 1;
                     let waiter_id = WaiterId(self.next_waiter);

@@ -492,7 +492,7 @@ impl Prepared {
             if !metrics.is_empty() || m != strut {
                 if metrics.is_empty() {
                     metrics.reserve(run_count);
-                    metrics.resize(run_idx, strut);
+                    crate::work::grow(work, &mut metrics, strut, run_idx).await;
                 }
                 metrics.push(m);
             }

@@ -188,8 +188,10 @@ An empty displayed string contributes no text. The retained snapshot and
 a later edit are checked by `display_text_and_roles_follow_the_published_row`.
 
 A shared pool uses 16 entries per page because a single entry can hold
-a scene directory node with 16 links. A free entry stores the next free
-slot in the space a live entry uses for its value and owner count.
+a scene directory node with 16 links. A 16-bit occupancy mask per page
+lets the allocator fill the lowest hole on a resident page before it
+allocates another page. A long-lived handle can then reuse a low slot
+even when the most recent releases came from the end of a burst.
 Both page sizes address all 65,536 slots. If growth fails, the next slot
 and every live handle remain unchanged. Releasing the last owner returns
 the slot to the pool before dropping its value outside the pool borrow.
@@ -224,16 +226,25 @@ When a bulk revision releases its pending records, trim each empty
 scratch list to at most 2 KiB. Shrink the layout preimage directory
 when at most a quarter of its capacity is in use. Release bulk mark and
 staged text pages. A single edit at a high slot keeps its scratch pages for reuse.
-Once the journal is empty, discard node and layout pages with no live rows.
-Keep the slot generations and acknowledgement quarantine intact.
+Once the journal is empty, check the node and layout pages touched by
+the frozen removals and discard those with no live rows.
 
-A pool spanning more than 16 KiB and more than twice its live count plus
-32 slots releases empty pages. A borrowed pool waits for another bulk
-release. Reuse free slots on the remaining pages in ascending order, then
-fill gaps from the lowest page up. A refused allocation leaves the next
-slot available for retry. In `unmount_reclamation`, removing 1,500 rows
-must leave less than a quarter of the additional bytes live across each
-of three cycles, including the turn that reuses the slots.
+Freezing a revision links its removed slots in the delta's ascending
+slot order. A replacement for a refused revision keeps the earlier
+batch in quarantine too. Acknowledgement links the batch to the front
+of the ready list in constant work. Cancelled creations are reused first.
+After 1,000 rows unmount, 30 replacements of a 12-row window must stay
+within the first 64 slots and add at most 32 KiB after five replacements
+(`small_post_burst_scroll_reuses_low_slots_and_bounds_retention`).
+
+At each release, skip borrowed pools and pools without empty pages.
+A pool with at most 16 KiB in live entries and empty pages can keep
+one empty page while active or all its pages while idle. Other pools
+drop empty pages. Refill gaps from the lowest page up after all resident
+pages fill. A refused allocation leaves the next slot available for retry.
+In `unmount_reclamation`, removing 1,500 rows must leave less than a
+quarter of the additional bytes live across each of three cycles,
+including the turn that reuses the slots.
 
 In a release build on arm64 macOS, the Rows product holds 148,177 bytes
 at one row and 62,171,876 bytes at 10,000 rows through the first presented
@@ -372,6 +383,18 @@ publication and retain the text installed by each changed row. Advance
 the version once and apply writes in receipt order, including repeated
 writes to a slot. Placing 16 unchanged labels needs at most one receipt
 allocation (`keyed_placement_reuses_the_edits_for_publication`).
+
+When a keyed append outgrows the row buffer, reserve its replacement
+before commit. Move the kept prefix once and place the new rows by
+their final positions. Surviving runs already in order need no move
+selection. Growing 1,024 rows by one peaks below 576 KiB in
+`bench_core_plan_boot_and_rows`. The position index, slots and label
+subscriptions must still agree after reordering and trimming.
+
+Keep implicit list padding once per region program. A declaration
+selects only the defaults its author left unspecified. With eight empty
+lists of four row declarations each, padding retains at most four
+extra allocations (`padded_rows_share_their_defaults`).
 
 Count the bindings that each occurrence retains when building the declaration.
 Text and test identity have their own slots. Reserve just the remaining count
@@ -791,6 +814,8 @@ Four rules hold for every turn the core's public turn interface admits, each wit
 - **The head stays only when nothing a host is given changed** (`1190/quiet-head`). The reader's epoch, the scene base's head, advances in a committed turn that changes a node's record or a child order, and a turn that leaves every record and order as it was keeps the head and the pending delta too, so no revision names its own base. The rule claims that one direction: two records can present the same, an overflow value that yields the clip a box's own frame gives, or an inset side whose shade equals its colour, and a turn between them may advance the head; the laws do not require it to stay. What a host can see is one record, `TextNode` with its `LayoutOutput`, and beside it, for a node that has either, its `Extended` border paint and scroll bounds, which the reader holds apart so that a node with neither pays nothing: the head compares them, a revision is composed from them, its bytes encode all of them and their size counts them, a typed reader of a revision in flight is given the ones it froze (`SceneDelta::record_extended`), and the host's paint and clip are built from them alone. A pending update knows its original's border and scroll bounds exactly at its first edit and past it only whether the original had either, so an update of such a node is never taken for its original and a later turn that restores it publishes it once more. Beside the frame, colour, font and presentation, the host is given the border as a paint is built from it, each painted side's width and its light and dark colour (an inset side's shade, the box's written colour, or a role the scene cannot carry), and the scroll bounds the solver settled, from which the clip and the furthest offset are built. A width that rounds to the same layout units is a change, and so is a scroll port that moves inside a kept frame. A record's layout carries its border and scroll bounds behind a byte that says which follows, flagged `0x10` on the record's tag. Under typography it also carries the first line's baseline, which a host's text style is given and the head compares, after the frame and before that byte, and its size counts the 4 bytes. Every other field the head compares is written too; the layout-unit font size, where a precise size replaces it, is the precise size's rounding, so the bytes carry it in that size. A parent's order is compared, after all the turn's splices on it, with the order the turn began with: a staged splice is no change in itself, because a host holding the base was shown that order, and a child made and removed or an order moved and restored must not refuse its next edit. That second composition of a parent whose length the turn kept is counted, each edit composed and each inserted child compared (`orders_recomposed`), and the structural cost row bounds it: none for an insert or a removal, three for a move. A read, an equal write, a source no shown node reads, a second holder or a release of a shown binding, and a child made and removed keep the head, so a keyed edit applied against a base held across them is accepted. A receipt held across an accepted edit of its collection is refused with `StaleBase`, whether or not that edit moved the head: an edit can write a field no host is shown and keep the head, and a held update accepted after it would write the old value back, while a refusal the host can retry on a fresh read is safe.
 - **An edit list has no step that replays** (`1190/splice-replay`). `coalesce_splices` refuses with `StaleBase` a list whose output head is not past its input head (C4), on its first call; an accepted list resubmitted on the base it returns is refused the same way. The core's own lists carry the turn's epoch, one past the base they read.
 - **A mount takes only a container** (`1190/mount-container`). `mount_collection` refuses with `TypeMismatch` a live slot laid out as a text and one not laid out at all, by the rule a window's root is held to.
+
+On the Android canvas, an editor's vertical scroll margins can change while its frame and text stay fixed. Keep both resolved lengths beside its content insets for change detection. An editor has no scrollport of its own in layout, so the margins fit in the two vertical edge slots of the existing layout extension. Clearing the margins alone must reach the focused editor (LLP 1246.000 D4).
 
 A scroll view or list keeps its own indicator setting alongside scroll snap for change detection. A new width can advance the scene head at unchanged geometry. Emit `scrollbarHidden` for `none`, `scrollbarThin` for `thin` and neither flag for `auto` or an absent setting. The indicator choice does not enter the layout comparison or propagate to children. Bits 4 and 5 of the layout extension byte carry the width directly (0 for auto, 1 for thin, 2 for hidden). The wire reader rejects 3 and any reserved high bit. Keep the length of the lower four sections independent of the width.
 
@@ -1436,6 +1461,15 @@ During a list refill, index a published row by slot and check its
 generation before using the stored position. Keep colliding generations
 under their full identities. Layout pages likewise compare the full key
 when a recycled node shares an index with a live node.
+
+When a list sheds rows at one end and creates rows at the other, compare
+the overlapping child numbers directly. If they match, publish the two
+end splices without computing an increasing subsequence. A single changed
+parent can keep its staged child numbers because it determines their
+order. With multiple parents, stage the numbers in preorder across all
+runs. The 32 forward and backward steps in
+`virtualized_window_shift_matches_whole_walk_parity` must match a fresh
+walk without falling back to one.
 
 A native refill can reuse navigation rows when the edits leave the
 routes, visited entries, back actions, headers and named targets unchanged.

@@ -152,9 +152,9 @@ pub(super) struct MountKey {
     keys: Vec<String>,
 }
 
-fn step_between(boards: &mut u64, digest: &mut u64, (at_turn, record): &(usize, Between)) {
+fn step_between(count: &mut u64, digest: &mut u64, (at_turn, record): &(usize, Between)) {
     if let Some(op) = record.call() {
-        *boards += u64::from(matches!(op, Op::Studio { .. }));
+        *count += u64::from(matches!(op, Op::Studio { .. }));
         *digest = crate::digest_fmt(*digest, format_args!("{:?}", (at_turn, op)));
     }
 }
@@ -235,7 +235,8 @@ pub(crate) struct State<E: Engine> {
     /// their digest. Replay sees refused commits too. A refused input that spent a
     /// timer advances the checkpoint with the firing (LLP 1172.005 E12).
     digests: Vec<(u64, u64)>,
-    between_cache: std::cell::Cell<(usize, usize, u64, u64, u64)>,
+    /// Turn, call cursor, event count and digest. Both journals only grow until a reopen.
+    between_cache: std::cell::Cell<Option<(usize, usize, u64, u64)>>,
     books: Books<E::Capability>,
     #[cfg(test)]
     restore_generation: Option<u64>,
@@ -305,7 +306,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             #[cfg(test)]
             run_refused_input: false,
             digests: vec![(0, crate::digest(0, b""))],
-            between_cache: std::cell::Cell::new((0, 0, 0, 0, 0)),
+            between_cache: Default::default(),
             books: Books::new(),
             #[cfg(test)]
             restore_generation: None,
@@ -355,18 +356,18 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
 
     fn checkpoint_parts(&self, n: usize, cursor: usize) -> (u64, u64) {
         let (moved, at) = self.digests[n];
-        let (cn, ccur, cat, cboards, cdig) = self.between_cache.get();
-        let (start, mut boards, mut digest) = (cn == n && cat == at && ccur <= cursor)
-            .then_some((ccur, cboards, cdig))
-            .unwrap_or((0, 0, at));
-        // Reopening a checkpoint resets its presentation and preserves its identity.
+        let (_, start, mut count, mut digest) = self
+            .between_cache
+            .get()
+            .filter(|&(turn, end, ..)| turn == n && end <= cursor)
+            .unwrap_or((n, 0, moved, at));
         for item in &self.between[start..cursor] {
-            step_between(&mut boards, &mut digest, item);
+            step_between(&mut count, &mut digest, item);
         }
         if n == self.journal.len() && cursor == self.between.len() {
-            self.between_cache.set((n, cursor, at, boards, digest));
+            self.between_cache.set(Some((n, cursor, count, digest)));
         }
-        (moved + boards, digest)
+        (count, digest)
     }
 
     pub fn handle(&mut self, op: Op) -> Result<Answer, Refused> {
@@ -1019,7 +1020,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
 
     fn located_selection(&self, id: &str) -> Option<(usize, usize, usize)> {
-        let (count, _) = api::parse_checkpoint(id)?;
+        let (count, target) = api::parse_checkpoint(id)?;
+        if api::checkpoint(count, target) != id {
+            return None;
+        }
         // Only board operations and selections add to the moved turn count.
         // Refusals can share that count, so keep every matching prefix.
         let n_all = self.journal.len();
@@ -1034,19 +1038,24 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             // matching reset so replay can reproduce turns before the next take.
             let last = self.between.partition_point(|(at, _)| *at <= n);
             let (mut moved, mut digest) = self.digests[n];
-            let mut prefixes = Vec::with_capacity(last + 1);
-            prefixes.push((moved, digest));
-            for item in &self.between[..last] {
-                step_between(&mut moved, &mut digest, item);
-                prefixes.push((moved, digest));
+            let mut found = None;
+            for cursor in 0..=last {
+                if cursor > 0 {
+                    step_between(&mut moved, &mut digest, &self.between[cursor - 1]);
+                }
+                let Some(selected) = count.checked_sub(moved) else {
+                    break;
+                };
+                let Ok(selected) = usize::try_from(selected) else {
+                    continue;
+                };
+                if self.selection.includes((n, cursor), selected)
+                    && self.selection.digest(digest, selected) == target
+                {
+                    found = Some((n, cursor, selected));
+                }
             }
-            (0..=last).rev().find_map(|cursor| {
-                let base = prefixes[cursor];
-                let selected = usize::try_from(count.checked_sub(base.0)?).ok()?;
-                (self.selection.includes((n, cursor), selected)
-                    && self.selection.checkpoint(base, selected) == id)
-                    .then_some((n, cursor, selected))
-            })
+            found
         })
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
@@ -1168,7 +1177,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.shown = self.scene();
         self.journal.truncate(n);
         self.between.truncate(cursor);
-        self.between_cache.set((0, 0, 0, 0, 0));
+        self.between_cache.set(None);
         if reset {
             self.between.push((n, Between::ResetPresentation));
         }

@@ -1,55 +1,10 @@
 //! Parity, allocation, and wall-time benchmarks for `exact-painted`.
 use exact_painted::{read, Read};
 use exact_scene::{Header, Item, Kind, Node, Revision, Snapshot, Table, Text, SCHEMA};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
 
-struct CountingAlloc;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, new_size) };
-        if !next.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, usize, usize, u128) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    ALLOC_BYTES.store(0, Ordering::SeqCst);
-    ENABLED.store(true, Ordering::SeqCst);
-    let t0 = Instant::now();
-    let out = f();
-    let ns = t0.elapsed().as_nanos();
-    ENABLED.store(false, Ordering::SeqCst);
-    (
-        out,
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        ALLOC_BYTES.load(Ordering::SeqCst),
-        ns,
-    )
-}
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+use allocations::measure;
 
 fn build_scene(rows: u32) -> Snapshot {
     let mut items: Vec<Item> = Vec::new();
@@ -117,7 +72,10 @@ fn build_scene(rows: u32) -> Snapshot {
         children: root_children,
     });
     all_items.extend(items);
+    snapshot(all_items, texts)
+}
 
+fn snapshot(all_items: Vec<Item>, texts: Vec<(u32, String)>) -> Snapshot {
     let mut children = vec![1u32];
     let mut nodes = Vec::with_capacity(all_items.len());
     for item in &all_items {
@@ -182,6 +140,27 @@ fn read_and_text_projections_match_expected_structure() {
 }
 
 #[test]
+fn outer_control_owns_nested_labels_in_order_across_the_inline_limit() {
+    let item = |id, kind: Kind, children| Item {
+        node: Node::new(id, 1, kind as u32, 0, 0., 0., 100., 20.),
+        children,
+    };
+    let mut items = vec![
+        item(1, Kind::Button, vec![2]),
+        item(2, Kind::Button, (3..=21).collect()),
+    ];
+    items.extend((3..=21).map(|id| item(id, Kind::Text, vec![])));
+    let texts = (3..=21).map(|id| (id, id.to_string())).collect();
+    let out = read(&snapshot(items, texts)).unwrap();
+    assert_eq!(out.display.len(), 1);
+    assert_eq!(
+        out.display[0].text.as_deref(),
+        Some("3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21")
+    );
+    assert_eq!(out.owned, (2..=21).map(|id| (id, 1)).collect::<Vec<_>>());
+}
+
+#[test]
 #[ignore = "release measurement"]
 fn bench_painted_read_and_text_formatting() {
     let snap = build_scene(150); // 901 nodes
@@ -219,4 +198,9 @@ fn bench_painted_read_and_text_formatting() {
         t_allocs as f64 / iters as f64,
         t_bytes as f64 / iters as f64,
     );
+    assert!(
+        r_allocs <= 1_500 * iters,
+        "{r_allocs} allocations for projection"
+    );
+    assert!(t_allocs <= 6 * iters, "{t_allocs} allocations for text");
 }

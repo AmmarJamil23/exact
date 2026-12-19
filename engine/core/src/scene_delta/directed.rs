@@ -14,7 +14,7 @@ const DIRECTED_PAGES: usize = (SLOT_LIMIT / DIRECTED_PAGE_SLOTS) as usize;
 const _: () = assert!(SLOT_LIMIT % DIRECTED_PAGE_SLOTS == 0);
 
 #[derive(Clone)]
-pub(super) struct DirectedPage {
+struct DirectedPage {
     words: [u64; DIRECTED_WORDS],
     count: u16,
 }
@@ -29,20 +29,25 @@ impl Default for DirectedPage {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct DirectedDir([Option<Handle<DirectedPage>>; DIRECTED_PAGES]);
+struct DirectedDir([Option<Handle<DirectedPage>>; DIRECTED_PAGES]);
 
 /// Persistent paged bitmap of directed (non-root) slots backed by fallible [`Pool`]s.
 /// Cloning retains only the directory handle (zero heap allocations).
 #[derive(Clone, Default)]
 pub(super) struct DirectedSet {
-    pub(super) pages: Pool<DirectedPage>,
-    pub(super) dir: Pool<DirectedDir>,
+    pages: Pool<DirectedPage>,
+    dir: Pool<DirectedDir>,
     #[cfg(debug_assertions)]
     row_reads: Rc<Cell<u64>>,
     root: Option<Handle<DirectedDir>>,
 }
 
 impl DirectedSet {
+    pub(super) fn give_back(&self) {
+        self.pages.give_back();
+        self.dir.give_back();
+    }
+
     #[cfg(debug_assertions)]
     pub(super) fn row_reads(&self) -> u64 {
         self.row_reads.get()

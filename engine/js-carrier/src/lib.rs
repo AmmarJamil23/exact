@@ -430,6 +430,14 @@ impl Execution {
     }
 
     fn run(&mut self, asked: &Asked, options: &Options) -> Reply {
+        let reply = self.run_frame(asked, options);
+        if self.wire_buf.capacity() > MAX_RETAINED_WIRE_BUF {
+            self.wire_buf = Vec::new();
+        }
+        reply
+    }
+
+    fn run_frame(&mut self, asked: &Asked, options: &Options) -> Reply {
         let fail = |kind: CallFailureKind, message: String| {
             Reply::Called(Err(CallFailure::new(kind, message)))
         };
@@ -497,7 +505,7 @@ impl Execution {
             &value_bytes,
             &error_text,
         );
-        let reply = match encoded {
+        match encoded {
             Err(err) => fail(
                 CallFailureKind::Unavailable,
                 format!("[wire:v2] encode reply {}: {err:?}", asked.source),
@@ -514,11 +522,7 @@ impl Execution {
                     format!("[wire:v2] decode reply {}: {err:?}", asked.source),
                 ),
             },
-        };
-        if self.wire_buf.capacity() > MAX_RETAINED_WIRE_BUF {
-            self.wire_buf = Vec::new();
         }
-        reply
     }
 }
 

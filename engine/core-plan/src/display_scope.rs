@@ -247,14 +247,14 @@ struct BodyCalls {
 
 #[derive(Clone, Copy)]
 struct Argument {
+    prop: u32,
     arm: Option<ArmsId>,
     expr: exact_plan::Code,
 }
 
-fn prop_args(inputs: &[(u32, Argument)], derive: usize) -> &[(u32, Argument)] {
-    let lo = inputs.partition_point(|&(p, _)| p < derive as u32);
-    let hi = lo + inputs[lo..].partition_point(|&(p, _)| p == derive as u32);
-    &inputs[lo..hi]
+fn prop_args(inputs: &[Argument], derive: usize) -> &[Argument] {
+    let tail = &inputs[inputs.partition_point(|arg| arg.prop < derive as u32)..];
+    &tail[..tail.partition_point(|arg| arg.prop == derive as u32)]
 }
 
 // The ordinary derive order sees prop placeholders. Here the caller's
@@ -263,7 +263,7 @@ fn caller_inputs(
     p: &Plan,
     calls: &mut [BodyCalls],
     fills: &mut FillCallers,
-) -> (Vec<(u32, Argument)>, Vec<usize>) {
+) -> (Vec<Argument>, Vec<usize>) {
     let mut inputs = Vec::new();
     for (caller, scope) in p.component_uses.iter().zip(component_scopes(p)) {
         if let Some(fill) = scope.slot_arm {
@@ -274,17 +274,16 @@ fn caller_inputs(
         body.count += 1;
         body.unframed |= !scope.captured;
         for (prop, arg) in def.props.iter().zip(caller.args.iter()) {
-            inputs.push((
-                prop.0,
-                Argument {
-                    arm: caller.arm,
-                    expr: p.arg(arg).expr,
-                },
-            ));
+            inputs.push(Argument {
+                prop: prop.0,
+                arm: caller.arm,
+                expr: p.arg(arg).expr,
+            });
         }
     }
-    inputs.sort_by_key(|&(prop, _)| prop);
+    inputs.sort_by_key(|arg| arg.prop);
     let mut order = input_order(p, &inputs);
+    // A shared body can use a prop only when every caller supplies it.
     order.retain(|&i| {
         i >= p.derives.len()
             || p.derives[i].owner.is_none_or(|owner| {
@@ -296,7 +295,7 @@ fn caller_inputs(
     (inputs, order)
 }
 
-fn input_order(p: &Plan, inputs: &[(u32, Argument)]) -> Vec<usize> {
+fn input_order(p: &Plan, inputs: &[Argument]) -> Vec<usize> {
     let slot_base = p.derives.len();
     let mut order = DependencyOrder::new(slot_base + p.slots.len());
     let rank = |order: &mut DependencyOrder, i, expr| {
@@ -314,7 +313,7 @@ fn input_order(p: &Plan, inputs: &[(u32, Argument)]) -> Vec<usize> {
         if args.is_empty() {
             rank(&mut order, i, row.body);
         } else {
-            args.iter().for_each(|&(_, a)| rank(&mut order, i, a.expr));
+            args.iter().for_each(|a| rank(&mut order, i, a.expr));
         }
     }
     // The renderer initializes each frame's slots in declaration order.
@@ -497,7 +496,7 @@ impl DisplayScope<'_> {
                 .map_or(&[][..], |(args, _)| prop_args(args, i));
             if let Some(mut input) = arguments
                 .iter()
-                .map(|&(_, arg)| self.reads::<COMPONENTS>(arg.arm, arg.expr, &inputs))
+                .map(|arg| self.reads::<COMPONENTS>(arg.arm, arg.expr, &inputs))
                 .reduce(Readiness::combine)
             {
                 // A prop evaluates its argument in the caller. The fill reads

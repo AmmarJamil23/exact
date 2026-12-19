@@ -650,14 +650,6 @@ impl super::CoreLayoutDriver {
         Ok(())
     }
 
-    pub(crate) fn clear_intrinsic(&mut self, id: SlotId) {
-        if let Some(old) = self.intrinsic.remove(&id) {
-            if self.txn_active {
-                self.undo.push(super::DriverUndo::Intrinsic(id, Some(old)));
-            }
-        }
-    }
-
     pub(crate) fn set_image_intrinsic(
         &mut self,
         id: SlotId,

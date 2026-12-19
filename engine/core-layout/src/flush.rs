@@ -133,10 +133,9 @@ impl CoreLayoutDriver {
         self.flush_dirty_buttons();
         self.summarize_measured_text(slices).await?;
         self.asked.set(0);
-        let (mut one_root, mut many_roots) = (None, Vec::new());
-        if self.roots.len() > 1 {
-            many_roots.reserve(self.roots.len());
-        }
+        let mut one_root = None;
+        let count = self.roots.len();
+        let mut many_roots = Vec::with_capacity(if count > 1 { count } else { 0 });
         for &slot in &self.roots {
             slices.charge().await;
             let Some(meta) = self.nodes.find(&slot_key(slot)) else {
@@ -146,10 +145,8 @@ impl CoreLayoutDriver {
                 continue;
             };
             let space = meta.root_space().unwrap_or_default();
-            let (w, h) = (
-                LayoutUnit::from_raw(space.width),
-                LayoutUnit::from_raw(space.height),
-            );
+            let w = LayoutUnit::from_raw(space.width);
+            let h = LayoutUnit::from_raw(space.height);
             let cs = ConstraintSpace {
                 available: [Available::Definite(w), Available::Definite(h)],
                 percent_basis: [Some(w), Some(h)],
@@ -157,17 +154,15 @@ impl CoreLayoutDriver {
                 env: self.inline_env_revision(),
                 ..Default::default()
             };
-            if self.roots.len() > 1 {
+            if count > 1 {
                 many_roots.push((viewport, cs, Solver::Block));
             } else {
                 one_root = Some((viewport, cs, Solver::Block));
             }
         }
-        let root_specs = if self.roots.len() > 1 {
-            many_roots.as_slice()
-        } else {
-            one_root.as_slice()
-        };
+        let root_specs = one_root
+            .as_ref()
+            .map_or(many_roots.as_slice(), core::slice::from_ref);
         let mut dirty_emit: Vec<SlotId> = core::mem::take(&mut self.releafed);
         let mut saved = dirty_emit.len()..dirty_emit.len();
         let mut dirty_seen = FlushMarks(NodeMarks::default(), self.job.arena().clone());

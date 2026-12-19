@@ -4,7 +4,6 @@ use crate::{
     FreshnessPolicy, RoleKeys, RootMetadata, TargetsMetadata, TrustError, TrustState,
     CLOCK_SKEW_SECS, DEFAULT_SIGNED_HEAD_MAX_AGE, MAX_ROOT_STEPS, MAX_SIGS_PER_ROLE,
 };
-use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VerificationCounts {
@@ -96,39 +95,52 @@ fn verify_threshold(
     sig_counter: &mut usize,
 ) -> Result<(), TrustError> {
     let cap = max_checks.min(MAX_SIGS_PER_ROLE);
-    let mut verified_ids: BTreeSet<&str> = BTreeSet::new();
-    let mut seen_pairs: BTreeSet<(&str, [u8; 64])> = BTreeSet::new();
+    let threshold = usize::from(role.threshold);
     // Group deduplicated candidate signatures per trusted role key so round-robin
     // verification checks each distinct key's 1st signature before any key's 2nd,
     // preventing bogus copies of one key from starving others while still allowing
     // a later valid signature for a key after earlier bogus copies up to `cap`.
-    let mut per_key: Vec<(&crate::PublicKeyEntry, Vec<[u8; 64]>)> =
-        role.keys.iter().map(|entry| (entry, Vec::new())).collect();
-    for sig in &env.signatures {
-        if !seen_pairs.insert((sig.key_id.as_str(), sig.signature)) {
+    let mut pairs = [(0usize, 0u8); MAX_SIGS_PER_ROLE];
+    let mut n_pairs = 0usize;
+    for (sig_idx, sig) in env.signatures.iter().enumerate() {
+        if env.signatures[..sig_idx]
+            .iter()
+            .any(|p| p.key_id == sig.key_id && p.signature == sig.signature)
+        {
             continue;
         }
-        if let Some((_, list)) = per_key
-            .iter_mut()
-            .find(|(entry, _)| entry.key_id == sig.key_id)
-        {
-            list.push(sig.signature);
+        if let Some(key_idx) = role.keys.iter().position(|e| e.key_id == sig.key_id) {
+            if n_pairs < MAX_SIGS_PER_ROLE {
+                pairs[n_pairs] = (key_idx, sig_idx as u8);
+                n_pairs += 1;
+            }
         }
     }
-    let max_depth = per_key
-        .iter()
-        .map(|(_, list)| list.len())
-        .max()
-        .unwrap_or(0);
-    let mut role_checks = 0usize;
+    for i in 1..n_pairs {
+        let mut j = i;
+        while j > 0 && pairs[j - 1].0 > pairs[j].0 {
+            pairs.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    let mut runs = [(0u8, 0u8); MAX_SIGS_PER_ROLE];
+    let (mut n_keys, mut max_depth, mut pos) = (0usize, 0usize, 0usize);
+    while pos < n_pairs {
+        let (start, key_idx) = (pos, pairs[pos].0);
+        while pos < n_pairs && pairs[pos].0 == key_idx {
+            pos += 1;
+        }
+        let len = pos - start;
+        runs[n_keys] = (start as u8, len as u8);
+        max_depth = max_depth.max(len);
+        n_keys += 1;
+    }
+    let (mut verified_mask, mut verified_count, mut role_checks) = (0u16, 0usize, 0usize);
     for round in 0..max_depth {
-        for (entry, list) in &per_key {
-            if verified_ids.contains(entry.key_id.as_str()) {
+        for (k, &(start, len)) in runs[..n_keys].iter().enumerate() {
+            if (verified_mask & (1u16 << k)) != 0 || round >= usize::from(len) {
                 continue;
             }
-            let Some(signature) = list.get(round) else {
-                continue;
-            };
             if role_checks >= cap {
                 return Err(TrustError::WorkBoundExceeded {
                     checks: role_checks + 1,
@@ -137,9 +149,13 @@ fn verify_threshold(
             }
             role_checks += 1;
             *sig_counter += 1;
-            if verifier.verify(&entry.public_key, env.payload.as_bytes(), signature) {
-                verified_ids.insert(entry.key_id.as_str());
-                if verified_ids.len() >= usize::from(role.threshold) {
+            let (key_idx, sig_idx) = pairs[usize::from(start) + round];
+            let entry = &role.keys[key_idx];
+            let sig = &env.signatures[usize::from(sig_idx)].signature;
+            if verifier.verify(&entry.public_key, env.payload.as_bytes(), sig) {
+                verified_mask |= 1u16 << k;
+                verified_count += 1;
+                if verified_count >= threshold {
                     return Ok(());
                 }
             }
@@ -147,8 +163,8 @@ fn verify_threshold(
     }
     Err(TrustError::InsufficientSignatures {
         role: role_name,
-        valid: verified_ids.len(),
-        required: usize::from(role.threshold),
+        valid: verified_count,
+        required: threshold,
     })
 }
 
@@ -249,54 +265,42 @@ pub fn verify_root_chain(
     let ts_seq_floor = state.timestamp_seq_floor;
     let ts_sha256 = state.timestamp_sha256;
     let mut ts_floor_keys = state.timestamp_floor_keys.clone();
-    let mut persisted_root_bytes = state.root_bytes.clone();
+    let mut persisted_root_bytes: &[u8] = &state.root_bytes;
     let mut rotated = false;
 
-    let build_state = |version: u64,
-                       bytes: Vec<u8>,
-                       tf: u64,
-                       ts_floor: u64,
-                       ts_hash: Option<[u8; 32]>,
-                       ts_keys: Option<Vec<String>>| TrustState {
-        domain: state.domain.clone(),
-        channel: state.channel.clone(),
-        root_version: version,
-        root_bytes: bytes,
-        timestamp_seq_floor: ts_floor,
-        timestamp_sha256: ts_hash,
-        timestamp_floor_keys: ts_keys,
-        targets_seq_floor: state.targets_seq_floor,
-        targets_sha256: state.targets_sha256,
-        time_floor: tf,
-    };
-    let fail_preserving = |error: TrustError,
-                           rotated: bool,
-                           ver: u64,
-                           bytes: Vec<u8>,
-                           tf: u64,
-                           ts_floor: u64,
-                           ts_hash: Option<[u8; 32]>,
-                           ts_keys: Option<Vec<String>>| UpdateError {
-        rotated_root: rotated
-            .then(|| Box::new(build_state(ver, bytes, tf, ts_floor, ts_hash, ts_keys))),
-        error,
-    };
+    let build_state =
+        |version: u64, bytes: &[u8], tf: u64, ts_keys: Option<Vec<String>>| TrustState {
+            domain: state.domain.clone(),
+            channel: state.channel.clone(),
+            root_version: version,
+            root_bytes: bytes.to_vec(),
+            timestamp_seq_floor: ts_seq_floor,
+            timestamp_sha256: ts_sha256,
+            timestamp_floor_keys: ts_keys,
+            targets_seq_floor: state.targets_seq_floor,
+            targets_sha256: state.targets_sha256,
+            time_floor: tf,
+        };
+    macro_rules! fail {
+        ($err:expr) => {
+            return Err(UpdateError {
+                rotated_root: rotated.then(|| {
+                    Box::new(build_state(
+                        current_root.version,
+                        persisted_root_bytes,
+                        time_floor,
+                        ts_floor_keys,
+                    ))
+                }),
+                error: $err,
+            })
+        };
+    }
 
-    for next_bytes in root_chain {
+    for &next_bytes in root_chain {
         let (next_env, next_root) = match parse_root(next_bytes) {
             Ok(v) => v,
-            Err(e) => {
-                return Err(fail_preserving(
-                    e,
-                    rotated,
-                    current_root.version,
-                    persisted_root_bytes,
-                    time_floor,
-                    ts_seq_floor,
-                    ts_sha256,
-                    ts_floor_keys,
-                ));
-            }
+            Err(e) => fail!(e),
         };
         if let Err(e) = check_domain_channel(
             &state.domain,
@@ -304,57 +308,21 @@ pub fn verify_root_chain(
             &next_root.domain,
             &next_root.channel,
         ) {
-            return Err(fail_preserving(
-                e,
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(e);
         }
         let Some(expected_version) = current_root.version.checked_add(1) else {
-            return Err(fail_preserving(
-                TrustError::InvalidPolicy {
-                    detail: "root version overflow",
-                },
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(TrustError::InvalidPolicy {
+                detail: "root version overflow",
+            });
         };
         if next_root.version != expected_version {
-            return Err(fail_preserving(
-                TrustError::VersionJump {
-                    expected: expected_version,
-                    got: next_root.version,
-                },
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(TrustError::VersionJump {
+                expected: expected_version,
+                got: next_root.version,
+            });
         }
         if let Err(e) = check_issued_at("root", next_root.issued_at, now) {
-            return Err(fail_preserving(
-                e,
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(e);
         }
         let mut step_checks = 0usize;
         if let Err(e) = verify_threshold(
@@ -365,16 +333,7 @@ pub fn verify_root_chain(
             policy.max_sig_checks_per_role,
             &mut step_checks,
         ) {
-            return Err(fail_preserving(
-                e,
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(e);
         }
         if let Err(e) = verify_threshold(
             "root-next",
@@ -384,35 +343,17 @@ pub fn verify_root_chain(
             policy.max_sig_checks_per_role,
             &mut step_checks,
         ) {
-            return Err(fail_preserving(
-                e,
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(e);
         }
         counts.root_steps += 1;
         counts.root_sig_checks += step_checks;
         counts.total_sig_checks += step_checks;
         let max_root_checks = 2 * MAX_SIGS_PER_ROLE * counts.root_steps;
         if counts.root_sig_checks > max_root_checks {
-            return Err(fail_preserving(
-                TrustError::WorkBoundExceeded {
-                    checks: counts.root_sig_checks,
-                    max: max_root_checks,
-                },
-                rotated,
-                current_root.version,
-                persisted_root_bytes,
-                time_floor,
-                ts_seq_floor,
-                ts_sha256,
-                ts_floor_keys,
-            ));
+            fail!(TrustError::WorkBoundExceeded {
+                checks: counts.root_sig_checks,
+                max: max_root_checks,
+            });
         }
         time_floor = advance_time_floor(time_floor, next_root.issued_at, now);
         // Track every timestamp key ID trusted in the current timestamp epoch
@@ -445,33 +386,22 @@ pub fn verify_root_chain(
             }
         }
         current_root = next_root;
-        persisted_root_bytes = next_bytes.to_vec();
+        persisted_root_bytes = next_bytes;
         rotated = true;
     }
 
     if now >= current_root.expires_at {
-        return Err(fail_preserving(
-            TrustError::RootExpired {
-                version: current_root.version,
-                expires_at: current_root.expires_at,
-                now,
-            },
-            rotated,
-            current_root.version,
-            persisted_root_bytes,
-            time_floor,
-            ts_seq_floor,
-            ts_sha256,
-            ts_floor_keys,
-        ));
+        fail!(TrustError::RootExpired {
+            version: current_root.version,
+            expires_at: current_root.expires_at,
+            now,
+        });
     }
 
     let next_state = build_state(
         current_root.version,
         persisted_root_bytes,
         time_floor,
-        ts_seq_floor,
-        ts_sha256,
         ts_floor_keys,
     );
 
@@ -483,18 +413,25 @@ pub fn verify_root_chain(
     })
 }
 
-/// Stage 2 of LLP 1193 D1: evaluates root-owned freshness (`timestamp` for
-/// `Automated`, bounded lifetime for `SignedHead`), targets signatures,
-/// timestamp binding, anti-rollback, and equal-sequence conflict detection
-/// against an already-verified (and persisted) [`VerifiedRoot`].
-pub fn verify_release(
+struct ReleaseParts {
+    next_ts_floor: u64,
+    next_ts_sha256: Option<[u8; 32]>,
+    next_ts_floor_keys: Option<Option<Vec<String>>>,
+    time_floor: u64,
+    targets: TargetsMetadata,
+    targets_sha256: [u8; 32],
+    counts: VerificationCounts,
+    warnings: Vec<&'static str>,
+}
+
+fn verify_release_parts(
     verified_root: &VerifiedRoot,
     now_opt: Option<u64>,
     timestamp_bytes: Option<&[u8]>,
     targets_bytes: &[u8],
     verifier: &dyn Ed25519Verifier,
     policy: VerifierPolicy,
-) -> Result<VerifiedOutcome, TrustError> {
+) -> Result<ReleaseParts, TrustError> {
     let now = now_opt.ok_or(TrustError::ClockUnavailable)?;
     let state = &verified_root.next_state;
     let current_root = &verified_root.root;
@@ -516,7 +453,7 @@ pub fn verify_release(
     let mut time_floor = state.time_floor;
     let mut next_ts_floor = state.timestamp_seq_floor;
     let mut next_ts_sha256 = state.timestamp_sha256;
-    let mut next_ts_floor_keys = state.timestamp_floor_keys.clone();
+    let mut next_ts_floor_keys: Option<Option<Vec<String>>> = None;
     let verified_ts = match current_root.freshness {
         FreshnessPolicy::Automated { max_age_secs } => {
             let ts_bytes = timestamp_bytes.ok_or(TrustError::TimestampRequired)?;
@@ -599,7 +536,7 @@ pub fn verify_release(
                 && state.timestamp_floor_keys.is_none();
             if !unknown_legacy_epoch {
                 let mut epoch_keys = if disjoint_epoch || state.timestamp_seq_floor == 0 {
-                    Vec::new()
+                    Vec::with_capacity(current_root.timestamp.keys.len())
                 } else {
                     state.timestamp_floor_keys.clone().unwrap_or_default()
                 };
@@ -610,7 +547,7 @@ pub fn verify_release(
                 }
                 epoch_keys.sort();
                 next_ts_floor_keys =
-                    (epoch_keys.len() <= crate::MAX_ROLE_KEYS * 4).then_some(epoch_keys);
+                    Some((epoch_keys.len() <= crate::MAX_ROLE_KEYS * 4).then_some(epoch_keys));
             }
             time_floor = advance_time_floor(time_floor, ts_meta.issued_at, now);
             Some(ts_meta)
@@ -697,27 +634,67 @@ pub fn verify_release(
         warnings.push("signed-head validity exceeds 30-day default window");
     }
 
-    let next_state = TrustState {
-        domain: state.domain.clone(),
-        channel: state.channel.clone(),
-        root_version: current_root.version,
-        root_bytes: state.root_bytes.clone(),
-        timestamp_seq_floor: next_ts_floor,
-        timestamp_sha256: next_ts_sha256,
-        timestamp_floor_keys: next_ts_floor_keys,
-        targets_seq_floor: targets_meta.sequence,
-        targets_sha256,
+    Ok(ReleaseParts {
+        next_ts_floor,
+        next_ts_sha256,
+        next_ts_floor_keys,
         time_floor,
-    };
-
-    Ok(VerifiedOutcome {
-        next_state,
-        root: current_root.clone(),
         targets: targets_meta,
         targets_sha256,
         counts,
         warnings,
     })
+}
+
+fn finish_release(
+    mut next_state: TrustState,
+    root: RootMetadata,
+    parts: ReleaseParts,
+) -> VerifiedOutcome {
+    next_state.root_version = root.version;
+    next_state.timestamp_seq_floor = parts.next_ts_floor;
+    next_state.timestamp_sha256 = parts.next_ts_sha256;
+    if let Some(keys) = parts.next_ts_floor_keys {
+        next_state.timestamp_floor_keys = keys;
+    }
+    next_state.targets_seq_floor = parts.targets.sequence;
+    next_state.targets_sha256 = parts.targets_sha256;
+    next_state.time_floor = parts.time_floor;
+    VerifiedOutcome {
+        next_state,
+        root,
+        targets: parts.targets,
+        targets_sha256: parts.targets_sha256,
+        counts: parts.counts,
+        warnings: parts.warnings,
+    }
+}
+
+/// Stage 2 of LLP 1193 D1: evaluates root-owned freshness (`timestamp` for
+/// `Automated`, bounded lifetime for `SignedHead`), targets signatures,
+/// timestamp binding, anti-rollback, and equal-sequence conflict detection
+/// against an already-verified (and persisted) [`VerifiedRoot`].
+pub fn verify_release(
+    verified_root: &VerifiedRoot,
+    now_opt: Option<u64>,
+    timestamp_bytes: Option<&[u8]>,
+    targets_bytes: &[u8],
+    verifier: &dyn Ed25519Verifier,
+    policy: VerifierPolicy,
+) -> Result<VerifiedOutcome, TrustError> {
+    let parts = verify_release_parts(
+        verified_root,
+        now_opt,
+        timestamp_bytes,
+        targets_bytes,
+        verifier,
+        policy,
+    )?;
+    Ok(finish_release(
+        verified_root.next_state.clone(),
+        verified_root.root.clone(),
+        parts,
+    ))
 }
 
 /// Convenience wrapper combining [`verify_root_chain`] and [`verify_release`].
@@ -733,18 +710,27 @@ pub fn verify_update(
     policy: VerifierPolicy,
 ) -> Result<VerifiedOutcome, UpdateError> {
     let verified_root = verify_root_chain(state, now_opt, root_chain, verifier, policy)?;
-    verify_release(
+    let parts = match verify_release_parts(
         &verified_root,
         now_opt,
         timestamp_bytes,
         targets_bytes,
         verifier,
         policy,
-    )
-    .map_err(|error| UpdateError {
-        rotated_root: verified_root
-            .rotated
-            .then(|| Box::new(verified_root.next_state)),
-        error,
-    })
+    ) {
+        Ok(parts) => parts,
+        Err(error) => {
+            return Err(UpdateError {
+                rotated_root: verified_root
+                    .rotated
+                    .then(|| Box::new(verified_root.next_state)),
+                error,
+            });
+        }
+    };
+    Ok(finish_release(
+        verified_root.next_state,
+        verified_root.root,
+        parts,
+    ))
 }

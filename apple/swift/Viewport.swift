@@ -455,25 +455,30 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
     }
     #if NAV_CHROME
       private func scrollRoute(_ parent: UIView?, detached: UInt32? = nil) -> UInt32? {
+        scrollOwner(parent, detached: detached).route
+      }
+      private func scrollOwner(_ parent: UIView?, detached: UInt32?) -> (
+        route: UInt32?, results: Bool
+      ) {
         var ancestor = parent
         while let view = ancestor, view !== self {
           // A result controller keeps its source route when it moves over another page.
-          if let route = searchScrollRoute(view) { return route }
+          if let route = searchScrollRoute(view) { return (route, true) }
           if let content = view as? SceneContent {
-            return UInt32(exactly: content.tag)
+            return (UInt32(exactly: content.tag), false)
           }
           ancestor = view.superview
         }
         // A detached group has no new owner. Only reaching the session
         // establishes a move into the document.
-        return ancestor === self ? nil : detached
+        return (ancestor === self ? nil : detached, false)
       }
       private func reconcileScrollRoute(_ id: UInt32, _ scroll: UIScrollView, _ registered: UInt32?)
-        -> UInt32?
+        -> (route: UInt32?, results: Bool)
       {
-        let route = scrollRoute(scroll.superview, detached: registered)
-        if route != registered { locateScrollInset(id, scroll, route) }
-        return route
+        let owner = scrollOwner(scroll.superview, detached: registered)
+        if owner.route != registered { locateScrollInset(id, scroll, owner.route) }
+        return owner
       }
       private func hasScrollInsetBar(_ route: UInt32?) -> Bool {
         if let route, let bar = chrome(route) { return bar.bar != 2 }
@@ -615,11 +620,12 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         _ measured: ExactScrollClearance?, lists: [UInt32: ExactSafeAreaInsets] = [:]
       ) {
         #if NAV_CHROME
-          let route = reconcileScrollRoute(id, scroll, registered)
+          let (route, results) = reconcileScrollRoute(id, scroll, registered)
           let updatePolicy =
             route != registered || scrollInsets.mounted[id] == false || policies.contains(id)
         #else
           let route = registered
+          let results = false
           let updatePolicy = policies.contains(id)
         #endif
         let reported = scrollTermsHook(self, revision, id)
@@ -836,7 +842,15 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           // off. Account for that move as padding enters or leaves the document.
           let followTop = shift.y != 0 || followsNative(old.content.top, content.top, padding.top)
           if followTop {
-            shift.y += position.leading.y - before.top
+            // The result controller moves between stacks without changing
+            // routes. Its title can disappear for one report during the move.
+            if results, old.content.top != content.top, !marginChanged,
+              old.padding.top == 0, padding.top == 0
+            {
+              shift.y = position.leading.y - after.top
+            } else {
+              shift.y += position.leading.y - before.top
+            }
           }
         }
         restoreScrollOrigin(
@@ -877,7 +891,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         if checkRoutes {
           for (id, registered) in scrollInsets.routes {
             guard let scroll = views[id] as? UIScrollView, !(scroll is UITextView) else { continue }
-            if reconcileScrollRoute(id, scroll, registered) != registered { affected.insert(id) }
+            if reconcileScrollRoute(id, scroll, registered).route != registered {
+              affected.insert(id)
+            }
           }
         }
       #endif

@@ -1,55 +1,10 @@
 //! Allocation and wall-time benchmarks for cold simple CSS Grids.
 use exact_layout::*;
 use exact_layout_grid::register_grid;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
 
-struct CountingAlloc;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, new_size) };
-        if !next.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, usize, usize, u128) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    ALLOC_BYTES.store(0, Ordering::SeqCst);
-    ENABLED.store(true, Ordering::SeqCst);
-    let t0 = Instant::now();
-    let out = f();
-    let ns = t0.elapsed().as_nanos();
-    ENABLED.store(false, Ordering::SeqCst);
-    (
-        out,
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        ALLOC_BYTES.load(Ordering::SeqCst),
-        ns,
-    )
-}
+#[path = "../../api/tests/support/allocations.rs"]
+mod allocations;
+use allocations::measure;
 
 fn px(n: i32) -> LayoutUnit {
     LayoutUnit::from_raw(n * 64)
@@ -86,18 +41,20 @@ fn make_registry() -> SolverRegistry {
     reg
 }
 
-fn run_grid(tree: SimpleTree, root: NodeKey, width: i32) -> LayoutSize {
+fn run_grid(tree: SimpleTree, root: NodeKey, budget: u32) -> CanonicalTree {
     let mut job = LayoutReleases::default().into_job(1, 1, tree, make_registry());
     let sp = ConstraintSpace {
-        available: [Available::Definite(px(width)), Available::MaxContent],
+        available: [Available::Definite(px(640)), Available::MaxContent],
         ..Default::default()
     };
     job.start(root, sp, Solver::Grid).unwrap();
-    let root_id = match job.step(&mut Budget::new(u32::MAX)) {
-        Poll::Done(res) => res.root,
-        other => panic!("unexpected poll {other:?}"),
-    };
-    job.arena().get(root_id).size
+    loop {
+        match job.step(&mut Budget::new(budget)) {
+            Poll::Done(res) => return canonicalize_fragment_tree(job.arena(), res.root),
+            Poll::Yielded => {}
+            other => panic!("unexpected poll {other:?}"),
+        }
+    }
 }
 
 fn run_cold_grid_many(cols: usize, rows: usize, iters: usize) -> (usize, usize, u128) {
@@ -135,13 +92,10 @@ fn run_cold_grid_many(cols: usize, rows: usize, iters: usize) -> (usize, usize, 
 fn simple_grid_small_and_large_parity() {
     for (cols, rows) in [(2, 2), (4, 2), (4, 4), (4, 32)] {
         let (t1, r1) = build_grid(cols, rows);
-        let fast = run_grid(t1, r1, 640);
-        // Disable cold inline dispatch by setting wrap/dense packing that matches same placement.
-        let (mut t2, r2) = build_grid(cols, rows);
-        let mut style = t2.style(r2).clone();
-        style.grid_container.auto_flow.packing = GridPacking::Dense;
-        t2.set_style(r2, style);
-        let general = run_grid(t2, r2, 640);
+        let fast = run_grid(t1, r1, u32::MAX);
+        // One step cannot pay for cold inline dispatch.
+        let (t2, r2) = build_grid(cols, rows);
+        let general = run_grid(t2, r2, 1);
         assert_eq!(fast, general, "parity mismatch for {cols}x{rows}");
     }
 }
@@ -163,5 +117,12 @@ fn bench_simple_grid_cold_allocs() {
             allocs as f64 / iters as f64,
             bytes as f64 / iters as f64,
         );
+        let limit = match cols * rows {
+            4 => 6,
+            8 => 9,
+            16 => 10,
+            _ => 24,
+        };
+        assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }
 }

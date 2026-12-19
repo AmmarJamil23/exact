@@ -14,7 +14,7 @@ pub(super) enum ColPlace {
     Definite(usize, usize),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct PlacedGridItem {
     pub(super) node: NodeKey,
     pub(super) row: usize,
@@ -23,7 +23,6 @@ pub(super) struct PlacedGridItem {
     pub(super) has_kids: bool,
     pub(super) is_leaf: bool,
     pub(super) natural_reusable: bool,
-    pub(super) display: Display,
     /// Natural border-box size measured in Pass 2 (for leaves / empty boxes / prebuilt containers).
     pub(super) nat_size: [LayoutUnit; 2],
     pub(super) nat_padding: LayoutSides,
@@ -35,37 +34,8 @@ pub(super) struct PlacedGridItem {
     pub(super) probe_avail_x: Available,
     pub(super) probe_fixed_x: Option<(LayoutUnit, Definite)>,
     pub(super) probe_percent_x: Option<LayoutUnit>,
-    pub(super) probe_fit_inline: bool,
     pub(super) obs_serial: u64,
     pub(super) obs_reused_prev: bool,
-}
-
-impl PlacedGridItem {
-    #[inline]
-    pub(super) fn empty() -> Self {
-        Self {
-            node: NodeKey::default(),
-            row: 0,
-            col_start: 0,
-            col_end: 0,
-            has_kids: false,
-            is_leaf: false,
-            natural_reusable: false,
-            display: Display::Block,
-            nat_size: [LayoutUnit::ZERO; 2],
-            nat_padding: LayoutSides::default(),
-            nat_baseline: None,
-            nat_overflow: LayoutRect::default(),
-            nat_baselines: Baselines::default(),
-            nat_proof: HeightProof::Measured,
-            probe_avail_x: Available::MaxContent,
-            probe_fixed_x: None,
-            probe_percent_x: None,
-            probe_fit_inline: false,
-            obs_serial: 0,
-            obs_reused_prev: false,
-        }
-    }
 }
 
 /// Releases any speculatively built child container fragments if the fast path bails out.
@@ -140,21 +110,15 @@ pub(crate) fn prepare_grid_frame_for_pool(f: &mut GridFrame) -> bool {
     f.baselines = Default::default();
     fn trim<T>(v: &mut Vec<T>) {
         v.clear();
-        if v.capacity() > 64 {
-            v.shrink_to(64);
-        }
+        v.shrink_to(64);
     }
     trim(&mut f.inline_contributions);
     trim(&mut f.laid_out);
     trim(&mut f.row_measured);
     trim(&mut f.out_of_flow);
     f.positioned.clear();
-    if f.positioned.capacity() > 64 {
-        f.positioned.shrink_to(64);
-    }
-    if f.refs.retained.capacity() > 64 {
-        f.refs.retained.shrink_to(64);
-    }
+    f.positioned.shrink_to(64);
+    trim(&mut f.refs.retained);
     true
 }
 

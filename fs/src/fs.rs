@@ -151,26 +151,47 @@ fn json_str_len(s: &str) -> usize {
     len
 }
 
-fn decimal_digits(mut n: u64) -> usize {
-    let mut len = 1;
-    while n >= 10 {
-        n /= 10;
-        len += 1;
-    }
-    len
-}
-
 fn json_stat_len(stat: &Stat) -> usize {
-    // Compact JSON object keys sorted alphabetically, matching serde_json::json!({...}):
-    // {"isDirectory":<bool>,"isFile":<bool>,"isSymbolicLink":<bool>,"mode":<u32>,"modifiedMs":<u64>,"size":<u64>}
-    const FIXED_BYTES: usize = 74;
-    FIXED_BYTES
+    const KEYS: &str =
+        r#"{"isDirectory":,"isFile":,"isSymbolicLink":,"mode":,"modifiedMs":,"size":}"#;
+    let digits = |n: u64| n.max(1).ilog10() as usize + 1;
+    KEYS.len()
         + if stat.is_directory { 4 } else { 5 }
         + if stat.is_file { 4 } else { 5 }
         + if stat.is_symlink { 4 } else { 5 }
-        + decimal_digits(u64::from(stat.mode))
-        + decimal_digits(stat.modified_ms)
-        + decimal_digits(stat.size)
+        + digits(u64::from(stat.mode))
+        + digits(stat.modified_ms)
+        + digits(stat.size)
+}
+
+#[test]
+fn seeded_result_lengths_match_compact_json() {
+    let mut text: String = ('\0'..=' ').collect();
+    text.push_str("é\"\\");
+    assert_eq!(
+        json_str_len(&text),
+        serde_json::to_vec(&text).unwrap().len()
+    );
+    let stat = Stat {
+        is_file: true,
+        is_directory: false,
+        is_symlink: false,
+        mode: 0,
+        modified_ms: 1_000_000,
+        size: u64::MAX,
+    };
+    let json = serde_json::json!({
+        "size": stat.size,
+        "isFile": stat.is_file,
+        "isDirectory": stat.is_directory,
+        "modifiedMs": stat.modified_ms,
+        "mode": stat.mode,
+        "isSymbolicLink": stat.is_symlink,
+    });
+    assert_eq!(
+        json_stat_len(&stat),
+        serde_json::to_vec(&json).unwrap().len()
+    );
 }
 
 pub(crate) fn push_name(
@@ -255,36 +276,19 @@ pub fn normalize(path: &str) -> Result<PathBuf, FsError> {
             "TypeError: path must be absolute: {path}"
         )));
     }
-    let mut stack = [""; 16];
-    let mut stack_len = 0usize;
-    let mut overflow: Vec<&str> = Vec::new();
+    let mut normalized = PathBuf::with_capacity(path.len());
+    normalized.push("/");
     for component in Path::new(path).components() {
         match component {
             Component::RootDir | Component::CurDir => {}
             Component::ParentDir => {
-                if !overflow.is_empty() {
-                    overflow.pop();
-                } else if stack_len > 0 {
-                    stack_len -= 1;
-                } else {
+                if !normalized.pop() {
                     return Err(FsError::OutsideRoot(format!(
                         "TypeError: path escapes the root: {path}"
                     )));
                 }
             }
-            Component::Normal(part) => {
-                let s = part.to_str().expect("input path is valid UTF-8");
-                if overflow.is_empty() && stack_len < stack.len() {
-                    stack[stack_len] = s;
-                    stack_len += 1;
-                } else {
-                    if overflow.is_empty() {
-                        overflow.reserve(stack_len + 4);
-                        overflow.extend_from_slice(&stack[..stack_len]);
-                    }
-                    overflow.push(s);
-                }
-            }
+            Component::Normal(part) => normalized.push(part),
             Component::Prefix(_) => {
                 return Err(FsError::InvalidArgument(format!(
                     "TypeError: unsupported path: {path}"
@@ -292,21 +296,7 @@ pub fn normalize(path: &str) -> Result<PathBuf, FsError> {
             }
         }
     }
-    let parts: &[&str] = if overflow.is_empty() {
-        &stack[..stack_len]
-    } else {
-        &overflow
-    };
-    if parts.is_empty() {
-        return Ok(PathBuf::from("/"));
-    }
-    let out_len: usize = parts.iter().map(|p| p.len() + 1).sum();
-    let mut out = String::with_capacity(out_len);
-    for part in parts {
-        out.push('/');
-        out.push_str(part);
-    }
-    Ok(PathBuf::from(out))
+    Ok(normalized)
 }
 
 pub fn realize(path: &Path) -> PathBuf {

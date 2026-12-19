@@ -23,21 +23,35 @@ fn fields(v: &Value) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn rust_ty(ty: &str, mode: u8) -> &'static str {
-    match (ty, mode) {
-        ("u8", _) => "u8",
-        ("u16", _) => "u16",
-        ("u32", _) => "u32",
-        ("u64", _) => "u64",
-        ("bool", _) => "bool",
-        ("text", 0) => "String",
-        ("text", 1) => "&'a str",
-        ("text", _) => "&str",
-        ("bytes", 0) => "Vec<u8>",
-        ("bytes", 1) => "&'a [u8]",
-        ("bytes", _) => "&[u8]",
+fn rust_ty(ty: &str, borrow: Option<&str>) -> String {
+    match (ty, borrow) {
+        ("text", None) => "String".into(),
+        ("bytes", None) => "Vec<u8>".into(),
+        ("text", Some(reference)) => format!("{reference}str"),
+        ("bytes", Some(reference)) => format!("{reference}[u8]"),
+        ("u8" | "u16" | "u32" | "u64" | "bool", _) => ty.into(),
         _ => panic!("unsupported actor_v2 field type: {ty}"),
     }
+}
+
+fn emit_struct(out: &mut String, name: &str, fields: &[(&str, &str)]) {
+    writeln!(
+        out,
+        "\n#[derive(Clone, Debug, PartialEq, Eq)]\npub struct {name} {{"
+    )
+    .unwrap();
+    for (field, ty) in fields {
+        writeln!(out, "    pub {field}: {},", rust_ty(ty, None)).unwrap();
+    }
+    writeln!(out, "}}").unwrap();
+}
+
+fn joined(fields: &[(&str, &str)], render: impl Fn(&str, &str) -> String) -> String {
+    fields
+        .iter()
+        .map(|(name, ty)| render(name, ty))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn is_var(ty: &str) -> bool {
@@ -54,70 +68,50 @@ fn field_width(ty: &str) -> usize {
     }
 }
 
-fn emit_rust_reserve(out: &mut String, fields: &[(&str, &str)], prefix: &str, header: usize) {
-    let mut size = header;
-    let mut variable = String::new();
-    let has_var = fields.iter().any(|(_, ty)| is_var(ty));
-    if has_var {
-        writeln!(out, "        let budget = DecodeBudget::default();").unwrap();
+fn emit_rust_encode(out: &mut String, prefix: &str, fields: &[(&str, &str)], msg_id: Option<u8>) {
+    let header = if msg_id.is_some() { 3 } else { 0 };
+    let width =
+        |fields: &[(&str, &str)]| fields.iter().map(|(_, ty)| field_width(ty)).sum::<usize>();
+    let mut size = (header + width(fields)).to_string();
+    for &(name, ty) in fields.iter().filter(|(_, ty)| is_var(ty)) {
+        let len = format!("{prefix}{name}.len()");
+        writeln!(out, "        DecodeBudget::default().check_{ty}({len})?;").unwrap();
+        write!(size, " + {len}").unwrap();
     }
-    for &(name, ty) in fields {
-        size += field_width(ty);
-        if is_var(ty) {
-            let len = format!("{prefix}{name}.len()");
-            writeln!(out, "        budget.check_{ty}({len})?;").unwrap();
-            write!(variable, " + {len}").unwrap();
-        }
-    }
-    writeln!(out, "        buf.reserve({size}{variable});").unwrap();
-}
+    writeln!(out, "        buf.reserve({size});").unwrap();
 
-fn emit_rust_encode_fields(
-    out: &mut String,
-    prefix: &str,
-    fields: &[(&str, &str)],
-    msg_id: Option<u8>,
-) {
     let lead = fields.iter().take_while(|(_, ty)| !is_var(ty)).count();
-    let hdr_len: usize = usize::from(msg_id.is_some()) * 3
-        + fields[..lead]
-            .iter()
-            .map(|(_, ty)| field_width(ty))
-            .sum::<usize>();
+    let hdr_len = header + width(&fields[..lead]);
     if hdr_len > 0 {
         writeln!(out, "        let mut hdr = [0u8; {hdr_len}];").unwrap();
-        let mut off = 0;
         if let Some(id) = msg_id {
             writeln!(out, "        hdr[0..2].copy_from_slice(&VERSION.to_le_bytes());\n        hdr[2] = {id};").unwrap();
-            off = 3;
         }
-        for &(name, ty) in &fields[..lead] {
-            let (w, expr) = (field_width(ty), format!("{prefix}{name}"));
-            match ty {
-                "u8" => writeln!(out, "        hdr[{off}] = {expr};").unwrap(),
-                "bool" => writeln!(out, "        hdr[{off}] = u8::from({expr});").unwrap(),
-                _ => writeln!(
-                    out,
-                    "        hdr[{off}..{}].copy_from_slice(&{expr}.to_le_bytes());",
-                    off + w
-                )
-                .unwrap(),
-            }
-            off += w;
+    }
+    let bytes = |name: &str, ty: &str| {
+        let value = format!("{prefix}{name}");
+        match ty {
+            "bool" => format!("&u8::from({value}).to_le_bytes()"),
+            _ => format!("&{value}.to_le_bytes()"),
         }
-        writeln!(out, "        buf.extend_from_slice(&hdr);").unwrap();
+    };
+    let mut off = header;
+    for &(name, ty) in &fields[..lead] {
+        let end = off + field_width(ty);
+        let data = bytes(name, ty);
+        writeln!(out, "        hdr[{off}..{end}].copy_from_slice({data});").unwrap();
+        off = end;
+    }
+    if hdr_len > 0 {
+        out.push_str("        buf.extend_from_slice(&hdr);\n");
     }
     for &(name, ty) in &fields[lead..] {
-        let expr = format!("{prefix}{name}");
-        match ty {
-            "u8" => writeln!(out, "        buf.push({expr});").unwrap(),
-            "bool" => writeln!(out, "        buf.push(u8::from({expr}));").unwrap(),
-            "text" | "bytes" => writeln!(
-                out,
-                "        let b: &[u8] = {expr}.as_ref();\n        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());\n        buf.extend_from_slice(b);"
-            )
-            .unwrap(),
-            _ => writeln!(out, "        buf.extend_from_slice(&{expr}.to_le_bytes());").unwrap(),
+        if is_var(ty) {
+            writeln!(out, "        let b: &[u8] = {prefix}{name}.as_ref();").unwrap();
+            out.push_str("        buf.extend_from_slice(&(b.len() as u32).to_le_bytes());\n");
+            out.push_str("        buf.extend_from_slice(b);\n");
+        } else {
+            writeln!(out, "        buf.extend_from_slice({});", bytes(name, ty)).unwrap();
         }
     }
 }
@@ -129,30 +123,21 @@ fn emit_rust_decode_field(
     check_version: bool,
     borrowed: bool,
 ) {
-    let (method, arg) = match (ty, borrowed) {
-        ("text", true) => ("text_ref", "budget"),
-        ("bytes", true) => ("bytes_ref", "budget"),
-        ("text" | "bytes", false) => (ty, "budget"),
-        _ => (ty, ""),
-    };
-    writeln!(out, "        let {name} = r.read_{method}({arg})?;").unwrap();
+    if is_var(ty) {
+        let own = if borrowed { "" } else { ".to_owned()" };
+        writeln!(out, "        let {name} = r.read_{ty}_ref(budget)?{own};").unwrap();
+    } else {
+        writeln!(out, "        let {name} = r.read_{ty}()?;").unwrap();
+    }
     if check_version && name == "version" {
-        writeln!(
-            out,
-            "        if version != VERSION {{ return Err(WireError::VersionDisagreement {{ expected: VERSION, got: version }}); }}"
-        )
-        .unwrap();
+        out.push_str("        if version != VERSION { return Err(WireError::VersionDisagreement { expected: VERSION, got: version }); }\n");
     }
 }
 
 fn emit_js_size_field(out: &mut String, expr: &str, ty: &str, idx: usize) {
     let width = field_width(ty);
     let (value, limit, field) = match ty {
-        "text" => (
-            format!("{expr}.length === 0 ? EMPTY_BYTES : encoder.encode({expr})"),
-            "MAX_TEXT",
-            "max_text",
-        ),
+        "text" => (format!("encodeText({expr})"), "MAX_TEXT", "max_text"),
         "bytes" => (
             format!("{expr} instanceof Uint8Array ? {expr} : new Uint8Array({expr})"),
             "MAX_PAYLOAD",
@@ -196,11 +181,7 @@ fn emit_js_read_field(out: &mut String, name: &str, ty: &str, check_version: boo
     };
     writeln!(out, "  const {name} = r.{call};").unwrap();
     if check_version && name == "version" {
-        writeln!(
-            out,
-            "  if ({name} !== VERSION) throw new Error(`version_disagreement:${{VERSION}}:${{{name}}}`);"
-        )
-        .unwrap();
+        out.push_str("  if (version !== VERSION) throw new Error(`version_disagreement:${VERSION}:${version}`);\n");
     }
 }
 
@@ -244,6 +225,7 @@ fn main() {
          const encoder = new TextEncoder();\n\
          const decoder = new TextDecoder('utf-8', {{ fatal: true }});\n\
          const EMPTY_BYTES = new Uint8Array(0);\n\
+         const encodeText = text => text === \"\" ? EMPTY_BYTES : encoder.encode(text);\n\
          export const DEFAULT_BUDGET = Object.freeze({{\n\
            maxBytes: MAX_PAYLOAD,\n\
            maxText: MAX_TEXT,\n\
@@ -307,12 +289,6 @@ fn main() {
                  budget.check_bytes(len)?;\n\
                  budget.check_alloc(len, self.remaining())?;\n\
                  self.take(len)\n\
-             }}\n\
-             fn read_text(&mut self, budget: &DecodeBudget) -> Result<String, WireError> {{\n\
-                 self.read_text_ref(budget).map(str::to_owned)\n\
-             }}\n\
-             fn read_bytes(&mut self, budget: &DecodeBudget) -> Result<Vec<u8>, WireError> {{\n\
-                 self.read_bytes_ref(budget).map(<[u8]>::to_vec)\n\
              }}\n\
              fn finish(&self) -> Result<(), WireError> {{\n\
                  let rem = self.remaining();\n\
@@ -393,35 +369,22 @@ fn main() {
 
     // Envelope
     let env_fields = fields(&t["envelope"]["fields"]);
-    writeln!(
-        rs,
-        "\n#[derive(Clone, Debug, PartialEq, Eq)]\npub struct Envelope {{"
-    )
-    .unwrap();
-    for (fname, fty) in &env_fields {
-        writeln!(rs, "    pub {fname}: {},", rust_ty(fty, 0)).unwrap();
-    }
+    emit_struct(&mut rs, "Envelope", &env_fields);
     let encoder = "\n    pub fn encode(&self) -> Result<Vec<u8>, WireError> {\n        let mut buf = Vec::new();\n        self.encode_into(&mut buf)?;\n        Ok(buf)\n    }\n    /// Append one frame. A budget refusal leaves the buffer unchanged.\n    pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<(), WireError> {\n";
-    writeln!(rs, "}}\nimpl Envelope {{{encoder}").unwrap();
-    emit_rust_reserve(&mut rs, &env_fields, "self.", 0);
-    emit_rust_encode_fields(&mut rs, "self.", &env_fields, None);
+    writeln!(rs, "impl Envelope {{{encoder}").unwrap();
+    emit_rust_encode(&mut rs, "self.", &env_fields, None);
     writeln!(rs, "        Ok(())\n    }}\n    pub fn decode(bytes: &[u8], budget: &DecodeBudget) -> Result<Self, WireError> {{\n        let mut r = Reader::new(bytes);").unwrap();
     for (fname, fty) in &env_fields {
         emit_rust_decode_field(&mut rs, fname, fty, true, false);
     }
-    let fnames: Vec<&str> = env_fields.iter().map(|(n, _)| *n).collect();
+    let names = joined(&env_fields, |name, _| name.into());
     writeln!(
         rs,
-        "        r.finish()?;\n        Ok(Self {{ {} }})\n    }}\n}}",
-        fnames.join(", ")
+        "        r.finish()?;\n        Ok(Self {{ {names} }})\n    }}\n}}"
     )
     .unwrap();
 
-    writeln!(
-        js,
-        "\nexport function encodeEnvelope(env) {{\n  let size = 0;"
-    )
-    .unwrap();
+    js.push_str("\nexport function encodeEnvelope(env) {\n  let size = 0;\n");
     for (idx, (fname, fty)) in env_fields.iter().enumerate() {
         emit_js_size_field(&mut js, &format!("env.{fname}"), fty, idx);
     }
@@ -433,12 +396,7 @@ fn main() {
     for (fname, fty) in &env_fields {
         emit_js_read_field(&mut js, fname, fty, true);
     }
-    writeln!(
-        js,
-        "  r.finish();\n  return {{ {} }};\n}}",
-        fnames.join(", ")
-    )
-    .unwrap();
+    writeln!(js, "  r.finish();\n  return {{ {names} }};\n}}").unwrap();
 
     // Messages
     let msgs = t["message"].as_table().unwrap();
@@ -450,27 +408,17 @@ fn main() {
         let budget_arg = if has_var { "budget" } else { "_budget" };
         msg_ids.insert(mname.as_str(), id);
 
+        emit_struct(&mut rs, mname, &mfields);
+        let params = joined(&mfields, |name, ty| {
+            format!("{name}: {}", rust_ty(ty, Some("&")))
+        });
+        let rets = joined(&mfields, |_, ty| rust_ty(ty, Some("&'a ")));
+        let names = joined(&mfields, |name, _| name.into());
+        writeln!(rs, "impl {mname} {{\n    pub fn encode_frame_into(buf: &mut Vec<u8>, {params}) -> Result<(), WireError> {{").unwrap();
+        emit_rust_encode(&mut rs, "", &mfields, Some(id));
         writeln!(
             rs,
-            "\n#[derive(Clone, Debug, PartialEq, Eq)]\npub struct {mname} {{"
-        )
-        .unwrap();
-        for (fname, fty) in &mfields {
-            writeln!(rs, "    pub {fname}: {},", rust_ty(fty, 0)).unwrap();
-        }
-        let params: Vec<String> = mfields
-            .iter()
-            .map(|(n, ty)| format!("{n}: {}", rust_ty(ty, 2)))
-            .collect();
-        let rets: Vec<&str> = mfields.iter().map(|(_, ty)| rust_ty(ty, 1)).collect();
-        let mnames: Vec<&str> = mfields.iter().map(|(n, _)| *n).collect();
-        writeln!(rs, "}}\nimpl {mname} {{\n    pub fn encode_frame_into(buf: &mut Vec<u8>, {}) -> Result<(), WireError> {{", params.join(", ")).unwrap();
-        emit_rust_reserve(&mut rs, &mfields, "", 3);
-        emit_rust_encode_fields(&mut rs, "", &mfields, Some(id));
-        writeln!(
-            rs,
-            "        Ok(())\n    }}\n    pub fn decode_frame_ref<'a>(bytes: &'a [u8], {budget_arg}: &DecodeBudget) -> Result<({},), WireError> {{\n        let mut r = Reader::new(bytes);\n        let version = r.read_u16()?;\n        if version != VERSION {{ return Err(WireError::VersionDisagreement {{ expected: VERSION, got: version }}); }}\n        let id = r.read_u8()?;\n        if id != {id} {{ return Err(WireError::UnknownMessage(id)); }}",
-            rets.join(", ")
+            "        Ok(())\n    }}\n    pub fn decode_frame_ref<'a>(bytes: &'a [u8], {budget_arg}: &DecodeBudget) -> Result<({rets},), WireError> {{\n        let mut r = Reader::new(bytes);\n        let version = r.read_u16()?;\n        if version != VERSION {{ return Err(WireError::VersionDisagreement {{ expected: VERSION, got: version }}); }}\n        let id = r.read_u8()?;\n        if id != {id} {{ return Err(WireError::UnknownMessage(id)); }}"
         )
         .unwrap();
         for (fname, fty) in &mfields {
@@ -478,31 +426,25 @@ fn main() {
         }
         writeln!(
             rs,
-            "        r.finish()?;\n        Ok(({},))\n    }}\n}}",
-            mnames.join(", ")
+            "        r.finish()?;\n        Ok(({names},))\n    }}\n}}"
         )
         .unwrap();
     }
 
-    writeln!(
-        rs,
-        "\n#[derive(Clone, Debug, PartialEq, Eq)]\npub enum Message {{"
-    )
-    .unwrap();
+    rs.push_str("\n#[derive(Clone, Debug, PartialEq, Eq)]\npub enum Message {\n");
     for mname in msgs.keys() {
         writeln!(rs, "    {mname}({mname}),").unwrap();
     }
     writeln!(rs, "}}\nimpl Message {{{encoder}        match self {{").unwrap();
     for (mname, mval) in msgs {
         let mfields = fields(&mval["fields"]);
-        let args: Vec<String> = mfields
-            .iter()
-            .map(|(n, ty)| format!("{}{n}", if is_var(ty) { "&m." } else { "m." }))
-            .collect();
+        let args = joined(&mfields, |n, ty| {
+            let prefix = if is_var(ty) { "&m." } else { "m." };
+            format!("{prefix}{n}")
+        });
         writeln!(
             rs,
-            "            Self::{mname}(m) => {mname}::encode_frame_into(buf, {}),",
-            args.join(", ")
+            "            Self::{mname}(m) => {mname}::encode_frame_into(buf, {args}),"
         )
         .unwrap();
     }
@@ -525,19 +467,14 @@ fn main() {
         for (fname, fty) in &mfields {
             emit_rust_decode_field(&mut rs, fname, fty, false, false);
         }
-        let mnames: Vec<&str> = mfields.iter().map(|(n, _)| *n).collect();
+        let names = joined(&mfields, |name, _| name.into());
         writeln!(
             rs,
-            "                Self::{mname}({mname} {{ {} }})\n            }}",
-            mnames.join(", ")
+            "                Self::{mname}({mname} {{ {names} }})\n            }}"
         )
         .unwrap();
     }
-    writeln!(
-        rs,
-        "            other => return Err(WireError::UnknownMessage(other)),\n        }};"
-    )
-    .unwrap();
+    rs.push_str("            other => return Err(WireError::UnknownMessage(other)),\n        };\n");
     writeln!(rs, "        r.finish()?;\n        Ok(msg)\n    }}\n}}").unwrap();
 
     writeln!(
@@ -585,11 +522,10 @@ fn main() {
         for (fname, fty) in &mfields {
             emit_js_read_field(&mut js, fname, fty, false);
         }
-        let mnames: Vec<&str> = mfields.iter().map(|(n, _)| *n).collect();
+        let names = joined(&mfields, |name, _| name.into());
         writeln!(
             js,
-            "    r.finish();\n    return {{ kind: {mname:?}, body: {{ {} }} }};\n  }}",
-            mnames.join(", ")
+            "    r.finish();\n    return {{ kind: {mname:?}, body: {{ {names} }} }};\n  }}"
         )
         .unwrap();
     }

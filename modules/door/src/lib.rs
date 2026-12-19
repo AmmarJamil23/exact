@@ -835,28 +835,20 @@ impl ModuleDoor {
 
         // 5. Globally ordered resource + OS-coordinator reservations & 4-way reentrancy (E2).
         let resources = effective_resources(schema, op);
-        let allowed_reentrant_ops: BTreeSet<String> = if op.callbacks.is_empty() {
-            BTreeSet::new()
-        } else {
-            op.callbacks
-                .iter()
-                .flat_map(|cb| cb.allowed_reentrant_ops.iter().cloned())
-                .collect()
-        };
-        let contention = op.contention;
-        let retain_lease_across_callbacks = op.retain_lease_across_callbacks;
+        let allowed_reentrant_ops = op
+            .callbacks
+            .iter()
+            .flat_map(|cb| cb.allowed_reentrant_ops.iter().cloned())
+            .collect();
         let durable = op.durable;
-        let binding = pkg_bind.binding;
-        let provider = pkg_bind.provider.clone();
-
         let admission = self.leases.admit_owned(
             coordinators,
             self.session_id,
             request_id,
             operation_name,
             resources,
-            contention,
-            retain_lease_across_callbacks,
+            op.contention,
+            op.retain_lease_across_callbacks,
             allowed_reentrant_ops,
             parent_lease,
         )?;
@@ -897,7 +889,7 @@ impl ModuleDoor {
             PendingCall {
                 context: context.clone(),
                 package_id: package_id.into(),
-                provider,
+                provider: pkg_bind.provider.clone(),
                 operation: operation_name.into(),
                 args: args.clone(),
                 lease,
@@ -908,7 +900,7 @@ impl ModuleDoor {
             request_id,
             package_id: package_id.into(),
             operation: operation_name.into(),
-            binding,
+            binding: pkg_bind.binding,
             inherited_lease: matches!(admission, Admission::Inherited(_)),
         });
         Ok((context, admission))
@@ -945,9 +937,6 @@ impl ModuleDoor {
         mutated: bool,
     ) -> Vec<(u64, LeaseId)> {
         let released = self.leases.release(coordinators, lease, mutated);
-        if released.is_empty() {
-            return Vec::new();
-        }
         let mut woken = Vec::with_capacity(released.len());
         for (_, req_id, new_lease) in released {
             if let Some(pending) = self.pending_calls.get_mut(&req_id) {
@@ -1216,7 +1205,7 @@ fn validate_operation_args(
         if val.is_null() && field.optional {
             continue;
         }
-        validate_json_value_at(schema, FieldPath::Root(&field.name), &field.ty, val)?;
+        validate_json_value(schema, &field.name, &field.ty, val)?;
     }
     Ok(())
 }
@@ -1227,31 +1216,16 @@ enum FieldPath<'a> {
     Nested(&'a FieldPath<'a>, &'a str),
 }
 
-impl FieldPath<'_> {
-    fn write_into(&self, out: &mut String) {
+impl std::fmt::Display for FieldPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Root(name) => out.push_str(name),
-            Self::Nested(parent, name) => {
-                parent.write_into(out);
-                out.push('.');
-                out.push_str(name);
-            }
-        }
-    }
-
-    fn into_string(self) -> String {
-        match self {
-            Self::Root(name) => name.into(),
-            Self::Nested(_, _) => {
-                let mut out = String::new();
-                self.write_into(&mut out);
-                out
-            }
+            Self::Root(name) => f.write_str(name),
+            Self::Nested(parent, name) => write!(f, "{parent}.{name}"),
         }
     }
 }
 
-pub(crate) fn validate_json_value(
+fn validate_json_value(
     schema: &ModuleSchema,
     field: &str,
     ty: &TypeRef,
@@ -1272,18 +1246,18 @@ fn validate_json_value_at(
             .as_bool()
             .map(|_| ())
             .ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into_string(),
+                field: field.to_string(),
                 reason: "expected bool".into(),
             }),
         TypeRef::Int { min, max } => {
             let n = val.as_i64().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into_string(),
+                field: field.to_string(),
                 reason: "expected integer".into(),
             })?;
             if let Some(lo) = min {
                 if n < *lo {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("{n} is below minimum {lo}"),
                     });
                 }
@@ -1291,7 +1265,7 @@ fn validate_json_value_at(
             if let Some(hi) = max {
                 if n > *hi {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("{n} is above maximum {hi}"),
                     });
                 }
@@ -1300,19 +1274,19 @@ fn validate_json_value_at(
         }
         TypeRef::Float { min, max } => {
             let n = val.as_f64().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into_string(),
+                field: field.to_string(),
                 reason: "expected finite number".into(),
             })?;
             if !n.is_finite() {
                 return Err(DoorError::InvalidArgument {
-                    field: field.into_string(),
+                    field: field.to_string(),
                     reason: "must be finite".into(),
                 });
             }
             if let Some(lo) = min {
                 if n < *lo {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("{n} is below minimum {lo}"),
                     });
                 }
@@ -1320,7 +1294,7 @@ fn validate_json_value_at(
             if let Some(hi) = max {
                 if n > *hi {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("{n} is above maximum {hi}"),
                     });
                 }
@@ -1329,13 +1303,13 @@ fn validate_json_value_at(
         }
         TypeRef::String { max_bytes } => {
             let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into_string(),
+                field: field.to_string(),
                 reason: "expected string".into(),
             })?;
             if let Some(limit) = max_bytes {
                 if s.len() > *limit as usize {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("string length {} exceeds max_bytes {limit}", s.len()),
                     });
                 }
@@ -1351,13 +1325,13 @@ fn validate_json_value_at(
         }
         TypeRef::List { item, max_len } => {
             let arr = val.as_array().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into_string(),
+                field: field.to_string(),
                 reason: "expected list".into(),
             })?;
             if let Some(limit) = max_len {
                 if arr.len() > *limit as usize {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("list length {} exceeds max_len {limit}", arr.len()),
                     });
                 }
@@ -1370,12 +1344,12 @@ fn validate_json_value_at(
         TypeRef::Named { name } => {
             if let Some(e) = schema.enums.iter().find(|e| e.name == *name) {
                 let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into_string(),
+                    field: field.to_string(),
                     reason: format!("expected enum {name} string"),
                 })?;
                 if !e.members.iter().any(|m| m == s) {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("{s:?} is not a member of enum {name}"),
                     });
                 }
@@ -1383,7 +1357,7 @@ fn validate_json_value_at(
             }
             if let Some(shape) = schema.shapes.iter().find(|s| s.name == *name) {
                 let obj = val.as_object().ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into_string(),
+                    field: field.to_string(),
                     reason: format!("expected object for shape {name}"),
                 })?;
                 for f in &shape.fields {
@@ -1398,7 +1372,7 @@ fn validate_json_value_at(
                         }
                         None if !f.optional => {
                             return Err(DoorError::InvalidArgument {
-                                field: FieldPath::Nested(&field, &f.name).into_string(),
+                                field: FieldPath::Nested(&field, &f.name).to_string(),
                                 reason: "missing required field".into(),
                             });
                         }
@@ -1411,13 +1385,13 @@ fn validate_json_value_at(
         }
         TypeRef::Bytes { max_bytes } => {
             let arr = val.as_array().ok_or_else(|| DoorError::InvalidArgument {
-                field: field.into_string(),
+                field: field.to_string(),
                 reason: "expected byte array".into(),
             })?;
             if let Some(limit) = max_bytes {
                 if arr.len() > *limit as usize {
                     return Err(DoorError::InvalidArgument {
-                        field: field.into_string(),
+                        field: field.to_string(),
                         reason: format!("byte length {} exceeds max_bytes {limit}", arr.len()),
                     });
                 }
@@ -1428,7 +1402,7 @@ fn validate_json_value_at(
             val.as_u64()
                 .map(|_| ())
                 .ok_or_else(|| DoorError::InvalidArgument {
-                    field: field.into_string(),
+                    field: field.to_string(),
                     reason: "expected handle id".into(),
                 })
         }

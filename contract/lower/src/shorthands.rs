@@ -105,22 +105,7 @@ pub(crate) fn component(value: &Expr, name: &str, index: usize) -> Result<Expr, 
             if name == "text-decoration" {
                 out = Expr::Str(decoration(text, *span)?, *span);
             } else {
-                let part = border(name, text, *span)?[index % 3].clone();
-                // A named width (`-exact-hairline`) stays its name: the kernel resolves it.
-                out = if index.is_multiple_of(3)
-                    && exact_kernel_style::style::relative::named_length(&part).is_none()
-                {
-                    let pt = part.ends_with("pt");
-                    let value: f64 = part
-                        .strip_suffix("px")
-                        .or_else(|| part.strip_suffix("pt"))
-                        .unwrap_or(&part)
-                        .parse()
-                        .unwrap();
-                    Expr::Number(value * if pt { 4.0 / 3.0 } else { 1.0 }, *span)
-                } else {
-                    Expr::Str(part, *span)
-                };
+                out = border(name, text, *span)?[index % 3].clone();
             }
         }
         // A number where CSS writes a shorthand string (for example, `border=0`).
@@ -254,7 +239,7 @@ fn words(text: &str) -> Vec<&str> {
     .collect()
 }
 
-fn border(name: &str, text: &str, span: Span) -> Result<[String; 3], LowerError> {
+fn border(name: &str, text: &str, span: Span) -> Result<[Expr; 3], LowerError> {
     let mut width = None;
     let mut style = None;
     let mut color = None;
@@ -346,10 +331,29 @@ fn border(name: &str, text: &str, span: Span) -> Result<[String; 3], LowerError>
             span,
         );
     }
+    let width: String = width.unwrap_or_else(|| "3px".into());
+    let width = if exact_kernel_style::style::relative::named_length(&width).is_some() {
+        Expr::Str(width, span)
+    } else {
+        let value: f64 = width
+            .strip_suffix("px")
+            .or_else(|| width.strip_suffix("pt"))
+            .unwrap_or(&width)
+            .parse()
+            .unwrap();
+        Expr::Number(
+            if width.ends_with("pt") {
+                value * (4.0 / 3.0)
+            } else {
+                value
+            },
+            span,
+        )
+    };
     Ok([
-        width.unwrap_or("3px".into()),
-        style.unwrap_or("none".into()),
-        color.unwrap_or("currentcolor".into()),
+        width,
+        Expr::Str(style.unwrap_or_else(|| "none".into()), span),
+        Expr::Str(color.unwrap_or_else(|| "currentcolor".into()), span),
     ])
 }
 
@@ -631,21 +635,7 @@ impl Lowerer<'_> {
             if let Expr::Str(text, span) = &a.value {
                 let parts = border(&a.name, text, *span)?;
                 let mut compiled = Vec::with_capacity(3);
-                for (part_idx, part) in parts.into_iter().enumerate() {
-                    let value = if part_idx == 0
-                        && exact_kernel_style::style::relative::named_length(&part).is_none()
-                    {
-                        let pt = part.ends_with("pt");
-                        let n: f64 = part
-                            .strip_suffix("px")
-                            .or_else(|| part.strip_suffix("pt"))
-                            .unwrap_or(&part)
-                            .parse()
-                            .unwrap();
-                        Expr::Number(n * if pt { 4.0 / 3.0 } else { 1.0 }, *span)
-                    } else {
-                        Expr::Str(part, *span)
-                    };
+                for value in parts {
                     let comp = Attr {
                         name: a.name.clone(),
                         value,

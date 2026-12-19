@@ -254,7 +254,7 @@ fn virtualized_window_shift_matches_whole_walk_parity() {
     settle(&mut engine, &mut snapshot);
     let list_node = find(&mut engine, "vlist");
 
-    // Exercise both forward (prefix remove + suffix create) and backward (prefix create + suffix remove) shifts.
+    let whole = engine.table_work().unwrap().whole_projections;
     for offset in (1..=16)
         .chain((0..16).rev())
         .map(|step| step as f64 * 160.0)
@@ -269,6 +269,11 @@ fn virtualized_window_shift_matches_whole_walk_parity() {
         );
         assert_eq!(engine.run(), Verdict::Accepted);
         settle(&mut engine, &mut snapshot);
+        assert_eq!(
+            engine.table_work().unwrap().whole_projections,
+            whole,
+            "walk at {offset}"
+        );
         assert_eq!(
             snapshot.tables(),
             engine.project_tables().unwrap().unwrap(),

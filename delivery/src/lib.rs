@@ -428,8 +428,10 @@ pub fn verify_head(
     }
     let manifest: BundleManifest = serde_json::from_slice(bytes)?;
     if targets.target != envelope.target {
-        let t = &targets.target;
-        return Err(Error::Envelope(format!("signed target {t:?}")));
+        return Err(Error::Envelope(format!(
+            "signed target {:?}",
+            targets.target
+        )));
     }
     check_envelope(&manifest, envelope)?;
     blob_index(manifest.assets.entries())?;
@@ -444,25 +446,31 @@ pub fn verify_head(
 
 fn check_envelope(manifest: &BundleManifest, envelope: &BinaryEnvelope) -> Result<()> {
     if manifest.target != envelope.target {
-        let t = &manifest.target;
-        return Err(Error::Envelope(format!("manifest target {t:?}")));
+        return Err(Error::Envelope(format!(
+            "manifest target {:?}",
+            manifest.target
+        )));
     }
     if manifest.runtime_abi != envelope.runtime_abi {
-        let abi = manifest.runtime_abi;
-        return Err(Error::Envelope(format!("runtime ABI {abi}")));
+        return Err(Error::Envelope(format!(
+            "runtime ABI {}",
+            manifest.runtime_abi
+        )));
     }
     if manifest.plan_format != envelope.plan_format {
-        let fmt = manifest.plan_format;
-        return Err(Error::Envelope(format!("plan format {fmt}")));
+        return Err(Error::Envelope(format!(
+            "plan format {}",
+            manifest.plan_format
+        )));
     }
     if let Some(grant) = manifest.grants.difference(&envelope.grants).next() {
         return Err(Error::Envelope(format!("grant {grant}")));
     }
-    let missing_cap = manifest
+    if let Some(cap) = manifest
         .linked_capabilities
         .difference(&envelope.linked_capabilities)
-        .next();
-    if let Some(cap) = missing_cap {
+        .next()
+    {
         return Err(Error::Envelope(format!("capability {cap}")));
     }
     if !manifest.schema.reads(manifest.schema.writes)

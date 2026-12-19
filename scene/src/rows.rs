@@ -35,13 +35,8 @@ struct Chunk<R> {
 
 impl<R> Chunk<R> {
     #[inline]
-    fn frozen(max_key: u64, entries: Arc<[Pair<R>]>) -> Self {
-        Self { max_key, entries: ChunkBuf::Frozen(entries) }
-    }
-
-    #[inline]
     fn from_drain(max_key: u64, scratch: &mut Vec<Pair<R>>) -> Self {
-        Self::frozen(max_key, Arc::from_iter(scratch.drain(..)))
+        Self { max_key, entries: ChunkBuf::Frozen(Arc::from_iter(scratch.drain(..))) }
     }
 
     #[inline]
@@ -73,12 +68,7 @@ impl<R> Chunk<R> {
         R: Clone,
     {
         match &mut self.entries {
-            ChunkBuf::Frozen(s) => {
-                if Arc::get_mut(s).is_none() {
-                    *s = Arc::from(&**s);
-                }
-                Arc::get_mut(s).unwrap()
-            }
+            ChunkBuf::Frozen(s) => Arc::make_mut(s),
             ChunkBuf::Live(v) => Arc::make_mut(v).as_mut_slice(),
         }
     }
@@ -88,16 +78,9 @@ impl<R> Chunk<R> {
         R: Clone,
     {
         if let ChunkBuf::Frozen(s) = &mut self.entries {
-            let v = if let Some(slice) = Arc::get_mut(s) {
-                let mut out = Vec::with_capacity(slice.len());
-                for (k, (r, text)) in slice.iter_mut() {
-                    out.push((*k, (r.clone(), core::mem::take(text))));
-                }
-                out
-            } else {
-                s.to_vec()
-            };
-            self.entries = ChunkBuf::Live(Arc::new(v));
+            let mut entries = Vec::with_capacity(s.len());
+            Self::append_frozen(s, &mut entries);
+            self.entries = ChunkBuf::Live(Arc::new(entries));
         }
         match &mut self.entries {
             ChunkBuf::Live(v) => Arc::make_mut(v),
@@ -115,6 +98,20 @@ impl<R> Chunk<R> {
         }
     }
 
+    // A unique slice owns its strings, even though its length cannot change.
+    fn append_frozen(src: &mut Arc<[Pair<R>]>, dst: &mut Vec<Pair<R>>)
+    where
+        R: Clone,
+    {
+        if let Some(slice) = Arc::get_mut(src) {
+            dst.extend(
+                slice.iter_mut().map(|(k, (row, text))| (*k, (row.clone(), core::mem::take(text)))),
+            );
+        } else {
+            dst.extend_from_slice(src);
+        }
+    }
+
     fn into_vec(self) -> Vec<Pair<R>>
     where
         R: Clone,
@@ -122,38 +119,23 @@ impl<R> Chunk<R> {
         match self.entries {
             ChunkBuf::Live(v) => Arc::unwrap_or_clone(v),
             ChunkBuf::Frozen(mut s) => {
-                if let Some(slice) = Arc::get_mut(&mut s) {
-                    let mut out = Vec::with_capacity(slice.len());
-                    for (k, (r, text)) in slice.iter_mut() {
-                        out.push((*k, (r.clone(), core::mem::take(text))));
-                    }
-                    out
-                } else {
-                    s.to_vec()
-                }
+                let mut entries = Vec::with_capacity(s.len());
+                Self::append_frozen(&mut s, &mut entries);
+                entries
             }
         }
     }
 
-    fn extend_into(self, dst: &mut Vec<Pair<R>>)
+    fn append_to(&mut self, dst: &mut Vec<Pair<R>>)
     where
         R: Clone,
     {
-        match self.entries {
-            ChunkBuf::Live(v) => match Arc::try_unwrap(v) {
-                Ok(vec) => dst.extend(vec),
-                Err(arc) => dst.extend(arc.iter().cloned()),
+        match &mut self.entries {
+            ChunkBuf::Live(v) => match Arc::get_mut(v) {
+                Some(src) => dst.append(src),
+                None => dst.extend_from_slice(v),
             },
-            ChunkBuf::Frozen(mut s) => {
-                if let Some(slice) = Arc::get_mut(&mut s) {
-                    dst.reserve(slice.len());
-                    for (k, (r, text)) in slice.iter_mut() {
-                        dst.push((*k, (r.clone(), core::mem::take(text))));
-                    }
-                } else {
-                    dst.extend(s.iter().cloned());
-                }
-            }
+            ChunkBuf::Frozen(s) => Self::append_frozen(s, dst),
         }
     }
 
@@ -470,7 +452,11 @@ impl<R> Rows<R> {
             }
             let (old_len, last) = (v.len(), v.last().unwrap().0);
             let mut chunks = Vec::with_capacity(1 + remaining.div_ceil(CHUNK_CAP));
-            chunks.push(Chunk::from_drain(last, v));
+            chunks.push(if old_len == CHUNK_CAP {
+                Chunk::from_drain(last, v)
+            } else {
+                Chunk::new_live(last, core::mem::take(v))
+            });
             self.repr = Repr::Chunked(Box::new(Chunked { len: old_len, chunks }));
         }
         let Repr::Chunked(c) = &mut self.repr else { unreachable!() };
@@ -946,8 +932,8 @@ impl<R> Rows<R> {
                 c.chunks.pop().unwrap().into_vec()
             } else {
                 let mut flat = Vec::with_capacity(c.len);
-                for ch in c.chunks.drain(..) {
-                    ch.extend_into(&mut flat);
+                for mut ch in c.chunks.drain(..) {
+                    ch.append_to(&mut flat);
                 }
                 flat
             };
@@ -1058,23 +1044,7 @@ fn compact_chunks<R: Clone>(chunks: &mut Vec<Chunk<R>>) {
         if left.len() + right.len() > MERGE_LIMIT {
             return false;
         }
-        let dst = left.entries_mut();
-        match &mut right.entries {
-            ChunkBuf::Live(v) => match Arc::get_mut(v) {
-                Some(src) => dst.append(src),
-                None => dst.extend(v.iter().cloned()),
-            },
-            ChunkBuf::Frozen(s) => {
-                if let Some(slice) = Arc::get_mut(s) {
-                    dst.reserve(slice.len());
-                    for (k, (r, text)) in slice.iter_mut() {
-                        dst.push((*k, (r.clone(), core::mem::take(text))));
-                    }
-                } else {
-                    dst.extend(s.iter().cloned());
-                }
-            }
-        }
+        right.append_to(left.entries_mut());
         left.max_key = right.max_key;
         left.freeze_if_full();
         true
@@ -1087,17 +1057,17 @@ fn rebalance_chunk<R: Clone>(chunks: &mut Vec<Chunk<R>>, ci: usize) {
     }
     if chunks[ci].len() <= MERGE_TRIGGER {
         if ci + 1 < chunks.len() && chunks[ci].len() + chunks[ci + 1].len() <= MERGE_LIMIT {
-            let right = chunks.remove(ci + 1);
+            let mut right = chunks.remove(ci + 1);
             let max_key = right.max_key;
-            right.extend_into(chunks[ci].entries_mut());
+            right.append_to(chunks[ci].entries_mut());
             chunks[ci].max_key = max_key;
             chunks[ci].freeze_if_full();
             return;
         }
         if ci > 0 && chunks[ci - 1].len() + chunks[ci].len() <= MERGE_LIMIT {
-            let cur = chunks.remove(ci);
+            let mut cur = chunks.remove(ci);
             let max_key = cur.max_key;
-            cur.extend_into(chunks[ci - 1].entries_mut());
+            cur.append_to(chunks[ci - 1].entries_mut());
             chunks[ci - 1].max_key = max_key;
             chunks[ci - 1].freeze_if_full();
             return;

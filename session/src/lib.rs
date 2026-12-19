@@ -349,14 +349,8 @@ fn fnv1a(start: u64, bytes: &[u8]) -> u64 {
 
 /// FNV-1a, continued from `from` (zero starts it).
 pub(crate) fn digest(from: u64, bytes: &[u8]) -> u64 {
-    fnv1a(
-        if from == 0 {
-            0xcbf2_9ce4_8422_2325
-        } else {
-            from
-        },
-        bytes,
-    )
+    const BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a(if from == 0 { BASIS } else { from }, bytes)
 }
 
 /// FNV-1a over formatted text without allocating an intermediate `String`.
@@ -368,12 +362,8 @@ pub(crate) fn digest_fmt(from: u64, args: std::fmt::Arguments<'_>) -> u64 {
             Ok(())
         }
     }
-    let mut hasher = Hasher(if from == 0 {
-        0xcbf2_9ce4_8422_2325
-    } else {
-        from
-    });
-    let _ = std::fmt::Write::write_fmt(&mut hasher, args);
+    let mut hasher = Hasher(digest(from, b""));
+    std::fmt::Write::write_fmt(&mut hasher, args).expect("writing to the digest cannot fail");
     hasher.0
 }
 
@@ -1077,9 +1067,7 @@ fn serve<E: Carries + Resolved + Provenance>(
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
             let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
         }
-        if handles.deadline().is_some() {
-            handles.wake(&state.checkpoint());
-        }
+        handles.wake(|| state.checkpoint());
         // Reading one wait can deliver a carrier reply after another wait was checked.
         let mut observed = before;
         loop {
@@ -1257,9 +1245,9 @@ pub fn after_close<T>(
     if left.unsaved == 0 {
         let msgs = warnings
             .into_iter()
-            .map(|d| {
-                d.lost
-                    .map_or(d.message.clone(), |lost| format!("{}: {lost}", d.message))
+            .map(|d| match d.lost {
+                Some(lost) => format!("{}: {lost}", d.message),
+                None => d.message,
             })
             .collect();
         return Ok((value, msgs));

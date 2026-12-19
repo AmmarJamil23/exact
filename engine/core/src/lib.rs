@@ -306,6 +306,7 @@ impl CoreSession {
             return None;
         }
         let revision = self.scene.take(
+            &mut self.arena,
             #[cfg(debug_assertions)]
             &mut self.counters,
         );

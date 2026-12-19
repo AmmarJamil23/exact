@@ -369,6 +369,10 @@ extension MacImageLoader {
       precondition(view.currentImage?.width == 64, "Use the incoming size before placement")
       view.frame.size = CGSize(width: 64, height: 64)
       let layer = view.layer!.sublayers!.first!
+      precondition(!layer.isGeometryFlipped)
+      for key in ["position", "bounds", "contents", "contentsScale", "contentsGravity"] {
+        precondition(layer.actions?[key] is NSNull && layer.action(forKey: key) == nil, key)
+      }
       func rendered() -> CGImage { layer.contents as! CGImage }
       var paint = ExactScenePaint()
       paint.background_light = 0xffff_ffff

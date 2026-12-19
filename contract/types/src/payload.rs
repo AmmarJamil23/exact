@@ -8,9 +8,19 @@
 use crate::Ty;
 use contract_syntax::Expr;
 
-/// Every DOM/host event handler attribute recognized across `contract-types`,
-/// `contract-analyze`, and `contract-lower` (`LLP 1223.002` D4, `P15`).
-pub const HANDLERS: [&str; 94] = [
+macro_rules! handlers {
+    ($($name:literal),+ $(,)?) => {
+        /// The events shared by type checking, analysis and lowering (LLP 1223.002 D4).
+        pub const HANDLERS: [&str; [$($name),+].len()] = [$($name),+];
+
+        #[inline]
+        fn is_handler_name(name: &str) -> bool {
+            matches!(name, $($name)|+)
+        }
+    };
+}
+
+handlers! {
     "press",
     "change",
     "input",
@@ -149,107 +159,6 @@ pub const HANDLERS: [&str; 94] = [
     // `resize`, whose string is CSS's property ([`is_handler`]).
     "resize",
     "intersect",
-];
-
-#[inline]
-fn is_handler_name(name: &str) -> bool {
-    matches!(
-        name,
-        "press"
-            | "change"
-            | "input"
-            | "cancel"
-            | "close"
-            | "toggle"
-            | "select"
-            | "hover"
-            | "focus"
-            | "blur"
-            | "focusin"
-            | "focusout"
-            | "keydown"
-            | "key"
-            | "keycapture"
-            | "keyup"
-            | "submit"
-            | "load"
-            | "message"
-            | "contextmenu"
-            | "delete"
-            | "dblclick"
-            | "pointerdown"
-            | "pointerup"
-            | "pointermove"
-            | "copy"
-            | "cut"
-            | "paste"
-            | "selectionchange"
-            | "beforeunload"
-            | "beforeinput"
-            | "midimessage"
-            | "wheel"
-            | "drop"
-            | "dragenter"
-            | "dragover"
-            | "dragleave"
-            | "dragstart"
-            | "dragend"
-            | "atompress"
-            | "swiperight"
-            | "swipeleft"
-            | "refresh"
-            | "scroll"
-            | "scrollend"
-            | "scrolldragstart"
-            | "scrolldragend"
-            | "pan"
-            | "panrelease"
-            | "pancancel"
-            | "loadedmetadata"
-            | "durationchange"
-            | "fullscreenchange"
-            | "enterpictureinpicture"
-            | "leavepictureinpicture"
-            | "pictureinpictureerror"
-            | "timeupdate"
-            | "play"
-            | "playing"
-            | "pause"
-            | "ended"
-            | "waiting"
-            | "seeking"
-            | "seeked"
-            | "ratechange"
-            | "volumechange"
-            | "error"
-            | "canplay"
-            | "seekbackward"
-            | "seekforward"
-            | "seekto"
-            | "previoustrack"
-            | "nexttrack"
-            | "stop"
-            | "navigate"
-            | "historyswipe"
-            | "currententrychange"
-            | "navigatesuccess"
-            | "navigateerror"
-            | "newwindow"
-            | "download"
-            | "capture"
-            | "userpromptopened"
-            | "detentrelease"
-            | "longpress"
-            | "keyboardgeometrychange"
-            | "heightrelease"
-            | "transformgeometry"
-            | "transformrelease"
-            | "reorderdrop"
-            | "reachstart"
-            | "reachend"
-            | "resize"
-            | "intersect"
-    )
 }
 
 /// Whether `name=value` is a handler: one of [`HANDLERS`], except `resize`

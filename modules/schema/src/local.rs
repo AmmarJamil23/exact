@@ -4,8 +4,14 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "../../packages/media/src/identity.rs"]
+pub mod media;
+
 mod apple;
-pub use apple::{apple_access, AppleAccess, AppleAccessError};
+pub use apple::{
+    apple_access, apple_provider, bind_ios_calls, provider_interface, AppleAccess,
+    AppleAccessError, AppleProvider,
+};
 mod linux;
 pub use linux::{linux_access, LinuxAccess};
 mod parse;
@@ -54,6 +60,24 @@ pub fn slug(id: &str) -> Result<&str, String> {
     id.strip_prefix("local/")
         .filter(|s| s.split('-').all(is_slug))
         .ok_or_else(|| format!("invalid local module {id:?}, expected local/<lowercase-slug>"))
+}
+
+/// Whether an app grants its provider access to the session's temporary files.
+pub fn permits_temporary_files(manifest: &Value, name: &str) -> bool {
+    use exact_grants::{GrantSet, Operation};
+    let path = "app:/tmp".to_owned();
+    let access = match name {
+        "fs.read" => Operation::FsRead { path },
+        "fs.write" => Operation::FsWrite { path },
+        _ => return false,
+    };
+    let mut lines = manifest["grants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    lines
+        .any(|line| !line.contains('\n') && GrantSet::parse(line).is_ok_and(|g| g.permits(&access)))
 }
 
 fn approved_capability<'a>(

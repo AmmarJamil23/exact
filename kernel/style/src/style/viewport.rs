@@ -67,24 +67,12 @@ impl ViewportUnit {
 
 pub(super) fn parse(text: &str) -> Option<Dimension> {
     let text = text.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
-    let last = *text.as_bytes().last()?;
-    if !matches!(last, b'w' | b'W' | b'h' | b'H' | b'n' | b'N' | b'x' | b'X') {
-        return None;
-    }
-    for unit in ViewportUnit::ALL {
-        let name = unit.name();
-        let Some(split) = text.len().checked_sub(name.len()) else {
-            continue;
-        };
-        if let Some((n, _)) = text
-            .get(..split)
-            .zip(text.get(split..))
-            .filter(|(_, s)| s.eq_ignore_ascii_case(name))
-        {
-            if let Some(v) = super::parse_css_f32(n).filter(|v| v.is_finite()) {
-                return Some(Dimension::Viewport(unit, v));
-            }
+    ViewportUnit::ALL.into_iter().find_map(|unit| {
+        let split = text.len().checked_sub(unit.name().len())?;
+        let (number, suffix) = text.split_at_checked(split)?;
+        if !suffix.eq_ignore_ascii_case(unit.name()) {
+            return None;
         }
-    }
-    None
+        super::parse_css_f32(number).map(|value| Dimension::Viewport(unit, value))
+    })
 }

@@ -247,7 +247,7 @@ impl Worker {
 }
 
 /// Forward nested app.ts calls to the thread that owns the plan and engine.
-/// Only invokes `push` when at least one nested request arrived, avoiding shared lock acquisition on idle turns.
+/// An idle turn leaves the shared inbox unlocked.
 ///
 /// # Safety
 /// The live app worker belongs to the session and is exclusively borrowed on main.
@@ -259,10 +259,8 @@ pub unsafe fn take_worker_modules(
 ) -> bool {
     #[cfg(feature = "ibex-carrier")]
     if let Some(worker) = raw.cast::<Worker>().as_mut() {
-        let mut drained = worker.drain_nested();
-        if let Some(first) = drained.next() {
-            let mut batch = vec![first];
-            batch.extend(drained);
+        let mut batch: Vec<_> = worker.drain_nested().collect();
+        if !batch.is_empty() {
             push(&mut |inbox| inbox.requests.append(&mut batch));
             return true;
         }

@@ -27,17 +27,10 @@ impl RegionMap {
             }
             Self::Dense(map)
         } else {
+            // Keep the last owner of a repeated region, as the dense map does.
+            pairs.reverse();
             pairs.sort_by_key(|&(k, _)| k);
-            let mut w = 0usize;
-            for i in 0..pairs.len() {
-                if w > 0 && pairs[w - 1].0 == pairs[i].0 {
-                    pairs[w - 1] = pairs[i];
-                } else {
-                    pairs[w] = pairs[i];
-                    w += 1;
-                }
-            }
-            pairs.truncate(w);
+            pairs.dedup_by_key(|pair| pair.0);
             Self::Sparse(pairs)
         }
     }
@@ -235,8 +228,8 @@ impl Plan {
         // Determine whether this plan uses Slice-B framed component tables (which allow
         // nested DAG `component_uses` up to depth 16 and `component_slots`).
         let framed = self.uses_frames_format();
-        // Compact index tables for carrier region -> ComponentDefsId and
-        // slot_arm region -> owning `component_uses` row (single allocation each).
+        // An arm can belong to a definition or to a fill whose caller supplies
+        // the enclosing definition.
         let mut carrier_pairs = Vec::with_capacity(self.component_defs.len());
         for (i, d) in self.component_defs.iter().enumerate() {
             let region_id = self.arm(d.arm).region;
@@ -309,18 +302,19 @@ impl Plan {
             if !raw_edges.is_empty() {
                 let n = self.component_defs.len();
                 let mut offsets = vec![0u32; n + 1];
+                // Count to the end of each adjacency list. Filling backwards
+                // preserves declaration order and leaves the start of each list.
                 for &(src, _) in &raw_edges {
-                    offsets[src as usize + 1] += 1;
+                    offsets[src as usize] += 1;
                 }
-                for i in 0..n {
-                    offsets[i + 1] += offsets[i];
+                for i in 1..=n {
+                    offsets[i] += offsets[i - 1];
                 }
-                let mut cursor = offsets[..n].to_vec();
                 let mut targets = vec![0u32; raw_edges.len()];
-                for &(src, dst) in &raw_edges {
-                    let pos = cursor[src as usize] as usize;
-                    targets[pos] = dst;
-                    cursor[src as usize] += 1;
+                for (src, dst) in raw_edges.into_iter().rev() {
+                    let next = &mut offsets[src as usize];
+                    *next -= 1;
+                    targets[*next as usize] = dst;
                 }
                 let mut color = vec![0u8; n];
                 let mut depth = vec![0u8; n];
@@ -330,7 +324,6 @@ impl Plan {
                     if color[start] != 0 {
                         continue;
                     }
-                    stack.clear();
                     stack.push((start, offsets[start] as usize, 1));
                     color[start] = 1;
                     while let Some((u, edge_idx, best)) = stack.last_mut() {

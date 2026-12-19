@@ -131,13 +131,11 @@ pub fn quote(s: &str, out: &mut String) {
 
 /// Append `s` as a compact JSON string matching `serde_json::to_string` byte-for-byte.
 pub(crate) fn push_json_str(s: &str, out: &mut String) {
-    if !s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\') {
-        out.reserve(s.len() + 2);
-        out.push('"');
-        out.push_str(s);
-        out.push('"');
-    } else {
+    // The plan uses long escapes for backspace and form feed. Request JSON uses \b and \f.
+    if s.bytes().any(|b| matches!(b, 8 | 12)) {
         out.push_str(&serde_json::to_string(s).expect("a JSON string"));
+    } else {
+        quote(s, out);
     }
 }
 
@@ -208,14 +206,15 @@ pub fn field_bool(json: &str, key: &str) -> bool {
 }
 
 fn scan_json_str(b: &[u8], quote: usize) -> Option<(usize, bool)> {
-    let (mut j, mut escaped) = (quote + 1, false);
+    let (mut j, mut plain) = (quote + 1, true);
     while let Some(&c) = b.get(j) {
         if c == b'\\' {
-            escaped = true;
+            plain = false;
             j = j.saturating_add(2);
         } else if c == b'"' {
-            return Some((j, escaped));
+            return Some((j, plain));
         } else {
+            plain &= c >= 0x20;
             j += 1;
         }
     }
@@ -264,15 +263,13 @@ pub fn has_duplicate_top_level_key(json: &str) -> bool {
             i += 1;
             continue;
         }
-        let Some((j, escaped)) = scan_json_str(b, i) else {
+        let Some((j, plain)) = scan_json_str(b, i) else {
             return true;
         };
-        let Some(raw) = json.get(i..=j) else {
-            return true;
-        };
+        let raw = &json[i..=j];
         i = j + 1;
-        if depth == 1 && json.get(i..).unwrap_or("").trim_start().starts_with(':') {
-            let key = if !escaped {
+        if depth == 1 && json[i..].trim_start().starts_with(':') {
+            let key = if plain {
                 Cow::Borrowed(&raw[1..raw.len() - 1])
             } else if let Ok(decoded) = serde_json::from_str::<String>(raw) {
                 Cow::Owned(decoded)

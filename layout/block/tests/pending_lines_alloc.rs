@@ -1,55 +1,10 @@
 //! Allocation and wall-time benchmarks for block inline line publishing (`Pending`).
 use exact_layout::*;
 use exact_layout_block::register_block;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
 
-struct CountingAlloc;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, new_size) };
-        if !next.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, usize, usize, u128) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    ALLOC_BYTES.store(0, Ordering::SeqCst);
-    ENABLED.store(true, Ordering::SeqCst);
-    let t0 = Instant::now();
-    let out = f();
-    let ns = t0.elapsed().as_nanos();
-    ENABLED.store(false, Ordering::SeqCst);
-    (
-        out,
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        ALLOC_BYTES.load(Ordering::SeqCst),
-        ns,
-    )
-}
+#[path = "../../api/tests/support/allocations.rs"]
+mod allocations;
+use allocations::measure;
 
 fn px(n: i32) -> LayoutUnit {
     LayoutUnit::from_raw(n * 64)
@@ -146,5 +101,7 @@ fn bench_block_inline_pending_lines() {
             allocs as f64 / iters as f64,
             bytes as f64 / iters as f64,
         );
+        let limit = if rows == 64 { 860 } else { 728 };
+        assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }
 }

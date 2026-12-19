@@ -1,84 +1,10 @@
 //! Regression, parity, and counting-allocator checks for compact scene tables and indexes.
 use exact_scene::*;
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
-use std::time::Instant;
 
-struct CountingAlloc;
-
-static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
-static LIVE_ALLOCS: AtomicIsize = AtomicIsize::new(0);
-static PEAK_BYTES: AtomicIsize = AtomicIsize::new(0);
-static TOTAL_ALLOCS: AtomicUsize = AtomicUsize::new(0);
-
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = System.alloc(layout);
-        if !ptr.is_null() {
-            let delta = layout.size() as isize;
-            let next = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
-            PEAK_BYTES.fetch_max(next, Ordering::Relaxed);
-            LIVE_ALLOCS.fetch_add(1, Ordering::Relaxed);
-            TOTAL_ALLOCS.fetch_add(1, Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE_BYTES.fetch_sub(layout.size() as isize, Ordering::Relaxed);
-        LIVE_ALLOCS.fetch_sub(1, Ordering::Relaxed);
-        System.dealloc(ptr, layout);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = System.realloc(ptr, layout, new_size);
-        if !next.is_null() {
-            let delta = new_size as isize - layout.size() as isize;
-            let cur = LIVE_BYTES.fetch_add(delta, Ordering::Relaxed) + delta;
-            PEAK_BYTES.fetch_max(cur, Ordering::Relaxed);
-            TOTAL_ALLOCS.fetch_add(1, Ordering::Relaxed);
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-#[derive(Clone, Copy, Debug)]
-struct Stats {
-    retained_bytes: isize,
-    retained_allocs: isize,
-    peak_bytes: isize,
-    total_allocs: usize,
-    elapsed_ns: u128,
-}
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, Stats) {
-    let b0 = LIVE_BYTES.load(Ordering::Relaxed);
-    let a0 = LIVE_ALLOCS.load(Ordering::Relaxed);
-    let t0 = TOTAL_ALLOCS.load(Ordering::Relaxed);
-    PEAK_BYTES.store(b0, Ordering::Relaxed);
-    let start = Instant::now();
-    let out = f();
-    let elapsed_ns = start.elapsed().as_nanos();
-    let b1 = LIVE_BYTES.load(Ordering::Relaxed);
-    let a1 = LIVE_ALLOCS.load(Ordering::Relaxed);
-    let p1 = PEAK_BYTES.load(Ordering::Relaxed);
-    let t1 = TOTAL_ALLOCS.load(Ordering::Relaxed);
-    (
-        out,
-        Stats {
-            retained_bytes: b1 - b0,
-            retained_allocs: a1 - a0,
-            peak_bytes: p1 - b0,
-            total_allocs: t1 - t0,
-            elapsed_ns,
-        },
-    )
-}
+#[path = "../../plan/tests/support/heap.rs"]
+mod heap;
+use heap::measure;
 
 fn make_item(id: u32, generation: u32, kind: Kind, flags: u32, children: Vec<u32>) -> Item {
     Item {
@@ -213,6 +139,36 @@ fn decode_apply_and_entry_index_round_trip_across_flat_and_tree_thresholds() {
 }
 
 #[test]
+fn side_decode_checks_only_referenced_text_and_reports_the_last_error() {
+    let mut revision = Revision::default();
+    revision.header.whole = 1;
+    revision.utf8 = vec![b'a', 0xff];
+    let mut good = Text { node: 1, ..Text::default() };
+    good.set_text((0, 1));
+    revision.texts.push(good);
+    assert_eq!(Tables::of(&revision).unwrap().sides.texts[&1].1, "a");
+    let mut invalid = Text { node: 2, ..Text::default() };
+    invalid.set_text((1, 1));
+    revision.texts.extend([good, invalid]);
+    assert_eq!(Tables::of(&revision).unwrap_err(), "a string is not UTF-8");
+    revision.texts.reverse();
+    let duplicate = format!("{} 1 has two rows", Table::Text.name());
+    assert_eq!(Tables::of(&revision).unwrap_err(), duplicate);
+}
+
+#[cfg(exact_chunked_rows)]
+#[test]
+fn sorted_paints_allocate_one_block_per_chunk() {
+    let mut revision = Revision::default();
+    revision.header.whole = 1;
+    revision.paints = (1..=1024).map(|node| Paint { node, ..Paint::default() }).collect();
+    let (tables, stats) = measure(|| Tables::of(&revision).unwrap());
+    assert_eq!(tables.sides.paints.len(), 1024);
+    // Sixteen 64-row blocks, the directory and its owner, plus bounded scratch.
+    assert!(stats.retained_allocs <= 18 && stats.total_allocs <= 20, "{stats:?}");
+}
+
+#[test]
 fn bench_scene_tables_and_entry_index() {
     let bench = std::env::var_os("EXACT_HEAP_BENCH").is_some();
     let (rows, visits, reps) = if bench { (12_000, 32, 9) } else { (150, 12, 1) };
@@ -323,23 +279,14 @@ fn bench_scene_tables_and_entry_index() {
     }
 
     if bench {
-        for (name, mut samples) in [
+        for (name, samples) in [
             ("scene_tables_of_24k", decode_samples),
             ("scene_snapshot_apply_whole_24k", apply_samples),
             ("scene_overlay_toggle_32visits", overlay_samples),
             ("scene_snapshot_entries_1k", entries_samples),
             ("scene_diff_sparse_24k", diff_samples),
         ] {
-            samples.sort_by_key(|s| s.elapsed_ns);
-            let m = samples[samples.len() / 2];
-            println!(
-                "BENCH {name}: retained_bytes={} retained_allocs={} peak_bytes={} total_allocs={} median_us={:.2}",
-                m.retained_bytes,
-                m.retained_allocs,
-                m.peak_bytes,
-                m.total_allocs,
-                m.elapsed_ns as f64 / 1000.0
-            );
+            heap::report(name, samples);
         }
     }
 }

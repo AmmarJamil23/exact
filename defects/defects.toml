@@ -350,10 +350,9 @@ awaited = "Add a scheduled cross-browser comparison that refuses a platform-spec
 id = "multi-browser-divergence-web-firefox"
 class = "multi-browser-divergence"
 platform = "web-firefox"
-unit = ""
-seed = ""
-expect = ""
-awaited = "Add a scheduled cross-browser comparison that refuses a platform-specific divergence on web-firefox."
+unit = "web-multi-browser-divergence-browser"
+seed = "peer-platform-divergence"
+expect = 'back-home.activeTestId: chromium="open-detail" peer="home-heading" (release)'
 
 [[defect]]
 id = "multi-browser-divergence-ios-simulator"

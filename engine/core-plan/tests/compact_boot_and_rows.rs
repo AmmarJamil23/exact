@@ -5,113 +5,28 @@ use exact_core_plan::{
     Admitted, StyleColumn,
 };
 use exact_plan::{asm::Asm, builder::PlanBuilder, input::PlanInput, *};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-use std::time::Instant;
 
-struct CountingAlloc;
+#[path = "../../../plan/tests/support/heap.rs"]
+mod heap;
+use heap::measure;
 
-thread_local! {
-    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
-    static LIVE_ALLOCS: Cell<isize> = const { Cell::new(0) };
-    static PEAK_BYTES: Cell<isize> = const { Cell::new(0) };
-    static TOTAL_ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = System.alloc(layout);
-        if !ptr.is_null() {
-            LIVE_BYTES.with(|c| {
-                let next = c.get() + layout.size() as isize;
-                c.set(next);
-                PEAK_BYTES.with(|p| {
-                    if next > p.get() {
-                        p.set(next);
-                    }
-                });
-            });
-            LIVE_ALLOCS.with(|c| c.set(c.get() + 1));
-            TOTAL_ALLOCS.with(|c| c.set(c.get() + 1));
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE_BYTES.with(|c| c.set(c.get() - layout.size() as isize));
-        LIVE_ALLOCS.with(|c| c.set(c.get() - 1));
-        System.dealloc(ptr, layout);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = System.realloc(ptr, layout, new_size);
-        if !next.is_null() {
-            LIVE_BYTES.with(|c| {
-                let cur = c.get() + new_size as isize - layout.size() as isize;
-                c.set(cur);
-                PEAK_BYTES.with(|p| {
-                    if cur > p.get() {
-                        p.set(cur);
-                    }
-                });
-            });
-            TOTAL_ALLOCS.with(|c| c.set(c.get() + 1));
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-#[derive(Clone, Copy, Debug)]
-struct Stats {
-    retained_bytes: isize,
-    retained_allocs: isize,
-    peak_bytes: isize,
-    total_allocs: usize,
-    elapsed_ns: u128,
-}
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, Stats) {
-    let b0 = LIVE_BYTES.with(Cell::get);
-    let a0 = LIVE_ALLOCS.with(Cell::get);
-    let t0 = TOTAL_ALLOCS.with(Cell::get);
-    PEAK_BYTES.with(|p| p.set(b0));
-    let start = Instant::now();
-    let out = f();
-    let elapsed_ns = start.elapsed().as_nanos();
-    let b1 = LIVE_BYTES.with(Cell::get);
-    let a1 = LIVE_ALLOCS.with(Cell::get);
-    let p1 = PEAK_BYTES.with(Cell::get);
-    let t1 = TOTAL_ALLOCS.with(Cell::get);
-    (
-        out,
-        Stats {
-            retained_bytes: b1 - b0,
-            retained_allocs: a1 - a0,
-            peak_bytes: p1 - b0,
-            total_allocs: t1 - t0,
-            elapsed_ns,
-        },
-    )
-}
-
-fn build_cells_and_styles_plan(lists: usize, static_nodes: usize, derives: usize) -> Plan {
+fn build_cells_and_styles_plan(
+    lists: usize,
+    static_nodes: usize,
+    derives: usize,
+    padded: bool,
+    items: Vec<Value>,
+) -> Plan {
     let mut b = PlanBuilder::new(exact_schema::SCHEMA_DIGEST, 1);
     let num = b.primitive(TypeKind::Number);
     let bool_ty = b.primitive(TypeKind::Bool);
-    let str_ty = b.primitive(TypeKind::String);
     let list_num = b.list(num);
 
-    let zero = b.constant(&Value::Number(0.0));
     let off = b.constant(&Value::Bool(false));
-    let on = b.constant(&Value::Bool(true));
-    let unit = b.constant(&Value::Unit);
+    let padding = b.constant(&Value::Bool(padded));
 
     let flag = b.slot("flag", bool_ty, off);
-    let init_items = b.constant(&Value::list(vec![Value::Number(1.0)]));
+    let init_items = b.constant(&Value::list(items));
     let items_slot = b.slot("items", list_num, init_items);
 
     for i in 0..derives {
@@ -193,7 +108,7 @@ fn build_cells_and_styles_plan(lists: usize, static_nodes: usize, derives: usize
         );
     }
 
-    // Padded lists with regional child rows (exercises lists::cells::select & Cells::apply).
+    // Each list supplies four regional rows with a text child each.
     let mut subj_asm = Asm::new();
     subj_asm.load_slot(items_slot);
     let subj_code = b.code(subj_asm);
@@ -215,7 +130,7 @@ fn build_cells_and_styles_plan(lists: usize, static_nodes: usize, derives: usize
             &[BindingsRow {
                 kind: BindingKind::Prop,
                 id: PropId::ListRows as u16,
-                expr: on,
+                expr: padding,
                 written: true,
             }],
             &[],
@@ -249,7 +164,6 @@ fn build_cells_and_styles_plan(lists: usize, static_nodes: usize, derives: usize
         }
     }
 
-    let _ = (str_ty, zero, unit);
     b.finish().expect("valid cells/styles plan")
 }
 
@@ -318,18 +232,29 @@ fn build_keyed_list_plan() -> Plan {
 }
 
 #[test]
-fn cells_and_keyed_row_growth_parity() {
-    let plan = build_cells_and_styles_plan(4, 16, 16);
-    let bytes: &'static [u8] = plan.encode().leak();
-    let input = PlanInput::decode_mapped::<{ table_id::ALL_MASK }>(bytes).unwrap();
-    let links = exact_core_link::dynamic(StyleColumn::Ios);
-    let admitted = Admitted::<true, { u32::MAX }>::new(input, links).unwrap();
-    let session = admitted
-        .boot(1u64, Constraints::new(400 * 64, 800 * 64), "/", 0.0)
-        .unwrap();
-    assert!(session.reader().len() > 16);
+fn padded_rows_share_their_defaults() {
+    let boot = |padded| {
+        // Empty lists isolate the declaration index from mounted fields.
+        let plan = build_cells_and_styles_plan(8, 16, 16, padded, Vec::new());
+        let links = exact_core_link::dynamic(StyleColumn::Ios);
+        let input =
+            PlanInput::decode_mapped::<{ table_id::ALL_MASK }>(plan.encode().leak()).unwrap();
+        let admitted = Admitted::<true, { u32::MAX }>::new(input, links).unwrap();
+        let (session, stats) = measure(|| {
+            admitted
+                .boot(1, Constraints::new(400 * 64, 800 * 64), "/", 0.0)
+                .unwrap()
+        });
+        assert_eq!(session.reader().len(), 1 + 32 + 8);
+        stats.retained_allocs
+    };
+    let plain = boot(false);
+    let padded = boot(true);
+    assert!(padded <= plain + 4, "plain {plain}, padded {padded}");
+}
 
-    // Keyed list append across capacity growth + reorder + trim.
+#[test]
+fn keyed_rows_keep_their_slots_and_subscriptions_across_growth() {
     let list_plan = build_keyed_list_plan();
     let lbytes: &'static [u8] = list_plan.encode().leak();
     let linput = PlanInput::decode_mapped::<{ table_id::ALL_MASK }>(lbytes).unwrap();
@@ -339,25 +264,41 @@ fn cells_and_keyed_row_growth_parity() {
         .boot(2u64, Constraints::new(400 * 64, 800 * 64), "/", 0.0)
         .unwrap();
 
-    let v1: Vec<Value> = (0..64).map(|i| Value::Number(i as f64)).collect();
-    lsession.action(ActionsId(0), &[Value::list(v1)]).unwrap();
-    assert_eq!(lsession.reader().len(), 65);
-
-    // Append 1 row past exact capacity (64 -> 65) to exercise GrowAppend.
-    let v2: Vec<Value> = (0..65).map(|i| Value::Number(i as f64)).collect();
-    lsession.action(ActionsId(0), &[Value::list(v2)]).unwrap();
-    assert_eq!(lsession.reader().len(), 66);
-
-    // Reorder (reverse first 10) and trim.
-    let mut v3: Vec<Value> = (0..10).rev().map(|i| Value::Number(i as f64)).collect();
-    v3.extend((10..40).map(|i| Value::Number(i as f64)));
-    lsession.action(ActionsId(0), &[Value::list(v3)]).unwrap();
-    assert_eq!(lsession.reader().len(), 41);
-
-    // Truncate down to 12.
-    let v4: Vec<Value> = (0..12).map(|i| Value::Number(i as f64)).collect();
-    lsession.action(ActionsId(0), &[Value::list(v4)]).unwrap();
-    assert_eq!(lsession.reader().len(), 13);
+    let mut slots = Vec::new();
+    for keys in [
+        (0..64).collect::<Vec<_>>(),
+        (0..69).collect(),
+        (0..68).collect(),
+        (64..68).rev().chain(0..64).collect(),
+        (0..10).rev().chain(10..40).collect(),
+        (0..12).collect(),
+    ] {
+        let items = Value::list(keys.iter().map(|&key| Value::Number(key as f64)).collect());
+        lsession.action(ActionsId(0), &[items]).unwrap();
+        let reader = lsession.reader();
+        assert_eq!(reader.len() as usize, keys.len() + 1);
+        let order = reader.child_order(reader.node_at(0).unwrap().id);
+        for (position, &key) in keys.iter().enumerate() {
+            let slot = order.get(position as u32).unwrap();
+            if key == slots.len() {
+                slots.push(slot);
+            }
+            assert_eq!(slot, slots[key]);
+            assert_eq!(
+                reader.get(slot).unwrap().text.try_string().unwrap(),
+                key.to_string()
+            );
+        }
+    }
+    // The retained occurrences must still subscribe to the label input.
+    lsession.action(ActionsId(1), &[]).unwrap();
+    let reader = lsession.reader();
+    for (key, &slot) in slots[..12].iter().enumerate() {
+        assert_eq!(
+            reader.get(slot).unwrap().text.try_string().unwrap(),
+            (key + 1).to_string()
+        );
+    }
 }
 
 #[test]
@@ -366,10 +307,11 @@ fn bench_core_plan_boot_and_rows() {
     let (lists, static_nodes, derives, row_n, reps) = if bench {
         (80, 1_500, 600, 1_024, 9)
     } else {
-        (4, 32, 16, 64, 1)
+        (4, 32, 16, 1_024, 1)
     };
 
-    let plan = build_cells_and_styles_plan(lists, static_nodes, derives);
+    let plan =
+        build_cells_and_styles_plan(lists, static_nodes, derives, true, vec![Value::Number(1.0)]);
     let bytes: &'static [u8] = plan.encode().leak();
     let links = exact_core_link::dynamic(StyleColumn::Ios);
 
@@ -390,7 +332,7 @@ fn bench_core_plan_boot_and_rows() {
         drop(session);
     }
 
-    // Keyed list grow-append benchmark (row_n -> row_n + 1 -> row_n + 16)
+    // Cross the capacity boundary with one new key.
     let list_plan = build_keyed_list_plan();
     let lbytes: &'static [u8] = list_plan.encode().leak();
     let llinks = exact_core_link::dynamic(StyleColumn::Web);
@@ -410,25 +352,18 @@ fn bench_core_plan_boot_and_rows() {
                 .unwrap();
         });
         assert_eq!(s.reader().len() as usize, row_n + 2);
+        // Allow the larger row buffer without a second copy of every old occurrence.
+        assert!(st.peak_bytes < 576 * 1024, "{st:?}");
         append_samples.push(st);
     }
 
     if bench {
-        for (name, mut samples) in [
+        for (name, samples) in [
             ("core_plan_admit_ios_lists_styles", admit_samples),
             ("core_plan_boot_ios_lists_styles", boot_samples),
             ("core_plan_keyed_rows_grow_append", append_samples),
         ] {
-            samples.sort_by_key(|s| s.elapsed_ns);
-            let m = samples[samples.len() / 2];
-            println!(
-                "BENCH {name}: retained_bytes={} retained_allocs={} peak_bytes={} total_allocs={} median_us={:.2}",
-                m.retained_bytes,
-                m.retained_allocs,
-                m.peak_bytes,
-                m.total_allocs,
-                m.elapsed_ns as f64 / 1000.0
-            );
+            heap::report(name, samples);
         }
     }
 }

@@ -134,6 +134,10 @@ mod tests {
 
     #[test]
     fn request_json_visits_each_input_node_once_and_refuses_repeated_work() {
+        let mixed = serde_json::json!({"é\n":[null,true,false,"\"\\\u{8}\u{c}"]});
+        let mut body = String::new();
+        request_json(&mixed, &mut body);
+        assert_eq!(body, mixed.to_string());
         for n in [8, 64] {
             let input = serde_json::json!({"alpha":24.0,"items":vec![24.5;n]});
             let bound = n + 3; // object, scalar, array, then N array elements

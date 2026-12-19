@@ -9,98 +9,10 @@ use exact_plan::{
     ComponentUsesRow, DerivesRange, EventKind, Opcode, Plan, RegionKind, SlotsRange, TypeKind,
     Value,
 };
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-use std::time::Instant;
 
-struct CountingAlloc;
-
-thread_local! {
-    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
-    static LIVE_ALLOCS: Cell<isize> = const { Cell::new(0) };
-    static PEAK_BYTES: Cell<isize> = const { Cell::new(0) };
-    static TOTAL_ALLOCS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = System.alloc(layout);
-        if !ptr.is_null() {
-            LIVE_BYTES.with(|c| {
-                let next = c.get() + layout.size() as isize;
-                c.set(next);
-                PEAK_BYTES.with(|p| {
-                    if next > p.get() {
-                        p.set(next);
-                    }
-                });
-            });
-            LIVE_ALLOCS.with(|c| c.set(c.get() + 1));
-            TOTAL_ALLOCS.with(|c| c.set(c.get() + 1));
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE_BYTES.with(|c| c.set(c.get() - layout.size() as isize));
-        LIVE_ALLOCS.with(|c| c.set(c.get() - 1));
-        System.dealloc(ptr, layout);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = System.realloc(ptr, layout, new_size);
-        if !next.is_null() {
-            LIVE_BYTES.with(|c| {
-                let cur = c.get() + new_size as isize - layout.size() as isize;
-                c.set(cur);
-                PEAK_BYTES.with(|p| {
-                    if cur > p.get() {
-                        p.set(cur);
-                    }
-                });
-            });
-            TOTAL_ALLOCS.with(|c| c.set(c.get() + 1));
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-#[derive(Clone, Copy, Debug)]
-struct Stats {
-    retained_bytes: isize,
-    retained_allocs: isize,
-    peak_bytes: isize,
-    total_allocs: usize,
-    elapsed_ns: u128,
-}
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, Stats) {
-    let b0 = LIVE_BYTES.with(Cell::get);
-    let a0 = LIVE_ALLOCS.with(Cell::get);
-    let t0 = TOTAL_ALLOCS.with(Cell::get);
-    PEAK_BYTES.with(|p| p.set(b0));
-    let start = Instant::now();
-    let out = f();
-    let elapsed_ns = start.elapsed().as_nanos();
-    let b1 = LIVE_BYTES.with(Cell::get);
-    let a1 = LIVE_ALLOCS.with(Cell::get);
-    let p1 = PEAK_BYTES.with(Cell::get);
-    let t1 = TOTAL_ALLOCS.with(Cell::get);
-    (
-        out,
-        Stats {
-            retained_bytes: b1 - b0,
-            retained_allocs: a1 - a0,
-            peak_bytes: p1 - b0,
-            total_allocs: t1 - t0,
-            elapsed_ns,
-        },
-    )
-}
+#[path = "support/heap.rs"]
+mod heap;
+use heap::measure;
 
 fn build_component_heavy_plan(defs: usize, uses_per_def: usize) -> Plan {
     let mut b = PlanBuilder::new(0x1234, 0x5678);
@@ -172,7 +84,7 @@ fn build_component_heavy_plan(defs: usize, uses_per_def: usize) -> Plan {
         def_ids.push((def_id, def_arm, inner));
     }
 
-    // Build a shallow component DAG (each def i > 0 calls def i - 1 up to depth 4) plus root uses.
+    // Chain groups of four definitions and call each definition from the root.
     for (i, &(def_id, _, _)) in def_ids.iter().enumerate() {
         for u in 0..uses_per_def {
             let parent = if u == 0 && i > 0 && i % 4 != 0 {
@@ -240,7 +152,13 @@ fn component_validation_and_code_interner_parity() {
             .unwrap();
         assert_eq!(idx, again);
     }
-    assert!(unique > 0);
+    let bodies: std::collections::BTreeSet<_> = mapped
+        .plan()
+        .args
+        .iter()
+        .map(|arg| mapped.plan().code_at(arg.expr).to_vec())
+        .collect();
+    assert_eq!(unique, bodies.len());
 
     let last_derive = mapped.plan().derives.last().unwrap().body;
     assert!(is_literal(
@@ -250,12 +168,33 @@ fn component_validation_and_code_interner_parity() {
 }
 
 #[test]
+fn component_depth_and_cycles_name_the_same_arm_in_dense_and_sparse_indexes() {
+    let bad_arm = |row| exact_plan::PlanError::BadReference {
+        table: "component_defs",
+        row,
+        field: "arm",
+    };
+    for uses in [1, 16] {
+        let mut plan = build_component_heavy_plan(17, uses);
+        // Join the first four groups into one chain of exactly 16 definitions.
+        for i in [4, 8, 12] {
+            plan.component_uses[i * uses].parent = plan.component_slots[i - 1].parent;
+        }
+        plan.validate().unwrap();
+        plan.component_uses[16 * uses].parent = plan.component_slots[15].parent;
+        assert_eq!(plan.validate(), Err(bad_arm(15)));
+        plan.component_uses[0].parent = plan.component_slots[3].parent;
+        assert_eq!(plan.validate(), Err(bad_arm(0)));
+    }
+}
+
+#[test]
 fn bench_plan_indexes() {
     let bench = std::env::var_os("EXACT_HEAP_BENCH").is_some();
     let (defs, uses, bodies, reps) = if bench {
         (160, 12, 16_000, 11)
     } else {
-        (12, 4, 256, 1)
+        (64, 4, 256, 1)
     };
 
     let plan = build_component_heavy_plan(defs, uses);
@@ -318,7 +257,7 @@ fn bench_plan_indexes() {
         lit_samples.push(st);
     }
 
-    // 4. takes_event_record on component-heavy plan and component-free plan
+    // Flat handlers bind every argument.
     let mut flat_b = PlanBuilder::new(0x1234, 0x5678);
     let num = flat_b.primitive(TypeKind::Number);
     let c_zero = flat_b.constant(&Value::Number(0.0));
@@ -344,23 +283,28 @@ fn bench_plan_indexes() {
         evt_samples.push(st);
     }
 
+    let decode = decode_samples[0];
+    let intern = intern_samples[0];
+    let literal = lit_samples[0];
+    let event = evt_samples[0];
+    // A mapped decode needs a bounded number of scratch buffers for the graph.
+    // The interner keeps one index and one array of entries.
+    assert!(
+        decode.total_allocs < 100
+            && intern.retained_allocs <= 2
+            && literal.total_allocs == 0
+            && event.total_allocs == 0,
+        "{decode:?} {intern:?} {literal:?} {event:?}"
+    );
+
     if bench {
-        for (name, mut samples) in [
+        for (name, samples) in [
             ("plan_decode_mapped_components", decode_samples),
             ("plan_code_interner_16k", intern_samples),
             ("plan_is_literal_chain_2k", lit_samples),
             ("plan_takes_event_record_flat", evt_samples),
         ] {
-            samples.sort_by_key(|s| s.elapsed_ns);
-            let m = samples[samples.len() / 2];
-            println!(
-                "BENCH {name}: retained_bytes={} retained_allocs={} peak_bytes={} total_allocs={} median_us={:.2}",
-                m.retained_bytes,
-                m.retained_allocs,
-                m.peak_bytes,
-                m.total_allocs,
-                m.elapsed_ns as f64 / 1000.0
-            );
+            heap::report(name, samples);
         }
     }
 }

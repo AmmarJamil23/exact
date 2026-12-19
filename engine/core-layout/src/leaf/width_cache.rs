@@ -46,18 +46,14 @@ impl CoreLeaf {
         runs_empty: bool,
     ) -> Option<Measurement> {
         let cached = self.at_width.get();
-        if let Some((cw, m)) = cached {
-            if cw == w.raw() {
-                return Some(m);
-            }
+        if let Some((_, m)) = cached.filter(|(width, _)| *width == w.raw()) {
+            return Some(m);
         }
         let floor = runs_empty
             .then(|| self.width_invariant_floor(typo))
             .flatten()?;
-        if let Some((cw, m)) = cached {
-            if w >= floor && cw >= floor.raw() {
-                return Some(m);
-            }
+        if let Some((_, m)) = cached.filter(|(width, _)| w >= floor && *width >= floor.raw()) {
+            return Some(m);
         }
         let (natural, _) = self.intrinsic.get()?;
         (w.raw() >= natural.width).then_some(natural)

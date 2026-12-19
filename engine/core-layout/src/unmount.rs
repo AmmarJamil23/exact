@@ -157,14 +157,21 @@ impl CoreLayoutDriver {
                 self.captions_mut(p)?.retain(|&c| c != id);
             }
         }
-        self.clear_intrinsic(id);
-        self.clear_reservation(id);
         self.clear_text_runs(id);
-        if !self.covered.is_empty() && self.covered.remove(&id) && self.txn_active {
-            self.undo.push(DriverUndo::Covered(id, true));
-        }
+        let intrinsic = self.intrinsic.remove(&id);
+        let reservation = self.reservations.remove(&id);
+        let covered = self.covered.remove(&id);
         let captions = old.captions.clone();
         if self.txn_active {
+            if intrinsic.is_some() {
+                self.undo.push(DriverUndo::Intrinsic(id, intrinsic));
+            }
+            if reservation.is_some() {
+                self.undo.push(DriverUndo::Reservation(id, reservation));
+            }
+            if covered {
+                self.undo.push(DriverUndo::Covered(id, true));
+            }
             self.undo.push(DriverUndo::Remove {
                 slot: id,
                 old,

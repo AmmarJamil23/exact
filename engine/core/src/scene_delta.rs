@@ -823,6 +823,16 @@ pub(crate) struct Pending {
     bytes: usize,
 }
 impl Pending {
+    fn freeze_slots(&self, arena: &mut crate::slot::SlotAllocator) {
+        if let Some(mut freeze) = arena.freeze_removals() {
+            self.edits.for_each_while(|record| {
+                if let StoredEdit::Removed(id) = record.edit {
+                    freeze(id);
+                }
+                true
+            });
+        }
+    }
     pub(crate) async fn drop_async(self) {
         self.edits.drop_async().await;
         if let Some(children) = self.children {
@@ -1130,11 +1140,13 @@ impl Scene {
     }
     pub fn take(
         &mut self,
+        arena: &mut crate::slot::SlotAllocator,
         #[cfg(debug_assertions)] counts: &mut CoreCounters,
     ) -> Option<PublishedRevision> {
         if self.flight.is_some() || !self.pending.any() {
             return None;
         }
+        self.pending.freeze_slots(arena);
         let empty = self.pending.empty_like();
         let mut pending = core::mem::replace(&mut self.pending, empty);
         let release = |row: &Handle<EditRecord>| {
@@ -1183,30 +1195,37 @@ impl Scene {
 }
 
 impl crate::CoreSession {
-    /// Reclaim empty pages when a bulk revision releases its pending records.
+    /// Release idle pool pages and scratch storage after publication.
     /// Only products that can mount rows after boot link this call.
     pub fn release_records(&mut self) {
-        let (p, r) = (&self.scene.pending, &self.scene.reader);
-        let bulk = p.edits.give_back() | p.children.as_ref().is_some_and(Tree::give_back);
-        let pools = r.nodes.give_back()
-            | r.directed
-                .as_ref()
-                .is_some_and(|d| d.pages.give_back() | d.dir.give_back())
-            | self.texts.give_back()
-            | self.keyed.orders.give_back()
-            | self.properties.pool.as_ref().is_some_and(Pool::give_back);
-        self.layout.reclaim_pool();
-        if bulk {
+        let pending = &self.scene.pending;
+        let edits = pending.edits.give_back();
+        let children = pending.children.as_ref().is_some_and(Tree::give_back);
+        if edits || children {
             self.scratch.release_idle();
+            // A sparse edit at a high slot needs its page again on the next turn.
             if self.scratch.writes.is_empty() {
                 self.staged_text.rows.release_if_bulk();
             }
         }
-        if (bulk || pools || self.nodes.rows.pages.len() > 4)
-            && self.scratch.journal.records_len() == 0
-        {
-            self.nodes.rows.drop_empty(Option::is_none);
-            self.layout.rows.rows.drop_empty(Option::is_none);
+        let reader = &self.scene.reader;
+        reader.nodes.give_back();
+        if let Some(directed) = &reader.directed {
+            directed.give_back();
+        }
+        self.texts.give_back();
+        self.keyed.orders.give_back();
+        if let Some(pool) = &self.properties.pool {
+            pool.give_back();
+        }
+        self.layout.reclaim_pool();
+        if self.scratch.journal.records_len() == 0 {
+            for page in self.arena.frozen_pages() {
+                self.nodes.drop_empty_page(page);
+                self.layout.rows.drop_empty_page(page);
+            }
+            self.nodes.rows.trim();
+            self.layout.rows.rows.trim();
         }
     }
     /// Read one frame from the committed scene without retaining the row or its fields.
@@ -1333,6 +1352,7 @@ impl crate::CoreSession {
         if scene.flight != previous {
             return Err(CoreFault::StaleBase);
         }
+        scene.pending.freeze_slots(&mut self.arena);
         scene.flight = Some(scene.reader.epoch);
         scene.pending = scene.pending.empty_like();
         Ok(scene.reader.epoch)

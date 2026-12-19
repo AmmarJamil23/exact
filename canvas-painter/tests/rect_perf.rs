@@ -1,55 +1,10 @@
 //! Parity, allocation, and wall-time benchmarks for `exact-canvas-painter`.
 use exact_canvas::list::{Op, Writer, text_operands};
 use exact_canvas_painter::{Context, Image};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Instant;
 
-struct CountingAlloc;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, new_size) };
-        if !next.is_null() && ENABLED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
-        }
-        next
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
-fn measure<T>(f: impl FnOnce() -> T) -> (T, usize, usize, u128) {
-    ALLOC_COUNT.store(0, Ordering::SeqCst);
-    ALLOC_BYTES.store(0, Ordering::SeqCst);
-    ENABLED.store(true, Ordering::SeqCst);
-    let t0 = Instant::now();
-    let out = f();
-    let ns = t0.elapsed().as_nanos();
-    ENABLED.store(false, Ordering::SeqCst);
-    (
-        out,
-        ALLOC_COUNT.load(Ordering::SeqCst),
-        ALLOC_BYTES.load(Ordering::SeqCst),
-        ns,
-    )
-}
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+use allocations::measure;
 
 fn fill_rects_list(count: usize) -> Vec<u8> {
     let mut w = Writer::new();
@@ -98,7 +53,35 @@ fn fill_rect_extreme_and_transformed_matches_exact_commands() {
         &[-2_000_000.0, -2_000_000.0, 4_000_000.0, 4_000_000.0],
     );
     let list = cx.translate(&[&w.finish()]).unwrap();
-    assert_eq!(list.0.len(), 3); // Save + 2 Draws
+    use exact_gpu_painter::{PainterCommand, Path, Transform};
+    let [
+        PainterCommand::Save,
+        PainterCommand::Draw { path: first, .. },
+        PainterCommand::Draw { path: second, .. },
+    ] = list.0.as_slice()
+    else {
+        panic!("expected two rectangle draws");
+    };
+    for (actual, rect, transform) in [
+        (
+            first,
+            Path::rect(5., 6., 40., 30.),
+            Transform([1., 0.5, -0.5, 1., 10., 20.]),
+        ),
+        (
+            second,
+            Path::rect(-2e6, -2e6, 4e6, 4e6),
+            Transform::identity(),
+        ),
+    ] {
+        let actual = actual.flatten(Transform::identity());
+        let expected = rect.flatten(transform);
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.iter().zip(expected) {
+            assert_eq!(a.points, b.points);
+            assert_eq!(a.closed, b.closed);
+        }
+    }
 }
 
 #[test]
@@ -172,4 +155,10 @@ fn bench_canvas_painter_rects_and_put_image_data() {
         p_allocs as f64 / 50.0,
         p_bytes as f64 / 50.0,
     );
+    assert!(allocs <= 4_000 * iters, "{allocs} allocations for fills");
+    assert!(
+        i_allocs <= 1_000 * iters,
+        "{i_allocs} allocations for images"
+    );
+    assert!(p_allocs <= 10 * 50, "{p_allocs} allocations for pixels");
 }

@@ -431,3 +431,52 @@
     }
   }
 #endif
+
+#if VIEWPORT
+  extension KeyboardResizeMain {
+    static func checkSearchSelection(
+      _ session: SessionView, _ nav: UINavigationController, _ binding: SearchEvents,
+      _ search: SearchEditor
+    ) {
+      func replaceEditor(markedSource: Bool, markedDestination: Bool) -> String? {
+        let next = SearchEditor()
+        session.addSubview(next)
+        defer {
+          next.removeFromSuperview()
+          binding.editor = search
+          session.views[binding.id] = search
+          search.marked = nil
+          search.editingNow = true
+        }
+        next.editingNow = false
+        search.editingNow = true
+        search.text = "🌲Alps"
+        next.text = search.text
+        // Both fields select two letters. Only an unmarked move may replace "ps" with "Al".
+        for (field, offset) in [(search, 2), (next, 4)] {
+          let start = field.position(from: field.beginningOfDocument, offset: offset)!
+          let end = field.position(from: start, offset: 2)!
+          field.selectedTextRange = field.textRange(from: start, to: end)
+        }
+        if markedSource { search.marked = search.selectedTextRange }
+        if markedDestination { next.marked = next.selectedTextRange }
+        preserveSidebarEdit(nav)
+        search.editingNow = false
+        binding.editor = next
+        session.views[binding.id] = next
+        finishQueuedWork()
+        check(next.editingNow && !search.editingNow, "replacement field lost the edit")
+        return next.selectedTextRange.flatMap { next.text(in: $0) }
+      }
+      check(
+        replaceEditor(markedSource: false, markedDestination: false) == "Al",
+        "replacement field lost the selection")
+      check(
+        replaceEditor(markedSource: true, markedDestination: false) == "ps",
+        "copied a selection from marked text")
+      check(
+        replaceEditor(markedSource: false, markedDestination: true) == "ps",
+        "overwrote the new composition")
+    }
+  }
+#endif

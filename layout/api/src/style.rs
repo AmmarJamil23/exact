@@ -1004,7 +1004,9 @@ pub struct SimpleTree {
     /// A node is held apart from the table, whose spare room is then a pointer wide.
     slots: Vec<(u32, Option<Box<TreeNode>>)>,
     free: Vec<u32>,
+    /// A regrown slot starts beyond every key removed from the trimmed tail.
     min_generation: u32,
+    trim_cursor: u32,
     pub(crate) removed: Option<Vec<NodeKey>>,
     turn: Epoch,
     natural_gen: u64,

@@ -189,14 +189,12 @@ fn prepare_value(
 /// expressions emitted for one call outside every `fn` body. A body that
 /// calls another `fn` several times expands each call, so without a bound a
 /// chain of such `fn`s grows exponentially in its length.
-/// Call-depth and expansion budget for inline `fn` calls.
 #[derive(Default)]
 pub(crate) struct FnBudget {
     depth: u32,
     expansions: u32,
     steps: u32,
     ternary_types: std::collections::HashMap<*const Expr, Option<Ty>>,
-    pub(crate) style_cache: std::cell::RefCell<crate::style_names::StyleValidationCache>,
 }
 
 const MAX_FN_DEPTH: u32 = 32;

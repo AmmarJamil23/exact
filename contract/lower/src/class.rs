@@ -422,22 +422,17 @@ impl Lowerer<'_> {
                         "-exact-exit-animation" | "-exact-layout-transition"
                     )
                 };
-                let has_own = attrs.iter().any(|a| positioned(a) || moves(a));
-                let has_class = !has_own
-                    && match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
-                        None => false,
-                        Some(Expr::Ident(name, _)) => self
-                            .styles
-                            .get(name)
-                            .is_some_and(|rows| rows.iter().any(|a| positioned(a) || moves(a))),
-                        Some(_) => self
-                            .class_rows(attrs)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|(_, rows)| rows.iter().any(|a| positioned(a) || moves(a))),
-                    };
-                has_own
-                    || has_class
+                let relevant = |a: &Attr| positioned(a) || moves(a);
+                let class_holds = || match attrs.iter().find(|a| a.name == "class").map(|a| &a.value) {
+                    None => false,
+                    Some(Expr::Ident(name, _)) => self.styles.get(name).is_some_and(|rows| {
+                        rows.iter().any(|row| relevant(row) && !attrs.iter().any(|a| a.name == row.name))
+                    }),
+                    Some(_) => self.class_rows(attrs).ok().flatten()
+                        .is_some_and(|(_, rows)| rows.iter().any(relevant)),
+                };
+                attrs.iter().any(relevant)
+                    || class_holds()
                     || crate::tags::tag(tag).is_none()
                     || tag == "canvas"
                     || self.may_hold_absolute(children)
@@ -475,54 +470,30 @@ pub(crate) fn dedup_bindings<O>(
         return competing;
     }
     let mut unique = 0;
-    if bindings.len() <= 24 {
-        for index in 0..bindings.len() {
-            let (kind, id) = (bindings[index].kind, bindings[index].id);
-            let target = match bindings[..unique]
+    let mut seen = std::collections::BTreeMap::new();
+    for index in 0..bindings.len() {
+        let (kind, id) = (bindings[index].kind, bindings[index].id);
+        let previous = if bindings.len() <= 24 {
+            bindings[..unique]
                 .iter()
                 .position(|b| b.kind == kind && b.id == id)
-            {
-                Some(i) => {
-                    if track_competing && kind == exact_plan::BindingKind::Style {
-                        competing.insert(id);
-                    }
-                    i
-                }
-                None => {
-                    unique += 1;
-                    unique - 1
-                }
-            };
-            if target != index {
-                bindings.swap(target, index);
-                if let Some(origins) = origins.as_mut() {
-                    origins.swap(target, index);
-                }
+        } else {
+            let position = *seen.entry((kind as u8, id)).or_insert(unique);
+            (position < unique).then_some(position)
+        };
+        let target = if let Some(i) = previous {
+            if track_competing && kind == exact_plan::BindingKind::Style {
+                competing.insert(id);
             }
-        }
-    } else {
-        let mut seen: std::collections::BTreeMap<(u8, u16), usize> =
-            std::collections::BTreeMap::new();
-        for index in 0..bindings.len() {
-            let b = &bindings[index];
-            let target = match seen.get(&(b.kind as u8, b.id)) {
-                Some(&i) => {
-                    if track_competing && b.kind == exact_plan::BindingKind::Style {
-                        competing.insert(b.id);
-                    }
-                    i
-                }
-                None => {
-                    seen.insert((b.kind as u8, b.id), unique);
-                    unique += 1;
-                    unique - 1
-                }
-            };
-            if target != index {
-                bindings.swap(target, index);
-                if let Some(origins) = origins.as_mut() {
-                    origins.swap(target, index);
-                }
+            i
+        } else {
+            unique += 1;
+            unique - 1
+        };
+        if target != index {
+            bindings.swap(target, index);
+            if let Some(origins) = origins.as_mut() {
+                origins.swap(target, index);
             }
         }
     }

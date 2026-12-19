@@ -543,6 +543,7 @@ impl StyleValue<'_> {
             }
             StyleValue::Text(t) => {
                 let trimmed = t.trim_matches(['\t', '\n', '\u{c}', '\r', ' ']);
+                // Container units all contain q. CSS escapes can spell it indirectly.
                 let parsed = if is_plain_text
                     && !trimmed
                         .as_bytes()

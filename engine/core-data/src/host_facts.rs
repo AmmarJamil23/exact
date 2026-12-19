@@ -421,44 +421,38 @@ impl<'a> JsonReader<'a> {
         type_depth: usize,
     ) -> Option<Value> {
         let base = self.items.len();
-        let res = (|| {
-            let elem = match ty {
-                Some(t) => Some(self.plan.type_(t).elem?),
-                None => None,
-            };
+        let elem = match ty {
+            Some(t) => Some(self.plan.type_(t).elem?),
+            None => None,
+        };
+        self.at += 1;
+        self.ws();
+        let mut count = 0usize;
+        if self.peek() == Some(b']') {
             self.at += 1;
-            self.ws();
-            let mut count = 0usize;
-            if self.peek() == Some(b']') {
-                self.at += 1;
-            } else {
-                loop {
-                    let v = self.value(elem, json_depth + 1, type_depth + 1)?;
-                    count += 1;
-                    if self.build && ty.is_some() {
-                        self.items.push(v);
-                    }
-                    if !self.more(b']')? {
-                        break;
-                    }
+        } else {
+            loop {
+                let v = self.value(elem, json_depth + 1, type_depth + 1)?;
+                count += 1;
+                if self.build && ty.is_some() {
+                    self.items.push(v);
+                }
+                if !self.more(b']')? {
+                    break;
                 }
             }
-            let Some(ty) = ty else {
-                return Some(Value::Unit);
-            };
-            if self.plan.list_length_violation(ty, count).is_some() {
-                return None;
-            }
-            Some(
-                self.build
-                    .then(|| Value::List(exact_plan::Items::from(self.items.drain(base..))))
-                    .unwrap_or(Value::Unit),
-            )
-        })();
-        if res.is_none() {
-            self.items.truncate(base);
         }
-        res
+        let Some(ty) = ty else {
+            return Some(Value::Unit);
+        };
+        if self.plan.list_length_violation(ty, count).is_some() {
+            return None;
+        }
+        Some(if self.build {
+            Value::List(exact_plan::Items::from(self.items.drain(base..)))
+        } else {
+            Value::Unit
+        })
     }
     fn object(
         &mut self,
@@ -467,108 +461,98 @@ impl<'a> JsonReader<'a> {
         type_depth: usize,
     ) -> Option<Value> {
         let base = self.items.len();
-        let res = (|| {
-            let fields = ty.map_or(&[][..], |t| {
-                let range = self.plan.type_(t).fields;
-                &self.plan.fields[range.start as usize..][..range.len as usize]
-            });
-            if self.build && !fields.is_empty() {
-                self.items.resize(base + fields.len(), Value::Unit);
-            }
-            let mut hint = 0usize;
-            let find_field = |key: &str, hint: &mut usize| -> Option<usize> {
-                let pos = match fields.get(*hint) {
-                    Some(f) if self.plan.str(f.name) == key => *hint,
-                    _ => fields.iter().position(|f| self.plan.str(f.name) == key)?,
-                };
-                *hint = pos + 1;
-                Some(pos)
+        let fields = ty.map_or(&[][..], |t| {
+            let range = self.plan.type_(t).fields;
+            &self.plan.fields[range.start as usize..][..range.len as usize]
+        });
+        if self.build && !fields.is_empty() {
+            self.items.resize(base + fields.len(), Value::Unit);
+        }
+        let mut hint = 0usize;
+        let find_field = |key: &str, hint: &mut usize| -> Option<usize> {
+            let pos = match fields.get(*hint) {
+                Some(f) if self.plan.str(f.name) == key => *hint,
+                _ => fields.iter().position(|f| self.plan.str(f.name) == key)?,
             };
-            let linked = self
-                .linked
-                .filter(|_| json_depth == 0)
-                .and_then(|val| find_field("linked", &mut 0).map(|i| (i, val)));
-            if let Some((i, val)) = linked {
-                if self.plan.type_(fields[i].ty).kind != TypeKind::Bool {
-                    return None;
-                }
-                if self.build {
-                    self.items[base + i] = Value::Bool(val);
-                }
-            }
-            // Most records fit the mask. A tree bounds the cost of out-of-order
-            // keys in wider records and in objects the schema does not read.
-            let mut mask = 0u64;
-            let mut extras = BTreeSet::new();
-            let mut seen = usize::from(linked.is_some());
-            self.at += 1;
-            self.ws();
-            if self.peek() == Some(b'}') {
-                self.at += 1;
-            } else {
-                loop {
-                    self.ws();
-                    if self.peek()? != b'"' {
-                        return None;
-                    }
-                    let span = self.str_span()?;
-                    self.ws();
-                    self.lit(b":")?;
-                    let matched = find_field(span.unwrap_or(&self.scratch), &mut hint);
-                    if let Some(i) = matched.filter(|&i| i < 64) {
-                        if mask & (1u64 << i) != 0 {
-                            return None;
-                        }
-                        mask |= 1u64 << i;
-                    } else if !extras.insert(
-                        span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed),
-                    ) {
-                        return None;
-                    }
-                    if let Some(i) = matched.filter(|&i| linked.is_none_or(|(slot, _)| slot != i)) {
-                        seen += 1;
-                        let value =
-                            self.value(Some(fields[i].ty), json_depth + 1, type_depth + 1)?;
-                        if self.build {
-                            self.items[base + i] = value;
-                        }
-                    } else {
-                        self.value(None, json_depth + 1, 0)?;
-                    }
-                    if !self.more(b'}')? {
-                        break;
-                    }
-                }
-            }
-            if seen < fields.len() && (self.linked.is_some() || type_depth == MAX_JSON_DEPTH) {
+            *hint = pos + 1;
+            Some(pos)
+        };
+        let linked = self
+            .linked
+            .filter(|_| json_depth == 0)
+            .and_then(|val| find_field("linked", &mut 0).map(|i| (i, val)));
+        if let Some((i, val)) = linked {
+            if self.plan.type_(fields[i].ty).kind != TypeKind::Bool {
                 return None;
             }
-            if !self.build || ty.is_none() {
-                return Some(Value::Unit);
+            if self.build {
+                self.items[base + i] = Value::Bool(val);
             }
-            if seen < fields.len() {
-                let filled = mask
-                    | linked
-                        .filter(|&(i, _)| i < 64)
-                        .map_or(0, |(i, _)| 1u64 << i);
-                for (i, field) in fields.iter().enumerate() {
-                    let set = (i < 64 && filled & (1u64 << i) != 0)
-                        || (i >= 64
-                            && (linked.is_some_and(|(s, _)| s == i)
-                                || extras.contains(self.plan.str(field.name))));
-                    if !set {
-                        self.items[base + i] = zero(self.plan, field.ty)?;
+        }
+        // Most records fit the mask. A tree bounds the cost of out-of-order
+        // keys in wider records and in objects the schema does not read.
+        let mut mask = 0u64;
+        let mut extras = BTreeSet::new();
+        let mut seen = usize::from(linked.is_some());
+        self.at += 1;
+        self.ws();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+        } else {
+            loop {
+                self.ws();
+                if self.peek()? != b'"' {
+                    return None;
+                }
+                let span = self.str_span()?;
+                self.ws();
+                self.lit(b":")?;
+                let matched = find_field(span.unwrap_or(&self.scratch), &mut hint);
+                if let Some(i) = matched.filter(|&i| i < 64) {
+                    if mask & (1u64 << i) != 0 {
+                        return None;
                     }
+                    mask |= 1u64 << i;
+                } else if !extras
+                    .insert(span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed))
+                {
+                    return None;
+                }
+                if let Some(i) = matched.filter(|&i| linked.is_none_or(|(slot, _)| slot != i)) {
+                    seen += 1;
+                    let value = self.value(Some(fields[i].ty), json_depth + 1, type_depth + 1)?;
+                    if self.build {
+                        self.items[base + i] = value;
+                    }
+                } else {
+                    self.value(None, json_depth + 1, 0)?;
+                }
+                if !self.more(b'}')? {
+                    break;
                 }
             }
-            Some(Value::Record(exact_plan::Items::from(
-                self.items.drain(base..),
-            )))
-        })();
-        if res.is_none() {
-            self.items.truncate(base);
         }
-        res
+        if seen < fields.len() && (self.linked.is_some() || type_depth == MAX_JSON_DEPTH) {
+            return None;
+        }
+        if !self.build || ty.is_none() {
+            return Some(Value::Unit);
+        }
+        if seen < fields.len() {
+            for (i, field) in fields.iter().enumerate() {
+                let set = if i < 64 {
+                    mask & (1u64 << i) != 0
+                } else {
+                    extras.contains(self.plan.str(field.name))
+                };
+                if !set {
+                    self.items[base + i] = zero(self.plan, field.ty)?;
+                }
+            }
+        }
+        Some(Value::Record(exact_plan::Items::from(
+            self.items.drain(base..),
+        )))
     }
     /// Borrow plain text directly. Escaped text stays in scratch until the next string.
     fn str_span(&mut self) -> Option<Option<&'a str>> {

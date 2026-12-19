@@ -3,38 +3,35 @@ use super::{validate_json_value, DoorError, DoorTraceEvent, ModuleDoor, PROTOCOL
 use crate::lease::{HostCoordinatorRegistry, LeaseId};
 use exact_module_schema::{evaluate_response_predicate, ResponsePredicate};
 use serde_json::Value as Json;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-/// Compact set of monotonically-issued request IDs that stays O(1) memory for
-/// sequential completions while preserving exact set semantics for out-of-order IDs.
+/// Inclusive runs of resolved requests. A refusal or cancellation leaves a gap,
+/// so the next run must compact even if that gap never closes.
 #[derive(Default)]
-pub(crate) struct CompactIdSet {
-    contiguous_through: u64,
-    above: BTreeSet<u64>,
+pub(super) struct CompactIdSet {
+    runs: BTreeMap<u64, u64>,
 }
 
 impl CompactIdSet {
-    pub(crate) fn contains(&self, id: u64) -> bool {
-        (id != 0 && id <= self.contiguous_through) || self.above.contains(&id)
+    fn contains(&self, id: u64) -> bool {
+        self.runs
+            .range(..=id)
+            .next_back()
+            .is_some_and(|(_, &end)| id <= end)
     }
 
-    pub(crate) fn insert(&mut self, id: u64) {
-        if id == 0 {
-            self.above.insert(0);
-            return;
-        }
-        if id <= self.contiguous_through {
-            return;
-        }
-        if id == self.contiguous_through + 1 {
-            self.contiguous_through += 1;
-            while self.above.first().copied() == Some(self.contiguous_through + 1) {
-                self.above.pop_first();
-                self.contiguous_through += 1;
+    pub(super) fn insert(&mut self, id: u64) {
+        let end = id
+            .checked_add(1)
+            .and_then(|next| self.runs.remove(&next))
+            .unwrap_or(id);
+        if let Some((_, previous)) = self.runs.range_mut(..=id).next_back() {
+            if previous.saturating_add(1) >= id {
+                *previous = (*previous).max(end);
+                return;
             }
-        } else {
-            self.above.insert(id);
         }
+        self.runs.insert(id, end);
     }
 }
 
@@ -172,4 +169,16 @@ impl ModuleDoor {
         });
         (result, woken)
     }
+}
+
+#[test]
+fn resolved_ids_compact_runs_across_gaps_and_late_replies() {
+    let mut ids = CompactIdSet::default();
+    for id in [2, 3, 5, 6, 4, 6] {
+        ids.insert(id);
+    }
+    assert!(!ids.contains(1));
+    assert!((2..=6).all(|id| ids.contains(id)));
+    assert!(!ids.contains(7));
+    assert_eq!(ids.runs.len(), 1);
 }

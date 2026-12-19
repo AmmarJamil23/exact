@@ -323,16 +323,16 @@ fn try_answer_cold_grid_inner(
     let solvers = ItemSolvers::new(cold);
 
     // 2. Scan and place items in sparse row order (validating eligibility in one pass).
-    let mut items_stack = [PlacedGridItem::empty(); 16];
-    let mut items_heap = Vec::new();
+    let mut items_stack = [PlacedGridItem::default(); 16];
+    let mut items_heap;
     let items_buf: &mut [PlacedGridItem] = if kids.len() <= items_stack.len() {
         &mut items_stack[..kids.len()]
     } else {
-        items_heap.resize(kids.len(), PlacedGridItem::empty());
+        items_heap = vec![PlacedGridItem::default(); kids.len()];
         &mut items_heap
     };
     let mut item_len = 0usize;
-    let mut any_kids = false;
+    let mut has_containers = false;
     let mut cur_row = 0usize;
     let mut cur_col = 0usize;
     let mut max_row = 0usize;
@@ -456,7 +456,7 @@ fn try_answer_cold_grid_inner(
                 }
             }
         }
-        any_kids |= has_kids;
+        has_containers |= has_kids;
         items_buf[item_len] = PlacedGridItem {
             node: ch,
             row,
@@ -465,8 +465,7 @@ fn try_answer_cold_grid_inner(
             has_kids,
             is_leaf,
             natural_reusable: has_kids && natural_grid_item(tree, ch, cs),
-            display: cs.display,
-            ..PlacedGridItem::empty()
+            ..PlacedGridItem::default()
         };
         item_len += 1;
     }
@@ -524,13 +523,13 @@ fn try_answer_cold_grid_inner(
     // 4. Pass 2: Measure natural block height for every item & accumulate row bases.
     let prev = cold.prev;
     let mut ids_stack = [None; 16];
-    let mut ids_heap = Vec::new();
-    let ids_slice: &mut [Option<FragmentId>] = if !any_kids {
+    let mut ids_heap;
+    let ids_slice: &mut [Option<FragmentId>] = if !has_containers {
         &mut []
     } else if items.len() <= ids_stack.len() {
         &mut ids_stack[..items.len()]
     } else {
-        ids_heap.resize(items.len(), None);
+        ids_heap = vec![None; items.len()];
         &mut ids_heap
     };
     let mut guard = PrebuiltGuard::new(ctx.arena, ids_slice);
@@ -592,7 +591,6 @@ fn try_answer_cold_grid_inner(
                 it.probe_avail_x = mgeo.space.available[0];
                 it.probe_fixed_x = mgeo.space.fixed[0];
                 it.probe_percent_x = mgeo.space.percent_basis[0];
-                it.probe_fit_inline = mgeo.fit_inline;
             }
         } else {
             let (w, h, pad, bl, pr) =
@@ -672,7 +670,6 @@ fn try_answer_cold_grid_inner(
             }
             let can_reuse_prebuilt = guard.ids[idx].is_some()
                 && row_basis_independent(cinfo.deps)
-                && !it.probe_fit_inline
                 && it.probe_percent_x == fgeo.space.percent_basis[0]
                 && it.probe_avail_x == fgeo.space.available[0]
                 && it.probe_fixed_x == fgeo.space.fixed[0]
@@ -775,7 +772,7 @@ fn try_answer_cold_grid_inner(
                     pad,
                     cs.border,
                     bls,
-                    (!it.is_leaf && it.display == Display::Block).then_some(LayoutUnit::ZERO),
+                    (!it.is_leaf && cs.display == Display::Block).then_some(LayoutUnit::ZERO),
                     pr,
                 )
             };
@@ -850,7 +847,7 @@ fn try_answer_cold_grid_inner(
                 parent_solver: Solver::Grid,
                 parent_run: my_serial,
                 child: it.node,
-                child_solver: it.display.child_solver(),
+                child_solver: cs.display.child_solver(),
                 child_run: (it.obs_serial != 0).then_some(it.obs_serial),
                 fragment: cid,
                 space: sp_id,

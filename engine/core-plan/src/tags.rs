@@ -192,31 +192,28 @@ pub(super) fn mount(
     turn.set_layout_style(node, StyleSite::new(StyleIr::compile(&rules)?))
 }
 
+pub(super) fn implied(rules: &mut Vec<StyleRule>, property: P, value: V) {
+    rules.push(StyleRule {
+        order: rules.len() as u32,
+        property,
+        operand: StyleOperand::Implied(value),
+        ..StyleRule::initial_content_box()
+    });
+}
+
 pub(super) fn defaults<const REGIONAL: bool>(p: &Plan, n: &NodesRow, rules: &mut Vec<StyleRule>) {
     if n.node_type != NodeType::View as u8 {
         return;
     }
-    let Some(b) = tags(p, n).last() else {
-        return;
-    };
-    let mut implied = |property, value| {
-        rules.push(StyleRule {
-            selector: Default::default(),
-            specificity: 0,
-            order: rules.len() as u32,
-            property,
-            operand: StyleOperand::Implied(value),
-        })
-    };
-    match literal(p, &b) {
+    match tags(p, n).last().and_then(|b| literal(p, &b)) {
         Some("dl") => {
             for side in [P::MARGIN_TOP, P::MARGIN_BOTTOM] {
-                implied(side, V::Em(1f32.to_bits()));
+                implied(rules, side, V::Em(1f32.to_bits()));
             }
         }
         Some("dd") => {
             if let Some(side) = inline_start::<REGIONAL>(p, n) {
-                implied(side, V::Length(40 * 64));
+                implied(rules, side, V::Length(40 * 64));
             }
         }
         _ => {}
@@ -251,12 +248,11 @@ pub(crate) fn sheet_headers(p: &Plan) -> Vec<u32> {
             || word(&header, PropId::SemanticTag) != Some("header")
             || !plain(&header)
             || !plain(&title)
+            || !crate::native_tables::sheet_dialog(p, &p.node(parent))
         {
             continue;
         }
-        if crate::native_tables::sheet_dialog(p, &p.node(parent)) {
-            headers.push(id.0);
-        }
+        headers.push(id.0);
     }
     if !headers.is_empty() {
         headers.sort_unstable();
@@ -266,9 +262,7 @@ pub(crate) fn sheet_headers(p: &Plan) -> Vec<u32> {
             .iter()
             .filter(|n| n.order != 0)
             .filter_map(|n| n.parent)
-            .chain(p.regions.iter().filter_map(|r| r.parent))
-            .chain(p.component_uses.iter().filter_map(|u| u.parent))
-            .chain(p.component_slots.iter().filter_map(|s| s.parent))
+            .chain(crate::sites::mount_parents(p))
         {
             if let Ok(at) = headers.binary_search(&parent.0) {
                 headers.remove(at);

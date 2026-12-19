@@ -5,7 +5,7 @@ use alloc::{rc::Rc, vec::Vec};
 use core::cell::{Cell, RefCell};
 
 const WIDTH: usize = 16;
-// Deferred release list ends one past the highest slot; inactive visit has none.
+// The deferred release list ends one past the highest slot.
 const END: u32 = crate::slot::SLOT_LIMIT;
 const INACTIVE: u32 = u32::MAX;
 
@@ -19,7 +19,7 @@ pub(crate) struct Storage<T> {
     #[cfg(debug_assertions)]
     reclaims: u64,
     pages: Pages<Entry<T>, WIDTH>,
-    /// Per-page occupancy mask; `u16::MAX` marks a full or absent page.
+    /// A full or absent page has every bit set.
     used: Vec<u16>,
     /// Next unissued slot, starting at the first missing page after reclamation.
     next: u32,
@@ -117,15 +117,18 @@ impl<T> Pool<T> {
     pub(crate) fn refuse_page(&self) {
         self.0.borrow_mut().pages.refuse_page = true;
     }
-    /// Leave live handles in place and reclaim empty pages; reuse lowest free slots first.
+    /// A borrowed pool can be inside a text read. Retry on the next release.
     pub fn give_back(&self) -> bool {
         let Ok(mut pool) = self.0.try_borrow_mut() else {
             return false;
         };
         let s = &mut *pool;
+        if s.empty_pages == 0 {
+            return false;
+        }
         let bytes =
             (s.live as usize + s.empty_pages as usize * WIDTH) * core::mem::size_of::<Entry<T>>();
-        if s.empty_pages == 0 || ((s.empty_pages == 1 || s.live == 0) && bytes <= RETAINED) {
+        if (s.empty_pages == 1 || s.live == 0) && bytes <= RETAINED {
             return false;
         }
         for (p, mask) in s.used.iter_mut().enumerate() {

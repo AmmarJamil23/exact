@@ -168,71 +168,67 @@ impl Visit for Feed<'_> {
     }
 }
 
+fn checked_text<'a, R: Side>(
+    row: &R,
+    utf8: &'a [u8],
+    validated: Option<&'a str>,
+) -> Refused<&'a str> {
+    row.validate()?;
+    if !R::HAS_TEXT {
+        return Ok("");
+    }
+    let (offset, count) = row.text();
+    let text = text_slice(utf8, validated, offset, count)?;
+    row.validate_text(text)?;
+    Ok(text)
+}
+
 /// A revision's side rows by key, with their strings.
-struct Decode<'a>(&'a Revision, Option<&'a str>, Sides, Refusal);
+struct Decode<'a> {
+    revision: &'a Revision,
+    utf8_str: Option<&'a str>,
+    sides: Sides,
+    result: Refusal,
+}
 
 impl Visit for Decode<'_> {
     fn side<R: Side>(&mut self) {
-        let rows = R::rows(self.0);
+        let rows = R::rows(self.revision);
         if rows.is_empty() {
             return;
         }
-        let utf8 = &self.0.utf8;
-        let utf8_str = self.1;
-        let target = R::of_mut(&mut self.2);
+        let utf8 = &self.revision.utf8;
+        let check = |row: &R| checked_text(row, utf8, self.utf8_str);
+        let target = R::of_mut(&mut self.sides);
         #[cfg(any(test, exact_chunked_rows))]
         {
-            let mut prev: Option<u64> = None;
-            let mut fast = true;
-            for row in rows {
+            let mut previous = None;
+            if rows.iter().all(|row| {
                 let key = row.key();
-                if prev.is_some_and(|p| key <= p) || row.validate().is_err() {
-                    fast = false;
-                    break;
-                }
-                let (offset, count) = row.text();
-                if R::HAS_TEXT || offset != 0 || count != 0 {
-                    let ok = text_slice(utf8, utf8_str, offset, count)
-                        .and_then(|t| row.validate_text(t))
-                        .is_ok();
-                    if !ok {
-                        fast = false;
-                        break;
-                    }
-                }
-                prev = Some(key);
-            }
-            if fast {
-                target.extend_sorted_text(rows.iter().map(|row| {
-                    let mut r = *row;
-                    let (offset, count) = r.text();
-                    r.set_text((0, 0));
+                previous.replace(key).is_none_or(|p| p < key) && check(row).is_ok()
+            }) {
+                target.extend_sorted_text(rows.iter().map(|&row| {
+                    let mut clean = row;
+                    let (offset, count) = row.text();
+                    clean.set_text((0, 0));
                     let text = if count == 0 {
                         ""
                     } else {
-                        text_slice(utf8, utf8_str, offset, count).unwrap()
+                        text_slice(utf8, self.utf8_str, offset, count).expect("validated text")
                     };
-                    (r.key(), r, text)
+                    (clean.key(), clean, text)
                 }));
                 return;
             }
         }
+        // Replay invalid or unordered rows in wire order. The last refusal wins.
         for row in rows {
-            if let Err(e) = row.validate() {
-                self.3 = Err(e);
-                continue;
-            }
-            let (offset, count) = row.text();
-            let text = text_slice(utf8, utf8_str, offset, count).and_then(|t| {
-                row.validate_text(t)
-                    .map(|()| if t.is_empty() { String::new() } else { t.to_owned() })
-            });
-            let mut r = *row;
-            r.set_text((0, 0));
-            match text.map(|t| target.insert(r.key(), (r, t))) {
+            let mut clean = *row;
+            clean.set_text((0, 0));
+            match check(row).map(|text| target.insert(clean.key(), (clean, text.to_owned()))) {
                 Ok(None) => {}
-                Ok(Some(_)) => self.3 = Err(duplicate(R::TABLE, r.key())),
-                Err(e) => self.3 = Err(e),
+                Ok(Some(_)) => self.result = Err(duplicate(R::TABLE, clean.key())),
+                Err(e) => self.result = Err(e),
             }
         }
     }
@@ -256,28 +252,14 @@ impl Visit for ValidateSides<'_> {
         self.present_mask |= Header::table_bit(R::TABLE as u32);
         let utf8 = &self.revision.utf8;
         let utf8_str = self.utf8_str;
-        let check_text = R::HAS_TEXT;
+
         let mut prev_key: Option<u64> = None;
         let mut sorted = true;
         let saved_err = self.result.clone();
         for row in rows {
-            if let Err(e) = row.validate() {
+            if let Err(e) = checked_text(row, utf8, utf8_str) {
                 self.result = Err(e);
                 continue;
-            }
-            if check_text {
-                let (offset, count) = row.text();
-                let text = match text_slice(utf8, utf8_str, offset, count) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        self.result = Err(e);
-                        continue;
-                    }
-                };
-                if let Err(e) = row.validate_text(text) {
-                    self.result = Err(e);
-                    continue;
-                }
             }
             let key = row.key();
             if let Some(prev) = prev_key {
@@ -298,23 +280,9 @@ impl Visit for ValidateSides<'_> {
             self.result = saved_err;
             let mut seen = alloc::collections::BTreeSet::new();
             for row in rows {
-                if let Err(e) = row.validate() {
+                if let Err(e) = checked_text(row, utf8, utf8_str) {
                     self.result = Err(e);
                     continue;
-                }
-                if check_text {
-                    let (offset, count) = row.text();
-                    let text = match text_slice(utf8, utf8_str, offset, count) {
-                        Ok(t) => t,
-                        Err(e) => {
-                            self.result = Err(e);
-                            continue;
-                        }
-                    };
-                    if let Err(e) = row.validate_text(text) {
-                        self.result = Err(e);
-                        continue;
-                    }
                 }
                 if !seen.insert(row.key()) {
                     self.result = Err(duplicate(R::TABLE, row.key()));
@@ -347,9 +315,9 @@ pub(crate) fn decode_nodes(r: &Revision) -> Refused<(Vec<u32>, Vec<Item>)> {
 pub(crate) fn decode(r: &Revision) -> Refused<Decoded> {
     let (roots, items) = decode_nodes(r)?;
     let utf8_str = core::str::from_utf8(&r.utf8).ok();
-    let mut decode = Decode(r, utf8_str, Sides::default(), Ok(()));
+    let mut decode = Decode { revision: r, utf8_str, sides: Sides::default(), result: Ok(()) };
     each_side(&mut decode);
-    decode.3.map(|()| (roots, items, decode.2))
+    decode.result.map(|()| (roots, items, decode.sides))
 }
 
 pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<&str>)> {

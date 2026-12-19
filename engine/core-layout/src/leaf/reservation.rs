@@ -54,15 +54,6 @@ impl CoreLeaf {
 }
 
 impl crate::CoreLayoutDriver {
-    pub(crate) fn clear_reservation(&mut self, id: SlotId) {
-        if let Some(old) = self.reservations.remove(&id) {
-            if self.txn_active {
-                self.undo
-                    .push(crate::DriverUndo::Reservation(id, Some(old)));
-            }
-        }
-    }
-
     pub(crate) fn set_leaf_reservation(
         &mut self,
         id: SlotId,

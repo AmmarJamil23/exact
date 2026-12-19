@@ -665,7 +665,8 @@ overflow-world = {{ path = {:?} }}
         "x86_64-apple-darwin"
     };
     let worlds = BTreeMap::from([("world".to_string(), "overflow-world".to_string())]);
-    let isolated = build_archive(&root, &app_dir, &worlds, target, &out).unwrap();
+    let isolated =
+        build_archive_with_options(&root, &app_dir, &worlds, target, &out, true, false).unwrap();
     assert_eq!(
         isolated.extension().and_then(|e| e.to_str()),
         Some("o"),

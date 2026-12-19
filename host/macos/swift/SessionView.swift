@@ -18,9 +18,10 @@ final class SessionView: SessionViewBase {
   var session: UnsafeMutableRawPointer?
   var snapshot: Snapshot?
   lazy var buttonBezels = MacButtonBezels()
-  var resolvedFonts = MacUpdateFonts()
   var views: [UInt32: NSView] = [:]
   var retiredViews = MacRetiredViews()
+  var updateFonts = MacUpdateFonts()
+  var batchRecycleAllowed: Bool?
   var testIdSlots: [UInt32: UInt32] = [:]
   var testIds: [UInt32: String] = [:]
   var identifierCursor: OpaquePointer?
@@ -140,7 +141,7 @@ final class SessionView: SessionViewBase {
     fieldStorage = nil
     boxShadowHostStorage = nil
     retiredViews = MacRetiredViews()
-    resolvedFonts = MacUpdateFonts()
+    updateFonts = MacUpdateFonts()
     glassBackdrops = MacGlassBackdrops()
     fieldMaterials = MacFieldMaterials()
     closeClipboardWriter(self)

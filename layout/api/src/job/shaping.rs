@@ -438,20 +438,7 @@ impl JobState {
                 work.stack.shrink_to(16);
                 work.cold_obs.records.shrink_to(64);
                 work.cold_obs.bookmarks.shrink_to(32);
-                work.cold_declined.reclaim(&self.arena);
-                for pool in &mut work.frame_pool {
-                    pool.clear();
-                    pool.shrink_to_fit();
-                }
-            }
-            if self.txn.removed_on_commit.capacity() > 64 {
-                self.txn.removed_on_commit.shrink_to(32);
-            }
-            if self.txn.retired.capacity() > 64 {
-                self.txn.retired.shrink_to(32);
-            }
-            if self.txn.pending_obs.is_empty() && self.txn.pending_obs.capacity() > 64 {
-                self.txn.pending_obs.shrink_to(32);
+                work.frame_pool = Default::default();
             }
             core::mem::take(&mut self.leaf_memos).retire(&self.arena);
             self.trim_idle_shaping();

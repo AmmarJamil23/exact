@@ -298,31 +298,20 @@ fn value(int: &[u8], frac: &[u8], exp: i64, f: &Format) -> u64 {
 }
 
 fn fast(d: u64, e10: i64, f: &Format) -> u64 {
+    // The fast-path bound makes each power exact, including the cast for f32.
     let mut exp = e10.unsigned_abs();
-    if f.p == F32.p {
-        let (mut p, mut base) = (1f32, 10.0f32);
-        while exp > 0 {
-            if exp & 1 != 0 {
-                p *= base;
-            }
-            exp >>= 1;
-            if exp > 0 {
-                base *= base;
-            }
+    let (mut p, mut base) = (1f64, 10.0f64);
+    while exp > 0 {
+        if exp & 1 != 0 {
+            p *= base;
         }
-        let x = d as f32;
+        exp >>= 1;
+        base *= base;
+    }
+    if f.p == F32.p {
+        let (x, p) = (d as f32, p as f32);
         u64::from(if e10 < 0 { x / p } else { x * p }.to_bits())
     } else {
-        let (mut p, mut base) = (1f64, 10.0f64);
-        while exp > 0 {
-            if exp & 1 != 0 {
-                p *= base;
-            }
-            exp >>= 1;
-            if exp > 0 {
-                base *= base;
-            }
-        }
         let x = d as f64;
         if e10 < 0 { x / p } else { x * p }.to_bits()
     }
@@ -406,9 +395,8 @@ fn exact(mut num: Big, e10: i64, truncated: bool, f: &Format) -> u64 {
     }
 }
 
-/// Inline limb capacity covering all Dragon (`<= 36` limbs) and standard
-/// IEEE-754 parse (`<= 38` limbs) intermediates without heap allocation;
-/// arbitrarily long mantissas or `Fixed` precisions spill to a `Vec<u32>`.
+/// Dragon and short decimal inputs fit inline. Long mantissas and high
+/// `Fixed` precisions can spill to a vector.
 const INLINE_LIMBS: usize = 40;
 
 #[derive(Clone)]
@@ -461,19 +449,6 @@ impl Big {
         self.as_slice()[0]
     }
 
-    fn set_zero(&mut self) {
-        match &mut self.0 {
-            BigStorage::Inline { limbs, len } => {
-                limbs[0] = 0;
-                *len = 1;
-            }
-            BigStorage::Heap(v) => {
-                v.clear();
-                v.push(0);
-            }
-        }
-    }
-
     fn ensure_cap(&mut self, needed: usize) {
         if needed <= INLINE_LIMBS {
             return;
@@ -504,69 +479,43 @@ impl Big {
         }
     }
 
-    fn copy_from(&mut self, other: &Big) {
-        let src = other.as_slice();
-        self.ensure_cap(src.len());
+    /// The caller overwrites every new limb before reading it.
+    fn resize_for_write(&mut self, size: usize) -> &mut [u32] {
+        self.ensure_cap(size);
         match &mut self.0 {
             BigStorage::Inline { limbs, len } => {
-                limbs[..src.len()].copy_from_slice(src);
-                *len = src.len();
+                *len = size;
+                &mut limbs[..size]
             }
             BigStorage::Heap(v) => {
-                v.clear();
-                v.extend_from_slice(src);
+                v.resize(size, 0);
+                v
             }
         }
     }
 
+    fn copy_from(&mut self, other: &Big) {
+        self.resize_for_write(other.len())
+            .copy_from_slice(other.as_slice());
+    }
+
+    /// Dragon's upper boundary is the mantissa plus one or two lower gaps.
     fn set_sum(&mut self, a: &Big, b: &Big, double_b: bool) {
-        let (sa, sb) = (a.as_slice(), b.as_slice());
-        let b_top = if double_b { sb[sb.len() - 1] >> 31 } else { 0 };
-        let b_len = sb.len() + usize::from(b_top != 0);
-        let max_len = sa.len().max(b_len);
-        self.ensure_cap(max_len + 1);
+        let (a, b) = (a.as_slice(), b.as_slice());
         let mut carry = 0u64;
-        let b_at = |i: usize| -> u32 {
-            if !double_b {
-                sb.get(i).copied().unwrap_or(0)
-            } else {
-                let lo = sb.get(i).copied().unwrap_or(0) << 1;
-                let hi = if i > 0 {
-                    sb.get(i - 1).copied().unwrap_or(0) >> 31
-                } else {
-                    0
-                };
-                lo | hi
-            }
-        };
-        match &mut self.0 {
-            BigStorage::Inline { limbs, len } => {
-                for i in 0..max_len {
-                    let va = sa.get(i).copied().unwrap_or(0);
-                    let t = u64::from(va) + u64::from(b_at(i)) + carry;
-                    limbs[i] = t as u32;
-                    carry = t >> 32;
-                }
-                if carry != 0 {
-                    limbs[max_len] = carry as u32;
-                    *len = max_len + 1;
-                } else {
-                    *len = max_len;
-                }
-            }
-            BigStorage::Heap(v) => {
-                v.clear();
-                v.reserve(max_len + 1);
-                for i in 0..max_len {
-                    let va = sa.get(i).copied().unwrap_or(0);
-                    let t = u64::from(va) + u64::from(b_at(i)) + carry;
-                    v.push(t as u32);
-                    carry = t >> 32;
-                }
-                if carry != 0 {
-                    v.push(carry as u32);
-                }
-            }
+        for (i, out) in self
+            .resize_for_write(a.len().max(b.len()))
+            .iter_mut()
+            .enumerate()
+        {
+            let x = u64::from(a.get(i).copied().unwrap_or(0));
+            let y = u64::from(b.get(i).copied().unwrap_or(0));
+            let sum = x + (y << u32::from(double_b)) + carry;
+            *out = sum as u32;
+            carry = sum >> 32;
+        }
+        if carry != 0 {
+            self.push(carry as u32);
         }
     }
 
@@ -589,7 +538,8 @@ impl Big {
         let (limbs, bits) = ((n / 32) as usize, n % 32);
         let cur = self.len();
         if limbs >= cur {
-            self.set_zero();
+            self.truncate(1);
+            self.as_mut_slice()[0] = 0;
             return;
         }
         if limbs != 0 {
@@ -677,20 +627,9 @@ impl Big {
         }
         if shift_limbs != 0 && self.as_slice() != [0] {
             let old_len = self.len();
-            let new_len = old_len + shift_limbs;
-            self.ensure_cap(new_len);
-            match &mut self.0 {
-                BigStorage::Inline { limbs, len } => {
-                    limbs.copy_within(0..old_len, shift_limbs);
-                    limbs[..shift_limbs].fill(0);
-                    *len = new_len;
-                }
-                BigStorage::Heap(v) => {
-                    v.resize(new_len, 0);
-                    v.copy_within(0..old_len, shift_limbs);
-                    v[..shift_limbs].fill(0);
-                }
-            }
+            let limbs = self.resize_for_write(old_len + shift_limbs);
+            limbs.copy_within(0..old_len, shift_limbs);
+            limbs[..shift_limbs].fill(0);
         }
     }
 
@@ -724,11 +663,7 @@ impl Big {
     fn cmp_twice(&self, other: &Big) -> Ordering {
         let (a, b) = (self.as_slice(), other.as_slice());
         let top_carry = a[a.len() - 1] >> 31;
-        let a_len = if a.len() == 1 && a[0] == 0 {
-            1
-        } else {
-            a.len() + usize::from(top_carry != 0)
-        };
+        let a_len = a.len() + usize::from(top_carry != 0);
         let ord = a_len.cmp(&b.len());
         if ord != Ordering::Equal {
             return ord;

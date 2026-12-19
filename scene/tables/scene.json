@@ -2454,6 +2454,8 @@
           "dark",
           "u32"
         ],
+        ["scroll_margin_top", "f32"],
+        ["scroll_margin_bottom", "f32"],
         [
           "placeholder",
           "str"
@@ -5511,8 +5513,8 @@
   },
   "audio_version_bit": 65536,
   "hatches_version_bit": 131072,
-  "native_version": 275,
-  "admission_version": 276,
+  "native_version": 279,
+  "admission_version": 280,
   "field_traits": {
     "content": [
       [
@@ -6169,8 +6171,8 @@
   },
   "vector_version": 225,
   "typography_vector_version": 226,
-  "native_vector_version": 277,
-  "admission_vector_version": 278,
+  "native_vector_version": 281,
+  "admission_vector_version": 282,
   "vector_kinds": [
     {
       "name": "Svg",

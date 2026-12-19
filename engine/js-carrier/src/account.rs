@@ -281,18 +281,13 @@ impl AccountJsCarrier {
 
     /// Join the retired threads that have ended, or with `wait` all of them.
     fn reap(&mut self, wait: bool) {
-        if self.retired.is_empty() {
-            return;
-        }
-        let mut i = 0;
-        while i < self.retired.len() {
-            if wait || self.retired[i].is_finished() {
-                let _ = self.retired.swap_remove(i).join();
-                #[cfg(debug_assertions)]
-                self.options.counts.count(|work| work.joined += 1);
-            } else {
-                i += 1;
-            }
+        for thread in self
+            .retired
+            .extract_if(.., |thread| wait || thread.is_finished())
+        {
+            let _ = thread.join();
+            #[cfg(debug_assertions)]
+            self.options.counts.count(|work| work.joined += 1);
         }
         if self.retired.is_empty() && self.retired.capacity() > 8 {
             self.retired = Vec::new();

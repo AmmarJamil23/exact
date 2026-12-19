@@ -79,10 +79,9 @@ impl LayoutJob {
 
     fn drain_turn_releases(&mut self) -> bool {
         self.state.txn.reclaim_marks(&self.state.arena);
-        if self.state.trim_post_burst() {
-            self.tree.trim_post_burst();
-        }
-        self.drain_releases(RELEASE_PER_CHARGE) == 0
+        let burst = self.state.trim_post_burst();
+        let commit = self.state.txn.ending == Some(TxnEnd::Commit);
+        self.tree.trim_post_burst(burst, commit) && self.drain_releases(RELEASE_PER_CHARGE) == 0
     }
 
     /// A suspended rollback resumes at its next undo record. Epochs remain monotone.

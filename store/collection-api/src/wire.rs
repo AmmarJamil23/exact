@@ -33,9 +33,7 @@ pub trait Record: Wire {
 pub trait Wire: Sized {
     fn write(&self, out: &mut Vec<u8>) -> Result<(), Invalid>;
     fn read(input: &mut &[u8]) -> Result<Self, Invalid>;
-    fn encoded_size(&self) -> usize {
-        0
-    }
+    fn encoded_size(&self) -> usize;
 }
 
 macro_rules! record {

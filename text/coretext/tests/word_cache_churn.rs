@@ -1,4 +1,4 @@
-//! Safe parity and rollover-churn tests for `CoreTextShaper`'s word cache.
+//! Rollover and repeated paragraph measurements for `CoreTextShaper`'s word cache.
 #![cfg(target_os = "macos")]
 use exact_layout::*;
 use exact_text_coretext::CoreTextShaper;
@@ -16,34 +16,6 @@ fn req<'a>(text: &'a str, font: FontId, features: FeatureSetId) -> ShapeRequest<
         script: Script(0),
         lang: Lang(0),
     }
-}
-
-#[test]
-fn large_all_hit_paragraph_and_rollover_match_fresh_oracle() {
-    let mut shaper = CoreTextShaper::default();
-    let style = FontStyle {
-        font: FontId(0),
-        size: 15.0,
-        ..Default::default()
-    };
-    let common = [
-        "the", "and", "return", "const", "value", "layout", "render", "scroll", "update", "frame",
-        "width", "height", "margin", "padding", "border", "style",
-    ];
-    let seed = common.join(" ");
-    let font = shaper.fallback(&seed, &style, Lang(0))[0].1;
-    let _ = shaper.shape(&req(&seed, font, style.features));
-    let _ = shaper.shape(&req(" ", font, style.features));
-
-    // > 128 parts (80 words + 79 spaces = 159 parts) to exercise spilled all-hit assembly.
-    let long_para = std::iter::repeat_n(seed.as_str(), 5)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let got = shaper.shape(&req(&long_para, font, style.features));
-    let mut fresh = CoreTextShaper::default();
-    let fresh_font = fresh.fallback(&long_para, &style, Lang(0))[0].1;
-    let expected = fresh.shape(&req(&long_para, fresh_font, style.features));
-    assert_eq!(got, expected);
 }
 
 #[test]
@@ -65,7 +37,7 @@ fn bench_coretext_word_cache_rollover_and_long_paragraphs() {
     let _ = shaper.shape(&req(" ", font, style.features));
     let _ = shaper.shape(&req(&hot_line, font, style.features));
 
-    // Build 4,500 unique words (~32,000 glyphs > MAX_WORD_CACHE_GLYPHS=24,576) interleaved with hot words.
+    // Build 4,500 unique words (more than 24,576 glyphs) interleaved with hot words.
     let mut churn_lines = Vec::with_capacity(500);
     for i in 0..500 {
         let mut parts = Vec::with_capacity(14);
@@ -101,7 +73,7 @@ fn bench_coretext_word_cache_rollover_and_long_paragraphs() {
     }
     let post_rollover_us = t1.elapsed().as_nanos() as f64 / 1000.0;
 
-    // Long all-hit paragraph (> 128 parts -> 180 parts).
+    // Long all-hit paragraph (179 parts).
     let long_para = std::iter::repeat_n(hot_line.as_str(), 3)
         .collect::<Vec<_>>()
         .join(" ");

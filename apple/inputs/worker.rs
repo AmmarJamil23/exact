@@ -119,6 +119,8 @@ struct WorkerCore {
     #[cfg(any(exact_host_appkit, test))]
     recovery: mac::Recovery,
     #[cfg(any(exact_host_appkit, test))]
+    last_frame: Option<Arc<mac::Frame>>,
+    #[cfg(any(exact_host_appkit, test))]
     deadline_changed: bool,
     #[cfg(exact_mac_modules)]
     modules: modules::Publisher,
@@ -132,6 +134,16 @@ struct WorkerCore {
 }
 
 impl WorkerCore {
+    fn finish_resize(&mut self, verdict: Verdict) -> Verdict {
+        #[cfg(all(exact_host_appkit, exact_native))]
+        {
+            self.requests.resized |= verdict == Verdict::Accepted;
+        }
+        self.loaded.settle(self.loaded.now());
+        self.note_burst(matches!(verdict, Verdict::Accepted | Verdict::Queued));
+        verdict
+    }
+
     fn settle_and_forget(&mut self) {
         self.loaded.settle(self.loaded.now());
         self.loaded.forget_turns(self.loaded.next_turn_index());
@@ -170,31 +182,19 @@ impl WorkerCore {
         self.recovery.resume();
     }
 
-    fn update_quiet(&self, quiet: &mut BTreeMap<u32, (f64, f64)>) {
-        quiet.retain(|node, _| self.live_scroll_nodes.contains(node));
-        for &node in &self.live_scroll_nodes {
-            if let Some(interval) = self.loaded.engine.scroll_quiet_interval(node) {
-                quiet.insert(node, interval);
-            } else {
-                quiet.remove(&node);
-            }
-        }
-    }
-
-    #[cfg(any(exact_host_appkit, test))]
-    fn quiet_intervals(&self) -> BTreeMap<u32, (f64, f64)> {
-        let mut quiet = BTreeMap::new();
-        self.update_quiet(&mut quiet);
-        quiet
-    }
-
     pub(super) fn refresh_meta(&mut self) {
         #[cfg(not(exact_host_appkit))]
         let shown = {
             // Query the engine before taking the lock shared with main.
-            let mut quiet = std::mem::take(&mut self.quiet);
-            self.update_quiet(&mut quiet);
-            self.quiet = quiet;
+            self.quiet
+                .retain(|node, _| self.live_scroll_nodes.contains(node));
+            for &node in &self.live_scroll_nodes {
+                if let Some(interval) = self.loaded.engine.scroll_quiet_interval(node) {
+                    self.quiet.insert(node, interval);
+                } else {
+                    self.quiet.remove(&node);
+                }
+            }
             self.loaded.engine.shown_identity()
         };
         let armed = self.loaded.engine.armed_deadline();
@@ -393,12 +393,8 @@ impl Engine for WorkerCore {
 
     fn resize(&mut self, viewport: Viewport) -> Verdict {
         self.prepare_turn();
-        let v = self.loaded.resize(viewport);
-        #[cfg(all(exact_host_appkit, exact_native))]
-        self.requests.geometry(v);
-        self.loaded.settle(self.loaded.now());
-        self.note_burst(matches!(v, Verdict::Accepted | Verdict::Queued));
-        v
+        let verdict = self.loaded.resize(viewport);
+        self.finish_resize(verdict)
     }
 
     fn acknowledge(&mut self, a: Acknowledgement) -> Verdict {
@@ -639,6 +635,8 @@ impl WorkerSession {
                     #[cfg(any(exact_host_appkit, test))]
                     recovery: mac::Recovery::Ready,
                     #[cfg(any(exact_host_appkit, test))]
+                    last_frame: None,
+                    #[cfg(any(exact_host_appkit, test))]
                     deadline_changed: false,
                     #[cfg(exact_mac_modules)]
                     modules: modules::Publisher::default(),
@@ -807,7 +805,8 @@ impl WorkerSession {
                     {
                         let mut meta = self.meta.0.lock().unwrap();
                         meta.appkit.settle_edits(self.drained.revision_through);
-                        meta.appkit.take();
+                        let _previous = meta.appkit.take();
+                        drop(meta);
                     }
                 }
                 rev
@@ -1079,7 +1078,7 @@ pub unsafe extern "C" fn exact_worker_scroll_quiet(
         .appkit
         .visible
         .as_ref()
-        .and_then(|frame| frame.quiet().get(&node));
+        .and_then(|frame| mac::lookup(&frame.quiet, node));
     #[cfg(not(exact_host_appkit))]
     let interval = m.quiet.get(&node);
     let Some(&(lo, hi)) = interval else {

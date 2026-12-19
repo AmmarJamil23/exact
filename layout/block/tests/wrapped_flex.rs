@@ -4,6 +4,47 @@ use common::*;
 use exact_layout::*;
 
 #[test]
+fn an_empty_orthogonal_items_inline_minimum_sizes_the_flex_line() {
+    use LengthValue::Px;
+    for budget in [1, u32::MAX] {
+        for (mode, sizing, height) in [
+            (WritingMode::VerticalRl, BoxSizing::ContentBox, 18),
+            (WritingMode::VerticalLr, BoxSizing::BorderBox, 14),
+        ] {
+            let mut tree = SimpleTree::default();
+            let row = tree.insert(
+                None,
+                BoxStyle {
+                    display: Display::Flex,
+                    ..block()
+                },
+            );
+            tree.insert(
+                Some(row),
+                BoxStyle {
+                    writing: Writing {
+                        mode,
+                        ..Default::default()
+                    },
+                    box_sizing: sizing,
+                    min_size: [Px(14.), Px(12.)],
+                    padding: [Px(2.); 4],
+                    margin: [Px(3.); 4],
+                    ..block()
+                },
+            );
+            let mut job = session(tree);
+            job.start(row, space(125), Solver::Flex).unwrap();
+            let id = finish(&mut job, budget).root;
+            let line = job.arena().get(id);
+            assert_eq!(line.size.height, px(height + 6), "{mode:?} {budget}");
+            let child = line.children.get(0).unwrap();
+            assert_eq!(job.arena().get(child.fragment).size.height, px(height));
+        }
+    }
+}
+
+#[test]
 fn percentage_height_through_auto_blocks_uses_the_stretched_item_only_in_quirks_mode() {
     use LengthValue::{Auto, Percent, Px};
     for budget in [1, u32::MAX] {

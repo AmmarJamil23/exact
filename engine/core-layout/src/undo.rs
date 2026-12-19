@@ -1,4 +1,4 @@
-use super::{NodeMeta, SlotId};
+use super::{NodeMeta, OwnedTextRun, Rc, SlotId};
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -33,17 +33,13 @@ pub(super) enum DriverUndo {
         slot: SlotId,
         at: usize,
     },
-    AbsAdded(SlotId),
-    AbsRemoved(SlotId),
+    Absolute(SlotId, bool),
     MathReader(SlotId, bool),
     InlineLines(SlotId, Option<LinesId>),
     RunChildren(SlotId, Option<Vec<NodeKey>>),
     Intrinsic(SlotId, Option<(f32, f32)>),
-    Reservation(SlotId, Option<alloc::rc::Rc<str>>),
-    TextRuns(
-        SlotId,
-        Option<alloc::rc::Rc<[exact_core::layout_seam::OwnedTextRun]>>,
-    ),
+    Reservation(SlotId, Option<Rc<str>>),
+    TextRuns(SlotId, Option<Rc<[OwnedTextRun]>>),
     Covered(SlotId, bool),
     DirtyButton(SlotId, bool),
     ButtonChanged {

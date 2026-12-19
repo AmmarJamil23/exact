@@ -111,34 +111,8 @@ impl Collection<'_> {
     }
 
     pub fn position(&self, row: &Row) -> Result<Position, Invalid> {
-        require(
-            (row.shape, row.version) == (self.shape, self.version),
-            Invalid::Shape,
-        )?;
-        if row.fields.len() != self.fields.len()
-            || self.primary.is_empty()
-            || self.prefix_len > self.order.len()
-        {
-            return Err(Invalid::Projection);
-        }
-        for (value, field) in row.fields.iter().zip(self.fields) {
-            if value != &Value::Null || !field.nullable {
-                field.check(value)?;
-            }
-        }
-        let project = |number| {
-            let index = self.slot(number)?;
-            require(!self.fields[index].nullable, Invalid::Projection)?;
-            let value = &row.fields[index];
-            // Even without escapes, a component this wide cannot be part of a stored position.
-            let raw = match value {
-                Value::Text(text) => text.len(),
-                Value::Bytes(bytes) => bytes.len(),
-                _ => 0,
-            };
-            require(raw <= ORDER_BODY_BYTES, Invalid::Length)?;
-            Ok(value.clone())
-        };
+        self.check_row_fields(row)?;
+        let project = |number| self.project(row, number).cloned();
         let order = self.order.iter().map(|p| project(p.field));
         let key = self.primary.iter().copied().map(project);
         Ok(Position {
@@ -240,47 +214,37 @@ impl Collection<'_> {
             .order
             .get(..self.prefix_len)
             .ok_or(Invalid::Projection)?;
-        let prefix_len = self.prefix_key_len(prefix)?;
-        let suffix = position
-            .order
-            .get(self.prefix_len..)
-            .ok_or(Invalid::Projection)?;
-        let limit = (ORDER_BODY_BYTES - prefix_len)
-            .checked_sub(2)
-            .ok_or(Invalid::Length)?;
-        require(!self.primary.is_empty(), Invalid::Projection)?;
-        let order_len =
-            self.check_components(suffix, order(&self.order[self.prefix_len..]), limit)?;
-        self.check_components(
-            &position.key,
-            self.primary.iter().map(|&field| (field, false)),
-            (limit - order_len).min(MAX_KEY_BYTES),
-        )
-        .map(drop)
+        let limit = ORDER_BODY_BYTES - self.prefix_key_len(prefix)?;
+        self.position_len(position, limit).map(drop)
+    }
+
+    fn projections(&self) -> impl Iterator<Item = u32> + '_ {
+        self.order
+            .iter()
+            .map(|p| p.field)
+            .chain(self.primary.iter().copied())
+    }
+
+    fn project<'r>(&self, row: &'r Row, number: u32) -> Result<&'r Value, Invalid> {
+        let slot = self.slot(number)?;
+        require(!self.fields[slot].nullable, Invalid::Projection)?;
+        let value = &row.fields[slot];
+        // Reject oversized values before cloning them into an owned position.
+        let raw = match value {
+            Value::Text(text) => text.len(),
+            Value::Bytes(bytes) => bytes.len(),
+            _ => 0,
+        };
+        require(raw <= ORDER_BODY_BYTES, Invalid::Length)?;
+        Ok(value)
     }
 
     pub(crate) fn validate_row(&self, row: &Row) -> Result<(), Invalid> {
         self.check_row_fields(row)?;
-        let mut prefix_len = 0usize;
-        for proj in &self.order[..self.prefix_len] {
-            let slot = self.slot(proj.field)?;
-            require(!self.fields[slot].nullable, Invalid::Projection)?;
-            prefix_len +=
-                check_component_len(&row.fields[slot], (ORDER_BODY_BYTES - 1) - prefix_len)?;
-        }
-        let mut rem = (ORDER_BODY_BYTES - prefix_len)
-            .checked_sub(2)
-            .ok_or(Invalid::Length)?;
-        for proj in &self.order[self.prefix_len..] {
-            let slot = self.slot(proj.field)?;
-            require(!self.fields[slot].nullable, Invalid::Projection)?;
-            rem -= check_component_len(&row.fields[slot], rem)?;
-        }
-        let mut key_rem = rem.min(MAX_KEY_BYTES);
-        for &number in self.primary {
-            let slot = self.slot(number)?;
-            require(!self.fields[slot].nullable, Invalid::Projection)?;
-            key_rem -= check_component_len(&row.fields[slot], key_rem)?;
+        // The prefix, remaining order and primary key share the space between two tags.
+        let mut room = ORDER_BODY_BYTES - 2;
+        for number in self.projections() {
+            room -= check_component_len(self.project(row, number)?, room)?;
         }
         Ok(())
     }
@@ -294,35 +258,12 @@ impl Collection<'_> {
         if position.order.len() != self.order.len() || position.key.len() != self.primary.len() {
             return Ok(false);
         }
-        for (proj, expected) in self.order.iter().zip(&position.order) {
-            let slot = self.slot(proj.field)?;
-            require(!self.fields[slot].nullable, Invalid::Projection)?;
-            let value = &row.fields[slot];
-            let raw = match value {
-                Value::Text(text) => text.len(),
-                Value::Bytes(bytes) => bytes.len(),
-                _ => 0,
-            };
-            require(raw <= ORDER_BODY_BYTES, Invalid::Length)?;
-            if value != expected {
-                return Ok(false);
-            }
+        let values = position.order.iter().chain(&position.key);
+        let mut matches = true;
+        for (number, expected) in self.projections().zip(values) {
+            matches &= self.project(row, number)? == expected;
         }
-        for (&number, expected) in self.primary.iter().zip(&position.key) {
-            let slot = self.slot(number)?;
-            require(!self.fields[slot].nullable, Invalid::Projection)?;
-            let value = &row.fields[slot];
-            let raw = match value {
-                Value::Text(text) => text.len(),
-                Value::Bytes(bytes) => bytes.len(),
-                _ => 0,
-            };
-            require(raw <= ORDER_BODY_BYTES, Invalid::Length)?;
-            if value != expected {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(matches)
     }
 
     fn check_row_fields(&self, row: &Row) -> Result<(), Invalid> {
@@ -344,33 +285,36 @@ impl Collection<'_> {
         Ok(())
     }
 
+    fn position_len(&self, position: &Position, limit: usize) -> Result<usize, Invalid> {
+        let suffix = position
+            .order
+            .get(self.prefix_len..)
+            .ok_or(Invalid::Projection)?;
+        let room = limit.checked_sub(2).ok_or(Invalid::Length)?;
+        require(!self.primary.is_empty(), Invalid::Projection)?;
+        let order_len =
+            self.check_components(suffix, order(&self.order[self.prefix_len..]), room)?;
+        let key_len = self.check_components(
+            &position.key,
+            self.primary.iter().map(|&field| (field, false)),
+            room - order_len,
+        )?;
+        Ok(2 + order_len + key_len)
+    }
+
     fn position_bytes(
         &self,
         position: &Position,
         discriminator: u8,
         limit: usize,
     ) -> Result<Vec<u8>, Invalid> {
-        let suffix = position
-            .order
-            .get(self.prefix_len..)
-            .ok_or(Invalid::Projection)?;
-        let limit = limit.checked_sub(2).ok_or(Invalid::Length)?;
-        require(!self.primary.is_empty(), Invalid::Projection)?;
-        let order_fields = order(&self.order[self.prefix_len..]);
-        let key_fields = self.primary.iter().map(|&field| (field, false));
-        let order_len = self.check_components(suffix, order_fields.clone(), limit)?;
-        let key_len = self.check_components(
-            &position.key,
-            key_fields.clone(),
-            (limit - order_len).min(MAX_KEY_BYTES),
-        )?;
-        let mut bytes = Vec::with_capacity(2 + order_len + key_len);
+        let mut bytes = Vec::with_capacity(self.position_len(position, limit)?);
         bytes.push(1);
-        for (value, (_, descending)) in suffix.iter().zip(order_fields) {
-            encode_checked_component(value, descending, &mut bytes);
+        for (value, projection) in position.order.iter().zip(self.order).skip(self.prefix_len) {
+            encode_checked_component(value, projection.descending, &mut bytes);
         }
-        for (value, (_, descending)) in position.key.iter().zip(key_fields) {
-            encode_checked_component(value, descending, &mut bytes);
+        for value in &position.key {
+            encode_checked_component(value, false, &mut bytes);
         }
         bytes.push(discriminator);
         Ok(bytes)
@@ -398,20 +342,7 @@ impl Collection<'_> {
             Cut::Low | Cut::High => Ok(()),
             Cut::Before(position) | Cut::After(position) => {
                 require(position.order.starts_with(prefix), Invalid::Projection)?;
-                let suffix = position
-                    .order
-                    .get(self.prefix_len..)
-                    .ok_or(Invalid::Projection)?;
-                let limit = limit.checked_sub(2).ok_or(Invalid::Length)?;
-                require(!self.primary.is_empty(), Invalid::Projection)?;
-                let order_len =
-                    self.check_components(suffix, order(&self.order[self.prefix_len..]), limit)?;
-                self.check_components(
-                    &position.key,
-                    self.primary.iter().map(|&field| (field, false)),
-                    (limit - order_len).min(MAX_KEY_BYTES),
-                )
-                .map(drop)
+                self.position_len(position, limit).map(drop)
             }
         }
     }
@@ -550,33 +481,16 @@ fn encode_checked_component(value: &Value, descending: bool, out: &mut Vec<u8>) 
 }
 
 fn encode_escaped_checked(bytes: &[u8], descending: bool, out: &mut Vec<u8>) {
-    if !bytes.contains(&0) {
-        if !descending {
-            out.extend_from_slice(bytes);
-            out.extend_from_slice(&[0, 0]);
-        } else {
-            out.extend(bytes.iter().map(|&b| !b));
-            out.extend_from_slice(&[255, 255]);
-        }
+    if !descending && !bytes.contains(&0) {
+        out.extend_from_slice(bytes);
+        out.extend_from_slice(&[0, 0]);
         return;
     }
-    if !descending {
-        for &byte in bytes {
-            out.push(byte);
-            if byte == 0 {
-                out.push(255);
-            }
-        }
-        out.extend_from_slice(&[0, 0]);
-    } else {
-        for &byte in bytes {
-            out.push(!byte);
-            if byte == 0 {
-                out.push(0);
-            }
-        }
-        out.extend_from_slice(&[255, 255]);
-    }
+    escape(bytes, |byte| {
+        out.push(if descending { !byte } else { byte });
+        Some(())
+    })
+    .expect("an exact-sized buffer has room for every byte");
 }
 
 #[inline]

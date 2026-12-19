@@ -122,6 +122,14 @@ refuse lost matches by name, and the ordinary replay names new matches.
   ratios use measured leaves. A matching `::before` rule stays in the browser
   reading and generates no layout child on a replaced element.
   [HTML §15.3.3–15.3.7](https://html.spec.whatwg.org/multipage/rendering.html#flow-content)
+
+  HTML elements named with two or more lowercase ASCII words joined by
+  hyphens start with inline display. The admitted scripts cannot register
+  custom elements. An in-flow flex item becomes block-level, while its
+  children can remain inline. In a 120 px flex column, two items with
+  equal growth and automatic bases of 40 and 20 px take 70 and 50 px.
+  [CSS Display §2.7](https://drafts.csswg.org/css-display/#transformations) ·
+  [CSS Flexbox §4](https://www.w3.org/TR/css-flexbox-1/#flex-items)
 - **Replaced elements.** [The dimension reader](tests/replaced.rs) supplies
   natural sizes and ratios for supported `img`, `canvas` and `svg` elements.
   An `img` with an empty `src` and no `alt`, `width` or `height` attributes
@@ -516,6 +524,46 @@ refuse lost matches by name, and the ordinary replay names new matches.
   selectors, later-sibling dependencies and a preexisting harness log.
   Keep local names distinct and preserve the bindings of `document`,
   `checkLayout` and `done`.
+- **Flex block sizes after a layout read.** A final body script can read
+  an item's `offsetHeight` by unique ID and set its padding to one
+  nonnegative integer pixel length. Check its flex container by class
+  on body load. With 17 px of padding, an empty item and its column
+  both measure 34 px when their heights are automatic. Revalidate the
+  column before the check. Keep the read, write and load handler
+  in both browser documents.
+
+  After a body offset read, a script can remove the final item from
+  each checked flex container. Walk one live class collection from
+  last to first. Reject global bindings that discard or coerce the
+  collection. Require an empty item without data attributes so that
+  no assertion leaves the tree. Apply every removal to the layout job
+  before the load handler checks the surviving boxes. Removing a 108 px
+  item lets a stretched sibling shrink to its 14 px minimum. For a
+  vertical sibling, the inline minimum still sizes the row. With 3 px
+  margins the row measures 20 px. The read, each removal and the
+  check share the 256-action limit.
+  [CSS Flexbox §9.4](https://www.w3.org/TR/css-flexbox-1/#cross-sizing) ·
+  [DOM live collections](https://dom.spec.whatwg.org/#concept-collection-live)
+
+  A body class can change the height of each checked block from a
+  pixel length to `auto` before an immediate check. Each block must
+  be a direct child of the body with one percentage-height flex
+  container in horizontal writing mode. A vertical container can
+  resolve its height against the viewport after the change.
+  Compare the cascade on both class lists. Require the
+  same checker targets and exclude any other change. Restore the
+  height rule in the reading so that the script can override the
+  initial inline heights. With 48 px of content, flex heights of
+  0% and 200% both resolve to 48 px once the 160 px basis is gone.
+  [CSS Sizing §5.2](https://www.w3.org/TR/css-sizing-3/#percentage-sizing)
+
+  Require static blocks and flex boxes under an unstyled root and body.
+  Check only their border-box sizes. An unstyled `p` or `pre` label and
+  the empty harness log can move boxes without changing these sizes. Keep
+  them in both documents for the viewport checks. Exclude generated
+  boxes, floats, selectors that read attributes or later siblings and
+  padding writes that compete with logical or important declarations.
+  [CSS Flexbox §9.3](https://www.w3.org/TR/css-flexbox-1/#main-sizing)
 - **Intrinsic flex sizes.** A script may iterate one literal class
   with `for (const item of document.querySelectorAll(".class"))` and finish
   with `checkLayout` on that class. The loop may read `offsetWidth` or
@@ -812,14 +860,20 @@ refuse lost matches by name, and the ordinary replay names new matches.
   documents retain the labels and must fit the viewport.
   [CSS Grid 2 §8.5](https://www.w3.org/TR/css-grid-2/#auto-placement-algo) ·
   [CSS Grid 2 §11](https://www.w3.org/TR/css-grid-2/#alignment)
-- **Anonymous blocks in the body.** Text directly in the body can move a
+- **Anonymous blocks in the body.** Text and plain `br` elements can move a
   block-level flex or grid container without changing its internal layout.
-  The solver can leave those lines unmeasured when the root and body are
-  unstyled and every visible child element of the body is a relatively
-  positioned block-level flex or grid container. Checks may observe border-box
-  sizes below the body and offsets from ancestors within these containers.
-  Floats, out-of-flow boxes, generated boxes and scripted mutations exclude
-  this case. Both browser documents retain the text and must fit the viewport.
+  Require an unstyled root and body. Every other visible child element of
+  the body must be a block-level flex or grid container.
+
+  Leave the lines unmeasured only for checks inside relatively positioned
+  boxes below the body. A check can read the box's own border-box size.
+  An offset requires a positioned ancestor, which can be the container
+  or an item inside it. For example, 25% left padding on a positioned
+  flex item in a 240 px row places its child 60 px from the item's left
+  padding edge, regardless of how many lines precede the row.
+  Exclude floats, out-of-flow boxes, generated boxes, scripted changes,
+  sticky offset checks, later-sibling selectors and an existing harness log.
+  Both browser documents retain the text and breaks and must fit the viewport.
   [CSS 2 §9.2.1.1](https://www.w3.org/TR/CSS22/visuren.html#anonymous-block-level)
 - **Vertical alignment.** Inline blocks, inline grids and inline flex containers
   accept `vertical-align: baseline`, `top` and `bottom`. The line solver aligns

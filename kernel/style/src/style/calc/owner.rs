@@ -3,9 +3,6 @@
 use super::{env, parse, Node, Refused};
 
 pub(crate) fn substitutes(text: &str) -> Result<bool, Refused> {
-    if !text.as_bytes().contains(&b'(') {
-        return Ok(false);
-    }
     if parse::substitutes(text)? {
         return Ok(true);
     }

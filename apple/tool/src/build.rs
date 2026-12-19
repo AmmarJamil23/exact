@@ -120,6 +120,7 @@ pub use swift_hooks::{
     TEXT_INPUT_ALIGNMENT, TEXT_INPUT_DIRECTION, TEXT_INPUT_HINTS, TIER2_TEXT_C_HEADER,
     TRANSFORM_FRAME_VIEW_HOOK, WORKER_ENGINE_C_HEADER,
 };
+pub use swift_link::compile_macos_release;
 pub mod resident;
 pub mod seed_patches;
 mod vectors;

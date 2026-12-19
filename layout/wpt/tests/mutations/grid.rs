@@ -2,39 +2,18 @@
 //! directly to CSS and expectations so none can introduce a script statement.
 
 use super::{
-    parse_string_lit, skip_comments, ElementRef, Input, LoadHandler, ParsedScript, ScriptAction,
-    MAX_ACTIONS,
+    css_name, skip_comments, stable_targets, ElementRef, Input, LoadHandler, ParsedScript,
+    ScriptAction, MAX_ACTIONS,
 };
 use crate::{css::Selectors, document::Document};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) mod resize;
 
-// The cascade precedes both the helper's writes and the harness log.
-// An authored class must not pick up another element's ::before rule
-// or change the first class match in the reading.
-pub(super) fn stable_targets(doc: &Document<'_>) -> bool {
-    !doc.rules
-        .iter()
-        .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
-        && !doc
-            .elements
-            .iter()
-            .filter_map(|node| node.attrs.get("class"))
-            .flat_map(|names| names.split(crate::css::space))
-            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
-}
-
 impl<'a> Input<'a> {
     fn name(&mut self) -> Option<&'a str> {
         let name = self.word()?;
         super::binding_name(name).then_some(name)
-    }
-
-    fn literal(&mut self) -> Option<&'a str> {
-        let (text, tail) = parse_string_lit(skip_comments(self.0).ok()?)?;
-        self.0 = tail;
-        Some(text)
     }
 
     fn argument(&mut self) -> Option<Argument<'a>> {
@@ -223,7 +202,7 @@ impl<'a> Input<'a> {
     }
 
     fn checker(&mut self) -> Option<Selectors> {
-        Selectors::grid_check(self.checker_query()?)
+        Selectors::stable_check(self.checker_query()?)
     }
 
     fn write(&mut self, target: Target<'a>, params: &Params, records: bool) -> Option<Write<'a>> {
@@ -484,14 +463,6 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn exact_word(&mut self, word: &str) -> Option<()> {
-        (self.word()? == word).then_some(())
-    }
-
-    fn exact_literal(&mut self, text: &str) -> Option<()> {
-        (self.literal()? == text).then_some(())
-    }
-
     fn each(&mut self, list: &str, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
         self.exact_word(list)?;
         self.expect(".forEach(")?;
@@ -598,13 +569,6 @@ impl<'a> Input<'a> {
         }
         Some(checks)
     }
-}
-
-fn css_name(value: &str) -> bool {
-    value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && value
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 fn unique_ids(doc: &Document<'_>) -> Option<BTreeMap<String, usize>> {

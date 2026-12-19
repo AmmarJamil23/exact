@@ -20,7 +20,11 @@ import {
 const ROOT = resolve(import.meta.dir, '../..');
 const MODES = ['release', 'development'];
 const SEED_NAME = 'chrome-platform-divergence';
-const PEER_ENGINE = process.env.EXACT_DIVERGENCE_PEER || (process.platform === 'darwin' ? 'webkit' : 'firefox');
+const FIREFOX_WITNESS = process.env.EXACT_DEFECTS_PLATFORM === 'web-firefox';
+const PEER_ENGINE = process.env.EXACT_DIVERGENCE_PEER || (process.platform === 'darwin' && !FIREFOX_WITNESS ? 'webkit' : 'firefox');
+if (FIREFOX_WITNESS && PEER_ENGINE !== 'firefox') {
+  throw new Error('The Firefox divergence check requires Firefox as the peer engine.');
+}
 if (!['firefox', 'webkit'].includes(PEER_ENGINE)) {
   throw new Error(`EXACT_DIVERGENCE_PEER must be "firefox" or "webkit", got ${JSON.stringify(PEER_ENGINE)}`);
 }
@@ -1031,7 +1035,6 @@ test(`unseeded release and development publications match across chromium and ${
       expect(primaryDiagnostic).not.toContain('pageErrors');
       expect(primaryDiagnostic).not.toContain('unhandledRejections');
       expect(primaryDiagnostic).not.toContain('consoleErrors');
-      if (mode === 'release') releaseDiagnostic = primaryDiagnostic;
 
       server.setSeed('chrome-geometry-divergence');
       const [chromeGeo, peerGeo] = await Promise.all([
@@ -1201,10 +1204,15 @@ test(`unseeded release and development publications match across chromium and ${
       expect(peerDiagnostic).toContain('cross-browser divergence: chromium diverged from peer');
       expect(peerDiagnostic).toContain(`back-home.activeTestId: chromium="open-detail" peer="home-heading" (${mode})`);
       expect(peerDiagnostic).toContain(`returned-other.activeTestId: chromium="tab-home" peer="other-heading" (${mode})`);
+      if (mode === 'release') releaseDiagnostic = FIREFOX_WITNESS ? peerDiagnostic : primaryDiagnostic;
     } finally {
       server.setSeed(null);
     }
   }
   console.error('');
-  console.error(`seed refused: chrome-platform-divergence :: ${releaseDiagnostic}`);
+  if (FIREFOX_WITNESS) {
+    console.error(`seed refused: peer-platform-divergence :: ${releaseDiagnostic}`);
+  } else {
+    console.error(`seed refused: chrome-platform-divergence :: ${releaseDiagnostic}`);
+  }
 }, 120000);

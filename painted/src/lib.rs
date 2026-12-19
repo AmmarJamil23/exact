@@ -99,35 +99,6 @@ pub fn read_accessibility(s: &Snapshot) -> Result<Vec<Accessible>, String> {
     roots.map(|&n| accessible(s, n)).collect()
 }
 
-fn outermost_control(
-    s: &Snapshot,
-    node: u32,
-    memo: &mut HashMap<u32, Option<Option<u32>>>,
-) -> Option<Option<u32>> {
-    if let Some(&cached) = memo.get(&node) {
-        return cached;
-    }
-    let result = (|| {
-        let kind = Kind::of(s.item(node)?.node.kind)?;
-        let above = match s.parent(node) {
-            Some(parent) => outermost_control(s, parent, memo)?,
-            None => None,
-        };
-        Some(above.or_else(|| kind.drawn_by_role().then_some(node)))
-    })();
-    memo.insert(node, result);
-    result
-}
-
-fn control_owner(
-    s: &Snapshot,
-    node: u32,
-    memo: &mut HashMap<u32, Option<Option<u32>>>,
-) -> Option<u32> {
-    let parent = s.parent(node)?;
-    outermost_control(s, parent, memo).flatten()
-}
-
 fn face_text(s: &Snapshot, node: u32) -> String {
     let mut out = String::new();
     let mut has_any = false;
@@ -170,18 +141,25 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
     let mut display = Vec::with_capacity(order.len());
     let mut covered = Vec::new();
     let mut owned = Vec::new();
-    let mut owners = HashMap::with_capacity(order.len());
+    // Paint order visits parents first. Only control subtrees need an owner.
+    let mut owners = HashMap::new();
     for node in order {
+        let item = s.item(node).ok_or("missing node; publish the node")?;
+        let kind = Kind::of(item.node.kind).ok_or("missing kind; publish its scene kind")?;
+        let owner = s.parent(node).and_then(|id| owners.get(&id).copied());
+        if !item.children.is_empty() {
+            if let Some(control) = owner.or_else(|| kind.drawn_by_role().then_some(node)) {
+                owners.insert(node, control);
+            }
+        }
         if s.navigation_covered(node) {
             covered.push(node);
             continue;
         }
-        if let Some(control) = control_owner(s, node, &mut owners) {
+        if let Some(control) = owner {
             owned.push((node, control));
             continue;
         }
-        let record = s.item(node).ok_or("missing node; publish the node")?.node;
-        let kind = Kind::of(record.kind).ok_or("missing kind; publish its scene kind")?;
         let rectangle = s
             .window_frame(node)
             .ok_or("missing frame; publish the node")?;
@@ -215,7 +193,7 @@ pub fn read(s: &Snapshot) -> Result<Read, String> {
             colour: s.row::<TextColour>(node).map(|(r, _)| *r),
             drawn_by_role: kind.drawn_by_role().then_some(RoleDrawing {
                 role: kind.role(),
-                flags: record.flags,
+                flags: item.node.flags,
             }),
             clip: s.scroll_clip(node).map_or(Clip::Unclipped, Clip::Rectangle),
         });

@@ -205,6 +205,7 @@ struct MacTextStyleExtra {
 }
 
 final class Revision {
+  var tableMask: UInt64 { header.tables == 0 ? ~0 : header.tables }
   var entries: [ExactSceneEntry] = []
   var transforms: [ExactSceneTransform] = []
   var header = ExactSceneHeader()
@@ -277,7 +278,7 @@ final class Snapshot {
   func font(_ id: UInt32) -> Float? { nil }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
 
-  func tier(_ node: ExactSceneNode, tables: UInt64 = ~0) -> SceneTier {
+  func tier(_ node: ExactSceneNode) -> SceneTier {
     if node.kind != SceneKind.box.rawValue { return .view }
     if paints[node.node] != nil || clips[node.node] != nil || paintorders[node.node] != nil {
       return .view
@@ -288,7 +289,10 @@ final class Snapshot {
     return .nothing
   }
 
+  var seenTables: UInt64 = ~0
+  func hasTable(_ table: SceneTable) -> Bool { seenTables & (1 << min(table.rawValue, 63)) != 0 }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
+    guard hasTable(table) else { return nil }
     switch table {
     case .transform: return transforms[id] as? T
     case .boxshadow: return shadows.contains(id) ? ExactSceneBoxShadow() as? T : nil
@@ -502,7 +506,6 @@ extension AppRouteRoots {
 }
 func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { e.back_withheld != 0 }
 func entryPresentedStack(_ e: ExactSceneEntry) -> UInt32 { 0 }
-func entryBackWithheld(_ e: ExactSceneEntry) -> Bool { false }
 func waitingForDialog(_ host: SessionView) -> Bool { false }
 @MainActor func macInputWindow(_ host: SessionView) -> NSWindow? { host.window }
 func appToolbarBack(_ host: SessionView) -> (id: UInt32, enabled: Bool)? { nil }
@@ -564,7 +567,6 @@ final class SceneTextView: SceneIdentifiedView, MacAccessibilityLeaf {
   ) {
     configurations += 1
   }
-  func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {}
   func resetForRecycle(live: Bool = false) { configurations = 0 }
 }
 
@@ -610,10 +612,11 @@ final class SessionView: NSView {
   var keyViewLoopDirty = false
   var isWindowKey = false
   var buttonBezels = MacButtonBezels()
-  var resolvedFonts = MacUpdateFonts()
   var scrollReportsStorage: AnyObject?
   var deferredWrites = MacDeferredWrites()
   var retiredViews = MacRetiredViews()
+  var updateFonts = MacUpdateFonts()
+  var batchRecycleAllowed: Bool?
   var editorIdle = MacEditorIdle()
   var scrollGeometry = MacScrollGeometry()
 
@@ -648,7 +651,8 @@ func macReturnPresses(_ control: SceneControlView) -> Bool { false }
 func bindDragLink(_ view: SceneControlView, _ node: ExactSceneNode?, _ snapshot: Snapshot?) {}
 func bindSpringLink(_ view: SceneControlView, _ node: ExactSceneNode, _ snapshot: Snapshot) {}
 func syncMacChoice(_ view: SceneControlView, _ snapshot: Snapshot) {}
-func isAppBackdropSubview(_ v: NSView) -> Bool { false }
+final class TestBackdrop: NSView {}
+func isAppBackdropSubview(_ v: NSView) -> Bool { v is TestBackdrop }
 func isFormControlSceneKind(_ kind: UInt32) -> Bool { false }
 func macHeaderCovered(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func macTabContainer(_ s: Snapshot, _ id: UInt32) -> Bool { false }
@@ -1122,10 +1126,14 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(scrollB.flippedDoc.frame.size == CGSize(width: 544, height: 40))
   let panes = host.views[1]!
   precondition(panes.subviews == [host.views[20]!, host.views[10]!], "initial z order")
+  let backdrop = TestBackdrop(frame: panes.bounds)
+  panes.addSubview(backdrop)
   update { rev, _ in
     rev.removals.append(ExactSceneRemoval(table: SceneTable.paintorder.rawValue, key: 10))
   }
-  precondition(panes.subviews == [host.views[10]!, host.views[20]!], "restored document order")
+  precondition(
+    panes.subviews == [backdrop, host.views[10]!, host.views[20]!], "backdrop behind both panes")
+  backdrop.removeFromSuperview()
 
   // Verify memoized placement matches uncached placement for every mounted view.
   func verifyPlacementParity(_ label: String) {

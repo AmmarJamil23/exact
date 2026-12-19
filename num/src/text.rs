@@ -167,19 +167,25 @@ fn sign(bits: u64, f: &Format, out: &mut dyn Write) -> Result<Option<Option<Deco
     if negative {
         out.write_char('-')?;
     }
-    Ok(Some(match (field, frac) {
-        (0, 0) => None,
-        (0, _) => Some(Decoded {
+    Ok(Some(
+        (field != 0 || frac != 0).then(|| decode(field, frac, bias, f)),
+    ))
+}
+
+fn decode(field: u64, frac: u64, bias: i32, f: &Format) -> Decoded {
+    if field == 0 {
+        Decoded {
             mant: frac << 1,
             exp: -(bias + f.p as i32),
             subnormal: true,
-        }),
-        _ => Some(Decoded {
+        }
+    } else {
+        Decoded {
             mant: frac | (1 << f.p),
             exp: field as i32 - bias - f.p as i32,
             subnormal: false,
-        }),
-    }))
+        }
+    }
 }
 
 /// Shortest `(digits, exp)` for a positive finite nonzero `f64`, breaking exact
@@ -187,19 +193,7 @@ fn sign(bits: u64, f: &Format, out: &mut dyn Write) -> Result<Option<Option<Deco
 pub(crate) fn shortest_f64_even(bits: u64) -> (u64, i32) {
     let field = (bits >> F64.p) & 0x7ff;
     let frac = bits & ((1u64 << F64.p) - 1);
-    let d = if field == 0 {
-        Decoded {
-            mant: frac << 1,
-            exp: -(1023 + F64.p as i32),
-            subnormal: true,
-        }
-    } else {
-        Decoded {
-            mant: frac | (1 << F64.p),
-            exp: field as i32 - 1023 - F64.p as i32,
-            subnormal: false,
-        }
-    };
+    let d = decode(field, frac, 1023, &F64);
     shortest(&d, &F64, Tie::Even)
 }
 

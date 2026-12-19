@@ -1075,14 +1075,12 @@ pub fn scroll_edges(
     let Some(style) = core.computed_style(slot) else {
         return [0; 4];
     };
-    let props = if margin {
-        P::SCROLL_MARGIN
-    } else {
-        P::SCROLL_PADDING
-    };
+    if margin {
+        return style.scroll_margins();
+    }
     let mut edges = [0; 4];
     let mut port = None;
-    for (i, prop) in props.into_iter().enumerate() {
+    for (i, prop) in P::SCROLL_PADDING.into_iter().enumerate() {
         let Some(value) = style.extension(prop) else {
             continue;
         };
@@ -1092,7 +1090,7 @@ pub fn scroll_edges(
         let basis = if i % 2 == 0 { port.height } else { port.width };
         let units = crate::vocab::f64_round(f64::from(basis * 64.)) as i32;
         if let Ok(Some(length)) = value.length(units) {
-            edges[i] = if margin { length } else { length.max(0) };
+            edges[i] = length.max(0);
         }
     }
     edges

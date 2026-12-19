@@ -107,7 +107,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_and_matches_even_tie_rule_across_ranges() {
+    fn javascript_numbers_roundtrip_across_ranges() {
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
         let mut next = || {
             seed ^= seed >> 12;
@@ -144,7 +144,7 @@ mod tests {
                 samples.push(f64::from_bits(v.to_bits() + 1));
             }
         }
-        // Crafted decimal midpoints where tie-to-even vs tie-up diverge.
+        // Sample short runs near powers of two at several decimal scales.
         for e in -20i32..=55 {
             let base = if e >= 0 {
                 (1u64 << 52) as f64 * (1u64 << (e.min(50) as u32)) as f64
@@ -165,10 +165,12 @@ mod tests {
                 samples.push(v);
             }
         }
-        for v in samples {
+        crate::tests::par(&samples, |&v| {
             let s = js(v);
-            let parsed =
-                crate::parse_f64(&s).unwrap_or_else(|e| panic!("failed on {v:e} -> {s}: {e}"));
+            let parsed = s
+                .parse::<f64>()
+                .unwrap_or_else(|e| panic!("failed on {v:e} -> {s}: {e}"));
+            assert_eq!(crate::parse_f64(&s).unwrap().to_bits(), parsed.to_bits());
             if v == 0.0 {
                 assert_eq!(s, "0");
             } else {
@@ -179,6 +181,6 @@ mod tests {
                 );
                 assert!(!s.ends_with(".0"), "spurious trailing .0 for {v:e}: {s}");
             }
-        }
+        });
     }
 }

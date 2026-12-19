@@ -96,11 +96,10 @@ fn lowest_page_allocation_prevents_high_slab_pinning() {
     let mut burst: alloc::vec::Vec<_> = (0..512u32)
         .map(|i| pool.put([u64::from(i); 16]).unwrap())
         .collect();
-    // Keep one low slot and free both a low hole (page 0) and high burst pages (pages 16..32).
     let keep_low = burst[0].clone();
-    burst.drain(256..);
+    // Free the low slot first so a stack would reuse a high slot.
     burst.remove(1);
-    // Persistent allocation during a burst must land in the lowest free hole, not pin a high page.
+    burst.truncate(255);
     let persistent = pool.put([999; 16]).unwrap();
     assert_eq!(persistent.slot, 1);
     burst.clear();
