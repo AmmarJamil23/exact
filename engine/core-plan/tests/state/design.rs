@@ -192,7 +192,7 @@ fn check_row_styles(sizes: &str, edited: [f32; 3]) {
   view:
     column:
       for h in rows key=h:
-        text "Item" line-height=(h == "a" ? leading : h) font-size=(h == "a" ? SIZES)
+        text "Item" line-height=(h == "a" ? leading : h) font-size=(h == "a" ? SIZES) border-top-style="solid" border-top-width=(h == "a" ? 2 : 1)
 "#
         .replace("SIZES", sizes),
     );
@@ -217,6 +217,8 @@ fn check_row_styles(sizes: &str, edited: [f32; 3]) {
     assert!(ordered
         .iter()
         .all(|&id| session.core().declaration(id).is_some()));
+    let widths =
+        |s: &Session| rows(s).map(|id| s.core().computed_style(id).unwrap().painted_border()[0]);
     let heights = |session: &Session| rows(session).map(|id| line_height(session, id));
     let edit = |session: &mut Session, factor| {
         session
@@ -230,6 +232,7 @@ fn check_row_styles(sizes: &str, edited: [f32; 3]) {
     assert_eq!(heights(&session), [30., 20., 27.]);
     edit(&mut session, "2");
     assert_eq!(heights(&session), edited);
+    assert_eq!(widths(&session), [2., 1., 1.]);
     session.action(ActionsId(0), &[]).unwrap();
     let reordered = rows(&session);
     assert_eq!([reordered[0], reordered[2]], [ordered[2], ordered[0]]);
@@ -238,6 +241,7 @@ fn check_row_styles(sizes: &str, edited: [f32; 3]) {
     edit(&mut session, "1.5");
     assert_eq!(rows(&session), reordered);
     assert_eq!(heights(&session), [27., 24., 22.]);
+    assert_eq!(widths(&session), [1., 1., 2.]);
 }
 
 #[test]

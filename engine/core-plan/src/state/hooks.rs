@@ -625,13 +625,14 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 {
                     // Row fields follow the last committed render, including moves and
                     // replacements. Handler-free rows have no item scope to evaluate again.
+                    let cached = crate::regions::computed_field(b.id, field);
                     if let Some((_, value)) = state.region.as_ref().and_then(|region| {
                         self.instances(region, *slot)
                             .fields(*slot)
                             .iter()
-                            .rfind(|(f, _)| *f == field)
+                            .rfind(|(f, _)| *f == cached)
                     }) {
-                        rows.push((*slot, field, value.clone()));
+                        rows.push((*slot, cached, value.clone()));
                         continue;
                     }
                     let body = lower(&p.code_at(b.expr))?;

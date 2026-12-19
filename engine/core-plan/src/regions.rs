@@ -83,6 +83,14 @@ pub(crate) fn in_forest(
     }
 }
 
+/// Replayed declarations use the same key as their last keyed render.
+pub(crate) fn computed_field(ordinal: u16, field: Field) -> Field {
+    match field {
+        Field::Style(p, written) => Field::border(ordinal, p, written).unwrap_or(field),
+        _ => field,
+    }
+}
+
 type CheckedBindings = alloc::collections::BTreeMap<(u8, u16, bool, u32, u32), Option<Field>>;
 
 fn unread<const ROWS: u32>(b: &exact_plan::BindingsRow) -> bool {
@@ -149,7 +157,7 @@ fn classify_binding<const LISTS: bool, const ROWS: u32>(
                     {
                         return Err("regions.style-binding.computed");
                     }
-                    f = Field::border(b.id, property, b.written).unwrap_or(f);
+                    f = computed_field(b.id, f);
                 }
             }
             Ok(Some(f))
