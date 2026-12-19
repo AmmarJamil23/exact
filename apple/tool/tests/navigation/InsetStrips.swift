@@ -674,6 +674,11 @@ extension FoldHostProbeMain {
     host.terms.overlap.top = 0
     host.applyReportedInsets(positions)
     check(list.contentOffset.y == 230, "moving below the bar lost the reader")
+    for top: Float in [1 / 3, 0] {
+      host.terms.overlap.top = top
+      host.applyReportedInsets()
+    }
+    check(list.contentOffset.y == 230, "a fractional inset moved a stationary list")
   }
 
   private static func returningBar() {

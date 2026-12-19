@@ -11,8 +11,20 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 40] {
+) -> [(PathBuf, &'static str, bool); 42] {
     [
+        (
+            "lost_bar_offset",
+            "shift.y = released",
+            "shift.y = 0",
+            "moving below the bar lost the reader",
+        ),
+        (
+            "stationary_list",
+            "moved > 0, ",
+            "",
+            "a fractional inset moved a stationary list",
+        ),
         (
             "clipped_title",
             "bar.setNeedsLayout()",

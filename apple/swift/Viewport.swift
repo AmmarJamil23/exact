@@ -776,9 +776,9 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
             shift.y += position.leading.y - before.top
             // A list moving below a bar can trade its top inset for frame origin.
             let released = old.content.top - content.top
-            let moved = scroll.frame.minY - position.frameY
-            if shift.y == 0, content.top >= 0, released > 0, abs(released - moved) < 0.5 {
-              shift.y = released
+            if shift.y == 0, content.top >= 0, released > 0 {
+              let moved = scroll.frame.minY - position.frameY
+              if moved > 0, abs(released - moved) < 0.5 { shift.y = released }
             }
           }
         }
