@@ -907,7 +907,8 @@ final class SessionView: UIView {
       let height = max(0, scroll.bounds.height - band)
       let fitWidth = scroll.bounds.width > 0 && (!shrinkWidth || size.width > width)
       let strip =
-        row?.height == 0 && (row?.width ?? 0) > 0 && scroll.bounds.height > 0 && size.height != height
+        row?.height == 0 && (row?.width ?? 0) > 0 && scroll.bounds.height > 0
+        && size.height != height
       guard fitWidth || strip, let owner = snap.node(id) else { return size }
       let raw = initial ?? snap.scrollExtent(id)
       if fitWidth && raw.width <= owner.frame.width { size.width = min(raw.width, width) }
@@ -936,7 +937,8 @@ final class SessionView: UIView {
           let bounce = dismissal != .none || hasRefreshControl(self, scroll)
           if scroll.alwaysBounceVertical != bounce { scroll.alwaysBounceVertical = bounce }
         }
-        let size = fittedScrollSize(scroll, id, snapshot, scrollRow, initial: snapshot.scrollExtent(id))
+        let size = fittedScrollSize(
+          scroll, id, snapshot, scrollRow, initial: snapshot.scrollExtent(id))
         resize(scroll, id, size)
         #if APPEARANCE
           (scroll as? SceneScroll)?.hasFocusableChildren = scrollContainsFocusable(id, snapshot)
